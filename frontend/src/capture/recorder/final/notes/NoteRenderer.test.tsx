@@ -74,7 +74,10 @@ test("the choice is remembered for that note and for no other", async () => {
 test("the held-back line shows the address, says who will see it and what the address can hold, and is read aloud as written", async () => {
   const host = await render(NOTE, "note-words");
   const row = rowFor(host, CHART)!;
-  expect(row.textContent).toBe(`Load this image?${CHART}one.example will see that you opened this note, and the image address can include text from the note.Allow`);
-  expect(row.getAttribute("aria-label")).toBe(`Load this image? ${CHART} one.example will see that you opened this note, and the image address can include text from the note.`);
-  expect(row.querySelector("button")!.textContent?.trim()).toBe("Allow");
+  const reason = "one.example will see that you opened this note, and the address above can include text from the note.";
+  expect(row.textContent).toBe(`Load this image?${CHART}${reason}Load`);
+  expect(row.getAttribute("aria-label")).toBe(`Load this image? ${CHART} ${reason}`);
+  const button = row.querySelector("button")!;
+  expect(button.textContent?.trim()).toBe("Load");
+  expect(button.getAttribute("aria-label")).toBe("Load this image");
 });

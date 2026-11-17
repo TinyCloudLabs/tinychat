@@ -13,8 +13,11 @@ type Rendered =
 /** The image addresses the owner allowed, per note, for as long as the app stays open. Nothing is stored. */
 const allowedByNote = new Map<string, Set<string>>();
 
-/** The line above one held-back image: its full address on its own line, and who will see the request. Read aloud as written. */
-const askLine = (address: string, host: string) => `Load this image? ${address} ${host} will see that you opened this note, and the image address can include text from the note.`;
+/** Who will see the request for one held-back image, and what its address can hold. */
+const reasonLine = (host: string) => `${host} will see that you opened this note, and the address above can include text from the note.`;
+
+/** The row of one held-back image as a screen reader says it: the title, the full address, then the reason. */
+const askLine = (address: string, host: string) => `Load this image? ${address} ${reasonLine(host)}`;
 
 /**
  * The note as rendered Markdown, drawn once the lazy renderer has loaded. With `onMoment`, each moment's time is a button
@@ -88,9 +91,9 @@ export function NoteRenderer({
         <p key={address} className="nt-fmd-images" role="group" aria-label={askLine(address, host)}>
           <span>Load this image?</span>
           <span className="nt-fmd-address">{address}</span>
-          <span>{host} will see that you opened this note, and the image address can include text from the note.</span>
-          <button type="button" className="nt-retry" onClick={() => allow(address)}>
-            Allow
+          <span>{reasonLine(host)}</span>
+          <button type="button" className="nt-retry" aria-label="Load this image" onClick={() => allow(address)}>
+            Load
           </button>
         </p>
       ))}

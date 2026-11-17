@@ -237,7 +237,7 @@
   flex-basis: 100%;
   font-family: ui-monospace, monospace;
   font-size: 12px;
-  color: var(--text);
+  color: var(--ink);
   word-break: break-all;
 }
 .soft-skin .fmd strong {
