@@ -25,39 +25,56 @@ async function render(md: string, noteId?: string) {
   return host;
 }
 
-const NOTE = "Summary\n\n![chart](https://one.example/leak?d=FAKE-OWNER-DATA-1234)\n\n![other](https://two.example/o.png)";
-const allowFor = (host: HTMLElement, site: string) =>
-  [...host.querySelectorAll<HTMLElement>(".nt-fmd-images")].find((row) => row.textContent?.includes(`Load images from ${site}?`))?.querySelector("button");
+const CHART = "https://one.example/leak?d=FAKE-OWNER-DATA-1234";
+const LOGO = "https://one.example/logo.png";
+const NOTE = `Summary\n\n![chart](${CHART})\n\n![logo](${LOGO})\n\n![other](https://two.example/o.png)`;
+const rowFor = (host: HTMLElement, address: string) =>
+  [...host.querySelectorAll<HTMLElement>(".nt-fmd-images")].find((row) => row.querySelector(".nt-fmd-address")?.textContent === address);
+const allowFor = (host: HTMLElement, address: string) => rowFor(host, address)?.querySelector("button");
+const srcs = (host: HTMLElement) => [...host.querySelectorAll("img")].map((image) => image.getAttribute("src"));
 
-test("a note loads no image until the owner allows that site, then only that site's", async () => {
+test("a note loads no image until the owner allows that exact address, and shows the full address to allow", async () => {
   const host = await render(NOTE, "note-1");
   expect(host.querySelectorAll("img, [src], [srcset]")).toHaveLength(0);
-  expect(host.textContent).toContain("Load images from one.example?");
-  expect(host.textContent).toContain("Load images from two.example?");
-  await act(async () => { allowFor(host, "one.example")!.click(); });
-  const images = [...host.querySelectorAll("img")];
-  expect(images.map((image) => image.getAttribute("src"))).toEqual(["https://one.example/leak?d=FAKE-OWNER-DATA-1234"]);
-  expect(host.textContent).not.toContain("Load images from one.example?");
-  expect(host.textContent).toContain("Load images from two.example?");
+  for (const address of [CHART, LOGO, "https://two.example/o.png"]) expect(rowFor(host, address)).toBeDefined();
+  await act(async () => { allowFor(host, CHART)!.click(); });
+  expect(srcs(host)).toEqual([CHART]);
+  expect(rowFor(host, CHART)).toBeUndefined();
   expect(host.textContent).toContain("Image not loaded: other (two.example)");
+});
+
+test("allowing one image does not allow another image on the same host", async () => {
+  const host = await render(NOTE, "note-same-host");
+  await act(async () => { allowFor(host, CHART)!.click(); });
+  expect(srcs(host)).toEqual([CHART]);
+  expect(rowFor(host, LOGO)).toBeDefined(); // still asks, on the same host
+  expect(host.textContent).toContain("Image not loaded: logo (one.example)");
+  await act(async () => { allowFor(host, LOGO)!.click(); });
+  expect(srcs(host)).toEqual([CHART, LOGO]);
+});
+
+test("an address that appears twice in a note is asked once, and one Allow shows both", async () => {
+  const host = await render(`![a](${LOGO})\n\ntext\n\n![b](${LOGO})`, "note-twice");
+  expect([...host.querySelectorAll(".nt-fmd-images")]).toHaveLength(1);
+  await act(async () => { allowFor(host, LOGO)!.click(); });
+  expect(srcs(host)).toEqual([LOGO, LOGO]);
 });
 
 test("the choice is remembered for that note and for no other", async () => {
   const first = await render(NOTE, "note-remember");
-  await act(async () => { allowFor(first, "one.example")!.click(); });
+  await act(async () => { allowFor(first, CHART)!.click(); });
   expect(first.querySelectorAll("img")).toHaveLength(1);
   const again = await render(NOTE, "note-remember");
-  expect(again.querySelectorAll("img")).toHaveLength(1);
+  expect(srcs(again)).toEqual([CHART]);
   const other = await render(NOTE, "note-other");
   expect(other.querySelectorAll("img")).toHaveLength(0);
-  expect(other.textContent).toContain("Load images from one.example?");
+  expect(rowFor(other, CHART)).toBeDefined();
 });
 
-test("the held-back line says who will see it and what the addresses can hold, and is read aloud as written", async () => {
+test("the held-back line shows the address, says who will see it and what the address can hold, and is read aloud as written", async () => {
   const host = await render(NOTE, "note-words");
-  const row = host.querySelector<HTMLElement>(".nt-fmd-images")!;
-  const line = "Load images from one.example? That site will see that you opened this note, and the image addresses can include text from the note.";
-  expect(row.querySelector("span")!.textContent).toBe(line);
-  expect(row.getAttribute("aria-label")).toBe(line);
+  const row = rowFor(host, CHART)!;
+  expect(row.textContent).toBe(`Load this image?${CHART}one.example will see that you opened this note, and the image address can include text from the note.Allow`);
+  expect(row.getAttribute("aria-label")).toBe(`Load this image? ${CHART} one.example will see that you opened this note, and the image address can include text from the note.`);
   expect(row.querySelector("button")!.textContent?.trim()).toBe("Allow");
 });

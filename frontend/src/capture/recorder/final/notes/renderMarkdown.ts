@@ -37,8 +37,8 @@ export function extractMain(document: string): string {
 // A note's text can come from a model (a summary) or from what a meeting said, so every note is untrusted. An image the
 // engine draws would be fetched the moment the note opens, with no click, and its address can carry anything. So the
 // renderer never emits a loadable image: each is a placeholder with its description and host, and its address waits in
-// `data-` attributes, which the browser does not fetch. The note view asks "Load images from <host>?" and only after an
-// Allow does `showAllowedImages` turn that host's placeholders into images. A web link keeps its address and gets its
+// `data-` attributes, which the browser does not fetch. The note view asks "Load this image?" with the full address and only
+// after an Allow does `showAllowedImages` turn that one address's placeholders into images. A web link keeps its address and gets its
 // full host beside it, so the label cannot hide where it goes. Raw HTML never gets here: the engine escapes it, so
 // every `<img` in the engine's output is one it drew from Markdown.
 const unescapeAttr = (value: string) =>
@@ -76,21 +76,24 @@ function withoutRemoteLoads(html: string): string {
 
 const PLACEHOLDER = /<span class="note-image" data-note-image-host="([^"]*)" data-note-image-src="([^"]*)" data-note-image-alt="([^"]*)">[\s\S]*?<\/span>/g;
 
-/** The sites whose images this note still holds back, in order of first appearance, as the host text shown to the owner. */
-export function blockedImageHosts(html: string, allowed: ReadonlySet<string> = new Set()): string[] {
-  const hosts: string[] = [];
+/** One image a note holds back: its exact address (query string included) and its host. */
+export interface BlockedImage { address: string; host: string }
+
+/** The images this note still holds back, one per exact address, in order of first appearance. */
+export function blockedImages(html: string, allowed: ReadonlySet<string> = new Set()): BlockedImage[] {
+  const images: BlockedImage[] = [];
   for (const match of html.matchAll(PLACEHOLDER)) {
-    const host = unescapeAttr(match[1]!);
-    if (!allowed.has(host) && !hosts.includes(host)) hosts.push(host);
+    const address = unescapeAttr(match[2]!);
+    if (!allowed.has(address) && !images.some((image) => image.address === address)) images.push({ address, host: unescapeAttr(match[1]!) });
   }
-  return hosts;
+  return images;
 }
 
-/** Turns the placeholders of the sites the owner allowed into images; every other placeholder stays a placeholder. */
+/** Turns the placeholders of the addresses the owner allowed into images; every other placeholder, even on the same host, stays a placeholder. */
 export function showAllowedImages(html: string, allowed: ReadonlySet<string>): string {
   if (allowed.size === 0) return html;
-  return html.replace(PLACEHOLDER, (whole, host: string, src: string, alt: string) =>
-    allowed.has(unescapeAttr(host))
+  return html.replace(PLACEHOLDER, (whole, _host: string, src: string, alt: string) =>
+    allowed.has(unescapeAttr(src))
       ? `<img class="note-image" src="${src}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
       : whole);
 }

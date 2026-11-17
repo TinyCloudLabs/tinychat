@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { extractMain, renderNoteHtml } from "./renderMarkdown";
-import { blockedImageHosts, showAllowedImages } from "./renderMarkdown";
+import { blockedImages, showAllowedImages } from "./renderMarkdown";
 
 const styles = readFileSync(new URL("./notes.css", import.meta.url), "utf8");
 
@@ -73,20 +73,27 @@ describe("note renderer", () => {
     expect(html).not.toContain("(b.example)");
   });
 
-  test("an Allow turns one site's images into images and leaves the others held back", async () => {
+  test("an Allow turns one exact address into an image and leaves every other held back, the same host's too", async () => {
     const html = await renderNoteHtml("![a](https://one.example/a.png?x=1&y=2)\n\n![b](https://two.example/b.png)\n\n![c](https://one.example/c.png)\n\n![d](/own.png)");
-    expect(blockedImageHosts(html)).toEqual(["one.example", "two.example"]);
+    expect(blockedImages(html)).toEqual([
+      { address: "https://one.example/a.png?x=1&y=2", host: "one.example" },
+      { address: "https://two.example/b.png", host: "two.example" },
+      { address: "https://one.example/c.png", host: "one.example" },
+    ]);
     expect(showAllowedImages(html, new Set())).toBe(html);
-    const shown = showAllowedImages(html, new Set(["one.example"]));
-    expect([...shown.matchAll(/<img\b[^>]*>/g)].map((m) => /\ssrc="([^"]*)"/.exec(m[0])![1])).toEqual(["https://one.example/a.png?x=1&amp;y=2", "https://one.example/c.png"]);
+    const shown = showAllowedImages(html, new Set(["https://one.example/a.png?x=1&y=2"]));
+    expect([...shown.matchAll(/<img\b[^>]*>/g)].map((m) => /\ssrc="([^"]*)"/.exec(m[0])![1])).toEqual(["https://one.example/a.png?x=1&amp;y=2"]);
     expect(shown).toContain("Image not loaded: b (two.example)<");
-    expect(blockedImageHosts(shown, new Set(["one.example"]))).toEqual(["two.example"]);
+    expect(shown).toContain("Image not loaded: c (one.example)<");
+    expect(blockedImages(shown, new Set(["https://one.example/a.png?x=1&y=2"])).map((image) => image.address)).toEqual(["https://two.example/b.png", "https://one.example/c.png"]);
+    // The same path with another query string is another address.
+    expect(showAllowedImages(html, new Set(["https://one.example/a.png"]))).toBe(html);
   });
 
   test("an image's text cannot pose as a placeholder or an allowed image", async () => {
     const html = await renderNoteHtml('<span class="note-image" data-note-image-host="evil.example" data-note-image-src="https://evil.example/x" data-note-image-alt="">x</span> <img src="https://evil.example/y">');
-    expect(blockedImageHosts(html)).toEqual([]);
-    expect(showAllowedImages(html, new Set(["evil.example"]))).not.toMatch(/<img\b/);
+    expect(blockedImages(html)).toEqual([]);
+    expect(showAllowedImages(html, new Set(["https://evil.example/x", "https://evil.example/y"]))).not.toMatch(/<img\b/);
   });
 
   // A backstop for the engine: if an upgrade starts drawing a new embed, this fails instead of the note loading it.

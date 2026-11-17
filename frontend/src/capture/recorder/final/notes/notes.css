@@ -233,6 +233,13 @@
   color: var(--dim);
   overflow-wrap: anywhere;
 }
+.soft-skin .nt-fmd-images .nt-fmd-address {
+  flex-basis: 100%;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+}
 .soft-skin .fmd strong {
   font-weight: 700;
 }

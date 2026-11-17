@@ -3,23 +3,23 @@ import "./notes.css";
 import { useEffect, useRef, useState } from "react";
 import { NOTES_COPY } from "../notesCopy";
 import { buttonizeMoments } from "./momentButtons";
-import { blockedImageHosts, renderNoteHtml, showAllowedImages } from "./renderMarkdown";
+import { blockedImages, renderNoteHtml, showAllowedImages } from "./renderMarkdown";
 
 type Rendered =
   | { state: "loading" }
   | { state: "ready"; html: string }
   | { state: "failed"; message: string };
 
-/** The sites the owner allowed images from, per note, for as long as the app stays open. Nothing is stored. */
+/** The image addresses the owner allowed, per note, for as long as the app stays open. Nothing is stored. */
 const allowedByNote = new Map<string, Set<string>>();
 
-/** The line above a note that holds back a site's images; the same words are read aloud. */
-const imagesLine = (host: string) => `Load images from ${host}? That site will see that you opened this note, and the image addresses can include text from the note.`;
+/** The line above one held-back image: its full address on its own line, and who will see the request. Read aloud as written. */
+const askLine = (address: string, host: string) => `Load this image? ${address} ${host} will see that you opened this note, and the image address can include text from the note.`;
 
 /**
  * The note as rendered Markdown, drawn once the lazy renderer has loaded. With `onMoment`, each moment's time is a button
  * that calls it with the seconds. Every note is treated as untrusted: its images are not loaded until the owner taps
- * Allow on "Load images from <host>?", one site at a time; with a `noteId` that choice is remembered for the note.
+ * Allow on "Load this image?", one exact address at a time (never a whole site); with a `noteId` that choice is remembered for the note.
  */
 export function NoteRenderer({
   md,
@@ -35,10 +35,10 @@ export function NoteRenderer({
   const [, rerender] = useState(0);
   const unsaved = useRef(new Set<string>());
   const allowed = noteId ? (allowedByNote.get(noteId) ?? unsaved.current) : unsaved.current;
-  function allow(host: string) {
-    let sites = allowed;
-    if (noteId && !allowedByNote.has(noteId)) { sites = new Set(); allowedByNote.set(noteId, sites); }
-    sites.add(host);
+  function allow(address: string) {
+    let addresses = allowed;
+    if (noteId && !allowedByNote.has(noteId)) { addresses = new Set(); allowedByNote.set(noteId, addresses); }
+    addresses.add(address);
     rerender((n) => n + 1);
   }
   const [attempt, setAttempt] = useState(0);
@@ -80,14 +80,16 @@ export function NoteRenderer({
         </button>
       </p>
     );
-  const blocked = blockedImageHosts(rendered.html, allowed);
+  const blocked = blockedImages(rendered.html, allowed);
   const html = showAllowedImages(rendered.html, allowed);
   return (
     <>
-      {blocked.map((host) => (
-        <p key={host} className="nt-fmd-images" role="group" aria-label={imagesLine(host)}>
-          <span>{imagesLine(host)}</span>
-          <button type="button" className="nt-retry" onClick={() => allow(host)}>
+      {blocked.map(({ address, host }) => (
+        <p key={address} className="nt-fmd-images" role="group" aria-label={askLine(address, host)}>
+          <span>Load this image?</span>
+          <span className="nt-fmd-address">{address}</span>
+          <span>{host} will see that you opened this note, and the image address can include text from the note.</span>
+          <button type="button" className="nt-retry" onClick={() => allow(address)}>
             Allow
           </button>
         </p>
