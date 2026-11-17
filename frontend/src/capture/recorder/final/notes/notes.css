@@ -240,6 +240,10 @@
   color: var(--ink);
   word-break: break-all;
 }
+/* Flush with the title and address above it (the button's own margin and padding cancel), and half the gap above it; its tap area stays 44px. */
+.soft-skin .nt-fmd-images .nt-retry {
+  margin: -7px 0 0 -8px;
+}
 .soft-skin .fmd strong {
   font-weight: 700;
 }
