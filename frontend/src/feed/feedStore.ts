@@ -7,6 +7,7 @@ import {
   listFeedCards,
   listFeedCardHistory,
   listFeedResponses,
+  publishFeedCard,
   type FeedDatabase,
   type FeedCardIdentity,
   type FeedCard,
@@ -36,6 +37,7 @@ import { privateFeedDatabase, parseOwnerJSON } from "./privateFeedDatabase";
 import { clearHeldAnswers, clearUnsentAnswer, heldAnswers, holdAnswer, isHeld, recordUnsentAnswer, releaseAnswer, unsentAnswers, type HeldAnswer } from "./answerOutbox";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { ownerActionMessage, type OwnerAction } from "./ownerActions";
+import { isOwnerAsk, ownerAskEntry, ownerAskRecords } from "./ownerAsk";
 
 function sameIdentity(a: FeedCardIdentity, b: FeedCardIdentity) { return a.cardId === b.cardId && a.revision === b.revision && a.issuanceId === b.issuanceId; }
 
@@ -535,9 +537,12 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       }).map(loadCard));
       const entries: HomeFeedEntry[] = [];
       const historicalEntries: HomeFeedEntry[] = [];
+      // The owner's own asks to this agent: kept apart from its cards, for the agent's page only.
+      const ownerAsks: HomeFeedEntry[] = [];
       const retainedParents = new Map<string, HomeFeedEntry>();
       const officerMessages = new Map<string, { target: HomeFeedEntry; parsed: NonNullable<ReturnType<typeof parseOfficerThreadEvent>>; outputs: HomeFeedEntry[]; conflict: boolean }>();
       for (const entry of loadedEntries) {
+        if (isOwnerAsk(entry)) { ownerAsks.push(entry); continue; }
         const event = entry.state.card.payload?.sitrepThread;
         if (event === undefined) {
           const key = ownerCardKey(source.sourceId, entry.state.card);
@@ -582,7 +587,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         focusedEntry = loadedEntries.find((entry) => sameIdentity(entry.state.card, identity))
           ?? retainedParents.get(ownerCardKey(source.sourceId, identity)) ?? loadCard(identity);
       }
-      return { sourceId: source.sourceId, entries, historicalEntries, focusedEntry, loadCard, retainedParents, tally: read.tally };
+      return { sourceId: source.sourceId, entries, historicalEntries, ownerAsks, focusedEntry, loadCard, retainedParents, tally: read.tally };
     }));
     const focusedEntry = perAgent.find((group) => group.focusedEntry)?.focusedEntry;
     if (focused && !focusedEntry) throw new Error("Focused card source is no longer registered");
@@ -606,12 +611,13 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     const defaultSelector: FeedSelector = savedSetting === "information" || savedSetting === "both" ? savedSetting : "needs-action";
     const entries = perAgent.flatMap((group) => group.entries);
     const historicalEntries = perAgent.flatMap((group) => group.historicalEntries);
+    const ownerAsks = perAgent.flatMap((group) => group.ownerAsks);
     loadedOnce = true;
     // The device's copy for the next open: the feed itself, not the card
     // the user happens to have open or a transient connection error.
-    void writeLocal<LocalFeed>(localKey, { snapshot: { entries, historicalEntries, settings: { defaultSelector }, sitrep }, sources });
+    void writeLocal<LocalFeed>(localKey, { snapshot: { entries, historicalEntries, ownerAsks, agents: sources, settings: { defaultSelector }, sitrep }, sources });
     return {
-      snapshot: { entries, historicalEntries, settings: { defaultSelector }, sitrep, relatedEntries: [...related.values()], ...(focusedEntry ? { focusedEntry } : {}), ...(streamError ? { connectionError: `Live updates unavailable: ${streamError.message}` } : {}) },
+      snapshot: { entries, historicalEntries, ownerAsks, agents: sources, settings: { defaultSelector }, sitrep, relatedEntries: [...related.values()], ...(focusedEntry ? { focusedEntry } : {}), ...(streamError ? { connectionError: `Live updates unavailable: ${streamError.message}` } : {}) },
       fingerprint: JSON.stringify([registryRead.tally, savedSetting, ...perAgent.map((group) => group.tally)]),
     };
   }
@@ -641,6 +647,17 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       return isHeld(space, { sourceId: entry.source.sourceId, cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, responseId });
     },
     sendOwnerAction: (entry, action, options) => writeOwnerAction(entry, action, new Date().toISOString(), crypto.randomUUID(), !!options?.hold),
+    async askAgent(source, ask) {
+      const registered = sources.find((candidate) => candidate.sourceId === source.sourceId);
+      if (tcw.spaceId !== space || !registered || registered.agentDid !== source.agentDid || registered.output.database !== source.output.database || registered.responses.database !== source.responses.database) throw new Error("Home ask no longer matches a registered agent of this account");
+      const { card, message } = ownerAskRecords(ask);
+      const output = db(source.output.database);
+      // The same ask sent again (a retry) writes the same card and message, which the feed matches instead of doubling.
+      unwrap(await publishFeedCard(output, card));
+      const entry = ownerAskEntry(registered, ask, unwrap(await appendFeedMessage(output, db(source.responses.database), message)));
+      wake();
+      return entry;
+    },
     async flushHeldAnswers() {
       const outcomes: HeldAnswerOutcome[] = [];
       // Oldest first, so the agent hears owner actions in the order they were made.

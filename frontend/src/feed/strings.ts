@@ -21,3 +21,9 @@ export const FEED_CARD_LINK_COPY = {
   missingRest: "It may have been removed or expired, or it may not be in your feed.",
   dismiss: "Dismiss",
 } as const;
+
+/** An agent's page: the box that asks the agent to do something (TC-3130). */
+export const AGENT_ASK_COPY = {
+  prompt: (agent: string) => `Ask ${agent} to do something`,
+  send: (agent: string) => `Send to ${agent}`,
+} as const;

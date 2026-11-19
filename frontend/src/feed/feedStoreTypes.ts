@@ -13,6 +13,7 @@ import type {
 } from "@tinycloud/sdk-services/feed";
 import type { PreparedRecipient, SamState, SitrepMessageDelivery, SitrepOwnerData, SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
 import type { OwnerAction } from "./ownerActions";
+import type { OwnerAsk } from "./ownerAsk";
 
 export interface HomeFeedViewEvent {
   sequence: number;
@@ -72,6 +73,10 @@ export interface HomeFeedSnapshot {
   relatedEntries?: HomeFeedEntry[];
   connectionError?: string;
   sitrep?: SitrepOwnerData;
+  /** The owner's asks to agents (ownerAsk.ts): never in `entries` or `historicalEntries`, only on the agents' pages. */
+  ownerAsks?: HomeFeedEntry[];
+  /** Every connected agent, with or without cards, as the registry names them. */
+  agents?: FeedSource[];
 }
 
 /** What happened to an answer held in the page-close outbox when Home came back. */
@@ -121,6 +126,8 @@ export interface HomeFeedSource {
    * a `message` with the agreed header and private payload (see ownerActions.ts).
    */
   sendOwnerAction?(entry: HomeFeedEntry, action: OwnerAction, options?: HomeFeedSaveOptions): Promise<FeedResponse>;
+  /** Asks an agent to do something (ownerAsk.ts): publishes the ask's card in `source`'s output, then its message. */
+  askAgent?(source: FeedSource, ask: OwnerAsk): Promise<HomeFeedEntry>;
   /**
    * Hands back every answer not sent at a launch whose owner has not yet seen it (kept across launches until
    * dismissUnsentAnswer), beside this launch's own: "Not sent" never depends on the page that ran the flush.

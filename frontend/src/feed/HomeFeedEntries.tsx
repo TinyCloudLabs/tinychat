@@ -3,11 +3,13 @@ import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
-import type { FeedResponse, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
+import type { FeedResponse, FeedSource, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView } from "./FeedView";
 import { CARD_TYPES, courierMessage, parseCardType, safeUrl, type FeedCard } from "./feedData";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
+import type { AgentThread } from "./AgentConversation";
+import type { OwnerAsk } from "./ownerAsk";
 import type { FeedCardLink } from "./feedCardLink";
 import { DROP_LABEL, SitrepCard } from "./SitrepCard";
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
@@ -118,6 +120,10 @@ function cardAuthor(entry: HomeFeedEntry, record?: BoardRecord): { name: string;
 /** One mark and colour per agent the owner sees: the connection, and the crew member a typed card names. */
 function agentKey(entry: HomeFeedEntry, record?: BoardRecord): string {
   return JSON.stringify([entry.source.sourceId, cardAuthor(entry, record).name]);
+}
+/** A connection's own agent key, the one its cards have when they name no crew member (agentKey). */
+function connectionKey(source: FeedSource): string {
+  return JSON.stringify([source.sourceId, source.label]);
 }
 const isoField = (value: unknown) => typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined;
 /**
@@ -892,6 +898,11 @@ export function HomeFeedEntries({ source, ask, linked }: { source: HomeFeedSourc
     setSnoozedOnly(!inFeed && snoozedNow(entry, clock));
     openCard(entry);
   }
+  /** An ask from an agent's page: written, then shown on that page at once, before the load it starts reads it back. */
+  async function askAgent(thread: AgentThread, ask: OwnerAsk) {
+    const asked = await source.askAgent!(thread.source, ask);
+    setSnapshot((current) => current && { ...current, ownerAsks: [...(current.ownerAsks ?? []).filter((entry) => keyOf(entry) !== keyOf(asked)), asked] });
+  }
   // A link to a card: once the feed has loaded, open that card as a tap on its agent's page would (filters cleared, the tab
   // it lives in, scrolled into view). Not found (removed, expired, never mirrored, or another account's: all alike) is a
   // note, but only after a network load that reached the feed: the device's earlier copy or a failed load decides nothing.
@@ -1377,7 +1388,8 @@ export function HomeFeedEntries({ source, ask, linked }: { source: HomeFeedSourc
       </ul>}
       {snapshot && agentPage !== null && <LazyAgentView entries={all} page={agentPage} contextFor={contextFor} author={cardAuthor}
         agentKey={agentKey} lineageKey={lineageKey} needsYou={(entry) => attention(entry) && !folded(entry)}
-        unread={(entry) => repliesOf(entry)?.unread ?? 0} now={clock} onPage={setAgentPage} onOpenCard={openFromAgent} />}
+        unread={(entry) => repliesOf(entry)?.unread ?? 0} asks={snapshot.ownerAsks} connections={snapshot.agents} connectionKey={connectionKey}
+        now={clock} onPage={setAgentPage} onOpenCard={openFromAgent} onAsk={source.askAgent && askAgent} />}
       {snapshot && agentPage === null && !listed.length && (bare
         ? <section aria-labelledby="home-empty-title" className={cardClass}>
           <h2 id="home-empty-title" className="font-display text-[1.375rem] font-normal leading-[1.2]">{HOME_EMPTY_TITLE}</h2>
