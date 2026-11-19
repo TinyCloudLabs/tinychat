@@ -33,6 +33,8 @@ beforeAll(() => {
 afterAll(() => { globalThis.fetch = realFetch; });
 beforeEach(() => {
   restoreDom = installDom();
+  // The web app's own origin: SDK 3.12 signs only from a first-party origin unless the owner has a registry record.
+  (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL("https://tinycloud.chat/chat/capture");
   const data = new Map<string, string>();
   const storage = {
     getItem: (key: string) => data.get(key) ?? null,

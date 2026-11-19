@@ -94,7 +94,9 @@ async function startAuthServer() {
 /** Capture the exact SIWE bytes the installed browser SDK sends to EIP-1193 personal_sign.
  * Stop there so this test never needs a live OpenKey key or TinyCloud node. */
 async function signWithWebSdk(origin: string, nonce: string, claimedDomain?: string) {
-  browser.happyDOM.setURL(origin);
+  // SDK 3.12 signs only from a first-party window origin unless the owner has a registry record, so the window
+  // stays on the web app's origin and the origin under test reaches the SIWE as its domain.
+  browser.happyDOM.setURL("https://tinycloud.chat/");
   const captured = { message: "", signature: "" };
   const signed = Symbol("signed by offline wallet");
   const provider = {
@@ -120,7 +122,7 @@ async function signWithWebSdk(origin: string, nonce: string, claimedDomain?: str
     nonce,
     siweConfig: { nonce },
     manifest: APP_MANIFEST as Manifest,
-    ...(claimedDomain ? { domain: claimedDomain } : {}),
+    domain: claimedDomain ?? new URL(origin).host,
   });
   try {
     await tcw.signIn({ nonce });
