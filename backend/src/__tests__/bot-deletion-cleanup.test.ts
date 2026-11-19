@@ -1,9 +1,8 @@
-// Deleting a bot, end to end in the backend (TC-3325): what is left of its history grant afterwards, in what the
-// backend stores, in what it sends to the bots service, and in its console output.
+// Deleting a bot, end to end in the backend (TC-3325).
 //
-// Real here: the routes, the record of bots, the grant check and how a grant is stored, and the deletion runner wired
-// as startup wires it. Stand-ins: the node (its storage is a map) and the bots service (it records what it is sent
-// and answers that the bot's working state is gone).
+// Real here: the routes, the record of bots, how a grant is stored, and the deletion runner wired as startup wires
+// it. Stand-ins: the node (its storage is a map) and the bots service (it records what it is sent and answers that
+// the bot's working state is gone).
 import { describe, expect, test } from "bun:test";
 import express from "express";
 import { privateKeyToAccount } from "viem/accounts";
@@ -36,8 +35,8 @@ async function grantFor(key?: string) {
   return { serialized: grant.serialized, siwe: grant.siwe, signature: grant.signature };
 }
 
-/** Everything written to the console while `run` is under way. */
-async function withConsoleCaptured<T>(run: () => Promise<T>): Promise<{ result: T; written: string }> {
+/** Everything printed while `run` is under way. */
+async function withOutputCaptured<T>(run: () => Promise<T>): Promise<{ result: T; printed: string }> {
   const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
   const original = methods.map(method => console[method]);
   const lines: string[] = [];
@@ -45,7 +44,7 @@ async function withConsoleCaptured<T>(run: () => Promise<T>): Promise<{ result: 
     console[method] = (...args: unknown[]) => { lines.push(args.map(arg => (typeof arg === "string" ? arg : arg instanceof Error ? `${arg.stack ?? arg.message}` : JSON.stringify(arg))).join(" ")); };
   });
   try {
-    return { result: await run(), written: lines.join("\n") };
+    return { result: await run(), printed: lines.join("\n") };
   } finally {
     methods.forEach((method, index) => { console[method] = original[index]!; });
   }
@@ -58,7 +57,7 @@ async function world() {
     did: backendDid,
     computeDelegationCid,
     useDelegation: async (delegation: { cid: string }) => { node.used.push(delegation.cid); return {}; },
-    // What a node answers the backend here, as seen against a local node.
+    // Answers as a local node answered.
     revokeDelegation: async (cid: string) => { node.asked.push(cid); return { ok: false, error: { code: "REVOCATION_FAILED", message: "not carried out" } }; },
     kv: {
       put: async (key: string, value: unknown) => { entries.set(key, value); return { ok: true, data: {} }; },
@@ -115,7 +114,7 @@ async function world() {
   return { entries, node, history, registry, sentToService, call, deleteBot, everythingStored, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
 }
 
-/** The texts looked for afterwards, by name. */
+/** The texts looked for, by name. */
 function partsOf(grant: { serialized: string; siwe: string; signature: string }) {
   const bundle = JSON.parse(grant.serialized) as { cid: string; delegationHeader: { Authorization: string } };
   return {
@@ -125,30 +124,30 @@ function partsOf(grant: { serialized: string; siwe: string; signature: string })
       "the grant's token": bundle.delegationHeader.Authorization.replace(/^Bearer /i, ""),
       "the sign-in message": grant.siwe,
       "the signature": grant.signature,
-      "the backend's key": backendKey.slice(2),
-      "the service's key": SERVICE_KEY,
+      "the backend's value": backendKey.slice(2),
+      "the service's value": SERVICE_KEY,
     },
   };
 }
 const foundIn = (text: string, named: Record<string, string>) => Object.entries(named).filter(([, value]) => text.includes(value)).map(([name]) => name);
 
 describe("deleting a bot that has a history grant", () => {
-  test("afterwards no stored copy of the grant is left, the bots service was never sent it, and none of it was written to the console", async () => {
+  test("deleting a bot removes its stored grant", async () => {
     const run = await world();
     try {
       const grant = await grantFor(KEY);
       const { cid, named } = partsOf(grant);
-      // The search used below does find these texts where they are: here, in the grant itself, as it is and inside
-      // an encoded body.
+      // The search used below finds these texts where they are: here, in the grant itself, as it is and inside an
+      // encoded body.
       expect(foundIn([grant.serialized, grant.siwe, grant.signature].join("\n"), named))
         .toEqual(["the grant as presented", "the grant's token", "the sign-in message", "the signature"]);
       expect(foundIn(JSON.stringify({ wrapped: grant }), named)).toEqual(["the grant's token", "the signature"]);
 
-      const { written } = await withConsoleCaptured(async () => {
+      const { printed } = await withOutputCaptured(async () => {
         expect((await run.call("POST", "", NEW_BOT)).status).toBe(201);
         await run.history.accept(address, grant, KEY);
 
-        // Before: there is one stored copy, under this bot's own entry, and it is not kept as readable text.
+        // Before: one stored copy, under this bot's own entry.
         expect([...run.entries.keys()]).toEqual([storedAt(KEY)]);
         expect(foundIn(run.everythingStored(), named)).toEqual([]);
         expect(run.node.used).toContain(cid);
@@ -156,22 +155,22 @@ describe("deleting a bot that has a history grant", () => {
         await run.deleteBot();
       });
 
-      // No stored copy is left.
+      // After: the store of grants is empty.
       expect([...run.entries.keys()]).toEqual([]);
       expect(foundIn(run.everythingStored(), named)).toEqual([]);
-      // The bots service was asked to remove the bot, and was never sent any of the grant.
+      // The bots service was asked to remove the bot. The calls to it are searched for the same texts.
       expect(run.sentToService.some(call => call.startsWith(`DELETE http://bots.test/v1/bots/${KEY} `))).toBe(true);
       expect(foundIn(run.sentToService.join("\n"), named)).toEqual([]);
-      // None of it was written to the console, by any route or by the deletion, at any level.
-      expect(foundIn(written, named)).toEqual([]);
-      // The owner is shown the bot as deleted, by key and name only.
+      // So is everything printed along the way.
+      expect(foundIn(printed, named)).toEqual([]);
+      // The list shows the bot as deleted, by key and name.
       const list = await (await run.call("GET", "")).text();
       expect(JSON.parse(list).deleted).toEqual([{ key: KEY, name: "Research" }]);
-      expect(foundIn(list, { ...named, "the grant's id": cid })).toEqual([]);
+      expect(foundIn(list, { ...named, "its cid": cid })).toEqual([]);
     } finally { await run.close(); }
   });
 
-  test("afterwards nothing can be saved under that grant", async () => {
+  test("after deletion, saves with the bot's grant are refused", async () => {
     const run = await world();
     try {
       expect((await run.call("POST", "", NEW_BOT)).status).toBe(201);
@@ -184,7 +183,7 @@ describe("deleting a bot that has a history grant", () => {
     } finally { await run.close(); }
   });
 
-  test("afterwards the record lists the bot as deleted and keeps the id of its grant, and the node was asked once", async () => {
+  test("deletion marks the bot deleted in its record and asks the node once", async () => {
     const run = await world();
     try {
       const grant = await grantFor(KEY);
@@ -198,7 +197,7 @@ describe("deleting a bot that has a history grant", () => {
     } finally { await run.close(); }
   });
 
-  test("Main's grant is untouched by the deletion", async () => {
+  test("deleting a bot leaves Main's grant as it is", async () => {
     const run = await world();
     try {
       await run.history.accept(address, await grantFor());
