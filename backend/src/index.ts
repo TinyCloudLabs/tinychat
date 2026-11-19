@@ -27,6 +27,7 @@ import { mcpChatFromEnv } from "./mcp-meetings/config.js";
 import { BotHistory } from "./bot-history.js";
 import { createBotHistoryRouter, createBotKeyedHistoryRouter, startBotHistoryDrain } from "./routes/bot-history.js";
 import { botsFromEnv, createBotsRouter, removeBotFromService } from "./routes/bots.js";
+import { admitSecretFromEnv, createBotsAdmitRouter } from "./routes/bots-admit.js";
 import { capModeFromEnv, planFor } from "./bot-caps.js";
 import { BotsRegistry, turnListHook } from "./bots-registry.js";
 import { BOT_DELETION_PASS_MS, BotDeletions } from "./bot-deletion.js";
@@ -750,6 +751,16 @@ async function main() {
     );
   }
 
+  // Tiny bots (BOTS_ENABLED): Main bot chat proxied to the bots service for listed accounts; status always answers.
+  const botsConfig = botsFromEnv(process.env);
+  // The record of each owner's bots is kept in the backend's own space and written through the one storage lane.
+  // Finding every owner pages through the store's listing.
+  const botsRegistry = botsConfig ? new BotsRegistry({ get: exoBackendKv.get, put: exoBackendKv.put, list: options => node.kv.list(options) }) : undefined;
+  if (botsConfig && botsRegistry) botsConfig.listForTurn = turnListHook(botsRegistry);
+  // A bots service asks here whether one bot may message another. The call is signed over the exact bytes sent and
+  // comes from a service, not a browser, so this is mounted before the global body parser and the CSRF check.
+  if (botsConfig && botsRegistry) app.use(createBotsAdmitRouter({ secret: admitSecretFromEnv(process.env), registry: botsRegistry }));
+
   // The Phala TDX-verify passthrough carries a hex quote (a few KB); give it
   // headroom over the global 64 KB parser. Registered before the global parser
   // so it applies to that mount specifically (like the nras-proxy mount above).
@@ -1124,15 +1135,9 @@ async function main() {
     );
   }
 
-  // Tiny bots (BOTS_ENABLED): Main bot chat proxied to the bots service for listed accounts; status always answers.
-  const botsConfig = botsFromEnv(process.env);
   // Stored history permissions are read and removed here whether or not the history routes are on, so that deleting
   // a bot always clears one that was stored earlier.
   const botHistory = botsConfig ? new BotHistory(node, backendPrivateKey as `0x${string}`, TINYCLOUD_HOST) : undefined;
-  // The record of each owner's bots is kept in the backend's own space and written through the one storage lane.
-  // Finding every owner pages through the store's listing.
-  const botsRegistry = botsConfig ? new BotsRegistry({ get: exoBackendKv.get, put: exoBackendKv.put, list: options => node.kv.list(options) }) : undefined;
-  if (botsConfig && botsRegistry) botsConfig.listForTurn = turnListHook(botsRegistry);
   if (botsConfig && botHistory && botsRegistry && process.env.BOTS_HISTORY_ENABLED === "true") {
     app.use("/api/bots/history", createBotHistoryRouter(botHistory, botsConfig, authMiddleware));
     // A history permission for each bot other than Main, by the key in the path and the signed-in owner's own record.

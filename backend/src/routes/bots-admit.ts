@@ -9,6 +9,17 @@ import { addressFromOwnerDid, type BotsRegistry } from "../bots-registry.js";
 export const BOTS_ADMIT_PATH = "/api/internal/bots/admit";
 /** The body is three short fields. Anything longer is not a call this route answers. */
 export const BOTS_ADMIT_MAX_BYTES = 512;
+/** The shortest value the bots service itself accepts for this secret (bots/src/config.ts). */
+const MIN_CALL_SECRET_CHARS = 43;
+
+/**
+ * The secret these calls are signed with, exactly as the bots service reads it. Not set, or shorter than the bots
+ * service would accept: there is none, and the route answers nothing.
+ */
+export function admitSecretFromEnv(env: Record<string, string | undefined>): string | undefined {
+  const secret = env.BOTS_BACKEND_CALL_SECRET;
+  return secret && secret.length >= MIN_CALL_SECRET_CHARS ? secret : undefined;
+}
 
 /**
  * Mount it before the global body parser and before the CSRF check: the signature is over the exact bytes sent, and

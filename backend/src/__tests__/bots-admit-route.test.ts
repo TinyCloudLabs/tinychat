@@ -5,7 +5,7 @@ import express from "express";
 import { createCsrfMiddleware, issueSessionToken } from "@tinyboilerplate/server";
 import { signedCallHeader, type Call } from "../bots-signed-call.js";
 import { BotsRegistry } from "../bots-registry.js";
-import { BOTS_ADMIT_PATH, createBotsAdmitRouter } from "../routes/bots-admit.js";
+import { admitSecretFromEnv, BOTS_ADMIT_PATH, createBotsAdmitRouter } from "../routes/bots-admit.js";
 import { fakeRegistryStore } from "./helpers/fake-registry-store.js";
 
 const SECRET = "backend-call-secret-not-real";
@@ -198,5 +198,18 @@ describe("may one bot message another, asked by a bots service", () => {
       expect(status).toBe(413);
       expect(run.asked).toEqual([]);
     } finally { await run.close(); }
+  });
+});
+
+describe("the call secret, read from the environment", () => {
+  test("a value as long as the bots service itself requires is used exactly as it is", () => {
+    const value = ` ${"k".repeat(42)}`;
+    expect(admitSecretFromEnv({ BOTS_BACKEND_CALL_SECRET: value })).toBe(value);
+  });
+
+  test("none, an empty one, or one shorter than the bots service would accept means there is none", () => {
+    expect(admitSecretFromEnv({})).toBeUndefined();
+    expect(admitSecretFromEnv({ BOTS_BACKEND_CALL_SECRET: "" })).toBeUndefined();
+    expect(admitSecretFromEnv({ BOTS_BACKEND_CALL_SECRET: "k".repeat(42) })).toBeUndefined();
   });
 });
