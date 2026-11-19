@@ -133,6 +133,71 @@ export function createBotKeyedHistoryRouter(opts: { history: BotHistory; config:
   return router;
 }
 
+/** What one pass of saving history needs. Without `registry` only Main's history is saved, as before. */
+export interface BotHistoryDrainDeps {
+  history: Pick<BotHistory, "owners" | "siblingGrants" | "archive" | "forget">;
+  config: BotsConfig;
+  registry?: Pick<BotsRegistry, "peek">;
+}
+
+/**
+ * One pass: Main's waiting history for every owner, then each other bot's, each under that bot's own grant. A stored
+ * grant is used only for a bot that is in its owner's record and still accepts one. `retries` holds, per bot, when a
+ * bot that failed may be tried again.
+ */
+export async function botHistoryDrainPass(deps: BotHistoryDrainDeps, retries: Map<string, { failures: number; after: number }>, closing: () => boolean = () => false): Promise<void> {
+  const { history, config, registry } = deps;
+  /** One bot's waiting batches, oldest first, until none is left, one fails or 32 are done. `key` is absent for Main. */
+  const drainBot = async (address: string, key?: string): Promise<void> => {
+    const id = key ? `${address}/${key}` : address;
+    if ((retries.get(id)?.after ?? 0) > Date.now()) return;
+    const url = `${config.serviceUrl}/v1/bots/${key ?? "main"}/history`;
+    for (let i = 0; i < 32 && !closing(); i++) {
+      const response = await serviceCall(config, address, "GET", url);
+      if (!response.ok) break;
+      const { batch } = await response.json() as { batch: unknown };
+      if (!batch) break;
+      try {
+        const receipt = await history.archive(address, batch, async staged => {
+          const response = await serviceCall(config, address, "POST", url + "/stage", staged);
+          if (!response.ok) throw new Error("history_stage_unavailable");
+        }, key);
+        const accepted = await serviceCall(config, address, "POST", url, receipt);
+        if (!accepted.ok) throw new Error("history_receipt_unavailable");
+        retries.delete(id);
+      } catch (error) {
+        if (error instanceof HistoryPermissionExpired) {
+          await serviceCall(config, address, "PUT", `${url}/permission`, { expiresAt: error.expiresAt });
+        }
+        const failures = (retries.get(id)?.failures ?? 0) + 1;
+        retries.set(id, { failures, after: Date.now() + Math.min(300_000, 1000 * 2 ** Math.min(failures, 12)) * (1 + Math.random() * 0.2) });
+        break;
+      } // the next pass retries the same persisted batch, never a new generation
+    }
+  };
+
+  for (const address of await history.owners()) await drainBot(address);
+  if (!registry) return;
+  for (const { address, key } of await history.siblingGrants()) {
+    if (closing()) return;
+    try {
+      // The key is used only if its owner's own record has it. Looking never creates a record.
+      const row = await registry.peek(address);
+      const bot = row?.bots.find(candidate => candidate.key === key);
+      if (bot && !bot.grantClosed) {
+        await drainBot(address, key);
+      } else if (bot || row?.deleted.some(entry => entry.key === key)) {
+        // Its deletion has gone past its working state, or it is deleted: the stored grant must not stay.
+        await history.forget(address, key);
+      } else {
+        console.warn("[bots] a stored history grant names a bot that is not in its owner's record; it is left alone and not used");
+      }
+    } catch {
+      // This bot, or its owner's record, could not be dealt with now. The others are still done; a later pass tries again.
+    }
+  }
+}
+
 /** Bounded, single-flight drain. Batches and challenges remain in the supervisor until it verifies a receipt. */
 export function startBotHistoryDrain(history: BotHistory, config: BotsConfig) {
   let running = false;
