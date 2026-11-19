@@ -74,13 +74,14 @@ export function webSignInManifest(base: Manifest, flags: readonly HomeFeature[],
  * one at sign-in: the resources of the composed request.
  */
 export function homeFeatureCoverageEntries(_feature: HomeFeature, address: string): PermissionEntry[] {
+  // Composed as createTinyCloudWeb signs in (autoBootstrapAccount: false), so no implicit capabilities/read entries.
   const request = composeManifestRequest([{
     manifest_version: 1,
     app_id: APP_ID,
     name: "TinyCloud One",
     defaults: false,
     permissions: [...CONNECTORS_ENTRIES, encryptionDecryptGrant(address)],
-  } as Manifest], { includeAccountRegistryPermissions: false });
+  } as Manifest], { includeAccountRegistryPermissions: false, includeImplicitCapabilitiesRead: false });
   return request.resources as PermissionEntry[];
 }
 

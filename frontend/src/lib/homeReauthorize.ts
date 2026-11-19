@@ -129,7 +129,8 @@ export async function reauthorizeHome(
     next = created;
     const session = await created.signIn({ nonce });
     // An approval of less than was asked (the base, or some of the sets) is not kept.
-    const asked = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources as PermissionEntry[];
+    // Composed as createTinyCloudWeb signs in (autoBootstrapAccount: false), so no implicit capabilities/read entries.
+    const asked = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false, includeImplicitCapabilitiesRead: false }).resources as PermissionEntry[];
     if (!created.hasPermissions(asked)) {
       created.cleanup();
       return { outcome: "failed" };
