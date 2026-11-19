@@ -3,6 +3,6 @@
 "@tinychat/backend": patch
 ---
 
-TinyCloud One (web, desktop and mobile) and the backend now use `https://node.tinycloud.xyz` as their TinyCloud node, in place of `https://tee.node.tinycloud.xyz`. Both names reach the same node, so nobody needs to sign in again. The TinyChat retrieval skill (now 0.1.1-onboarding.28) defaults to `https://node.tinycloud.xyz`, and the reviewer seed's `--production` selects it.
+TinyCloud One (web, desktop and mobile) and its backend now use `https://node.tinycloud.xyz` as their TinyCloud node instead of `https://tee.node.tinycloud.xyz`. Both addresses reach the same node, so you stay signed in.
 
 Details: TC-2923
