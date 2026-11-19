@@ -92,7 +92,8 @@ async function world() {
   const listening = server.address();
   if (listening === null || typeof listening === "string") throw new Error("no port");
   const send = (key: string, body: unknown) => fetch(`http://127.0.0.1:${listening.port}/api/bots/${key}/history/grant`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  return { entries, touched, hooks, kv, seen, send, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
+  const base = `http://127.0.0.1:${listening.port}/api/bots`;
+  return { entries, touched, hooks, kv, seen, send, base, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
 }
 
 describe("a history permission for a bot other than Main", () => {
@@ -207,6 +208,68 @@ describe("a history permission for a bot other than Main", () => {
       run.hooks.serviceStatus = 500;
       const response = await run.send(ACTIVE, await grantFor(ACTIVE));
       expect([response.status, await response.json()]).toEqual([503, { error: "history_grant_unavailable" }]);
+    } finally { await run.close(); }
+  });
+});
+
+describe("the expiry notice of a bot other than Main", () => {
+  const json = { "content-type": "application/json" };
+
+  test("is read from the service for that bot, and its acknowledgement carries the backend's own receive time", async () => {
+    const run = await world();
+    try {
+      const notice = await fetch(`${run.base}/${ACTIVE}/history/notice`);
+      expect([notice.status, await notice.json()]).toEqual([200, {}]);
+      expect(run.seen.at(-1)).toMatchObject({ method: "GET", url: `http://bots.test/v1/bots/${ACTIVE}/history/notice` });
+      const before = Date.now();
+      const ack = await fetch(`${run.base}/${ACTIVE}/history/notice/ack`, { method: "POST", headers: json, body: JSON.stringify({ id: "notice-1", receivedAt: 1 }) });
+      expect(ack.status).toBe(200);
+      const call = run.seen.at(-1)!;
+      expect([call.method, call.url]).toEqual(["POST", `http://bots.test/v1/bots/${ACTIVE}/history/notice`]);
+      const sent = JSON.parse(call.body ?? "{}");
+      expect([Object.keys(sent).sort(), sent.id]).toEqual([["id", "receivedAt"], "notice-1"]);
+      // The time is the backend's, not the 1 the client sent.
+      expect(sent.receivedAt).toBeGreaterThanOrEqual(before);
+    } finally { await run.close(); }
+  });
+
+  test("an acknowledgement that carries a deadline of the client's is refused", async () => {
+    const run = await world();
+    try {
+      const ack = await fetch(`${run.base}/${ACTIVE}/history/notice/ack`, { method: "POST", headers: json, body: JSON.stringify({ id: "notice-1", deleteAt: 1 }) });
+      expect([ack.status, await ack.json()]).toEqual([400, { error: "invalid_notice_ack" }]);
+      expect(run.seen).toEqual([]);
+    } finally { await run.close(); }
+  });
+
+  test("a key that is not the caller's own bot, a bot past its working state and a deleted bot answer 404, and the service is not asked", async () => {
+    const run = await world();
+    try {
+      for (const key of [UNKNOWN, GONE, CLOSED, "main", "A".repeat(32), "abc"]) {
+        const notice = await fetch(`${run.base}/${key}/history/notice`);
+        const ack = await fetch(`${run.base}/${key}/history/notice/ack`, { method: "POST", headers: json, body: JSON.stringify({ id: "notice-1" }) });
+        expect([key, notice.status, ack.status]).toEqual([key, 404, 404]);
+      }
+      expect(run.seen).toEqual([]);
+    } finally { await run.close(); }
+  });
+
+  test("a suspended bot, and a bot being deleted whose working state still exists, can still read theirs", async () => {
+    const run = await world();
+    try {
+      expect((await fetch(`${run.base}/${SUSPENDED}/history/notice`)).status).toBe(200);
+      expect((await fetch(`${run.base}/${LEAVING}/history/notice`)).status).toBe(200);
+    } finally { await run.close(); }
+  });
+
+  test("when the service fails, the answer says the notice is unavailable", async () => {
+    const run = await world();
+    try {
+      run.hooks.serviceStatus = 500;
+      const notice = await fetch(`${run.base}/${ACTIVE}/history/notice`);
+      expect([notice.status, await notice.json()]).toEqual([503, { error: "history_notice_unavailable" }]);
+      const ack = await fetch(`${run.base}/${ACTIVE}/history/notice/ack`, { method: "POST", headers: json, body: JSON.stringify({ id: "notice-1" }) });
+      expect([ack.status, await ack.json()]).toEqual([503, { error: "history_notice_unavailable" }]);
     } finally { await run.close(); }
   });
 });

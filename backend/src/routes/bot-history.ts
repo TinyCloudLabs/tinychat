@@ -1,4 +1,4 @@
-import express, { Router, type RequestHandler, type Response } from "express";
+import express, { Router, type Request, type RequestHandler, type Response } from "express";
 import { BotHistory, HistoryPermissionExpired, historyOwner } from "../bot-history.js";
 import { BOT_KEY, type BotsRegistry } from "../bots-registry.js";
 import { botsServiceHeaders, type BotsConfig } from "./bots.js";
@@ -98,6 +98,37 @@ export function createBotKeyedHistoryRouter(opts: { history: BotHistory; config:
     } catch {
       res.status(503).json({ error: "history_grant_unavailable" });
     }
+  });
+
+  /** The caller's own bot, if it may still be given a permission; otherwise the 404 is answered here. */
+  const ownBot = async (req: Request, res: Response): Promise<{ address: string; key: string } | undefined> => {
+    if (!req.user || !config.accountAllowed(req.user.address)) { res.status(404).end(); return undefined; }
+    const key = req.params.key ?? "";
+    if (!BOT_KEY.test(key) || !(await accepts(req.user.address, key))) { notFound(res); return undefined; }
+    return { address: req.user.address, key };
+  };
+
+  router.get("/:key/history/notice", opts.auth, async (req, res) => {
+    try {
+      const own = await ownBot(req, res);
+      if (!own) return;
+      const response = await serviceCall(config, own.address, "GET", `${config.serviceUrl}/v1/bots/${own.key}/history/notice`);
+      if (!response.ok) throw new Error();
+      res.json(await response.json());
+    } catch { res.status(503).json({ error: "history_notice_unavailable" }); }
+  });
+
+  // As for Main: the time the acknowledgement is received is the backend's own, and a client's deadline is refused.
+  router.post("/:key/history/notice/ack", opts.auth, express.json({ limit: "4kb" }), async (req, res) => {
+    const receivedAt = Date.now();
+    try {
+      const own = await ownBot(req, res);
+      if (!own) return;
+      if (Object.hasOwn(req.body ?? {}, "deleteAt")) { res.status(400).json({ error: "invalid_notice_ack" }); return; }
+      const response = await serviceCall(config, own.address, "POST", `${config.serviceUrl}/v1/bots/${own.key}/history/notice`, { id: req.body?.id, receivedAt });
+      if (!response.ok) throw new Error();
+      res.json(await response.json());
+    } catch { res.status(503).json({ error: "history_notice_unavailable" }); }
   });
   return router;
 }
