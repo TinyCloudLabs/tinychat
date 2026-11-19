@@ -40,6 +40,8 @@ beforeAll(() => {
 afterAll(() => { globalThis.fetch = realFetch; });
 beforeEach(() => {
   restoreDom = installDom();
+  // The web app's own origin: SDK 3.12.0 requires an existing account record for sign-ins from other origins.
+  (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL("https://tinycloud.chat/chat/capture");
   data = new Map();
   const storage = {
     getItem: (key: string) => data.get(key) ?? null,
