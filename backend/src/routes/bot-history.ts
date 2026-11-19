@@ -1,5 +1,6 @@
-import express, { Router, type RequestHandler } from "express";
+import express, { Router, type RequestHandler, type Response } from "express";
 import { BotHistory, HistoryPermissionExpired, historyOwner } from "../bot-history.js";
+import { BOT_KEY, type BotsRegistry } from "../bots-registry.js";
 import { botsServiceHeaders, type BotsConfig } from "./bots.js";
 
 /** One signed call to the bots service, bounded at 10 s. `body` is sent as JSON, exactly as signed. */
@@ -46,6 +47,57 @@ export function createBotHistoryRouter(history: BotHistory, config: BotsConfig, 
       res.status(204).end();
     }
     catch { res.status(503).json({ error: "history_grant_unavailable" }); }
+  });
+  return router;
+}
+
+/**
+ * A history permission for a bot other than Main. The bot's key comes from the path and is looked up in the signed-in
+ * owner's own record before anything about the grant is read. Main keeps its own routes above.
+ */
+export function createBotKeyedHistoryRouter(opts: { history: BotHistory; config: BotsConfig; registry: BotsRegistry; auth: RequestHandler }) {
+  const { history, config, registry } = opts;
+  const router = Router();
+  const notFound = (res: Response) => { res.status(404).json({ error: "not_found" }); };
+  /**
+   * Whether the caller has a bot with this key that may still be given a permission. One whose deletion has gone past
+   * its working state may not, and neither may a deleted one: a node does not let the backend revoke a permission,
+   * so refusing it here is what keeps one from coming back.
+   */
+  const accepts = async (address: string, key: string): Promise<boolean> => {
+    const bot = (await registry.read(address)).bots.find(candidate => candidate.key === key);
+    return bot !== undefined && !bot.grantClosed;
+  };
+
+  router.post("/:key/history/grant", opts.auth, express.json({ limit: "96kb" }), async (req, res) => {
+    if (!req.user || !config.accountAllowed(req.user.address)) { res.status(404).end(); return; }
+    const address = req.user.address;
+    const key = req.params.key;
+    // The key's form first, then the caller's own record. Nothing about the grant is read before both have passed.
+    if (!BOT_KEY.test(key)) { notFound(res); return; }
+    try {
+      if (!(await accepts(address, key))) { notFound(res); return; }
+    } catch {
+      res.status(503).json({ error: "history_grant_unavailable" });
+      return;
+    }
+    const { serialized, siwe, signature } = req.body ?? {};
+    if (typeof serialized !== "string" || typeof siwe !== "string" || typeof signature !== "string") { res.status(400).json({ error: "invalid_history_grant" }); return; }
+    try {
+      const validUntil = await history.accept(address, { serialized, siwe, signature }, key);
+      // A deletion may have closed the bot while its grant was being stored. Looked at again, a grant stored for a
+      // bot that no longer accepts one is removed, and the answer is never 204.
+      if (!(await accepts(address, key))) {
+        await history.forget(address, key);
+        notFound(res);
+        return;
+      }
+      const response = await serviceCall(config, address, "PUT", `${config.serviceUrl}/v1/bots/${key}/history/permission`, { validUntil });
+      if (!response.ok) throw new Error();
+      res.status(204).end();
+    } catch {
+      res.status(503).json({ error: "history_grant_unavailable" });
+    }
   });
   return router;
 }
