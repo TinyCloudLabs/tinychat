@@ -6,7 +6,7 @@ import { createSiweMessage, parseSiweMessage } from "viem/siwe";
 import { privateKeyToAccount } from "viem/accounts";
 import { makeSpaceId, prepareSession, protocolVersion, TCWSessionManager } from "@tinycloud/node-sdk-wasm";
 import { createNonceStore } from "@tinyboilerplate/server";
-import type { Manifest } from "@tinycloud/sdk-core";
+import { createInMemoryRegistryCacheStore, createInMemoryRegistrySequenceStore, registryOwnerKeyV2, signLocationRecordV2, type Manifest } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb as TinyCloudWebClass } from "@tinycloud/web-sdk";
 import APP_MANIFEST from "../../../manifest.json";
 import { nativePermissions } from "../../../frontend/src/lib/openkeyNative.js";
@@ -34,15 +34,31 @@ beforeAll(async () => {
   // web-sdk defines browser custom elements at import time; install the test DOM first.
   ({ TinyCloudWeb } = await import("@tinycloud/web-sdk"));
   const nodeInfoApp = express();
+  // Registered-owner fixture: the stub registry answers with this account's signed location record naming the
+  // stub node, so SDK 3.12.0 sign-in never queries the live registry.
+  const NODE_DID = "did:key:z6MkvSbonMn1Xgewrb4EsbjTmvMT8T9Y3PTb5PcnQcQUbzjc";
   nodeInfoApp.get("/info", (_request, response) => {
-    response.json({ protocol: protocolVersion(), features: ["encryption-named-keys-v1"] });
+    response.json({ protocol: protocolVersion(), nodeId: NODE_DID, features: ["encryption-named-keys-v1"] });
   });
+  nodeInfoApp.get("/.well-known/tinycloud/node-keys", (_request, response) => { response.json({ nodeDid: NODE_DID }); });
+  const subject = `did:pkh:eip155:1:${account.address}`;
+  let record: unknown;
+  nodeInfoApp.get("/v2/locations/:owner", (request, response) => {
+    if (request.params.owner.toLowerCase() === registryOwnerKeyV2(subject).toLowerCase()) response.json({ record });
+    else response.status(404).json({ error: "location record not found" });
+  });
+  nodeInfoApp.get("/v1/locations/:owner", (_request, response) => { response.status(404).json({ error: "location record not found" }); });
   nodeInfoServer = await new Promise<Server>((resolve) => {
     const listener = nodeInfoApp.listen(0, "127.0.0.1", () => resolve(listener));
   });
   const address = nodeInfoServer.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP address");
   nodeInfoHost = `http://127.0.0.1:${address.port}`;
+  record = await signLocationRecordV2({
+    version: 2, subject, nodes: [{ did: NODE_DID, url: nodeInfoHost }],
+    spaces: [{ space: makeSpaceId(account.address, 1, "applications").toLowerCase(), nodes: [{ did: NODE_DID, mode: "read-write" }] }],
+    encryptionNode: NODE_DID, updated_at: new Date().toISOString(), sequence: 1,
+  }, { type: "did:pkh", signMessage: (message) => account.signMessage({ message }) });
 });
 
 afterAll(async () => {
@@ -116,6 +132,9 @@ async function signWithWebSdk(origin: string, nonce: string, claimedDomain?: str
   const tcw = new TinyCloudWeb({
     provider,
     tinycloudHosts: [nodeInfoHost],
+    tinycloudRegistryUrl: nodeInfoHost,
+    registryCacheStore: createInMemoryRegistryCacheStore(),
+    registrySequenceStore: createInMemoryRegistrySequenceStore(),
     autoCreateSpace: true,
     autoBootstrapAccount: false,
     persistSession: false,
