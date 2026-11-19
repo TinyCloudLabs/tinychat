@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
 import { feedCardSchema, type FeedCard } from "@tinycloud/sdk-services/feed";
 import { CARD_MD_DEFAULT, CARD_MD_EXAMPLES } from "./cardMdDefault";
+import { cardMdVersion } from "./cardMd";
 import { cardUnshown } from "./unshownCard";
 import { briefOf } from "./brief";
+
+// The CLI bundles this same text, marked "default", for an agent whose owner has no card.md yet, and pins the same
+// version in its own test. A change to the default text moves this literal here and in the CLI.
+test("the default text's version is the one the CLI bundles", () => {
+  expect(cardMdVersion(CARD_MD_DEFAULT)).toBe("ce089aab8391");
+});
 
 /** The JSON blocks exactly as an agent reads them in the default text. */
 const blocks = [...CARD_MD_DEFAULT.matchAll(/```json\n([\s\S]*?)\n```/g)].map((match) => JSON.parse(match[1]!) as Record<string, unknown>);

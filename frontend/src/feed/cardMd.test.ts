@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import type { FeedDatabase } from "@tinycloud/sdk-services/feed";
-import { cardMdAgents, cardMdVersion, deliverCardMd, readCardMd, saveCardMd, seedCardMd } from "./cardMd";
+import { CARD_MD_RESOURCE, cardMdAgents, cardMdVersion, deliverCardMd, readCardMd, saveCardMd, seedCardMd, syncCardMd } from "./cardMd";
+import { HOME_FEED_RESOURCE } from "./feedStore";
 import { CARD_MD_DEFAULT } from "./cardMdDefault";
+import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 /** A FeedDatabase over a real in-memory SQLite, answering in the node's shape (columns plus row arrays). */
 function sqliteFeedDatabase(): FeedDatabase {
@@ -135,3 +137,27 @@ test("one agent's failed write doesn't stop the others", async () => {
   expect(await readCardMd(database("xyz.tinycloud.tinychat/feed/feed_responses_a"))).toEqual(record);
   expect(await readCardMd(database("xyz.tinycloud.tinychat/feed/feed_responses_d"))).toEqual(record);
 });
+
+/** A signed-in session whose SQL databases are in-memory SQLite, one per resource, as the node keeps them. */
+function sqliteSession(space: string, databases: Map<string, FeedDatabase>): TinyCloudWeb {
+  const db = (resource: string) => { if (!databases.has(resource)) databases.set(resource, sqliteFeedDatabase()); return databases.get(resource)!; };
+  return { spaceId: space, did: `did:pkh:eip155:1:${space}`, sql: { db } } as unknown as TinyCloudWeb;
+}
+
+// `feed connect` runs outside the Feed (the owner's CLI): it makes the agent's response database and registry row, and
+// writes no card.md. The agent must have it the next time the Feed opens, whether or not the owner ever saved one.
+for (const owner of [{ saved: "Use numbered steps." }, { saved: undefined }]) {
+  test(`an agent connected while the Feed was closed has card.md after the Feed opens (${owner.saved === undefined ? "default, never saved" : "owner's saved copy"})`, async () => {
+    const databases = new Map<string, FeedDatabase>();
+    const space = `space-connect-${owner.saved === undefined ? "default" : "saved"}`;
+    const tcw = sqliteSession(space, databases);
+    if (owner.saved !== undefined) await saveCardMd(tcw.sql.db(CARD_MD_RESOURCE) as FeedDatabase, owner.saved, at);
+    databases.set(HOME_FEED_RESOURCE, await registryOf([agentRow("late")]));
+    const agentReads = tcw.sql.db("xyz.tinycloud.tinychat/feed/feed_responses_late") as FeedDatabase;
+    await expect(readCardMd(agentReads)).rejects.toThrow("no such table: card_md");
+
+    expect(await syncCardMd(tcw)).toEqual([{ sourceId: "late", ok: true }]);
+    const expected = owner.saved ?? CARD_MD_DEFAULT;
+    expect(await readCardMd(agentReads)).toMatchObject({ text: expected, version: cardMdVersion(expected) });
+  });
+}
