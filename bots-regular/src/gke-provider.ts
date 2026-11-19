@@ -3,7 +3,9 @@
 
 import { readFile } from "node:fs/promises";
 import { GkeSandboxes, KubernetesApi, type SandboxResources } from "@getenergy/gke-sandboxes";
-import type { ExecResult, SandboxProvider } from "./provider";
+import { SandboxPolicy, sandboxPolicySpec } from "./egress-policy";
+import { BRIDGE_PORT } from "./launcher";
+import { type ExecResult, SANDBOX_ID, type SandboxProvider, type SandboxUse } from "./provider";
 
 /** Where the bridge lives in the sandbox image (Dockerfile target `sandbox`). */
 export const BRIDGE_SCRIPT = "/opt/bridge/bridge.ts";
@@ -20,6 +22,9 @@ export interface GkeProviderOptions {
   image: string;
   /** What each sandbox reserves on its machine and may use at most (config.ts). */
   resources: SandboxResources;
+  /** This service's namespace and the gateway container's port: all that the sandbox network policy lets out. */
+  serviceNamespace: string;
+  gatewayPort: number;
 }
 
 /** Inside the cluster: the service account token the kubelet keeps current, read for every call as it rotates. */
@@ -28,11 +33,15 @@ export const inClusterToken = async () =>
 
 export class GkeProvider implements SandboxProvider {
   readonly #sandboxes: GkeSandboxes;
+  /** The sandbox namespace's network policy, checked before every start. */
+  readonly policy: SandboxPolicy;
   /** The `touch` that `acquire` returned, per sandbox; the library offers no other. */
   readonly #touches = new Map<string, () => Promise<void>>();
 
   constructor(options: GkeProviderOptions) {
-    this.#sandboxes = new GkeSandboxes(new KubernetesApi(options.apiUrl, options.token), {
+    const api = new KubernetesApi(options.apiUrl, options.token);
+    this.policy = new SandboxPolicy(api, options.namespace, sandboxPolicySpec(options.serviceNamespace, options.gatewayPort, BRIDGE_PORT));
+    this.#sandboxes = new GkeSandboxes(api, {
       namespace: options.namespace,
       serviceAccount: options.serviceAccount,
       image: options.image,
@@ -56,6 +65,7 @@ export class GkeProvider implements SandboxProvider {
   }
 
   async acquire(id: string, signal: AbortSignal): Promise<void> {
+    await this.policy.ensure();
     const { touch } = await this.#sandboxes.acquire(id, signal);
     this.#touches.set(id, touch);
   }
@@ -81,5 +91,19 @@ export class GkeProvider implements SandboxProvider {
   async destroy(id: string): Promise<void> {
     this.#touches.delete(id);
     await this.#sandboxes.delete(id);
+  }
+
+  /** Last used: the newest of the pod's last touch, the newest snapshot and the sandbox's creation. */
+  async list(): Promise<SandboxUse[]> {
+    return (await this.#sandboxes.list({}))
+      .filter(record => SANDBOX_ID.test(record.name))
+      .map(record => ({
+        id: record.name,
+        lastUsedMs: Math.max(
+          record.createdMs || 0,
+          record.sleptMs ?? 0,
+          Number(record.pod?.metadata.annotations?.["getenergy.com/acquired-ms"]) || 0,
+        ),
+      }));
   }
 }

@@ -5,8 +5,9 @@ name: Deploy regular bots runtime to GKE (draft)
 #   gh workflow run deploy-bots-regular-gke.yml --ref main -f ref=<full main SHA>
 # It signs in to Google Cloud through workload identity federation (no key), builds and pushes the service image and
 # the sandbox image to Artifact Registry, writes both digests into bots-regular/deploy/bots-regular.yaml and applies
-# it. It reads no secret: the cluster Secret "bots-regular" is created by hand (bots-regular/README.md, "Deploying").
-# Configuration lives in the regular-bots environment's variables.
+# it. Then it scales the library's sandbox-headroom Deployment to 0, lists who may create pods in the sandboxes
+# namespace, and runs the cluster check. It reads no secret: the cluster Secret "bots-regular" is created by hand
+# (bots-regular/README.md, "Deploying"). Configuration lives in the regular-bots environment's variables.
 
 on:
   workflow_dispatch:
@@ -115,6 +116,14 @@ jobs:
           project_id: ${{ vars.BOTS_REGULAR_GCP_PROJECT }}
           use_dns_based_endpoint: true
 
+      - name: Scale the library's headroom pod to 0
+        run: |
+          set -euo pipefail
+          # A re-apply of the library's manifests brings it back; every deploy sets it to 0 again.
+          if kubectl get deployment sandbox-headroom -n sandboxes -o name; then
+            kubectl scale deployment sandbox-headroom -n sandboxes --replicas=0
+          fi
+
       - name: Apply the manifests with both digests
         env:
           BOTS_REGULAR_IMAGE: ${{ env.REGISTRY }}/bots-regular@${{ steps.service.outputs.digest }}
@@ -131,3 +140,27 @@ jobs:
             echo "- Service: \`$BOTS_REGULAR_IMAGE\`"
             echo "- Sandbox: \`$BOTS_REGULAR_SANDBOX_IMAGE\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Who may create pods in the sandboxes namespace
+        run: |
+          set -euo pipefail
+          echo "### Pod creators in sandboxes" >> "$GITHUB_STEP_SUMMARY"
+          { kubectl get roles,rolebindings -n sandboxes -o json; kubectl get clusterroles,clusterrolebindings -o json; } |
+            kubectl exec -i -n bots-regular deploy/bots-regular -c service -- bun scripts/pod-creators.ts |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cluster check
+        env:
+          CHECK_DENIED_URLS: ${{ vars.BOTS_REGULAR_CHECK_DENIED_URLS }}
+        run: |
+          set -uo pipefail
+          kubectl exec -n bots-regular deploy/bots-regular -c service -- \
+            env BOTS_REGULAR_REAL_CHECK=1 BOTS_REGULAR_CHECK_DENIED_URLS="$CHECK_DENIED_URLS" \
+            bun scripts/real-cluster-check.ts > "$RUNNER_TEMP/check.json"
+          status=$?
+          {
+            echo "### Cluster check"
+            jq -r '.steps[] | "- \(if .ok then "ok" else "FAIL" end) \(.name): \(.seen)"' "$RUNNER_TEMP/check.json"
+            jq -r '"- error: \(.error // "none")"' "$RUNNER_TEMP/check.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

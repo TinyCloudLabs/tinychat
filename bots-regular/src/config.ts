@@ -1,6 +1,6 @@
 // Environment for the regular runtime service. The model key is read by the gateway container (gateway-main.ts).
 
-import type { SandboxResources } from "@getenergy/gke-sandboxes";
+import { DEFAULT_RESOURCES, type SandboxResources } from "@getenergy/gke-sandboxes";
 
 type Env = Record<string, string | undefined>;
 
@@ -33,26 +33,36 @@ function quantity(env: Env, name: string, fallback: string): string {
 
 /**
  * What each sandbox reserves on its machine (requests) and may use at most (limits). The scheduler places sandboxes by
- * their requests, so a machine holds about its allocatable memory divided by the memory request. Defaults suit one
- * small machine (2 vCPU, 8 GB).
+ * their requests. Defaults are the library's own sizes.
  */
 function resources(env: Env): SandboxResources {
+  const { requests, limits } = DEFAULT_RESOURCES;
   return {
     requests: {
-      cpu: quantity(env, "BOTS_REGULAR_SANDBOX_CPU_REQUEST", "250m"),
-      memory: quantity(env, "BOTS_REGULAR_SANDBOX_MEMORY_REQUEST", "1Gi"),
-      "ephemeral-storage": quantity(env, "BOTS_REGULAR_SANDBOX_DISK_REQUEST", "2Gi"),
+      cpu: quantity(env, "BOTS_REGULAR_SANDBOX_CPU_REQUEST", requests.cpu),
+      memory: quantity(env, "BOTS_REGULAR_SANDBOX_MEMORY_REQUEST", requests.memory),
+      "ephemeral-storage": quantity(env, "BOTS_REGULAR_SANDBOX_DISK_REQUEST", requests["ephemeral-storage"]),
     },
     limits: {
-      cpu: quantity(env, "BOTS_REGULAR_SANDBOX_CPU_LIMIT", "1"),
-      memory: quantity(env, "BOTS_REGULAR_SANDBOX_MEMORY_LIMIT", "2Gi"),
-      "ephemeral-storage": quantity(env, "BOTS_REGULAR_SANDBOX_DISK_LIMIT", "8Gi"),
+      cpu: quantity(env, "BOTS_REGULAR_SANDBOX_CPU_LIMIT", limits.cpu),
+      memory: quantity(env, "BOTS_REGULAR_SANDBOX_MEMORY_LIMIT", limits.memory),
+      "ephemeral-storage": quantity(env, "BOTS_REGULAR_SANDBOX_DISK_LIMIT", limits["ephemeral-storage"]),
     },
   };
 }
 
 export type ProviderConfig =
-  | { kind: "gke"; apiUrl: string; namespace: string; serviceAccount: string; image: string; resources: SandboxResources }
+  | {
+    kind: "gke";
+    apiUrl: string;
+    namespace: string;
+    serviceAccount: string;
+    image: string;
+    resources: SandboxResources;
+    /** Where sandboxes may send: this service's namespace, and the gateway container's port in its pod. */
+    serviceNamespace: string;
+    gatewayPort: number;
+  }
   /** Bridges as processes on this machine with a stand-in agent: tests and local runs. */
   | { kind: "local"; root: string; agent: string[] };
 
@@ -70,6 +80,8 @@ export interface RegularConfig {
   turnTimeoutMs: number;
   maxTurnBytes: number;
   retentionDays: number;
+  /** A sandbox not used for this long is deleted with its snapshots. At least the retention period. */
+  sandboxTtlMs: number;
   startTimeoutMs: number;
   touchMs: number;
   /** The gateway container's control socket. */
@@ -92,6 +104,8 @@ function provider(env: Env): ProviderConfig {
       serviceAccount: env.BOTS_REGULAR_SANDBOX_SERVICE_ACCOUNT?.trim() || "sandbox",
       image,
       resources: resources(env),
+      serviceNamespace: env.BOTS_REGULAR_SERVICE_NAMESPACE?.trim() || "bots-regular",
+      gatewayPort: int(env, "BOTS_REGULAR_GATEWAY_PORT", 8081),
     };
   }
   if (kind === "local") {
@@ -110,6 +124,11 @@ export function regularConfig(env: Env): RegularConfig {
   if (!/^http:\/\/[a-z0-9.-]+(:\d+)?$/.test(gatewayOrigin)) throw new Error("BOTS_REGULAR_GATEWAY_ORIGIN must be http://<host>[:port]");
   const policy = env.BOTS_UNARCHIVED_HISTORY_POLICY ?? "notice-then-expiry-30-days";
   if (policy !== "notice-then-expiry-30-days") throw new Error("BOTS_UNARCHIVED_HISTORY_POLICY must be notice-then-expiry-30-days");
+  const retentionDays = int(env, "BOTS_RETENTION_DAYS", 30);
+  const sandboxTtlMs = int(env, "BOTS_REGULAR_SANDBOX_TTL_HOURS", (retentionDays + 1) * 24) * 60 * 60_000;
+  if (sandboxTtlMs < retentionDays * 24 * 60 * 60_000) {
+    throw new Error("BOTS_REGULAR_SANDBOX_TTL_HOURS must be at least BOTS_RETENTION_DAYS in hours");
+  }
   return {
     port: int(env, "PORT", 8080),
     serviceSecret,
@@ -118,10 +137,11 @@ export function regularConfig(env: Env): RegularConfig {
     idleMs: int(env, "BOTS_IDLE_MS", 5 * 60_000, 1000),
     dataRoot: env.BOTS_DATA_ROOT ?? "/data/bots",
     runRoot: env.BOTS_RUN_ROOT ?? "/run/bots",
-    maxRunning: int(env, "BOTS_MAX_RUNNING", 4),
+    maxRunning: int(env, "BOTS_MAX_RUNNING", 8),
     turnTimeoutMs: int(env, "BOTS_TURN_TIMEOUT_MS", 5 * 60_000, 1000),
     maxTurnBytes: int(env, "BOTS_MAX_TURN_BYTES", 256 * 1024, 1024),
-    retentionDays: int(env, "BOTS_RETENTION_DAYS", 30),
+    retentionDays,
+    sandboxTtlMs,
     startTimeoutMs: int(env, "BOTS_REGULAR_START_TIMEOUT_MS", 3 * 60_000, 1000),
     touchMs: int(env, "BOTS_REGULAR_TOUCH_MS", 60_000, 100),
     gatewayControlSocket: env.BOTS_REGULAR_GATEWAY_CONTROL_SOCKET ?? "/run/gateway/control.sock",

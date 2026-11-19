@@ -9,13 +9,13 @@ const BASE = {
 };
 
 describe("sandbox sizing", () => {
-  test("defaults fit one small machine, and every size comes from the environment", () => {
+  test("defaults are the library's sizes and the staging cap, and every size comes from the environment", () => {
     const small = regularConfig(BASE);
-    expect(small.maxRunning).toBe(4);
+    expect(small.maxRunning).toBe(8);
     expect(small.provider).toMatchObject({
       resources: {
-        requests: { cpu: "250m", memory: "1Gi", "ephemeral-storage": "2Gi" },
-        limits: { cpu: "1", memory: "2Gi", "ephemeral-storage": "8Gi" },
+        requests: { cpu: "250m", memory: "1Gi", "ephemeral-storage": "4Gi" },
+        limits: { cpu: "2", memory: "4Gi", "ephemeral-storage": "20Gi" },
       },
     });
 
@@ -44,5 +44,13 @@ describe("sandbox sizing", () => {
         "BOTS_REGULAR_SANDBOX_MEMORY_LIMIT must be a Kubernetes quantity",
       );
     }
+  });
+
+  test("the sandbox TTL defaults to a day past retention and may not be shorter than retention", () => {
+    expect(regularConfig(BASE).sandboxTtlMs).toBe(31 * 24 * 60 * 60_000);
+    expect(regularConfig({ ...BASE, BOTS_RETENTION_DAYS: "2", BOTS_REGULAR_SANDBOX_TTL_HOURS: "48" }).sandboxTtlMs).toBe(48 * 60 * 60_000);
+    expect(() => regularConfig({ ...BASE, BOTS_RETENTION_DAYS: "2", BOTS_REGULAR_SANDBOX_TTL_HOURS: "47" })).toThrow(
+      "BOTS_REGULAR_SANDBOX_TTL_HOURS must be at least BOTS_RETENTION_DAYS in hours",
+    );
   });
 });

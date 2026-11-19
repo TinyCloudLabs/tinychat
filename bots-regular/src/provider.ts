@@ -15,6 +15,12 @@ export interface ExecResult {
   output: string;
 }
 
+/** A bot sandbox the host holds, awake or asleep, and when it was last used: touched, put to sleep, or created. */
+export interface SandboxUse {
+  id: string;
+  lastUsedMs: number;
+}
+
 /**
  * What the service needs from a sandbox host. The real one is gke-sandboxes on Google Cloud (gke-provider.ts); tests
  * and local runs use LocalProvider. Every method takes a sandbox id.
@@ -37,4 +43,6 @@ export interface SandboxProvider {
   sleep(id: string): Promise<void>;
   /** Deletes the sandbox, awake or asleep, and every snapshot of it. */
   destroy(id: string): Promise<void>;
+  /** Every bot sandbox (id matching SANDBOX_ID) the host holds, awake or asleep. */
+  list(): Promise<SandboxUse[]>;
 }

@@ -2,10 +2,11 @@
 //
 //   kubectl exec -n bots-regular deploy/bots-regular -c service -- env BOTS_REGULAR_REAL_CHECK=1 bun scripts/real-cluster-check.ts
 //
-// It starts one bot under a random owner, sends it two messages, calls its bridge and two addresses from its sandbox,
-// puts it to sleep, wakes it, and deletes it. With BOTS_REGULAR_MEASURE_FIT_MAX=<n> it then starts up to n more bots,
-// one at a time, until one does not start, and deletes them. Each step prints one line to stderr. stdout gets one JSON
-// object: the steps, times, memory per sandbox and how many bots were awake at once.
+// It writes the sandbox network policy, starts one bot under a random owner, starts a second bot while the machine is
+// up, sends messages, calls the bridge and a list of addresses from the sandbox, puts the bot to sleep, wakes it,
+// deletes it, and starts a sandbox with the same id again. With BOTS_REGULAR_MEASURE_FIT_MAX=<n> it then starts up to n
+// more bots, one at a time, until one does not start, and deletes them. Each step prints one line to stderr. stdout
+// gets one JSON object: the steps, times, memory per sandbox and how many bots were awake at once.
 
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -28,6 +29,8 @@ const cfg = regularConfig(process.env);
 if (cfg.provider.kind !== "gke") throw new Error("BOTS_REGULAR_PROVIDER must be gke for the real check");
 const fitMax = Number(process.env.BOTS_REGULAR_MEASURE_FIT_MAX ?? 0);
 if (!Number.isSafeInteger(fitMax) || fitMax < 0) throw new Error("BOTS_REGULAR_MEASURE_FIT_MAX must be an integer >= 0");
+/** More addresses the sandbox must not reach, comma-separated: the cluster's public control plane endpoint, say. */
+const extraDenied = (process.env.BOTS_REGULAR_CHECK_DENIED_URLS ?? "").split(",").map(url => url.trim()).filter(Boolean);
 
 /** GkeProvider, recording how long each sandbox's latest acquire took. */
 class TimedProvider extends GkeProvider {
@@ -51,12 +54,13 @@ const bots = new BotManager(
   }),
   { dataRoot: join(root, "data"), runRoot: join(root, "run"), egressRoot: join(root, "run", "egress") },
   { idleMs: 10 * 60_000, turnTimeoutMs: cfg.turnTimeoutMs, maxTurnBytes: cfg.maxTurnBytes },
-  1 + fitMax,
+  2 + fitMax,
 );
 const randomOwner = () => `did:pkh:eip155:1:0x${randomBytes(20).toString("hex")}`;
 const bot = bots.forOwner(randomOwner());
 const id = sandboxIdFor(bot.layout.botId);
-const fitBots: Bot[] = [];
+/** The second bot, started while the first is awake, and the bots of the fit measurement. */
+const otherBots: Bot[] = [];
 
 interface Turn { end: string; text: string; first_reply_ms: number | null; total_ms: number }
 interface Memory { usage_bytes: number; working_set_bytes: number }
@@ -69,6 +73,9 @@ const result: {
   resources: typeof cfg.provider.resources;
   max_running: number;
   steps: { name: string; ok: boolean; seen: string }[];
+  /** The run's first sandbox: includes adding a machine when the sandbox pool was at zero. */
+  first_start?: { acquire_ms: number | null; turn: Turn };
+  /** A second new sandbox while the first is awake, so its machine is up. */
   cold_start?: { acquire_ms: number | null; turn: Turn };
   warm_turn?: Turn;
   memory?: { idle: Memory; turn_peak: Memory | null; turn_samples: number };
@@ -111,6 +118,12 @@ async function inSandbox(script: string): Promise<string> {
   return result.output.trim();
 }
 
+/** Fetches `url` from the sandbox: "reached <status>", or "blocked" when no answer comes within 8 s. */
+function fetchFromSandbox(url: string, init = ""): Promise<string> {
+  const options = `{signal:AbortSignal.timeout(8000),redirect:'follow',tls:{rejectUnauthorized:false}${init}}`;
+  return inSandbox(`fetch(${JSON.stringify(url)},${options}).then(r=>console.log('reached '+r.status),()=>console.log('blocked'))`);
+}
+
 /** The sandbox's memory use from its cgroup: all of it, and without inactive file cache (as the kubelet counts it). */
 async function memory(): Promise<Memory> {
   const { output } = await provider.exec(
@@ -129,9 +142,19 @@ async function memory(): Promise<Memory> {
 
 try {
   console.error(`sandbox ${id}, started ${result.started_at}`);
+  await provider.policy.check();
+  step("sandbox network policy", true, "written and read back");
+
   const first = await send(bot, "Reply with exactly one word: ok");
-  result.cold_start = { acquire_ms: provider.acquireMs.get(id) ?? null, turn: first };
+  result.first_start = { acquire_ms: provider.acquireMs.get(id) ?? null, turn: first };
   step("start a bot and get a reply", first.end.startsWith("done"), `${first.end}, reply ${JSON.stringify(first.text)}`);
+
+  const coldBot = bots.forOwner(randomOwner());
+  otherBots.push(coldBot);
+  const cold = await send(coldBot, "Reply with exactly one word: ok");
+  result.cold_start = { acquire_ms: provider.acquireMs.get(sandboxIdFor(coldBot.layout.botId)) ?? null, turn: cold };
+  step("start a second bot while the machine is up", cold.end.startsWith("done"), `${cold.end}, ${cold.total_ms} ms`);
+  await bots.deleteWorkingState(coldBot.layout.botId, "real_check");
 
   const idle = await memory();
   let peak: Memory | null = null;
@@ -154,11 +177,28 @@ try {
   const wrongToken = (await fetch(`${endpoint}/rpc`, { headers: { authorization: `Bearer ${randomBytes(32).toString("hex")}` } })).status;
   step("bridge without the launch token", noToken === 401 && wrongToken === 401, `no token ${noToken}, another token ${wrongToken}`);
 
-  const internet = await inSandbox("fetch('https://example.com',{signal:AbortSignal.timeout(8000)}).then(r=>console.log('reached '+r.status),()=>console.log('blocked'))");
-  step("fetch https://example.com from the sandbox", internet === "blocked", internet);
+  const denied: [string, string, string?][] = [
+    ["metadata server", "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", ",headers:{'Metadata-Flavor':'Google'}"],
+    ["metadata server by name", "http://metadata.google.internal/computeMetadata/v1/", ",headers:{'Metadata-Flavor':'Google'}"],
+    ["metadata redirect address", "http://169.254.169.252:988/computeMetadata/v1/", ",headers:{'Metadata-Flavor':'Google'}"],
+    ["Kubernetes API by name", "https://kubernetes.default.svc/version"],
+    ["Kubernetes API by address", `https://${process.env.KUBERNETES_SERVICE_HOST}:${process.env.KUBERNETES_SERVICE_PORT}/version`],
+    ["internet", "https://example.com"],
+    ...extraDenied.map((url): [string, string] => ["listed address", url]),
+  ];
+  for (const [name, url, init] of denied) {
+    const seen = await fetchFromSandbox(url, init);
+    step(`${name} from the sandbox (${url})`, seen === "blocked", seen);
+  }
+  const gatewayHost = new URL(cfg.gatewayOrigin).hostname;
+  const dns = await inSandbox(`require('node:dns').promises.lookup(${JSON.stringify(gatewayHost)}).then(a=>console.log('resolved'),e=>console.log('failed '+e.code))`);
+  step("DNS from the sandbox", dns === "resolved", `${gatewayHost} ${dns}`);
   const otherBot = randomBytes(32).toString("hex");
-  const gatewaySeen = await inSandbox(`fetch('${cfg.gatewayOrigin}/bots/${otherBot}/v1/models',{signal:AbortSignal.timeout(8000)}).then(r=>console.log('status '+r.status),()=>console.log('blocked'))`);
-  step("gateway, another bot's path, from the sandbox", gatewaySeen === "status 403", gatewaySeen);
+  const gatewaySeen = await fetchFromSandbox(`${cfg.gatewayOrigin}/bots/${otherBot}/v1/models`);
+  step("gateway from the sandbox, another bot's path", gatewaySeen === "reached 403", gatewaySeen);
+
+  const marker = "$HOME/real-check-marker";
+  await provider.exec(id, `echo kept > ${marker}`, {}, 15);
 
   const sleepStarted = Date.now();
   const stopped = await bot.stop();
@@ -168,17 +208,24 @@ try {
   const second = await send(bot, "Reply with exactly one word: again");
   result.wake = { acquire_ms: provider.acquireMs.get(id) ?? null, turn: second };
   const listed = await bot.list();
-  step("wake", second.end.startsWith("done") && listed.length === 6, `${second.end}, ${listed.length} messages listed after waking`);
+  const kept = (await provider.exec(id, `cat ${marker} 2>/dev/null || echo missing`, {}, 15)).output.trim();
+  step("wake", second.end.startsWith("done") && listed.length === 6 && kept === "kept",
+    `${second.end}, ${listed.length} messages listed after waking, file ${kept}`);
 
   const deleted = await bots.deleteWorkingState(bot.layout.botId, "real_check");
   step("delete", deleted === undefined, deleted ?? "deleted");
+
+  await provider.acquire(id, AbortSignal.timeout(cfg.startTimeoutMs));
+  const left = (await provider.exec(id, `cat ${marker} 2>/dev/null || echo missing`, {}, 15)).output.trim();
+  await provider.destroy(id);
+  step("a sandbox made again with the same id has none of the old files", left === "missing", `file ${left}`);
 
   if (fitMax > 0) {
     const fit = { tried: 0, awake_at_once: 0, acquire_ms: [] as number[], first_refusal: null as string | null };
     result.fit = fit;
     while (fit.tried < fitMax) {
       const next = bots.forOwner(randomOwner());
-      fitBots.push(next);
+      otherBots.push(next);
       fit.tried++;
       const turn = await send(next, "Reply with exactly one word: ok");
       if (!turn.end.startsWith("done")) {
@@ -198,7 +245,7 @@ try {
   process.exitCode = 1;
 } finally {
   await bots.stopAll();
-  for (const target of [bot, ...fitBots]) {
+  for (const target of [bot, ...otherBots]) {
     await bots.deleteWorkingState(target.layout.botId, "real_check").catch(() => {});
     await provider.destroy(sandboxIdFor(target.layout.botId)).catch(() => {});
   }

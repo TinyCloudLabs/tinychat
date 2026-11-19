@@ -28,6 +28,7 @@ export class RecordingProvider implements SandboxProvider {
   }
   endpoint(id: string, port: number) { return this.local.endpoint(id, port); }
   touch(id: string) { return this.local.touch(id); }
+  list() { return this.local.list(); }
   async sleep(id: string) {
     if (this.failSleep) throw new Error("sleep refused");
     await this.local.sleep(id);

@@ -1,11 +1,11 @@
 // A sandbox host on this machine, for tests and local runs: each sandbox is a bridge process on loopback with its own
 // home directory as its files. Sleeping copies those files to a snapshot named by the sandbox id and removes them.
 
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { BRIDGE_PORT } from "./launcher";
-import { type ExecResult, SANDBOX_ID, type SandboxProvider } from "./provider";
+import { type ExecResult, SANDBOX_ID, type SandboxProvider, type SandboxUse } from "./provider";
 
 const BRIDGE = join(import.meta.dir, "..", "sandbox", "bridge.ts");
 
@@ -147,6 +147,15 @@ export class LocalProvider implements SandboxProvider {
     for (const [id, running] of [...this.#running]) if (now - running.touchedAt >= idleMs) await this.sleep(id);
   }
 
+  /** What a reclaimed machine does to an awake sandbox: its bridge and files are gone; its snapshots stay. */
+  async lose(id: string): Promise<void> {
+    const running = this.#running.get(id);
+    this.#running.delete(id);
+    running?.process.kill("SIGKILL");
+    await running?.process.exited;
+    rmSync(this.filesOf(id), { recursive: true, force: true });
+  }
+
   async destroy(id: string): Promise<void> {
     this.#record("destroy", id);
     await this.#sleeping.get(id)?.catch(() => {});
@@ -156,6 +165,20 @@ export class LocalProvider implements SandboxProvider {
     await running?.process.exited;
     rmSync(this.filesOf(id), { recursive: true, force: true });
     rmSync(this.snapshotOf(id), { recursive: true, force: true });
+  }
+
+  /** Awake sandboxes were last used when last touched; asleep ones when their snapshot was written (its mtime). */
+  async list(): Promise<SandboxUse[]> {
+    const found = new Map<string, number>();
+    for (const kind of ["snapshots", "sandboxes"]) {
+      const dir = join(this.#root, kind);
+      if (!existsSync(dir)) continue;
+      for (const id of readdirSync(dir)) {
+        if (SANDBOX_ID.test(id)) found.set(id, Math.max(found.get(id) ?? 0, statSync(join(dir, id)).mtimeMs));
+      }
+    }
+    for (const [id, running] of this.#running) found.set(id, running.touchedAt);
+    return [...found].map(([id, lastUsedMs]) => ({ id, lastUsedMs }));
   }
 
   /** Ends every bridge; files and snapshots stay. */

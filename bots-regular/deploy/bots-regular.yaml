@@ -248,50 +248,32 @@ spec:
         - protocol: TCP
           port: 8080
 ---
-# Network rules for sandbox pods. Takes the place of the library's policy with the same name.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
+# The service writes the network policy for sandbox pods itself (src/egress-policy.ts), in place of the library's
+# policy with the same name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
 metadata:
   namespace: sandboxes
-  name: sandboxes
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/managed-by: gke-sandboxes
-  policyTypes: [Ingress, Egress]
-  ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: bots-regular
-          podSelector:
-            matchLabels:
-              app: bots-regular
-      ports:
-        - protocol: TCP
-          port: 7070
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchExpressions:
-              - key: k8s-app
-                operator: In
-                values: [node-local-dns, kube-dns]
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: bots-regular
-          podSelector:
-            matchLabels:
-              app: bots-regular
-      ports:
-        - protocol: TCP
-          port: 8081
+  name: bots-regular-sandbox-policy
+rules:
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [sandboxes]
+    verbs: [get, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: sandboxes
+  name: bots-regular-sandbox-policy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bots-regular-sandbox-policy
+subjects:
+  - kind: ServiceAccount
+    namespace: bots-regular
+    name: bots-regular
