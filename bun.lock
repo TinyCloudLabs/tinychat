@@ -191,6 +191,7 @@
   },
   "patchedDependencies": {
     "@openkey/sdk-capacitor@0.2.0-beta.0": "patches/@openkey%2Fsdk-capacitor@0.2.0-beta.0.patch",
+    "@capacitor/browser@8.0.5": "patches/@capacitor%2Fbrowser@8.0.5.patch",
   },
   "overrides": {
     "@tinycloud/node-sdk": "3.13.0-beta.3",

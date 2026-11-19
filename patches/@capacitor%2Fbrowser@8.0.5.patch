@@ -1,0 +1,145 @@
+diff --git a/android/src/main/java/com/capacitorjs/plugins/browser/Browser.java b/android/src/main/java/com/capacitorjs/plugins/browser/Browser.java
+index 99626d7133a3d4d3cb29efae7fc195083ccf3944..aa7b615e8c9308a2adde4f5755810c4b10d34cff 100644
+--- a/android/src/main/java/com/capacitorjs/plugins/browser/Browser.java
++++ b/android/src/main/java/com/capacitorjs/plugins/browser/Browser.java
+@@ -111,6 +111,18 @@ public class Browser {
+      * @param toolbarColor
+      */
+     public void open(Uri url, @Nullable Integer toolbarColor) {
++        open(url, toolbarColor, false);
++    }
++
++    /**
++     * Open the browser to the specified URL with the specified toolbar color, as a sheet if asked.
++     * @param url
++     * @param toolbarColor
++     * @param sheet a partial Custom Tab: a card at 90% of the screen height that rises over the app, can be dragged to
++     *     full height or down to close. A browser without partial Custom Tabs (another browser, Chrome before 107, or no
++     *     session bound yet) ignores the height and opens full screen.
++     */
++    public void open(Uri url, @Nullable Integer toolbarColor, boolean sheet) {
+         CustomTabsIntent.Builder builder = new CustomTabsIntent.Builder(getCustomTabsSession());
+ 
+         builder.setShareState(SHARE_STATE_ON);
+@@ -120,6 +132,15 @@ public class Browser {
+             builder.setDefaultColorSchemeParams(params);
+         }
+ 
++        if (sheet) {
++            int screenHeight = context.getResources().getDisplayMetrics().heightPixels;
++            builder.setInitialActivityHeightPx((int) (screenHeight * 0.9f), CustomTabsIntent.ACTIVITY_HEIGHT_ADJUSTABLE);
++            builder.setToolbarCornerRadiusDp(16);
++            // Above the card is this plugin's own translucent launcher, not the app: a tap there would reach the
++            // launcher (and, before Android 14, its second resume finishes it under the open tab).
++            builder.setBackgroundInteractionEnabled(false);
++        }
++
+         CustomTabsIntent tabsIntent = builder.build();
+         tabsIntent.intent.putExtra(Intent.EXTRA_REFERRER, Uri.parse(Intent.URI_ANDROID_APP_SCHEME + "//" + context.getPackageName()));
+ 
+diff --git a/android/src/main/java/com/capacitorjs/plugins/browser/BrowserControllerActivity.java b/android/src/main/java/com/capacitorjs/plugins/browser/BrowserControllerActivity.java
+index 578fde6e1030401f3cdbdf835ebd183d26b367b4..671c98e7f09271e7018b4c9dbaba6777cf8fc66d 100644
+--- a/android/src/main/java/com/capacitorjs/plugins/browser/BrowserControllerActivity.java
++++ b/android/src/main/java/com/capacitorjs/plugins/browser/BrowserControllerActivity.java
+@@ -54,10 +54,10 @@ public class BrowserControllerActivity extends ComponentActivity {
+         }
+     }
+ 
+-    public void open(Browser implementation, Uri url, Integer toolbarColor) {
++    public void open(Browser implementation, Uri url, Integer toolbarColor, boolean sheet) {
+         this.implementation = implementation;
+         implementation.setCustomTabLauncher(customTabLauncher);
+-        implementation.open(url, toolbarColor);
++        implementation.open(url, toolbarColor, sheet);
+     }
+ 
+     @Override
+diff --git a/android/src/main/java/com/capacitorjs/plugins/browser/BrowserPlugin.java b/android/src/main/java/com/capacitorjs/plugins/browser/BrowserPlugin.java
+index 639bfa0c3526c7ecea774dc39e9ab2e12f6f9d9b..b1f23b94d367e057cc75b7efef91cc75524d5830 100644
+--- a/android/src/main/java/com/capacitorjs/plugins/browser/BrowserPlugin.java
++++ b/android/src/main/java/com/capacitorjs/plugins/browser/BrowserPlugin.java
+@@ -59,6 +59,9 @@ public class BrowserPlugin extends Plugin {
+             Logger.error(getLogTag(), "Invalid color provided for toolbarColor. Using default", null);
+         }
+ 
++        // "sheet": a partial Custom Tab, a card over the app (Browser.open).
++        boolean sheet = "sheet".equals(call.getString("presentationStyle"));
++
+         // open the browser and finish
+ 
+         Intent intent = new Intent(getContext(), BrowserControllerActivity.class);
+@@ -69,7 +72,7 @@ public class BrowserPlugin extends Plugin {
+         Integer finalToolbarColor = toolbarColor;
+         setBrowserControllerListener((activity) -> {
+             try {
+-                activity.open(implementation, url, finalToolbarColor);
++                activity.open(implementation, url, finalToolbarColor, sheet);
+                 browserControllerActivityInstance = activity;
+                 call.resolve();
+             } catch (ActivityNotFoundException ex) {
+diff --git a/dist/esm/definitions.d.ts b/dist/esm/definitions.d.ts
+index 62b915ac68db8ec9e8f97c0aa6c5d154c7607f9d..85dc3634d7db5f77baf69fc2440afa0583a3c995 100644
+--- a/dist/esm/definitions.d.ts
++++ b/dist/esm/definitions.d.ts
+@@ -63,13 +63,16 @@ export interface OpenOptions {
+      */
+     toolbarColor?: string;
+     /**
+-     * iOS only: The presentation style of the browser. Defaults to fullscreen.
++     * The presentation style of the browser. Defaults to fullscreen.
+      *
+-     * Ignored on other platforms.
++     * 'popover' (iOS only): a popover on iPads.
++     * 'sheet' (patched in by TinyCloud): a card that rises from the bottom over the app. iOS: a page sheet, dismissed by
++     * Done or a swipe down. Android: a partial Custom Tab at 90% of the screen height that can be dragged to full height
++     * or down to close; full screen where the browser does not support partial tabs.
+      *
+      * @since 1.0.0
+      */
+-    presentationStyle?: 'fullscreen' | 'popover';
++    presentationStyle?: 'fullscreen' | 'popover' | 'sheet';
+     /**
+      * iOS only: The width the browser when using presentationStyle 'popover' on iPads.
+      *
+diff --git a/ios/Sources/BrowserPlugin/Browser.swift b/ios/Sources/BrowserPlugin/Browser.swift
+index 3f1d1ade3e05d142a2295b354228d0a21ba0a01f..e2710919ff1cc268c214c05027cf1581c7e78c2b 100644
+--- a/ios/Sources/BrowserPlugin/Browser.swift
++++ b/ios/Sources/BrowserPlugin/Browser.swift
+@@ -27,6 +27,10 @@ import SafariServices
+                 DispatchQueue.main.async {
+                     safariVC.popoverPresentationController?.delegate = self
+                 }
++            } else if style == .pageSheet {
++                // A swipe down dismisses a page sheet without Done: presentationControllerDidDismiss clears the
++                // controller, or every later open would fail its `safariViewController == nil` check.
++                safariVC.presentationController?.delegate = self
+             }
+             safariViewController = safariVC
+             return true
+diff --git a/ios/Sources/BrowserPlugin/BrowserPlugin.swift b/ios/Sources/BrowserPlugin/BrowserPlugin.swift
+index 83a5ba5b0224416ae82425980e2100c3088204bb..3de0ac605513eb3f3282d783908112d5cbafae5d 100644
+--- a/ios/Sources/BrowserPlugin/BrowserPlugin.swift
++++ b/ios/Sources/BrowserPlugin/BrowserPlugin.swift
+@@ -28,8 +28,10 @@ public class CAPBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
+             call.reject("Unable to display URL")
+             return
+         }
+-        implementation.browserEventDidOccur = { [weak self] (event) in
+-            if event == .finished {
++        implementation.browserEventDidOccur = { [weak self, weak viewController] (event) in
++            // A sheet swiped down is already gone: dismissing again would do nothing and may never call its completion,
++            // so the finished event is sent at once. Only the browser's own controller is ever dismissed here.
++            if event == .finished, let presented = self?.bridge?.viewController?.presentedViewController, presented === viewController {
+                 self?.bridge?.viewController?.dismiss(animated: true, completion: {
+                     self?.notifyListeners(event.listenerEvent, data: nil)
+                 })
+@@ -69,6 +71,9 @@ public class CAPBrowserPlugin: CAPPlugin, CAPBridgedPlugin {
+         if let style = style, style == "popover" {
+             return .popover
+         }
++        if let style = style, style == "sheet" {
++            return .pageSheet
++        }
+         return .fullScreen
+     }
+ }

@@ -1,6 +1,7 @@
 // Links in the Feed open inside the app (TC-3404; Sam: "i keep getting sent to external sites"). A plain tap or click
-// on an http(s) link to another site opens it over the Feed: on the phone app in the system's in-app browser
-// (Capacitor Browser: a Safari view on iOS, a Custom Tab on Android), on the web in a sheet that rises from the bottom
+// on an http(s) link to another site opens it over the Feed: on the phone app in the system's in-app browser as a card
+// from the bottom (Capacitor Browser's "sheet", patched in: a page sheet on iOS, a partial Custom Tab on Android, full
+// screen where the browser has no partial tabs), on the web in a sheet that rises from the bottom
 // (LinkSheet.tsx). Everything else keeps the plain link: cmd/ctrl/shift/alt or middle clicks, mailto: and other
 // schemes, links to this app's own origin, the desktop app (its content policy frames only sign-in), and any screen
 // without a sheet mounted.
@@ -9,7 +10,7 @@ import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
 
 /** The phone app's in-app browser. An object of its own so tests can stand in for it: Capacitor's plugin proxy ignores spies. */
-export const nativeBrowser = { open: (url: string): Promise<void> => Browser.open({ url }) };
+export const nativeBrowser = { open: (url: string): Promise<void> => Browser.open({ url, presentationStyle: "sheet" }) };
 
 /** The address a link opens inside the app: an absolute http(s) address on another origin, else undefined. */
 export function inAppTarget(href: string, here: string = window.location.href): string | undefined {

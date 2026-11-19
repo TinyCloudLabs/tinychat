@@ -65,6 +65,7 @@
     "zod": "3.25.76"
   },
   "patchedDependencies": {
-    "@openkey/sdk-capacitor@0.2.0-beta.0": "patches/@openkey%2Fsdk-capacitor@0.2.0-beta.0.patch"
+    "@openkey/sdk-capacitor@0.2.0-beta.0": "patches/@openkey%2Fsdk-capacitor@0.2.0-beta.0.patch",
+    "@capacitor/browser@8.0.5": "patches/@capacitor%2Fbrowser@8.0.5.patch"
   }
 }
