@@ -42,19 +42,20 @@ export function createBotsAdmitRouter(opts: { secret: string | undefined; regist
       ?? verifyCall(authorization, request, { secret, direction: "to-backend", environment: "regular", nonces });
     if (!claims) { res.status(401).end(); return; }
 
+    const invalid = () => { res.status(400).json({ error: "invalid" }); };
     let value: unknown;
     try {
       value = JSON.parse(bytes.toString("utf8"));
     } catch {
-      res.status(400).end();
+      invalid();
       return;
     }
-    if (typeof value !== "object" || value === null || Array.isArray(value) || Object.keys(value).length !== 3) { res.status(400).end(); return; }
+    if (typeof value !== "object" || value === null || Array.isArray(value) || Object.keys(value).length !== 3) { invalid(); return; }
     const owner: unknown = Reflect.get(value, "owner");
     const sourceKey: unknown = Reflect.get(value, "sourceKey");
     const targetKey: unknown = Reflect.get(value, "targetKey");
     // The body may only repeat the owner and the sender that were signed.
-    if (owner !== claims.owner || sourceKey !== claims.bot || typeof targetKey !== "string") { res.status(400).end(); return; }
+    if (owner !== claims.owner || sourceKey !== claims.bot || typeof targetKey !== "string") { invalid(); return; }
 
     const address = addressFromOwnerDid(claims.owner);
     if (!address) { res.json({ admitted: false, reason: "unknown_source" }); return; }

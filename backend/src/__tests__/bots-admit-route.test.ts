@@ -143,7 +143,7 @@ describe("may one bot message another, asked by a bots service", () => {
       ];
       for (const body of bodies) {
         // Each is signed correctly for its own bytes, as the sender A of OWNER.
-        expect([body, ...(await ask(run.url, body, signed(body, A)))]).toEqual([body, 400, null]);
+        expect([body, ...(await ask(run.url, body, signed(body, A)))]).toEqual([body, 400, { error: "invalid" }]);
       }
       expect(run.asked).toEqual([]);
     } finally { await run.close(); }
