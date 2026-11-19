@@ -1,9 +1,11 @@
 // An agent's page in the Feed with its ask box (TC-3130): Atlas's cards between the owner's asks (one Atlas received
 // and answered, one it received, one only sent), then a connected agent with no cards, whose page is the box alone,
-// and the agent list with both. All of it is invented for the harness; nothing here is anyone's real feed.
+// the agent list with both, and an account with no cards at all whose Agents pill leads to its connected agent.
+// All of it is invented for the harness; nothing here is anyone's real feed.
 import type { FeedHandling, FeedSource } from "@tinycloud/sdk-services/feed";
 import { AgentView } from "@/feed/AgentView";
-import type { HomeFeedEntry } from "@/feed/feedStoreTypes";
+import { FeedViewEntries } from "@/feed/FeedView";
+import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "@/feed/feedStoreTypes";
 import { ownerAskEntry, ownerAskRecords, type OwnerAsk } from "@/feed/ownerAsk";
 import { FROZEN_NOW } from "../stubs";
 import type { HarnessScreen } from "../screen";
@@ -63,8 +65,23 @@ function AgentPage({ page }: { page: string }) {
   </main>;
 }
 
+/** An account with no cards anywhere and Wren connected: the Agents pill is the way to Wren's page. */
+function emptyAccount(): HomeFeedSource {
+  const snapshot: HomeFeedSnapshot = { entries: [], settings: { defaultSelector: "needs-action" }, agents: [WREN] };
+  return {
+    async load() { return structuredClone(snapshot); },
+    async saveResponse() { throw new Error("The harness saves nothing"); },
+    async askAgent() { throw new Error("The harness sends nothing"); },
+    async markSeen() {},
+    async snooze() {},
+    async setDefaultSelector() {},
+    subscribe() { return () => {}; },
+  };
+}
+
 export const homeFeedAskScreens: HarnessScreen[] = [
   { id: "home-feed-ask-agent", group: "homeFeedAsk", layout: "document", readyWhen: 'section[aria-label="Conversation with Atlas"] textarea', render: () => <AgentPage page={keyOf(ATLAS)} /> },
   { id: "home-feed-ask-no-cards", group: "homeFeedAsk", layout: "document", readyWhen: 'section[aria-label="Conversation with Wren"] textarea', render: () => <AgentPage page={keyOf(WREN)} /> },
   { id: "home-feed-ask-list", group: "homeFeedAsk", layout: "document", readyWhen: 'section[aria-label="Your agents"]', render: () => <AgentPage page="list" /> },
+  { id: "home-feed-ask-empty-account", group: "homeFeedAsk", layout: "document", readyWhen: 'header button[aria-label^="Agents"]', render: () => <FeedViewEntries realEntries={[]} source={emptyAccount()} /> },
 ];

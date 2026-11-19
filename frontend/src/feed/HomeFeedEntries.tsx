@@ -9,7 +9,7 @@ import { HomeCardView } from "./FeedView";
 import { CARD_TYPES, courierMessage, parseCardType, safeUrl, type FeedCard } from "./feedData";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 import type { AgentThread } from "./AgentConversation";
-import type { OwnerAsk } from "./ownerAsk";
+import { connectedWithoutCards, type OwnerAsk } from "./ownerAsk";
 import type { FeedCardLink } from "./feedCardLink";
 import { DROP_LABEL, SitrepCard } from "./SitrepCard";
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
@@ -1263,11 +1263,12 @@ export function HomeFeedEntries({ source, ask, linked }: { source: HomeFeedSourc
   // Home shows only the heading and its empty card until the first card arrives; while loading, the controls are
   // already in place so nothing moves when cards land.
   const bare = !!snapshot && !snapshot.entries.length && !snapshot.historicalEntries?.length;
-  // The agents on the Agents pill: one mark per agent (connection and crew member), newest card first.
+  // The agents on the Agents pill: one mark per agent (connection and crew member), newest card first, then each
+  // connected agent with no cards, by name, so an agent that has not posted can still be asked from its page.
   const pillAgents = [...new Map([...(snapshot?.entries ?? [])].sort((a, b) => b.state.card.createdAt.localeCompare(a.state.card.createdAt)).map((entry) => {
     const record = contextFor(entry)?.record;
     return [agentKey(entry, record), { key: agentKey(entry, record), name: cardAuthor(entry, record).name }] as const;
-  })).values()];
+  })).values(), ...connectedWithoutCards(snapshot?.agents ?? [], all).map((connection) => ({ key: connectionKey(connection), name: connection.label }))];
   const unreadReplies = (snapshot?.entries ?? []).some((entry) => (repliesOf(entry)?.unread ?? 0) > 0);
   const pageEntry = pageKey ? all.find((entry) => lineageKey(entry) === pageKey && !all.some((other) => other !== entry && other.state.card.revision > entry.state.card.revision && lineageKey(other) === pageKey)) : undefined;
   const pageOpen = pageEntry && labPageOf(pageEntry);
@@ -1330,7 +1331,7 @@ export function HomeFeedEntries({ source, ask, linked }: { source: HomeFeedSourc
         <header ref={headerRef} className="scroll-mt-4">
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="min-w-0 flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
-            {showHidden && !bare && pillAgents.length > 0 && <AgentsPill agents={pillAgents} unread={unreadReplies} open={agentPage !== null}
+            {showHidden && pillAgents.length > 0 && <AgentsPill agents={pillAgents} unread={unreadReplies} open={agentPage !== null}
               onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setAgentPage("list"); }} />}
           </div>
           <p className="mt-0.5 text-sm leading-[1.45] text-muted-foreground">{snapshot && !bare

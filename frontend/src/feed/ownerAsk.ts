@@ -58,3 +58,9 @@ export function ownerAskEntry(source: FeedSource, ask: OwnerAsk, saved: FeedResp
     responseHandling: {},
   };
 }
+
+/** The connected agents with no card among `entries`, by name: the Agents pill and list show them after those with cards. */
+export function connectedWithoutCards(connections: readonly FeedSource[], entries: readonly HomeFeedEntry[]): FeedSource[] {
+  const posted = new Set(entries.map((entry) => entry.source.sourceId));
+  return connections.filter((source) => !posted.has(source.sourceId)).sort((a, b) => a.label.localeCompare(b.label));
+}

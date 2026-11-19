@@ -17,7 +17,7 @@ import { answerHandling } from "./AnswerSteps";
 import { plainConversation } from "./CardConversation";
 import { ComposerField } from "./ComposerField";
 import type { HomeFeedEntry } from "./feedStoreTypes";
-import { newOwnerAsk, ownerAskTo, type OwnerAsk } from "./ownerAsk";
+import { connectedWithoutCards, newOwnerAsk, ownerAskTo, type OwnerAsk } from "./ownerAsk";
 import { ShortTime } from "./ShortTime";
 import { StatefulSendButton } from "./StatefulSendButton";
 import type { TypedCardContext } from "./sitrepProjection";
@@ -96,8 +96,8 @@ function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, ag
 /**
  * Every agent in the feed with its lines in time order, newest activity first. `key` is the page's agent key.
  * `asks` are the person's asks (ownerAsk.ts), each in the thread its `payload.to` names; an ask to an agent with no
- * card here still makes its page. `connections` are the connected agents, each with a page of its own whether or not
- * it has posted, under `connectionKey`.
+ * card here still makes its page. `connections` are the connected agents: one with no cards here has a page of its
+ * own under `connectionKey`, after the agents with cards, by name (connectedWithoutCards).
  */
 export function agentThreads(entries: readonly HomeFeedEntry[], options: {
   contextFor: (entry: HomeFeedEntry) => TypedCardContext | undefined;
@@ -123,7 +123,7 @@ export function agentThreads(entries: readonly HomeFeedEntry[], options: {
     if (profile && (profiled.get(key) ?? "") <= entry.state.card.createdAt) { agent.profile = profile; profiled.set(key, entry.state.card.createdAt); }
   }
   if (options.connectionKey) {
-    for (const source of options.connections ?? []) {
+    for (const source of connectedWithoutCards(options.connections ?? [], entries)) {
       const key = options.connectionKey(source);
       if (!agents.has(key)) agents.set(key, { key, name: source.label, lines: [], needsYou: 0, unread: 0, source });
     }
