@@ -3,7 +3,7 @@
   "name": "tinychat-retrieval",
   "version": "0.1.1-onboarding.28",
   "archive": "tinychat-retrieval-0.1.1-onboarding.28.tgz",
-  "sha256": "372f4ee0b57071782be5a5023166225560f612e5f28a0ac629e853ba226c1bd9",
+  "sha256": "78323f14cf8f8ad945ac2120baa1f10e59d4fd88e6e5fc18463a1f7bee7e8e99",
   "files": {
     "SKILL.md": "8e6b94962afb55aba277b30af9ee8189f598c105b08b3383d176c279a6194e0d",
     "assets/permissions.json": "87e584e77f17daf281a0ec0317920868e429f75be25dc53db725dfe3c6a9793c",
@@ -15,7 +15,7 @@
     "lib/opencode-plugin.mjs": "5674871dca58ffae22d97c1f957356757bbb661ad8525a14432a956438460a47",
     "lib/retrieval.mjs": "6fb710241883d3a17c23c3b201b6f3aa11c0da78217f2a0793744b84c541e943",
     "lib/session-handoff.mjs": "bef1bcd69be534f2132f117fd2050289c37f6c9e162acdf5516686e9e105dd9a",
-    "lib/setup.mjs": "fc04f267736035260998254e7ee4f3d92b171788119d1701779c1163a2eb5b03",
+    "lib/setup.mjs": "465c47d63149637b01431e1782fd7a41ed10077aa5746a4493f88671b0fc87ce",
     "pack.json": "882b7f6a6f9d580e95e8b24e050de4b7180fca387b0c5afd4dfa3ba3dd34d684",
     "package.json": "df1e7eaa4a2f43e8eb60670c6e6aa95a01c481b44e057f215b16cf206dadff73",
     "references/meetings.md": "91192e4467aa6e535824227d66e49eefa55ea2b1b033fb34057841c7bce812d5",

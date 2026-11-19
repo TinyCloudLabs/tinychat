@@ -34,8 +34,8 @@ export function validateConfig(value) {
   return { schemaVersion: 1, host: host(value.host), space: 'applications', ...(value.expectedOwner === undefined ? {} : { expectedOwner: value.expectedOwner }) };
 }
 const sameOwner = (a, b) => a.toLowerCase() === b.toLowerCase();
-// Both names reach the same TinyCloud node (one node DID): node.tinycloud.xyz through Cloudflare, the default since
-// TC-2923, and tee.node.tinycloud.xyz, the default before it. A profile on either name serves TinyChat.
+// Both names reach the same TinyCloud node (one node DID); node.tinycloud.xyz is the default since TC-2923,
+// and tee.node.tinycloud.xyz, the default before it. A profile on either name serves TinyChat.
 const PRODUCTION_NODE_ORIGINS = ['https://node.tinycloud.xyz', 'https://tee.node.tinycloud.xyz'];
 const sameNode = (a, b) => a === b || (PRODUCTION_NODE_ORIGINS.includes(a) && PRODUCTION_NODE_ORIGINS.includes(b));
 
