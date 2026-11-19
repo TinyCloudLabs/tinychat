@@ -578,3 +578,34 @@ describe("every owner that has a record", () => {
     await expect(new BotsRegistry({ get: reachable.get, put: reachable.put }).owners()).rejects.toThrow("bots_registry_unavailable");
   });
 });
+
+describe("looking at an owner's record without creating one", () => {
+  const main = { key: "main", name: "Main", shape: "pebble", colour: "blue", environment: "private", state: "active", createdAt: T0.toISOString() };
+
+  test("an owner with no record has none, and none is written", async () => {
+    const kv = fakeRegistryStore();
+    expect(await new BotsRegistry(kv).peek(ADDRESS)).toBeUndefined();
+    expect(kv.rows.size).toBe(0);
+  });
+
+  test("an owner's record is what read gives, whatever case the address is written in, and nothing is written", async () => {
+    const kv = fakeRegistryStore();
+    kv.rows.set(KEY, { version: 3, value: JSON.stringify({ v: 1, seq: 7, deleted: [{ key: "f".repeat(32), name: "Gone" }], bots: [main] }) });
+    const registry = new BotsRegistry(kv);
+    const seen = await registry.peek(ADDRESS.toLowerCase());
+    expect(seen).toEqual({ v: 1, seq: 7, bots: [main], deleted: [{ key: "f".repeat(32), name: "Gone" }] });
+    expect(await registry.peek(ADDRESS)).toEqual(seen);
+    expect(await registry.read(ADDRESS)).toEqual(seen!);
+    expect(kv.rows.get(KEY)!.version).toBe(3);
+  });
+
+  test("a damaged record, a store that cannot be reached and a malformed address are errors, never 'no record'", async () => {
+    const kv = fakeRegistryStore();
+    kv.rows.set(KEY, { version: 1, value: "not a record" });
+    await expect(new BotsRegistry(kv).peek(ADDRESS)).rejects.toThrow();
+    await expect(new BotsRegistry(kv).peek("not an address")).rejects.toThrow("bots_registry_unavailable");
+    const down = fakeRegistryStore();
+    down.down = true;
+    await expect(new BotsRegistry(down).peek(ADDRESS)).rejects.toThrow();
+  });
+});

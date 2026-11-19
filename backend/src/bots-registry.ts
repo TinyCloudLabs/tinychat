@@ -178,6 +178,13 @@ export class BotsRegistry {
     return (await this.#mutate(address, () => ({ result: undefined }))).row;
   }
 
+  /** The owner's record, if there is one. Unlike `read` it never writes: an owner without a record stays without one. */
+  async peek(address: string): Promise<OwnerBots | undefined> {
+    const key = registryKey(address);
+    const found = readVersionedKv(await this.#kv.get(key, { source: "network", maxResponseBytes: MAX_RECORD_RESPONSE_BYTES }), key);
+    return found === undefined ? undefined : parseOwnerBots(found.value);
+  }
+
   /** Creates a private bot. `privateLimit` is how many private bots this owner may have, Main included. */
   async create(address: string, input: { name?: unknown; shape?: unknown; colour?: unknown }, privateLimit: number): Promise<CreateResult> {
     const name = checkedName(input.name);
