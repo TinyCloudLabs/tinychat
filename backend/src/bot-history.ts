@@ -134,16 +134,34 @@ export class BotHistory {
     if (typeof envelope.expiresAt === "number" && Date.now() >= envelope.expiresAt) throw new HistoryPermissionExpired(envelope.expiresAt);
     return this.#verify(address, envelope, botKey);
   }
-  async owners(): Promise<string[]> {
-    const owners: string[] = [];
+  /** Every stored key under the grants prefix, page by page. A listing cut short with no way to continue is an error. */
+  async #grantKeys(): Promise<string[]> {
+    const keys: string[] = [];
     let cursor: string | undefined;
     do {
       const result = resultData(await withSessionRefresh(this.node, async () => assertKvResult(await this.node.kv.list({ prefix: "bot-history/grants/", cursor }))));
-      owners.push(...result.keys.map(key => /(?:^|\/)grants\/(0x[a-f0-9]{40})$/.exec(key)?.[1]).filter((key): key is string => !!key));
+      keys.push(...result.keys);
       cursor = result.nextCursor;
       if (result.truncated && !cursor) throw new Error("history_owner_pagination_unavailable");
     } while (cursor);
-    return owners;
+    return keys;
+  }
+  /** Owners with a grant for Main. The pattern ends at the address, so another bot's entry never matches it. */
+  async owners(): Promise<string[]> {
+    return (await this.#grantKeys()).map(key => /(?:^|\/)grants\/(0x[a-f0-9]{40})$/.exec(key)?.[1]).filter((key): key is string => !!key);
+  }
+  /**
+   * The stored grants of bots other than Main, as owner and key. Found by a pattern of their own: an entry is either
+   * Main's (`grants/<address>`) or another bot's (`grants/<address>/<key>`), never both. The caller checks every key
+   * against its owner's record before using it.
+   */
+  async siblingGrants(): Promise<Array<{ address: string; key: string }>> {
+    const found: Array<{ address: string; key: string }> = [];
+    for (const stored of await this.#grantKeys()) {
+      const match = /(?:^|\/)grants\/(0x[a-f0-9]{40})\/([0-9a-f]{32})$/.exec(stored);
+      if (match?.[1] && match[2]) found.push({ address: match[1], key: match[2] });
+    }
+    return found;
   }
   /**
    * The delegation id of a bot's stored grant, so it can be revoked when the bot is deleted. Undefined when nothing is
