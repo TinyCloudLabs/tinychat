@@ -198,8 +198,11 @@ export async function botHistoryDrainPass(deps: BotHistoryDrainDeps, retries: Ma
   }
 }
 
-/** Bounded, single-flight drain. Batches and challenges remain in the supervisor until it verifies a receipt. */
-export function startBotHistoryDrain(history: BotHistory, config: BotsConfig) {
+/**
+ * Bounded, single-flight drain. Batches and challenges remain in the supervisor until it verifies a receipt. With
+ * `registry`, bots other than Main have their history saved too; without it only Main's is, as before.
+ */
+export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, registry?: Pick<BotsRegistry, "peek">) {
   let running = false;
   let closing = false;
   const retries = new Map<string, { failures: number; after: number }>();
@@ -207,32 +210,7 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig) {
     if (running || closing) return;
     running = true;
     try {
-      for (const address of await history.owners()) {
-        if ((retries.get(address)?.after ?? 0) > Date.now()) continue;
-        for (let i = 0; i < 32 && !closing; i++) {
-          const url = `${config.serviceUrl}/v1/bots/main/history`;
-          const response = await serviceCall(config, address, "GET", url);
-          if (!response.ok) break;
-          const { batch } = await response.json() as { batch: unknown };
-          if (!batch) break;
-          try {
-            const receipt = await history.archive(address, batch, async staged => {
-              const response = await serviceCall(config, address, "POST", url + "/stage", staged);
-              if (!response.ok) throw new Error("history_stage_unavailable");
-            });
-            const accepted = await serviceCall(config, address, "POST", url, receipt);
-            if (!accepted.ok) throw new Error("history_receipt_unavailable");
-            retries.delete(address);
-          } catch (error) {
-            if (error instanceof HistoryPermissionExpired) {
-              await serviceCall(config, address, "PUT", `${config.serviceUrl}/v1/bots/main/history/permission`, { expiresAt: error.expiresAt });
-            }
-            const failures = (retries.get(address)?.failures ?? 0) + 1;
-            retries.set(address, { failures, after: Date.now() + Math.min(300_000, 1000 * 2 ** Math.min(failures, 12)) * (1 + Math.random() * 0.2) });
-            break;
-          } // next drain retries the same persisted batch, never a new generation
-        }
-      }
+      await botHistoryDrainPass({ history, config, registry }, retries, () => closing);
     } catch { /* status remains pending; never advance the supervisor's receipt cursor on failure */ }
     finally { running = false; }
   };

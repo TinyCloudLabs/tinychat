@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { HistoryPermissionExpired, type StagedHistory } from "../bot-history";
 import { BotsRegistry } from "../bots-registry.js";
-import { botHistoryDrainPass, type BotHistoryDrainDeps } from "../routes/bot-history.js";
+import { botHistoryDrainPass, startBotHistoryDrain, type BotHistoryDrainDeps } from "../routes/bot-history.js";
 import { botsFromEnv, type BotsConfig } from "../routes/bots.js";
 import { fakeRegistryStore } from "./helpers/fake-registry-store.js";
 
@@ -157,5 +157,33 @@ describe("saving waiting history", () => {
     const run = world({ owners: [A], siblings: [{ address: A, key: K1 }], waiting: { main: [{ n: "main-1" }], [K1]: [{ n: "never" }] }, withRegistry: false });
     await run.pass();
     expect([run.saved, run.listed.siblings]).toEqual([[`${A} main {"n":"main-1"}`], 0]);
+  });
+});
+
+describe("the drain as it is started", () => {
+  test("given the record of bots it saves other bots' history too, one pass at a time, and stops when told", async () => {
+    const run = world({ owners: [A], siblings: [{ address: A, key: K1 }], records: { [A]: { bots: [main, bot(K1)] } }, waiting: { main: [{ n: "main-1" }], [K1]: [{ n: "k1-1" }] } });
+    // The first pass starts by itself. It is done when the last bot's queue has been asked and found empty.
+    let lastAsked!: () => void;
+    const finished = new Promise<void>(resolve => { lastAsked = resolve; });
+    const inner = run.deps.config.fetchImpl!;
+    let k1Reads = 0;
+    run.deps.config.fetchImpl = (async (input, init) => {
+      const response = await inner(input, init);
+      if ((init?.method ?? "GET") === "GET" && String(input).endsWith(`/v1/bots/${K1}/history`) && (k1Reads += 1) === 2) lastAsked();
+      return response;
+    }) as typeof fetch;
+    const drain = startBotHistoryDrain(run.deps.history as Parameters<typeof startBotHistoryDrain>[0], run.deps.config, run.deps.registry);
+    try {
+      // Asked while the first pass is under way, a second one is not started.
+      await drain.drain();
+      await finished;
+      expect(run.saved).toEqual([`${A} main {"n":"main-1"}`, `${A} ${K1} {"n":"k1-1"}`]);
+    } finally {
+      drain.stop();
+    }
+    const before = run.seen.length;
+    await drain.drain();
+    expect(run.seen.length).toBe(before);
   });
 });
