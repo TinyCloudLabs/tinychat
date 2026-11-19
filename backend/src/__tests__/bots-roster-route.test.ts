@@ -627,3 +627,55 @@ describe("a bot that cannot be reached", () => {
     } finally { await run.close(); }
   });
 });
+
+describe("the calls made when a bot is announced again each carry a signature of their own", () => {
+  const KEY = "1".repeat(32);
+  const seedUnannounced = (kv: FakeRegistryStore) => kv.rows.set(`bots/registry/${owner.toLowerCase()}`, {
+    version: 1,
+    value: JSON.stringify({ v: 1, seq: 7, deleted: [], bots: [main, { ...main, key: KEY, name: "Research" }] }),
+  });
+  /**
+   * Verifies calls in order under ONE guard, as the service does: a signature it has seen before is refused. (The
+   * helper at the top of this file uses a new guard for each call, so it cannot notice a signature used twice.)
+   */
+  const verifiedInOrder = (seen: UpstreamCall[]): string[] => {
+    const nonces = new NonceGuard();
+    return seen.map(call => {
+      const { pathname, search } = new URL(call.url);
+      const claims = verifyCall(call.headers.get("authorization"), { method: call.method, path: pathname + search, body: call.body }, { secret, direction: "to-service", environment: "private", nonces });
+      return claims ? `${claims.method} ${claims.bot}` : "refused";
+    });
+  };
+
+  test("when a message is sent: the first attempt, the announcement and the second attempt all verify under one guard", async () => {
+    let sends = 0;
+    const run = await setup(call => {
+      if (call.method === "PUT") return Response.json({ state: "active" });
+      sends += 1;
+      return sends === 1 ? new Response(null, { status: 404 }) : new Response('event: done\ndata: {"messageId":"m1"}\n\n', { headers: { "content-type": "text/event-stream" } });
+    });
+    try {
+      seedUnannounced(run.kv);
+      await (await fetch(`${run.base}/${KEY}/messages`, { method: "POST", headers: await run.headersFor(owner), body: JSON.stringify({ text: "ping" }) })).text();
+      expect(verifiedInOrder(run.seen)).toEqual([`POST ${KEY}`, `PUT ${KEY}`, `POST ${KEY}`]);
+      expect(run.seen[2]!.headers.get("authorization")).not.toBe(run.seen[0]!.headers.get("authorization"));
+      // What a reused signature looks like to that guard: the same call twice, and the second is refused.
+      expect(verifiedInOrder([run.seen[0]!, run.seen[0]!])).toEqual([`POST ${KEY}`, "refused"]);
+    } finally { await run.close(); }
+  });
+
+  test("when messages are read: the same", async () => {
+    let reads = 0;
+    const run = await setup(call => {
+      if (call.method === "PUT") return Response.json({ state: "active" });
+      reads += 1;
+      return reads === 1 ? new Response(null, { status: 404 }) : Response.json({ messages: [] });
+    });
+    try {
+      seedUnannounced(run.kv);
+      await (await fetch(`${run.base}/${KEY}/messages`, { headers: await run.headersFor(owner) })).json();
+      expect(verifiedInOrder(run.seen)).toEqual([`GET ${KEY}`, `PUT ${KEY}`, `GET ${KEY}`]);
+      expect(run.seen[2]!.headers.get("authorization")).not.toBe(run.seen[0]!.headers.get("authorization"));
+    } finally { await run.close(); }
+  });
+});
