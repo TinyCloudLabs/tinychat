@@ -1,8 +1,8 @@
 // Who may create pods in the sandbox namespace through Kubernetes RBAC, from `kubectl get -o json` output of the
 // namespace's Roles and RoleBindings and the cluster's ClusterRoles and ClusterRoleBindings. The deploy workflow runs
-// it (scripts/pod-creators.ts) and fails when anyone beyond ALLOWED_POD_CREATORS may.
+// it (scripts/pod-creators.ts).
 
-/** This service's account, and the library's sweeper, which is bound to the same Role by the library's manifests. */
+/** This service's account, and the library's sweeper. */
 export const ALLOWED_POD_CREATORS = ["ServiceAccount bots-regular/bots-regular", "ServiceAccount sandbox-system/sandbox-sweeper"];
 
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter(item => typeof item === "string") : [];

@@ -5,8 +5,8 @@ name: Deploy regular bots runtime to GKE (draft)
 #   gh workflow run deploy-bots-regular-gke.yml --ref main -f ref=<full main SHA>
 # It signs in to Google Cloud through workload identity federation (no key), builds and pushes the service image and
 # the sandbox image to Artifact Registry, writes both digests into bots-regular/deploy/bots-regular.yaml and applies
-# it. Then it scales the library's sandbox-headroom Deployment to 0, lists who may create pods in the sandboxes
-# namespace, and runs the cluster check. It reads no secret: the cluster Secret "bots-regular" is created by hand
+# it. Then it scales the library's sandbox-headroom Deployment to 0, checks pod creators in the sandboxes namespace and
+# runs the cluster check. It reads no secret: the cluster Secret "bots-regular" is created by hand
 # (bots-regular/README.md, "Deploying"). Configuration lives in the regular-bots environment's variables.
 
 on:
@@ -41,6 +41,7 @@ jobs:
       REGISTRY: ${{ vars.BOTS_REGULAR_REGISTRY }}
       WIF_PROVIDER: ${{ vars.BOTS_REGULAR_WIF_PROVIDER }}
       DEPLOY_SERVICE_ACCOUNT: ${{ vars.BOTS_REGULAR_DEPLOY_SERVICE_ACCOUNT }}
+      CHECK_DENIED_URLS: ${{ vars.BOTS_REGULAR_CHECK_DENIED_URLS }}
     steps:
       - name: Require this workflow from main, a full commit SHA and every setting
         env:
@@ -56,7 +57,7 @@ jobs:
             exit 1
           fi
           missing=0
-          for item in GCP_PROJECT GCP_REGION GKE_CLUSTER REGISTRY WIF_PROVIDER DEPLOY_SERVICE_ACCOUNT; do
+          for item in GCP_PROJECT GCP_REGION GKE_CLUSTER REGISTRY WIF_PROVIDER DEPLOY_SERVICE_ACCOUNT CHECK_DENIED_URLS; do
             if [ -z "${!item}" ]; then
               echo "::error title=Missing deployment config::$item is not configured"
               missing=1
@@ -141,7 +142,7 @@ jobs:
             echo "- Sandbox: \`$BOTS_REGULAR_SANDBOX_IMAGE\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Who may create pods in the sandboxes namespace
+      - name: Check pod creators in sandboxes
         run: |
           set -euo pipefail
           echo "### Pod creators in sandboxes" >> "$GITHUB_STEP_SUMMARY"
@@ -150,8 +151,6 @@ jobs:
             tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Cluster check
-        env:
-          CHECK_DENIED_URLS: ${{ vars.BOTS_REGULAR_CHECK_DENIED_URLS }}
         run: |
           set -uo pipefail
           kubectl exec -n bots-regular deploy/bots-regular -c service -- \

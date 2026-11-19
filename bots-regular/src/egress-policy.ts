@@ -22,8 +22,8 @@ export interface NetworkPolicySpec {
 }
 
 /**
- * Sandbox pods may send DNS queries to the cluster's DNS pods and requests to the gateway port of this service's pod,
- * and nothing else. Only this service's pod may reach a sandbox, on the bridge port.
+ * Egress to the cluster's DNS pods and the gateway port of this service's pod; ingress from this service's pod on the
+ * bridge port.
  */
 export function sandboxPolicySpec(serviceNamespace: string, gatewayPort: number, bridgePort: number): NetworkPolicySpec {
   const servicePod = {

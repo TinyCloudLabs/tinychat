@@ -80,7 +80,7 @@ const api = Bun.serve({
 afterAll(() => void api.stop(true));
 
 describe("the snapshot a sandbox starts from", () => {
-  test("comes only from the library's record of that sandbox id, which only the owner and bot make", async () => {
+  test("is the latest one the library recorded for that sandbox id", async () => {
     const provider = new GkeProvider({
       apiUrl: `http://127.0.0.1:${api.port}`,
       token: async () => "test-token",

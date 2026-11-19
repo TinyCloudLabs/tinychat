@@ -26,7 +26,7 @@ function fakeApi(initial: unknown) {
 }
 
 describe("the sandbox network policy", () => {
-  test("lets sandboxes reach the cluster's DNS pods and the gateway port of the service pod, and nothing else", () => {
+  test("selects the cluster's DNS pods and the service pod's gateway port", () => {
     expect(SPEC.policyTypes).toEqual(["Ingress", "Egress"]);
     expect(JSON.stringify(SPEC)).not.toContain("ipBlock");
     expect(SPEC.egress).toEqual([
@@ -60,11 +60,11 @@ describe("the sandbox network policy", () => {
     expect(missing.calls).toEqual([`GET ${PATH}/${POLICY_NAME}`, `POST ${PATH}`, `GET ${PATH}/${POLICY_NAME}`]);
     expect(await missing.request("GET", "")).toMatchObject({ spec: SPEC });
 
-    // The library's own policy, as a re-apply of its manifests leaves it: everything outside private ranges allowed.
+    // Another policy under the same name, as a re-apply of the library's manifests leaves it.
     const libraryPolicy = {
       podSelector: { matchLabels: { "app.kubernetes.io/managed-by": "gke-sandboxes" } },
       policyTypes: ["Egress"],
-      egress: [{ to: [{ ipBlock: { cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "169.254.0.0/16"] } }] }],
+      egress: [{}],
     };
     const changed = fakeApi(libraryPolicy);
     await new SandboxPolicy(changed, "sandboxes", SPEC).check();

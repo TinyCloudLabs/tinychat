@@ -1,12 +1,13 @@
 // The cluster check (README, "Cluster check"). Not run by the tests or CI. Run it in the deployed service container:
 //
-//   kubectl exec -n bots-regular deploy/bots-regular -c service -- env BOTS_REGULAR_REAL_CHECK=1 bun scripts/real-cluster-check.ts
+//   kubectl exec -n bots-regular deploy/bots-regular -c service -- env BOTS_REGULAR_REAL_CHECK=1 \
+//     BOTS_REGULAR_CHECK_DENIED_URLS=<list> bun scripts/real-cluster-check.ts
 //
-// It writes the sandbox network policy, starts one bot under a random owner, starts a second bot while the machine is
-// up, sends messages, calls the bridge and a list of addresses from the sandbox, puts the bot to sleep, wakes it,
-// deletes it, and starts a sandbox with the same id again. With BOTS_REGULAR_MEASURE_FIT_MAX=<n> it then starts up to n
-// more bots, one at a time, until one does not start, and deletes them. Each step prints one line to stderr. stdout
-// gets one JSON object: the steps, times, memory per sandbox and how many bots were awake at once.
+// It applies the sandbox network policy, starts one bot under a random owner, starts a second bot while the machine is
+// up, sends messages, calls the bridge and the listed URLs from the sandbox, puts the bot to sleep, wakes it, deletes
+// it, and starts a sandbox with the same id again. With BOTS_REGULAR_MEASURE_FIT_MAX=<n> it then starts up to n more
+// bots, one at a time, until one does not start, and deletes them. Each step prints one line to stderr. stdout gets
+// one JSON object: the steps, times, memory per sandbox and how many bots were awake at once.
 
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -29,8 +30,9 @@ const cfg = regularConfig(process.env);
 if (cfg.provider.kind !== "gke") throw new Error("BOTS_REGULAR_PROVIDER must be gke for the real check");
 const fitMax = Number(process.env.BOTS_REGULAR_MEASURE_FIT_MAX ?? 0);
 if (!Number.isSafeInteger(fitMax) || fitMax < 0) throw new Error("BOTS_REGULAR_MEASURE_FIT_MAX must be an integer >= 0");
-/** More addresses the sandbox must not reach, comma-separated: the cluster's public control plane endpoint, say. */
-const extraDenied = (process.env.BOTS_REGULAR_CHECK_DENIED_URLS ?? "").split(",").map(url => url.trim()).filter(Boolean);
+/** URLs a sandbox gets no answer from, comma-separated. */
+const deniedUrls = (process.env.BOTS_REGULAR_CHECK_DENIED_URLS ?? "").split(",").map(url => url.trim()).filter(Boolean);
+if (deniedUrls.length === 0) throw new Error("BOTS_REGULAR_CHECK_DENIED_URLS is required");
 
 /** GkeProvider, recording how long each sandbox's latest acquire took. */
 class TimedProvider extends GkeProvider {
@@ -119,8 +121,8 @@ async function inSandbox(script: string): Promise<string> {
 }
 
 /** Fetches `url` from the sandbox: "reached <status>", or "blocked" when no answer comes within 8 s. */
-function fetchFromSandbox(url: string, init = ""): Promise<string> {
-  const options = `{signal:AbortSignal.timeout(8000),redirect:'follow',tls:{rejectUnauthorized:false}${init}}`;
+function fetchFromSandbox(url: string): Promise<string> {
+  const options = "{signal:AbortSignal.timeout(8000),redirect:'follow',tls:{rejectUnauthorized:false}}";
   return inSandbox(`fetch(${JSON.stringify(url)},${options}).then(r=>console.log('reached '+r.status),()=>console.log('blocked'))`);
 }
 
@@ -177,18 +179,9 @@ try {
   const wrongToken = (await fetch(`${endpoint}/rpc`, { headers: { authorization: `Bearer ${randomBytes(32).toString("hex")}` } })).status;
   step("bridge without the launch token", noToken === 401 && wrongToken === 401, `no token ${noToken}, another token ${wrongToken}`);
 
-  const denied: [string, string, string?][] = [
-    ["metadata server", "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", ",headers:{'Metadata-Flavor':'Google'}"],
-    ["metadata server by name", "http://metadata.google.internal/computeMetadata/v1/", ",headers:{'Metadata-Flavor':'Google'}"],
-    ["metadata redirect address", "http://169.254.169.252:988/computeMetadata/v1/", ",headers:{'Metadata-Flavor':'Google'}"],
-    ["Kubernetes API by name", "https://kubernetes.default.svc/version"],
-    ["Kubernetes API by address", `https://${process.env.KUBERNETES_SERVICE_HOST}:${process.env.KUBERNETES_SERVICE_PORT}/version`],
-    ["internet", "https://example.com"],
-    ...extraDenied.map((url): [string, string] => ["listed address", url]),
-  ];
-  for (const [name, url, init] of denied) {
-    const seen = await fetchFromSandbox(url, init);
-    step(`${name} from the sandbox (${url})`, seen === "blocked", seen);
+  for (const url of deniedUrls) {
+    const seen = await fetchFromSandbox(url);
+    step(`listed URL from the sandbox (${url})`, seen === "blocked", seen);
   }
   const gatewayHost = new URL(cfg.gatewayOrigin).hostname;
   const dns = await inSandbox(`require('node:dns').promises.lookup(${JSON.stringify(gatewayHost)}).then(a=>console.log('resolved'),e=>console.log('failed '+e.code))`);

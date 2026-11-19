@@ -248,8 +248,7 @@ spec:
         - protocol: TCP
           port: 8080
 ---
-# The service writes the network policy for sandbox pods itself (src/egress-policy.ts), in place of the library's
-# policy with the same name.
+# Lets the service apply the sandbox network policy.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
