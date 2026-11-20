@@ -105,20 +105,21 @@ const PAGES_APP = 'cloudflare-workers-and-pages';
 
 /**
  * Classify the Cloudflare Pages check runs GitHub lists for a production-branch commit:
- *  - waiting: no finished run from the Pages app yet;
- *  - failed: the newest run did not succeed;
- *  - preview: it succeeded but as a preview (its summary has a "Branch Preview URL"), so the Pages project's
- *    production branch is not `production`;
- *  - production: it succeeded as a production deployment; `deploymentUrl` is that deployment's unique URL.
+ *  - waiting: no completed successful run from the Pages app on `commit` yet;
+ *  - failed: any completed run failed (cancelled duplicates do not veto a success);
+ *  - preview: the newest successful run is a preview (its summary has a "Branch Preview URL"), so the Pages
+ *    project's production branch is not `production`;
+ *  - production: the newest successful run is a production deployment; `deploymentUrl` is its unique URL.
  */
-export function classifyPagesCheckRuns(checkRuns) {
+export function classifyPagesCheckRuns(checkRuns, commit) {
   const runs = checkRuns
-    .filter(run => run.name === PAGES_CHECK && run.app?.slug === PAGES_APP)
+    .filter(run => run.name === PAGES_CHECK && run.app?.slug === PAGES_APP && run.head_sha === commit)
     .sort((a, b) => b.id - a.id);
-  const [latest] = runs;
-  if (!latest || latest.status !== 'completed') return { state: 'waiting' };
+  const failed = runs.find(run => run.status === 'completed' && run.conclusion !== 'success' && run.conclusion !== 'cancelled');
+  if (failed) return { state: 'failed', reason: `${failed.conclusion}: ${failed.output?.title ?? ''}`.trim(), detailsUrl: failed.details_url };
+  const latest = runs.find(run => run.status === 'completed' && run.conclusion === 'success');
+  if (!latest) return { state: 'waiting' };
   const summary = latest.output?.summary ?? '';
-  if (latest.conclusion !== 'success') return { state: 'failed', reason: `${latest.conclusion}: ${latest.output?.title ?? ''}`.trim(), detailsUrl: latest.details_url };
   if (/Branch Preview URL/.test(summary)) return { state: 'preview', detailsUrl: latest.details_url };
   const deploymentUrl = /Preview URL:[\s\S]*?href='(https:\/\/[^']+)'/.exec(summary)?.[1];
   if (!deploymentUrl) return { state: 'failed', reason: 'no deployment URL in the Cloudflare Pages check run', detailsUrl: latest.details_url };

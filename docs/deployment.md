@@ -38,6 +38,16 @@ the `release-push` deploy key may update `production` (see the rulesets below).
 To roll back, dispatch the workflow with the older release tag (`--ref main -f
 tag=@tinychat/frontend@<version> -f backend=false`), or use Pages' own rollback.
 
+The verifier reads every page of check runs with `filter=all`, matching the
+`Cloudflare Pages` check name, `cloudflare-workers-and-pages` app and exact
+deployment SHA. At least one completed success is required. Cancelled and
+unfinished duplicates do not veto an existing success; every other completed
+non-success result fails closed, including an older failed attempt followed by
+a successful rerun. With no failure and no completed success, it waits until
+the build timeout. The newest successful run supplies the deployment URL and must be
+production: an older production success cannot hide a newer successful preview.
+The live HTML, other-host commit and production-branch tip checks still apply.
+
 In the Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git**:
 
 - Repository: `TinyCloudLabs/tinychat`, production branch **`production`**

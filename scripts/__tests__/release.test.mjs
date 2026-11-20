@@ -655,29 +655,133 @@ test('pages-production-commit.mjs deploys the exact target tree as a fast-forwar
 });
 
 // Real Cloudflare Pages check-run summaries (production f33cd32, preview 9545f4b), trimmed.
-const pagesRun = (id, fields) => ({ id, name: 'Cloudflare Pages', app: { slug: 'cloudflare-workers-and-pages' }, details_url: `https://dash.cloudflare.com/${id}`, ...fields });
+const PAGES_COMMIT = 'f33cd32'.padEnd(40, '0');
+const pagesRun = (id, fields) => ({ id, head_sha: PAGES_COMMIT, name: 'Cloudflare Pages', app: { slug: 'cloudflare-workers-and-pages' }, details_url: `https://dash.cloudflare.com/${id}`, ...fields });
 const PRODUCTION_SUMMARY = "<table><tr><td><strong>Latest commit:</strong> </td><td>\n<code>f33cd32</code>\n</td></tr>\n<tr><td><strong>Status:</strong></td><td>&nbsp;✅&nbsp; Deploy successful!</td></tr>\n<tr><td><strong>Preview URL:</strong></td><td>\n<a href='https://465be04b.tinychat-4jq.pages.dev'>https://465be04b.tinychat-4jq.pages.dev</a>\n</td></tr>\n</table>";
 const PREVIEW_SUMMARY = PRODUCTION_SUMMARY.replace('</table>', "<tr><td><strong>Branch Preview URL:</strong></td><td>\n<a href='https://production.tinychat-4jq.pages.dev'>https://production.tinychat-4jq.pages.dev</a>\n</td></tr>\n</table>");
 
 test('classifyPagesCheckRuns tells a live production deploy from waiting, failed and preview builds', () => {
-  assert.deepEqual(classifyPagesCheckRuns([]), { state: 'waiting' });
-  assert.deepEqual(classifyPagesCheckRuns([{ ...pagesRun(1, { status: 'completed', conclusion: 'success' }), app: { slug: 'other' } }]), { state: 'waiting' });
-  assert.deepEqual(classifyPagesCheckRuns([pagesRun(1, { status: 'in_progress', conclusion: null })]), { state: 'waiting' });
+  assert.deepEqual(classifyPagesCheckRuns([], PAGES_COMMIT), { state: 'waiting' });
+  assert.deepEqual(classifyPagesCheckRuns([pagesRun(1, { status: 'in_progress', conclusion: null })], PAGES_COMMIT), { state: 'waiting' });
 
-  const production = classifyPagesCheckRuns([pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } })]);
+  const production = classifyPagesCheckRuns([pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } })], PAGES_COMMIT);
   assert.equal(production.state, 'production');
   assert.equal(production.deploymentUrl, 'https://465be04b.tinychat-4jq.pages.dev');
+  assert.equal(production.detailsUrl, 'https://dash.cloudflare.com/1');
 
-  assert.equal(classifyPagesCheckRuns([pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PREVIEW_SUMMARY } })]).state, 'preview');
-  const failed = classifyPagesCheckRuns([pagesRun(1, { status: 'completed', conclusion: 'failure', output: { title: 'Build failed', summary: '' } })]);
+  assert.equal(classifyPagesCheckRuns([pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PREVIEW_SUMMARY } })], PAGES_COMMIT).state, 'preview');
+  const failed = classifyPagesCheckRuns([pagesRun(1, { status: 'completed', conclusion: 'failure', output: { title: 'Build failed', summary: '' } })], PAGES_COMMIT);
   assert.equal(failed.state, 'failed');
   assert.match(failed.reason, /failure: Build failed/);
+});
 
-  // The newest run (a retry) decides.
-  assert.equal(classifyPagesCheckRuns([
-    pagesRun(1, { status: 'completed', conclusion: 'failure', output: { summary: '' } }),
-    pagesRun(2, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } }),
-  ]).state, 'production');
+test('classifyPagesCheckRuns ignores other check names, apps and SHAs for success and failure', () => {
+  for (const fields of [{ name: 'Other check' }, { app: { slug: 'other' } }, { head_sha: 'a'.repeat(40) }]) {
+    for (const conclusion of ['success', 'failure']) {
+      const other = pagesRun(2, { ...fields, status: 'completed', conclusion, output: { summary: PREVIEW_SUMMARY } });
+      assert.deepEqual(classifyPagesCheckRuns([other], PAGES_COMMIT), { state: 'waiting' });
+      const result = classifyPagesCheckRuns([
+        pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } }),
+        other,
+      ], PAGES_COMMIT);
+      assert.equal(result.state, 'production');
+      assert.equal(result.detailsUrl, 'https://dash.cloudflare.com/1');
+    }
+  }
+});
+
+test('classifyPagesCheckRuns accepts success with cancelled or unfinished duplicates in either order', () => {
+  for (const duplicate of [
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'in_progress', conclusion: null },
+    { status: 'queued', conclusion: null },
+  ]) {
+    for (const successId of [1, 3]) {
+      const result = classifyPagesCheckRuns([
+        pagesRun(2, duplicate),
+        pagesRun(successId, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } }),
+      ], PAGES_COMMIT);
+      assert.equal(result.state, 'production');
+      assert.equal(result.detailsUrl, `https://dash.cloudflare.com/${successId}`);
+    }
+  }
+});
+
+test('classifyPagesCheckRuns refuses any completed failed attempt even when a newer run succeeds', () => {
+  for (const conclusion of ['failure', 'timed_out', 'action_required', 'startup_failure', 'stale', 'neutral', 'skipped', null]) {
+    for (const failedId of [1, 3]) {
+      const result = classifyPagesCheckRuns([
+        pagesRun(2, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } }),
+        pagesRun(failedId, { status: 'completed', conclusion, output: { title: 'Build failed' } }),
+      ], PAGES_COMMIT);
+      assert.equal(result.state, 'failed');
+      assert.equal(result.reason, `${conclusion}: Build failed`);
+      assert.equal(result.detailsUrl, `https://dash.cloudflare.com/${failedId}`);
+    }
+  }
+});
+
+test('classifyPagesCheckRuns never treats cancellation or an unfinished success as a successful build', () => {
+  for (const fields of [
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'in_progress', conclusion: 'success' },
+    { status: 'queued', conclusion: null },
+  ]) {
+    assert.deepEqual(classifyPagesCheckRuns([pagesRun(1, { ...fields, output: { summary: PRODUCTION_SUMMARY } })], PAGES_COMMIT), { state: 'waiting' });
+  }
+});
+
+test('classifyPagesCheckRuns uses the newest successful deployment, never an older production result', () => {
+  const production = pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } });
+  const preview = pagesRun(2, { status: 'completed', conclusion: 'success', output: { summary: PREVIEW_SUMMARY } });
+  const cancelled = pagesRun(3, { status: 'completed', conclusion: 'cancelled' });
+  assert.deepEqual(classifyPagesCheckRuns([preview, cancelled, production], PAGES_COMMIT), {
+    state: 'preview', detailsUrl: preview.details_url,
+  });
+
+  const summary = PRODUCTION_SUMMARY.replaceAll('465be04b', 'new-build');
+  const latest = pagesRun(4, { status: 'completed', conclusion: 'success', output: { summary } });
+  const result = classifyPagesCheckRuns([latest, preview, production], PAGES_COMMIT);
+  assert.equal(result.state, 'production');
+  assert.equal(result.deploymentUrl, 'https://new-build.tinychat-4jq.pages.dev');
+  assert.equal(result.detailsUrl, latest.details_url);
+});
+
+test('classifyPagesCheckRuns fails closed when the newest successful run has no deployment URL', () => {
+  const result = classifyPagesCheckRuns([
+    pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } }),
+    pagesRun(2, { status: 'completed', conclusion: 'success' }),
+  ], PAGES_COMMIT);
+  assert.equal(result.state, 'failed');
+  assert.match(result.reason, /no deployment URL/);
+  assert.equal(result.detailsUrl, 'https://dash.cloudflare.com/2');
+});
+
+test('pages-production-verify refuses a failed attempt on a later API page', t => {
+  const root = tempDir(t);
+  const pages = [
+    { check_runs: [pagesRun(200, { status: 'completed', conclusion: 'success' })] },
+    { check_runs: [pagesRun(1, { status: 'completed', conclusion: 'failure', output: { title: 'Older build failed' } })] },
+  ];
+  write(root, 'gh', `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[1].includes('/git/ref/heads/production')) {
+  console.log(${JSON.stringify(PAGES_COMMIT)});
+} else {
+  const pages = ${JSON.stringify(pages)};
+  const endpoint = new URL(args[1], 'https://api.github.com/');
+  const allAttempts = endpoint.searchParams.get('filter') === 'all';
+  const results = allAttempts && args.includes('--paginate') ? pages : pages.slice(0, 1);
+  console.log(JSON.stringify(args.includes('--slurp') ? results : results[0]));
+}
+`);
+  chmodSync(join(root, 'gh'), 0o755);
+  const result = run('pages-production-verify.mjs', ['--commit', PAGES_COMMIT, '--url', 'https://production.invalid', '--build-minutes=-1'], {
+    PATH: `${root}:${process.env.PATH}`, GITHUB_REPOSITORY: 'TinyCloudLabs/tinychat',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Cloudflare Pages build failed \(failure: Older build failed\)/);
+  assert.match(result.stderr, /https:\/\/dash.cloudflare.com\/1/);
 });
 
 // The `on:` block of a workflow file.
