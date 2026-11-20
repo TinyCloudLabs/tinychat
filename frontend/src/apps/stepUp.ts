@@ -12,10 +12,11 @@ export type StepUpConnect = (options: Parameters<typeof connectWallet>[0]) => Pr
 }>;
 
 /**
- * Asks OpenKey for `permissions` (one `requestPermissions` call; the SDK signs once per space) and resolves true only
- * when this same session now holds all of them. Throws when the owner or session changed underneath.
+ * Asks OpenKey for `permissions` on behalf of the app `asker` (one `requestPermissions` call; the SDK signs once per
+ * space) and resolves true only when this same session now holds all of them for that app. The SDK keeps the grant
+ * bound to `asker`, so it never counts for another app. Throws when the owner or session changed underneath.
  */
-export async function stepUpForApp(tcw: TinyCloudWeb, permissions: PermissionEntry[], connect: StepUpConnect = connectWallet): Promise<boolean> {
+export async function stepUpForApp(tcw: TinyCloudWeb, asker: string, permissions: PermissionEntry[], connect: StepUpConnect = connectWallet): Promise<boolean> {
   const session = tcw.session();
   if (!session) return false;
   const owner = session.address.toLowerCase();
@@ -30,6 +31,6 @@ export async function stepUpForApp(tcw: TinyCloudWeb, permissions: PermissionEnt
   const expires = Date.parse(/^Expiration Time:\s*(\S+)/im.exec(session.siwe)?.[1] ?? "");
   const expiryMs = expires - Date.now();
   if (!Number.isFinite(expiryMs) || expiryMs <= 0) return false;
-  const result = await tcw.requestPermissions(permissions, { expiryMs });
-  return result.approved && sameSession() && tcw.hasPermissions(permissions);
+  const result = await tcw.requestPermissions(permissions, { expiryMs, onBehalfOf: asker });
+  return result.approved && sameSession() && tcw.hasPermissions(permissions, { onBehalfOf: asker });
 }

@@ -37,6 +37,7 @@ export interface EmbedHostDeps {
   frameWindow(): unknown;
   /** Posts to the frame with targetOrigin = `app.origin`. */
   post(message: HostMessage): void;
+  /** Whether One holds `entries` for this app: its sign-in abilities plus what was approved for this app, never another's. */
   holds(entries: PermissionEntry[]): boolean;
   /**
    * `tcw.delegateTo(audience, entries, { expiry: 1h, disableSubDelegation: true, requireActivation: true })` for one
@@ -56,6 +57,11 @@ export interface EmbedHostDeps {
    */
   missing(spaces: string[], none: boolean): void;
   theme(): EmbedTheme;
+  /**
+   * Resolves once grants restored after a page reload are back (`tcw.permissionsReady()`; bounded, never rejects).
+   * Child messages wait for it, so a reload doesn't hand the app less than One holds and ask again.
+   */
+  ready?(): Promise<void>;
   onError?(error: unknown): void;
 }
 
@@ -121,6 +127,7 @@ export class EmbedHost {
 
   constructor(private readonly deps: EmbedHostDeps) {
     this.ceiling = resolveCeiling(deps.owner, deps.app.ceiling(deps.owner));
+    if (deps.ready) this.queue = deps.ready().catch(() => undefined);
   }
 
   /** Feed every `message` event here. Acts only on the app's exact origin, from its frame's window. */

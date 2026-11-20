@@ -104,7 +104,8 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
       owner: { address, chainId },
       frameWindow: () => frameRef.current?.contentWindow ?? null,
       post: (message) => frameRef.current?.contentWindow?.postMessage(message, app.origin),
-      holds: (entries) => tcw.hasPermissions(entries),
+      holds: (entries) => tcw.hasPermissions(entries, { onBehalfOf: app.id }),
+      ready: () => tcw.permissionsReady(),
       delegate: async (audience, entries) => {
         let made: Awaited<ReturnType<TinyCloudWeb["delegateTo"]>>;
         try {
@@ -159,7 +160,7 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
           resolve(false);
           return;
         }
-        stepUpForApp(tcw, entries, connect).then((approved) => {
+        stepUpForApp(tcw, app.id, entries, connect).then((approved) => {
           if (!approved) setFailedLine(stepUpFailedLine(app.name, { kind: "declined" }));
           resolve(approved);
         }, (error: unknown) => {

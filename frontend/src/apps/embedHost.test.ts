@@ -367,3 +367,32 @@ describe("missing-space copy", () => {
     expect(missingSpacesLine("Explorer", ["public", "applications", "agents"], true)).toBeUndefined();
   });
 });
+
+describe("EmbedHost: after a page reload", () => {
+  test("a hello waits for restored grants, so the app gets what One holds and doesn't ask again", async () => {
+    let restored = false;
+    const { promise: ready, resolve: finishRestore } = Promise.withResolvers<void>();
+    const frame = { name: "frame" };
+    const posted: HostMessage[] = [];
+    const host = new EmbedHost({
+      app,
+      owner,
+      frameWindow: () => frame,
+      post: (message) => posted.push(message),
+      holds: (entries) => restored && entries.every((entry) => entry.space === space("applications")),
+      delegate: async (_audience, entries) => ({ spaceId: entries[0].space!, cid: "cid-1", delegation: "wire-1", expiresAt: 1_001, prompted: false }),
+      stepUp: async () => false,
+      missing: () => {},
+      theme: () => "dark",
+      ready: () => ready,
+    });
+    const handled = host.handle({ origin: app.origin, source: frame, data: hello() });
+    await Promise.resolve();
+    expect(posted).toEqual([]);
+    restored = true;
+    finishRestore();
+    await handled;
+    const only = grants(posted)[0];
+    expect(only.type === "tc-embed/grant" && only.grants).toEqual([{ spaceId: space("applications"), delegation: "wire-1", cid: "cid-1" }]);
+  });
+});
