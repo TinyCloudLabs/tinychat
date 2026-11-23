@@ -3,8 +3,14 @@
     "details": [
       {
         "appIDs": ["R4QVKA785H.xyz.tinycloud.home"],
-        "components": [{ "/": "/s/*", "comment": "Share links open in the app" }]
+        "components": [
+          { "/": "/s/*", "comment": "Share links open in the app" },
+          { "/": "/openkey/callback", "comment": "The phone app's OpenKey sign-in returns here" }
+        ]
       }
     ]
+  },
+  "webcredentials": {
+    "apps": ["R4QVKA785H.xyz.tinycloud.home"]
   }
 }
