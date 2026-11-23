@@ -291,7 +291,12 @@ export class BotHistory {
    */
   async acceptKeyDescriptor(address: string, envelope: SignedBotHistoryKeyEnvelope, renewal?: SessionRenewal): Promise<number> {
     const verified = await verifyBotHistoryKeyDescriptor(address, envelope, Date.now(), renewal);
-    const record = renewal !== undefined && renewal.holderDid === envelope.signerDid ? { ...envelope, renewal } : envelope;
+    // Sealed from the named fields only, so nothing else a caller passes can end up in the stored record.
+    const { descriptor, descriptorSignature, signerDid, siwe, signature } = envelope;
+    const record = {
+      descriptor, descriptorSignature, signerDid, siwe, signature,
+      ...(renewal !== undefined && renewal.holderDid === signerDid ? { renewal: { holderDid: renewal.holderDid, endMs: renewal.endMs } } : {}),
+    };
     const key = this.#descriptorKeyFor(address);
     await withSessionRefresh(this.node, async () => {
       const stored = await this.node.kv.get<string>(key);

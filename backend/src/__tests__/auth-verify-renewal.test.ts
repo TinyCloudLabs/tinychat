@@ -331,6 +331,36 @@ describe("POST /api/auth/verify-renewal", () => {
     }
   });
 
+  test("the bearer carries the session key and the end the backend verified, for a renewal that ends first", async () => {
+    const api = backend();
+    try {
+      const newEnd = nowSeconds() + 2 * HOUR;
+      nodeRenews(grant, lease, newEnd);
+      const result = await api.post(await requestBody(grant, lease, api.nonceStore));
+      expect(result.status).toBe(200);
+      const { verifySessionClaims } = await import("@tinyboilerplate/server");
+      const claims = await verifySessionClaims(result.body.token as string, SESSION_KEY);
+      expect(claims.renewal).toEqual({ holderDid: grant.sessionDid.split("#")[0], endMs: newEnd * 1000 });
+    } finally {
+      api.close();
+    }
+  });
+
+  test("the bearer's verified end is the bearer's own end when that comes first", async () => {
+    const api = backend();
+    try {
+      nodeRenews(grant, lease, nowSeconds() + 3 * 24 * HOUR);
+      const result = await api.post(await requestBody(grant, lease, api.nonceStore));
+      expect(result.status).toBe(200);
+      const { verifySessionClaims } = await import("@tinyboilerplate/server");
+      const claims = await verifySessionClaims(result.body.token as string, SESSION_KEY);
+      const bearerEndMs = (Math.floor(Date.now() / 1000) + (result.body.expiresIn as number)) * 1000;
+      expect(Math.abs((claims.renewal?.endMs ?? 0) - bearerEndMs)).toBeLessThanOrEqual(2000);
+    } finally {
+      api.close();
+    }
+  });
+
   test("a renewal longer than a day gets a one-day bearer", async () => {
     const api = backend();
     try {
