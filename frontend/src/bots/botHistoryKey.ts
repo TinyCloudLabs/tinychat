@@ -8,6 +8,7 @@ import type { KeyDescriptor } from "@tinycloud/sdk-services/encryption/named-key
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
 import { getAddress } from "viem";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
+import { renewedSessionEndMs } from "../lib/renewalReceipt";
 import { BOT_HISTORY_RECORD_PREFIX, BOT_HISTORY_RECORD_SUFFIX } from "./botHistoryPath";
 
 export { BOT_HISTORY_KEY_PATH };
@@ -52,18 +53,43 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 /**
+ * Where a key descriptor may end. A session restored through its renewal outlives the end its sign-in was signed for:
+ * then the backend accepts the key to the end it verified for that session, which is the end of the bearer it issued.
+ * The signed end is used while it has not passed, and when no renewed end is known.
+ */
+async function descriptorEndMs(tcw: TinyCloudWeb, address: string, signedEndMs: number, nowMs: number, renewedEndOf: typeof renewedSessionEndMs): Promise<number> {
+  if (Number.isFinite(signedEndMs) && signedEndMs > nowMs) return signedEndMs;
+  const renewedEnd = await renewedEndOf(tcw, address);
+  const bearerEnd = bearerEndMs();
+  return renewedEnd === null || bearerEnd === null ? signedEndMs : Math.min(renewedEnd, bearerEnd);
+}
+
+/** When this device's backend bearer ends, read from the bearer's own expiry; null when it can't be read. */
+function bearerEndMs(): number | null {
+  const token = new SessionStore("xyz.tinycloud.tinychat:session").getToken();
+  try {
+    const payload = JSON.parse(atob(token?.split(".")[1]?.replace(/-/g, "+").replace(/_/g, "/") ?? "")) as { exp?: unknown };
+    return typeof payload.exp === "number" ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Signs an owner-attested key descriptor with the active session key (no extra wallet prompt).
- * `exp` is capped at `min(sessionExpiry, now + 7 d)`.
+ * `exp` is capped at `min(session end, now + 7 d)`.
  */
 export async function signBotHistoryKeyDescriptor(
   tcw: TinyCloudWeb,
   descriptor: KeyDescriptor,
   session: ClientSession,
   nowMs = Date.now(),
+  renewedEndOf: typeof renewedSessionEndMs = renewedSessionEndMs,
 ): Promise<SignedBotHistoryKeyEnvelope> {
   if (!session.siwe || !session.signature) throw new Error("history_session_missing");
   const siweExpiresMs = Date.parse(/^Expiration Time:\s*(\S+)/im.exec(session.siwe)?.[1] ?? "");
-  if (!Number.isFinite(siweExpiresMs) || siweExpiresMs <= nowMs) throw new Error("history_session_expired");
+  const endMs = await descriptorEndMs(tcw, session.address, siweExpiresMs, nowMs, renewedEndOf);
+  if (!Number.isFinite(endMs) || endMs <= nowMs) throw new Error("history_session_expired");
   if (descriptor.state !== "active" || descriptor.kind !== "deletable") {
     throw new Error("history_key_descriptor_invalid");
   }
@@ -74,7 +100,7 @@ export async function signBotHistoryKeyDescriptor(
     throw new Error("history_key_descriptor_invalid");
   }
   const iat = Math.floor(nowMs / 1000);
-  const exp = Math.floor(Math.min(siweExpiresMs, nowMs + BOT_HISTORY_KEY_MAX_MS) / 1000);
+  const exp = Math.floor(Math.min(endMs, nowMs + BOT_HISTORY_KEY_MAX_MS) / 1000);
   if (exp <= iat) throw new Error("history_session_expired");
   const payload: BotHistoryKeyDescriptorPayload = {
     v: 1,
