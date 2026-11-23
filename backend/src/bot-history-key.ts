@@ -5,7 +5,7 @@
 import { canonicalizeEncryptionJson, verifyDidKeyEd25519Signature } from "@tinycloud/sdk-core";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import { DEFAULT_ENCRYPTION_ALG } from "@tinycloud/sdk-services/encryption";
-import { verifySiweSession } from "@tinyboilerplate/server";
+import { verifySiweSession, type SessionRenewal } from "@tinyboilerplate/server";
 import { getAddress } from "viem";
 
 export { BOT_HISTORY_KEY_PATH };
@@ -103,11 +103,16 @@ const EXPECTED_FIELDS = [
 /**
  * Verifies an owner-signed bot-history key descriptor against derivations from the
  * authenticated owner `address`. Never trusts owner, networkId, or keyPath from input.
+ *
+ * A descriptor may last to the end of the signed sign-in, or to `renewal.endMs` when that was verified by this
+ * backend for the same session key as the descriptor's signer. `renewal` is never read from the request body: it
+ * comes from the backend's own bearer when a descriptor is accepted, and from the sealed record when it is read.
  */
 export async function verifyBotHistoryKeyDescriptor(
   address: string,
   input: unknown,
   nowMs = Date.now(),
+  renewal?: SessionRenewal,
 ): Promise<VerifiedBotHistoryKeyDescriptor> {
   const reject = (reason = "history_key_descriptor_rejected"): never => {
     throw new HistoryKeyDescriptorRejected(reason);
@@ -177,13 +182,16 @@ export async function verifyBotHistoryKeyDescriptor(
   if (
     session.address.toLowerCase() !== address.toLowerCase() ||
     session.chainId !== 1 ||
-    !Number.isFinite(siweExpMs) ||
-    siweExpMs <= nowMs
+    !Number.isFinite(siweExpMs)
   ) {
     return reject();
   }
-  // Cap at min(session, 7 d): descriptor exp must not outlive the SIWE session.
-  if (expMs > siweExpMs) return reject("history_key_descriptor_lifetime_exceeded");
+  // A renewal verified for another session key adds nothing: the end stays the signed one.
+  const renewedEndMs = renewal !== undefined && renewal.holderDid === signerDid && Number.isFinite(renewal.endMs) ? renewal.endMs : 0;
+  const sessionEndMs = Math.max(siweExpMs, renewedEndMs);
+  if (sessionEndMs <= nowMs) return reject();
+  // Cap at min(session end, 7 d): descriptor exp must not outlive the session.
+  if (expMs > sessionEndMs) return reject("history_key_descriptor_lifetime_exceeded");
   const boundDid = session.uri.split("#")[0];
   if (boundDid !== signerDid) return reject();
 

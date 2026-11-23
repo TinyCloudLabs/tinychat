@@ -21,6 +21,15 @@ export interface SessionTokenPayload {
   address: string;
 }
 
+/**
+ * A bearer minted for a session restored through its renewal lease. `holderDid` is the session key the lease was
+ * checked for and `endMs` the end of what the backend verified (never beyond the bearer's own expiry).
+ */
+export interface SessionRenewal {
+  holderDid: string;
+  endMs: number;
+}
+
 // ── Nonce Store ─────────────────────────────────────────────────────
 
 const NONCE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -152,7 +161,7 @@ export async function verifySIWE(
 export async function issueSessionToken(
   address: string,
   privateKey: string,
-  options?: { notAfter?: Date },
+  options?: { notAfter?: Date; renewal?: SessionRenewal },
 ): Promise<{ token: string; expiresIn: number }> {
   const now = Math.floor(Date.now() / 1000);
   let exp = now + SESSION_EXPIRATION_MS / 1000;
@@ -165,7 +174,14 @@ export async function issueSessionToken(
   if (expiresIn <= 0) throw new Error("Session expiration must be in the future");
 
   const secret = new TextEncoder().encode(privateKey);
-  const token = await new SignJWT({ address: address.toLowerCase() })
+  const claims: Record<string, unknown> = { address: address.toLowerCase() };
+  if (options?.renewal) {
+    const endMs = Math.min(options.renewal.endMs, exp * 1000);
+    if (!options.renewal.holderDid.startsWith("did:key:") || !Number.isFinite(endMs)) throw new Error("Invalid renewal claim");
+    claims.renewalHolder = options.renewal.holderDid;
+    claims.renewalEnd = Math.floor(endMs / 1000);
+  }
+  const token = await new SignJWT(claims)
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(address.toLowerCase())
     .setIssuedAt(now)
@@ -183,6 +199,18 @@ export async function verifySessionToken(
   token: string,
   privateKey: string,
 ): Promise<{ address: string }> {
+  const { address } = await verifySessionClaims(token, privateKey);
+  return { address };
+}
+
+/**
+ * Verify a session JWT like `verifySessionToken`, and also return the renewal this backend verified when it minted
+ * the bearer for a lease-restored session. Only a token signed with `privateKey` can carry it.
+ */
+export async function verifySessionClaims(
+  token: string,
+  privateKey: string,
+): Promise<{ address: string; renewal?: SessionRenewal }> {
   const secret = new TextEncoder().encode(privateKey);
 
   const { payload } = await jwtVerify(token, secret, {
@@ -193,5 +221,9 @@ export async function verifySessionToken(
     throw new Error("Session token missing 'sub' claim");
   }
 
+  const { renewalHolder, renewalEnd } = payload;
+  if (typeof renewalHolder === "string" && typeof renewalEnd === "number" && Number.isFinite(renewalEnd)) {
+    return { address: payload.sub, renewal: { holderDid: renewalHolder, endMs: renewalEnd * 1000 } };
+  }
   return { address: payload.sub };
 }

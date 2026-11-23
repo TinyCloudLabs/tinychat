@@ -28,9 +28,11 @@ export {
   verifySiweSession,
   issueSessionToken,
   verifySessionToken,
+  verifySessionClaims,
   type NonceStore,
   type NonceEntry,
   type VerifiedSiweSession,
+  type SessionRenewal,
   type SessionTokenPayload,
 } from "./auth.js";
 

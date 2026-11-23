@@ -116,8 +116,10 @@ export function createAuthRouter(config: AuthRoutesConfig) {
         res.status(result.status).json({ error: result.code });
         return;
       }
+      // The bearer carries what was just verified: the session key and the end, so no client field can claim it.
       const { token, expiresIn } = await issueSessionToken(address, config.privateKey, {
         notAfter: new Date(result.notAfter * 1000),
+        renewal: { holderDid: result.holderDid, endMs: result.notAfter * 1000 },
       });
       res.json({ token, expiresIn, address: address.toLowerCase(), renewal: { effectiveEnd: result.effectiveEnd } });
     } catch (error) {

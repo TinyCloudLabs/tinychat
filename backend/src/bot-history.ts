@@ -2,7 +2,7 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { privateKeyToAccount } from "viem/accounts";
-import { assertKvResult, isKvMissingKeyResult, withSessionRefresh } from "@tinyboilerplate/server";
+import { assertKvResult, isKvMissingKeyResult, withSessionRefresh, type SessionRenewal } from "@tinyboilerplate/server";
 import { projectBotHistoryGrant, type HistoryGrant } from "./bot-history-grant.js";
 import {
   assertDescriptorPinCompatible,
@@ -286,9 +286,12 @@ export class BotHistory {
   /**
    * Verifies, pin-checks, and stores the owner-signed descriptor for the bot-history named key.
    * Refuses expired, mismatched, or downgraded descriptors. Returns the descriptor's expiry (ms).
+   * `renewal` is the end this backend verified for the caller's session (from its own bearer, never from the request).
+   * It is kept in the sealed record, so every later read checks the descriptor against the same end.
    */
-  async acceptKeyDescriptor(address: string, envelope: SignedBotHistoryKeyEnvelope): Promise<number> {
-    const verified = await verifyBotHistoryKeyDescriptor(address, envelope);
+  async acceptKeyDescriptor(address: string, envelope: SignedBotHistoryKeyEnvelope, renewal?: SessionRenewal): Promise<number> {
+    const verified = await verifyBotHistoryKeyDescriptor(address, envelope, Date.now(), renewal);
+    const record = renewal !== undefined && renewal.holderDid === envelope.signerDid ? { ...envelope, renewal } : envelope;
     const key = this.#descriptorKeyFor(address);
     await withSessionRefresh(this.node, async () => {
       const stored = await this.node.kv.get<string>(key);
@@ -304,7 +307,7 @@ export class BotHistory {
         etag = record.headers?.etag;
         if (!etag) throw new Error("history_key_descriptor_unavailable");
       }
-      const written = await this.node.kv.put(key, this.#seal(envelope, key), etag ? { ifMatch: etag } : { ifNoneMatch: "*" });
+      const written = await this.node.kv.put(key, this.#seal(record, key), etag ? { ifMatch: etag } : { ifNoneMatch: "*" });
       if (!written.ok && written.error.code === "KV_PRECONDITION_FAILED") {
         throw new HistoryKeyDescriptorRejected("history_key_descriptor_conflict");
       }
@@ -320,8 +323,10 @@ export class BotHistory {
       return result;
     });
     if (isKvMissingKeyResult(stored, key)) throw new Error("history_recipient_unavailable");
-    const envelope = this.#open(resultData(stored).data, key) as SignedBotHistoryKeyEnvelope;
-    return verifyBotHistoryKeyDescriptor(address, envelope);
+    const envelope = this.#open(resultData(stored).data, key) as SignedBotHistoryKeyEnvelope & { renewal?: SessionRenewal };
+    const { renewal } = envelope;
+    const kept = renewal !== undefined && typeof renewal.holderDid === "string" && typeof renewal.endMs === "number" ? renewal : undefined;
+    return verifyBotHistoryKeyDescriptor(address, envelope, Date.now(), kept);
   }
   /** Saves one batch under the bot's own grant. A batch that names a different bot than the one asked for is refused. */
   async archive(address: string, input: unknown, stage: (staged: StagedHistory) => Promise<void>, botKey?: string) {

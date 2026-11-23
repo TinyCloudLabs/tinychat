@@ -86,7 +86,7 @@ export function createBotHistoryRouter(history: BotHistory, config: BotsConfig, 
     try {
       const validUntil = await history.acceptKeyDescriptor(req.user!.address, {
         descriptor, descriptorSignature, signerDid, siwe, signature,
-      });
+      }, req.user!.renewal);
       res.status(200).json({ validUntil });
     } catch (error) {
       if (error instanceof HistoryKeyDescriptorRejected) {

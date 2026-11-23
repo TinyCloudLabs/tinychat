@@ -87,7 +87,7 @@ export interface RenewalVerifyInput {
 }
 
 export type RenewalVerifyResult =
-  | { ok: true; effectiveEnd: number; notAfter: number }
+  | { ok: true; effectiveEnd: number; notAfter: number; holderDid: string }
   | { ok: false; status: 401 | 429 | 503; code: string };
 
 export interface RenewalVerifyDependencies {
@@ -305,5 +305,5 @@ export async function verifyRenewal(input: RenewalVerifyInput, deps: RenewalVeri
   if (effectiveEnd <= now) return refuse("renewal_inactive");
 
   // 6. Token bound: the renewed end, the lease end, and one day.
-  return { ok: true, effectiveEnd, notAfter: Math.min(effectiveEnd, leaseExpiresAt, now + TOKEN_MAX_SECONDS) };
+  return { ok: true, effectiveEnd, notAfter: Math.min(effectiveEnd, leaseExpiresAt, now + TOKEN_MAX_SECONDS), holderDid };
 }
