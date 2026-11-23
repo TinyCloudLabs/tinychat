@@ -90,6 +90,20 @@
         else root.removeAttribute("data-land");
       })();
     </script>
+    <script>
+      // The phone app's OpenKey sign-in returns to /openkey/callback?code=…&state=…. A browser that gets it shows a
+      // fixed page that never reads them; take them off the address bar before any module runs.
+      (function () {
+        var location = window.location;
+        if (!location || !/^\/openkey\/callback\/?$/i.test(location.pathname)) return;
+        if (!location.search && !location.hash) return;
+        try {
+          window.history.replaceState(window.history.state, "", location.pathname);
+        } catch (e) {
+          location.replace(location.pathname);
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

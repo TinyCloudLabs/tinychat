@@ -147,6 +147,15 @@
 /handoff/
   Referrer-Policy: no-referrer
 
+# The phone app's OpenKey sign-in returns here (an app link). A browser that lands on it gets a fixed page that
+# never reads the address; no referrer and no caching keep the address from leaving or being stored.
+/openkey/callback
+  Referrer-Policy: no-referrer
+  Cache-Control: no-store
+/openkey/callback/
+  Referrer-Policy: no-referrer
+  Cache-Control: no-store
+
 /s/*
   Referrer-Policy: no-referrer
 # Share links open in the app (TC-3195): iOS universal links (Release entitlement applinks:tinycloud.one) and Android

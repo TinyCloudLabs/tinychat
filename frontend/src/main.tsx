@@ -31,6 +31,8 @@ import { NATIVE_SESSION_KIND_KEY, NATIVE_SIGN_OUT_PENDING_KEY } from "./lib/open
 import { captureShareLinkFromLocation } from "./lib/nativeShares/link";
 import { ShareAppUrlListener } from "./capture/share/ShareAppUrlListener";
 import { installStatusTapScroll } from "./lib/statusTapScroll";
+import { OpenKeyCallbackPage } from "./openkeyCallback/OpenKeyCallbackPage";
+import { OPENKEY_CALLBACK_PATH } from "./openkeyCallback/strings";
 
 const HandoffRoute = lazy(() => import("./handoff/HandoffPage").catch(() => {
   // The route could not mount to consume the fragment captured by index.html.
@@ -126,6 +128,7 @@ void installEd25519Polyfill().catch((error: unknown) => {
           <Routes>
             <Route path="/" element={<RootRoute />} />
             <Route path="/handoff" element={<Suspense><HandoffRoute /></Suspense>} />
+            <Route path={OPENKEY_CALLBACK_PATH} element={<OpenKeyCallbackPage />} />
             <Route path="/about" element={<AboutRedirect />} />
             <Route path={`${FEED_ALIAS_PATH}/:cardId`} element={<FeedCardAlias />} />
             <Route path="/chat/*" element={<CaptureEngineGate><App /></CaptureEngineGate>} />
