@@ -9,12 +9,19 @@ import { createCourierGrantStore } from "../courier/grant-store";
 import { createCourierControl } from "../courier/control";
 import { createCourierPairing } from "../courier/pairing";
 import { createCourierPeerStore } from "../courier/peer-store";
-import { courierContext, CourierUnpairPending, CourierUpdateRequired, listInbound, normalizeCourierError, renewPeer, sendMessage, verifiedCourierContext, type PairedPeer } from "../courier/lib-adapter";
+import { courierContext, courierLibraryReady, CourierUnpairPending, CourierUpdateRequired, listInbound, normalizeCourierError, renewPeer, sendMessage, verifiedCourierContext, type PairedPeer } from "../courier/lib-adapter";
 
 const signingKey = "4f3edf983ac636a65a842ce7c78d9aa706d3b113bce036f4d9c5c1b5605dce6f";
 const dirs: string[] = [];
 let fetchSpy: { mockRestore(): void } | undefined;
 afterEach(() => { fetchSpy?.mockRestore(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+test("the pinned renewal beta (0.8.0-beta.19) has no headless API, so the library gate refuses", () => {
+  // Pin canary: a beta carrying #1154's seven exports must replace this pin before Courier pairing can run.
+  const pinned = JSON.parse(readFileSync(join(import.meta.dir, "../../package.json"), "utf8")).dependencies["@tinycloud/courier"];
+  expect(pinned).toBe("0.8.0-beta.19");
+  expect(() => courierLibraryReady()).toThrow(CourierUpdateRequired);
+});
 
 async function fixture(extra = false, days = 30) {
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => Response.json({ key: "42".repeat(32) })) as unknown as typeof fetch);
