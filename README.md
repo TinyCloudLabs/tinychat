@@ -438,7 +438,7 @@ check it before adding any secret (it had no branch policy on 2026-10-04):
 ```bash
 repo=TinyCloudLabs/tinychat
 # 1. Environment deployable from main only. Check: the last command must print ["main"].
-# Required reviewer (Sam, self-review allowed): Settings > Environments > desktop-release > Required reviewers.
+# Optional required reviewer (none until the 1 Dec review, Sam 2026-11-24): Settings > Environments > desktop-release > Required reviewers.
 gh api -X PUT repos/$repo/environments/desktop-release \
   -F 'deployment_branch_policy[protected_branches]=false' \
   -F 'deployment_branch_policy[custom_branch_policies]=true'
@@ -462,8 +462,8 @@ gh secret set APPLE_API_KEY --env desktop-release --repo $repo --body '<Key ID>'
 gh secret set APPLE_API_ISSUER --env desktop-release --repo $repo --body '<Issuer ID>'
 gh secret set APPLE_API_PRIVATE_KEY --env desktop-release --repo $repo < AuthKey_<id>.p8
 
-# 4. The in-app updater key and its password: desktop/README.md, "In-app updates" (mint once; the public key replaces
-# the placeholder plugins.updater.pubkey in desktop/src-tauri/tauri.conf.json).
+# 4. The in-app updater keys (primary here, backup in desktop-updater-backup): desktop/README.md, "In-app updates"
+# (minted on 2026-11-24; the public keys are plugins.updater.pubkey/backupPubkey in desktop/src-tauri/tauri.conf.json).
 ```
 
 Keep the `.p12`, its password and the `.p8` in the team password manager; the
