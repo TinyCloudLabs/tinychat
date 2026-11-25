@@ -34,7 +34,8 @@ function signInEncryption(manifest: Manifest): Record<string, string[]> {
     sessionManager: {}, wasmBindings: {} } as unknown as ConstructorParameters<typeof NodeUserAuthorization>[0]);
   const capabilities = (authorization as unknown as { resolveSignInCapabilities(address: string, chainId: number): { rawAbilities?: Record<string, string[]> } })
     .resolveSignInCapabilities(CHECKSUMMED, 1);
-  return capabilities.rawAbilities ?? {};
+  // Action order is not part of the request's meaning, so compare them sorted.
+  return Object.fromEntries(Object.entries(capabilities.rawAbilities ?? {}).map(([resource, actions]) => [resource, [...actions].sort()]));
 }
 
 describe("the bot-history key in the sign-in request", () => {
