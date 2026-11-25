@@ -15,7 +15,7 @@ import {
 import { loadRenewalReceipt, saveRenewalReceipt, type ConnectWalletResult, type EIP1193Provider, type TinyCloudWebConfig } from "@tinyboilerplate/client";
 import { isSignInCancelled } from "./authErrors";
 import { connectorKeyDecryptGrants } from "./connectors/encryptionGrant";
-import { webSignInManifest, type HomeFeature } from "./homeFeatures";
+import { composeEntries, homeFeatureCoverageEntries, webSignInManifest, type HomeFeature } from "./homeFeatures";
 import { setHomeReauthorizing } from "./homeReauthorizing";
 import type { webSignInRenewal } from "./renewalReceipt";
 import type { WebSignInPrefetch } from "./webSignInPrefetch";
@@ -52,7 +52,7 @@ export type HomeReauthorizeResult =
      */
     rollback(): Promise<boolean>;
   }
-  | { outcome: "declined" | "failed" | "wrong-account" | "partial" | "partial-folders" | "partial-both" | CommitBlocked };
+  | { outcome: "declined" | "failed" | "wrong-account" | "partial" | "partial-folders" | "partial-both" | "partial-history" | CommitBlocked };
 
 // Which attempt saved the persisted session last: a rollback by any other attempt is a no-op.
 let commitAttempts = 0;
@@ -112,15 +112,16 @@ function stagedSessionStorage(saved: ISessionStorage): {
 }
 
 /**
- * Sign `address` in again with the web sign-in grant and `features`' sets. Only "granted" has changed anything: the
- * new session is kept only when it covers everything asked for, the backend accepts it, and `canCommit` still allows it
- * (the owner is still signed in, and nothing has started that a swap would cut off).
+ * Sign `address` in again with the web sign-in grant and `features`' sets, plus `extra` for this one sign-in. Only
+ * "granted" has changed anything: the new session is kept only when it covers everything asked for, the backend accepts
+ * it, and `canCommit` still allows it (the owner is still signed in, and nothing has started that a swap would cut off).
  */
 export async function reauthorizeHome(
   deps: HomeReauthorizeDeps,
   input: {
     address: string;
     features: readonly HomeFeature[];
+    extra?: readonly PermissionEntry[];
     config: Omit<TinyCloudWebConfig, "manifest" | "sessionStorage" | "siweConfig" | "nonce" | "openkey">;
     canCommit(): CommitBlocked | null;
   },
@@ -132,7 +133,9 @@ export async function reauthorizeHome(
     const { address, openkey, web3Provider } = await deps.connect();
     // Another account in OpenKey would sign in as someone else: refuse before anything is signed.
     if (address.toLowerCase() !== input.address.toLowerCase()) return { outcome: "wrong-account" };
-    const manifest = webSignInManifest(await prefetch.manifest(), input.features, address);
+    const signIn = webSignInManifest(await prefetch.manifest(), input.features, address);
+    const extra = input.extra ?? [];
+    const manifest = extra.length > 0 ? { ...signIn, permissions: [...signIn.permissions ?? [], ...extra] } as Manifest : signIn;
     const renewal = deps.renewalSignIn?.(openkey, manifest);
     const nonce = await prefetch.nonceForSigning(address);
     const saved = deps.sessionStorage ?? new BrowserSessionStorage();
@@ -150,10 +153,19 @@ export async function reauthorizeHome(
     const asked = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources as PermissionEntry[];
     if (!created.hasPermissions(asked)) {
       // Everything else covered and only unlock permissions left out is its own answer, so the owner is told which:
-      // the master grant alone, the per-secret folders alone, or both.
+      // the bot-history key (and what was added with it), the master grant alone, the per-secret folders alone, or both.
+      const historyAsks = [...homeFeatureCoverageEntries("botHistory", address), ...composeEntries(extra)];
+      const isHistory = (entry: PermissionEntry) => historyAsks.some((ask) =>
+        ask.service === entry.service && ask.path === entry.path && entry.actions.every((action) => ask.actions.includes(action)));
+      const historyEntries = asked.filter(isHistory);
+      const rest = asked.filter((entry) => !isHistory(entry));
+      if (historyEntries.length > 0 && !created.hasPermissions(historyEntries) && created.hasPermissions(rest)) {
+        created.cleanup();
+        return { outcome: "partial-history" };
+      }
       const folderPaths = new Set(connectorKeyDecryptGrants(address).map((grant) => grant.path));
-      const folderEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && folderPaths.has(entry.path));
-      const masterEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && !folderPaths.has(entry.path));
+      const folderEntries = rest.filter((entry) => entry.service === UNLOCK_SERVICE && folderPaths.has(entry.path));
+      const masterEntries = rest.filter((entry) => entry.service === UNLOCK_SERVICE && !folderPaths.has(entry.path));
       const leftOutUnlock = created.hasPermissions(asked.filter((entry) => entry.service !== UNLOCK_SERVICE));
       const leftOutFolders = leftOutUnlock && folderEntries.length > 0 && !created.hasPermissions(folderEntries);
       const leftOutMaster = leftOutUnlock && masterEntries.length > 0 && !created.hasPermissions(masterEntries);

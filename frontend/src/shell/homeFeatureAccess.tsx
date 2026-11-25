@@ -4,19 +4,22 @@
 // covered and nothing here changes what renders.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { CONNECTORS_KV_PREFIX } from "@tinyboilerplate/core";
-import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { Button } from "@/components/ui/button";
-import { readHomeFeatures, rememberHomeFeature, sessionCoversHomeFeature, type HomeFeature } from "@/lib/homeFeatures";
+import { HOME_FEATURES, readHomeFeatures, rememberHomeFeature, sessionCoversHomeFeature, type HomeFeature } from "@/lib/homeFeatures";
 import {
   FEATURE_ACCESS_BODY, FEATURE_ACCESS_BUSY, FEATURE_ACCESS_CONTINUE, FEATURE_ACCESS_DECLINED, FEATURE_ACCESS_FAILED,
   FEATURE_ACCESS_NEEDED, FEATURE_ACCESS_NOT_NOW, FEATURE_ACCESS_PARTIAL, FEATURE_ACCESS_PARTIAL_BOTH, FEATURE_ACCESS_PARTIAL_FOLDERS, FEATURE_ACCESS_TITLE, FEATURE_ACCESS_WRONG_ACCOUNT,
 } from "@/lib/homeStrings";
 import type { InFlightWork } from "@/lib/inFlightWork";
 
-/** What asking for a feature's set came to. Only "granted" replaces the session. "partial": all but the unlock permission was allowed. "partial-folders": only the permission to unlock a connector's folder was left out. "partial-both": that and the unlock permission were both left out. */
-export type FeatureAccessOutcome = "granted" | "declined" | "failed" | "wrong-account" | "partial" | "partial-folders" | "partial-both" | "busy" | "signed-out";
-export type RequestFeatureAccess = (feature: HomeFeature) => Promise<FeatureAccessOutcome>;
+/** What asking for a feature's set came to. Only "granted" replaces the session. "partial": all but the unlock permission was allowed. "partial-folders": only the permission to unlock a connector's folder was left out. "partial-both": that and the unlock permission were both left out. "partial-history": only the bot-history key was left out. */
+export type FeatureAccessOutcome = "granted" | "declined" | "failed" | "wrong-account" | "partial" | "partial-folders" | "partial-both" | "partial-history" | "busy" | "signed-out";
+/** Ask for `feature`'s set; `extra` is added to this one sign-in only. */
+export type RequestFeatureAccess = (feature: HomeFeature, extra?: readonly PermissionEntry[]) => Promise<FeatureAccessOutcome>;
+/** The features with a screen that asks in place. */
+type GatedFeature = keyof typeof FEATURE_ACCESS_TITLE;
 
 export interface HomeFeatureAccess {
   /** The session's own approval covers the feature's set: its screens and its background work may use it. */
@@ -64,10 +67,12 @@ export function useHomeFeatureAccessState(options: {
     () => (enabled && address ? readHomeFeatures(store, address) : []),
     [enabled, address, store, remembered],
   );
-  const connectorsCovered = useMemo(
-    () => enabled && tcw !== null && address !== null && sessionCoversHomeFeature(tcw, "connectors", address),
+  // Each feature is covered by what the session signed, never by a device flag.
+  const coveredFeatures = useMemo(
+    () => new Set(enabled && tcw !== null && address !== null ? HOME_FEATURES.filter((feature) => sessionCoversHomeFeature(tcw, feature, address)) : []),
     [enabled, tcw, address],
   );
+  const connectorsCovered = coveredFeatures.has("connectors");
   const confirmUse = useCallback((feature: HomeFeature) => {
     if (!enabled || !tcw || !address || !connectorsCovered || flags.includes(feature)) return;
     const attempt = `${address}:${feature}`;
@@ -83,15 +88,15 @@ export function useHomeFeatureAccessState(options: {
     ).finally(() => { confirming.current.delete(attempt); });
   }, [enabled, tcw, address, store, connectorsCovered, flags]);
   return useMemo(() => enabled
-    ? { covered: () => connectorsCovered, request: requestFeatureAccess, confirmUse, inFlight }
-    : EVERYTHING, [enabled, connectorsCovered, requestFeatureAccess, confirmUse, inFlight]);
+    ? { covered: (feature: HomeFeature) => coveredFeatures.has(feature), request: requestFeatureAccess, confirmUse, inFlight }
+    : EVERYTHING, [enabled, coveredFeatures, requestFeatureAccess, confirmUse, inFlight]);
 }
 
 /**
  * A feature's screen: the content once the session covers its set, else the in-place ask. Opening it on a covering
  * session is one use: it confirms the rights once, not on every render.
  */
-export function HomeFeatureGate({ feature, children }: { feature: HomeFeature; children: ReactNode }) {
+export function HomeFeatureGate({ feature, children }: { feature: GatedFeature; children: ReactNode }) {
   const access = useHomeFeatureAccess();
   const covered = access.covered(feature);
   const latest = useRef(access);
@@ -100,7 +105,7 @@ export function HomeFeatureGate({ feature, children }: { feature: HomeFeature; c
   return covered ? <>{children}</> : <HomeFeaturePrompt feature={feature} />;
 }
 
-type PromptPhase = "ask" | "asking" | "later" | "declined" | "failed" | "wrong-account" | "partial" | "partial-folders" | "partial-both" | "busy";
+type PromptPhase = "ask" | "asking" | "later" | Exclude<FeatureAccessOutcome, "granted" | "signed-out">;
 
 const OUTCOME_LINE: Partial<Record<PromptPhase, string>> = {
   declined: FEATURE_ACCESS_DECLINED,
@@ -109,6 +114,8 @@ const OUTCOME_LINE: Partial<Record<PromptPhase, string>> = {
   partial: FEATURE_ACCESS_PARTIAL,
   "partial-folders": FEATURE_ACCESS_PARTIAL_FOLDERS,
   "partial-both": FEATURE_ACCESS_PARTIAL_BOTH,
+  // Connectors was allowed but the bot-history key, asked for with it, was left out: nothing was kept.
+  "partial-history": FEATURE_ACCESS_DECLINED,
   busy: FEATURE_ACCESS_BUSY,
 };
 
@@ -117,7 +124,7 @@ const OUTCOME_LINE: Partial<Record<PromptPhase, string>> = {
  * it says. Every outcome leaves Continue and Not now usable; the session only changes when the ask is granted and
  * swapped in.
  */
-export function HomeFeaturePrompt({ feature }: { feature: HomeFeature }) {
+export function HomeFeaturePrompt({ feature }: { feature: GatedFeature }) {
   const access = useHomeFeatureAccess();
   const [phase, setPhase] = useState<PromptPhase>("ask");
   const headingId = useId();

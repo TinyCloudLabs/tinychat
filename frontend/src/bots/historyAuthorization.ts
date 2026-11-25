@@ -4,26 +4,22 @@ import { connectWallet } from "@tinyboilerplate/client";
 import { APP_NAME } from "../lib/homeSite";
 import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
+import { rememberHomeFeature } from "../lib/homeFeatures";
+import { browserRevisionStore } from "../lib/manifestRevision";
+import type { RequestFeatureAccess } from "../shell/homeFeatureAccess";
 import {
+  BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
   BOT_HISTORY_KEY_MAX_MS,
   BOT_HISTORY_KEY_PATH,
-  botHistoryKeyUrn,
+  botHistoryKeyPermission,
   isCurrentHistorySession,
   publishBotHistoryKeyDescriptor,
   type SignedBotHistoryKeyEnvelope,
 } from "./botHistoryKey";
 import { botsApi } from "./botsApi";
 
-export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 7 days).";
-
 export function botHistoryOwnerPermissions(address: string): PermissionEntry[] {
-  return [{
-    service: "tinycloud.encryption",
-    path: botHistoryKeyUrn(address),
-    skipPrefix: true,
-    actions: ["key.create", "decrypt"],
-    description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
-  }];
+  return [botHistoryKeyPermission(address)];
 }
 
 /** The cause of an owner's decline of the encryption request. */
@@ -35,9 +31,24 @@ let declined: string | undefined;
 /** Forgets the decline, so the next authorization asks again (the "Review request" button). */
 export const clearHistoryDecline = (): void => { declined = undefined; };
 
+// The app's in-place sign-in (the web's re-authorise in OpenKey's own window), when it has one.
+let historySignIn: RequestFeatureAccess | null = null;
+/**
+ * Ask for the bot-history key through `request`, a sign-in in OpenKey's own window, instead of a runtime grant. Returns
+ * the function that takes it away again.
+ */
+export function setBotHistorySignIn(request: RequestFeatureAccess): () => void {
+  historySignIn = request;
+  return () => { if (historySignIn === request) historySignIn = null; };
+}
+
 export interface AuthorizeBotHistoryOptions {
   /** Override descriptor POST in tests. */
   postDescriptor?: (envelope: SignedBotHistoryKeyEnvelope) => Promise<void>;
+  /** Override the app's in-place sign-in in tests; null asks through a runtime grant. */
+  signIn?: RequestFeatureAccess | null;
+  /** Where this device's feature flags are kept. */
+  store?: Pick<Storage, "getItem" | "setItem"> | null;
 }
 
 /**
@@ -68,7 +79,14 @@ export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSessi
   };
 }
 
-/** Foreground only: first bot use/history read. Background renewal never calls this. */
+/**
+ * Foreground only: first bot use/history read. Background renewal never calls this.
+ *
+ * A session whose signed approval holds the key asks nothing. On the web, a session without it signs in again in
+ * OpenKey's own window with the key added (and, only when the owner has no encryption network at that moment, the
+ * permission to create it), and the new session replaces this one. Where the app has no such sign-in (the desktop app,
+ * whose sign-in always asks for the key), the owner is asked for a runtime grant.
+ */
 export async function authorizeBotHistory(
   tcw: TinyCloudWeb,
   connect = connectWallet,
@@ -82,26 +100,47 @@ export async function authorizeBotHistory(
   const assertSession = () => {
     if (!isCurrentHistorySession(tcw, session)) throw new Error("history_authority_missing");
   };
+  // This device has seen bot history on: its next sign-in asks for the key with everything else. The flag only adds to
+  // what the owner is asked; what the session may do is still only what it signed.
+  rememberHomeFeature(options.store === undefined ? browserRevisionStore() : options.store, session.address, "botHistory");
   const networkId = encryptionNetworkId(session.address, session.chainId ?? 1);
   const exact = botHistoryOwnerPermissions(session.address);
-  const request = ownerPermissionRequester(tcw, session, connect);
-  const requirePermissions = async (permissions: PermissionEntry[]) => {
-    if (tcw.hasPermissions(permissions)) return;
-    if (declined === `${owner}:${session.sessionKey}`) throw new Error(HISTORY_DECLINED);
-    if (!(await request(permissions))) {
-      declined = `${owner}:${session.sessionKey}`;
-      throw new Error(HISTORY_DECLINED);
-    }
-    if (!tcw.hasPermissions(permissions)) throw new Error("history_authority_missing");
-  };
+  const networkSetup: PermissionEntry[] = [{
+    service: "tinycloud.encryption", path: networkId, skipPrefix: true, actions: ["network.create"], description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
+  }];
+  const declineKey = `${owner}:${session.sessionKey}`;
+  const signIn = options.signIn === undefined ? historySignIn : options.signIn;
 
   // The chat needs the one key and the network that holds it, nothing wider. Earlier (v1) history is read only after
   // the owner asks for it separately (earlierHistory.ts), so a decline there never reaches this.
-  await requirePermissions(exact);
-  if (!(await tcw.getEncryptionNetwork(networkId))) {
-    await requirePermissions([{
-      service: "tinycloud.encryption", path: networkId, skipPrefix: true, actions: ["network.create"], description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
-    }]);
+  if (signIn) {
+    const networkMissing = !(await tcw.getEncryptionNetwork(networkId));
+    const extra = networkMissing && !tcw.hasPermissions(networkSetup) ? networkSetup : [];
+    if (!tcw.hasPermissions(exact) || extra.length > 0) {
+      if (declined === declineKey) throw new Error(HISTORY_DECLINED);
+      assertSession();
+      const outcome = await signIn("botHistory", extra);
+      if (outcome === "declined" || outcome === "partial-history") {
+        declined = declineKey;
+        throw new Error(HISTORY_DECLINED);
+      }
+      // Granted replaced this session: the caller starts again on the new one.
+      if (outcome === "granted") throw new Error("history_session_changed");
+      throw new Error(outcome === "signed-out" ? "history_signed_out" : `history_access_${outcome}`);
+    }
+  } else {
+    const request = ownerPermissionRequester(tcw, session, connect);
+    const requirePermissions = async (permissions: PermissionEntry[]) => {
+      if (tcw.hasPermissions(permissions)) return;
+      if (declined === declineKey) throw new Error(HISTORY_DECLINED);
+      if (!(await request(permissions))) {
+        declined = declineKey;
+        throw new Error(HISTORY_DECLINED);
+      }
+      if (!tcw.hasPermissions(permissions)) throw new Error("history_authority_missing");
+    };
+    await requirePermissions(exact);
+    if (!(await tcw.getEncryptionNetwork(networkId))) await requirePermissions(networkSetup);
   }
   assertSession();
   await tcw.ensureEncryptionNetwork();

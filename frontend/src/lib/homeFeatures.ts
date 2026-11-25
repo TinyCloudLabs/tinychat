@@ -1,14 +1,17 @@
 import { APP_ID, type RequiredManifestEntry } from "@tinyboilerplate/core";
 import { composeManifestRequest, type Manifest, type PermissionEntry, type TinyCloudWeb } from "@tinycloud/web-sdk";
+import { botHistoryKeyPermission } from "../bots/botHistoryKey";
 import { connectorKeyDecryptGrants, encryptionDecryptGrant, withConnectorDecryptGrants } from "./connectors/encryptionGrant";
 
 /**
- * The one feature the web sign-in leaves out until it is used: Connectors, which keeps the owner's connector keys and
- * sign-ins encrypted in their secrets space. Everything else (chat, feed, apps, Recording) is in the base grant.
+ * The features the web sign-in leaves out until this device has used them. Connectors keeps the owner's connector keys
+ * and sign-ins encrypted in their secrets space. Bot history is the one key Main's chat history is sealed to; it is
+ * flagged once the backend reports bot history on for the account. Everything else (chat, feed, apps, Recording) is in
+ * the base grant.
  */
-export type HomeFeature = "connectors";
+export type HomeFeature = "connectors" | "botHistory";
 
-const HOME_FEATURES: readonly HomeFeature[] = ["connectors"];
+export const HOME_FEATURES: readonly HomeFeature[] = ["connectors", "botHistory"];
 
 /**
  * Which features this device has used, per owner address. It holds only feature names, never anything secret, so
@@ -61,27 +64,54 @@ const CONNECTORS_ENTRIES: readonly RequiredManifestEntry[] = [
 ];
 
 /**
- * The web sign-in grant: manifest.json's storage for everything, and its connector secrets with the decrypt grant only
- * once this device has used Connectors. Without that, the secrets block is emptied, so neither the secret keys nor the
- * decrypt and default-network abilities the SDK derives from them are asked for.
+ * The web sign-in grant: manifest.json's storage for everything, its connector secrets with the decrypt grant only once
+ * this device has used Connectors, and the bot-history key only once this device has seen bot history on. Without
+ * Connectors, the secrets block is emptied, so neither the secret keys nor the decrypt and default-network abilities the
+ * SDK derives from them are asked for. A flag only adds to what the owner is asked to approve; coverage is always what
+ * the session's signed approval holds.
  */
 export function webSignInManifest(base: Manifest, flags: readonly HomeFeature[], address: string): Manifest {
-  return flags.includes("connectors") ? withConnectorDecryptGrants(base, address) : { ...base, secrets: {} };
+  const signIn = flags.includes("connectors") ? withConnectorDecryptGrants(base, address) : { ...base, secrets: {} };
+  return flags.includes("botHistory") ? withBotHistoryKeyGrant(signIn, address) : signIn;
 }
 
-/**
- * Connectors' set and the decrypt grant, resolved the way the SDK checks a manifest against a session before it reuses
- * one at sign-in: the resources of the composed request.
- */
-export function homeFeatureCoverageEntries(_feature: HomeFeature, address: string): PermissionEntry[] {
+/** The desktop app's sign-in grant: Connectors' secrets and decrypt grants, and the bot-history key, every time. */
+export function desktopSignInManifest(base: Manifest, address: string): Manifest {
+  return withBotHistoryKeyGrant(withConnectorDecryptGrants(base, address), address);
+}
+
+/** `manifest` plus the bot-history key's one entry; unchanged when an entry for that key is present. Sign-in only. */
+export function withBotHistoryKeyGrant(manifest: Manifest, address: string): Manifest {
+  const grant = botHistoryKeyPermission(address);
+  const existing = manifest.permissions ?? [];
+  if (existing.some((entry) => entry.service === grant.service && entry.path === grant.path)) return manifest;
+  return { ...manifest, permissions: [...existing, grant] } as Manifest;
+}
+
+/** A feature's set, without any of the base. */
+function homeFeatureEntries(feature: HomeFeature, address: string): Manifest["permissions"] {
+  const entries = feature === "botHistory"
+    ? [botHistoryKeyPermission(address)]
+    : [...CONNECTORS_ENTRIES, encryptionDecryptGrant(address), ...connectorKeyDecryptGrants(address)];
+  return entries as Manifest["permissions"];
+}
+
+/** `permissions` resolved the way the SDK checks a manifest against a session: the resources of the composed request. */
+export function composeEntries(permissions: readonly PermissionEntry[] | Manifest["permissions"]): PermissionEntry[] {
+  if (!permissions?.length) return [];
   const request = composeManifestRequest([{
     manifest_version: 1,
     app_id: APP_ID,
     name: "TinyCloud One",
     defaults: false,
-    permissions: [...CONNECTORS_ENTRIES, encryptionDecryptGrant(address), ...connectorKeyDecryptGrants(address)],
+    permissions,
   } as Manifest], { includeAccountRegistryPermissions: false });
   return request.resources as PermissionEntry[];
+}
+
+/** A feature's set: Connectors' set with the decrypt grant, or the bot-history key. */
+export function homeFeatureCoverageEntries(feature: HomeFeature, address: string): PermissionEntry[] {
+  return composeEntries(homeFeatureEntries(feature, address));
 }
 
 /** Whether the session's signed approval (or a live runtime grant) covers `feature`'s set. Never prompts. */

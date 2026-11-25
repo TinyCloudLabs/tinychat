@@ -1,7 +1,7 @@
 // Thin SDK adapter for TinyChat's single seeded bot-history key (TC-3823, Route i).
 // Keeps every call into the TC-3823 js-sdk surface (`BOT_HISTORY_KEY_PATH` and
 // `NamedKeyClient.encrypt(..., { descriptor })`) behind one boundary.
-import type { ClientSession, TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { ClientSession, PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { canonicalizeEncryptionJson } from "@tinycloud/sdk-core";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import type { KeyDescriptor } from "@tinycloud/sdk-services/encryption/named-keys";
@@ -42,6 +42,19 @@ const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protoco
 /** Exact key URN on the owner's canonical EIP-55 `default` network. */
 export function botHistoryKeyUrn(address: string, chainId = 1): string {
   return `${encryptionNetworkId(address, chainId)}/${BOT_HISTORY_KEY_PATH}`;
+}
+
+export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 7 days).";
+
+/** The one permission Main's chat history needs: create and read the exact key, on the owner's own network. */
+export function botHistoryKeyPermission(address: string, chainId = 1): PermissionEntry {
+  return {
+    service: "tinycloud.encryption",
+    path: botHistoryKeyUrn(address, chainId),
+    skipPrefix: true,
+    actions: ["key.create", "decrypt"],
+    description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
+  };
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

@@ -11,7 +11,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import OpenKey from "@openkey/sdk";
-import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { NativeSession, OpenKeyNative } from "@openkey/sdk-capacitor";
 import { logSession } from "./lib/debugLog";
 import {
@@ -34,8 +34,7 @@ import {
   offeredChatModelContextTokens,
 } from "@tinyboilerplate/core";
 import { desktopSignInWithRenewal, renewalRestoreFor, webSignInRenewal } from "./lib/renewalReceipt";
-import { withConnectorDecryptGrants } from "./lib/connectors/encryptionGrant";
-import { homeFeaturesToRequest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
+import { desktopSignInManifest, homeFeaturesToRequest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
 import { rememberExistingWebConnectors } from "./lib/rememberWebConnectors";
 import { reauthorizeHome } from "./lib/homeReauthorize";
 import { homeWorkBusyNow, useInFlightWork, type InFlightWork } from "./lib/inFlightWork";
@@ -119,7 +118,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { FeedView } from "./feed/FeedView";
 import { ChatSlot } from "./bots/ChatSlot";
-import { useBotHistoryDescriptorRenewal } from "./bots/historyAuthorization";
+import { setBotHistorySignIn, useBotHistoryDescriptorRenewal } from "./bots/historyAuthorization";
 import { resetEarlierHistory } from "./bots/earlierHistory";
 import { homeFeedSourceFor, settleHeldAnswersForSignOut, SIGN_OUT_FLUSH_MS } from "./feed/feedStore";
 import { HomeEntryGate } from "./home/HomeEntryGate";
@@ -306,7 +305,7 @@ export function App() {
   const featureInFlightRef = useRef<InFlightWork>(null);
   // One ask at a time: a second Continue while OpenKey is open joins the first instead of starting another sign-in.
   const featureAskRef = useRef<Promise<FeatureAccessOutcome> | null>(null);
-  const askForFeature = useCallback(async (feature: HomeFeature): Promise<FeatureAccessOutcome> => {
+  const askForFeature = useCallback(async (feature: HomeFeature, extra?: readonly PermissionEntry[]): Promise<FeatureAccessOutcome> => {
     const current = tcw;
     if (!connectorsAsk || state !== "ready" || !current || !address) return "failed";
     // Busy: work a swap would cut off, as the prompt sees it and as the work boundary counts it at this moment.
@@ -324,6 +323,8 @@ export function App() {
       address,
       // Everything the session has or this device used stays in the new grant, so allowing one never drops another.
       features: homeFeaturesToRequest(homeFeatureStore, current, address, feature),
+      // Asked for this one sign-in only (the bot-history key's network, when the owner has none yet).
+      extra,
       config: {
         autoCreateSpace: true, includeAccountRegistryPermissions: false, tinycloudHosts: TINYCLOUD_HOSTS, uiPlatform: sdkUiPlatform(),
         ...(LOCAL_VALIDATION ? {} : await replicationConfigPatch(replicationPrincipalFor(address))),
@@ -358,14 +359,21 @@ export function App() {
     current.cleanup();
     return "granted";
   }, [connectorsAsk, tcw, state, address, homeFeatureStore]);
-  const requestFeatureAccess = useCallback<RequestFeatureAccess>((feature) => {
+  const requestFeatureAccess = useCallback<RequestFeatureAccess>((feature, extra) => {
     if (featureAskRef.current) return featureAskRef.current;
     // OpenKey is open and the session is about to be swapped: a held tinycloud.chat tab must not move under it.
     const releaseOriginMove = deferOriginMove();
-    const ask = askForFeature(feature).finally(() => { featureAskRef.current = null; releaseOriginMove(); });
+    const ask = askForFeature(feature, extra).finally(() => { featureAskRef.current = null; releaseOriginMove(); });
     featureAskRef.current = ask;
     return ask;
   }, [askForFeature]);
+  // Main's chat history on the web asks for its key through the same in-place sign-in, in OpenKey's own window.
+  const requestFeatureAccessRef = useRef(requestFeatureAccess);
+  requestFeatureAccessRef.current = requestFeatureAccess;
+  useEffect(() => {
+    if (!connectorsAsk) return;
+    return setBotHistorySignIn((feature, extra) => requestFeatureAccessRef.current(feature, extra));
+  }, [connectorsAsk]);
   const featureInFlight = useInFlightWork(connectorsAsk && state === "ready");
   useEffect(() => { featureInFlightRef.current = featureInFlight; }, [featureInFlight]);
   const featureAccess = useHomeFeatureAccessState({
@@ -1284,10 +1292,11 @@ export function App() {
         tinycloudHosts: TINYCLOUD_HOSTS,
         uiPlatform: sdkUiPlatform(),
         // The web asks for connector secrets and the decrypt grant only once this device has used Connectors (opening
-        // it asks in place otherwise). The desktop app signs in with them; the phone app signs in above, natively.
+        // it asks in place otherwise), and for the bot-history key only once this device has seen bot history on. The
+        // desktop app signs in with all of them; the phone app signs in above, natively.
         manifest: platform === "web"
           ? webSignInManifest(manifest, readHomeFeatures(browserRevisionStore(), connectedAddress), connectedAddress)
-          : withConnectorDecryptGrants(manifest, connectedAddress),
+          : desktopSignInManifest(manifest, connectedAddress),
         // The dev WebView runs at localhost:5186, whose port the SDK signs into
         // SIWE's domain. Production accepts the fixed Tauri hostname instead.
         ...(import.meta.env.DEV && "__TAURI_INTERNALS__" in globalThis ? { domain: "localhost" } : {}),
