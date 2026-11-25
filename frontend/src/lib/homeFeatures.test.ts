@@ -126,6 +126,6 @@ describe("whether the session covers Connectors", () => {
 describe("what a re-authorise asks for", () => {
   test("Connectors, whether or not it was flagged or covered", () => {
     expect(homeFeaturesToRequest(memoryStore(), {}, ADDRESS, "connectors")).toEqual(["connectors"]);
-    expect(homeFeaturesToRequest(memoryStore({ [FLAG_KEY]: '["connectors"]' }), { hasPermissions: () => true }, ADDRESS, "connectors")).toEqual(["connectors"]);
+    expect(homeFeaturesToRequest(memoryStore({ [FLAG_KEY]: '["connectors"]' }), { hasPermissions: () => true }, ADDRESS, "connectors")).toEqual(["connectors", "botHistory"]);
   });
 });
