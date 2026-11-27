@@ -418,6 +418,17 @@ describe("what each step covers", () => {
     expect(f.kv.keysWith(`transcriber/index/${A}`).length).toBeGreaterThan(0);
   });
 
+  test("the delivery worker forgets the address ahead of the grant removal and again ahead of the delivery row", async () => {
+    const order: string[] = [];
+    const f = build({
+      deliveryWorker: { forget: async () => { order.push("forget"); } },
+      removeGrants: [async () => { order.push("grant"); }],
+      deliveryStore: { remove: async () => { order.push("row"); } },
+    });
+    await f.service.eraseAddress(A);
+    expect(order).toEqual(["forget", "grant", "forget", "row"]);
+  });
+
   test("the caches of the delivery state, the index and the credential custody are cleared", async () => {
     const forgotten: string[] = [];
     const f = build({

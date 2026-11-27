@@ -30,6 +30,7 @@ export interface AccountEraseDeps {
   privateCloud?: RecordingsEraserOptions["privateCloud"];
   /** The delivery worker's own state store, so its cache is evicted; absent while delivery is off. */
   deliveryStore?: NonNullable<EraseStepPorts["deliveryStore"]>;
+  deliveryWorker?: EraseStepPorts["deliveryWorker"];
   calendar?: EraseStepPorts["calendar"];
   abortDrain: NonNullable<EraseStepPorts["abortDrain"]>;
   tokens?: EraseStepPorts["tokens"];
@@ -76,6 +77,7 @@ export function createAccountEraseService(deps: AccountEraseDeps): EraseService 
             privateCloud: deps.privateCloud ? await purgePrivateCloud(deps.privateCloud, address) : { deleted: null, failed: false },
           }),
       deliveryStore: deps.deliveryStore ?? new KvTranscriptDeliveryStore(deps.node, deps.lane),
+      deliveryWorker: deps.deliveryWorker,
       trustbotGrants: deps.trustbotGrants,
       transcriberIndex: deps.transcriberIndex,
     }),

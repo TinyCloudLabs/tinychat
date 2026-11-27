@@ -1220,6 +1220,7 @@ async function main() {
       ? createPrivateCloudPurger(privateCloudPtxClient, privateCloudTranscription.tenantKey)
       : undefined,
     deliveryStore: transcriptWorker?.deliveryStore,
+    deliveryWorker: transcriptWorker ?? undefined,
     ...(calendarAutojoin && calendarAutojoinStore
       ? {
           calendar: {

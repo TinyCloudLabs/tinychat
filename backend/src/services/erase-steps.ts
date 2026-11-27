@@ -102,6 +102,8 @@ export interface EraseStepPorts {
   bots?: { registry: Pick<BotsRegistry, "read" | "beginDelete">; deletions: Pick<BotDeletions, "run"> };
   /** Null when the transcriber service is not configured. */
   removeRecordings?: (address: string) => Promise<RemoveAllResult>;
+  /** The delivery worker: drops the address's cached grant, staged state and queued work, after any in-flight delivery. */
+  deliveryWorker?: { forget(address: string): Promise<void> };
   /** Drops the address's cached delivery state and deletes its row. */
   deliveryStore?: { remove(address: string): Promise<void> };
   /** Drops the address's cached index document and deletes its row. */
@@ -165,6 +167,8 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       // 4. Stored delegations and the Exo rows the backend holds in its own space.
       name: "grants-and-exo",
       async run(address) {
+        // The worker's cached grant and staged work go first, so no delivery uses the grant that is about to be removed.
+        await ports.deliveryWorker?.forget(address);
         for (const remove of ports.removeGrants) await remove(address);
         await rows("grants", address);
         await rows("exo", address);
@@ -258,6 +262,8 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       async run(address, context) {
         const recordings = lastResult(context.results, "recordings");
         if (recordings === "failed") return { status: "skipped", code: "recordings_unconfirmed" };
+        // Whatever the worker staged since the grants step is dropped before the row it would be written to goes.
+        await ports.deliveryWorker?.forget(address);
         await ports.transcriberIndex?.forget(address);
         await ports.deliveryStore?.remove(address);
         await rows("transcriber", address);
