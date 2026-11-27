@@ -1206,9 +1206,9 @@ async function main() {
     }
   }
 
-  // TC-4416: the account erase. Mounted behind the plain session check ON PURPOSE: the retry after a first attempt uses the same
-  // session, which the tombstone it wrote refuses everywhere else. It is still authenticated, CSRF-checked and rate-limited, and it
-  // acts on the session's address only.
+  // TC-4416: the account erase. Mounted behind its own session check ON PURPOSE: the retry after a first attempt uses the same
+  // session, which the tombstone it wrote refuses everywhere else, so it passes while the erase is unfinished and not after. It is
+  // authenticated, CSRF-checked and rate-limited, and it acts on the session's address only.
   const eraseService = createAccountEraseService({
     node,
     lane: transcriberStorageLane,
@@ -1239,6 +1239,8 @@ async function main() {
       ...(firefliesImport ? [(address: string) => firefliesImport.grantStore.remove(address)] : []),
       ...(exoCapabilitiesEnabled(process.env) ? [(address: string) => exoGrantTracked.remove(address)] : []),
     ],
+    // No `mainErase` yet: the bots service has no owner-wide erase for Main, so with the bots service on, the bots step fails closed
+    // (`main_bot_erase_unavailable`) and keeps the registry rows until one is wired here.
     ...(botsRegistry && botDeletions ? { bots: { registry: botsRegistry, deletions: botDeletions } } : {}),
     // TrustBot's sealed read-grant records, when TrustBot reads run in this process; the stores name and remove their own records.
     trustbotGrants: trustbotReads ? [trustbotReads, trustbotReads.telegram] : [],

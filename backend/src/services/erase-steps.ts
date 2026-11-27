@@ -1,6 +1,6 @@
 import { BOT_HISTORY_GRANT_KEY_PREFIX } from "../bot-history.js";
 import { BOTS_REGISTRY_KEY_PREFIX, MAIN_BOT_KEY, type BotsRegistry } from "../bots-registry.js";
-import type { BotDeletions, DeletionOutcome } from "../bot-deletion.js";
+import type { BotDeletions } from "../bot-deletion.js";
 import { EXO_HELD_KEY_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX } from "../exo/durable-ledger.js";
 import { EXO_MIRROR_JOBS_PREFIX } from "../exo/stores.js";
 import { DISABLED_KEY_PREFIX, CORRUPT_PURGED_KEY_PREFIX, PURGE_LEDGER_KEY_PREFIX } from "../routes/connector-webhooks.js";
@@ -78,6 +78,9 @@ async function deleteUnder(kv: EraseKv, prefix: string): Promise<void> {
   for (const key of await kv.list(prefix)) await kv.delete(key);
 }
 
+/** The bots service's answer to an owner-wide erase of Main: confirmed gone, accepted but not yet confirmed, or refused or unreachable. */
+export type MainBotErase = "gone" | "pending" | "failed";
+
 export interface EraseStepPorts {
   kv: EraseKv;
   /** Every connector source an address can have rows for: the registered and ledger-only sources. */
@@ -99,7 +102,12 @@ export interface EraseStepPorts {
   control?: { clearLedger(source: string, address: string): Promise<void>; clearQuarantinedLedger(source: string, address: string): Promise<void> };
   /** Removes a stored delegation (the transcript-writer grant, the Exo sync grant, the Fireflies import grant). */
   removeGrants: Array<(address: string) => Promise<void>>;
-  bots?: { registry: Pick<BotsRegistry, "read" | "beginDelete">; deletions: Pick<BotDeletions, "run"> };
+  bots?: {
+    registry: Pick<BotsRegistry, "read" | "beginDelete">;
+    deletions: Pick<BotDeletions, "run">;
+    /** The bots service's owner-wide erase of Main's data. Absent until the service offers one: the step then fails closed. */
+    mainErase?: { erase(address: string): Promise<MainBotErase> };
+  };
   /** Null when the transcriber service is not configured. */
   removeRecordings?: (address: string) => Promise<RemoveAllResult>;
   /** The delivery worker: drops the address's cached grant, staged state and queued work, after any in-flight delivery. */
@@ -195,41 +203,40 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       },
     },
     {
-      // 7. Each bot through the existing bot deletion (its working state on the bots service, then its stored permission), then the records.
+      // 7. Each sibling bot through the existing bot deletion (its working state on the bots service, then its stored permission),
+      // then Main's owner-wide erase on the bots service. The registry and history-grant rows are the only handle to that data:
+      // they go only once the service has confirmed it gone.
       name: "bots",
       async run(address) {
-        let mainServiceState = false;
-        if (ports.bots) {
-          const { registry, deletions } = ports.bots;
-          let failed = false;
-          const outcomes = new Set<DeletionOutcome | "busy">();
-          for (const bot of (await registry.read(address)).bots) {
-            // The bots service has no way to delete Main's working state (the deletion flow refuses Main on both sides), so it stays
-            // there and the receipt says so.
-            if (bot.key === MAIN_BOT_KEY) {
-              mainServiceState = true;
-              continue;
-            }
-            const began = await registry.beginDelete(address, bot.key);
-            if (!began.ok && began.error !== "not_found") {
-              failed = true;
-              continue;
-            }
-            const outcome = await deletions.run(address, bot.key);
-            outcomes.add(outcome);
-            if (outcome !== "deleted" && outcome !== "not_deleting") failed = true;
-          }
-          for (const entry of (await registry.read(address)).deleted) {
-            // A permission that came back after its bot was deleted is removed again by the same flow.
-            const outcome = await deletions.run(address, entry.key);
-            if (outcome !== "deleted") failed = true;
-          }
-          if (failed || (await registry.read(address)).bots.some((bot) => bot.key !== MAIN_BOT_KEY)) {
-            return { status: "failed", code: "bot_deletion_pending" };
-          }
+        if (!ports.bots) {
+          // No bots service in this deployment: there is no service-side data, and the registry rows are removed like any other.
+          await rows("bots", address);
+          return;
         }
+        const { registry, deletions, mainErase } = ports.bots;
+        let pending = false;
+        for (const bot of (await registry.read(address)).bots) {
+          if (bot.key === MAIN_BOT_KEY) continue;
+          const began = await registry.beginDelete(address, bot.key);
+          if (!began.ok && began.error !== "not_found") {
+            pending = true;
+            continue;
+          }
+          const outcome = await deletions.run(address, bot.key);
+          if (outcome !== "deleted" && outcome !== "not_deleting") pending = true;
+        }
+        for (const entry of (await registry.read(address)).deleted) {
+          // A permission that came back after its bot was deleted is removed again by the same flow.
+          if ((await deletions.run(address, entry.key)) !== "deleted") pending = true;
+        }
+        if ((await registry.read(address)).bots.some((bot) => bot.key !== MAIN_BOT_KEY)) pending = true;
+        // Main cannot be deleted, so its data is removed by the service's owner-wide erase. Tried on every pass, siblings or not.
+        let main: MainBotErase | "unavailable" = "unavailable";
+        if (mainErase) main = await mainErase.erase(address);
+        if (pending) return { status: "failed", code: "bot_deletion_pending" };
+        if (main === "unavailable") return { status: "failed", code: "main_bot_erase_unavailable" };
+        if (main !== "gone") return { status: "failed", code: main === "pending" ? "main_bot_erase_pending" : "main_bot_erase_failed" };
         await rows("bots", address);
-        if (mainServiceState) return { status: "skipped", code: "main_bot_service_state_retained" };
       },
     },
     {

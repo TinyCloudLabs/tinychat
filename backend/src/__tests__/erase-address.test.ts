@@ -566,9 +566,13 @@ describe("bots", () => {
     return { registry, deletions, runs, bots, deleted };
   }
 
+  const gone = { erase: async () => "gone" as const };
+  const withMain = (b: ReturnType<typeof botsFixture>, mainErase?: { erase(address: string): Promise<"gone" | "pending" | "failed"> }) =>
+    ({ bots: { registry: b.registry as never, deletions: b.deletions as never, ...(mainErase ? { mainErase } : {}) } });
+
   test("the existing deletion flow runs for each bot ahead of the registry rows", async () => {
     const b = botsFixture([]);
-    const f = build({ bots: { registry: b.registry as never, deletions: b.deletions as never } });
+    const f = build(withMain(b, gone));
     seed(f.kv, A);
     let registryRowsAtRun: boolean | null = null;
     const run = b.deletions.run;
@@ -581,23 +585,70 @@ describe("bots", () => {
     expect(f.kv.keysWith(`bot-history/grants/${A}`)).toEqual([]);
   });
 
-  test("Main's working state on the bots service is not removed, and the step result says so", async () => {
+  test("Main's data goes through the service's owner-wide erase, and the registry rows go only once it is confirmed", async () => {
     const b = botsFixture([]);
-    const f = build({ bots: { registry: b.registry as never, deletions: b.deletions as never } });
+    const seen: string[] = [];
+    let rowsAtErase: number | null = null;
+    const f = build(withMain(b, { erase: async (address) => { seen.push(address); rowsAtErase = f.kv.keysWith(`bots/registry/${A}`).length + f.kv.keysWith(`bot-history/grants/${A}`).length; return "gone"; } }));
     seed(f.kv, A);
     const outcome = await f.service.eraseAddress(A);
     expect(outcome.status).toBe("complete");
+    expect(seen).toEqual([A]);
+    expect(rowsAtErase).toBeGreaterThan(0);
     expect(b.runs.map((run) => run.split(":")[0])).not.toContain("main");
-    expect(outcome.steps.find((step) => step.step === "bots")).toEqual({ step: "bots", status: "skipped", code: "main_bot_service_state_retained" });
+    expect(outcome.steps.find((step) => step.step === "bots")).toEqual({ step: "bots", status: "ok" });
+    expect(f.kv.keysWith(`bots/registry/${A}`)).toEqual([]);
+    expect(f.kv.keysWith(`bot-history/grants/${A}`)).toEqual([]);
   });
 
-  test("a bot that cannot be reached fails the step, keeps the registry rows and is retried", async () => {
+  test.each([
+    ["accepted but not yet confirmed", "pending", "main_bot_erase_pending"],
+    ["refused or unreachable", "failed", "main_bot_erase_failed"],
+  ] as const)("a Main erase that is %s fails the step and keeps the registry and history-grant rows, the only handle to the data", async (_label, answer, code) => {
+    const b = botsFixture([]);
+    let answers: "gone" | "pending" | "failed" = answer;
+    const f = build(withMain(b, { erase: async () => answers }));
+    seed(f.kv, A);
+    const first = await f.service.eraseAddress(A);
+    expect(first.status).toBe("pending");
+    expect(first.steps.find((step) => step.step === "bots")).toEqual({ step: "bots", status: "failed", code });
+    expect(f.kv.keysWith(`bots/registry/${A}`).length).toBeGreaterThan(0);
+    expect(f.kv.keysWith(`bot-history/grants/${A}`).length).toBeGreaterThan(0);
+    answers = "gone";
+    f.advance(24 * HOUR);
+    await f.service.tick();
+    expect(f.kv.keysWith(`bots/registry/${A}`)).toEqual([]);
+    expect((await f.store.readPending(A))?.settleAt).not.toBeNull();
+  });
+
+  test("a Main erase that throws, as an unreachable service does, fails the step the same way", async () => {
+    const b = botsFixture([]);
+    const f = build(withMain(b, { erase: async () => { throw new Error("unreachable"); } }));
+    seed(f.kv, A);
+    const outcome = await f.service.eraseAddress(A);
+    expect(outcome.steps.find((step) => step.step === "bots")?.status).toBe("failed");
+    expect(f.kv.keysWith(`bots/registry/${A}`).length).toBeGreaterThan(0);
+  });
+
+  test("with no Main erase available the step fails closed and the registry rows stay", async () => {
+    const b = botsFixture([]);
+    const f = build(withMain(b));
+    seed(f.kv, A);
+    const outcome = await f.service.eraseAddress(A);
+    expect(outcome.status).toBe("pending");
+    expect(outcome.steps.find((step) => step.step === "bots")).toEqual({ step: "bots", status: "failed", code: "main_bot_erase_unavailable" });
+    expect(f.kv.keysWith(`bots/registry/${A}`).length).toBeGreaterThan(0);
+  });
+
+  test("a bot that cannot be reached fails the step, keeps the registry rows and is retried; Main's erase is tried on the same pass", async () => {
     const b = botsFixture(["failed"]);
-    const f = build({ bots: { registry: b.registry as never, deletions: b.deletions as never } });
+    let mainCalls = 0;
+    const f = build(withMain(b, { erase: async () => { mainCalls++; return "gone"; } }));
     seed(f.kv, A);
     const first = await f.service.eraseAddress(A);
     expect(first.status).toBe("pending");
     expect(first.steps.find((step) => step.step === "bots")).toEqual({ step: "bots", status: "failed", code: "bot_deletion_pending" });
+    expect(mainCalls).toBe(1);
     expect(f.kv.keysWith(`bots/registry/${A}`)).toHaveLength(1);
     f.advance(24 * HOUR);
     await f.service.tick();
@@ -608,7 +659,7 @@ describe("bots", () => {
 
   test("a bot waiting on the service counts as not done", async () => {
     const b = botsFixture(["waiting"]);
-    const f = build({ bots: { registry: b.registry as never, deletions: b.deletions as never } });
+    const f = build(withMain(b, gone));
     const outcome = await f.service.eraseAddress(A);
     expect(outcome.steps.find((step) => step.step === "bots")?.status).toBe("failed");
   });
