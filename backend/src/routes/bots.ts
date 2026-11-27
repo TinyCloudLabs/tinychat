@@ -41,9 +41,25 @@ export class BotsCallGate {
   readonly #pending: (address: string) => boolean;
   readonly #erasedSince: (address: string, atMs: number) => boolean;
 
-  constructor(ports: { pending: (address: string) => boolean; erasedSince: (address: string, atMs: number) => boolean }) {
+  readonly #settleLimitMs: number;
+  readonly #timer: (ms: number) => { elapsed: Promise<void>; cancel: () => void };
+
+  constructor(ports: {
+    pending: (address: string) => boolean;
+    erasedSince: (address: string, atMs: number) => boolean;
+    /** How long `settle` waits for work in flight. Default 60 s. */
+    settleLimitMs?: number;
+    /** The clock `settle` is bounded by. Default: a timer that does not keep the process alive. */
+    timer?: (ms: number) => { elapsed: Promise<void>; cancel: () => void };
+  }) {
     this.#pending = ports.pending;
     this.#erasedSince = ports.erasedSince;
+    this.#settleLimitMs = ports.settleLimitMs ?? 60_000;
+    this.#timer = ports.timer ?? (ms => {
+      let handle: ReturnType<typeof setTimeout> | undefined;
+      const elapsed = new Promise<void>(resolve => { handle = setTimeout(resolve, ms); handle.unref(); });
+      return { elapsed, cancel: () => clearTimeout(handle) };
+    });
   }
 
   /**
@@ -70,10 +86,22 @@ export class BotsCallGate {
     };
   }
 
-  /** Resolves once no work that entered for the address is running. The caller has already made the address stopped. */
-  async settle(address: string): Promise<void> {
-    for (let set = this.#active.get(address.toLowerCase()); set && set.size > 0; set = this.#active.get(address.toLowerCase())) {
-      await Promise.all([...set]);
+  /**
+   * True once no work that entered for the address is running; false when the limit passed first (a response that never
+   * ends). The caller has already made the address stopped, so nothing new enters while this waits.
+   */
+  async settle(address: string): Promise<boolean> {
+    const limit = this.#timer(this.#settleLimitMs);
+    try {
+      const idle = (async () => {
+        for (let set = this.#active.get(address.toLowerCase()); set && set.size > 0; set = this.#active.get(address.toLowerCase())) {
+          await Promise.all([...set]);
+        }
+        return true;
+      })();
+      return await Promise.race([idle, limit.elapsed.then(() => false)]);
+    } finally {
+      limit.cancel();
     }
   }
 }
@@ -427,12 +455,13 @@ export async function removeBotFromService(config: BotsConfig, address: string, 
  * it can still be erased. Only `200 {"outcome":"gone"}` counts as `gone`; a service without the route answers 404, which is NOT
  * gone here (unlike `removeBotFromService`). A `409 {"outcome":"pending"}` is called again soon. Every other answer, an
  * unreadable body, a timeout or a network error is `failed`, and the caller tries again later. It first waits for the gate's
- * calls already in flight for the address (see `BotsCallGate`). Nothing is logged: the answer
+ * calls in flight for the address (see `BotsCallGate`); if they do not end within its limit nothing is sent and the answer is `pending`. Nothing is logged: the answer
  * carries a fixed cause word at most, and no owner, key or content.
  */
 export async function eraseMainBotData(config: BotsConfig, address: string): Promise<"gone" | "pending" | "failed"> {
-  // Calls for the address that began before its erase finish first, so none lands after the service's answer.
-  await config.callGate?.settle(address);
+  // Calls for the address that began before its erase finish first, so none lands after the service's answer. When one
+  // does not finish within the gate's limit the erase call is not sent and the answer is `pending`: the next pass tries again.
+  if (config.callGate && !(await config.callGate.settle(address))) return "pending";
   try {
     const url = `${config.serviceUrl}/v1/bots/${MAIN_BOT_KEY}/erase`;
     const response = await (config.fetchImpl ?? fetch)(url, { method: "POST", headers: botsServiceHeaders(config, botOwnerDid(address), "POST", url), signal: AbortSignal.timeout(30_000) });

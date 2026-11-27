@@ -97,6 +97,63 @@ describe("the bots call gate", () => {
   });
 });
 
+describe("the erase's wait for work in flight is bounded", () => {
+  /** A clock the test fires by hand: no real wait. */
+  function clock() {
+    const timers: { fire: () => void; cancelled: boolean }[] = [];
+    const timer = () => {
+      const entry = { fire: () => {}, cancelled: false };
+      const elapsed = new Promise<void>(resolve => { entry.fire = resolve; });
+      timers.push(entry);
+      return { elapsed, cancel: () => { entry.cancelled = true; } };
+    };
+    return { timers, timer };
+  }
+
+  test("a call that never ends holds the erase call back: nothing is sent and the answer is pending", async () => {
+    const w = world();
+    const c = clock();
+    const gate = new BotsCallGate({ pending: who => w.pending.has(who.toLowerCase()), erasedSince: () => false, timer: c.timer });
+    const config: BotsConfig = { ...w.config, callGate: gate };
+    gate.enter(address); // a streaming response whose client never closes
+    w.pending.add(address.toLowerCase());
+    const answer = eraseMainBotData(config, address);
+    await Promise.resolve();
+    expect(w.calls).toEqual([]);
+    c.timers[0]!.fire();
+    expect(await answer).toBe("pending");
+    expect(w.calls).toEqual([]);
+    expect(c.timers[0]!.cancelled).toBe(true);
+  });
+
+  test("a call that ends inside the bound lets the erase call through", async () => {
+    const w = world();
+    const c = clock();
+    const gate = new BotsCallGate({ pending: who => w.pending.has(who.toLowerCase()), erasedSince: () => false, timer: c.timer });
+    const config: BotsConfig = { ...w.config, callGate: gate };
+    const release = gate.enter(address)!;
+    w.pending.add(address.toLowerCase());
+    const answer = eraseMainBotData(config, address);
+    release();
+    // The stubbed service's answer is not an erase outcome, so the call is `failed`: it was sent.
+    expect(await answer).toBe("failed");
+    expect(w.calls).toEqual(["POST /v1/bots/main/erase"]);
+    expect(c.timers[0]!.cancelled).toBe(true);
+  });
+
+  test("settle reports whether the work ended in time", async () => {
+    const w = world();
+    const c = clock();
+    const gate = new BotsCallGate({ pending: () => false, erasedSince: () => false, timer: c.timer });
+    expect(await gate.settle(address)).toBe(true);
+    gate.enter(address);
+    const waiting = gate.settle(address);
+    c.timers[1]!.fire();
+    expect(await waiting).toBe(false);
+    void w;
+  });
+});
+
 describe("paths that sign a bots-service call refuse an address being erased", () => {
   test("the owner routes: a fresh session is refused with no call, and served once the erase is finished", async () => {
     const w = world();
