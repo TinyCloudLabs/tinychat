@@ -40,6 +40,8 @@ function build(overrides: Partial<EraseStepPorts> = {}, options: { sources?: rea
     sources: options.sources ?? SOURCES,
     deleteCredential: async (source) => { calls.push(`credential:${source}`); },
     removeGrants: [async () => { calls.push("grant"); }],
+    // The seeded rows include a Google custody row, so the calendar service is present unless a test removes it.
+    calendar: { revokeForErase: async () => "ok", disconnect: async () => {}, eraseTenant: async () => {} },
     ...overrides,
   };
   const roots = createEraseRoots(ports.sources, ports.trustbotGrants ?? []);
@@ -371,18 +373,56 @@ describe("what each step covers", () => {
   });
 
   test("an erase with the optional features absent still completes", async () => {
-    const f = build();
+    const f = build({ calendar: undefined });
     const outcome = await f.service.eraseAddress(A);
     expect(outcome.status).toBe("complete");
     expect(outcome.steps.find((step) => step.step === "google-token")).toEqual({ step: "google-token", status: "skipped", code: "calendar_off" });
     expect(outcome.steps.find((step) => step.step === "recordings")).toEqual({ step: "recordings", status: "skipped", code: "transcriber_off" });
   });
 
+  test("without the calendar service a stored Google token fails the step and its row stays, so the token is never lost unrevoked", async () => {
+    const f = build({ calendar: undefined });
+    seed(f.kv, A);
+    const outcome = await f.service.eraseAddress(A);
+    expect(outcome.status).toBe("pending");
+    expect(outcome.steps.find((step) => step.step === "google-token")).toEqual({ step: "google-token", status: "failed", code: "google_revoke_unavailable" });
+    expect(f.kv.keysWith(`credentials/google-calendar/${A}`)).toHaveLength(1);
+    // The other connectors' credentials still go.
+    expect(f.kv.keysWith(`credentials/fireflies/${A}`)).toEqual([]);
+  });
+
+  test("the retry revokes the kept Google token once the calendar service is present, then the row goes", async () => {
+    const calls: string[] = [];
+    const f = build({ calendar: undefined });
+    seed(f.kv, A);
+    await f.service.eraseAddress(A);
+    const ports = { revokeForErase: async () => { calls.push("revoke"); return "ok" as const; }, disconnect: async () => {}, eraseTenant: async () => {} };
+    const steps = createEraseSteps({ ...f.ports, calendar: ports });
+    const retry = new EraseService({ store: f.store, kv: f.kv, steps, roots: f.roots, now: () => f.now });
+    f.advance(24 * HOUR);
+    await retry.tick();
+    expect(calls).toEqual(["revoke"]);
+    expect(f.kv.keysWith(`credentials/google-calendar/${A}`)).toEqual([]);
+  });
+
+  test("without the recordings service an address with recordings in the index fails the step and keeps the index row", async () => {
+    const f = build({
+      removeRecordings: undefined,
+      transcriberIndex: { forget: async () => { f.kv.rows.delete(`transcriber/index/${A}`); }, entries: async () => ({ ids: ["m1"] }) },
+    });
+    seed(f.kv, A);
+    const outcome = await f.service.eraseAddress(A);
+    expect(outcome.status).toBe("pending");
+    expect(outcome.steps.find((step) => step.step === "recordings")).toEqual({ step: "recordings", status: "failed", code: "transcriber_unavailable" });
+    expect(outcome.steps.find((step) => step.step === "transcriber-rows")).toEqual({ step: "transcriber-rows", status: "skipped", code: "recordings_unconfirmed" });
+    expect(f.kv.keysWith(`transcriber/index/${A}`).length).toBeGreaterThan(0);
+  });
+
   test("the caches of the delivery state, the index and the credential custody are cleared", async () => {
     const forgotten: string[] = [];
     const f = build({
       deliveryStore: { remove: async (address) => { forgotten.push(`delivery:${address}`); } },
-      transcriberIndex: { forget: async (address) => { forgotten.push(`index:${address}`); } },
+      transcriberIndex: { forget: async (address) => { forgotten.push(`index:${address}`); }, entries: async () => ({ ids: [] }) },
       removeRecordings: async () => clean,
     });
     await f.service.eraseAddress(A);
@@ -569,7 +609,7 @@ describe("recordings", () => {
     const forgotten: string[] = [];
     const f = build({
       removeRecordings: async () => result,
-      transcriberIndex: { forget: async (address) => { forgotten.push(address); } },
+      transcriberIndex: { forget: async (address) => { forgotten.push(address); }, entries: async () => ({ ids: [] }) },
     });
     seed(f.kv, A);
     const first = await f.service.eraseAddress(A);

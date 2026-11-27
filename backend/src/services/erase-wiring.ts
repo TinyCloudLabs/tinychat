@@ -63,11 +63,18 @@ export function createAccountEraseService(deps: AccountEraseDeps): EraseService 
       control: deps.control,
       removeGrants: deps.removeGrants,
       bots: deps.bots,
+      // Without the capture provider's client nothing here can remove a recording, and the index is the only map to them: an
+      // address that has entries is not erased (the step fails and the index row stays) until the provider is configured.
       removeRecordings: recordings
         ? (address) => recordings.removeAll(address)
-        : deps.privateCloud
-          ? async (address) => ({ removed: 0, deleting: 0, listOnly: 0, notDeleted: 0, failed: 0, privateCloud: await purgePrivateCloud(deps.privateCloud, address) })
-          : undefined,
+        : async (address) => ({
+            removed: 0,
+            deleting: 0,
+            listOnly: 0,
+            notDeleted: 0,
+            failed: (await deps.transcriberIndex.entries(address)).ids.length,
+            privateCloud: deps.privateCloud ? await purgePrivateCloud(deps.privateCloud, address) : { deleted: null, failed: false },
+          }),
       deliveryStore: deps.deliveryStore ?? new KvTranscriptDeliveryStore(deps.node, deps.lane),
       trustbotGrants: deps.trustbotGrants,
       transcriberIndex: deps.transcriberIndex,

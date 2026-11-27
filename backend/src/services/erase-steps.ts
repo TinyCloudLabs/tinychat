@@ -105,7 +105,7 @@ export interface EraseStepPorts {
   /** Drops the address's cached delivery state and deletes its row. */
   deliveryStore?: { remove(address: string): Promise<void> };
   /** Drops the address's cached index document and deletes its row. */
-  transcriberIndex?: { forget(address: string): Promise<void> };
+  transcriberIndex?: { forget(address: string): Promise<void>; entries(address: string): Promise<{ ids: string[] }> };
   /** The sealed TrustBot read-grant stores (the main one and the Telegram one). Absent while TrustBot reads are off. */
   trustbotGrants?: readonly TrustbotGrantRecords[];
 }
@@ -126,7 +126,12 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       // 1. Revoke the Google token while the custody row still holds it; the connection's own disconnect then ends custody.
       name: "google-token",
       async run(address) {
-        if (!ports.calendar) return { status: "skipped", code: "calendar_off" };
+        if (!ports.calendar) {
+          // Without the calendar service nothing here can revoke a token. A stored one stays (and the erase stays pending)
+          // until it can be revoked; deleting its row would lose it unrevoked.
+          const stored = await kv.list(`${CREDENTIAL_KEY_PREFIX}${GOOGLE_CALENDAR_SOURCE}/${address}`);
+          return stored.length > 0 ? { status: "failed", code: "google_revoke_unavailable" } : { status: "skipped", code: "calendar_off" };
+        }
         const outcome = await ports.calendar.revokeForErase(address);
         if (outcome === "failed") return { status: "failed", code: "google_revoke_unconfirmed" };
         await ports.calendar.disconnect(address);
@@ -235,7 +240,13 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       // 9. Recordings at the capture provider and the private cloud, proven by the provider's own read-back.
       name: "recordings",
       async run(address) {
-        if (!ports.removeRecordings) return { status: "skipped", code: "transcriber_off" };
+        if (!ports.removeRecordings) {
+          // Nothing here can remove a recording, and the index is the only map to them: live entries mean the erase is not done.
+          if (ports.transcriberIndex && (await ports.transcriberIndex.entries(address)).ids.length > 0) {
+            return { status: "failed", code: "transcriber_unavailable" };
+          }
+          return { status: "skipped", code: "transcriber_off" };
+        }
         const result = await ports.removeRecordings(address);
         if (result.privateCloud.failed) return { status: "failed", code: "private_cloud_failed" };
         if (result.deleting > 0 || result.failed > 0) return { status: "failed", code: "recordings_unconfirmed" };
