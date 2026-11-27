@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { createEraseRoots, createEraseSteps, FIREFLIES_DELETED_MARKER_PREFIX, ROOT_PREFIXES, type EraseStepPorts, type RootName } from "../services/erase-steps.js";
 import { EraseService, type EraseStep } from "../services/erase-address.js";
@@ -425,6 +426,18 @@ describe("what each step covers", () => {
     expect(f.kv.keysWith("webhooks/deleted/fireflies/")).toEqual([`webhooks/deleted/fireflies/${B}/${"0".repeat(64)}`]);
   });
 
+  test("a deleted-meeting marker written under its real key (sha256 hex of the meeting id) is gone after the erase, and another account's stays", async () => {
+    const marker = (address: string, meetingId: string) => `webhooks/deleted/fireflies/${address}/${createHash("sha256").update(meetingId).digest("hex")}`;
+    const f = build();
+    for (const meetingId of ["01HZX0MEETING0000000001", "meeting-with-dashes-2"]) f.kv.rows.set(marker(A, meetingId), JSON.stringify({ deletedAt: 1 }));
+    f.kv.rows.set(marker(B, "01HZX0MEETING0000000001"), JSON.stringify({ deletedAt: 1 }));
+    expect(marker(A, "meeting-with-dashes-2")).toMatch(/^webhooks\/deleted\/fireflies\/0x[0-9a-f]{40}\/[0-9a-f]{64}$/);
+    const outcome = await f.service.eraseAddress(A);
+    expect(outcome.status).toBe("complete");
+    expect(f.kv.keysWith(`webhooks/deleted/fireflies/${A}/`)).toEqual([]);
+    expect(f.kv.keysWith("webhooks/deleted/fireflies/")).toEqual([marker(B, "01HZX0MEETING0000000001")]);
+  });
+
   test("every prefix it lists and every key it deletes is granted that verb by the backend manifest", async () => {
     const f = build({
       calendar: { revokeForErase: async () => "ok", disconnect: async () => {}, eraseTenant: async () => {} },
@@ -487,6 +500,16 @@ describe("bots", () => {
     expect(registryRowsAtRun).toBe(true);
     expect(f.kv.keysWith(`bots/registry/${A}`)).toEqual([]);
     expect(f.kv.keysWith(`bot-history/grants/${A}`)).toEqual([]);
+  });
+
+  test("Main's working state on the bots service is not removed, and the step result says so", async () => {
+    const b = botsFixture([]);
+    const f = build({ bots: { registry: b.registry as never, deletions: b.deletions as never } });
+    seed(f.kv, A);
+    const outcome = await f.service.eraseAddress(A);
+    expect(outcome.status).toBe("complete");
+    expect(b.runs.map((run) => run.split(":")[0])).not.toContain("main");
+    expect(outcome.steps.find((step) => step.step === "bots")).toEqual({ step: "bots", status: "skipped", code: "main_bot_service_state_retained" });
   });
 
   test("a bot that cannot be reached fails the step, keeps the registry rows and is retried", async () => {

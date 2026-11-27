@@ -189,12 +189,18 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       // 7. Each bot through the existing bot deletion (its working state on the bots service, then its stored permission), then the records.
       name: "bots",
       async run(address) {
+        let mainServiceState = false;
         if (ports.bots) {
           const { registry, deletions } = ports.bots;
           let failed = false;
           const outcomes = new Set<DeletionOutcome | "busy">();
           for (const bot of (await registry.read(address)).bots) {
-            if (bot.key === MAIN_BOT_KEY) continue;
+            // The bots service has no way to delete Main's working state (the deletion flow refuses Main on both sides), so it stays
+            // there and the receipt says so.
+            if (bot.key === MAIN_BOT_KEY) {
+              mainServiceState = true;
+              continue;
+            }
             const began = await registry.beginDelete(address, bot.key);
             if (!began.ok && began.error !== "not_found") {
               failed = true;
@@ -214,6 +220,7 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
           }
         }
         await rows("bots", address);
+        if (mainServiceState) return { status: "skipped", code: "main_bot_service_state_retained" };
       },
     },
     {
