@@ -13,14 +13,14 @@ import { createAccountEraseClient, type AccountEraseClient, type AccountEraseRes
 import { openOpenKeyAccountDeletion } from "@/lib/openOpenKeyAccountDeletion";
 
 /** Shown before anything is sent. The erase does not wait for the OpenKey deletion. */
-export const ERASE_NOTICE = "This erases your TinyChat data now, even if you don’t finish deleting your OpenKey account.";
-export const ERASE_ACKNOWLEDGE = "I understand this can’t be reversed.";
-export const ERASE_CONFIRM = "Erase my TinyChat data";
+export const ERASE_NOTICE = "This erases your TinyCloud One data right away, even if you don’t finish deleting your OpenKey account.";
+export const ERASE_ACKNOWLEDGE = "I understand this can’t be undone.";
+export const ERASE_CONFIRM = "Erase my TinyCloud One data";
 export const ERASE_CANCEL = "Cancel";
-export const ERASE_WORKING = "Erasing your TinyChat data…";
-export const ERASE_FAILED = "We couldn’t finish erasing your TinyChat data. Try again in a moment.";
-export const ERASE_PENDING = "Erasing your TinyChat data is in progress. Try again in a moment to confirm it is complete.";
-export const ERASE_SIGNED_OUT = "Your session ended. Sign in and try again.";
+export const ERASE_WORKING = "Erasing your TinyCloud One data…";
+export const ERASE_FAILED = "We couldn’t finish erasing your TinyCloud One data. Try again in a moment.";
+export const ERASE_PENDING = "Erasing your TinyCloud One data is in progress. Try again in a moment to check that it finished.";
+export const ERASE_SIGNED_OUT = "Your session ended. Sign in, then try again.";
 export const OWNER_STEP_FAILED = "We couldn’t check which Fireflies import permissions our server holds. Nothing was erased.";
 
 /** What the owner is told for an erase that is not confirmed complete. */

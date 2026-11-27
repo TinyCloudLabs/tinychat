@@ -93,7 +93,7 @@ async function mount(options: { withNode?: boolean; revokeResults?: Record<strin
       const box = host.querySelector("input[type=checkbox]") as HTMLInputElement;
       await act(async () => { box.click(); });
     },
-    confirmDisabled: () => ([...host.querySelectorAll("button")].find((b) => b.textContent === "Erase my TinyChat data") as HTMLButtonElement).disabled,
+    confirmDisabled: () => ([...host.querySelectorAll("button")].find((b) => b.textContent === "Erase my TinyCloud One data") as HTMLButtonElement).disabled,
     unmount: async () => { await act(async () => root.unmount()); host.remove(); },
   };
 }
@@ -101,16 +101,16 @@ async function mount(options: { withNode?: boolean; revokeResults?: Record<strin
 async function confirmed(page: Awaited<ReturnType<typeof mount>>) {
   await page.click("Delete OpenKey account");
   await page.acknowledge();
-  await page.click("Erase my TinyChat data");
+  await page.click("Erase my TinyCloud One data");
 }
 
 test("nothing is sent until the owner reads the line and ticks the box, and Cancel sends nothing", async () => {
   const page = await mount();
   expect(page.buttons()).toEqual(["Delete OpenKey account"]);
   await page.click("Delete OpenKey account");
-  expect(page.text()).toContain("This erases your TinyChat data now, even if you don’t finish deleting your OpenKey account.");
+  expect(page.text()).toContain("This erases your TinyCloud One data right away, even if you don’t finish deleting your OpenKey account.");
   expect(page.confirmDisabled()).toBe(true);
-  await page.click("Erase my TinyChat data");
+  await page.click("Erase my TinyCloud One data");
   expect(calls).toEqual([]);
   await page.acknowledge();
   expect(page.confirmDisabled()).toBe(false);
@@ -135,7 +135,7 @@ test("an erase that is not complete offers a retry and no way to OpenKey, then o
   answers = { [`POST ${ERASE}`]: [{ status: 202, body: { status: "pending", steps: [] } }, { status: 200, body: { status: "complete", steps: [] } }] };
   const page = await mount();
   await confirmed(page);
-  expect(page.alert()).toBe("Erasing your TinyChat data is in progress. Try again in a moment to confirm it is complete.");
+  expect(page.alert()).toBe("Erasing your TinyCloud One data is in progress. Try again in a moment to check that it finished.");
   expect(page.buttons()).toEqual(["Try again"]);
   expect(page.opened()).toBe(0);
   await page.click("Try again");
@@ -148,7 +148,7 @@ test("a failed erase shows the failure and a retry only", async () => {
   answers = { [`POST ${ERASE}`]: [{ status: 503, body: { error: "erase_unavailable" } }] };
   const page = await mount();
   await confirmed(page);
-  expect(page.alert()).toBe("We couldn’t finish erasing your TinyChat data. Try again in a moment.");
+  expect(page.alert()).toBe("We couldn’t finish erasing your TinyCloud One data. Try again in a moment.");
   expect(page.buttons()).toEqual(["Try again"]);
   expect(page.opened()).toBe(0);
   await page.unmount();
@@ -238,7 +238,7 @@ test("the session token appears in no rendered text or log, even when the networ
   globalThis.fetch = (async () => { throw new Error(`connect failed Bearer ${SENTINEL}`); }) as typeof fetch;
   const page = await mount();
   await confirmed(page);
-  expect(page.alert()).toBe("We couldn’t finish erasing your TinyChat data. Try again in a moment.");
+  expect(page.alert()).toBe("We couldn’t finish erasing your TinyCloud One data. Try again in a moment.");
   expect(page.host.innerHTML).not.toContain(SENTINEL);
   expect(logged.join("\n")).not.toContain(SENTINEL);
   expect(page.opened()).toBe(0);
