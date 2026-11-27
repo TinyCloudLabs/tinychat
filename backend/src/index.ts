@@ -24,7 +24,7 @@ import { createAuthRouter } from "./routes/auth.js";
 import { mcpChatFromEnv } from "./mcp-meetings/config.js";
 import { BotHistory } from "./bot-history.js";
 import { createBotHistoryRouter, createSiblingHistoryRouter, startBotHistoryDrain } from "./routes/bot-history.js";
-import { botsFromEnv, createBotsRouter, eraseMainBotData, removeBotFromService } from "./routes/bots.js";
+import { BotsCallGate, botsFromEnv, createBotsRouter, eraseMainBotData, removeBotFromService } from "./routes/bots.js";
 import { createBotsCourierRouter } from "./routes/bots-courier.js";
 import { createTrustBotReadsInternalRouter, createTrustBotReadsRouter, TRUSTBOT_READS_INTERNAL_PREFIX } from "./routes/trustbot-reads.js";
 import { READ_AREA_NAMES } from "./trustbot-reads/areas.js";
@@ -740,6 +740,11 @@ async function main() {
 
   // Tiny bots (BOTS_ENABLED): Main bot chat proxied to the bots service for listed accounts; status always answers.
   const botsConfig = botsFromEnv(process.env);
+  // TC-4416: no call this backend signs for an address reaches the bots service while that address is being erased.
+  if (botsConfig) botsConfig.callGate = new BotsCallGate({
+    pending: address => eraseState.store.isPending(address),
+    erasedSince: (address, atMs) => eraseState.store.erasedSince(address, atMs),
+  });
   // The record of each owner's bots is kept in the backend's own space and written through the one storage lane.
   // Finding every owner pages through the store's listing.
   const botsRegistry = botsConfig ? new BotsRegistry({ get: exoBackendKv.get, put: exoBackendKv.put, list: options => node.kv.list(options) }) : undefined;
@@ -1031,6 +1036,7 @@ async function main() {
     storedGrantCid: (address, key) => botHistory.storedGrantCid(address, key),
     forgetGrant: (address, key) => botHistory.forget(address, key),
     revoke: cid => botHistory.revoke(cid),
+    gate: botsConfig.callGate,
   }) : undefined;
   if (botDeletions) {
     void botDeletions.sweep();

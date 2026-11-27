@@ -22,7 +22,7 @@ import type { StandingReadControl } from "../trustbot-reads/standing.js";
 import { isStandingArea } from "../trustbot-reads/standing-types.js";
 import { delegatedMeetingPort } from "../trustbot-reads/meeting-port.js";
 import { delegatedTelegramPort, isTelegramTool, listTelegramChats, runTelegramTool, TelegramReadError } from "../trustbot-reads/telegram.js";
-import { botOwnerDid, botsServiceHeaders, type BotsConfig } from "./bots.js";
+import { botOwnerDid, botsServiceHeaders, enterBotsCalls, withBotsCallGate, type BotsConfig } from "./bots.js";
 import { logSafeError } from "../log-safe-error.js";
 
 export { TRUSTBOT_MEETING_TOOLS };
@@ -55,14 +55,17 @@ export interface TrustBotReadsOptions {
 async function pushToService(config: BotsConfig, address: string, status: ReadStatus): Promise<boolean> {
   const url = `${config.serviceUrl}/v1/bots/main/reads`;
   const body = JSON.stringify({ areas: READ_AREA_NAMES.filter(area => status.areas[area] === "on") });
+  let ok = false;
   try {
-    const response = await (config.fetchImpl ?? fetch)(url, {
-      method: "PUT", headers: botsServiceHeaders(config, botOwnerDid(address), "PUT", url, body), body, signal: AbortSignal.timeout(10_000),
+    // Also reached after a response has ended, so it holds the gate itself.
+    await withBotsCallGate(config, address, async () => {
+      const response = await (config.fetchImpl ?? fetch)(url, {
+        method: "PUT", headers: botsServiceHeaders(config, botOwnerDid(address), "PUT", url, body), body, signal: AbortSignal.timeout(10_000),
+      });
+      ok = response.ok;
     });
-    return response.ok;
-  } catch {
-    return false;
-  }
+  } catch { /* the push is not confirmed */ }
+  return ok;
 }
 
 const view = (grants: TrustBotReadGrants, status: ReadStatus) => ({ serviceDid: grants.serviceDid, ...status });
@@ -92,6 +95,7 @@ export function createTrustBotReadsRouter(
   router.use(auth);
   router.use((req, res, next) => {
     if (!req.user || !config.accountAllowed(req.user.address)) { res.status(404).end(); return; }
+    if (!enterBotsCalls(config, req.user.address, res)) return;
     next();
   });
   const readView = (status: ReadStatus) => ({

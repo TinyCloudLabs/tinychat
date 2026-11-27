@@ -26,6 +26,76 @@ export interface BotsConfig {
   listForTurn?: (ownerDid: string, sourceKey: string) => Promise<string[]>;
   /** The name the owner sees for the bot a turn goes to, supplied by the registry; it only words the bot's prompt. */
   nameForTurn?: (ownerDid: string, key: string) => Promise<string | undefined>;
+  /** TC-4416: stops every call this backend signs for an address while its erase runs. Absent when there is no erase. */
+  callGate?: BotsCallGate;
+}
+
+/**
+ * TC-4416: the bots service re-creates a bot for any signed call, so no call of the backend's own may reach it for an
+ * address while that address is being erased. `enter` is taken for the length of one call (or one request that makes
+ * calls) and refused while the erase is unfinished; `settle` waits for the calls already begun. The erase's own calls
+ * (the owner-wide erase, the sibling deletions) do not enter: they are what the gate protects.
+ */
+export class BotsCallGate {
+  readonly #active = new Map<string, Set<Promise<void>>>();
+  readonly #pending: (address: string) => boolean;
+  readonly #erasedSince: (address: string, atMs: number) => boolean;
+
+  constructor(ports: { pending: (address: string) => boolean; erasedSince: (address: string, atMs: number) => boolean }) {
+    this.#pending = ports.pending;
+    this.#erasedSince = ports.erasedSince;
+  }
+
+  /**
+   * True while calls for the address are stopped: its erase is unfinished, or (with `since`) an erase happened at or
+   * after `since`, the time a pass that holds a list of addresses began.
+   */
+  stopped(address: string, since?: number): boolean {
+    return this.#pending(address) || (since !== undefined && this.#erasedSince(address, since));
+  }
+
+  /** The release to call when the work ends, or undefined when the address is stopped. */
+  enter(address: string, since?: number): (() => void) | undefined {
+    if (this.stopped(address, since)) return undefined;
+    const id = address.toLowerCase();
+    let end!: () => void;
+    const entry = new Promise<void>(resolve => { end = resolve; });
+    let set = this.#active.get(id);
+    if (!set) this.#active.set(id, set = new Set());
+    set.add(entry);
+    return () => {
+      set.delete(entry);
+      if (set.size === 0 && this.#active.get(id) === set) this.#active.delete(id);
+      end();
+    };
+  }
+
+  /** Resolves once no work that entered for the address is running. The caller has already made the address stopped. */
+  async settle(address: string): Promise<void> {
+    for (let set = this.#active.get(address.toLowerCase()); set && set.size > 0; set = this.#active.get(address.toLowerCase())) {
+      await Promise.all([...set]);
+    }
+  }
+}
+
+/** Runs `work` for the address inside the gate; false, with `work` not run, when the address is stopped. */
+export async function withBotsCallGate(config: Pick<BotsConfig, "callGate">, address: string, work: () => Promise<void>, since?: number): Promise<boolean> {
+  const release = config.callGate?.enter(address, since);
+  if (config.callGate && !release) return false;
+  try { await work(); } finally { release?.(); }
+  return true;
+}
+
+/** Refuses a request for an address that is being erased and holds the gate until the response ends. */
+export function enterBotsCalls(config: Pick<BotsConfig, "callGate"> | undefined, address: string, res: Response): boolean {
+  if (!config?.callGate) return true;
+  const release = config.callGate.enter(address);
+  if (!release) {
+    res.status(503).json({ error: "account_erasing", message: "This account is being erased." });
+    return false;
+  }
+  res.once("close", release);
+  return true;
 }
 
 // Legacy history may restore a sandbox before OMP can answer. Keep this GET bounded independently of turns.
@@ -356,10 +426,13 @@ export async function removeBotFromService(config: BotsConfig, address: string, 
  * empty body, signed with the owner from the address only. The service does not check the account list, so an account taken off
  * it can still be erased. Only `200 {"outcome":"gone"}` counts as `gone`; a service without the route answers 404, which is NOT
  * gone here (unlike `removeBotFromService`). A `409 {"outcome":"pending"}` is called again soon. Every other answer, an
- * unreadable body, a timeout or a network error is `failed`, and the caller tries again later. Nothing is logged: the answer
+ * unreadable body, a timeout or a network error is `failed`, and the caller tries again later. It first waits for the gate's
+ * calls already in flight for the address (see `BotsCallGate`). Nothing is logged: the answer
  * carries a fixed cause word at most, and no owner, key or content.
  */
 export async function eraseMainBotData(config: BotsConfig, address: string): Promise<"gone" | "pending" | "failed"> {
+  // Calls for the address that began before its erase finish first, so none lands after the service's answer.
+  await config.callGate?.settle(address);
   try {
     const url = `${config.serviceUrl}/v1/bots/${MAIN_BOT_KEY}/erase`;
     const response = await (config.fetchImpl ?? fetch)(url, { method: "POST", headers: botsServiceHeaders(config, botOwnerDid(address), "POST", url), signal: AbortSignal.timeout(30_000) });
@@ -401,6 +474,7 @@ export function createBotsRouter(opts: {
   const gate = (req: Request, res: Response): string | null => {
     if (!req.user) { res.status(401).json({ error: "unauthenticated", message: "Authentication required" }); return null; }
     if (!enabledFor(req)) { res.status(404).json({ error: "not_found" }); return null; }
+    if (!enterBotsCalls(config, req.user.address, res)) return null;
     return req.user.address;
   };
 

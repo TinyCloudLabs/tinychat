@@ -1,5 +1,5 @@
 import express, { Router, type RequestHandler, type Response } from "express";
-import { botOwnerDid, botsServiceHeaders, type BotsConfig } from "./bots.js";
+import { botOwnerDid, botsServiceHeaders, enterBotsCalls, type BotsConfig } from "./bots.js";
 import { mountCourierPairing } from "./bots-courier-pairing.js";
 import { mountCourierThreads } from "./bots-courier-threads.js";
 
@@ -84,6 +84,7 @@ export function createBotsCourierRouter({ config, auth, enabled = process.env.BO
   router.use(auth);
   router.use((req, res, next) => {
     if (!req.user || !config.accountAllowed(req.user.address)) { res.status(404).end(); return; }
+    if (!enterBotsCalls(config, req.user.address, res)) return;
     next();
   });
 
