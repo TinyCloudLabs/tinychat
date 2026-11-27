@@ -351,6 +351,27 @@ export async function removeBotFromService(config: BotsConfig, address: string, 
   }
 }
 
+/**
+ * Asks the bots service to erase everything it holds for the owner (Main's state and the owner's file): `POST /v1/bots/main/erase`,
+ * empty body, signed with the owner from the address only. The service does not check the account list, so an account taken off
+ * it can still be erased. Only `200 {"outcome":"gone"}` counts as `gone`; a service without the route answers 404, which is NOT
+ * gone here (unlike `removeBotFromService`). A `409 {"outcome":"pending"}` is called again soon. Every other answer, an
+ * unreadable body, a timeout or a network error is `failed`, and the caller tries again later. Nothing is logged: the answer
+ * carries a fixed cause word at most, and no owner, key or content.
+ */
+export async function eraseMainBotData(config: BotsConfig, address: string): Promise<"gone" | "pending" | "failed"> {
+  try {
+    const url = `${config.serviceUrl}/v1/bots/${MAIN_BOT_KEY}/erase`;
+    const response = await (config.fetchImpl ?? fetch)(url, { method: "POST", headers: botsServiceHeaders(config, botOwnerDid(address), "POST", url), signal: AbortSignal.timeout(30_000) });
+    const expected = response.status === 200 ? "gone" : response.status === 409 ? "pending" : undefined;
+    if (!expected) return "failed";
+    const answer: unknown = await response.json();
+    return typeof answer === "object" && answer !== null && "outcome" in answer && answer.outcome === expected ? expected : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
 /** The same answer as UNAVAILABLE, for a bot other than Main. */
 const BOT_UNAVAILABLE = { code: "bot_unavailable", message: "This bot can't be reached right now. Try again shortly." };
 

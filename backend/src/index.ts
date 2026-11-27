@@ -24,7 +24,7 @@ import { createAuthRouter } from "./routes/auth.js";
 import { mcpChatFromEnv } from "./mcp-meetings/config.js";
 import { BotHistory } from "./bot-history.js";
 import { createBotHistoryRouter, createSiblingHistoryRouter, startBotHistoryDrain } from "./routes/bot-history.js";
-import { botsFromEnv, createBotsRouter, removeBotFromService } from "./routes/bots.js";
+import { botsFromEnv, createBotsRouter, eraseMainBotData, removeBotFromService } from "./routes/bots.js";
 import { createBotsCourierRouter } from "./routes/bots-courier.js";
 import { createTrustBotReadsInternalRouter, createTrustBotReadsRouter, TRUSTBOT_READS_INTERNAL_PREFIX } from "./routes/trustbot-reads.js";
 import { READ_AREA_NAMES } from "./trustbot-reads/areas.js";
@@ -1239,9 +1239,11 @@ async function main() {
       ...(firefliesImport ? [(address: string) => firefliesImport.grantStore.remove(address)] : []),
       ...(exoCapabilitiesEnabled(process.env) ? [(address: string) => exoGrantTracked.remove(address)] : []),
     ],
-    // No `mainErase` yet: the bots service has no owner-wide erase for Main, so with the bots service on, the bots step fails closed
-    // (`main_bot_erase_unavailable`) and keeps the registry rows until one is wired here.
-    ...(botsRegistry && botDeletions ? { bots: { registry: botsRegistry, deletions: botDeletions } } : {}),
+    // With the bots service on, Main's data is erased by the service's owner-wide erase on every pass, whichever account list admitted
+    // the account. The registry rows go only after it answers `gone`; a service without the route answers 404, which keeps the erase pending.
+    ...(botsConfig && botsRegistry && botDeletions
+      ? { bots: { registry: botsRegistry, deletions: botDeletions, mainErase: { erase: (address: string) => eraseMainBotData(botsConfig, address) } } }
+      : {}),
     // TrustBot's sealed read-grant records, when TrustBot reads run in this process; the stores name and remove their own records.
     trustbotGrants: trustbotReads ? [trustbotReads, trustbotReads.telegram] : [],
   });
