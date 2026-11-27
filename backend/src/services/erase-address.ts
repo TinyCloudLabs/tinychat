@@ -1,5 +1,6 @@
 import { addressHash, SETTLE_DELAY_MS, type EraseKv, type EraseReceipt, type EraseStepResult, type EraseStore, type PendingErase } from "./erase-store.js";
 import { purgeBackoffMs } from "./transcriber-purge.js";
+import { keyedLogHash } from "./webhook-tokens.js";
 
 /**
  * TC-4416: `eraseAddress(address)` removes every server-held item of one account, keyed by the address alone, and proves it.
@@ -54,7 +55,15 @@ export interface EraseServiceOptions {
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 const PRUNE_EVERY_MS = 60 * 60_000;
 
-const tag = (address: string) => addressHash(address).slice(0, 12);
+/** The address in a log line: a keyed hash (as the connector logs use), never the raw address or an unsalted digest. */
+function tag(address: string): string {
+  try {
+    return keyedLogHash(address.toLowerCase());
+  } catch {
+    // LOG_HASH_SALT unset: drop the field rather than log something that can be matched against known addresses.
+    return "unavailable";
+  }
+}
 
 export class EraseService {
   private readonly store: EraseStore;

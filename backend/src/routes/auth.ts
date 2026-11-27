@@ -14,6 +14,8 @@ interface AuthRoutesConfig {
   nativeSiweDomain?: string;
   /** Pinned node and renewer for `/verify-renewal`; absent, that route answers 503. */
   renewal?: RenewalVerifyConfig;
+  /** TC-4416: an erased address gets no renewed bearer; only a fresh sign-in at `/verify` restores access. */
+  erased?: { deletedAt(address: string): number | null };
   /** Test seam for the node relay. */
   renewalFetch?: typeof fetch;
 }
@@ -97,6 +99,12 @@ export function createAuthRouter(config: AuthRoutesConfig) {
     // 1. Nonce first: single-use and address-bound, consumed before any check that could leak state.
     if (!config.nonceStore.validate(address, nonce)) {
       res.status(401).json({ error: "invalid_nonce" });
+      return;
+    }
+    // An erased address's old devices must not mint a bearer dated after the erase: that bearer would pass the tombstone.
+    if (config.erased?.deletedAt(address) != null) {
+      console.warn("[auth] verify-renewal refused: account_erased");
+      res.status(401).json({ error: "account_erased" });
       return;
     }
     try {

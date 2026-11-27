@@ -486,7 +486,10 @@ async function main() {
     throw new Error("erase_tombstones_unreadable", { cause: error });
   }
   const authMiddleware = createAuthMiddleware(backendPrivateKey, { erased: eraseState.store });
-  const plainAuthMiddleware = createAuthMiddleware(backendPrivateKey);
+  // The erase route's own session check: a session the erase tombstoned may retry it only while the erase is unfinished.
+  const eraseAuthMiddleware = createAuthMiddleware(backendPrivateKey, {
+    erased: { sessionRefused: (address, issuedAt) => eraseState.store.sessionRefusedOnceFinished(address, issuedAt) },
+  });
   // No `createDelegationMiddleware(...)` here. Under Option B no route reaches user-space KV
   // through a delegated accessor, so nothing consumes `req.delegatedAccess`; the drain worker
   // runs outside the Express chain and re-validates the stored record itself (§2.2, §3.6). The
@@ -796,6 +799,7 @@ async function main() {
       frontendOrigins,
       nativeSiweDomain: process.env.OPENKEY_SIWE_DOMAIN,
       renewal: renewalVerifyConfigFromEnv(process.env, TINYCLOUD_HOST),
+      erased: eraseState.store,
     }),
   );
   app.use(
@@ -1238,7 +1242,7 @@ async function main() {
     // TrustBot's sealed read-grant records, when TrustBot reads run in this process; the stores name and remove their own records.
     trustbotGrants: trustbotReads ? [trustbotReads, trustbotReads.telegram] : [],
   });
-  app.use("/api/account/erase", createAccountEraseRouter({ authMiddleware: plainAuthMiddleware, erase: eraseService }));
+  app.use("/api/account/erase", createAccountEraseRouter({ authMiddleware: eraseAuthMiddleware, erase: eraseService }));
 
   // Hosted AssemblyAI (routes/assemblyai-hosted.ts): the same mount, always, so the frontend can
   // tell "off" (capabilities `hosted: false`) from "dark". Uploads live in this process only: the

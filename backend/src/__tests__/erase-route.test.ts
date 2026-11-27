@@ -28,8 +28,12 @@ async function withApp<T>(
   app.use(createApiBodyParser());
   app.use(createCsrfMiddleware());
   if (options.limited) applyRateLimiters(app, { sessionKey: KEY });
-  // The erase route's own check never refuses on the tombstone; every other route's does.
-  app.use(ACCOUNT_ERASE_PATH, createAccountEraseRouter({ authMiddleware: createAuthMiddleware(KEY), erase }));
+  const eraseStore = options.store ?? new EraseStore(new MemoryEraseKv());
+  // The erase route refuses a tombstoned session only once its erase is finished; every other route refuses it throughout.
+  app.use(ACCOUNT_ERASE_PATH, createAccountEraseRouter({
+    authMiddleware: createAuthMiddleware(KEY, { erased: { sessionRefused: (address, issuedAt) => eraseStore.sessionRefusedOnceFinished(address, issuedAt) } }),
+    erase,
+  }));
   app.get("/api/other", createAuthMiddleware(KEY, options.store ? { erased: options.store } : {}), (_req, res) => { res.json({ ok: true }); });
   const listening = Promise.withResolvers<Server>();
   const server = app.listen(0, () => listening.resolve(server));
@@ -97,15 +101,41 @@ describe("POST /api/account/erase", () => {
     expect(seen).toEqual([]);
   });
 
-  test("a session the erase itself tombstoned can retry it, while every other route refuses that session", async () => {
+  test("a session the erase itself tombstoned can retry it while the erase is unfinished, and every other route refuses that session", async () => {
     const now = Date.now();
     const store = new EraseStore(new MemoryEraseKv(), { now: () => now });
     await store.writeTombstone(A, now + 60_000);
+    await store.writePending(A, { v: 1, receiptId: "r1", eventId: null, startedAt: now, attempts: 1, nextAt: now, settleAt: null, steps: [] });
     const seen: string[] = [];
     await withApp({ eraseAddress: async (address) => { seen.push(address); return outcome("complete"); } }, { store }, async (post, other) => {
       const token = await session(A);
       expect((await other(token)).status).toBe(401);
       expect((await post(token)).status).toBe(200);
+    });
+    expect(seen).toEqual([A]);
+  });
+
+  test("a session issued ahead of a finished erase cannot erase the account again, so a stolen old bearer cannot wipe a new account", async () => {
+    const now = Date.now();
+    const store = new EraseStore(new MemoryEraseKv(), { now: () => now });
+    const stolen = await session(A);
+    await store.writeTombstone(A, now + 60_000);
+    const seen: string[] = [];
+    await withApp({ eraseAddress: async (address) => { seen.push(address); return outcome("complete"); } }, { store }, async (post) => {
+      const response = await post(stolen);
+      expect(response.status).toBe(401);
+      expect(response.headers.get("X-TinyCloud-Session-Rejected")).toBe("1");
+    });
+    expect(seen).toEqual([]);
+  });
+
+  test("a session issued after the erase finished can erase the re-created account", async () => {
+    const now = Date.now();
+    const store = new EraseStore(new MemoryEraseKv(), { now: () => now });
+    await store.writeTombstone(A, now - 60_000);
+    const seen: string[] = [];
+    await withApp({ eraseAddress: async (address) => { seen.push(address); return outcome("complete"); } }, { store }, async (post) => {
+      expect((await post(await session(A))).status).toBe(200);
     });
     expect(seen).toEqual([A]);
   });

@@ -109,6 +109,34 @@ describe("eraseAddress removes every server-held item of one address", () => {
     expect((await f.store.readPending(A))?.attempts).toBe(2);
   });
 
+  test("log lines carry a keyed hash of the address: not the address, not its plain sha256, and nothing without a salt", async () => {
+    const lines: string[] = [];
+    const warn = console.warn;
+    const saved = process.env.LOG_HASH_SALT;
+    console.warn = (line: string) => { lines.push(String(line)); };
+    try {
+      const run = async (salt: string | undefined) => {
+        if (salt === undefined) delete process.env.LOG_HASH_SALT; else process.env.LOG_HASH_SALT = salt;
+        lines.length = 0;
+        const f = build({ tokens: { revoke: async () => { throw new Error("boom"); } } });
+        seed(f.kv, A);
+        await f.service.eraseAddress(A);
+        return lines.filter((line) => line.includes("step_failed"));
+      };
+      const salted = await run("synthetic-log-salt");
+      expect(salted.length).toBeGreaterThan(0);
+      const aid = /aid=(\S+)/.exec(salted[0]!)?.[1];
+      expect(aid).toMatch(/^[0-9a-f]{16}$/);
+      expect(aid).not.toBe(addressHash(A).slice(0, 16));
+      expect(salted.join("\n")).not.toContain(addressHash(A).slice(0, 12));
+      expect(salted.join("\n")).not.toContain(A);
+      expect((await run(undefined))[0]).toContain("aid=unavailable");
+    } finally {
+      console.warn = warn;
+      if (saved === undefined) delete process.env.LOG_HASH_SALT; else process.env.LOG_HASH_SALT = saved;
+    }
+  });
+
   test("a second run over an erased address changes no data", async () => {
     const f = build();
     seed(f.kv, A);

@@ -33,8 +33,6 @@ export interface EraseKv {
   list(prefix: string): Promise<string[]>;
 }
 
-const MAX_LIST_PAGES = 200;
-
 /** The backend node's KV through the one storage lane every writer in this space shares. */
 export function createNodeEraseKv(node: TinyCloudNode, lane: BackendStorageLane): EraseKv {
   return {
@@ -71,7 +69,10 @@ export function createNodeEraseKv(node: TinyCloudNode, lane: BackendStorageLane)
     list: async (prefix) => {
       const keys: string[] = [];
       let cursor: string | undefined;
-      for (let page = 0; page < MAX_LIST_PAGES; page++) {
+      // No page cap: a prefix with more than any fixed number of pages (the tombstone list grows with every erased account)
+      // would otherwise refuse to boot for ever. A cursor that comes back is a loop, and fails closed.
+      const seen = new Set<string>();
+      for (;;) {
         const previous = cursor;
         const data = await lane.run(async () => {
           const result = await withSessionRefresh(node, async () =>
@@ -89,10 +90,10 @@ export function createNodeEraseKv(node: TinyCloudNode, lane: BackendStorageLane)
           if (data.truncated === true) throw new Error("erase_listing_truncated");
           return keys;
         }
-        if (next === previous) throw new Error("erase_listing_truncated");
+        if (seen.has(next)) throw new Error("erase_listing_truncated");
+        seen.add(next);
         cursor = next;
       }
-      throw new Error("erase_listing_truncated");
     },
   };
 }
@@ -228,6 +229,14 @@ export class EraseStore {
     if (deletedAt === null) return false;
     if (issuedAt === undefined) return this.now() < deletedAt + SESSION_LIFETIME_MS;
     return issuedAt * 1000 < deletedAt;
+  }
+
+  /**
+   * The erase route's own refusal: a session issued before the erase may retry it while the erase is unfinished, and is refused
+   * once it is finished. Otherwise a stolen old bearer could wipe an account created after the erase.
+   */
+  sessionRefusedOnceFinished(address: string, issuedAt: number | undefined): boolean {
+    return this.sessionRefused(address, issuedAt) && !this.isPending(address);
   }
 
   /** Something received at `atMs` belongs to the erased past: an erase happened at or after it. */
