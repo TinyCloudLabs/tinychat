@@ -14,10 +14,19 @@ interface AuthRoutesConfig {
   nativeSiweDomain?: string;
   /** Pinned node and renewer for `/verify-renewal`; absent, that route answers 503. */
   renewal?: RenewalVerifyConfig;
-  /** TC-4416: an erased address gets no renewed bearer; only a fresh sign-in at `/verify` restores access. */
-  erased?: { deletedAt(address: string): number | null };
+  /**
+   * TC-4416: a grant signed at or before an erase gets no renewed bearer; only a fresh sign-in at `/verify` restores access. A grant
+   * signed after the erase (the account was created again) renews as usual.
+   */
+  erased?: { deletedAt(address: string): number | null; erasedSince(address: string, atMs: number): boolean };
   /** Test seam for the node relay. */
   renewalFetch?: typeof fetch;
+}
+
+/** True when the grant's signed `Issued At` is at or before the address's erase, or cannot be read (fail closed). */
+function grantSignedBeforeErase(erased: NonNullable<AuthRoutesConfig["erased"]>, address: string, siweMessage: string): boolean {
+  const issuedAt = Date.parse(/^Issued At: (.+)$/m.exec(siweMessage)?.[1] ?? "");
+  return !Number.isFinite(issuedAt) || erased.erasedSince(address, issuedAt);
 }
 
 export function createAuthRouter(config: AuthRoutesConfig) {
@@ -102,7 +111,8 @@ export function createAuthRouter(config: AuthRoutesConfig) {
       return;
     }
     // An erased address's old devices must not mint a bearer dated after the erase: that bearer would pass the tombstone.
-    if (config.erased?.deletedAt(address) != null) {
+    // The grant's signed `Issued At` is read from the same text the proof check verifies below, so it cannot be altered to pass.
+    if (config.erased?.deletedAt(address) != null && grantSignedBeforeErase(config.erased, address, delegation.message)) {
       console.warn("[auth] verify-renewal refused: account_erased");
       res.status(401).json({ error: "account_erased" });
       return;

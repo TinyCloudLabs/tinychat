@@ -166,12 +166,16 @@ describe("the tombstones are loaded before the server listens", () => {
     expect(store.sessionRefused(A, seconds(now) - 60)).toBe(true);
   });
 
-  test("the prune after 31 days removes the tombstone from memory too", async () => {
+  test("the tombstone outlives the longest renewal lease, and the prune then removes it from memory too", async () => {
     const kv = new MemoryEraseKv();
     let now = Date.now();
     const store = new EraseStore(kv, { now: () => now });
     await store.writeTombstone(A, now);
-    now += 31 * DAY;
+    // Past a bearer's 30 days and a 90-day lease: a device restored through that lease is still refused.
+    now += 91 * DAY;
+    expect(await store.pruneTombstones()).toBe(0);
+    expect(store.deletedAt(A)).not.toBeNull();
+    now += DAY;
     expect(await store.pruneTombstones()).toBe(1);
     expect(store.sessionRefused(A, seconds(now) - 60 * 60)).toBe(false);
   });

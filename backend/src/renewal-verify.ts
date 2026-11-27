@@ -17,6 +17,7 @@ import {
 } from "@tinycloud/sdk-core/delegations/renewal";
 import { siweToDelegationHeaders } from "@tinycloud/node-sdk-wasm";
 import { isExpectedSiweOrigin } from "./cors-origins.js";
+import { renewalLeaseWithinMax } from "./renewal-limits.js";
 import { hasTinyChatNativeAudience } from "./native-siwe-audience.js";
 
 /**
@@ -280,6 +281,8 @@ export async function verifyRenewal(input: RenewalVerifyInput, deps: RenewalVeri
   if (!isOnlyCapability(lease.attenuation, `urn:cid:${delegationCid}`, RENEW) || lease.proofs.length !== 0) return refuse("lease_wrong_scope");
   const leaseExpiresAt = Math.floor(Date.parse(lease.expiresAt ?? "") / 1000);
   if (!Number.isSafeInteger(leaseExpiresAt) || leaseExpiresAt <= now) return refuse("lease_expired");
+  // A lease that runs longer than the sign-in asks for would outlive the account erase's tombstone (see `renewal-limits.ts`).
+  if (!renewalLeaseWithinMax(Date.parse(lease.issuedAt), leaseExpiresAt)) return refuse("lease_too_long");
 
   // 5. Live node check. The relayed invocation must be the holder's, for this grant's status only,
   // addressed to the pinned node, short-lived and carrying this request's nonce.
