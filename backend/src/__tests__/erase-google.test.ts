@@ -79,7 +79,7 @@ describe("revokeForErase", () => {
     expect((await f.store.getConnection(TENANT))?.credentialRef).toBeUndefined();
   });
 
-  test("the retry revokes again from the kept custody, and the disconnect then ends it", async () => {
+  test("the retry revokes a second time from the kept custody, and the disconnect then ends it", async () => {
     const f = await fixture();
     await f.enable();
     f.state.revokeError = new GoogleOAuthError({ status: 503, error: "temporarily_unavailable", operation: "revoke" });
@@ -94,7 +94,7 @@ describe("revokeForErase", () => {
     expect(await f.credentials.status(source, TENANT)).toBeNull();
   });
 
-  test("Google's answer that the token is already revoked counts as done", async () => {
+  test("Google's answer that the token was revoked earlier counts as done", async () => {
     const f = await fixture();
     await f.enable();
     f.state.revokeError = new GoogleOAuthError({ status: 400, error: "invalid_token", operation: "revoke" });

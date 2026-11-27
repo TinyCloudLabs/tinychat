@@ -144,7 +144,7 @@ describe("eraseAddress removes every server-held item of one address", () => {
 });
 
 describe("durable pending state and the second read-back", () => {
-  test("the pending row and the tombstone are written before anything is deleted", async () => {
+  test("the pending row and the tombstone are written ahead of any deletion", async () => {
     const f = build({
       tokens: { revoke: async () => {
         expect(f.kv.rows.has(`${ERASE_PENDING_KEY_PREFIX}${A}`)).toBe(true);
@@ -174,7 +174,7 @@ describe("durable pending state and the second read-back", () => {
     expect(receipts(f.kv)[0]?.completedAt).toBe(f.now);
   });
 
-  test("a write found at the second read-back is erased again and another wait follows", async () => {
+  test("a write found at the second read-back is erased a second time and another wait follows", async () => {
     const f = build();
     seed(f.kv, A);
     await f.service.eraseAddress(A);
@@ -267,7 +267,7 @@ describe("receipts", () => {
     expect(receipts(f.kv)[0]?.eventId).toBeNull();
   });
 
-  test("are removed twelve calendar months after the erase, and not before", async () => {
+  test("are removed twelve calendar months after the erase, and not earlier", async () => {
     const f = build();
     await f.service.eraseAddress(A);
     const started = (await f.store.readPending(A))!.startedAt;
@@ -487,7 +487,7 @@ describe("bots", () => {
     return { registry, deletions, runs, bots, deleted };
   }
 
-  test("the existing deletion flow runs for each bot before the registry rows go", async () => {
+  test("the existing deletion flow runs for each bot ahead of the registry rows", async () => {
     const b = botsFixture([]);
     const f = build({ bots: { registry: b.registry as never, deletions: b.deletions as never } });
     seed(f.kv, A);

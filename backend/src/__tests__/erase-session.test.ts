@@ -65,7 +65,7 @@ describe("verifySessionClaims", () => {
 });
 
 describe("an erased address is refused on every authenticated path", () => {
-  test("a session issued before the erase is refused, on a read, a write and a stream", async () => {
+  test("a session issued ahead of the erase is refused, on a read, a write and a stream", async () => {
     const now = Date.now();
     const store = new EraseStore(new MemoryEraseKv(), { now: () => now });
     await store.writeTombstone(A, now);
@@ -157,7 +157,7 @@ describe("the tombstones are loaded before the server listens", () => {
     await expect(service.init()).rejects.toThrow("list_failed");
   });
 
-  test("a tombstone row that cannot be read as one still refuses, from the load", async () => {
+  test("a tombstone row that cannot be read as one refuses, from the load", async () => {
     const kv = new MemoryEraseKv();
     kv.rows.set(`erased/${A}`, "garbage");
     const now = Date.now();

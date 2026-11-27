@@ -97,7 +97,7 @@ describe("POST /api/account/erase", () => {
     expect(seen).toEqual([]);
   });
 
-  test("a session the erase itself tombstoned can still retry it, while every other route refuses that session", async () => {
+  test("a session the erase itself tombstoned can retry it, while every other route refuses that session", async () => {
     const now = Date.now();
     const store = new EraseStore(new MemoryEraseKv(), { now: () => now });
     await store.writeTombstone(A, now + 60_000);

@@ -154,7 +154,7 @@ test("a failed erase shows the failure and a retry only", async () => {
   await page.unmount();
 });
 
-test("the import permissions are listed and revoked at the node before the erase, and not again on a retry", async () => {
+test("the import permissions are listed and revoked at the node ahead of the erase, and not a second time on a retry", async () => {
   answers = {
     [`GET ${GRANT}/grants`]: [{ status: 200, body: { grantCids: ["cid-secrets", "cid-meetings"] } }],
     [`POST ${ERASE}`]: [{ status: 503 }, { status: 200, body: { status: "complete", steps: [] } }],
@@ -216,7 +216,7 @@ test("a permission that could not be confirmed withdrawn is disclosed after the 
   await page.unmount();
 });
 
-test("a permission this browser still owes a revoke is revoked even when the server holds none", async () => {
+test("a permission this browser owes a revoke is revoked even when the server holds none", async () => {
   localStorage.setItem(`tinychat:fireflies-import-pending-revokes:${OWNER}`, JSON.stringify([{ cid: "cid-owed", at: Date.now() }]));
   answers = {
     [`GET ${GRANT}/grants`]: [{ status: 200, body: { grantCids: [] } }],
