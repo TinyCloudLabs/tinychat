@@ -86,4 +86,52 @@ describe("the delivery worker and an account erase", () => {
     await f.worker.deliver(f.address, "m1");
     expect(f.upstream.reads).toBe(1);
   });
+
+  test("work queued for the address is dropped, and another address's work in flight is not disturbed", async () => {
+    const grantA = await makeSignedTranscriptGrant();
+    const grantB = await makeSignedTranscriptGrant({ wallet: "B" });
+    const a = grantA.address.toLowerCase();
+    const b = grantB.address.toLowerCase();
+    const backend = new MemoryJson();
+    const index = new MemoryTranscriberIndexStore();
+    await index.add(a, "ma");
+    await index.add(b, "mb");
+    const entriesFor: string[] = [];
+    const entries = index.entries.bind(index);
+    index.entries = async (address) => { entriesFor.push(address); return entries(address); };
+    const inFlight = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const api = {
+      async getMeeting(id: string) {
+        if (id === "mb") { inFlight.resolve(); await release.promise; }
+        return { id, status: "failed", platform: "jitsi", meeting_url: "https://meet.example/room", created_at: new Date().toISOString(), metadata: { tinychat_address: id === "mb" ? b : a } };
+      },
+      async lookupMeetingByIdempotencyKey() { return null; },
+    } as unknown as TranscriptionApiClient;
+    const stored = (grant: typeof grantA): StoredDelegation => ({
+      serialized: grant.envelope, expiresAt: grant.expiresAt.toISOString(), grantedAt: new Date().toISOString(), actions: [], path: "connectors",
+    });
+    const records = new Map<string, StoredDelegation>([[a, stored(grantA)], [b, stored(grantB)]]);
+    const lane = new BackendStorageLane();
+    const worker = new TranscriptDeliveryWorker({
+      api, index, node: { computeDelegationCid: grantA.computeDelegationCid } as unknown as TinyCloudNode,
+      backendDid: grantA.backendDid, configuredHost: grantA.configuredHost, eligibility: () => true, storageLane: lane, sweepMs: 60_000,
+      delegationStore: { async load(owner) { return records.get(owner) ?? null; }, async remove(owner) { records.delete(owner); } },
+      deliveryStore: new KvTranscriptDeliveryStore(backend, lane),
+      governor: { take: async () => {} } as unknown as WriteGovernor,
+    });
+    // B's delivery is in flight, so A's wake waits in the queue behind it.
+    expect(await worker.wake(b, "mb", "completed")).toBe("queued");
+    await inFlight.promise;
+    expect(await worker.wake(a, "ma", "completed")).toBe("queued");
+    const admissionReads = entriesFor.filter((address) => address === a).length;
+    // The erase: the worker forgets the address and the index loses it, so a sweep cannot pick it up either.
+    await worker.forget(a);
+    await index.forget(a);
+    release.resolve();
+    await worker.sweep();
+    expect(entriesFor.filter((address) => address === a).length).toBe(admissionReads);
+    expect(backend.values.has(rowKey(a))).toBe(false);
+    expect(backend.values.has(rowKey(b))).toBe(true);
+  });
 });

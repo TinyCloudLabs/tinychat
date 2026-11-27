@@ -178,6 +178,8 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
         // The worker's cached grant and staged work go first, so no delivery uses the grant that is about to be removed.
         await ports.deliveryWorker?.forget(address);
         for (const remove of ports.removeGrants) await remove(address);
+        // A delivery between the two may have cached the grant again: forget it once the stored one is gone, so no envelope outlives it.
+        await ports.deliveryWorker?.forget(address);
         await rows("grants", address);
         await rows("exo", address);
       },
