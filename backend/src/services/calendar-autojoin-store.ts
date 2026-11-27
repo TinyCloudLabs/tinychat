@@ -148,6 +148,8 @@ export interface CalendarAutojoinStore {
   getStatusSummaryOrLegacy(tenant: string, deadline?: number, metrics?: CalendarAutojoinReadMetrics): Promise<CalendarAutojoinStatusSummary>;
   putStatusSummary(tenant: string, summary: CalendarAutojoinStatusSummary): Promise<void>;
   forgetStatusSummaryDigest(tenant: string): void;
+  /** Account erase: removes every row this tenant has here (connection, status, occurrences, sent markers) through the store, so its caches stay coherent. */
+  eraseTenant(tenant: string): Promise<void>;
   getOccurrence(tenant: string, id: string): Promise<CalendarOccurrence | null>;
   /** Written only on the version `row` was built from (see putConnection); CalendarRowChanged otherwise. */
   putOccurrence(row: CalendarOccurrence): Promise<void>;
@@ -398,6 +400,10 @@ const connectionKey = (tenant: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}connec
 const statusKey = (tenant: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}status/${tenantKey(tenant)}`;
 const occurrencePrefix = (tenant: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}occurrences/${tenantKey(tenant)}/`;
 const markerKey = (tenant: string, id: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}sent/${tenantKey(tenant)}/${id}`;
+/** Every key prefix under which this tenant has rows; the erase read-back lists each. */
+export const calendarAutojoinTenantPrefixes = (tenant: string): string[] => [
+  connectionKey(tenant), statusKey(tenant), occurrencePrefix(tenant), markerKey(tenant, ""),
+];
 const captureKey = (meetingUrl: string) =>
   `${CALENDAR_AUTOJOIN_KEY_PREFIX}captures/${createHash("sha256").update(normalizeGoogleMeetUrl(meetingUrl) ?? meetingUrl).digest("hex")}`;
 const CLAIM_RETENTION_MS = 86_400_000;
@@ -527,6 +533,26 @@ class JsonCalendarAutojoinStore implements CalendarAutojoinStore {
     }
   }
   forgetStatusSummaryDigest(tenant: string): void { this.summaryDigests.delete(tenant.toLowerCase()); }
+  /**
+   * Account erase: deletes the tenant's connection, status summary, occurrence and sent-marker rows, each with If-Match on its
+   * ETag (read again when it changed meanwhile). `captures/` is keyed by meeting-URL hash, not by tenant, and is left.
+   */
+  async eraseTenant(tenant: string): Promise<void> {
+    const markers = `${CALENDAR_AUTOJOIN_KEY_PREFIX}sent/${tenantKey(tenant)}/`;
+    await this.run(async () => {
+      const keys = [connectionKey(tenant), statusKey(tenant), ...(await this.json.keys(occurrencePrefix(tenant))), ...(await this.json.keys(markers))];
+      for (const key of keys) {
+        for (let attempt = 1; ; attempt++) {
+          const stored = await this.json.read<unknown>(key);
+          if (stored === null) break;
+          if (stored.etag === undefined) throw new CalendarRowUnversioned();
+          try { await this.json.remove(key, { ifMatch: stored.etag }); break; }
+          catch (error) { if (!(error instanceof CalendarRowChanged) || attempt >= CONNECTION_WRITE_ATTEMPTS) throw error; }
+        }
+      }
+    });
+    this.forgetStatusSummaryDigest(tenant);
+  }
   putStatusSummary(tenant: string, summary: CalendarAutojoinStatusSummary) {
     const digest = createHash("sha256").update(JSON.stringify(summary)).digest("hex");
     if (this.summaryDigests.get(tenant.toLowerCase()) === digest) {

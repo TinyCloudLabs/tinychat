@@ -99,7 +99,7 @@ import {
 import { createPrivateCloudTranscriptionRouter } from "./routes/private-cloud-transcription.js";
 import { createCalendarAutojoinRouter } from "./routes/calendar-autojoin.js";
 import { CalendarAutojoinConnection } from "./services/calendar-autojoin-connection.js";
-import { kvCalendarAutojoinStores, TenantCoordinator } from "./services/calendar-autojoin-store.js";
+import { kvCalendarAutojoinStores, TenantCoordinator, type CalendarAutojoinStore } from "./services/calendar-autojoin-store.js";
 import { CalendarAutojoinWorker } from "./services/calendar-autojoin-worker.js";
 import { ExternalOperationLimiter, GoogleCalendarClient } from "./services/google-calendar.js";
 import {
@@ -117,6 +117,8 @@ import {
   type PrivateCloudTranscriptionConfig,
 } from "./services/private-cloud-transcription.js";
 import { createPrivateCloudPurger } from "./services/private-cloud-purge.js";
+import { createAccountEraseService, createEraseState } from "./services/erase-wiring.js";
+import { createAccountEraseRouter } from "./routes/account-erase.js";
 import { BackendStorageLane } from "./services/backend-storage-lane.js";
 import { runInWriteLane } from "./services/write-lane.js";
 import { ConnectorQueue } from "./services/connector-queue.js";
@@ -469,7 +471,22 @@ async function main() {
   const exoGrantHolders = new GrantHolderIndex({ list: (prefix) => node.kv.list({ prefix }) });
   const delegationCache = new DelegationCache();
   const nonceStore = createNonceStore();
-  const authMiddleware = createAuthMiddleware(backendPrivateKey);
+  // §9.3 — one shared lane for every component that writes to the backend space (connector
+  // queue, credential store, exo job mirror). TinyCloud drops concurrent responses on one space,
+  // so cross-component writes MUST funnel through the same lane; two lanes are no lane.
+  const backendStorageLane = new BackendStorageLane();
+  // TC-4416: the erase's own rows (tombstone, pending, receipts) in the backend space. Every tombstone is loaded before the server
+  // listens, and the server does not start without them: an erased address's earlier sessions must be refused from the first request.
+  const eraseState = createEraseState(node, backendStorageLane);
+  try {
+    await eraseState.store.loadTombstones();
+    await eraseState.store.listPending();
+  } catch (error) {
+    console.error(`[erase] boot_refused reason=tombstones_unreadable kind=${error instanceof Error ? error.name : "unknown"}`);
+    throw new Error("erase_tombstones_unreadable", { cause: error });
+  }
+  const authMiddleware = createAuthMiddleware(backendPrivateKey, { erased: eraseState.store });
+  const plainAuthMiddleware = createAuthMiddleware(backendPrivateKey);
   // No `createDelegationMiddleware(...)` here. Under Option B no route reaches user-space KV
   // through a delegated accessor, so nothing consumes `req.delegatedAccess`; the drain worker
   // runs outside the Express chain and re-validates the stored record itself (§2.2, §3.6). The
@@ -496,11 +513,6 @@ async function main() {
     express.raw({ type: "application/json" }),
     createBillingWebhookHandler(),
   );
-
-  // §9.3 — one shared lane for every component that writes to the backend space (connector
-  // queue, credential store, exo job mirror). TinyCloud drops concurrent responses on one space,
-  // so cross-component writes MUST funnel through the same lane; two lanes are no lane.
-  const backendStorageLane = new BackendStorageLane();
 
   // TC-1013 S4b: owner teardown exists only when the exo flag is on. With the flag off, the DELETE
   // routes and connector disconnect make no exo calls; they behave as before this stage.
@@ -555,6 +567,7 @@ async function main() {
           delegate: firefliesImportKeys.delegate,
           grantStore,
           configuredHost: TINYCLOUD_HOST,
+          isErased: (address, receivedAtMs) => eraseState.store.erasedSince(address, receivedAtMs),
           control: connectorControl,
           coordinator,
         });
@@ -586,6 +599,7 @@ async function main() {
     storageLane: backendStorageLane,
     retentionKeys: connectorKeyStore,
     isDisabled: async address => (await connectorControl.readDisabled(address)) !== null,
+    isErased: (address, receivedAtMs) => eraseState.store.erasedSince(address, receivedAtMs),
   });
   // ONE set of instances shared by BOTH connector mounts, the public one below and the
   // authenticated companions further down (§3.6/§4.4): the companions' teardown must evict the
@@ -893,6 +907,7 @@ async function main() {
     );
   }
 
+  let calendarAutojoinStore: CalendarAutojoinStore | undefined;
   let calendarAutojoin: CalendarAutojoinConnection | undefined;
   let calendarAutojoinWorker: CalendarAutojoinWorker | undefined;
   if (googleMeetOAuthEnabled() && transcriberApi && process.env.CONNECTOR_CREDENTIAL_MASTER) {
@@ -908,12 +923,14 @@ async function main() {
     // worker shares the one connection service (it single-flights token refreshes); the reads of
     // its per-tick calls through it (cleanupEnabling, accessToken) use the worker's cached store.
     const stores = kvCalendarAutojoinStores(node, transcriberStorageLane);
+    calendarAutojoinStore = stores.request;
     // Fail boot rather than claiming unattended recovery on a KV without prefix listing.
     await stores.worker.listConnections();
     const coordinator = new TenantCoordinator();
     calendarAutojoin = new CalendarAutojoinConnection({
       store: stores.request, workerStore: stores.worker, credentials, backfillCredentials, oauth: google, coordinator, calendar,
       teardownExoOwner,
+      erasePending: tenant => eraseState.store.isPending(tenant),
       // TC-1047: disable, disconnect and needs_reconnect cancel the tenant's due-time timers.
       onDisabled: tenant => calendarAutojoinWorker?.cancelTenant(tenant),
     });
@@ -1185,6 +1202,44 @@ async function main() {
     }
   }
 
+  // TC-4416: the account erase. Mounted behind the plain session check ON PURPOSE: the retry after a first attempt uses the same
+  // session, which the tombstone it wrote refuses everywhere else. It is still authenticated, CSRF-checked and rate-limited, and it
+  // acts on the session's address only.
+  const eraseService = createAccountEraseService({
+    node,
+    lane: transcriberStorageLane,
+    state: eraseState,
+    transcriberApi: transcriberApi ?? undefined,
+    transcriberPurger: transcriberPurgeSweeper ?? undefined,
+    transcriberIndex,
+    privateCloud: privateCloudPtxClient && privateCloudTranscription.enabled
+      ? createPrivateCloudPurger(privateCloudPtxClient, privateCloudTranscription.tenantKey)
+      : undefined,
+    deliveryStore: transcriptWorker?.deliveryStore,
+    ...(calendarAutojoin && calendarAutojoinStore
+      ? {
+          calendar: {
+            revokeForErase: address => calendarAutojoin!.revokeForErase(address),
+            disconnect: address => calendarAutojoin!.disconnect(address, undefined, { exoTeardown: false }),
+            eraseTenant: address => calendarAutojoinStore!.eraseTenant(address),
+          },
+        }
+      : {}),
+    abortDrain: address => connectorDrainAbort.abort(address),
+    tokens: connectorWebhooks?.tokens,
+    queue: connectorWebhooks?.queue,
+    control: connectorWebhooks?.control,
+    removeGrants: [
+      address => delegationStore.remove(address),
+      ...(firefliesImport ? [(address: string) => firefliesImport.grantStore.remove(address)] : []),
+      ...(exoCapabilitiesEnabled(process.env) ? [(address: string) => exoGrantTracked.remove(address)] : []),
+    ],
+    ...(botsRegistry && botDeletions ? { bots: { registry: botsRegistry, deletions: botDeletions } } : {}),
+    // TrustBot's sealed read-grant records, when TrustBot reads run in this process; the stores name and remove their own records.
+    trustbotGrants: trustbotReads ? [trustbotReads, trustbotReads.telegram] : [],
+  });
+  app.use("/api/account/erase", createAccountEraseRouter({ authMiddleware: plainAuthMiddleware, erase: eraseService }));
+
   // Hosted AssemblyAI (routes/assemblyai-hosted.ts): the same mount, always, so the frontend can
   // tell "off" (capabilities `hosted: false`) from "dark". Uploads live in this process only: the
   // The persistent spool admits one writer under flock. Startup recovery completes before mount.
@@ -1276,6 +1331,7 @@ async function main() {
   calendarAutojoinWorker?.start();
   transcriptWorker?.start();
   transcriberPurgeSweeper?.start();
+  eraseService.start();
   // TC-1964: optional one-time, log-only count of stored credential rows. Unset = nothing runs.
   // Fired after boot, never awaited, and it cannot throw; it lists through the shared KV lane.
   if (process.env[CREDENTIAL_ROW_COUNT_ENV]?.trim()) {
@@ -1299,6 +1355,7 @@ async function main() {
     ledgerFlusher?.stop();
     connectorWebhooks?.drain.stop();
     connectorQueueMaintenance?.stop();
+    eraseService.stop();
     // Stop accepting HTTP writes, then drain BOTH HTTP and scheduling before replacement.
     // Deployment must wait for this process to exit.
     const httpDrained = new Promise<void>(resolve => server.close(() => resolve()));

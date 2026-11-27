@@ -41,7 +41,7 @@ export const TINYCHAT_BACKEND_MANIFEST: Manifest = {
     // Connector credentials (services/credential-store).
     backendKv("credentials/", ["get", "put", "del", "list"]),
     // Transcriber index and delivery state.
-    backendKv("transcriber/", ["get", "put", "list"]),
+    backendKv("transcriber/", ["get", "put", "del", "list"]),
     // Hosted AssemblyAI spool identity.
     backendKv("assemblyai/hosted/spool-identity", ["get", "put"]),
     // Calendar auto-join connections, status, occurrences, sends and captures.
@@ -49,7 +49,7 @@ export const TINYCHAT_BACKEND_MANIFEST: Manifest = {
     // Bot-history grants.
     backendKv("bot-history/grants/", ["get", "put", "del", "list"]),
     // Which bots each owner has (bots-registry).
-    backendKv("bots/registry/", ["get", "put", "list"]),
+    backendKv("bots/registry/", ["get", "put", "del", "list"]),
     // TrustBot's read grants, sealed (trustbot-reads/grants.ts).
     backendKv("trustbot/read-grants/", ["get", "put", "del"]),
     // TrustBot's Telegram read grants, sealed apart from the others (trustbot-reads/setup.ts).
@@ -57,7 +57,11 @@ export const TINYCHAT_BACKEND_MANIFEST: Manifest = {
     // TrustBot's read-attempt audit rows and their 90-day purge (trustbot-reads/audit.ts).
     backendKv("trustbot/read-audit/", ["get", "put", "del", "list"]),
     // TrustBot's standing-read approval metadata (trustbot-reads/standing-store.ts).
-    backendKv("trustbot/standing-read-approvals/", ["get", "put", "list"]),
+    backendKv("trustbot/standing-read-approvals/", ["get", "put", "del", "list"]),
+    // TC-4416 account erase: the session tombstone, the unfinished-erase rows, and the content-free receipts (services/erase-store).
+    backendKv("erased/", ["get", "put", "del", "list"]),
+    backendKv("erasure/pending/", ["get", "put", "del", "list"]),
+    backendKv("erasure/receipts/", ["get", "put", "del", "list"]),
     // Exo mirror jobs, ledger, held jobs and source locks (exoBackendKv).
     backendKv("xyz.tinycloud.tinychat/exo/v1/", ["get", "put", "del", "list"]),
   ],

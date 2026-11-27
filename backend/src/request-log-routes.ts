@@ -7,6 +7,7 @@
  * contract's 96 characters.
  */
 export const REQUEST_LOG_ROUTE_TEMPLATES: readonly string[] = [
+  "/api/account/erase",
   "/api/agent/chat",
   "/api/agent/session",
   "/api/attestation/self",

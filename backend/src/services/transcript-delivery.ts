@@ -75,6 +75,13 @@ export class KvTranscriptDeliveryStore {
     await this.lane.run(() => this.json.put(stateKey(address), state));
     this.remember(address, state);
   }
+  /** Account erase: deletes the address's delivery state and drops its cached copy, so a staged state cannot be written back. */
+  async remove(address: string): Promise<void> {
+    address = address.toLowerCase();
+    this.cache.delete(address);
+    await this.lane.run(() => this.json.remove(stateKey(address)));
+    this.cache.delete(address);
+  }
   async hasSchemaMissing(address: string): Promise<boolean> {
     const state = await this.read(address);
     return Object.values(state.retry).some((entry) => entry.code === "schema_missing");
@@ -199,6 +206,11 @@ export class TranscriptDeliveryWorker {
       this.accessCache.evict(verificationCacheKey(address, stale, this.options.backendDid, this.options.configuredHost));
       evictStoredGrantVerification(address, stale, this.options.backendDid, this.options.configuredHost);
     }
+  }
+
+  /** The delivery state this worker reads and writes, so an account erase evicts the same cache it deletes the row through. */
+  get deliveryStore(): KvTranscriptDeliveryStore {
+    return this.state;
   }
 
   start(): void {

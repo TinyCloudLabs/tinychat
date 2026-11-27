@@ -103,6 +103,14 @@ export const GRANOLA_PROXY_LIMIT = 600 * SHARED_KEY_HEADROOM;
 export const GRANOLA_PROXY_PATHS = ["/api/connectors/granola"] as const;
 
 /**
+ * The account erase (routes/account-erase.ts) is destructive and fans out to every connected service, so it gets its own small
+ * bucket: a handful of tries per session in a window (one is enough; the rest cover a retry), and a low anonymous ceiling.
+ */
+export const ACCOUNT_ERASE_LIMIT = 30;
+export const ACCOUNT_ERASE_SESSION_LIMIT = 6;
+export const ACCOUNT_ERASE_PATHS = ["/api/account/erase"] as const;
+
+/**
  * The transcriber surface (routes/transcriber.ts) polls: while a bot is joining or in a meeting
  * the settings card re-reads the list every few seconds, and that alone would exhaust the
  * 120/15min global bucket `/api/chat` shares. Own bucket, same reasoning as the meetings view.
@@ -224,6 +232,7 @@ export type Bucket =
   | "googleOAuth"
   | "calendarAutojoin"
   | "calendarAutojoinMutation"
+  | "accountErase"
   | "granolaProxy"
   | "transcriber"
   | "privateCloudTranscription"
@@ -246,6 +255,7 @@ const PREFIX_BUCKETS: ReadonlyArray<readonly [readonly string[], Bucket]> = [
   [GOOGLE_OAUTH_PATHS, "googleOAuth"],
   [CALENDAR_AUTOJOIN_PATHS, "calendarAutojoin"],
   [GRANOLA_PROXY_PATHS, "granolaProxy"],
+  [ACCOUNT_ERASE_PATHS, "accountErase"],
   [AUTH_PATHS, "auth"],
   [CREDENTIAL_COUNT_PATHS, "credentialCount"],
   [ASSEMBLYAI_STATUS_PATHS, "credentialCount"],
@@ -410,6 +420,7 @@ export const SESSION_LIMITS: Record<Exclude<Bucket, "none" | "auth" | "credentia
   privateCloudTranscriptionMutation: 60,
   calendarAutojoin: 240,
   calendarAutojoinMutation: 30,
+  accountErase: ACCOUNT_ERASE_SESSION_LIMIT,
   // Per-session sync traffic: hundreds of transcript pages in one window must not exhaust chat.
   granolaProxy: 600,
   googleOAuth: 30,
@@ -547,6 +558,7 @@ export function applyRateLimiters(app: Express, { sessionKey }: RateLimitOptions
     googleOAuth: GOOGLE_OAUTH_LIMIT,
     calendarAutojoin: CALENDAR_AUTOJOIN_LIMIT,
     calendarAutojoinMutation: CALENDAR_AUTOJOIN_MUTATION_LIMIT,
+    accountErase: ACCOUNT_ERASE_LIMIT,
     granolaProxy: GRANOLA_PROXY_LIMIT,
     transcriber: TRANSCRIBER_LIMIT,
     privateCloudTranscription: PRIVATE_CLOUD_TRANSCRIPTION_LIMIT,

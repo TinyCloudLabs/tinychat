@@ -310,6 +310,26 @@ export class TrustBotReadGrants {
     for (const key of this.#activations.keys()) if (key.startsWith(`${owner}\n`)) this.#activations.delete(key);
   }
 
+  /** TC-4416: the key the owner's sealed record is stored under. The account erase reads it back by this key (the manifest has no `list` here). */
+  recordKey(address: string): string {
+    return this.#keyFor(address.toLowerCase());
+  }
+
+  /** TC-4416: removes the owner's record whatever it holds, and drops what was activated from it. A missing record is already erased. */
+  async erase(address: string): Promise<void> {
+    const owner = address.toLowerCase();
+    const key = this.#keyFor(owner);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const stored = await this.#store.get(key);
+      if (stored === undefined) {
+        this.forgetActivation(owner);
+        return;
+      }
+      await this.#store.delete(key, { ifMatch: typeof stored === "string" ? "" : stored.etag });
+    }
+    throw new ReadGrantInvalid("erase_changed");
+  }
+
   #check(owner: string, envelope: GrantEnvelope, areas: readonly ReadArea[], now: number) {
     return this.#verify({
       serialized: envelope.serialized, siwe: envelope.siwe, signature: envelope.signature, address: owner,
