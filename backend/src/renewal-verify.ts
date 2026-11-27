@@ -101,6 +101,8 @@ export interface RenewalVerifyDependencies {
   spendBudget?: (address: string) => Promise<boolean>;
   /** Unix seconds. */
   now?: () => number;
+  /** TC-4416: the account erase's tombstones. A grant signed at or prior to its address's erase gets no renewal. */
+  erased?: { deletedAt(address: string): number | null; erasedSince(address: string, atMs: number): boolean };
 }
 
 const NODE_TIMEOUT_MS = 5_000;
@@ -270,6 +272,12 @@ export async function verifyRenewal(input: RenewalVerifyInput, deps: RenewalVeri
     possessed = verifyDidKeyEd25519Signature(holderDid, new TextEncoder().encode(proofMessage), decodeBase64Url(input.holderProof));
   } catch { /* refused below */ }
   if (!possessed) return refuse("invalid_holder_proof");
+  // An erased account's old devices must not mint a bearer dated after the erase: it would pass the tombstone. The grant's
+  // `Issued At` is the signed, verified one; an unreadable one is refused.
+  if (deps.erased?.deletedAt(session.address) != null) {
+    const grantSignedAt = Date.parse(original.issuedAt);
+    if (!Number.isFinite(grantSignedAt) || deps.erased.erasedSince(session.address, grantSignedAt)) return refuse("account_erased");
+  }
   // Only the key holder gets this far, so only they can spend the account's budget.
   if (deps.spendBudget && !await deps.spendBudget(session.address)) return { ok: false, status: 429, code: "rate_limited" };
 

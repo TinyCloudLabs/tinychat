@@ -23,12 +23,6 @@ interface AuthRoutesConfig {
   renewalFetch?: typeof fetch;
 }
 
-/** True when the grant's signed `Issued At` is at or before the address's erase, or cannot be read (fail closed). */
-function grantSignedBeforeErase(erased: NonNullable<AuthRoutesConfig["erased"]>, address: string, siweMessage: string): boolean {
-  const issuedAt = Date.parse(/^Issued At: (.+)$/m.exec(siweMessage)?.[1] ?? "");
-  return !Number.isFinite(issuedAt) || erased.erasedSince(address, issuedAt);
-}
-
 export function createAuthRouter(config: AuthRoutesConfig) {
   const router = Router();
   const webDomains = config.frontendOrigins.map((origin) => new URL(origin).host);
@@ -110,13 +104,6 @@ export function createAuthRouter(config: AuthRoutesConfig) {
       res.status(401).json({ error: "invalid_nonce" });
       return;
     }
-    // An erased address's old devices must not mint a bearer dated after the erase: that bearer would pass the tombstone.
-    // The grant's signed `Issued At` is read from the same text the proof check verifies below, so it cannot be altered to pass.
-    if (config.erased?.deletedAt(address) != null && grantSignedBeforeErase(config.erased, address, delegation.message)) {
-      console.warn("[auth] verify-renewal refused: account_erased");
-      res.status(401).json({ error: "account_erased" });
-      return;
-    }
     try {
       const result = await verifyRenewal(
         {
@@ -127,7 +114,7 @@ export function createAuthRouter(config: AuthRoutesConfig) {
           holderProof,
           statusInvocation,
         },
-        { config: config.renewal, webDomains, nativeDomain, spendBudget: spendRenewalBudget, ...(config.renewalFetch ? { fetch: config.renewalFetch } : {}) },
+        { config: config.renewal, webDomains, nativeDomain, spendBudget: spendRenewalBudget, ...(config.erased ? { erased: config.erased } : {}), ...(config.renewalFetch ? { fetch: config.renewalFetch } : {}) },
       );
       if (!result.ok) {
         console.warn("[auth] verify-renewal refused:", result.code);
