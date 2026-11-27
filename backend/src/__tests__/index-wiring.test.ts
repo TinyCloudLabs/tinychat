@@ -84,6 +84,7 @@ async function runIsolatedStartup(env: Record<string, string | undefined>) {
     // TC-1013 S4b: startup wires the grant-holder index and tracked grant store outside the flag.
     "./exo/grant-holders.js": { GrantHolderIndex: class GrantHolderIndex { async refresh() {} }, createTrackedGrantStore: (store: unknown) => store },
     "./services/google-oauth.js": { googleMeetOAuthEnabled: () => false },
+    "./services/erase-wiring.js": { createEraseState: () => ({ kv: {}, store: { async loadTombstones() {}, async listPending() {}, erasedSince: () => false, isPending: () => false } }), createAccountEraseService: () => ({ start() {}, stop() {} }) },
     // TC-641: the real default-off parser, so `transcriptDeliveryConfig` is a config, not undefined.
     "./services/transcription-api.js": {
       transcriptDeliveryConfigFromEnv: (e: NodeJS.ProcessEnv) => transcription.transcriptDeliveryConfigFromEnv(e),
@@ -676,7 +677,7 @@ test("shutdown waits for other cleanups after a worker rejects", async () => {
     console: { log: () => {} },
     process: { exit: (code: number) => exits.push(code) },
     setTimeout: () => ({ unref() {} }),
-    ledgerFlusher: null, connectorWebhooks: null, connectorQueueMaintenance: null, exoWakeQueue: null, exoRetentionSweep: null,
+    ledgerFlusher: null, connectorWebhooks: null, connectorQueueMaintenance: null, exoWakeQueue: null, exoRetentionSweep: null, eraseService: { stop() {} },
     server: { close: (done: () => void) => done(), closeIdleConnections() {} },
     transcriptWorker: { stop: () => { attempts.push("transcript"); return Promise.reject(new Error("synthetic")); } },
     calendarAutojoinWorker: { stop: () => { attempts.push("calendar"); return Promise.reject(new Error("synthetic")); } },
@@ -706,7 +707,7 @@ test("shutdown holds the exit until queued exo wakes drain", async () => {
     console: { log: () => {} },
     process: { exit: (code: number) => { exits.push(code); exited.resolve(code); } },
     setTimeout: () => ({ unref() {} }),
-    ledgerFlusher: null, connectorWebhooks: null, connectorQueueMaintenance: null,
+    ledgerFlusher: null, connectorWebhooks: null, connectorQueueMaintenance: null, eraseService: { stop() {} },
     exoWakeQueue: queue, exoRetentionSweep: null,
     server: { close: (done: () => void) => done(), closeIdleConnections() {} },
     transcriptWorker: null, calendarAutojoinWorker: null, hostedUploads: null,
@@ -729,7 +730,7 @@ test("shutdown holds the exit until an in-flight retention pass stops", async ()
     console: { log: () => {} },
     process: { exit: (code: number) => { exits.push(code); exited.resolve(code); } },
     setTimeout: () => ({ unref() {} }),
-    ledgerFlusher: null, connectorWebhooks: null, connectorQueueMaintenance: null,
+    ledgerFlusher: null, connectorWebhooks: null, connectorQueueMaintenance: null, eraseService: { stop() {} },
     exoWakeQueue: null,
     exoRetentionSweep: { stop: () => pass.promise },
     server: { close: (done: () => void) => done(), closeIdleConnections() {} },
@@ -855,6 +856,9 @@ async function bootIndex(patch: Record<string, string | undefined> = {}, options
       googleOAuthConfigFromEnv: () => google.googleOAuthConfigFromEnv(env),
       GoogleOAuthClient: google.GoogleOAuthClient,
     },
+    // Account erase wiring: inert here (the erase has its own tests).
+    "./services/erase-wiring.js": { createEraseState: () => ({ kv: {}, store: { async loadTombstones() {}, async listPending() {}, erasedSince: () => false, isPending: () => false } }), createAccountEraseService: () => ({ start() {}, stop() {} }) },
+    "./routes/account-erase.js": { createAccountEraseRouter: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next() },
     // The REAL flag parser reads the harness env (the same contract google-oauth uses), and the
     // fallback's class-per-property stub would otherwise call a class for `granolaProxyEnabled`.
     "./routes/granola-proxy.js": {

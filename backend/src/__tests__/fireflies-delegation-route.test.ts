@@ -665,6 +665,7 @@ describe("deploy workflow and compose keep Fireflies server import OFF and KMS-o
         "./agent-stream-policy.js": realAgentStream,
         "./transcripts/meeting-rollout.js": realTranscripts,
         "./mcp-meetings/config.js": { mcpChatFromEnv: () => ({}) },
+        "./services/erase-wiring.js": { createEraseState: () => ({ kv: {}, store: { async loadTombstones() {}, async listPending() {}, erasedSince: () => false, isPending: () => false } }), createAccountEraseService: () => ({ start() {}, stop() {} }) },
         "./services/transcription-api.js": {
           transcriptDeliveryConfigFromEnv: (e: NodeJS.ProcessEnv) =>
             realTranscriptionApi.transcriptDeliveryConfigFromEnv(e),
