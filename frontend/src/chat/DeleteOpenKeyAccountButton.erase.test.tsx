@@ -93,45 +93,67 @@ async function mount(options: { withNode?: boolean; revokeResults?: Record<strin
       const box = host.querySelector("input[type=checkbox]") as HTMLInputElement;
       await act(async () => { box.click(); });
     },
-    confirmDisabled: () => ([...host.querySelectorAll("button")].find((b) => b.textContent === "Erase my TinyCloud One data") as HTMLButtonElement).disabled,
+    confirmDisabled: () => ([...host.querySelectorAll("button")].find((b) => b.textContent === "Erase and continue to OpenKey") as HTMLButtonElement).disabled,
     unmount: async () => { await act(async () => root.unmount()); host.remove(); },
   };
 }
 
 async function confirmed(page: Awaited<ReturnType<typeof mount>>) {
-  await page.click("Delete OpenKey account");
+  await page.click("Delete account");
   await page.acknowledge();
-  await page.click("Erase my TinyCloud One data");
+  await page.click("Erase and continue to OpenKey");
 }
 
 test("nothing is sent until the owner reads the line and ticks the box, and Cancel sends nothing", async () => {
   const page = await mount();
-  expect(page.buttons()).toEqual(["Delete OpenKey account"]);
-  await page.click("Delete OpenKey account");
-  expect(page.text()).toContain("This erases your TinyCloud One data right away, even if you don’t finish deleting your OpenKey account.");
+  expect(page.buttons()).toEqual(["Delete account"]);
+  await page.click("Delete account");
+  expect(page.text()).toContain("This erases your TinyCloud One data now. Then OpenKey opens so you can delete your OpenKey account.");
   expect(page.confirmDisabled()).toBe(true);
-  await page.click("Erase my TinyCloud One data");
+  await page.click("Erase and continue to OpenKey");
   expect(calls).toEqual([]);
   await page.acknowledge();
   expect(page.confirmDisabled()).toBe(false);
   await page.click("Cancel");
-  expect(page.buttons()).toEqual(["Delete OpenKey account"]);
+  expect(page.buttons()).toEqual(["Delete account"]);
   expect(calls).toEqual([]);
   expect(page.opened()).toBe(0);
   await page.unmount();
 });
 
-test("a complete erase opens OpenKey once, after one request and nothing else", async () => {
+test("a complete erase says so and waits for the owner's tap to open OpenKey, which stays offered", async () => {
   answers = { [`POST ${ERASE}`]: [{ status: 200, body: { status: "complete", steps: [] } }] };
   const page = await mount();
   await confirmed(page);
   expect(calls).toEqual([`POST ${ERASE}`]);
-  expect(page.opened()).toBe(1);
+  expect(page.text()).toContain("Your TinyCloud One data is erased.");
   expect(page.alert()).toBeNull();
+  expect(page.buttons()).toEqual(["Continue to OpenKey"]);
+  expect(page.opened()).toBe(0);
+  await page.click("Continue to OpenKey");
+  expect(page.opened()).toBe(1);
+  expect(page.text()).toContain("Your TinyCloud One data is erased.");
+  await page.click("Continue to OpenKey");
+  expect(page.opened()).toBe(2);
+  expect(calls).toEqual([`POST ${ERASE}`]);
   await page.unmount();
 });
 
-test("an erase that is not complete offers a retry and no way to OpenKey, then opens OpenKey once it is complete", async () => {
+test("the line under the row shows only while the row is idle", async () => {
+  const note = "Permanently deletes your OpenKey account and destroys its keys.";
+  answers = { [`POST ${ERASE}`]: [{ status: 503, body: {} }] };
+  const page = await mount();
+  expect(page.text()).toContain(note);
+  await page.click("Delete account");
+  expect(page.text()).not.toContain(note);
+  await page.acknowledge();
+  await page.click("Erase and continue to OpenKey");
+  expect(page.alert()).toContain("We couldn’t finish erasing");
+  expect(page.text()).not.toContain(note);
+  await page.unmount();
+});
+
+test("an erase that is not complete offers a retry and no way to OpenKey, then offers OpenKey once it is complete", async () => {
   answers = { [`POST ${ERASE}`]: [{ status: 202, body: { status: "pending", steps: [] } }, { status: 200, body: { status: "complete", steps: [] } }] };
   const page = await mount();
   await confirmed(page);
@@ -140,6 +162,9 @@ test("an erase that is not complete offers a retry and no way to OpenKey, then o
   expect(page.opened()).toBe(0);
   await page.click("Try again");
   expect(calls).toEqual([`POST ${ERASE}`, `POST ${ERASE}`]);
+  expect(page.opened()).toBe(0);
+  expect(page.buttons()).toEqual(["Continue to OpenKey"]);
+  await page.click("Continue to OpenKey");
   expect(page.opened()).toBe(1);
   await page.unmount();
 });
@@ -166,7 +191,7 @@ test("the import permissions are listed and revoked at the node ahead of the era
   await page.click("Try again");
   expect(calls.slice(4)).toEqual([`POST ${ERASE}`]);
   expect(page.revoked).toEqual(["cid-secrets", "cid-meetings"]);
-  expect(page.opened()).toBe(1);
+  expect(page.buttons()).toEqual(["Continue to OpenKey"]);
   await page.unmount();
 });
 
@@ -197,7 +222,7 @@ test("a server with the import off holds no permission to list, and the erase go
   const page = await mount({ withNode: true });
   await confirmed(page);
   expect(calls).toEqual([`GET ${GRANT}/grants`, `POST ${ERASE}`]);
-  expect(page.opened()).toBe(1);
+  expect(page.buttons()).toEqual(["Continue to OpenKey"]);
   await page.unmount();
 });
 
@@ -208,7 +233,8 @@ test("a permission that could not be confirmed withdrawn is disclosed after the 
   };
   const page = await mount({ withNode: true, revokeResults: { "cid-meetings": false } });
   await confirmed(page);
-  expect(page.alert()).toContain(IMPORT_GRANT_REVOKE_UNCONFIRMED_MESSAGE);
+  expect(page.text()).toContain("Your TinyCloud One data is erased.");
+  expect(page.text()).toContain(IMPORT_GRANT_REVOKE_UNCONFIRMED_MESSAGE);
   expect(page.buttons()).toEqual(["Continue to OpenKey"]);
   expect(page.opened()).toBe(0);
   await page.click("Continue to OpenKey");
@@ -226,7 +252,8 @@ test("a permission this browser owes a revoke is revoked even when the server ho
   await confirmed(page);
   expect(page.revoked).toEqual(["cid-owed"]);
   expect(localStorage.getItem(`tinychat:fireflies-import-pending-revokes:${OWNER}`)).toBeNull();
-  expect(page.opened()).toBe(1);
+  expect(page.opened()).toBe(0);
+  expect(page.buttons()).toEqual(["Continue to OpenKey"]);
   await page.unmount();
 });
 

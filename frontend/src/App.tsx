@@ -192,7 +192,7 @@ import {
 import { NativeRenewal, guardNativeTinyCloudCalls, NATIVE_SESSION_ENDED_MESSAGE, NATIVE_STORAGE_MESSAGE } from "./lib/openkeyNativeRenewal";
 import { isAuthSettledSignedOut } from "./lib/authRouting";
 import { clearSendIntentsForOwner } from "./chat/notetakerSendIntents";
-import { browserIsOffline, restorePersistedSession } from "./lib/sessionRestore";
+import { browserIsOffline, restorePersistedSession, SESSION_ENDED_NOTICE } from "./lib/sessionRestore";
 import { applyManifestRevisionGate, browserRevisionStore, createResignPromptGuard, MANIFEST_RESIGN_NOTICE, recordManifestRevisionIfSigned } from "./lib/manifestRevision";
 import { clearTranscriptDelegationSchedule, ensureTranscriptWriterDelegation } from "./lib/transcriptDelegation";
 import { onAgentPaywallError, onAgentModelSelectionError } from "./lib/agentChatApi";
@@ -843,6 +843,7 @@ export function App() {
         logSession("restore", "manifest_revision");
         return;
       }
+      const hadSession = sessionStoreRef.current.hasSession();
       const restored = await restorePersistedSession(sessionStoreRef.current, {
         beforeClear: async () => {
           if (!mayCommitRestore()) return;
@@ -926,6 +927,8 @@ export function App() {
           if (!mayCommitRestore()) return;
           if (!await captureHandoff()) { setState("recoverableError"); return; }
           endStorageAccountSession();
+          // A first visit has no session to explain; a refused or lapsed one is told so.
+          if (hadSession) setError(SESSION_ENDED_NOTICE);
           setState("unauthenticated");
           logSession("restore", "signed_out");
           return;

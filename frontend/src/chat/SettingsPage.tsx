@@ -214,9 +214,6 @@ export function SettingsPage({
                   <DeleteRecordingsStep backendUrl={backendUrl} sessionStore={sessionStore} />
                 </div>
                 <DeleteOpenKeyAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.
-                </p>
               </div>
             )}
             <div className="mt-4 border-t border-border pt-3 fine:pt-4">

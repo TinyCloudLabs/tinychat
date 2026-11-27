@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { Trash2Icon } from "lucide-react";
+import { RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   IMPORT_GRANT_REVOKE_UNCONFIRMED_MESSAGE,
@@ -12,10 +12,15 @@ import { createFirefliesImportGrantsTeardown } from "@/lib/connectors/firefliesI
 import { createAccountEraseClient, type AccountEraseClient, type AccountEraseResult } from "@/lib/accountEraseApi";
 import { openOpenKeyAccountDeletion } from "@/lib/openOpenKeyAccountDeletion";
 
+export const ERASE_ROW = "Delete account";
+/** Under the row only while it is idle: the confirm, working and error states say their own piece. */
+export const ERASE_ROW_NOTE = "Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.";
 /** Shown before anything is sent. The erase does not wait for the OpenKey deletion. */
-export const ERASE_NOTICE = "This erases your TinyCloud One data right away, even if you don’t finish deleting your OpenKey account.";
+export const ERASE_NOTICE = "This erases your TinyCloud One data now. Then OpenKey opens so you can delete your OpenKey account.";
 export const ERASE_ACKNOWLEDGE = "I understand this can’t be undone.";
-export const ERASE_CONFIRM = "Erase my TinyCloud One data";
+export const ERASE_CONFIRM = "Erase and continue to OpenKey";
+export const ERASE_DONE = "Your TinyCloud One data is erased.";
+export const ERASE_CONTINUE = "Continue to OpenKey";
 export const ERASE_CANCEL = "Cancel";
 export const ERASE_WORKING = "Erasing your TinyCloud One data…";
 export const ERASE_FAILED = "We couldn’t finish erasing your TinyCloud One data. Try again in a moment.";
@@ -36,14 +41,14 @@ type State =
   | { phase: "working" }
   /** The erase is not confirmed complete: only a retry is offered, OpenKey is not. */
   | { phase: "blocked"; message: string }
-  /** The erase is complete; the notice is disclosed before OpenKey opens. */
-  | { phase: "notice"; message: string };
+  /** The erase is complete. OpenKey opens from the owner's tap, so a blocked tab never hides that it worked. */
+  | { phase: "done"; unconfirmed: string | null };
 
 /**
- * "Delete OpenKey account". The owner confirms first. Then, in the owner's own session, the Fireflies import permissions
- * the server lists are revoked at the node. Then the server erases everything it holds for the account. OpenKey's
- * deletion page opens only when the server answers that the erase is complete; any other answer offers a retry and
- * nothing else.
+ * "Delete account". The owner confirms first. Then, in the owner's own session, the Fireflies import permissions
+ * the server lists are revoked at the node. Then the server erases everything it holds for the account. When the server
+ * answers that the erase is complete the card says so and offers OpenKey's deletion page, opened by the owner's tap; any
+ * other answer offers a retry and nothing else.
  */
 export function DeleteOpenKeyAccountButton(props: {
   backendUrl: string;
@@ -91,30 +96,23 @@ export function DeleteOpenKeyAccountButton(props: {
       setState({ phase: "blocked", message: eraseFailureMessage(result) });
       return;
     }
-    if (revoked.current?.unconfirmed) {
-      setState({ phase: "notice", message: IMPORT_GRANT_REVOKE_UNCONFIRMED_MESSAGE });
-      return;
-    }
-    setState({ phase: "idle" });
-    await open();
-  };
-
-  const proceed = async () => {
-    setState({ phase: "idle" });
-    await open();
+    setState({ phase: "done", unconfirmed: revoked.current?.unconfirmed ? IMPORT_GRANT_REVOKE_UNCONFIRMED_MESSAGE : null });
   };
 
   if (state.phase === "idle") {
     return (
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => { setAcknowledged(false); setState({ phase: "confirm" }); }}
-        className="h-auto min-h-[var(--tc-control-height-sm)] max-w-full gap-1.5 whitespace-normal py-1.5 text-left text-destructive"
-      >
-        <Trash2Icon className="size-4" />
-        <span>Delete OpenKey account</span>
-      </Button>
+      <div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => { setAcknowledged(false); setState({ phase: "confirm" }); }}
+          className="h-auto min-h-[var(--tc-control-height-sm)] max-w-full gap-1.5 whitespace-normal py-1.5 text-left text-destructive"
+        >
+          <Trash2Icon className="size-4" />
+          <span>{ERASE_ROW}</span>
+        </Button>
+        <p className="mt-2 text-xs text-muted-foreground">{ERASE_ROW_NOTE}</p>
+      </div>
     );
   }
 
@@ -127,7 +125,7 @@ export function DeleteOpenKeyAccountButton(props: {
           <span>{ERASE_ACKNOWLEDGE}</span>
         </label>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" disabled={!acknowledged} onClick={() => void run()} className="text-destructive">
+          <Button variant="destructive" size="sm" disabled={!acknowledged} onClick={() => void run()}>
             {ERASE_CONFIRM}
           </Button>
           <Button variant="ghost" size="sm" onClick={() => setState({ phase: "idle" })}>
@@ -142,19 +140,26 @@ export function DeleteOpenKeyAccountButton(props: {
     return <p className="text-xs text-muted-foreground" role="status">{ERASE_WORKING}</p>;
   }
 
+  if (state.phase === "done") {
+    return (
+      <div>
+        <p className="text-xs" role="status">{ERASE_DONE}</p>
+        {state.unconfirmed && <p className="mt-1 text-xs text-muted-foreground">{state.unconfirmed}</p>}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={() => void open()}>{ERASE_CONTINUE}</Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
-      <p className={`mb-2 text-xs ${state.phase === "blocked" ? "text-destructive" : "text-muted-foreground"}`} role="alert">{state.message}</p>
+      <p className="mb-2 text-xs text-destructive" role="alert">{state.message}</p>
       <div className="flex flex-wrap items-center gap-2">
-        {state.phase === "notice" ? (
-          <Button variant="outline" size="sm" onClick={() => void proceed()} className="text-destructive">
-            Continue to OpenKey
-          </Button>
-        ) : (
-          <Button variant="ghost" size="sm" onClick={() => void run()}>
-            Try again
-          </Button>
-        )}
+        <Button variant="outline" size="sm" onClick={() => void run()}>
+          <RefreshCwIcon className="size-4" />
+          Try again
+        </Button>
       </div>
     </div>
   );

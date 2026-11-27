@@ -31,6 +31,8 @@ export const BOTS_STRINGS = {
     signed_out: `Your session expired. Sign in again to talk to ${MAIN_BOT_NAME}.`,
     failed: `${MAIN_BOT_NAME}'s reply didn't come through.`,
     history_declined: "Your chat with {name} needs your OK to encrypt it. Nothing is sent until you allow it.",
+    // The service refuses an address while its erase runs (503 account_erasing); the owner's new account waits for it.
+    account_erasing: "Your previous account is still being erased. This can take up to an hour.",
   },
 } as const;
 
@@ -93,6 +95,7 @@ export const BOT_VIEW_STRINGS = {
     signed_out: (name: string) => `Your session expired. Sign in again to talk to ${name}.`,
     failed: (name: string) => `${name}'s reply didn't come through.`,
     history_declined: (name: string) => botsErrorText("history_declined", name),
+    account_erasing: (name: string) => botsErrorText("account_erasing", name),
   } satisfies Record<BotsErrorCode, (name: string) => string>,
   /** HISTORY_EXPIRY_NOTICE with the bot's own name. */
   historyExpiryNotice: (name: string) => HISTORY_EXPIRY_NOTICE.replace(`${MAIN_BOT_NAME}'s chat history`, `${name}'s chat history`),

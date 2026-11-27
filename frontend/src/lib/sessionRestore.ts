@@ -149,6 +149,9 @@ export function classifyRestoreFailure(
   return offline || isTransientRestoreError(result.error) ? "transient" : "auth";
 }
 
+/** What a person who had a session sees on the signed-out screen when it is refused: it cannot say why, because the refusal is the same for an erased account. */
+export const SESSION_ENDED_NOTICE = "Your session is no longer valid. Sign in again.";
+
 /**
  * Restore the persisted session, clearing the Bearer session ONLY on a verdict
  * about it. Safe to call again after `unavailable` — that is the retry path.

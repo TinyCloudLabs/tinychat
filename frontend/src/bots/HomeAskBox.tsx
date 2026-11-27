@@ -10,7 +10,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
 import { AskBox } from "./AskBox";
-import { botsApi, type BotsApi } from "./botsApi";
+import { botsApi, BotsError, type BotsApi } from "./botsApi";
+import { botsErrorText } from "./botsStrings";
 import { botRosterApi } from "./botChatApi";
 import type { BotRosterApi } from "./botRosterApi";
 import { useBotsNav } from "./botsNav";
@@ -51,6 +52,7 @@ function useMainFace(roster: RosterRead | null): WorkingBot | undefined {
 /** `roster` reads the main bot's icon. Without it only the real client reads one, so a stand-in `api` makes no other call. */
 export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
   const [working, setWorking] = useState(false);
+  const [erasing, setErasing] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -59,14 +61,17 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
         if (!(await api.getBotsStatus(controller.signal)).enabled) return;
         await api.listMainMessages(controller.signal);
         if (!controller.signal.aborted) setWorking(true);
-      } catch {
-        if (!controller.signal.aborted) timer = setTimeout(() => void check(), RETRY_MS);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setErasing(error instanceof BotsError && error.code === "account_erasing");
+        timer = setTimeout(() => void check(), RETRY_MS);
       }
     };
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
-  return working ? <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} /> : null;
+  if (working) return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;
+  return erasing ? <p role="status" className="text-sm text-muted-foreground">{botsErrorText("account_erasing")}</p> : null;
 }
 
 function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
