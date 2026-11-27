@@ -4,11 +4,8 @@
 /** The Home card that offers to publish the owner's registry record, shown only to an unregistered account. */
 export const FINISH_SETUP_BANNER_COPY = {
   lead: "Let your apps find your space",
-  support:
-    "Apps outside TinyCloud One can't find your space until you publish where it lives. " +
-    "This is a public record: anyone can see your account address, the names of your spaces and which servers hold them. " +
-    "It doesn't include anything stored in your spaces.",
-  action: "Publish",
+  support: "Apps outside TinyCloud One can't find your space until you publish this.",
+  action: "Review and publish",
 } as const;
 
 /** The notice a finish-setup link opens when the owner did not just read the card: the card's title, body and button. */
