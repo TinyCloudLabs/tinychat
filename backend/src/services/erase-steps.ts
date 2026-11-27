@@ -3,7 +3,7 @@ import { BOTS_REGISTRY_KEY_PREFIX, MAIN_BOT_KEY, type BotsRegistry } from "../bo
 import type { BotDeletions } from "../bot-deletion.js";
 import { EXO_HELD_KEY_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX } from "../exo/durable-ledger.js";
 import { EXO_MIRROR_JOBS_PREFIX } from "../exo/stores.js";
-import { DISABLED_KEY_PREFIX, CORRUPT_PURGED_KEY_PREFIX, PURGE_LEDGER_KEY_PREFIX } from "../routes/connector-webhooks.js";
+import { DELETED_MEETING_KEY_PREFIX, DISABLED_KEY_PREFIX, CORRUPT_PURGED_KEY_PREFIX, PURGE_LEDGER_KEY_PREFIX } from "../routes/connector-webhooks.js";
 import { TRUSTBOT_STANDING_APPROVAL_KEY_PREFIX } from "../trustbot-reads/standing-store.js";
 import { calendarAutojoinTenantPrefixes } from "./calendar-autojoin-store.js";
 import { CORRUPT_KEY_PREFIX, DEAD_KEY_PREFIX, PENDING_KEY_PREFIX } from "./connector-queue.js";
@@ -24,17 +24,11 @@ import { WEBHOOK_CONFIG_KEY_PREFIX } from "./webhook-tokens.js";
 /** The Google Calendar credential source (`GOOGLE_AUTOJOIN_CREDENTIAL_SOURCE`). */
 export const GOOGLE_CALENDAR_SOURCE = "google-calendar";
 
-/**
- * Fireflies deleted-meeting markers: `webhooks/deleted/fireflies/<address>/<sha256(meeting id)>`. A literal prefix, listed and
- * deleted by prefix, so the erase does not depend on the code that writes the markers.
- */
-export const FIREFLIES_DELETED_MARKER_PREFIX = "webhooks/deleted/fireflies/";
-
 /** The OpenKey-style DID the standing approvals are keyed by. */
 const standingOwner = (address: string) => `did:pkh:eip155:1:${address}`;
 
 export type RootName =
-  | "webhook-token" | "webhook-queue" | "webhook-ledger" | "webhook-disabled" | "fireflies-deleted-markers"
+  | "webhook-token" | "webhook-queue" | "webhook-ledger" | "webhook-disabled" | "deleted-markers"
   | "exo" | "grants" | "credentials" | "bots" | "trustbot-standing" | "calendar-autojoin" | "transcriber";
 
 type PrefixTable = Record<RootName, (address: string, sources: readonly string[]) => string[]>;
@@ -48,7 +42,8 @@ export const ROOT_PREFIXES: PrefixTable = {
   ],
   "webhook-ledger": (a, s) => [...bySource(PURGE_LEDGER_KEY_PREFIX, a, s), ...bySource(CORRUPT_PURGED_KEY_PREFIX, a, s)],
   "webhook-disabled": (a) => [`${DISABLED_KEY_PREFIX}/${a}`],
-  "fireflies-deleted-markers": (a) => [`${FIREFLIES_DELETED_MARKER_PREFIX}${a}/`],
+  // `<DELETED_MEETING_KEY_PREFIX>/<source>/<address>/<sha256(meeting id)>`: one prefix per source, whichever source wrote the marker.
+  "deleted-markers": (a, s) => s.map((source) => `${DELETED_MEETING_KEY_PREFIX}/${source}/${a}/`),
   exo: (a) => [EXO_MIRROR_JOBS_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_HELD_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX].map((prefix) => `${prefix}${a}/`),
   grants: (a) => [`delegations/${a}`, `delegations/exo-sync/${a}`, `${FIREFLIES_IMPORT_GRANT_KEY_PREFIX}${a}`],
   credentials: (a, s) => [...new Set([...s, GOOGLE_CALENDAR_SOURCE])].map((source) => `${CREDENTIAL_KEY_PREFIX}${source}/${a}`),
@@ -168,7 +163,7 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
         }
         await rows("webhook-queue", address);
         await rows("webhook-ledger", address);
-        await rows("fireflies-deleted-markers", address);
+        await rows("deleted-markers", address);
       },
     },
     {

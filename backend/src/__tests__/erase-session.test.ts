@@ -225,6 +225,8 @@ describe("work already in flight when the erase happens writes nothing for the e
       grantStore: { loadActive: async () => { calls.push("grant"); return { state: "active", verified: {} }; } } as never,
       configuredHost: "https://tee.node.tinycloud.xyz",
       isErased: erased,
+      // The purge ledger and the deleted-meeting markers hold nothing for this account.
+      control: { readLedger: async () => ({ status: "absent" }), readDeleted: async () => false },
       checkMeetingsGrant: async () => { calls.push("checkMeetingsGrant"); throw new Error("stop here"); },
       perUserSpacingMs: 0,
       now: () => initial,

@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
-import { createEraseRoots, createEraseSteps, FIREFLIES_DELETED_MARKER_PREFIX, ROOT_PREFIXES, type EraseStepPorts, type RootName } from "../services/erase-steps.js";
+import { createEraseRoots, createEraseSteps, ROOT_PREFIXES, type EraseStepPorts, type RootName } from "../services/erase-steps.js";
+import { DELETED_MEETING_KEY_PREFIX, deletedMeetingKey } from "../routes/connector-webhooks.js";
 import { EraseService, type EraseStep } from "../services/erase-address.js";
 import {
   addressHash, EraseStore, ERASED_KEY_PREFIX, ERASE_PENDING_KEY_PREFIX, ERASE_RECEIPT_KEY_PREFIX, receiptExpiry, SETTLE_DELAY_MS, TOMBSTONE_RETENTION_MS,
@@ -495,26 +495,27 @@ describe("what each step covers", () => {
     expect(await real.service.readBack(A)).toEqual([]);
   });
 
-  test("the Fireflies deleted-meeting markers are matched by their literal prefix", async () => {
-    expect(FIREFLIES_DELETED_MARKER_PREFIX).toBe("webhooks/deleted/fireflies/");
-    expect(ROOT_PREFIXES["fireflies-deleted-markers"](A, SOURCES)).toEqual([`webhooks/deleted/fireflies/${A}/`]);
+  test("the deleted-meeting markers of every source are listed under the prefix the marker store writes", async () => {
+    expect(DELETED_MEETING_KEY_PREFIX).toBe("webhooks/deleted");
+    expect(ROOT_PREFIXES["deleted-markers"](A, SOURCES)).toEqual(SOURCES.map((source) => `${DELETED_MEETING_KEY_PREFIX}/${source}/${A}/`));
     const f = build();
-    f.kv.rows.set(`webhooks/deleted/fireflies/${A}/${"0".repeat(64)}`, "{}");
-    f.kv.rows.set(`webhooks/deleted/fireflies/${B}/${"0".repeat(64)}`, "{}");
+    for (const source of SOURCES) {
+      f.kv.rows.set(deletedMeetingKey(source, A, "01HZX0MEETING0000000001"), "{}");
+      f.kv.rows.set(deletedMeetingKey(source, B, "01HZX0MEETING0000000001"), "{}");
+    }
     await f.service.eraseAddress(A);
-    expect(f.kv.keysWith("webhooks/deleted/fireflies/")).toEqual([`webhooks/deleted/fireflies/${B}/${"0".repeat(64)}`]);
+    expect(f.kv.keysWith(`${DELETED_MEETING_KEY_PREFIX}/`).sort()).toEqual(SOURCES.map((source) => deletedMeetingKey(source, B, "01HZX0MEETING0000000001")).sort());
   });
 
-  test("a deleted-meeting marker written under its real key (sha256 hex of the meeting id) is gone after the erase, and another account's stays", async () => {
-    const marker = (address: string, meetingId: string) => `webhooks/deleted/fireflies/${address}/${createHash("sha256").update(meetingId).digest("hex")}`;
+  test("a deleted-meeting marker written under its real key is gone after the erase, and another account's stays", async () => {
     const f = build();
-    for (const meetingId of ["01HZX0MEETING0000000001", "meeting-with-dashes-2"]) f.kv.rows.set(marker(A, meetingId), JSON.stringify({ deletedAt: 1 }));
-    f.kv.rows.set(marker(B, "01HZX0MEETING0000000001"), JSON.stringify({ deletedAt: 1 }));
-    expect(marker(A, "meeting-with-dashes-2")).toMatch(/^webhooks\/deleted\/fireflies\/0x[0-9a-f]{40}\/[0-9a-f]{64}$/);
+    for (const meetingId of ["01HZX0MEETING0000000001", "meeting-with-dashes-2"]) f.kv.rows.set(deletedMeetingKey("fireflies", A, meetingId), JSON.stringify({ deletedAt: 1 }));
+    f.kv.rows.set(deletedMeetingKey("fireflies", B, "01HZX0MEETING0000000001"), JSON.stringify({ deletedAt: 1 }));
+    expect(deletedMeetingKey("fireflies", A, "meeting-with-dashes-2")).toMatch(/^webhooks\/deleted\/fireflies\/0x[0-9a-f]{40}\/[0-9a-f]{64}$/);
     const outcome = await f.service.eraseAddress(A);
     expect(outcome.status).toBe("complete");
-    expect(f.kv.keysWith(`webhooks/deleted/fireflies/${A}/`)).toEqual([]);
-    expect(f.kv.keysWith("webhooks/deleted/fireflies/")).toEqual([marker(B, "01HZX0MEETING0000000001")]);
+    expect(f.kv.keysWith(`${DELETED_MEETING_KEY_PREFIX}/fireflies/${A}/`)).toEqual([]);
+    expect(f.kv.keysWith(`${DELETED_MEETING_KEY_PREFIX}/`)).toEqual([deletedMeetingKey("fireflies", B, "01HZX0MEETING0000000001")]);
   });
 
   test("every prefix it lists and every key it deletes is granted that verb by the backend manifest", async () => {
