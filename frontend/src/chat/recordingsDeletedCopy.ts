@@ -44,9 +44,6 @@ export const STEP_INTRO = "Before you delete your account, delete your recording
 export const STEP_INTRO_MEETINGS_ONLY = "Before you delete your account, delete your recordings. This permanently deletes your meeting recordings and transcripts, including the notetaker service's copies.";
 export const DELETE_FAILED_MEETINGS_ONLY = "We couldn't finish deleting your recordings. Some may still be there. Try again in a moment.";
 
-export const ACCOUNT_PENDING_CONTINUE = "You can continue to delete your account; we keep deleting them after it's gone.";
-export const ACCOUNT_FAILED_CONTINUE = "If you continue to delete your account, email team@tinycloud.xyz to have the rest deleted.";
-
 const join = (...parts: Array<string | false>): string => parts.filter((part) => part !== false).join(" ");
 
 /** Every own delete is confirmed (one or many: no counts, no singular). */
