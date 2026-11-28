@@ -1,5 +1,13 @@
 # @tinychat/backend
 
+## 0.14.11-beta.0
+
+### Patch Changes
+
+- 4d1bea2: Each TrustBot read attempt that settles ships one log line with its area, tool, outcome and the account pseudonym, and so does an attempt whose audit write fails and is refused. Every value comes from a closed list. The owner id, arguments, content and error text are never shipped.
+
+  Details: TC-4423
+
 ## 0.14.10
 
 ### Patch Changes
