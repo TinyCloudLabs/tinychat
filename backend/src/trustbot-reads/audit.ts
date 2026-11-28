@@ -77,11 +77,11 @@ export function readSettledEvent(attempt: { owner: OwnerDid; area: string; tool:
   };
 }
 
-export type ReadSettledLog = (event: TrustBotReadSettledEvent) => void;
+export type ReadSettledLog = (attempt: { owner: OwnerDid; area: string; tool: string }, outcome: string) => void;
 
-/** Best effort, like the request record: a failed log write never changes how a read ends. */
-export const emitReadSettled: ReadSettledLog = event => {
-  try { emitToStdout(event); } catch { /* The audit row is the record; this line only makes it visible. */ }
+/** Best effort, like the request record: building or writing the line never changes how a read ends. */
+export const emitReadSettled: ReadSettledLog = (attempt, outcome) => {
+  try { emitToStdout(readSettledEvent(attempt, outcome)); } catch { /* The audit row is the record; this line only makes it visible. */ }
 };
 
 type AuditRow = Pick<ReadAuditAttempt, "area" | "tool"> & { outcome: ReadOutcome | "pending" };
@@ -133,7 +133,7 @@ export function createReadAudit(node: TinyCloudNode, now = Date.now, log?: ReadS
         if (!stored.ok) throw new Error("read_audit_write_unavailable");
       } catch (error) {
         // The read is refused when its attempt cannot be recorded, so the refusal is what ships.
-        log?.(readSettledEvent({ owner, area, tool }, "unavailable"));
+        log?.({ owner, area, tool }, "unavailable");
         throw error;
       }
       return id;
@@ -154,7 +154,7 @@ export function createReadAudit(node: TinyCloudNode, now = Date.now, log?: ReadS
         written = current;
       });
       // Once, and only for the call that wrote the outcome: a repeated settlement of the same row ships nothing.
-      if (written) log?.(readSettledEvent({ owner: parts.owner, area: written.area, tool: written.tool }, outcome));
+      if (written) log?.({ owner: parts.owner, area: written.area, tool: written.tool }, outcome);
     },
     async summary(owner, fromIso, toIso) {
       if (!OWNER_DID.test(owner)) throw new Error("read_audit_invalid_owner");

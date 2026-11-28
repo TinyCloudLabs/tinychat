@@ -12,7 +12,7 @@ import { signedCallHeader } from "../bots-signed-call.js";
 import { configureRequestLogAccountHash, requestLogAccountHash } from "../request-context.js";
 import { createTrustBotReadsInternalRouter, TRUSTBOT_READS_INTERNAL_PREFIX } from "../routes/trustbot-reads.js";
 import type { BotsConfig } from "../routes/bots.js";
-import { createReadAudit, readSettledEvent, type ReadAuditAttempt, type TrustBotReadSettledEvent } from "../trustbot-reads/audit.js";
+import { createReadAudit, emitReadSettled, readSettledEvent, type ReadAuditAttempt, type TrustBotReadSettledEvent } from "../trustbot-reads/audit.js";
 import { ReadGrantRefused, type TrustBotReadGrants } from "../trustbot-reads/grants.js";
 
 // TC-4423: every settled owner-read attempt ships one closed `trustbot_read_settled` line; a refused read is visible too.
@@ -82,7 +82,7 @@ async function withRoute(run: (fixture: ReturnType<typeof storage> & {
   app.use(createBotsServiceGuardRouter());
   app.use(createApiBodyParser());
   app.use(TRUSTBOT_READS_INTERNAL_PREFIX, createTrustBotReadsInternalRouter({
-    grants, config, callSecret: secret, audit: auditEnabled ? createReadAudit(fixture.node, Date.now, event => lines.push(event)) : undefined,
+    grants, config, callSecret: secret, audit: auditEnabled ? createReadAudit(fixture.node, Date.now, (attempt, outcome) => lines.push(readSettledEvent(attempt, outcome))) : undefined,
   }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -144,7 +144,7 @@ test("a refusal report from the bots service ships one line; a settlement that d
 
 test("settling the same attempt twice ships once, and the line holds no owner id, argument or content", async () => {
   const { node } = storage();
-  const audit = createReadAudit(node, () => Date.parse(at), event => lines.push(event));
+  const audit = createReadAudit(node, () => Date.parse(at), (attempt, outcome) => lines.push(readSettledEvent(attempt, outcome)));
   const id = await audit.begin(attempt);
   await audit.settle(id, "ok");
   await audit.settle(id, "ok");
@@ -159,6 +159,19 @@ test("a value outside a closed list is shipped as other", () => {
   expect(readSettledEvent({ owner, area: "telegram", tool: "private_token" }, "PRIVATE_TEXT")).toEqual({
     event: "trustbot_read_settled", read_area: "other", read_tool: "other", read_outcome: "other",
   });
+});
+
+test("the real emitter writes one JSON line to stdout and a failing write never reaches the read", () => {
+  const written: string[] = [];
+  const original = process.stdout.write;
+  try {
+    process.stdout.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stdout.write;
+    emitReadSettled({ owner: owner as ReadAuditAttempt["owner"], area: "meetings", tool }, "ok");
+    process.stdout.write = (() => { throw new Error("PRIVATE_WRITE_ERROR"); }) as typeof process.stdout.write;
+    expect(() => emitReadSettled({ owner: owner as ReadAuditAttempt["owner"], area: "meetings", tool }, "ok")).not.toThrow();
+  } finally { process.stdout.write = original; }
+  expect(written).toHaveLength(1);
+  expect(JSON.parse(written[0]!)).toEqual({ event: "trustbot_read_settled", read_area: "meetings", read_tool: tool, read_outcome: "ok" });
 });
 
 test.skipIf(!process.env.VECTOR_BIN)("the real Vector ships the closed line and drops off-list values and hostile extra fields", async () => {
