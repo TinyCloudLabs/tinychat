@@ -244,15 +244,15 @@ provider refusal can be read without public Phala logs. Same pattern as tinyclou
   identity or individual event title, ID, link, attendee or start time.
 - **TrustBot read attempts (TC-4423).** Each owner-read attempt that settles ships one `trustbot_read_settled` record,
   and so does an attempt whose first audit write fails (the read is refused as `unavailable`). A settlement that is
-  repeated for an attempt already settled ships nothing. Fields: `read_area` (`meetings` or `feed_chats`),
+  repeated for an attempt that has settled ships nothing. Fields: `read_area` (`meetings` or `feed_chats`),
   `read_tool` (the four meeting tools or `list_feed_cards`, `read_card`, `list_chats`, `read_chat`), `read_outcome`
   (`ok` for an approved read; `off`, `no_grant`, `not_owner`, `expired`, `revoked`, `budget`, `busy`, `not_found`,
   `unavailable` or `error` for a refused or failed one) and optional 12-hex `tenant_hash`, the same prefix of the
   keyed monthly account pseudonym the calendar events carry. Each value is chosen from a closed list in
   `backend/src/trustbot-reads/audit.ts` and any other value is `other`; the allowlist drops a record whose value is
-  outside its list. The `read_` prefix keeps these fields apart from `outcome`, which is already a closed list of
-  another event. The owner DID, tool arguments, content, timing and error text are never fields. The stored audit rows
-  and the owner's summary are unchanged. Telegram reads are not audited and do not ship. Vector caps the lane at
+  outside its list. The `read_` prefix keeps these fields apart from `outcome`, which is a closed list on
+  another event. The owner DID, tool arguments, content, timing and error text are never fields. This record does not alter the stored audit rows
+  or the owner's summary. Telegram reads are not audited and do not ship. Vector caps the lane at
   120/minute, and these records do not count toward `backend_diagnostic_summary.other_count`. The record is
   best effort: a failed log write never changes how a read ends.
 - **Request records (TC-2537).** The allowlist rebuilds each `tinychat_request` from these fields only:
