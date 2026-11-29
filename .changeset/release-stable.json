@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "exo-desktop": "0.22.17",
-    "@tinychat/frontend": "0.22.17"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4423-revoke-copy-open-app.md"
-  ]
-}
