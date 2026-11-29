@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
@@ -16,6 +16,7 @@ let restore: (() => void) | undefined;
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
 
 afterEach(() => {
+  jest.useRealTimers();
   fetchSpy?.mockRestore();
   fetchSpy = undefined;
   restore?.();
@@ -115,7 +116,7 @@ test("a storage that cannot keep the id says it is not retrying", async () => {
   expect(result.revokePending).toEqual({ retrying: false });
 });
 
-function tickSetup() {
+function tickSetup(hang = false) {
   signedIn();
   const revoked: string[] = [];
   let confirm = false;
@@ -125,6 +126,7 @@ function tickSetup() {
     hasPermissions: () => true,
     revokeDelegation: async (cid: string) => {
       revoked.push(cid);
+      if (hang) return new Promise(() => {});
       return { ok: confirm };
     },
   } as unknown as TinyCloudWeb;
@@ -164,4 +166,20 @@ test("the renewal tick does not try to revoke a grant that has ended", async () 
   await ensureTrustBotReadGrant(tcw);
   expect(revoked).toEqual([]);
   expect(pendingReadRevokes(ADDRESS)).toEqual([]);
+});
+
+test("a revoke that hangs ends the retries and does not hold the renewal tick", async () => {
+  jest.useFakeTimers();
+  const { tcw, revoked } = tickSetup(true);
+  const until = Date.now() + 2 * DAY_MS;
+  rememberPendingReadRevoke(ADDRESS, GRANT, until);
+  rememberPendingReadRevoke(ADDRESS, SECOND, until);
+
+  const tick = ensureTrustBotReadGrant(tcw);
+  await Promise.resolve();
+  jest.advanceTimersByTime(10_000);
+  await tick;
+
+  expect(revoked).toEqual([GRANT]);
+  expect(pendingReadRevokes(ADDRESS).map(entry => entry.cid).sort()).toEqual([GRANT, SECOND].sort());
 });

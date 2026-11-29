@@ -144,11 +144,22 @@ function keepForRetry(cid: string, expiresAt: number | null | undefined): boolea
   return rememberPendingReadRevoke(currentSession().getAddress(), cid, expiresAt ?? Date.now() + BOT_GRANT_MAX_LIFETIME_MS);
 }
 
-/** Tries again the revokes the owner's earlier Off left unfinished; each one the node confirms is dropped. */
+/** A hung node call must not hold the renewal tick (`renewing`), which keeps every grant renewed. */
+const RETRY_REVOKE_TIMEOUT_MS = 10_000;
+
+/** Retries the revokes the owner's earlier Off left unfinished; each one the node confirms is dropped. One that hangs ends this tick's retries. */
 async function retryPendingRevokes(api: Pick<ReadAreaApi, "revokeReadGrant">): Promise<void> {
   const address = currentSession().getAddress();
   for (const { cid } of pendingReadRevokes(address)) {
-    if (await revokeQuietly(api, cid)) forgetPendingReadRevoke(address, cid);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hung = new Promise<"hung">(resolve => { timer = setTimeout(() => resolve("hung"), RETRY_REVOKE_TIMEOUT_MS); });
+    try {
+      const outcome = await Promise.race([revokeQuietly(api, cid), hung]);
+      if (outcome === "hung") return;
+      if (outcome) forgetPendingReadRevoke(address, cid);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
