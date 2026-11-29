@@ -113,10 +113,20 @@ export async function setReadArea(area: ReadArea, enabled: boolean, grant?: Read
 const revokedReadGrant = new WeakMap<TinyCloudWeb, string>();
 /** The revokes awaiting the owner's signature, from an Off or a retry. The owner's window shows one at a time. */
 const revokesInFlight = new WeakMap<TinyCloudWeb, number>();
+/**
+ * The grants this handle has already tried to revoke, from an Off or a retry. The app builds a new handle at each
+ * sign-in, and a session renewal installs into the same handle with a new backend token, so the handle is what marks
+ * one sign-in.
+ */
+const retriedGrants = new WeakMap<TinyCloudWeb, Set<string>>();
 
 /** Revokes a read grant at the node, as the owner who signed it: the node takes a revocation only from them. */
 export async function revokeReadGrant(tcw: TinyCloudWeb, cid: string): Promise<void> {
   if (revokedReadGrant.get(tcw) !== cid) {
+    // The owner's window for this grant opens now, so this attempt is the handle's one try: a retry waits for the next sign-in.
+    let tried = retriedGrants.get(tcw);
+    if (!tried) retriedGrants.set(tcw, tried = new Set());
+    tried.add(cid);
     revokesInFlight.set(tcw, (revokesInFlight.get(tcw) ?? 0) + 1);
     try {
       const revoked = await tcw.revokeDelegation(cid);
@@ -153,12 +163,6 @@ function keepForRetry(cid: string, expiresAt: number | null | undefined): boolea
 
 /** A hung node call must not hold the renewal tick (`renewing`), which keeps every grant renewed. */
 const RETRY_REVOKE_TIMEOUT_MS = 10_000;
-
-/**
- * The grants already retried by this handle. The app builds a new handle at each sign-in, and a session renewal
- * installs into the same handle with a new backend token, so the handle is what marks one sign-in.
- */
-const retriedGrants = new WeakMap<TinyCloudWeb, Set<string>>();
 
 /**
  * Retries the revokes the owner's earlier Off left unfinished; each one the node confirms is dropped. Ending a grant
