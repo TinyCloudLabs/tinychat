@@ -634,7 +634,8 @@ describe("Fireflies direct-write webhook executor (PR-2)", () => {
   });
 
   it("evicts dry-activated and runtime delegations and holds zero cross-tenant state across two owners", async () => {
-    const nowMs = Date.UTC(2026, 10, 22, 17, 30, 0);
+    // scopedNode.getRuntimePermissionDelegations() checks expiry against real wall-clock Date.now().
+    const nowMs = Date.now();
     const keys = await deriveFirefliesImportKeys(
       { getKey: async (p) => Buffer.alloc(32, p === FIREFLIES_DELEGATE_KMS_PATH ? 0xcb : 0xcc) },
       { host: HOST, env: {} },
