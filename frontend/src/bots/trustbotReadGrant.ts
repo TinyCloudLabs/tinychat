@@ -143,6 +143,11 @@ async function clearReplacedReadGrant(cid: string): Promise<void> {
   await request("PUT", "/api/bots/main/reads/renewal/revoked", { cid });
 }
 
+/** Whether this handle already asked the owner to end the grant and the node did not confirm. One the node confirmed needs no window: only its acknowledgement is left. */
+function triedWithoutConfirm(tcw: TinyCloudWeb, cid: string): boolean {
+  return retriedGrants.get(tcw)?.has(cid) === true && revokedReadGrant.get(tcw) !== cid;
+}
+
 /** A revoke that fails leaves the grant to its end date (7 days at most); the change the owner asked for still happens. */
 async function revokeQuietly(api: Pick<ReadAreaApi, "revokeReadGrant">, cid: string): Promise<boolean> {
   try {
@@ -176,7 +181,7 @@ async function retryPendingRevokes(tcw: TinyCloudWeb, api: Pick<ReadAreaApi, "re
   if (!tried) retriedGrants.set(tcw, tried = new Set());
   for (const { cid } of pendingReadRevokes(address)) {
     if ((revokesInFlight.get(tcw) ?? 0) > 0) return;
-    if (tried.has(cid)) continue;
+    if (triedWithoutConfirm(tcw, cid)) continue;
     tried.add(cid);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const hung = new Promise<"hung">(resolve => { timer = setTimeout(() => resolve("hung"), RETRY_REVOKE_TIMEOUT_MS); });
@@ -258,7 +263,10 @@ export async function ensureTrustBotReadGrant(tcw: TinyCloudWeb): Promise<boolea
       let valid = true;
       try { CID.parse(replacedGrantCid); } catch { valid = false; }
       if (!valid || replacedGrantCid === saved.grantCid) await clearReplacedReadGrant(replacedGrantCid);
-      else recovered = await revokeQuietly(api, replacedGrantCid);
+      else if (!triedWithoutConfirm(tcw, replacedGrantCid) && (revokesInFlight.get(tcw) ?? 0) === 0) {
+        // Ending a grant takes the owner's signature: a grant this handle has tried, or a window still open, waits for the next sign-in.
+        recovered = await revokeQuietly(api, replacedGrantCid);
+      }
     }
     const session = tcw.session();
     if (typeof renewAfter !== "number" || !session?.siwe || !session.signature ||

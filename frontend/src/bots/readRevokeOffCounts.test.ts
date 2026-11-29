@@ -71,3 +71,32 @@ test("the next sign-in tries the kept grant once", async () => {
   await ensureTrustBotReadGrant(next);
   expect(faces).toEqual([GRANT, GRANT]);
 });
+
+const REPLACED = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+
+/** The service still names a grant a Turn on replaced, until the node confirms its revoke. */
+function replacedGrantNamed() {
+  fetchSpy?.mockRestore();
+  fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ serviceDid: DID, expiresAt: null, grantCid: null, areas: { meetings: "off", feed_chats: "off" }, replacedGrantCid: REPLACED }));
+}
+
+test("a dismissed window on a replaced grant does not come back on the next ticks", async () => {
+  const { tcw, faces } = setup();
+  replacedGrantNamed();
+  await ensureTrustBotReadGrant(tcw);
+  await ensureTrustBotReadGrant(tcw);
+  await ensureTrustBotReadGrant(tcw);
+  expect(faces).toEqual([REPLACED]);
+});
+
+test("the next sign-in tries the replaced grant once", async () => {
+  const { tcw, faces, handle, signIn } = setup();
+  replacedGrantNamed();
+  await ensureTrustBotReadGrant(tcw);
+  const next = handle();
+  signIn("second-session");
+  await ensureTrustBotReadGrant(next);
+  await ensureTrustBotReadGrant(next);
+  expect(faces).toEqual([REPLACED, REPLACED]);
+});
