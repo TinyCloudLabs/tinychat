@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "exo-desktop": "0.22.18",
-    "@tinychat/frontend": "0.22.18"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4423-revoke-off-counts.md"
-  ]
-}
