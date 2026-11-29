@@ -154,8 +154,7 @@ test("the renewal tick tries a kept revoke once per sign-in, and drops it once t
   await ensureTrustBotReadGrant(tcw);
   expect(revoked).toEqual([GRANT]);
 
-  new SessionStore("xyz.tinycloud.tinychat:session").setSession("second-token", 3600, ADDRESS);
-  await ensureTrustBotReadGrant(tcw);
+  await ensureTrustBotReadGrant(Object.create(tcw) as TinyCloudWeb);
   expect(revoked).toEqual([GRANT, GRANT]);
   expect(cleared).toEqual([GRANT]);
   expect(pendingReadRevokes(ADDRESS)).toEqual([]);

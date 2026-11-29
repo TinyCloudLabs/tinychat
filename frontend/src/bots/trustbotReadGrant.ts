@@ -154,8 +154,11 @@ function keepForRetry(cid: string, expiresAt: number | null | undefined): boolea
 /** A hung node call must not hold the renewal tick (`renewing`), which keeps every grant renewed. */
 const RETRY_REVOKE_TIMEOUT_MS = 10_000;
 
-/** The grants already retried by this handle in this sign-in. A new sign-in has a new token and starts a fresh set. */
-const retriedGrants = new WeakMap<TinyCloudWeb, { token: string; cids: Set<string> }>();
+/**
+ * The grants already retried by this handle. The app builds a new handle at each sign-in, and a session renewal
+ * installs into the same handle with a new backend token, so the handle is what marks one sign-in.
+ */
+const retriedGrants = new WeakMap<TinyCloudWeb, Set<string>>();
 
 /**
  * Retries the revokes the owner's earlier Off left unfinished; each one the node confirms is dropped. Ending a grant
@@ -163,17 +166,14 @@ const retriedGrants = new WeakMap<TinyCloudWeb, { token: string; cids: Set<strin
  * dismissed, or a call that failed or hung, is not tried again until the next sign-in. No retry starts while a revoke is
  * awaiting the owner. One that hangs ends this tick's retries.
  */
-async function retryPendingRevokes(tcw: TinyCloudWeb, api: Pick<ReadAreaApi, "revokeReadGrant">, token: string): Promise<void> {
+async function retryPendingRevokes(tcw: TinyCloudWeb, api: Pick<ReadAreaApi, "revokeReadGrant">): Promise<void> {
   const address = currentSession().getAddress();
   let tried = retriedGrants.get(tcw);
-  if (!tried || tried.token !== token) {
-    tried = { token, cids: new Set() };
-    retriedGrants.set(tcw, tried);
-  }
+  if (!tried) retriedGrants.set(tcw, tried = new Set());
   for (const { cid } of pendingReadRevokes(address)) {
     if ((revokesInFlight.get(tcw) ?? 0) > 0) return;
-    if (tried.cids.has(cid)) continue;
-    tried.cids.add(cid);
+    if (tried.has(cid)) continue;
+    tried.add(cid);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const hung = new Promise<"hung">(resolve => { timer = setTimeout(() => resolve("hung"), RETRY_REVOKE_TIMEOUT_MS); });
     try {
@@ -243,7 +243,7 @@ export async function ensureTrustBotReadGrant(tcw: TinyCloudWeb): Promise<boolea
       signReadGrant: (did: string, areas: ReadArea[]) => signReadGrant(tcw, did, areas, true),
       revokeReadGrant: (cid: string) => revokeReadGrant(tcw, cid),
     };
-    await retryPendingRevokes(tcw, api, token);
+    await retryPendingRevokes(tcw, api);
     if (currentSession().getToken() !== token) return false;
     const payload = await request("GET", "/api/bots/main/reads/renewal");
     const saved = toReadSettings(payload);

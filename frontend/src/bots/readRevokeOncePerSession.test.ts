@@ -33,7 +33,8 @@ function setup(mode: "dismissed" | "open") {
   restore = installDom({});
   signIn("first-session");
   const faces: string[] = [];
-  const tcw = {
+  /** The app builds a new handle at each sign-in. */
+  const handle = () => ({
     session: () => ({ siwe: `Expiration Time: ${new Date(Date.now() + 14 * DAY_MS).toISOString()}`, signature: "fixture" }),
     hosts: [],
     hasPermissions: () => true,
@@ -42,11 +43,12 @@ function setup(mode: "dismissed" | "open") {
       if (mode === "open") return new Promise<{ ok: boolean }>(resolve => { openWindows.push(resolve); });
       return { ok: false };
     },
-  } as unknown as TinyCloudWeb;
+  }) as unknown as TinyCloudWeb;
+  const tcw = handle();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () =>
     Response.json({ serviceDid: DID, expiresAt: null, grantCid: null, areas: { meetings: "off", feed_chats: "off" } }));
   rememberPendingReadRevoke(ADDRESS, GRANT, Date.now() + 2 * DAY_MS);
-  return { tcw, faces };
+  return { tcw, faces, handle };
 }
 
 test("a dismissed signing window does not return on later ticks of the same sign-in", async () => {
@@ -59,12 +61,23 @@ test("a dismissed signing window does not return on later ticks of the same sign
 });
 
 test("a new sign-in tries the kept grant once", async () => {
+  const { tcw, faces, handle } = setup("dismissed");
+  await ensureTrustBotReadGrant(tcw);
+  const next = handle();
+  signIn("second-session");
+  await ensureTrustBotReadGrant(next);
+  await ensureTrustBotReadGrant(next);
+  expect(faces).toEqual([GRANT, GRANT]);
+});
+
+test("a session renewal in the same sign-in does not bring a dismissed window back", async () => {
   const { tcw, faces } = setup("dismissed");
   await ensureTrustBotReadGrant(tcw);
-  signIn("second-session");
+  signIn("renewed-token");
   await ensureTrustBotReadGrant(tcw);
+  signIn("renewed-again");
   await ensureTrustBotReadGrant(tcw);
-  expect(faces).toEqual([GRANT, GRANT]);
+  expect(faces).toEqual([GRANT]);
 });
 
 test("overlapping ticks open no second window, and a window left open is not tried again", async () => {
