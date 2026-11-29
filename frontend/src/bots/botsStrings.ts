@@ -229,6 +229,11 @@ export const TELEGRAM_ACCESS_STRINGS = {
   failed: MEETINGS_ACCESS_STRINGS.failed,
 } as const;
 
+// TC-4423: shown after the owner turns a read area off and the grant's revoke at the node did not finish. `date` is
+// when the grant ends by itself, when known; `retrying` is whether this device keeps the grant to try the revoke again.
+export const READ_REVOKE_PENDING = (date: string | undefined, retrying: boolean) =>
+  `We couldn't cancel ${MAIN}'s approval yet.${date ? ` It ends on ${date}.` : ""}${retrying ? " We'll keep trying while you're signed in." : ""}`;
+
 // The owner's "Start a new chat" with Main (TC-3808).
 export const NEW_CHAT_STRINGS = {
   start: "Start a new chat",
