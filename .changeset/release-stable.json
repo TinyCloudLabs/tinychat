@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "exo-desktop": "0.22.15",
-    "@tinychat/frontend": "0.22.15"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4423-revoke-pending.md"
-  ]
-}
