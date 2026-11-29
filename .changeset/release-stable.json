@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.22.16",
+    "@tinychat/frontend": "0.22.16"
+  },
+  "changesets": [
+    ".changeset/pre/tc-4423-revoke-once-per-sign-in.md"
+  ]
+}
