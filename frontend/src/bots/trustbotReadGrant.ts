@@ -111,12 +111,19 @@ export async function setReadArea(area: ReadArea, enabled: boolean, grant?: Read
 }
 
 const revokedReadGrant = new WeakMap<TinyCloudWeb, string>();
+/** The revokes awaiting the owner's signature, from an Off or a retry. The owner's window shows one at a time. */
+const revokesInFlight = new WeakMap<TinyCloudWeb, number>();
 
 /** Revokes a read grant at the node, as the owner who signed it: the node takes a revocation only from them. */
 export async function revokeReadGrant(tcw: TinyCloudWeb, cid: string): Promise<void> {
   if (revokedReadGrant.get(tcw) !== cid) {
-    const revoked = await tcw.revokeDelegation(cid);
-    if (!revoked.ok) throw new Error("read_revoke_failed");
+    revokesInFlight.set(tcw, (revokesInFlight.get(tcw) ?? 0) + 1);
+    try {
+      const revoked = await tcw.revokeDelegation(cid);
+      if (!revoked.ok) throw new Error("read_revoke_failed");
+    } finally {
+      revokesInFlight.set(tcw, (revokesInFlight.get(tcw) ?? 1) - 1);
+    }
     revokedReadGrant.set(tcw, cid);
   }
   await clearReplacedReadGrant(cid);
@@ -147,10 +154,26 @@ function keepForRetry(cid: string, expiresAt: number | null | undefined): boolea
 /** A hung node call must not hold the renewal tick (`renewing`), which keeps every grant renewed. */
 const RETRY_REVOKE_TIMEOUT_MS = 10_000;
 
-/** Retries the revokes the owner's earlier Off left unfinished; each one the node confirms is dropped. One that hangs ends this tick's retries. */
-async function retryPendingRevokes(api: Pick<ReadAreaApi, "revokeReadGrant">): Promise<void> {
+/** The grants already retried by this handle in this sign-in. A new sign-in has a new token and starts a fresh set. */
+const retriedGrants = new WeakMap<TinyCloudWeb, { token: string; cids: Set<string> }>();
+
+/**
+ * Retries the revokes the owner's earlier Off left unfinished; each one the node confirms is dropped. Ending a grant
+ * takes the owner's signature in the OpenKey window, so each grant is tried once per sign-in: a window the owner
+ * dismissed, or a call that failed or hung, is not tried again until the next sign-in. No retry starts while a revoke is
+ * awaiting the owner. One that hangs ends this tick's retries.
+ */
+async function retryPendingRevokes(tcw: TinyCloudWeb, api: Pick<ReadAreaApi, "revokeReadGrant">, token: string): Promise<void> {
   const address = currentSession().getAddress();
+  let tried = retriedGrants.get(tcw);
+  if (!tried || tried.token !== token) {
+    tried = { token, cids: new Set() };
+    retriedGrants.set(tcw, tried);
+  }
   for (const { cid } of pendingReadRevokes(address)) {
+    if ((revokesInFlight.get(tcw) ?? 0) > 0) return;
+    if (tried.cids.has(cid)) continue;
+    tried.cids.add(cid);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const hung = new Promise<"hung">(resolve => { timer = setTimeout(() => resolve("hung"), RETRY_REVOKE_TIMEOUT_MS); });
     try {
@@ -220,7 +243,7 @@ export async function ensureTrustBotReadGrant(tcw: TinyCloudWeb): Promise<boolea
       signReadGrant: (did: string, areas: ReadArea[]) => signReadGrant(tcw, did, areas, true),
       revokeReadGrant: (cid: string) => revokeReadGrant(tcw, cid),
     };
-    await retryPendingRevokes(api);
+    await retryPendingRevokes(tcw, api, token);
     if (currentSession().getToken() !== token) return false;
     const payload = await request("GET", "/api/bots/main/reads/renewal");
     const saved = toReadSettings(payload);

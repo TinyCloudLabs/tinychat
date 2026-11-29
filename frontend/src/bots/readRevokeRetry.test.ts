@@ -141,7 +141,7 @@ function tickSetup(hang = false) {
   return { tcw, revoked, cleared, confirmNow: () => { confirm = true; } };
 }
 
-test("the renewal tick tries a kept revoke again, and drops it once the node confirms", async () => {
+test("the renewal tick tries a kept revoke once per sign-in, and drops it once the node confirms", async () => {
   const { tcw, revoked, cleared, confirmNow } = tickSetup();
   const until = Date.now() + 2 * DAY_MS;
   rememberPendingReadRevoke(ADDRESS, GRANT, until);
@@ -151,6 +151,10 @@ test("the renewal tick tries a kept revoke again, and drops it once the node con
   expect(pendingReadRevokes(ADDRESS)).toEqual([{ cid: GRANT, expiresAt: until }]);
 
   confirmNow();
+  await ensureTrustBotReadGrant(tcw);
+  expect(revoked).toEqual([GRANT]);
+
+  new SessionStore("xyz.tinycloud.tinychat:session").setSession("second-token", 3600, ADDRESS);
   await ensureTrustBotReadGrant(tcw);
   expect(revoked).toEqual([GRANT, GRANT]);
   expect(cleared).toEqual([GRANT]);
