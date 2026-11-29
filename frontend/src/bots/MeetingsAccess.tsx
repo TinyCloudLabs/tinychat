@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ASK_STRINGS } from "./askStrings";
 import { BotsRouteMissing } from "./botsApi";
-import { FEED_CHATS_ACCESS_STRINGS, MEETINGS_ACCESS_STRINGS, TELEGRAM_ACCESS_STRINGS } from "./botsStrings";
+import { FEED_CHATS_ACCESS_STRINGS, MEETINGS_ACCESS_STRINGS, READ_REVOKE_PENDING, TELEGRAM_ACCESS_STRINGS } from "./botsStrings";
 import { ChatReadAccess } from "./ChatReadAccess";
 import type { ReadArea } from "./trustbotReadAreas";
 import { changeReadArea, type ReadAreaApi, type ReadSettings } from "./trustbotReadGrant";
@@ -74,6 +74,8 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
   const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  // Set after an Off the node did not confirm: when the grant ends by itself, in ms (null when not known), and whether it is kept for a retry.
+  const [revokePending, setRevokePending] = useState<{ endsAt: number | null; retrying: boolean } | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -109,12 +111,14 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
 
   const change = async (enabled: boolean) => {
     setFailed(false);
+    setRevokePending(null);
     setSaving(true);
     try {
       // Read again: another area's section may have changed which areas are on, and the stored grant, since this one loaded.
-      const stored = await changeReadArea(api, await api.readSettings(), AREA, enabled);
+      const { revokePending: unfinished, ...stored } = await changeReadArea(api, await api.readSettings(), AREA, enabled);
       if (!alive.current) return;
       setSaved(stored);
+      if (unfinished) setRevokePending({ endsAt: (AREA === "telegram" ? saved.telegramExpiresAt : saved.expiresAt) ?? null, retrying: unfinished.retrying });
       onSettings?.(stored);
       onChanged?.(stored);
       setConfirming(false);
@@ -137,6 +141,7 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
       <div className="flex flex-col gap-1">
         <h2 id={`${id}-title`} className="text-headline">{COPY.title}</h2>
         {line ? <p className="text-callout text-muted-foreground">{line}</p> : null}
+        {revokePending ? <p role="status" className="text-callout text-muted-foreground">{READ_REVOKE_PENDING(revokePending.endsAt === null ? undefined : dateOf(revokePending.endsAt), revokePending.retrying)}</p> : null}
       </div>
       {confirming ? (
         <Confirm copy={COPY} busy={saving} onConfirm={() => void change(true)} onCancel={() => setConfirming(false)} />
