@@ -2,6 +2,6 @@
 "@tinychat/frontend": patch
 ---
 
-The status line shown when ending a TrustBot read grant did not finish says the owner will be asked on the next visit to the app, which covers a reload and a sign-in.
+When ending a TrustBot read grant doesn't finish, the status line tells the owner they'll be asked on their next visit to the app, by reload or sign-in.
 
 Details: TC-4423
