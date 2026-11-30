@@ -56,10 +56,20 @@ export function FinishSetupLinkHost({ tcw, ready, searchKey, env = { location: w
   const [noticeFor, setNoticeFor] = useState<RegistryPublishClient | null>(null);
   // A new client, no client, or an ended sign-in drops the notice.
   useEffect(() => () => setNoticeFor(null), [ready, tcw]);
+  // If this account publishes from another path (such as the Home card), close any open notice for it.
+  useEffect(() => {
+    if (!tcw?.did) return;
+    return dismissed.subscribe(() => {
+      if (!dismissed.read(tcw.did!)) return;
+      setNoticeFor((current) => (current === tcw ? null : current));
+      if (pending.current() === tcw) pending.clear();
+    });
+  }, [dismissed, pending, tcw]);
   useEffect(() => {
     if (!ready || !tcw) return;
     void runFinishSetupIntent(tcw, env, undefined, dismissed).then((outcome) => {
       if (outcome === "notice") setNoticeFor(tcw);
+      else if (outcome === "published" || outcome === "already-current") pending.clear();
     });
     // `env` is the page's own location and history; only the client, sign-in state and address decide a run.
   }, [ready, tcw, searchKey]);

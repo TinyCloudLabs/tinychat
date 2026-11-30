@@ -55,6 +55,36 @@ export function fakeRepairSdk(state: OwnerRegistryRecordState = "incomplete", ou
 }
 
 /**
+ * A fake of the full registry SDK surface (both publish and repair methods).
+ */
+export function fakeRegistrySdk(
+  state: OwnerRegistryRecordState = "complete",
+  repairOutcome: RegistryRepairOutcome = "repaired",
+  publishOutcome: RegistryPublishOutcome = "published",
+  did = OWNER_DID,
+) {
+  const calls: unknown[][] = [];
+  const log: string[] = [];
+  const client = {
+    did,
+    async ensureOwnerRegistryRecord(...args: unknown[]): Promise<RegistryPublishOutcome> {
+      calls.push(args);
+      log.push("ensure");
+      return publishOutcome;
+    },
+    async inspectOwnerRegistryRecord(...args: unknown[]): Promise<OwnerRegistryRecordState> {
+      log.push(`inspect(${args.length})`);
+      return state;
+    },
+    async repairOwnerRegistryRecord(...args: unknown[]): Promise<RegistryRepairOutcome> {
+      log.push(`repair(${args.length})`);
+      return repairOutcome;
+    },
+  } satisfies RegistryPublishClient & RegistryRepairClient;
+  return { client, calls, log };
+}
+
+/**
  * Turn the publish kill switch (publishFlag.ts) on for every test in the calling file, and put the build's value back
  * after each. The flow is off by default; the files that check the flow itself call this at their top level.
  */
