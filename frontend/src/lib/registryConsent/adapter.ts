@@ -1,11 +1,11 @@
 // TC-3547: the typed seam between TinyChat and the SDK's registry publish. The SDK's own signature prompt (wallet or
 // OpenKey) is the owner's consent; this file only calls it and reads the verdict.
-import type { RegistryPublishOutcome } from "@tinycloud/web-sdk";
+import type { OwnerRegistryRecordState, RegistryPublishOutcome, RegistryRepairOutcome } from "@tinycloud/web-sdk";
 import { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, lookupOwnerRegistryVerdict } from "@tinycloud/sdk-core";
 import { logSession } from "../debugLog";
 import { finishSetupRegistryPublishEnabled } from "./publishFlag";
 
-export type { RegistryPublishOutcome };
+export type { OwnerRegistryRecordState, RegistryPublishOutcome, RegistryRepairOutcome };
 
 /** The slice of the SDK client this adapter touches. */
 export interface RegistryPublishClient {
@@ -59,16 +59,9 @@ export async function readRegistryUnregistered(
 
 // Repair of an incomplete record (incident 2026-11-30, publishFlag.ts): the old finish-setup publish wrote a record that
 // lists only the `applications` space and no encryption node, so the account's other spaces cannot be reached. The SDK
-// reads the record and, only when something is missing, asks the owner to sign the full one in OpenKey.
-// TODO: import these two types from @tinycloud/web-sdk once a release ships `inspectOwnerRegistryRecord()` and
-// `repairOwnerRegistryRecord()`, and drop the feature check in `registryRepairSupported`.
+// reads the record and, only when something is missing, asks the owner to sign the full one in OpenKey (web-sdk 3.19.0).
 
-/** The owner's record: lists every space and the encryption node, misses some, is not there, or could not be read. */
-export type OwnerRegistryRecordState = "complete" | "incomplete" | "absent" | "unavailable";
-/** The repair's answer. "needs-one": this page cannot sign the record; the owner finishes on TinyCloud One. */
-export type RegistryRepairOutcome = "repaired" | "already-complete" | "absent" | "needs-one" | "unavailable";
-
-/** The slice of the SDK client the repair touches. Both methods are absent from an SDK that predates the repair. */
+/** The slice of the SDK client the repair touches. Both methods are absent from an SDK older than 3.19.0. */
 export interface RegistryRepairClient {
   inspectOwnerRegistryRecord?(): Promise<OwnerRegistryRecordState>;
   repairOwnerRegistryRecord?(): Promise<RegistryRepairOutcome>;
