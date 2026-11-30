@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.23.1",
+    "@tinychat/frontend": "0.23.1"
+  },
+  "changesets": [
+    ".changeset/pre/finish-setup-registry-publish-off.md"
+  ]
+}
