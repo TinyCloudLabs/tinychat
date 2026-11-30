@@ -24,8 +24,6 @@ import { applyRateLimiters, logGlobalBucketRoutes } from "./rate-limits.js";
 import { createAuthMiddleware } from "./middleware/auth.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { mcpChatFromEnv } from "./mcp-meetings/config.js";
-import { BotHistory } from "./bot-history.js";
-import { createBotHistoryRouter, startBotHistoryDrain } from "./routes/bot-history.js";
 import { botsFromEnv, createBotsRouter } from "./routes/bots.js";
 import { createDelegationRouter } from "./routes/delegations.js";
 import { createExoGrantRouter } from "./routes/exo-grant.js";
@@ -58,10 +56,9 @@ import {
   DEFAULT_CONNECTOR_SOURCE,
 } from "./routes/connector-webhooks.js";
 import { createConnectorCredentialRouter } from "./routes/connector-credentials.js";
-import { credentialRouteUnavailable } from "./routes/route-unavailable.js";
 import { createConnectorMeetingsRouter } from "./routes/connector-meetings.js";
 import { createGoogleOAuthRouter, normalizeAppOrigin } from "./routes/google-oauth.js";
-import { createPrivateCloudOnlyBulkDeleteRouter, createTranscriberRouter } from "./routes/transcriber.js";
+import { createTranscriberRouter } from "./routes/transcriber.js";
 import { createTranscriberWebhookRouter } from "./routes/transcriber-webhook.js";
 import { createExoMailboxRouter } from "./routes/exo-mailbox.js";
 import { WakeQueue } from "./exo/wake-intake.js";
@@ -91,7 +88,6 @@ import {
   transcriptDeliveryConfigFromEnv,
 } from "./services/transcription-api.js";
 import { KvJsonKv, KvTranscriberIndexStore } from "./services/transcriber-index.js";
-import { PurgeSweeper } from "./services/transcriber-purge.js";
 import { TranscriptDeliveryWorker, WriteGovernor } from "./services/transcript-delivery.js";
 import {
   PRIVATE_CLOUD_TRANSCRIPTION_MOUNT,
@@ -99,7 +95,6 @@ import {
   privateCloudTranscriptionConfigFromEnv,
   type PrivateCloudTranscriptionConfig,
 } from "./services/private-cloud-transcription.js";
-import { createPrivateCloudPurger } from "./services/private-cloud-purge.js";
 import { BackendStorageLane } from "./services/backend-storage-lane.js";
 import { runInWriteLane } from "./services/write-lane.js";
 import { ConnectorQueue } from "./services/connector-queue.js";
@@ -109,7 +104,6 @@ import {
   currentContentMaster,
   assertNoContentKey,
   KvContentBlobStore,
-  createContentIndexDirectory,
   validateContentCustodyConfig,
 } from "./services/content-store.js";
 import {
@@ -143,8 +137,7 @@ import { IngestRetentionSweeper } from "./services/ingest-retention.js";
 import { IngestObservabilityReporter } from "./services/ingest-observability.js";
 import {
   ConnectorDrainWorker,
-  createWebhookQueueDirectory,
-  createWebhookPurgeLedgerDirectory,
+  createWebhookConfigDirectory,
   drainIntervalFromEnv,
   startConnectorQueueMaintenanceTimer,
 } from "./services/connector-drain.js";
@@ -381,7 +374,6 @@ async function main() {
     console.warn(`[startup] hosted AssemblyAI is off (${assemblyAiHosted.reason}); clients can still use their own key.`);
   }
 
-  let credentialRouteMounted = false;
   if (connectorWebhooksEnabled()) {
     const webhookSecrets = validateConnectorWebhookSecrets(process.env);
     if (!webhookSecrets.ok) {
@@ -416,15 +408,6 @@ async function main() {
     }
   }
 
-  // W4 — retained indexes still need their content-envelope master after ingest is disabled,
-  // so maintenance can decrypt and remove every server-held meeting at its retention boundary.
-  const contentCustody = validateContentCustodyConfig(process.env);
-  if (hasContentMaster && !contentCustody.ok) {
-    console.error(contentCustody.error);
-    process.exit(1);
-    return;
-  }
-
   // W2 — the credential-custody master (backend-ingest plan §6.2). Gated on the DARK ingest flag,
   // so a deployment that never enables backend ingestion needs none of this; armed, it gets the
   // same refuse-boot-on-weak-master posture WEBHOOK_HMAC_MASTER has, because from that moment the
@@ -433,6 +416,15 @@ async function main() {
     const custody = validateCredentialCustodyConfig(process.env);
     if (!custody.ok) {
       console.error(custody.error);
+      process.exit(1);
+      return;
+    }
+    // W4 — the content-envelope master (backend-ingest plan §8.1 W4 / DECISIONS D3). Same gate,
+    // same reason, one invariant further: armed, the backend also holds a copy of the meeting
+    // itself. It must SURVIVE redeploys — a deploy that drops it orphans every stored meeting.
+    const contentCustody = validateContentCustodyConfig(process.env);
+    if (!contentCustody.ok) {
+      console.error(contentCustody.error);
       process.exit(1);
       return;
     }
@@ -571,13 +563,6 @@ async function main() {
       }
     : undefined;
 
-  // Share these stores with the optional routes, but keep retention maintenance alive even when
-  // the connector webhook feature is disabled.
-  const connectorControl = new ConnectorControlStore(node);
-  const connectorQueue = new ConnectorQueue(node, {
-    storageLane: backendStorageLane,
-    isDisabled: async address => (await connectorControl.readDisabled(address)) !== null,
-  });
   // ONE set of instances shared by BOTH connector mounts, the public one below and the
   // authenticated companions further down (§3.6/§4.4): the companions' teardown must evict the
   // very token cache the public route reads, and `GET …/webhooks/pending` must see the queue
@@ -585,20 +570,13 @@ async function main() {
   const connectorWebhooks = connectorWebhooksEnabled()
     ? (() => {
         const tokens = new WebhookTokenService(node);
-        const queue = connectorQueue;
-        const control = connectorControl;
+        const queue = new ConnectorQueue(node, { storageLane: backendStorageLane });
+        const control = new ConnectorControlStore(node);
         // W1 — ONE ingest-mode service for both mounts, for the same reason the token cache and
         // the queue are shared: the delivery path's "is this address the worker's?" and the
         // companions' "may this browser drain?" must never disagree. Dark by default
         // (CONNECTOR_BACKEND_INGEST_ENABLED); with the flag off it makes no node call at all.
-        const credentialRows = new KvCredentialRowStore(node, backendStorageLane);
-        const modes = new IngestModeService(node, {
-          enabled: backendIngestEnabled,
-          hasOAuthCredential: async (source, address) => {
-            const row = await credentialRows.read(source, address);
-            return row?.kind === "oauth" && !row.revokedAt;
-          },
-        });
+        const modes = new IngestModeService(node);
         return {
           limiters: new ConnectorWebhookLimiters(),
           tokens,
@@ -626,8 +604,6 @@ async function main() {
   const transcriberStorageLane = connectorWebhooks?.backendStorageLane ?? new BackendStorageLane();
   const transcriberApi = transcriptionConfig ? createTranscriptionApiClient({ ...transcriptionConfig, requestIdFirstPartyOrigins }) : null;
   const transcriberIndex = new KvTranscriberIndexStore(node, transcriberStorageLane);
-  // TC-3136: retries recording removals whose provider-side purge is not yet confirmed.
-  const transcriberPurgeSweeper = transcriberApi ? new PurgeSweeper(transcriberApi, transcriberIndex) : null;
   const transcriptCoordinator = new TenantCoordinator();
   const transcriptEligibility = (address: string) =>
     transcriptDeliveryConfig.enabled &&
@@ -685,8 +661,6 @@ async function main() {
   // below only when the dark flag is armed; `shutdown` releases its lease so a rolling deploy
   // hands the seat over instead of idling out the TTL.
   let ingestSupervisor: IngestInstanceSupervisor | null = null;
-  let connectorContent: ContentStore | null = null;
-  const contentIndexDirectory = createContentIndexDirectory(node);
 
   // The connectors webhook MUST be mounted before the JSON body parser and CSRF middleware:
   // the HMAC is computed over the exact bytes Fireflies signed, and Fireflies does not send
@@ -738,6 +712,12 @@ async function main() {
       // every other increment lives inside the handler below. 4-arity, so it only ever sees a
       // parser error, and it re-throws unless a bucket is already tripped.
       createConnectorWebhookParserErrorHandler(connectorWebhookLimiters),
+      // §5.4 trigger 1, W1's version. OPTION C retired the post-ack DRAIN kick and that stays
+      // retired: it ran a full drain pass — config, disabled-marker, queue and purge-ledger
+      // reads — after EVERY delivery and handed the ids to a promise nobody consumed. What is
+      // wired here instead is the ingest NUDGE: for a cohort address (dark flag + operator
+      // allowlist) it tells W3's fetch worker an item just landed; for everyone else it returns
+      // immediately and the browser still picks the id up on its next visit (trigger 3).
       // Strictly after the 202 — the ack waits on the durable enqueue and nothing else.
       createConnectorWebhookHandler({
         tokens: connectorWebhooks.tokens,
@@ -834,11 +814,6 @@ async function main() {
       "/api/connectors/webhooks",
       authMiddleware,
       createConnectorWebhookCompanionRouter({
-        deleteReconciled: async (source, address) => {
-          if (!hasContentMaster) return;
-          if (!connectorContent) throw new Error("content cleanup unavailable");
-          return connectorContent.deleteReconciled(source, address);
-        },
         tokens: connectorWebhooks.tokens,
         queue: connectorWebhooks.queue,
         control: connectorWebhooks.control,
@@ -885,13 +860,11 @@ async function main() {
       // use: one ledger, one rule, two consumers.
       const contentBlobs = new KvContentBlobStore(node, connectorWebhooks.backendStorageLane);
       const contentMaster = currentContentMaster();
-      const ingestGuard = new IngestInstanceGuard(new KvInstanceLeaseStore(node));
       const contentStore = new ContentStore(contentBlobs, {
         purgeLedger: connectorWebhooks.control,
         master: () => contentMaster,
-        mutationGuard: ingestGuard,
       });
-      connectorContent = contentStore;
+      const ingestGuard = new IngestInstanceGuard(new KvInstanceLeaseStore(node));
       await contentStore.assertContinuity(contentBlobs, process.env, ingestGuard);
       mountContentContinuityRoute(app, process.env, contentMaster, did, async () =>
         contentStore.probeIndex(await contentBlobs.findIndex()),
@@ -901,7 +874,6 @@ async function main() {
         { upstreamRevoker: (secret) => firefliesOAuth().revoke(secret) },
       );
 
-      credentialRouteMounted = true;
       app.use(
         "/api/connectors/credentials",
         authMiddleware,
@@ -911,13 +883,6 @@ async function main() {
           // upstream revoke), every content row, the queue. A disconnect that left the server's
           // copy of the meetings behind is §9 anti-pattern 8.
           teardown: new ConnectorTeardownService({
-            notifications: {
-              disable: async (source, address) => {
-                connectorDrainAbort.abort(address);
-                await connectorWebhooks.control.markDisabled(address, source);
-                await connectorWebhooks.tokens.revoke(address);
-              },
-            },
             credentials: credentialStore,
             content: contentStore,
             queue: connectorWebhooks.queue,
@@ -948,13 +913,13 @@ async function main() {
         "/api/connectors/meetings",
         authMiddleware,
         createConnectorMeetingsRouter({
-          isDisabled: async address => (await connectorControl.readDisabled(address)) !== null,
-          deleteReconciled: (source, address) => contentStore.deleteReconciled(source, address),
           content: contentStore,
           modes: connectorWebhooks.modes,
         }),
       );
 
+      // W3 + W9 — the fetch worker, behind D4's SINGLE-INSTANCE seat. Two boundaries, both
+      // required: `ConnectorFetchWorker` keeps one worker per PROCESS, and the lease below keeps
       // one worker per DEPLOYMENT, because the queue's mutual exclusion is a per-address
       // in-process mutex over a per-instance storage lane — neither crosses a process boundary, so
       // a second instance is not throughput, it is interleaved read-modify-writes on one array
@@ -975,15 +940,19 @@ async function main() {
             store: credentialStore,
             client: () => firefliesOAuth(),
           }),
+          // Refetch BY ID with the user's own credential; the fetcher never sees a stored link.
           fetcher: new FirefliesMeetingFetcher(),
           content: contentStore,
           // W4's retention + purge tombstones: a swept or purged id is never re-stored by a
           // replayed delivery.
           retention: contentStore,
         }),
+        // W4/D2a — the retention window is enforced by the instance that HOLDS the seat, so the
+        // 90-day bound is a running sweep rather than a documented intention.
         retention: new IngestRetentionSweeper({
           content: contentStore,
-          indexes: contentIndexDirectory,
+          cohort: () => connectorWebhooks.modes.cohort(),
+          sources: [DEFAULT_CONNECTOR_SOURCE],
         }),
       });
       ingestSupervisor = supervisor;
@@ -1011,40 +980,6 @@ async function main() {
       ).start();
     }
   }
-  // An unmounted credential route answers 404 with the backend's own marker, so a client can tell
-  // "this deployment does not have it" from a 404 that came from somewhere else.
-  if (!credentialRouteMounted) {
-    app.use("/api/connectors/credentials", (_req, res) => credentialRouteUnavailable(res));
-  }
-  // Retention runs independently of ingest flags and cohort membership. The sweeper owns index
-  // enumeration inside each guarded pass so a KV list failure is logged and retried next interval,
-  // never a reason to prevent backend startup.
-  if (ingestSupervisor === null && hasContentMaster) {
-    const retentionBlobs = new KvContentBlobStore(node, backendStorageLane);
-    const retentionGuard = new IngestInstanceGuard(
-      new KvInstanceLeaseStore(node),
-    );
-    const retentionContent = new ContentStore(retentionBlobs, {
-      purgeLedger: connectorControl,
-      mutationGuard: retentionGuard,
-    });
-    connectorContent = retentionContent;
-    await retentionContent.assertContinuity(
-      retentionBlobs,
-      process.env,
-      retentionGuard,
-    );
-    const retention = new IngestRetentionSweeper({
-      content: retentionContent,
-      indexes: contentIndexDirectory,
-    });
-    const supervisor = new IngestInstanceSupervisor({
-      guard: retentionGuard,
-      worker: retention,
-    });
-    ingestSupervisor = supervisor;
-    ingestSupervisor.start();
-  }
 
   let calendarAutojoin: CalendarAutojoinConnection | undefined;
   let calendarAutojoinWorker: CalendarAutojoinWorker | undefined;
@@ -1057,15 +992,15 @@ async function main() {
     // Google revocation is exclusively through the connection service's shared-grant guard.
     const credentials = new CredentialStore(new KvCredentialRowStore(node, transcriberStorageLane));
     const backfillCredentials = new CredentialStore(new KvCredentialRowStore(node, transcriberStorageLane, { priority: "background" }));
-    // Same lane; see kvCalendarAutojoinStores for the priorities and the shared row cache. The
-    // worker shares the one connection service (it single-flights token refreshes); the reads of
-    // its per-tick calls through it (cleanupEnabling, accessToken) use the worker's cached store.
+    // Same lane; see kvCalendarAutojoinStores for the priorities. The worker shares the one
+    // connection service (it single-flights token refreshes), so its few calls through it
+    // (cleanupEnabling, accessToken) run foreground under the request budget.
     const stores = kvCalendarAutojoinStores(node, transcriberStorageLane);
     // Fail boot rather than claiming unattended recovery on a KV without prefix listing.
     await stores.worker.listConnections();
     const coordinator = new TenantCoordinator();
     calendarAutojoin = new CalendarAutojoinConnection({
-      store: stores.request, workerStore: stores.worker, credentials, backfillCredentials, oauth: google, coordinator, calendar,
+      store: stores.request, credentials, backfillCredentials, oauth: google, coordinator, calendar,
       teardownExoOwner,
       // TC-1047: disable, disconnect and needs_reconnect cancel the tenant's due-time timers.
       onDisabled: tenant => calendarAutojoinWorker?.cancelTenant(tenant),
@@ -1129,16 +1064,7 @@ async function main() {
   }
 
   // Tiny bots (BOTS_ENABLED): Main bot chat proxied to the bots service for listed accounts; status always answers.
-  const botsConfig = botsFromEnv(process.env);
-  if (botsConfig && process.env.BOTS_HISTORY_ENABLED === "true") {
-    const history = new BotHistory(node, backendPrivateKey as `0x${string}`, TINYCLOUD_HOST);
-    app.use("/api/bots/history", createBotHistoryRouter(history, botsConfig, authMiddleware));
-    const historyDrain = startBotHistoryDrain(history, botsConfig);
-    botsConfig.onTurnFinished = () => { void historyDrain.drain(); };
-    process.once("SIGTERM", historyDrain.stop);
-    process.once("SIGINT", historyDrain.stop);
-  }
-  app.use("/api/bots", createBotsRouter({ config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter }));
+  app.use("/api/bots", createBotsRouter({ config: botsFromEnv(process.env), authMiddleware, paidLimiter: paidChatLimiter }));
 
   // MCP chat (MCP_CHAT_ENABLED) serves its listed accounts without eliza-service; every other account keeps the eliza path.
   const mcpChat = mcpChatFromEnv(process.env);
@@ -1218,11 +1144,6 @@ async function main() {
   );
   app.use("/api/billing", createBillingRouter({ authMiddleware, rehydrator: ledgerRehydrator }));
 
-  // One PTX client serves the private cloud relay below and the account-deletion purge (TC-3166).
-  const privateCloudPtxClient = privateCloudTranscription.enabled
-    ? createPtxClient({ ...privateCloudTranscription, requestIdFirstPartyOrigins })
-    : null;
-
   // The TRANSCRIBER surface (routes/transcriber.ts): send a bot to a meeting URL through the
   // TinyCloud Private Transcription API and read the speaker-attributed transcript back. Mounted
   // only when TRANSCRIPTION_API_URL + TRANSCRIPTION_API_KEY are set — the project key stays in
@@ -1236,10 +1157,6 @@ async function main() {
       createTranscriberRouter({
         api: transcriberApi!,
         index: transcriberIndex,
-        purger: transcriberPurgeSweeper ?? undefined,
-        ...(privateCloudPtxClient && privateCloudTranscription.enabled
-          ? { privateCloud: createPrivateCloudPurger(privateCloudPtxClient, privateCloudTranscription.tenantKey) }
-          : {}),
         webhookUrl: transcriptDeliveryConfig.enabled ? transcriptDeliveryConfig.webhookUrl : undefined,
         onObservedCompletion: transcriptWorker
           ? async (address, meetingId) => { await transcriptWorker.wake(address, meetingId, "observed"); }
@@ -1253,15 +1170,6 @@ async function main() {
     console.warn(
       "[startup] TRANSCRIPTION_API_URL / TRANSCRIPTION_API_KEY not set — /api/transcriber is disabled.",
     );
-    // Private cloud transcription can be on without the meeting transcriber: account deletion still has to
-    // clear its jobs, so the bulk DELETE alone is mounted (TC-3166). Otherwise it would 404 as "dark".
-    if (privateCloudPtxClient && privateCloudTranscription.enabled) {
-      app.use(
-        "/api/transcriber/meetings",
-        authMiddleware,
-        createPrivateCloudOnlyBulkDeleteRouter(createPrivateCloudPurger(privateCloudPtxClient, privateCloudTranscription.tenantKey)),
-      );
-    }
   }
 
   // Hosted AssemblyAI (routes/assemblyai-hosted.ts): the same mount, always, so the frontend can
@@ -1289,7 +1197,7 @@ async function main() {
     PRIVATE_CLOUD_TRANSCRIPTION_MOUNT,
     authMiddleware,
     createPrivateCloudTranscriptionRouter({
-      client: privateCloudPtxClient,
+      client: privateCloudTranscription.enabled ? createPtxClient({ ...privateCloudTranscription, requestIdFirstPartyOrigins }) : null,
       tenantKey: privateCloudTranscription.enabled ? privateCloudTranscription.tenantKey : null,
     }),
   );
@@ -1328,31 +1236,28 @@ async function main() {
         console.log(`TinyChat backend ready: http://localhost:${PORT}`);
       });
 
-  // Queue and purge-ledger retention is not an ingestion feature: disconnected records must
-  // expire even while webhook routes are disabled. This timer only deletes expired state and
-  // reports counts; it never drains or surfaces meeting IDs.
-  const connectorQueueMaintenance = startConnectorQueueMaintenanceTimer({
-    listQueueEntries: createWebhookQueueDirectory(node),
-    listLedgerAddresses: createWebhookPurgeLedgerDirectory(node),
-    sweepLedger: async ({ source, address }, safetyMarginMs) => {
-      await connectorControl.clearQuarantinedLedger(source, address);
-      const read = await connectorControl.readLedger(
-        source,
-        address,
-        safetyMarginMs,
-      );
-      if (read.status === "unparseable") {
-        await connectorControl.repairUnreadableLedger(source, address);
-      }
-    },
-    sweepQueue: ({ source, address }, safetyMarginMs) =>
-      connectorQueue.sweep(source, address, safetyMarginMs),
-    intervalMs: drainIntervalFromEnv(process.env),
-  });
+  // §5.4 trigger 2, RE-SCOPED under Option C — bounded queue maintenance, never a background
+  // drain. Started ONLY when the flag is on, `unref()`'d inside so it never hangs a test or a
+  // shutdown. A timed drain would have surfaced ids to nobody; the TTL / dead-letter sweep is
+  // the part that still earns its cost, because an abandoned connector's queue is otherwise
+  // swept only when a delivery or a user visit happens to touch it — and the 14-day TTL is a
+  // retention promise. `sweep` reports counts only, so nothing is surfaced here.
+  const connectorQueueMaintenance = connectorWebhooks
+    ? startConnectorQueueMaintenanceTimer({
+        listAddresses: createWebhookConfigDirectory(node),
+        intervalMs: drainIntervalFromEnv(process.env),
+        sweep: async (address) => {
+          // Sequential, one address at a time (§9.3). The config read supplies the source the
+          // queue key needs; a config that is gone took its queue with it (§4.8 teardown).
+          const config = await connectorWebhooks.tokens.config(address);
+          if (config === null) return;
+          await connectorWebhooks.queue.sweep(config.source, address);
+        },
+      })
+    : null;
 
   calendarAutojoinWorker?.start();
   transcriptWorker?.start();
-  transcriberPurgeSweeper?.start();
   // TC-1964: optional one-time, log-only count of stored credential rows. Unset = nothing runs.
   // Fired after boot, never awaited, and it cannot throw; it lists through the shared KV lane.
   if (process.env[CREDENTIAL_ROW_COUNT_ENV]?.trim()) {

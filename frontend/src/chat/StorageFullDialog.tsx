@@ -1,4 +1,3 @@
-import { useContext } from "react";
 import {
   Dialog,
   DialogContent,
@@ -7,9 +6,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { NATIVE_PLAN_NOTE, STORAGE_FULL_DETAIL, STORAGE_FULL_RECORDING_LINE } from "@/lib/storageStatus";
-import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage";
-import { PlatformContext } from "@/lib/platform";
+import { STORAGE_FULL_DETAIL, STORAGE_FULL_RECORDING_LINE } from "@/lib/storageStatus";
+import { openManageStorage } from "@/lib/openManageStorage";
 import { useStorageFreePlan } from "@/lib/useStorageFreePlan";
 
 /** The storage-full sentence. The detail (what deletions can and can't do) is for the Settings banner and this dialog only. */
@@ -37,14 +35,9 @@ export function StorageFullDialog({ open, onOpenChange, paywallEnabled }: { open
   );
 }
 
-/**
- * Web and desktop: Manage storage always; Upgrade only for a positively Free plan with the paywall on. Both open through
- * the external opener. The iOS and Android apps link to no purchase page: they say where to manage the plan, as plain text.
- */
+/** Manage storage always; Upgrade only for a positively Free plan with the paywall on. Both open through the external opener. */
 export function StorageFullActions({ paywallEnabled }: { paywallEnabled: boolean }) {
-  const platform = useContext(PlatformContext);
   const canUpgrade = useStorageFreePlan() && paywallEnabled;
-  if (!billingLinksAllowed(platform)) return <p className="text-sm text-muted-foreground">{NATIVE_PLAN_NOTE}</p>;
   return (
     <div className="flex flex-wrap gap-2">
       <Button type="button" onClick={() => void openManageStorage()}>Manage storage</Button>

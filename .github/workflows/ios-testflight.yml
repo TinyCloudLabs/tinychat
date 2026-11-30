@@ -1,4 +1,4 @@
-name: iOS TestFlight (TinyCloud One)
+name: iOS TestFlight (Exo)
 
 # Archives Exo for iOS from main, signs it for the App Store and uploads it to TestFlight. Dispatch it from main:
 #   gh workflow run ios-testflight.yml --ref main                  # upload to TestFlight

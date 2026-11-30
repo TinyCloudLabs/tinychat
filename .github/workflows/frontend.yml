@@ -58,9 +58,6 @@ jobs:
       - name: Build the frontend (tsc and vite)
         run: bun run build:frontend
 
-      - name: Entry chunk size budget
-        run: bun frontend/scripts/entry-size-check.ts
-
       - name: Frontend tests
         run: bun run --cwd frontend test
 
@@ -72,8 +69,7 @@ jobs:
 
   browser:
     name: Browser harnesses (Chromium)
-    # Pinned: ubuntu-latest is Ubuntu 26.04, where Playwright cannot install Chromium. Unpin per TC-3071.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -116,21 +112,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run --cwd test shell-invariants:browser
 
-      - name: Home feed page-close outbox (Chromium)
-        if: ${{ !cancelled() }}
-        working-directory: test
-        run: bun test home-feed-outbox.e2e.test.ts
-
-      - name: Home feed Details layout (Chromium)
-        if: ${{ !cancelled() }}
-        working-directory: test
-        run: bun test home-feed-details-layout.e2e.test.ts
-
-      - name: SDK permission dialog over Main (Chromium)
-        if: ${{ !cancelled() }}
-        working-directory: test
-        run: bun test bot-sdk-permission-dialog.e2e.test.ts
-
       - name: Recorder-final interaction suites (Chromium)
         if: ${{ !cancelled() }}
         working-directory: test
@@ -157,8 +138,7 @@ jobs:
   # nine-viewport matrix, WebKit included, runs locally.
   screens:
     name: Exo UI screens (Chromium, ${{ matrix.viewport }})
-    # Pinned: ubuntu-latest is Ubuntu 26.04, where Playwright cannot install Chromium. Unpin per TC-3071.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -265,8 +245,7 @@ jobs:
   # joins as soon as its file exists.
   followups:
     name: Recorder follow-ups e2e (Chromium)
-    # Pinned: ubuntu-latest is Ubuntu 26.04, where Playwright cannot install Chromium. Unpin per TC-3071.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

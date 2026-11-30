@@ -9,7 +9,7 @@
 import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { BRANCH_PRODUCTION, classifyPagesCheckRuns, explainUnservedHost, hostServesCommit, repoRoot, run } from './lib.mjs';
+import { BRANCH_PRODUCTION, classifyPagesCheckRuns, repoRoot, run } from './lib.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -17,7 +17,6 @@ const { values } = parseArgs({
     url: { type: 'string' },
     'build-minutes': { type: 'string', default: '20' },
     'live-minutes': { type: 'string', default: '5' },
-    'also-host': { type: 'string', multiple: true, default: [] },
   },
 });
 if (!values.commit || !values.url) throw new Error('--commit and --url are required');
@@ -62,45 +61,14 @@ async function indexHtml(url) {
 }
 
 const expected = await indexHtml(pages.deploymentUrl);
-let liveError;
 const live = await poll(values['live-minutes'], async () => {
-  let served;
-  try {
-    served = await indexHtml(values.url);
-  } catch (error) {
-    // A domain that is not attached to Pages yet fails here (no DNS, 404, 5xx): keep polling, name it at the end.
-    liveError = error instanceof Error ? error.message : String(error);
-    console.log(`${values.url} did not answer yet (${liveError})`);
-    return undefined;
-  }
-  liveError = undefined;
+  const served = await indexHtml(values.url);
   console.log(`${values.url} ${served === expected ? 'serves' : 'does not serve yet'} ${pages.deploymentUrl}`);
   return served === expected ? true : undefined;
 });
-if (!live) {
-  const host = new URL(values.url).host;
-  const why = await hostServesCommit(host, values.commit);
-  const detail = why.ok
-    ? `${host} names ${values.commit} in version.json, but its index.html differs from the deployment's`
-    : explainUnservedHost(host, why.served, values.commit);
-  throw new Error(`${values.url} does not serve deployment ${pages.deploymentUrl} after ${values['live-minutes']} minutes: ${detail}.${liveError ? ` Last fetch: ${liveError}.` : ''}`);
-}
-// Every other host that must serve this build (the other web domains of the same product). One Pages project serves
-// several domains, and a domain that sits on another project keeps an old build: each must name the deployed commit.
-const stale = [];
-for (const host of values['also-host']) {
-  let last;
-  const result = await poll(values['live-minutes'], async () => {
-    last = await hostServesCommit(host, values.commit);
-    console.log(`${host} ${last.ok ? 'serves' : `does not serve yet (${last.served})`} ${values.commit}`);
-    return last.ok ? last : undefined;
-  });
-  if (!result) stale.push(explainUnservedHost(host, last?.served ?? 'no answer ()', values.commit));
-}
-if (stale.length > 0) throw new Error(`These hosts do not serve ${values.commit} after ${values['live-minutes']} minutes:\n- ${stale.join('\n- ')}\nSee docs/deployment.md.`);
-requireTip('After verifying the web hosts');
+if (!live) throw new Error(`${values.url} does not serve deployment ${pages.deploymentUrl} after ${values['live-minutes']} minutes`);
+requireTip('After verifying tinycloud.chat');
 
-const alsoServed = values['also-host'].length ? `; ${values['also-host'].join(', ')} serve the same commit` : '';
-const summary = `- Web: ${values.url} serves Cloudflare Pages deployment ${pages.deploymentUrl} ([logs](${pages.detailsUrl})) from \`${values.commit}\`${alsoServed}\n`;
+const summary = `- Web: ${values.url} serves Cloudflare Pages deployment ${pages.deploymentUrl} ([logs](${pages.detailsUrl})) from \`${values.commit}\`\n`;
 console.log(summary.trim());
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
