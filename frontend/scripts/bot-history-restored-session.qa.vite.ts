@@ -14,6 +14,14 @@ import { defineConfig, mergeConfig, type Plugin } from "vite";
 import appConfig from "../vite.config";
 
 const probeId = "virtual:bot-history-restored-session-qa";
+const loopbackNames = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function disableRegistry(code: string, marker: string): string {
+  const start = code.indexOf(marker);
+  if (start < 0 || start !== code.lastIndexOf(marker)) throw new Error("QA SDK configuration changed.");
+  const end = start + marker.length;
+  return code.slice(0, end) + " tinycloudRegistryUrl: null," + code.slice(end);
+}
 
 export default defineConfig(env => {
   if (env.command !== "serve" || process.env.TC_BOT_HISTORY_QA !== "1") {
@@ -24,16 +32,24 @@ export default defineConfig(env => {
   const did = process.env.TC_BOT_HISTORY_QA_SIGNER_DID;
   if (!address || !/^0x[0-9a-f]{40}$/.test(address) || !key || !/^[0-9a-f]{32}$/.test(key)
     || !did || !/^did:pkh:eip155:1:0x[a-fA-F0-9]{40}$/.test(did)) throw new Error("Set the QA owner, sibling key and signer DID.");
-  for (const name of ["VITE_OPENKEY_HOST", "VITE_TINYCLOUD_HOST", "VITE_BACKEND_URL"]) {
+  const origins = ["VITE_OPENKEY_HOST", "VITE_TINYCLOUD_HOST", "VITE_BACKEND_URL"].map(name => {
     const endpoint = process.env[name];
     const url = endpoint ? URL.parse(endpoint) : null;
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-      throw new Error(`Set ${name} to a QA endpoint.`);
+    if (!url || !["http:", "https:"].includes(url.protocol) || !loopbackNames.has(url.hostname)
+      || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+      throw new Error(`Set ${name} to a loopback QA origin.`);
     }
-  }
+    return url.origin;
+  });
   const plugin: Plugin = {
     name: "bot-history-restored-session-qa",
     enforce: "pre",
+    configureServer(server) {
+      server.middlewares.use((_req, res, next) => {
+        res.setHeader("Content-Security-Policy", `connect-src 'self' ${origins.join(" ")}`);
+        next();
+      });
+    },
     resolveId(id) {
       if (id === probeId) return `\0${id}`;
     },
@@ -61,7 +77,17 @@ export default defineConfig(env => {
       `;
     },
     transform(code, id) {
+      if (id.endsWith("/src/lib/openkeyNative.ts")) {
+        return disableRegistry(code, "const restored = await d.restoreSession(address, {");
+      }
       if (!id.endsWith("/src/App.tsx")) return;
+      for (const marker of [
+        "includeAccountRegistryPermissions: false, tinycloudHosts: TINYCLOUD_HOSTS,",
+        "restoreTinyCloudWebSession(storedAddress, {",
+        "const signInConfig = {",
+      ]) {
+        code = disableRegistry(code, marker);
+      }
       const restorePoints = [
         ['logSession("restore", "done");', "nativeTcw", "phone", "setTcw(nativeTcw);"],
         ['case "restored": {', "restoredTcw", "web", "setTcw(restoredTcw);"],
