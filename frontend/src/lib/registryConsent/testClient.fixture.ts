@@ -1,7 +1,7 @@
 // A fake of the SDK surface TC-3547 touches: `ensureOwnerRegistryRecord()` takes no arguments and answers one of the
 // four outcomes the SDK documents.
 import { afterEach, beforeEach } from "bun:test";
-import type { RegistryPublishClient, RegistryPublishOutcome } from "./adapter";
+import type { OwnerRegistryRecordState, RegistryPublishClient, RegistryPublishOutcome, RegistryRepairClient, RegistryRepairOutcome } from "./adapter";
 import { createDismissedStore, type DismissedStore } from "./dismissed";
 
 /** A localStorage stand-in, so a test never touches the shared default store. */
@@ -32,6 +32,26 @@ export function fakeSdk(outcome: RegistryPublishOutcome = "published") {
     },
   } satisfies RegistryPublishClient;
   return { client, calls, log };
+}
+
+/**
+ * A fake of the repair surface (adapter.ts): `inspectOwnerRegistryRecord()` answers `state` and
+ * `repairOwnerRegistryRecord()` answers `outcome`, both without arguments. `did` defaults to OWNER_DID.
+ */
+export function fakeRepairSdk(state: OwnerRegistryRecordState = "incomplete", outcome: RegistryRepairOutcome = "repaired", did = OWNER_DID) {
+  const log: string[] = [];
+  const client = {
+    did,
+    async inspectOwnerRegistryRecord(...args: unknown[]): Promise<OwnerRegistryRecordState> {
+      log.push(`inspect(${args.length})`);
+      return state;
+    },
+    async repairOwnerRegistryRecord(...args: unknown[]): Promise<RegistryRepairOutcome> {
+      log.push(`repair(${args.length})`);
+      return outcome;
+    },
+  } satisfies RegistryRepairClient;
+  return { client, log };
 }
 
 /**

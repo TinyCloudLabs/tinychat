@@ -56,3 +56,61 @@ export async function readRegistryUnregistered(
     return false;
   }
 }
+
+// Repair of an incomplete record (incident 2026-11-30, publishFlag.ts): the old finish-setup publish wrote a record that
+// lists only the `applications` space and no encryption node, so the account's other spaces cannot be reached. The SDK
+// reads the record and, only when something is missing, asks the owner to sign the full one in OpenKey.
+// TODO: import these two types from @tinycloud/web-sdk once a release ships `inspectOwnerRegistryRecord()` and
+// `repairOwnerRegistryRecord()`, and drop the feature check in `registryRepairSupported`.
+
+/** The owner's record: lists every space and the encryption node, misses some, is not there, or could not be read. */
+export type OwnerRegistryRecordState = "complete" | "incomplete" | "absent" | "unavailable";
+/** The repair's answer. "needs-one": this page cannot sign the record; the owner finishes on TinyCloud One. */
+export type RegistryRepairOutcome = "repaired" | "already-complete" | "absent" | "needs-one" | "unavailable";
+
+/** The slice of the SDK client the repair touches. Both methods are absent from an SDK that predates the repair. */
+export interface RegistryRepairClient {
+  inspectOwnerRegistryRecord?(): Promise<OwnerRegistryRecordState>;
+  repairOwnerRegistryRecord?(): Promise<RegistryRepairOutcome>;
+  /** The owner's did:pkh. */
+  readonly did?: string;
+}
+
+/** Whether this SDK can read and repair the record. Without both methods the repair card never shows. */
+export function registryRepairSupported(tcw: RegistryRepairClient | null | undefined): boolean {
+  return typeof tcw?.inspectOwnerRegistryRecord === "function" && typeof tcw.repairOwnerRegistryRecord === "function";
+}
+
+/** The repair's errors, and any throw around it, go to the session log. */
+export function reportRegistryRepairError(error: unknown): void {
+  logSession("registry_repair", "error", error);
+}
+
+/**
+ * Read the owner's record (nothing is signed or written). An SDK without the method, or a throw, answers "unavailable",
+ * which shows nothing.
+ */
+export async function inspectRegistryRecord(tcw: RegistryRepairClient | null | undefined): Promise<OwnerRegistryRecordState> {
+  if (!tcw || !registryRepairSupported(tcw)) return "unavailable";
+  try {
+    return await tcw.inspectOwnerRegistryRecord!();
+  } catch (error) {
+    reportRegistryRepairError(error);
+    return "unavailable";
+  }
+}
+
+/**
+ * Ask the SDK to repair the record. Called as a method (the SDK reads `this`). Not tied to the finish-setup kill switch:
+ * the repair writes the full record, which is what the switch waits for. A refused signature or any other throw is logged
+ * and answers "unavailable".
+ */
+export async function repairRegistryRecord(tcw: RegistryRepairClient): Promise<RegistryRepairOutcome> {
+  if (!registryRepairSupported(tcw)) return "unavailable";
+  try {
+    return await tcw.repairOwnerRegistryRecord!();
+  } catch (error) {
+    reportRegistryRepairError(error);
+    return "unavailable";
+  }
+}
