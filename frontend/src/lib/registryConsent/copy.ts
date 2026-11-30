@@ -18,3 +18,20 @@ export const FINISH_SETUP_NOTICE_COPY = {
   publish: FINISH_SETUP_BANNER_COPY.action,
   cancel: "Cancel",
 } as const;
+
+/**
+ * The Home card that repairs storage settings listing only some of the owner's spaces (incident 2026-11-30). The public
+ * record words match the finish-setup card's.
+ */
+export const REPAIR_STORAGE_BANNER_COPY = {
+  lead: "Some of your data can't be reached",
+  support:
+    "Your storage settings are missing some of your spaces. Repair them to reconnect your apps and agents. " +
+    "This adds the missing spaces to your public record: anyone can see your account address, the names of your spaces " +
+    "and which servers hold them. It doesn't include anything stored in your spaces.",
+  action: "Repair storage settings",
+  working: "Repairing…",
+  failed: "Your storage settings couldn't be repaired.",
+  retry: "Try again",
+  repaired: "Storage settings repaired.",
+} as const;

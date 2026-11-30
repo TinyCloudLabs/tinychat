@@ -372,7 +372,8 @@ function updateSnapshotEntry(snapshot: HomeFeedSnapshot | null, key: string, upd
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
 /**
- * `finishSetup`: the registry finish-setup card (TC-3547), under the heading; it renders nothing unless its gate says so.
+ * `finishSetup`: the registry finish-setup and repair-storage cards, under the heading; each renders nothing unless its
+ * gate says so.
  * `ask`: the tiny bots ask box, shown under the heading when the account has it. `linked`: the card the address names
  * (/chat/feed/<card id>), opened once the feed has loaded, or a note when the feed holds no such card.
  */
