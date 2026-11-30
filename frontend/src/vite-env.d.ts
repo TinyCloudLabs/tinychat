@@ -64,6 +64,11 @@ interface ImportMetaEnv {
   readonly VITE_REPORT_BUG?: string;
   /** TC-3716: the feedback service origin bug reports go to (default https://feedback.tinycloud.xyz). */
   readonly VITE_FEEDBACK_ORIGIN?: string;
+  /**
+   * TC-3547: "true" turns on the finish-setup registry publish (Home card, ?finish-setup=registry, the setup notice).
+   * Unset = off: the web-sdk's first registry record lists only one space (incident 2026-11-30; registryConsent/publishFlag.ts).
+   */
+  readonly VITE_FINISH_SETUP_REGISTRY_PUBLISH?: string;
 }
 
 interface ImportMeta {

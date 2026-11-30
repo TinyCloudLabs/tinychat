@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { createSetupPendingStore } from "./setupPending";
-import { fakeSdk, memoryDismissedStore } from "./testClient.fixture";
+import { fakeSdk, memoryDismissedStore, enableRegistryPublishForTests } from "./testClient.fixture";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 describe("the notice's ask for an owner", () => {
   test("is raised once per owner in a page load and spent by an answer", () => {

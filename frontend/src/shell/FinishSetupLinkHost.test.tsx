@@ -1,6 +1,6 @@
 // The finish-setup link (TC-3547): from the Home card the SDK is asked at once; from a pasted or shared link the notice
 // shows first and the SDK is not asked until Publish. Cancel, Escape and a tap outside ask nothing and write nothing.
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
@@ -8,8 +8,11 @@ import type { RegistryPublishClient } from "@/lib/registryConsent/adapter";
 import { FINISH_SETUP_NOTICE_COPY } from "@/lib/registryConsent/copy";
 import { FINISH_SETUP_CARD_STATE, type RegistryPublishEnv } from "@/lib/registryConsent/intent";
 import { createDismissedStore } from "@/lib/registryConsent/dismissed";
-import { fakeSdk } from "@/lib/registryConsent/testClient.fixture";
+import { fakeSdk, enableRegistryPublishForTests } from "@/lib/registryConsent/testClient.fixture";
 import { clearAccountSignOutStorage } from "@/lib/accountSignOutStorage";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 // Radix portals do not attach in happy-dom: the dialog's chrome is an inline stand-in; the notice's own content is real.
 // bun's mock.module is process-wide: the stand-in keeps every other export, and the real module is put back after.
@@ -70,6 +73,28 @@ async function mount(sdk: { client: RegistryPublishClient }, env: RegistryPublis
 const dialog = () => document.querySelector<HTMLElement>('[data-testid="finish-setup-notice"]');
 const press = (label: string) => act(async () => {
   [...document.querySelectorAll("button")].find((button) => button.textContent === label)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+});
+
+describe("with the publish kill switch off (the default; publishFlag.ts)", () => {
+  beforeEach(() => { import.meta.env.VITE_FINISH_SETUP_REGISTRY_PUBLISH = undefined; });
+
+  test("a link from the Home card is removed from the address, shows nothing and asks the SDK nothing", async () => {
+    const sdk = fakeSdk("published");
+    const link = page("https://tinycloud.one/chat/feed?finish-setup=registry", true);
+    await mount(sdk, link.env);
+    expect(link.search()).toBe("");
+    expect(dialog()).toBeNull();
+    expect(sdk.calls).toEqual([]);
+  });
+
+  test("a pasted link is removed from the address, opens no notice and asks the SDK nothing", async () => {
+    const sdk = fakeSdk("published");
+    const link = page("https://tinycloud.one/chat/feed?finish-setup=registry", false);
+    await mount(sdk, link.env);
+    expect(link.search()).toBe("");
+    expect(dialog()).toBeNull();
+    expect(sdk.calls).toEqual([]);
+  });
 });
 
 describe("a finish-setup link", () => {

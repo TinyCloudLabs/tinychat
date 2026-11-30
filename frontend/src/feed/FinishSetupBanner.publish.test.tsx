@@ -10,8 +10,11 @@ import { finishSetupBannerVisible } from "@/lib/registryConsent/bannerGate";
 import { FINISH_SETUP_BANNER_COPY } from "@/lib/registryConsent/copy";
 import type { DismissedStore } from "@/lib/registryConsent/dismissed";
 import { publishRegistryRecord } from "@/lib/registryConsent/intent";
-import { fakeSdk, memoryDismissedStore, OWNER_DID } from "@/lib/registryConsent/testClient.fixture";
+import { fakeSdk, memoryDismissedStore, OWNER_DID, enableRegistryPublishForTests } from "@/lib/registryConsent/testClient.fixture";
 import { FinishSetupBanner } from "./FinishSetupBanner";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 let restore: (() => void) | undefined;
 let root: Root | undefined;

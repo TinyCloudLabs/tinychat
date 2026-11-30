@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fakeSdk } from "./testClient.fixture";
+import { fakeSdk, enableRegistryPublishForTests } from "./testClient.fixture";
 import {
   FINISH_SETUP_CARD_STATE,
   hasFinishSetupRegistryIntent,
@@ -7,6 +7,9 @@ import {
   withoutFinishSetupIntent,
   type RegistryPublishEnv,
 } from "./intent";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 function envAt(url: string, log: string[] = []): RegistryPublishEnv & { urls: string[] } {
   const u = new URL(url);
