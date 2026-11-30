@@ -8,7 +8,10 @@ import type { RegistryPublishClient } from "@/lib/registryConsent/adapter";
 import { FINISH_SETUP_NOTICE_COPY } from "@/lib/registryConsent/copy";
 import type { RegistryPublishEnv } from "@/lib/registryConsent/intent";
 import { createSetupPendingStore } from "@/lib/registryConsent/setupPending";
-import { fakeSdk, memoryDismissedStore } from "@/lib/registryConsent/testClient.fixture";
+import { fakeSdk, memoryDismissedStore, enableRegistryPublishForTests } from "@/lib/registryConsent/testClient.fixture";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 // Radix portals do not attach in happy-dom: the dialog's chrome is an inline stand-in; the notice's own content is real.
 const actualDialog = { ...(await import("../components/ui/dialog")) };
