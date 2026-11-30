@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import type { FeedHandling, FeedResponse, FeedSelector, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { installDom } from "@/test/dom";
 import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
+import { HIDDEN_FEATURES_KEY, resetHiddenFeaturesForTest } from "@/lib/hiddenFeatures";
+import { isOriginMoveDeferred } from "@/lib/originMove";
 import { FeedViewEntries } from "./FeedView";
 import type { HomeFeedEntriesProps, HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 
@@ -107,6 +109,7 @@ afterEach(async () => {
   delete (globalThis as { matchMedia?: unknown }).matchMedia;
   MotionGlobalConfig.skipAnimations = false;
   clock?.restore(); clock = undefined;
+  globalThis.localStorage?.removeItem(HIDDEN_FEATURES_KEY); resetHiddenFeaturesForTest();
   restore?.(); restore = undefined;
 });
 async function mount(source: HomeFeedSource) {
@@ -172,10 +175,6 @@ function option(host: ParentNode, label: string) {
 }
 function undoButton(host: ParentNode) {
   return [...host.querySelectorAll<HTMLButtonElement>("button")].filter(live).find((candidate) => candidate.textContent === "Undo") ?? null;
-}
-/** The bottom bar's line for a decision counting down ("Answered: Hold · 5s"), as a screen reader hears it. */
-function bar(host: ParentNode) {
-  return [...host.querySelectorAll('[role="status"]')].find((node) => node.querySelector("button")?.textContent === "Undo")?.querySelector(".sr-only")?.textContent ?? null;
 }
 function answer(host: ParentNode) {
   const node = [...host.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Your own answer"]')].filter(live)[0];
@@ -264,13 +263,11 @@ test("saving an answer waits for durability, then distinguishes saved, received,
   await openNote(view.host);
   await typeAnswer(view.host, "Proceed with the isolated action");
   await sendReply(view.host);
-  // The card is away while its write is pending (TC-2998): nothing is shown as saved, and nothing is recorded yet.
+  expect(answer(view.host).value).toBe("Proceed with the isolated action");
   expect(store.responses).toEqual([]);
   expect(status(view.host)).toBeNull();
   await act(async () => write.resolve());
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, issuanceId: "issuance-1", kind: "answer", text: "Proceed with the isolated action" });
-  // Saved, it sits in Pending; opened there, it shows the answer.
-  await open(view.host);
   expect(status(view.host)).toContain("Proceed with the isolated action");
   expect(status(view.host)).not.toContain("got it");
   expect(status(view.host)).not.toContain("finished it");
@@ -298,15 +295,13 @@ test("one tap saves the option once, and Change answer saves a follow-up that re
   expect(store.responses).toHaveLength(1);
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, issuanceId: "issuance-1", kind: "answer", choiceId: "hold" });
   expect(store.responses[0]!.supersedesResponseId).toBeUndefined();
-  // The answered card moves to Pending (TC-2998); opened there, it shows the label (never the id) and Change answer.
-  await open(view.host);
+  // The answered card stays in Needs action, showing the label (never the id) and Change answer.
   expect(status(view.host)).toContain("You chose Hold.");
   expect(answers(view.host)).toBeNull();
   await act(async () => button(view.host, "Change answer").click());
   await choose(view.host, "Proceed");
   expect(store.responses).toHaveLength(2);
   expect(store.responses[1]).toMatchObject({ kind: "followup", choiceId: "proceed", supersedesResponseId: store.responses[0]!.responseId });
-  await open(view.host);
   expect(status(view.host)).toContain("You chose Proceed.");
 });
 
@@ -315,7 +310,6 @@ test("Keep my answer leaves the saved answer untouched", async () => {
   const view = await mount(store.source());
   await open(view.host);
   await choose(view.host, "Hold");
-  await open(view.host);
   await act(async () => button(view.host, "Change answer").click());
   await act(async () => button(view.host, "Keep my answer").click());
   expect(store.responses).toHaveLength(1);
@@ -461,23 +455,22 @@ test("an in-flight answer retains its exact issuance and loads its outcome after
   await openNote(view.host);
   await typeAnswer(view.host, "Answer for revision one only");
   await sendReply(view.host);
-  // The write is in flight once the undo window closes, the card away meanwhile (TC-2998); then a newer revision lands.
+  // The write is in flight once the undo window closes; the draft stays in its field.
+  const originalInput = answer(view.host);
   store.durable.entries = [decision("decision-one", 2)];
-  // As the store does, the replaced revision stays in History with its answer.
-  store.durable.historicalEntries = [store.archive[0]!];
   await act(async () => store.notify());
+  expect(answer(view.host) === originalInput).toBe(true);
+  expect(originalInput.value).toBe("Answer for revision one only");
   await act(async () => write.resolve());
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, issuanceId: "issuance-1" });
   expect(store.durable.entries[0]!.state.response).toBeNull();
   store.archive[0]!.state.acknowledgement = handling(store.responses[0]!, "acknowledged");
   store.archive[0]!.state.outcome = handling(store.responses[0]!, "succeeded");
   await act(async () => store.notify());
-  // The answered revision carries its outcome, in History; the newer one still asks.
-  await chooseView(view.host, "History");
-  await open(view.host);
   expect(status(view.host)).toContain("finished it");
   expect(status(view.host)).toContain("Answer for revision one only");
-  await chooseView(view.host, "Needs you");
+  await act(async () => button(view.host, "Show the newer version").click());
+  expect(status(view.host)).toBeNull();
   await open(view.host);
   expect(status(view.host)).toBeNull();
   await openNote(view.host);
@@ -591,7 +584,6 @@ test("a (Recommended) label shows without the marker and with the Suggested tag,
   expect(store.responses).toHaveLength(1);
   expect(store.responses[0]).toMatchObject({ kind: "answer", choiceId: "proceed" });
   expect(store.durable.entries[0]!.state.card.choices?.[0]?.label).toBe("Proceed (Recommended)");
-  await open(view.host);
   expect(status(view.host)).toContain("You chose Proceed.");
 });
 
@@ -643,25 +635,24 @@ test("an answer waits 5 seconds: nothing is written before, exactly one write at
   const view = await mount(store.source());
   await open(view.host);
   await act(async () => option(view.host, "Hold").click());
-  // The card leaves at once (TC-2998); the bottom bar counts the wait, with Undo.
-  expect(answers(view.host)).toBeNull();
-  expect(undoButton(view.host)).not.toBeNull();
-  expect(bar(view.host)).toBe("Answered: Hold · 5s");
+  const undo = undoButton(view.host);
+  expect(undo).not.toBeNull();
+  expect(document.activeElement === undo).toBe(true);
+  expect(answers(view.host)!.textContent).toContain("Sends in 5s");
+  expect(view.host.textContent).toContain("Your answer, Hold, sends in 5 seconds. Undo is available until then.");
   await clock!.advance(2000);
-  expect(bar(view.host)).toBe("Answered: Hold · 3s");
+  expect(answers(view.host)!.textContent).toContain("Sends in 3s");
   await clock!.advance(2900);
   expect(store.responses).toEqual([]);
   await clock!.advance(100);
   expect(store.responses).toHaveLength(1);
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, issuanceId: "issuance-1", kind: "answer", choiceId: "hold" });
-  expect(bar(view.host)).toBeNull();
-  await open(view.host);
   expect(status(view.host)).toContain("You chose Hold.");
   await clock!.advance(10_000);
   expect(store.responses).toHaveLength(1);
 });
 
-test("undo at 3 seconds writes nothing and brings the card and its options back", async () => {
+test("undo at 3 seconds writes nothing and brings the options back; so does Escape", async () => {
   const store = persistence([decision()]);
   const view = await mount(store.source());
   await open(view.host);
@@ -670,27 +661,11 @@ test("undo at 3 seconds writes nothing and brings the card and its options back"
   await act(async () => undoButton(view.host)!.click());
   expect(undoButton(view.host)).toBeNull();
   expect(option(view.host, "Hold").disabled).toBe(false);
+  expect(view.host.textContent).toContain("Undone. Nothing was sent.");
   await act(async () => option(view.host, "Proceed").click());
-  await act(async () => undoButton(view.host)!.click());
+  await act(async () => { document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(undoButton(view.host)).toBeNull();
   expect(option(view.host, "Proceed").disabled).toBe(false);
-  await clock!.advance(10_000);
-  expect(store.responses).toEqual([]);
-});
-
-test("the last card leaving with a decision counts as gone: Nothing needs you while the bar counts, and Undo brings the card and its count back", async () => {
-  const store = persistence([decision()], { defaultSelector: "needs-action" });
-  const view = await mount(store.source());
-  await open(view.host);
-  expect(needsLine(view.host)).toContain("1 needs you.");
-  await act(async () => option(view.host, "Hold").click());
-  expect(needsLine(view.host)).toContain("Nothing needs you.");
-  // Once its space has closed, the empty state takes its place.
-  await clock!.advance(200);
-  expect(view.host.querySelector("[data-feed-empty]")?.textContent).toBe("Nothing needs you.");
-  await act(async () => undoButton(view.host)!.click());
-  expect(needsLine(view.host)).toContain("1 needs you.");
-  expect(view.host.querySelector("[data-feed-empty]")).toBeNull();
-  expect(option(view.host, "Hold").disabled).toBe(false);
   await clock!.advance(10_000);
   expect(store.responses).toEqual([]);
 });
@@ -833,8 +808,6 @@ test("reply-only revision after an answer: no banner, the answer shows, nothing 
   store.reply("plain-one", "Noted, holding.", "2026-10-28T12:10:00Z");
   await act(async () => store.notify());
   expect(view.host.textContent).not.toContain(BANNER);
-  // The answered card is in Pending (TC-2998); opened there, it is one card showing the answer and the reply.
-  await open(view.host, "Plain question");
   expect(view.host.querySelectorAll("li[data-card-key]")).toHaveLength(1);
   expect(status(view.host)).toContain("You chose Hold.");
   expect(comments(view.host)?.textContent).toContain("Noted, holding.");
@@ -856,7 +829,6 @@ test("Change answer after a reply-only revision writes a follow-up that names re
   await choose(view.host, "Hold");
   store.reply("plain-one", "Noted.", "2026-10-28T12:10:00Z");
   await act(async () => store.notify());
-  await open(view.host, "Plain question");
   await act(async () => button(view.host, "Change answer").click());
   await choose(view.host, "Proceed");
   expect(store.responses).toHaveLength(2);
@@ -872,7 +844,7 @@ test("a reply-only revision during the countdown re-targets the unanswered answe
   store.reply("plain-one", "Noted.", "2026-10-28T12:10:00Z");
   await act(async () => store.notify());
   expect(view.host.textContent).not.toContain(BANNER);
-  expect(bar(view.host)).toBe("Answered: Hold · 3s");
+  expect(answers(view.host)!.textContent).toContain("Sends in 3s");
   await clock!.advance(3000);
   expect(store.responses).toHaveLength(1);
   expect(store.responses[0]).toMatchObject({ revision: 2, issuanceId: "issuance-2", choiceId: "hold" });
@@ -948,7 +920,6 @@ test("a reply-only revision after the answer re-targets nothing: the answer and 
   store.reply("plain-one", "Noted.", "2026-10-28T12:10:00Z");
   store.reply("plain-one", "Booked.", "2026-10-28T12:20:00Z");
   await act(async () => store.notify());
-  await open(view.host, "Plain question");
   await act(async () => button(view.host, "Change answer").click());
   await openNote(view.host);
   await typeAnswer(view.host, "Actually, proceed");
@@ -995,7 +966,6 @@ test("a post card's first reply (post → thread) swaps in place and keeps the a
   await act(async () => store.notify());
   expect(store.durable.entries[0]!.state.card.payload?.render).toBe("thread");
   expect(view.host.textContent).not.toContain(BANNER);
-  await open(view.host, "Plain question");
   expect(status(view.host)).toContain("You chose Hold.");
   expect(comments(view.host)?.textContent).toContain("Noted, holding.");
   expect(writes(store.responses)).toEqual(["1:hold"]);
@@ -1115,6 +1085,8 @@ test("the top row is Needs you · All · History and a Filter icon; Filter shows
 
 test("the Agents pill opens every agent; an agent's page lists its cards and a card opens back in the feed", async () => {
   const store = persistence([decision("open-one"), answered("waiting-one", false)]);
+  restore ??= installDom({});
+  localStorage.setItem(HIDDEN_FEATURES_KEY, "1");
   const view = await mount(store.source());
   await act(async () => view.host.querySelector<HTMLButtonElement>('header button[aria-label^="Agents"]')!.click());
   const list = view.host.querySelector<HTMLElement>('section[aria-label="Your agents"]')!;
@@ -1132,4 +1104,84 @@ test("the Agents pill opens every agent; an agent's page lists its cards and a c
   await act(async () => button(card(view.host, "Question waiting-one"), "Test agent").click());
   await act(async () => button(view.host, "Open conversation").click());
   expect(view.host.querySelector('section[aria-label="Conversation with Test agent"]')).not.toBeNull();
+});
+
+/** Home with the ask box slot filled by a marker, so the test reads whether Home shows it. */
+async function mountWithAsk(source: HomeFeedSource) {
+  restore ??= installDom({});
+  clock ??= installFakeClock();
+  globalThis.fetch = (async () => new Response(null, { status: 404 })) as typeof fetch;
+  globalThis.matchMedia = window.matchMedia.bind(window);
+  MotionGlobalConfig.skipAnimations = true;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.add(root);
+  await act(async () => root.render(<FeedViewEntries realEntries={[]} source={source} ask={<form data-bots-ask="" />} />));
+  return host;
+}
+
+test("Home hides the ask box and the Agents pill until Show hidden features is on", async () => {
+  restore ??= installDom({});
+  const store = persistence([decision("open-one")]);
+  const host = await mountWithAsk(store.source());
+  expect(host.querySelector("[data-bots-ask]")).toBeNull();
+  expect(host.querySelector('header button[aria-label^="Agents"]')).toBeNull();
+  // The rest of Home is unchanged: the card is still listed.
+  expect(host.textContent).toContain("Question open-one");
+});
+
+test("Home shows the ask box and the Agents pill while Show hidden features is on, and drops them when it is turned off", async () => {
+  restore ??= installDom({});
+  const store = persistence([decision("open-one")]);
+  localStorage.setItem(HIDDEN_FEATURES_KEY, "1");
+  const host = await mountWithAsk(store.source());
+  expect(host.querySelector("[data-bots-ask]")).not.toBeNull();
+  expect(host.querySelector('header button[aria-label^="Agents"]')).not.toBeNull();
+  await act(async () => { const { setShowHiddenFeatures } = await import("@/lib/hiddenFeatures"); setShowHiddenFeatures(false); });
+  expect(host.querySelector("[data-bots-ask]")).toBeNull();
+  expect(host.querySelector('header button[aria-label^="Agents"]')).toBeNull();
+});
+
+test("a page waiting to move to tinycloud.one stays while an undo-bar action counts, and goes on after Undo or once it is sent", async () => {
+  const store = persistence([decision("open-one"), answered("done-one", true)], { defaultSelector: "both" });
+  const view = await mount(store.source());
+  expect(isOriginMoveDeferred()).toBe(false);
+  await act(async () => pendingToggle(view.host)!.click());
+  await act(async () => button(item(view.host, "Question done-one")!, "Acknowledge").click());
+  expect(isOriginMoveDeferred()).toBe(true);
+  await act(async () => undoButton(view.host)!.click());
+  expect(isOriginMoveDeferred()).toBe(false);
+  await act(async () => button(item(view.host, "Question done-one")!, "Acknowledge").click());
+  expect(isOriginMoveDeferred()).toBe(true);
+  await clock!.advance(5000);
+  await act(async () => {});
+  expect(isOriginMoveDeferred()).toBe(false);
+});
+
+test("a typed own answer keeps a page waiting to move to tinycloud.one here even after Show less, until it is cleared", async () => {
+  const store = persistence([decision()]);
+  const view = await mount(store.source());
+  await open(view.host);
+  await openNote(view.host);
+  expect(isOriginMoveDeferred()).toBe(false);
+  await typeAnswer(view.host, "Draft kept while folded");
+  expect(isOriginMoveDeferred()).toBe(true);
+  await act(async () => item(view.host, "Question decision-one")!.querySelector<HTMLButtonElement>('button[aria-label="Show less"]')!.click());
+  expect(hasAnswerBox(view.host)).toBe(false);
+  expect(isOriginMoveDeferred()).toBe(true);
+  await open(view.host);
+  await typeAnswer(view.host, "");
+  expect(isOriginMoveDeferred()).toBe(false);
+});
+
+test("leaving the feed lets go of a held own-answer draft", async () => {
+  const store = persistence([decision()]);
+  const view = await mount(store.source());
+  await open(view.host);
+  await openNote(view.host);
+  await typeAnswer(view.host, "Words that go with the page");
+  expect(isOriginMoveDeferred()).toBe(true);
+  await view.unmount();
+  expect(isOriginMoveDeferred()).toBe(false);
 });
