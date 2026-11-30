@@ -1,6 +1,6 @@
 {
   "name": "@tinychat/frontend",
-  "version": "0.22.18",
+  "version": "0.23.0",
   "private": true,
   "type": "module",
   "scripts": {
