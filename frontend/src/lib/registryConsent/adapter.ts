@@ -3,6 +3,7 @@
 import type { RegistryPublishOutcome } from "@tinycloud/web-sdk";
 import { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, lookupOwnerRegistryVerdict } from "@tinycloud/sdk-core";
 import { logSession } from "../debugLog";
+import { finishSetupRegistryPublishEnabled } from "./publishFlag";
 
 export type { RegistryPublishOutcome };
 
@@ -20,9 +21,14 @@ export function reportRegistryPublishError(error: unknown): void {
 
 /**
  * Ask the SDK to publish the record. Called as a method (the SDK reads `this`). Never throws: the SDK promises not to,
- * and a throw from anywhere else is logged and reported as "unavailable".
+ * and a throw from anywhere else is logged and reported as "unavailable". With the kill switch off (publishFlag.ts) the
+ * SDK is not asked and the answer is "unavailable", which writes nothing.
  */
-export async function ensureRegistryRecord(tcw: RegistryPublishClient): Promise<RegistryPublishOutcome> {
+export async function ensureRegistryRecord(
+  tcw: RegistryPublishClient,
+  enabled: () => boolean = finishSetupRegistryPublishEnabled,
+): Promise<RegistryPublishOutcome> {
+  if (!enabled()) return "unavailable";
   try {
     return await tcw.ensureOwnerRegistryRecord();
   } catch (error) {
