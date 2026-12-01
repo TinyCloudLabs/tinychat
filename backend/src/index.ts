@@ -780,7 +780,8 @@ async function main() {
     env: process.env,
     botsConfig,
     registry: botsRegistry,
-    capMode: capModeFromEnv(process.env),
+    // Read only when bots are configured: with bots off no route uses it, and startup calls nothing it does not need.
+    ...(botsConfig ? { capMode: capModeFromEnv(process.env) } : {}),
   }));
   app.use(
     "/api/auth",
