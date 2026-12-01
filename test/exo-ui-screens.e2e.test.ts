@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chromium, webkit, type Browser, type BrowserContext, type BrowserType, type ConsoleMessage } from "playwright";
 import { buildHarness, serveHarness, type HarnessAssets } from "./exo-ui/harness-server";
 import { inspectHaloPixels, readHaloCenterPixel, readHaloThemeColor } from "./exo-ui/halo-pixels";
-import { trackInFlightRequestUrls, waitForScreenReady } from "./exo-ui/screen-readiness";
+import { trackInFlightRequestUrls, waitForScreenReady, withTimeout } from "./exo-ui/screen-readiness";
 
 interface Viewport {
   id: string;
@@ -536,12 +536,10 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
     for (const theme of themes) {
       test(`every screen at ${viewport.id} (${viewport.width}x${viewport.height}), ${theme}`, async () => {
         const failures: string[] = [];
-        // WebKit stops loading after about 65 pages per browser. Recycle every
-        // 40 screens within each theme to stay below that limit.
-        for (let start = 0; start < screens.length; start += 40) {
+        const openViewportContext = async (): Promise<BrowserContext> => {
           const viewportBrowser = await engine.launch({ headless: true });
           browsers.push(viewportBrowser);
-          const context: BrowserContext = await viewportBrowser.newContext({
+          const ctx: BrowserContext = await viewportBrowser.newContext({
             viewport: { width: viewport.width, height: viewport.height },
             deviceScaleFactor: viewport.deviceScaleFactor,
             isMobile: viewport.isMobile ?? false,
@@ -551,7 +549,7 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
           });
           if (viewport.textScale) {
             // Before the app's scripts run; <html> may not exist yet when init scripts start.
-            await context.addInitScript((scale) => {
+            await ctx.addInitScript((scale) => {
               const apply = () => {
                 const root = document.documentElement;
                 if (new URLSearchParams(location.search).get("platform") === "ios") {
@@ -565,60 +563,69 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
               else document.addEventListener("readystatechange", apply, { once: true });
             }, viewport.textScale);
           }
+          return ctx;
+        };
+        // WebKit stops loading after about 65 pages per browser. Recycle every
+        // 40 screens within each theme to stay below that limit.
+        for (let start = 0; start < screens.length; start += 40) {
+          let context = await openViewportContext();
+          const contextsToClose: BrowserContext[] = [context];
           try {
             for (const screen of screens.slice(start, start + 40)) {
               if (!screenFitsViewport(screen, viewport)) continue;
-              const page = await context.newPage();
-              const errors: string[] = [];
-              const requests = trackInFlightRequestUrls(page);
-              const expectedRecorderStopError = [
-                "capture-recording-minimised-error",
-                "capture-stopped-minimised-error",
-              ].includes(screen.id);
-              let expectedRecorderStopErrors = 0;
-              page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
-              page.on("console", (message) => {
-                if (message.type() === "error") {
-                  const text = message.text();
-                  if (
-                    expectedRecorderStopError &&
-                    text.startsWith("[Recorder]") &&
-                    text.includes("The recorder could not stop")
-                  ) {
-                    expectedRecorderStopErrors += 1;
-                  } else if (!ignoredConsoleError(message)) {
-                    const url = message.location().url;
-                    errors.push(`console.error: ${text}${url ? ` (${url})` : ""}`);
+              const runScreenCapture = async (activeContext: BrowserContext) => {
+                const page = await withTimeout(activeContext.newPage(), 15_000, `${screen.id} newPage`);
+                const errors: string[] = [];
+                const requests = trackInFlightRequestUrls(page);
+                const expectedRecorderStopError = [
+                  "capture-recording-minimised-error",
+                  "capture-stopped-minimised-error",
+                ].includes(screen.id);
+                let expectedRecorderStopErrors = 0;
+                let readyWhenMatched: boolean;
+                page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+                page.on("console", (message) => {
+                  if (message.type() === "error") {
+                    const text = message.text();
+                    if (
+                      expectedRecorderStopError &&
+                      text.startsWith("[Recorder]") &&
+                      text.includes("The recorder could not stop")
+                    ) {
+                      expectedRecorderStopErrors += 1;
+                    } else if (!ignoredConsoleError(message)) {
+                      const url = message.location().url;
+                      errors.push(`console.error: ${text}${url ? ` (${url})` : ""}`);
+                    }
                   }
-                }
-              });
-              try {
-                await page.goto(`http://127.0.0.1:${server.port}/?screen=${screen.id}&theme=${theme}&platform=${screen.platform ?? "web"}&freeze=1`);
-                const readyWhenMatched = await waitForScreenReady(page, {
-                  screenId: screen.id,
-                  viewportId: viewport.id,
-                  theme,
-                  pageErrors: errors,
-                  inFlightRequestUrls: requests.urls,
                 });
-                if (!readyWhenMatched) {
-                  readinessCapHits.push({ screen: screen.id, viewport: viewport.id, theme });
-                  console.warn(`exo-ui: readiness cap hit: ${screen.id} at ${viewport.id}/${theme} (readyWhen unmatched; captured anyway)`);
+                try {
+                  await page.goto(`http://127.0.0.1:${server.port}/?screen=${screen.id}&theme=${theme}&platform=${screen.platform ?? "web"}&freeze=1`, { timeout: 30_000 });
+                  readyWhenMatched = await waitForScreenReady(page, {
+                    screenId: screen.id,
+                    viewportId: viewport.id,
+                    theme,
+                    pageErrors: errors,
+                    inFlightRequestUrls: requests.urls,
+                  });
+                } finally {
+                  requests.dispose();
                 }
-              } finally {
-                requests.dispose();
-              }
-              const allow = allowlist.filter((entry) => entry.screen === screen.id).map(({ selector, check }) => ({ selector, check }));
-              const findings: Finding[] = await page.evaluate(inspectPage, {
-                layout: screen.layout,
-                touch: viewport.hasTouch ?? false,
-                zoom: viewport.zoom ?? false,
-                displayTitle: screen.displayTitle ?? false,
-                largeText: (viewport.textScale ?? 1) >= 2,
-                normalCaptureRow: ["phone", "phone-small", "phone-360"].includes(viewport.id),
-                routeMode: screen.id === "capture-notetaker-route" ? (viewport.textScale && viewport.width <= 400 ? "stacked" : "horizontal") : null,
-                allow,
-              });
+                const allow = allowlist.filter((entry) => entry.screen === screen.id).map(({ selector, check }) => ({ selector, check }));
+                const findings: Finding[] = await withTimeout(
+                  page.evaluate(inspectPage, {
+                    layout: screen.layout,
+                    touch: viewport.hasTouch ?? false,
+                    zoom: viewport.zoom ?? false,
+                    displayTitle: screen.displayTitle ?? false,
+                    largeText: (viewport.textScale ?? 1) >= 2,
+                    normalCaptureRow: ["phone", "phone-small", "phone-360"].includes(viewport.id),
+                    routeMode: screen.id === "capture-notetaker-route" ? (viewport.textScale && viewport.width <= 400 ? "stacked" : "horizontal") : null,
+                    allow,
+                  }),
+                  30_000,
+                  `${screen.id} inspectPage`,
+                );
               if (screen.id === "shell-settings-agent-access") {
                 const anchor = await page.evaluate(() => {
                   const card = document.getElementById("agent-access");
@@ -830,17 +837,42 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
               }
               for (const error of errors) findings.push({ check: "errors", detail: error });
 
-              const file = `${screen.id}__${viewport.id}__${theme}.png`;
-              await page.screenshot({ path: `${outDir}${file}`, fullPage: screen.layout === "document" });
-              captures.push({ screen: screen.id, viewport: viewport.id, theme, file, findings });
+                const file = `${screen.id}__${viewport.id}__${theme}.png`;
+                await withTimeout(
+                  page.screenshot({ path: `${outDir}${file}`, fullPage: screen.layout === "document", timeout: 30_000 }),
+                  35_000,
+                  `${screen.id} screenshot`,
+                );
+                await withTimeout(page.close(), 10_000, `${screen.id} close`).catch((caught) => {
+                  console.warn(`exo-ui: page close stalled after capturing ${screen.id} at ${viewport.id}/${theme}:`, caught);
+                });
+                return { file, findings, readyWhenMatched };
+              };
 
-              for (const finding of findings) {
-                failures.push(`${file}: ${finding.check}${finding.element ? ` ${finding.element}` : ""} (${finding.detail})`);
+              let captured;
+              try {
+                captured = await runScreenCapture(context);
+              } catch (firstError) {
+                console.warn(`exo-ui: retrying ${screen.id} at ${viewport.id}/${theme} in a fresh browser after stall:`, firstError);
+                context = await openViewportContext();
+                contextsToClose.push(context);
+                captured = await runScreenCapture(context);
               }
-              await page.close();
+              if (!captured.readyWhenMatched) {
+                readinessCapHits.push({ screen: screen.id, viewport: viewport.id, theme });
+                console.warn(`exo-ui: readiness cap hit: ${screen.id} at ${viewport.id}/${theme} (readyWhen unmatched; captured anyway)`);
+              }
+              captures.push({ screen: screen.id, viewport: viewport.id, theme, file: captured.file, findings: captured.findings });
+              for (const finding of captured.findings) {
+                failures.push(`${captured.file}: ${finding.check}${finding.element ? ` ${finding.element}` : ""} (${finding.detail})`);
+              }
             }
           } finally {
-            await context.close();
+            for (const ctx of contextsToClose) {
+              await withTimeout(ctx.close(), 10_000, "context close").catch((caught) => {
+                console.warn("exo-ui: context close failed or timed out:", caught);
+              });
+            }
           }
         }
         expect(failures).toEqual([]);

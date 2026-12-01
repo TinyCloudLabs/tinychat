@@ -63,14 +63,14 @@ export function joinScopes(scopes: readonly ScopeId[]): string {
 }
 
 export const askTitle = (app: string) => `${app} needs more access`;
-export const askBody = (app: string, scope: string) => `${app} wants access to ${scope}. You approve it in OpenKey.`;
 export const ASK_CONTINUE = "Continue in OpenKey";
-export const ASK_NOT_NOW = "Not now";
+export const askPopupBlocked = (app: string) =>
+  `Your browser blocked the OpenKey window for ${app}. Select ${ASK_CONTINUE} to try again.`;
 export const askDeclined = (app: string) => `${app} can't do this without that access.`;
-/** The phone app can't ask OpenKey for more (its session never signs); web One offers "Continue in OpenKey" for the same ask. */
+/** The phone app can't ask OpenKey for more (its session never signs); web One opens OpenKey for the same request. */
 export const askNotInApp = (app: string) => `${app} needs more access. To allow it, open ${app} in One on the web.`;
 
-/** Why a step-up added nothing: "Not now", OpenKey's own outcome, or another account picked in OpenKey. */
+/** Why a step-up added nothing: declined, OpenKey's own outcome, or another account picked in OpenKey. */
 export type StepUpFailure = OpenKeyFailure | { kind: "declined" } | { kind: "wrong-account" };
 
 /**

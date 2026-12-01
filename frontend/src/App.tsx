@@ -34,12 +34,12 @@ import {
   offeredChatModelContextTokens,
 } from "@tinyboilerplate/core";
 import { desktopSignInWithRenewal, renewalRestoreFor, webSignInRenewal } from "./lib/renewalReceipt";
-import { withConnectorDecryptGrants } from "./lib/connectors/encryptionGrant";
-import { homeFeaturesToRequest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
+import { baseSignInManifest, homeFeaturesToRequest, webRestoreManifest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
 import { rememberExistingWebConnectors } from "./lib/rememberWebConnectors";
 import { reauthorizeHome } from "./lib/homeReauthorize";
 import { homeWorkBusyNow, useInFlightWork, type InFlightWork } from "./lib/inFlightWork";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState, type FeatureAccessOutcome, type RequestFeatureAccess } from "./shell/homeFeatureAccess";
+import { LegacyConnectorKeys } from "./shell/LegacyConnectorKeys";
 import { deferOriginMove } from "./lib/originMove";
 import { enableWebCaptureEngine } from "./lib/voiceNotes/web/registerWebEngine";
 import { replicationConfigPatch, startReplicationFill, stopReplicationFill } from "./lib/replication/replicationClient";
@@ -97,6 +97,7 @@ import { bindNativeShares } from "./lib/nativeShares/receivedShares";
 import { isShareLinkPath } from "./lib/nativeShares/link";
 import { ShareLinkSurface } from "./capture/share/ShareLinkSurface";
 import { historyPrefetch } from "./lib/historyPrefetch";
+import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
 import { noteScreen } from "./lib/localFirst/requestLanes";
 import {
   createBillingClient,
@@ -178,9 +179,7 @@ import { clearVaultSecretCache } from "./lib/connectors/connectorSecrets";
 import { isSignInCancelled, UserFacingError } from "./lib/authErrors";
 import { signOutOpenKeySession } from "./lib/openkeySignOut";
 import { registryPublishConfig } from "./lib/registryConsent/config";
-import { startSignOutClosingRegistryConsent, cancelPendingRegistryConsent } from "./lib/registryConsent/broker";
-import { runFinishSetupIntent, runSignInRegistryPublish } from "./lib/registryConsent/intent";
-import { RegistryConsentDialog } from "./shell/RegistryConsentDialog";
+import { FinishSetupLinkHost } from "./shell/FinishSetupNotice";
 import { clearSessionAfterHandoff, registerSessionSignedOutHook } from "./lib/sessionSignedOut";
 import {
   describeAuthFailure, isNativeOpenKeySession, isNativeOpenKeySignIn, isNativeStorageError, logNativeOpenKeyError,
@@ -491,8 +490,7 @@ export function App() {
     // The Home features flag stays: it holds no secrets and lets the next sign-in ask for those sets.
     if (tcw) {
       const cleanup = () => { try { tcw.cleanup(); } catch { /* Continue local cleanup. */ } };
-      // The SDK's sign-out starts first, then the registry consent closes (answered false): see broker.ts.
-      const localSignOut = startSignOutClosingRegistryConsent(() => signOutReplicaAware(tcw));
+      const localSignOut = signOutReplicaAware(tcw);
       // Binding paused: this client never bound the saved copy, so its signOut cannot erase it. Erase it
       // now instead of at the next page load (replicationOffPurge.ts); a failure warns like a bound
       // sign-out's and leaves the retry markers for the next load.
@@ -512,8 +510,6 @@ export function App() {
           setError(WEB_SIGN_OUT_RECOVERY_WARNING);
         })
         .finally(cleanup);
-    } else {
-      cancelPendingRegistryConsent();
     }
     selectionControllerRef.current = null;
     memoryRef.current = null;
@@ -573,6 +569,8 @@ export function App() {
   const billingRef = useRef<BillingClient>(
     createBillingClient(BACKEND_URL, sessionStoreRef.current),
   );
+  // TC-4461: Home's notice for a failed calendar recording reads the same status as Settings.
+  const calendarRef = useRef(createCalendarAutojoinClient(BACKEND_URL, sessionStoreRef.current));
   const [billingConfig, setBillingConfig] = useState<BillingConfig | null>(null);
   const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
   // A1 — refs mirror the config-fetch policy inputs so the trigger callbacks
@@ -856,8 +854,8 @@ export function App() {
             includeAccountRegistryPermissions: false,
             tinycloudHosts: TINYCLOUD_HOSTS,
             uiPlatform: sdkUiPlatform(),
-            // Restore the base request. Any previously signed connector grants remain in the saved session.
-            manifest: appPlatform() === "web" ? webSignInManifest(manifest, [], storedAddress) : manifest,
+            // Restore with the minimal web base request so older persisted sessions without newer grants still restore.
+            manifest: appPlatform() === "web" ? webRestoreManifest(manifest) : manifest,
             // A restored session needs a signer for `tcw.session()` to exist (Main's history and the transcript
             // writer read it); this one answers the stored account and never signs. Details: TC-3019
             provider: readOnlyAccountProvider(storedAddress),
@@ -1283,11 +1281,11 @@ export function App() {
         ...registryPublishConfig(),
         tinycloudHosts: TINYCLOUD_HOSTS,
         uiPlatform: sdkUiPlatform(),
-        // The web asks for connector secrets and the decrypt grant only once this device has used Connectors (opening
-        // it asks in place otherwise). The desktop app signs in with them; the phone app signs in above, natively.
+        // Web and desktop sign in with one consolidated approval covering Connectors' exact keys, Bot History's single
+        // named key, encryption network creation, and Canvas SQL (no whole-network decrypt).
         manifest: platform === "web"
           ? webSignInManifest(manifest, readHomeFeatures(browserRevisionStore(), connectedAddress), connectedAddress)
-          : withConnectorDecryptGrants(manifest, connectedAddress),
+          : baseSignInManifest(manifest, connectedAddress),
         // The dev WebView runs at localhost:5186, whose port the SDK signs into
         // SIWE's domain. Production accepts the fixed Tauri hostname instead.
         ...(import.meta.env.DEV && "__TAURI_INTERNALS__" in globalThis ? { domain: "localhost" } : {}),
@@ -1345,8 +1343,6 @@ export function App() {
       setSpaceId(signedTcw.spaceId ?? null);
       void ensureTranscriptWriterDelegation({ tcw: signedTcw, backendUrl: BACKEND_URL, sessionStore: sessionStoreRef.current });
       setState("ready");
-      // TinyChat signs in with autoBootstrapAccount off, so the SDK does not publish at sign-in on its own: ask it here.
-      void runSignInRegistryPublish(signedTcw, { location: window.location, history: window.history });
     } catch (caught) {
       if (isSignInCancelled(caught)) {
         setError(null);
@@ -1536,12 +1532,8 @@ export function App() {
 
   const navigate = useNavigate();
   const location = useLocation();
-  // A signed-in page opened (or navigated, by the Home card) to ?finish-setup=registry removes the query, then asks to
-  // publish. Inert while the consent is off.
-  useEffect(() => {
-    if (state !== "ready" || !tcw) return;
-    void runFinishSetupIntent(tcw, { location: window.location, history: window.history });
-  }, [state, tcw, location.search]);
+  // A signed-in page opened (or navigated, by the Home card) to ?finish-setup=registry is handled by FinishSetupLinkHost,
+  // mounted below. TinyChat signs in with autoBootstrapAccount off, so nothing else asks.
   // The recorder's Open: the Library, then the note just saved.
   const openSavedNote = useOpenSavedNote(tcw);
   const showRecordingNote = useShowRecordingNote();
@@ -1775,12 +1767,15 @@ export function App() {
                   />
                 }
               />}
-              connectors={LOCAL_VALIDATION ? null : <HomeFeatureGate feature="connectors"><ConnectorsPage
-                tcw={tcw}
-                backendUrl={BACKEND_URL}
-                sessionStore={sessionStoreRef.current}
-              /></HomeFeatureGate>}
-              feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} onReconnect={authAction} />}
+              connectors={LOCAL_VALIDATION ? null : <HomeFeatureGate feature="connectors">
+                {tcw && address ? <LegacyConnectorKeys tcw={tcw} address={address} /> : null}
+                <ConnectorsPage
+                  tcw={tcw}
+                  backendUrl={BACKEND_URL}
+                  sessionStore={sessionStoreRef.current}
+                />
+              </HomeFeatureGate>}
+              feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} onReconnect={authAction} calendar={calendarRef.current} />}
               apps={LOCAL_VALIDATION ? null : ONE_ADD_APP_ENABLED && screen.id === "addApp"
                 ? <AddAppPage />
                 : ONE_NAV_ENABLED && screen.appId
@@ -1848,7 +1843,6 @@ export function App() {
           <ReportBugHost tcw={isReady ? tcw : null} screenId={screen.id} sensitive={isSensitiveScreen(screen, location.pathname, shareToken)} />
         </Suspense>
       )}
-      <RegistryConsentDialog />
       {captureFailClosed && <div role="alert" className="fixed inset-x-4 bottom-4 z-[60] rounded-xl border bg-card p-4 shadow-lg">
         Recordings are being kept unassigned until TinyCloud One can update this phone.
         <button type="button" className="ml-3 underline" onClick={() => void signOut()}>Retry</button>
@@ -1883,6 +1877,7 @@ export function App() {
         />
       )}
       <StorageFullDialog open={storageDialogOpen} onOpenChange={setStorageDialogOpen} paywallEnabled={paywallEnabled} />
+      <FinishSetupLinkHost tcw={tcw} ready={state === "ready"} searchKey={location.search} />
       <PendingVoiceNoteSignOutDialog
         open={pendingVoiceNoteSignOut !== null}
         count={pendingVoiceNoteSignOut?.count ?? 0}

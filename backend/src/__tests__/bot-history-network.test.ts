@@ -2,7 +2,6 @@
 import express from "express";
 import { webSignInManifest } from "../../../frontend/src/lib/homeFeatures";
 import { WEB_APP_MANIFEST } from "../../../frontend/src/lib/webSignInPrefetch";
-import { botHistoryOwnerPermissions } from "../../../frontend/src/bots/historyAuthorization";
 import { once } from "node:events";
 import type { SandboxLauncher } from "../../../bots/src/bot";
 import { createBotsRouter } from "../routes/bots";
@@ -40,18 +39,19 @@ test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt 
   const root = mkdtempSync(join(tmpdir(), "history-network-"));
   try {
     await owner.signIn(); await owner.hostOwnedSpace("applications");
-    // The exact browser-composed, no-Connectors session starts without decrypt/create.
-    const ownerPermissions = botHistoryOwnerPermissions(address);
-    expect(owner.getVerifiedSessionCapabilities().some(entry => entry.service === "tinycloud.encryption")).toBe(false);
+    // The browser-composed sign-in session covers bot-history + network.create + exact connector keys, never whole-network decrypt.
+    const assertBaseEncryptionCaps = (client: TinyCloudNode) => {
+      const enc = client.getVerifiedSessionCapabilities().filter(entry => entry.service === "tinycloud.encryption");
+      const networkActions = enc.filter(entry => entry.path === network).flatMap(entry => entry.actions);
+      expect(networkActions).toEqual(["tinycloud.encryption/network.create"]);
+      const historyActions = enc.filter(entry => entry.path === keyUrn).flatMap(entry => entry.actions).sort();
+      expect(historyActions).toEqual(["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"]);
+      // Every other encryption entry must be an exact /secrets/ named key (never whole-network decrypt).
+      expect(enc.every(entry => entry.path === network || entry.path.startsWith(`${network}/secrets/`))).toBe(true);
+    };
+    assertBaseEncryptionCaps(owner);
     const approve = async (client: TinyCloudNode) => {
-      const grants = await client.grantRuntimePermissions(ownerPermissions, { expiry: 3_600_000,
-        signMessage: message => privateKeyToAccount(ownerKey).signMessage({ message }) });
-      expect(grants.length).toBeGreaterThan(0);
-      expect(client.getEffectiveRuntimePermissionEntries().filter(entry => entry.service === "tinycloud.encryption")).toEqual([{ service: "tinycloud.encryption", path: keyUrn, actions: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"] }]);
       if (!(await client.getEncryptionNetwork(network))) {
-        await client.grantRuntimePermissions([{
-          service: "tinycloud.encryption", path: network, skipPrefix: true, actions: ["network.create"],
-        }], { expiry: 3_600_000, signMessage: message => privateKeyToAccount(ownerKey).signMessage({ message }) });
         await client.ensureEncryptionNetwork();
       }
       const desc = await client.keys.ensureKey(BOT_HISTORY_KEY_PATH, { networkId: network });
@@ -110,7 +110,9 @@ test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt 
     expect((envelope as { v?: number; keyPath?: string })).toMatchObject({ v: 2, keyPath: BOT_HISTORY_KEY_PATH });
     await expect(backend.keys.decrypt(envelope)).rejects.toThrow();
     const opened = await owner.keys.decrypt(envelope);
-    expect(JSON.parse(new TextDecoder().decode(opened))).toEqual(batch);
+    const { ctx, ...record } = JSON.parse(new TextDecoder().decode(opened));
+    expect(record).toEqual(batch);
+    expect(ctx).toMatchObject({ v: 1, bot: "main", generation: batch.generation, seq: batch.seq, challenge: batch.challenge, path });
     // Create-only is a real node precondition, not just random ID uniqueness.
     const overwrite = await access.kv.put(path, { overwritten: true }, { prefix: "", ifNoneMatch: "*" });
     expect(overwrite.ok).toBe(false);
@@ -119,12 +121,14 @@ test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt 
     await owner.signOut();
     const rotated = new TinyCloudNode(ownerConfig);
     await rotated.signIn();
-    expect(rotated.getVerifiedSessionCapabilities().some(entry => entry.service === "tinycloud.encryption")).toBe(false);
+    assertBaseEncryptionCaps(rotated);
     await writer.acceptKeyDescriptor(address, await approve(rotated));
     expect(rotated.session!.verificationMethod).not.toBe(oldSession);
     await grantFrom(rotated);
     const reopened = await rotated.keys.decrypt(envelope);
-    expect(JSON.parse(new TextDecoder().decode(reopened))).toEqual(batch);
+    const { ctx: reopenedCtx, ...reopenedRecord } = JSON.parse(new TextDecoder().decode(reopened));
+    expect(reopenedRecord).toEqual(batch);
+    expect(reopenedCtx).toEqual(ctx);
     // Public backend message route -> supervisor journal -> real owner TinyCloud -> verified retention barrier.
     const listeners = new Set<(frame: Frame) => void>();
     const exited = Promise.withResolvers<void>();

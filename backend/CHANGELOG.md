@@ -1,5 +1,65 @@
 # @tinychat/backend
 
+## 0.14.11
+
+### Patch Changes
+
+- 4d1bea2: Each TrustBot read attempt that settles ships one log line with its area, tool, outcome and the account pseudonym, and so does an attempt whose audit write fails and is refused. Every value comes from a closed list. The owner id, arguments, content and error text are never shipped.
+
+  Details: TC-4423
+
+## 0.14.11-beta.0
+
+### Patch Changes
+
+- 4d1bea2: Each TrustBot read attempt that settles ships one log line with its area, tool, outcome and the account pseudonym, and so does an attempt whose audit write fails and is refused. Every value comes from a closed list. The owner id, arguments, content and error text are never shipped.
+
+  Details: TC-4423
+
+## 0.14.10
+
+### Patch Changes
+
+- 948ed01: A calendar auto-join recording that ends failed keeps the transcription service's error code on its record as one of a closed list of values; any other value is recorded as other and the service's message text is never kept. The decision log line for a failed recording carries that code. The Settings notetaker section shows the specific reason in plain words, such as the notetaker not being admitted from the waiting room in time or being removed from the meeting.
+
+  Details: TC-4461
+
+## 0.14.10-beta.0
+
+### Patch Changes
+
+- 948ed01: A calendar auto-join recording that ends failed keeps the transcription service's error code on its record as one of a closed list of values; any other value is recorded as other and the service's message text is never kept. The decision log line for a failed recording carries that code. The Settings notetaker section shows the specific reason in plain words, such as the notetaker not being admitted from the waiting room in time or being removed from the meeting.
+
+  Details: TC-4461
+
+## 0.14.9
+
+### Patch Changes
+
+- cf12c92: TinyChat uses the published TinyCloud SDK release 3.16.0 (web-sdk 3.16.0, node-sdk 3.16.0, web-sdk-wasm 1.8.0). Publishing an account's registry record follows the SDK: the wallet or OpenKey signature prompt is the consent, and the SDK publishes only from TinyCloud One and Home. Anywhere else the owner is sent to TinyCloud One to finish setup. The Home card for this step reads "Let your apps find your space" and has a Publish button. It stays hidden for that account on that device once the record is published, and a refused signature or an unavailable service leaves it showing. The desktop app does not show it. Sign-in does not publish the record on its own.
+
+## 0.14.9-beta.0
+
+### Patch Changes
+
+- cf12c92: TinyChat uses the published TinyCloud SDK release 3.16.0 (web-sdk 3.16.0, node-sdk 3.16.0, web-sdk-wasm 1.8.0). Publishing an account's registry record follows the SDK: the wallet or OpenKey signature prompt is the consent, and the SDK publishes only from TinyCloud One and Home. Anywhere else the owner is sent to TinyCloud One to finish setup. The Home card for this step reads "Let your apps find your space" and has a Publish button. It stays hidden for that account on that device once the record is published, and a refused signature or an unavailable service leaves it showing. The desktop app does not show it. Sign-in does not publish the record on its own.
+
+## 0.14.8
+
+### Patch Changes
+
+- 5355ad3: Allow TrustBot to propose and deliver an exact owner-approved message to one or more admitted bots after reading private data. Approval remains bound to the owner, recipients and message and can be used only once; unapproved exports remain held.
+
+  Keep the backend's reply deadline longer than the bot's configured turn budget. Distinguish an interrupted connection from an execution timeout so an already-running task is not described as unable to start.
+
+## 0.14.8-beta.0
+
+### Patch Changes
+
+- 5355ad3: Allow TrustBot to propose and deliver an exact owner-approved message to one or more admitted bots after reading private data. Approval remains bound to the owner, recipients and message and can be used only once; unapproved exports remain held.
+
+  Keep the backend's reply deadline longer than the bot's configured turn budget. Distinguish an interrupted connection from an execution timeout so an already-running task is not described as unable to start.
+
 ## 0.14.7
 
 ### Patch Changes

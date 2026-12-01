@@ -42,14 +42,14 @@ function setup(pending: string = PRIOR) {
   return { state, client };
 }
 
-test("confirmed revoke clears the replaced grant, but a refused revoke keeps it pending", async () => {
+test("confirmed revoke clears the replaced grant, a refused revoke keeps it pending, and the next sign-in tries it once", async () => {
   const { state, client } = setup();
   const tcw = client();
   state.nodeOk = false;
   expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
   expect(state.pending).toBe(PRIOR);
   state.nodeOk = true;
-  expect(await ensureTrustBotReadGrant(tcw)).toBe(true);
+  expect(await ensureTrustBotReadGrant(client())).toBe(true);
   expect(state.pending).toBeNull();
 });
 

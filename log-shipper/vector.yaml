@@ -181,6 +181,8 @@ transforms:
             out.start = start
             tenant_hash = string(j.tenant_hash) ?? ""
             if match(tenant_hash, r'^[0-9a-f]{12}$') { out.tenant_hash = tenant_hash }
+            failure_code = string(j.code) ?? ""
+            if reason == "failed" && includes(["invalid_meeting_url", "unsupported_platform", "meeting_not_found", "meeting_join_failed", "waiting_room_timeout", "bot_removed", "meeting_ended", "capture_failed", "transcription_failed", "provider_timeout", "provider_unavailable", "capacity_exhausted", "internal_error", "other"], failure_code) { out.code = failure_code }
           }
         } else if name == "calendar_autojoin_connection" {
           state = string(j.state) ?? ""
@@ -189,6 +191,17 @@ transforms:
           if code != "" && !includes(["needs_reconnect", "calendar_scan_failed", "scan_incomplete", "calendar_transport", "calendar_rate_limited", "calendar_unauthorized", "calendar_access_denied", "calendar_unavailable", "calendar_invalid_response", "unknown"], code) { abort }
           out = {"svc": "backend", "event": name, "component": "calendar-autojoin", "level": "info", "ts": ts, "state": state}
           if code != "" { out.code = code }
+          tenant_hash = string(j.tenant_hash) ?? ""
+          if match(tenant_hash, r'^[0-9a-f]{12}$') { out.tenant_hash = tenant_hash }
+        } else if name == "trustbot_read_settled" {
+          # TC-4423: one line per settled owner-read attempt. Closed lists only; no owner id, argument, content, timing or error text is a field.
+          read_area = string(j.read_area) ?? ""
+          if !includes(["meetings", "feed_chats", "other"], read_area) { abort }
+          read_tool = string(j.read_tool) ?? ""
+          if !includes(["tinycloud_find_meetings", "tinycloud_read_meeting", "tinycloud_search_transcripts", "tinycloud_list_meeting_actions", "list_feed_cards", "read_card", "list_chats", "read_chat", "other"], read_tool) { abort }
+          read_outcome = string(j.read_outcome) ?? ""
+          if !includes(["ok", "off", "no_grant", "not_owner", "expired", "revoked", "budget", "busy", "not_found", "unavailable", "error", "other"], read_outcome) { abort }
+          out = {"svc": "backend", "event": name, "level": "info", "ts": ts, "read_area": read_area, "read_tool": read_tool, "read_outcome": read_outcome}
           tenant_hash = string(j.tenant_hash) ?? ""
           if match(tenant_hash, r'^[0-9a-f]{12}$') { out.tenant_hash = tenant_hash }
         } else if name == "assemblyai_provider_blocked" {
@@ -366,6 +379,7 @@ transforms:
       calendar_invite: '.event == "calendar_autojoin_decision" && (.reason == "not_accepted" || .reason == "event_ineligible")'
       calendar_scan: '.event == "calendar_autojoin_scan"'
       calendar_state: '.event == "calendar_autojoin_connection" || .event == "calendar_autojoin_tick"'
+      trustbot_read: '.event == "trustbot_read_settled"'
   lane_cap:
     type: throttle
     inputs: [diagnostic_split.lane]
@@ -396,6 +410,11 @@ transforms:
     inputs: [diagnostic_split.calendar_state]
     threshold: 30
     window_secs: 60
+  trustbot_read_cap:
+    type: throttle
+    inputs: [diagnostic_split.trustbot_read]
+    threshold: 120
+    window_secs: 60
   other_cap:
     type: throttle
     inputs: [diagnostic_split._unmatched]
@@ -414,7 +433,8 @@ transforms:
       due = calendar && .phase == "due_timer"
       lag = calendar && .phase == "dispatch_lag_status"
       typed_calendar = includes(["calendar_autojoin_tick", "calendar_autojoin_scan", "calendar_autojoin_decision", "calendar_autojoin_connection"], .event)
-      other = !(slow || timeout || tick || tenant || due || lag || typed_calendar)
+      typed_read = .event == "trustbot_read_settled"
+      other = !(slow || timeout || tick || tenant || due || lag || typed_calendar || typed_read)
       slow_count = if slow { 1 } else { 0 }
       timeout_count = if timeout { 1 } else { 0 }
       tick_count = if tick { 1 } else { 0 }
@@ -466,7 +486,7 @@ transforms:
 sinks:
   betterstack:
     type: http
-    inputs: [request_problem_cap, request_routine_cap, request_chat_cap, budget_preflight_cap, turn_settled_cap, lane_cap, calendar_cap, calendar_decision_cap, calendar_invite_cap, calendar_scan_cap, calendar_state_cap, other_cap, diagnostic_summary_cap]
+    inputs: [request_problem_cap, request_routine_cap, request_chat_cap, budget_preflight_cap, turn_settled_cap, lane_cap, calendar_cap, calendar_decision_cap, calendar_invite_cap, calendar_scan_cap, calendar_state_cap, trustbot_read_cap, other_cap, diagnostic_summary_cap]
     method: post
     uri: "https://s2795438.us-west-2a.betterstackdata.com/"
     encoding: { codec: json }

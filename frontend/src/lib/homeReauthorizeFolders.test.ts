@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ISessionStorage, PermissionEntry, PersistedSessionData, TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { ISessionStorage, Manifest, PermissionEntry, PersistedSessionData, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { reauthorizeHome, type HomeReauthorizeDeps } from "./homeReauthorize";
 import { connectorKeyDecryptGrants, encryptionDecryptGrant } from "./connectors/encryptionGrant";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
@@ -9,12 +9,16 @@ const OLD = { tag: "old session" } as unknown as PersistedSessionData;
 const NEW = { tag: "new session" } as unknown as PersistedSessionData;
 const MASTER_PATH = encryptionDecryptGrant(ADDRESS).path;
 const FOLDER_PATHS = connectorKeyDecryptGrants(ADDRESS).map((grant) => grant.path);
+const MANIFEST_WITH_MASTER: Manifest = {
+  ...WEB_APP_MANIFEST,
+  permissions: [...(WEB_APP_MANIFEST.permissions ?? []), encryptionDecryptGrant(ADDRESS)],
+};
 
 const isMaster = (entry: PermissionEntry) => entry.service === "tinycloud.encryption" && entry.path === MASTER_PATH;
 const isFolder = (entry: PermissionEntry) => entry.service === "tinycloud.encryption" && FOLDER_PATHS.includes(entry.path);
 
 /** An OpenKey approval whose signed approval lacks every entry `missing` picks: hasPermissions is true only when all asked about are covered. */
-function approvedWithout(missing: (entry: PermissionEntry) => boolean) {
+function approvedWithout(missing: (entry: PermissionEntry) => boolean, manifest: Manifest = WEB_APP_MANIFEST) {
   const records = new Map<string, PersistedSessionData>([[ADDRESS, OLD]]);
   const storage: ISessionStorage = {
     save: async (address, data) => { records.set(address, data); },
@@ -27,7 +31,7 @@ function approvedWithout(missing: (entry: PermissionEntry) => boolean) {
   const deps: HomeReauthorizeDeps = {
     connect: async () => ({ address: ADDRESS, openkey: { tag: "openkey" }, web3Provider: { request: async () => null } }),
     prefetch: {
-      manifest: async () => WEB_APP_MANIFEST,
+      manifest: async () => manifest,
       nonceForSigning: async () => "nonce-1",
       guardSigning: (provider) => provider,
       complete: () => { calls.completed += 1; },
@@ -61,13 +65,13 @@ test("one folder turned down names the folders", async () => {
 });
 
 test("the master decrypt grant turned down with the folders allowed stays the unlock outcome", async () => {
-  const { deps, records } = approvedWithout(isMaster);
+  const { deps, records } = approvedWithout(isMaster, MANIFEST_WITH_MASTER);
   expect((await reauthorizeHome(deps, input)).outcome).toBe("partial");
   expect(records.get(ADDRESS)).toBe(OLD);
 });
 
 test("both turned down is its own outcome", async () => {
-  const { deps, records } = approvedWithout((entry) => isMaster(entry) || isFolder(entry));
+  const { deps, records } = approvedWithout((entry) => isMaster(entry) || isFolder(entry), MANIFEST_WITH_MASTER);
   expect((await reauthorizeHome(deps, input)).outcome).toBe("partial-both");
   expect(records.get(ADDRESS)).toBe(OLD);
 });

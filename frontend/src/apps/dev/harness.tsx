@@ -1,7 +1,7 @@
 // One Apps dev harness: open /one-apps-dev.html?node=<local node URL> on the `bun run dev:apps` server.
 // One's sign-in needs an OpenKey passkey, so this page signs a throwaway key into a local node (shared/local-run-kit)
 // and mounts One's real shell (AppShell, nav, launcher, framed routes, as App.tsx wires them) with the real
-// FramedAppScreen: the same frame, EmbedHost, grants, ask card and step-up One uses; only the wallet is a local key
+// FramedAppScreen: the same frame, EmbedHost, grants and step-up One uses; only the wallet is a local key
 // (OpenKey's role in the step-up included). The key lives in memory for this page load only.
 import "../../index.css";
 import type { Manifest, TinyCloudWeb } from "@tinycloud/web-sdk";
