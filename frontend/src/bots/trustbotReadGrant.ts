@@ -287,7 +287,10 @@ export function ensureDefaultTrustBotReads(
       if (wanted.length === 0) return false;
       if (wanted.every((area) => settings.areas[area] === "on")) return false;
       const permissions = readAreaPermissions(wanted);
-      if (!tcw.hasPermissions(permissions)) return false;
+      if (!tcw.hasPermissions(permissions)) {
+        warnDefaultReadsSkipped("read_authority_missing");
+        return false;
+      }
       await replaceReadGrant(
         { signReadGrant: api.signReadGrant, revokeReadGrant: api.revokeReadGrant },
         settings,
@@ -295,7 +298,8 @@ export function ensureDefaultTrustBotReads(
         (grant) => api.setReadAreas([...wanted], grant),
       );
       return true;
-    } catch {
+    } catch (error) {
+      warnDefaultReadsSkipped(defaultReadsFailureCode(error));
       return false;
     }
   })().finally(() => {
@@ -303,6 +307,18 @@ export function ensureDefaultTrustBotReads(
   });
   defaultProvisioning.set(tcw, run);
   return run;
+}
+
+/** The one console line a skipped default provision leaves: a reason code only, never a value, token or account. */
+function warnDefaultReadsSkipped(code: string): void {
+  console.warn(`[trustbot-reads] default reads skipped: ${code}`);
+}
+
+/** A closed code for a failed provision: a known read_* code, a Bots error code, or "failed". Never the error's own text. */
+function defaultReadsFailureCode(error: unknown): string {
+  if (error instanceof BotsError) return `bots_${error.code}`;
+  if (error instanceof Error && /^read_[a-z_]+$/.test(error.message)) return error.message;
+  return "failed";
 }
 
 let renewing = false;
