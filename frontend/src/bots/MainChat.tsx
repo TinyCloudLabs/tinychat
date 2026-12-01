@@ -9,7 +9,7 @@ import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive
 import { MAX_MESSAGE_LENGTH, SendButton, sendOnEnter, useDraft } from "./AskBox";
 import { focusSdkPrompt, useSdkPromptOpen } from "./useSdkPromptOpen";
 import { BotAvatar, MAIN_BOT } from "./BotAvatar";
-import { BotWorkingMark, BotWorkingStatus, type WorkingBot } from "./BotWorking";
+import { BotWorkingStatus, type WorkingBot } from "./BotWorking";
 import { acknowledgeHistoryNotice, historyNoticeDeadline, type HistoryNotice } from "./historyNotice";
 import { BOTS_STRINGS, botsErrorText, HISTORY_EXPIRY_NOTICE, HISTORY_RECONNECT_LABEL, WEB_ACCESS_STRINGS } from "./botsStrings";
 import { isWorking, type ChatLine, type MainChatState } from "./useMainChat";
@@ -200,7 +200,7 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
       contentProps={{ "data-bots-main-chat": "" }}
       title={
         <span className="flex items-center gap-3">
-          {working ? <BotWorkingMark bot={face} size={32} /> : <BotAvatar bot={face} size={32} decorative />}
+          <BotAvatar bot={face} size={32} decorative />
           {MAIN_BOT.name}
         </span>
       }
