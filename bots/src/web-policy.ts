@@ -20,6 +20,7 @@ export const OFF: WebPolicy = { mode: "off", hosts: [] };
 export const MAX_HOSTS = 50;
 const MAX_HOST_CHARS = 253;
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+const LOCAL_SUFFIX = /\.(localhost|local|internal|lan|home|home\.arpa|corp|intranet)$/;
 
 export const INVALID_HOSTS = "Use site names like example.com, one per line, up to 50. Shared domains like github.io or co.uk need your own name in front, like you.github.io.";
 
@@ -54,6 +55,7 @@ export function listedHost(input: unknown): string | undefined {
   if (typeof input !== "string") return undefined;
   const host = input.trim().toLowerCase().replace(/\.$/, "");
   if (host.length < 3 || host.length > MAX_HOST_CHARS) return undefined;
+  if (host === "localhost" || LOCAL_SUFFIX.test(host)) return undefined;
   const labels = host.split(".");
   if (labels.length < 2 || !labels.every(label => LABEL.test(label))) return undefined;
   if (/^[0-9]+$/.test(labels[labels.length - 1]!)) return undefined;

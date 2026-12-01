@@ -69,8 +69,8 @@ export const FEED_CHAT_RECORD_KIND: Readonly<Record<FeedChatTool, "feed card" | 
 /** What a refused or failed call says to the model: fixed sentences, never backend or stored text. The daily count and
  * one-at-a-time sentences are shared by every area (meeting-reads.ts READ_LIMIT_ERRORS). */
 export const FEED_CHAT_ERRORS = {
-  off: "Reading the feed and chats is off. The owner can turn it on in this chat.",
-  ended: "Your access to the owner's feed and chats has ended. They can turn it on in this chat under Feed and chats.",
+  off: "Reading the feed and chats is off. Ask the owner in one short sentence to allow feed and chats access so they can tap Allow below your reply.",
+  ended: "Your access to the owner's feed and chats has ended. Ask the owner in one short sentence to renew feed and chats access so they can tap Allow below your reply.",
   not_found: "That card or chat isn't there.",
   unavailable: "The feed and chats can't be read right now.",
 } as const;
