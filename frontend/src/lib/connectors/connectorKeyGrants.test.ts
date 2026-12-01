@@ -58,9 +58,9 @@ describe("withConnectorKeyGrants", () => {
 });
 
 describe("web sign-in", () => {
-  test("asks for the exact keys only once Connectors has been used on this device", () => {
+  test("includes the three exact connector keys and the Bot History key on fresh sign-in", () => {
     const exact = (manifest: Manifest) => (manifest.permissions ?? []).filter((entry) => String(entry.path).includes("/secrets/"));
-    expect(exact(webSignInManifest(baseManifest(), [], LOWER))).toEqual([]);
-    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER))).toHaveLength(3);
+    expect(exact(webSignInManifest(baseManifest(), [], LOWER))).toHaveLength(4);
+    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER))).toHaveLength(4);
   });
 });

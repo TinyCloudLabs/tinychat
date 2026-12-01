@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { composeManifestRequest, resolveManifest, validateManifest, type Manifest } from "@tinycloud/sdk-core";
 import { NodeUserAuthorization } from "@tinycloud/node-sdk";
-import { connectorKeyDecryptGrants, encryptionDecryptGrant } from "./connectors/encryptionGrant";
+import { botHistoryOwnerPermissions } from "../bots/historyAuthorization";
+import { connectorKeyDecryptGrants, connectorNetworkSetupPermission, encryptionDecryptGrant } from "./connectors/encryptionGrant";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 import {
+  baseSignInManifest,
   homeFeatureCoverageEntries,
   homeFeaturesToRequest,
   readHomeFeatures,
   rememberHomeFeature,
   sessionCoversHomeFeature,
+  webRestoreManifest,
   webSignInManifest,
 } from "./homeFeatures";
 
@@ -35,24 +38,43 @@ const signInRawAbilities = (manifest: Manifest) => {
 };
 
 describe("webSignInManifest", () => {
-  test("a fresh sign-in (nothing flagged) has no encryption entry, empty secrets, and asks no secrets KV, decrypt or network.create", () => {
+  const expectedRawAbilities = {
+    [decrypt.path]: ["tinycloud.encryption/network.create"],
+    [`${decrypt.path}/secrets/fireflies_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+    [`${decrypt.path}/secrets/granola_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+    [`${decrypt.path}/secrets/scoped/google-meet/refresh_token`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+    [botHistoryOwnerPermissions(ADDRESS)[0]!.path]: ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"],
+  };
+
+  test("a fresh sign-in includes Connectors exact keys, Bot History key, network.create, and Canvas SQL with zero whole-network decrypt", () => {
     const manifest = webSignInManifest(base, [], ADDRESS);
-    expect(manifest).toEqual({ ...base, secrets: {} });
-    expect(manifest.permissions!.filter((entry) => entry.service === "tinycloud.encryption")).toEqual([]);
+    expect(manifest).toEqual(baseSignInManifest(base, ADDRESS));
+    expect(manifest.permissions).toEqual([
+      ...base.permissions!,
+      ...connectorKeyDecryptGrants(ADDRESS),
+      ...botHistoryOwnerPermissions(ADDRESS),
+      connectorNetworkSetupPermission(ADDRESS),
+    ]);
     const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
-    expect(resources.filter((entry) => entry.space === "secrets")).toEqual([]);
-    expect(resources.filter((entry) => entry.service === "tinycloud.encryption")).toEqual([]);
-    expect(signInRawAbilities(manifest)).toEqual({});
+    expect(resources.filter((entry) => entry.space === "secrets" && entry.service === "tinycloud.kv").map((entry) => entry.path).sort()).toEqual([
+      "vault/secrets/FIREFLIES_API_KEY", "vault/secrets/GRANOLA_API_KEY", "vault/secrets/scoped/google-meet/REFRESH_TOKEN",
+    ]);
+    expect(resources).toContainEqual(expect.objectContaining({ space: "applications", service: "tinycloud.sql", path: "xyz.tinycloud.tinychat/canvas" }));
+    expect(signInRawAbilities(manifest)).toEqual(expectedRawAbilities);
+    expect(signInRawAbilities(manifest)[decrypt.path]).toEqual(["tinycloud.encryption/network.create"]);
   });
 
-  test("Connectors flagged: the base and the exact connector keys, and the SDK asks exactly decrypt and key.create on each key, nothing on the whole network", () => {
+  test("webRestoreManifest keeps the minimal pre-rollout base without secrets or encryption so older sessions still restore", () => {
+    const restore = webRestoreManifest(base);
+    expect(restore).toEqual({ ...base, secrets: {} });
+    expect(restore.permissions!.filter((entry) => entry.service === "tinycloud.encryption")).toEqual([]);
+    expect(signInRawAbilities(restore)).toEqual({});
+  });
+
+  test("Connectors flagged produces the same consolidated single sign-in manifest", () => {
     const manifest = webSignInManifest(base, ["connectors"], ADDRESS);
-    expect(manifest.permissions).toEqual([...base.permissions!, ...connectorKeyDecryptGrants(ADDRESS)]);
-    expect(signInRawAbilities(manifest)).toEqual({
-      [`${decrypt.path}/secrets/fireflies_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
-      [`${decrypt.path}/secrets/granola_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
-      [`${decrypt.path}/secrets/scoped/google-meet/refresh_token`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
-    });
+    expect(manifest).toEqual(webSignInManifest(base, [], ADDRESS));
+    expect(signInRawAbilities(manifest)).toEqual(expectedRawAbilities);
   });
 
   test("the composed grant is a valid manifest and leaves the base untouched", () => {
@@ -80,8 +102,8 @@ describe("the per-device feature flag", () => {
     expect(readHomeFeatures(memoryStore({ [FLAG_KEY]: '["recording","connectors"]' }), ADDRESS)).toEqual(["connectors"]);
   });
 
-  test("bad flag JSON composes the fresh web sign-in grant", () => {
-    expect(webSignInManifest(base, readHomeFeatures(memoryStore({ [FLAG_KEY]: "{oops" }), ADDRESS), ADDRESS)).toEqual({ ...base, secrets: {} });
+  test("bad flag JSON still composes the consolidated web sign-in grant", () => {
+    expect(webSignInManifest(base, readHomeFeatures(memoryStore({ [FLAG_KEY]: "{oops" }), ADDRESS), ADDRESS)).toEqual(baseSignInManifest(base, ADDRESS));
   });
 
   test("remembering adds a feature name once and says it is stored", () => {
@@ -99,13 +121,13 @@ describe("the per-device feature flag", () => {
 });
 
 describe("whether the session covers Connectors", () => {
-  test("a sign-in after Connectors was used signs everything the check asks for; a fresh sign-in misses the secrets and decrypt", () => {
+  test("a fresh sign-in signs everything Connectors asks for; an older pre-rollout restore manifest misses the secrets and decrypt", () => {
     const resources = (manifest: Manifest) => composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
     const asked = homeFeatureCoverageEntries("connectors", ADDRESS);
-    const signed = resources(webSignInManifest(base, ["connectors"], ADDRESS));
+    const signed = resources(webSignInManifest(base, [], ADDRESS));
     for (const resource of asked) expect(signed).toContainEqual(expect.objectContaining(resource));
-    const fresh = resources(webSignInManifest(base, [], ADDRESS));
-    const missing = asked.filter((resource) => !fresh.some((entry) => entry.service === resource.service && entry.space === resource.space && entry.path === resource.path));
+    const legacy = resources(webRestoreManifest(base));
+    const missing = asked.filter((resource) => !legacy.some((entry) => entry.service === resource.service && entry.space === resource.space && entry.path === resource.path));
     expect(missing.some((resource) => resource.service === "tinycloud.encryption")).toBe(true);
     expect(missing.filter((resource) => resource.space === "secrets" && resource.service === "tinycloud.kv").map((resource) => resource.path).sort()).toEqual([
       "vault/secrets/FIREFLIES_API_KEY", "vault/secrets/GRANOLA_API_KEY", "vault/secrets/scoped/google-meet/REFRESH_TOKEN",

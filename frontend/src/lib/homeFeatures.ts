@@ -1,6 +1,12 @@
 import { APP_ID, type RequiredManifestEntry } from "@tinyboilerplate/core";
 import { composeManifestRequest, type Manifest, type PermissionEntry, type TinyCloudWeb } from "@tinycloud/web-sdk";
-import { connectorKeyDecryptGrants, withConnectorKeyGrants } from "./connectors/encryptionGrant";
+import { botHistoryOwnerPermissions } from "../bots/historyAuthorization";
+import {
+  connectorKeyDecryptGrants,
+  connectorNetworkSetupPermission,
+  withConnectorKeyGrants,
+} from "./connectors/encryptionGrant";
+import { CANVAS_PERMISSIONS, CANVAS_SQL_DB_NAME } from "./conversationCanvasStore";
 
 /**
  * The one feature the web sign-in leaves out until it is used: Connectors, which keeps the owner's connector keys and
@@ -61,13 +67,52 @@ const CONNECTORS_ENTRIES: readonly RequiredManifestEntry[] = [
 ];
 
 /**
- * The web sign-in grant: manifest.json's storage for everything, and its connector secrets with their decrypt grants only
- * once this device has used Connectors. Without that, the secrets block is emptied, so neither the secret keys nor the
- * decrypt abilities the SDK derives from them are asked for. The decrypt grants are the exact keys alone, never the whole
- * encryption network (older secrets are opened in a separate short approval, see lib/connectors/legacyKeyReseal.ts).
+ * Minimal manifest used when restoring a persisted web session so sessions signed before Connectors, Bot History,
+ * and encryption network setup were included in the base sign-in manifest still restore cleanly and fall back to
+ * in-place step-up only if a permission is missing.
  */
-export function webSignInManifest(base: Manifest, flags: readonly HomeFeature[], address: string): Manifest {
-  return flags.includes("connectors") ? withConnectorKeyGrants(base, address) : { ...base, secrets: {} };
+export function webRestoreManifest(base: Manifest): Manifest {
+  return { ...base, secrets: {} };
+}
+
+function manifestCoversCanvas(permissions: readonly PermissionEntry[]): boolean {
+  return permissions.some((entry) =>
+    entry.service === "tinycloud.sql" && (
+      (!entry.skipPrefix && entry.path === "canvas")
+      || (entry.skipPrefix === true && entry.path === CANVAS_SQL_DB_NAME)
+    ),
+  );
+}
+
+/**
+ * TinyCloud One's single sign-in manifest for web and desktop: manifest.json's storage (including Conversation Canvas
+ * SQL), the 3 exact connector KV secrets and their 3 exact named-key decrypt/create grants (never whole-network
+ * decrypt), the single named Bot History key, and `network.create` on the default encryption network so new accounts
+ * can initialize encryption without a second prompt. Telegram read consent stays separate as explicit opt-in.
+ */
+export function baseSignInManifest(base: Manifest, address: string, chainId = 1): Manifest {
+  const withConnectors = withConnectorKeyGrants(base, address, chainId);
+  const existing = (withConnectors.permissions ?? []) as PermissionEntry[];
+  const extras: PermissionEntry[] = [
+    ...botHistoryOwnerPermissions(address, chainId),
+    connectorNetworkSetupPermission(address, chainId),
+    ...(manifestCoversCanvas(existing) ? [] : CANVAS_PERMISSIONS),
+  ].filter((grant) => !existing.some((entry) =>
+    entry.service === grant.service
+    && entry.path === grant.path
+    && (entry.space ?? undefined) === (("space" in grant ? grant.space : undefined) ?? undefined),
+  ));
+  return extras.length === 0
+    ? withConnectors
+    : ({ ...withConnectors, permissions: [...existing, ...extras] } as Manifest);
+}
+
+/**
+ * The web sign-in grant: always includes Connectors' exact keys, Bot History's single named key, `network.create`
+ * on the default encryption network, and Canvas SQL in one OpenKey approval (zero whole-network decrypt).
+ */
+export function webSignInManifest(base: Manifest, _flags: readonly HomeFeature[], address: string): Manifest {
+  return baseSignInManifest(base, address);
 }
 
 /**

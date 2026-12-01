@@ -19,10 +19,10 @@ import { botsApi } from "./botsApi";
 
 export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 7 days).";
 
-export function botHistoryOwnerPermissions(address: string): PermissionEntry[] {
+export function botHistoryOwnerPermissions(address: string, chainId = 1): PermissionEntry[] {
   return [{
     service: "tinycloud.encryption",
-    path: botHistoryKeyUrn(address),
+    path: botHistoryKeyUrn(address, chainId),
     skipPrefix: true,
     actions: ["key.create", "decrypt"],
     description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,

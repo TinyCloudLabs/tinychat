@@ -149,6 +149,10 @@ export async function setCanvasPromoted(tcw: TinyCloudWeb, threadId: string): Pr
  */
 export async function ensureCanvasAccess(tcw: TinyCloudWeb, connect?: StepUpConnect): Promise<void> {
   if (localStores.has(tcw) || accessGranted.has(tcw as unknown as object)) return;
+  if (typeof tcw.hasPermissions === "function" && tcw.hasPermissions(CANVAS_PERMISSIONS)) {
+    accessGranted.add(tcw as unknown as object);
+    return;
+  }
   let approved: boolean;
   try {
     const session = tcw.session();

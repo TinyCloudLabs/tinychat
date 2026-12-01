@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { composeManifestRequest } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
+import { botHistoryOwnerPermissions } from "../../bots/historyAuthorization";
 import { homeFeatureCoverageEntries, sessionCoversHomeFeature, webSignInManifest } from "../homeFeatures";
 import { LEGACY_KEYS_APPROVAL_DESCRIPTION } from "../homeStrings";
 import { WEB_APP_MANIFEST } from "../webSignInPrefetch";
@@ -27,13 +28,19 @@ const flags: Flag[] = ["unset", "set"];
 const EXACT_PATHS = connectorKeyDecryptGrants(ADDRESS).map((grant) => grant.path);
 
 describe("the Connectors sign-in never asks for decrypt on the whole encryption network", () => {
-  test.each(flags)("flag %s: no manifest entry and no composed resource has the bare network as its path", (flag) => {
+  test.each(flags)("flag %s: bare network carries only network.create (zero decrypt) and exact keys include the 3 connectors + bot_history", (flag) => {
     setFlag(flag);
     const manifest = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS);
-    expect((manifest.permissions ?? []).filter((entry) => entry.path === NETWORK)).toEqual([]);
+    const bareManifest = (manifest.permissions ?? []).filter((entry) => entry.path === NETWORK);
+    expect(bareManifest.map((entry) => entry.actions)).toEqual([["network.create"]]);
     const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
-    expect(resources.filter((entry) => entry.path === NETWORK)).toEqual([]);
-    expect(resources.filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path).sort()).toEqual([...EXACT_PATHS].sort());
+    const bareResources = resources.filter((entry) => entry.path === NETWORK);
+    expect(bareResources.map((entry) => entry.actions)).toEqual([["tinycloud.encryption/network.create"]]);
+    expect(resources.filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path).sort()).toEqual([
+      NETWORK,
+      ...EXACT_PATHS,
+      botHistoryOwnerPermissions(ADDRESS)[0]!.path,
+    ].sort());
   });
 
   test.each(flags)("flag %s: the coverage set has no bare-network entry and holds the three exact keys", (flag) => {

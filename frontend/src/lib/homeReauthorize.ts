@@ -153,8 +153,9 @@ export async function reauthorizeHome(
       // Everything else covered and only unlock permissions left out is its own answer, so the owner is told which:
       // the master grant alone, the per-secret folders alone, or both.
       const folderPaths = new Set(connectorKeyDecryptGrants(address).map((grant) => grant.path));
-      const folderEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && folderPaths.has(entry.path));
-      const masterEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && !folderPaths.has(entry.path));
+      const isNamedSecretKey = (entry: PermissionEntry) => folderPaths.has(entry.path) || entry.path.includes("/secrets/");
+      const folderEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && isNamedSecretKey(entry));
+      const masterEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && !isNamedSecretKey(entry));
       const leftOutUnlock = created.hasPermissions(asked.filter((entry) => entry.service !== UNLOCK_SERVICE));
       const leftOutFolders = leftOutUnlock && folderEntries.length > 0 && !created.hasPermissions(folderEntries);
       const leftOutMaster = leftOutUnlock && masterEntries.length > 0 && !created.hasPermissions(masterEntries);

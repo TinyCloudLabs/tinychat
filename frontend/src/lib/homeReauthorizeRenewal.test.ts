@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
 import { encryptionDecryptGrant } from "./connectors/encryptionGrant";
-import { webSignInManifest } from "./homeFeatures";
+import { webRestoreManifest, webSignInManifest } from "./homeFeatures";
 import { reauthorizeHome, type HomeReauthorizeDeps } from "./homeReauthorize";
 import { fixture } from "./renewalReceipt.fixture";
 import { webSignInGrantWindow, webSignInRenewal } from "./renewalReceipt";
@@ -56,18 +56,20 @@ function input(address: string): Parameters<typeof reauthorizeHome>[1] {
   };
 }
 
-test("the web grant window is seven days for network decrypt or secrets and thirty days for the base grant", async () => {
+test("the web grant window is seven days for network decrypt or secrets and thirty days for a secrets-free restore manifest", async () => {
   const { owner } = await fixture();
-  const base = webSignInManifest(WEB_APP_MANIFEST, [], owner.address);
+  const restoreBase = webRestoreManifest(WEB_APP_MANIFEST);
+  const signInBase = webSignInManifest(WEB_APP_MANIFEST, [], owner.address);
   const connectors = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], owner.address);
   const decrypt = encryptionDecryptGrant(owner.address);
-  expect(webSignInGrantWindow(base)).toBe(30 * DAY_MS);
+  expect(webSignInGrantWindow(restoreBase)).toBe(30 * DAY_MS);
+  expect(webSignInGrantWindow(signInBase)).toBe(7 * DAY_MS);
   expect(webSignInGrantWindow(connectors)).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...base, secrets: WEB_APP_MANIFEST.secrets })).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...base, permissions: [decrypt] })).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...base, permissions: [{ ...decrypt, path: `${decrypt.path}/secrets/shared`, actions: ["key.create"] }] })).toBe(7 * DAY_MS);
+  expect(webSignInGrantWindow({ ...restoreBase, secrets: WEB_APP_MANIFEST.secrets })).toBe(7 * DAY_MS);
+  expect(webSignInGrantWindow({ ...restoreBase, permissions: [decrypt] })).toBe(7 * DAY_MS);
+  expect(webSignInGrantWindow({ ...restoreBase, permissions: [{ ...decrypt, path: `${decrypt.path}/secrets/shared`, actions: ["key.create"] }] })).toBe(7 * DAY_MS);
   expect(webSignInGrantWindow({
-    ...base,
+    ...restoreBase,
     permissions: [{ service: "tinycloud.kv", space: "secrets", path: "vault/secrets/EXAMPLE", skipPrefix: true, actions: ["get"] }],
   })).toBe(7 * DAY_MS);
 });
