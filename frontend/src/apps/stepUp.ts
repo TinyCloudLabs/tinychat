@@ -11,9 +11,9 @@ import { bindRuntimeSigner, requestPermissionsDeclared, type OpenKeySignerConnec
 export type StepUpConnect = (options: Parameters<typeof connectWallet>[0]) => Promise<{ address: string } & OpenKeySignerConnection>;
 
 /**
- * Connects OpenKey for `session`'s owner and binds its signer to `tcw` (see `bindRuntimeSigner`: declared OpenKey only
- * for an OpenKey-managed key, so OpenKey's sign screen is then the only ask). Throws when the owner or session changed
- * underneath. Resolves a check that the session is still the same one, and whether the signer was declared.
+ * Connects OpenKey for `session`'s owner and binds its signer to `tcw` (see `bindRuntimeSigner`: always declared
+ * OpenKey, so OpenKey handles the approval prompt). Throws when the owner or session changed underneath. Resolves a
+ * check that the session is still the same one, and whether the signer was declared.
  */
 export async function bindOpenKeySigner(
   tcw: TinyCloudWeb,

@@ -21,6 +21,7 @@ import { botIdFor, BOT_ID } from "./owner";
 import type { ReadArea, ReadsPush } from "./reads";
 import { signedCallHeader } from "./signed-call";
 import { toolText, untrustedRecord } from "./web";
+import type { PrimaryReadArea } from "./access-offers";
 
 /** The daily count and the one-at-a-time rule cover every area together, so their sentences name no area. */
 export const READ_LIMIT_ERRORS = {
@@ -29,8 +30,8 @@ export const READ_LIMIT_ERRORS = {
 } as const;
 
 export const READ_ERRORS = {
-  off: "Reading meetings is off. The owner can turn it on in this chat.",
-  ended: "Your access to the owner's meetings has ended. They can turn it on in this chat under Meetings.",
+  off: "Reading meetings is off. Ask the owner in one short sentence to allow meetings access so they can tap Allow below your reply.",
+  ended: "Your access to the owner's meetings has ended. Ask the owner in one short sentence to renew meetings access so they can tap Allow below your reply.",
   unavailable: "Meetings can't be read right now.",
   ...READ_LIMIT_ERRORS,
 } as const;
@@ -131,12 +132,18 @@ export class MeetingDesk {
   readonly #today = new Map<string, { day: string; count: number }>();
   readonly #auditToday = new Map<string, { day: string; count: number; capped: boolean }>();
   readonly #courierToday = new Map<string, { day: string; count: number }>();
+  #onRefusal: ((botId: string, area: PrimaryReadArea, reason: "off" | "ended") => void) | undefined;
 
   constructor(options: MeetingDeskOptions) {
     this.#options = options;
     this.#fetch = options.fetch ?? fetch;
     this.#now = options.now ?? Date.now;
     for (const [botId, conversation] of Object.entries(options.store?.load() ?? {})) this.#marks.set(botId, conversation);
+  }
+
+  /** Registers a gateway listener for primary read-area `off`/`ended` refusals (never Telegram or limits). */
+  setRefusalListener(listener: (botId: string, area: PrimaryReadArea, reason: "off" | "ended") => void): void {
+    this.#onRefusal = listener;
   }
 
   /** The supervisor's push. Refused (false) unless the owner it names is this Main's owner. */
@@ -188,6 +195,9 @@ export class MeetingDesk {
       : { gateway: "reads", bot: botId.slice(0, 12), tool: name, outcome }));
     const refuse = (error: ReadError, outcome: string = error) => {
       log(outcome);
+      if (!courier && (area === "meetings" || area === "feed_chats") && (error === "off" || error === "ended")) {
+        this.#onRefusal?.(botId, area, error);
+      }
       return toolText(errors[error] ?? errors.unavailable, true);
     };
     const setting = courier?.setting ?? this.#settings.get(botId);

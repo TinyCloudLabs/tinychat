@@ -4,10 +4,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isDeclinedReply } from "./askText";
-import { BotsError, BotsNoReply, type BotActivity, type BotMessage, type BotStep, type MainEvent, type SendOptions } from "./botsApi";
+import { BotsError, BotsNoReply, type AccessOffer, type BotActivity, type BotMessage, type BotStep, type MainEvent, type SendOptions } from "./botsApi";
 import { isHistoryDeclined } from "./historyAuthorization";
 import type { ReadArea } from "./trustbotReadAreas";
 import type { AppReply, ChatLine, MainChatState, MainTurn } from "./useMainChat";
+import { accessOfferKey } from "./webHost";
 
 /** The read area behind each step that reads the owner's data. */
 const STEP_AREAS: Partial<Record<BotStep, ReadArea>> = { meetings: "meetings", feed: "feed_chats", chats: "feed_chats", telegram: "telegram" };
@@ -18,10 +19,16 @@ const withoutAreas = (line: ChatLine, keep: (area: ReadArea) => boolean = () => 
   return areas.length ? { ...rest, areas } : rest;
 };
 
+const withoutOffers = (line: ChatLine, keep: (offer: AccessOffer) => boolean = () => false): ChatLine => {
+  const offers = line.offers?.filter(keep) ?? [];
+  const { offers: _, ...rest } = line;
+  return offers.length ? { ...rest, offers } : rest;
+};
+
 /** What a line the app sent for this decision carries. */
-const appMark = (reply: AppReply | undefined) => reply
+const appMark = (reply: AppReply | undefined, continuation?: true) => reply
   ? { app: reply.decision, ...(reply.secret ? { secret: reply.secret } : {}), ...(reply.names ? { names: reply.names } : {}) }
-  : {};
+  : continuation ? { app: "access_granted" as const } : {};
 
 /** How the view reaches one bot. */
 export interface BotChatSource {
@@ -62,7 +69,9 @@ export interface BotChats {
   clear(key: string): void;
   /** Dismisses one contextual access card under `lineId` for this page session. */
   notNow(key: string, lineId: string, area: ReadArea): void;
-  /** Re-runs the question before `lineId` once after the owner grants access from its card. */
+  /** Dismisses one inline access offer card under `lineId` for this page session. */
+  dismissOffer(key: string, lineId: string, offerKey: string): void;
+  /** Continues once after the owner grants access from an inline card under `lineId`. */
   askAgain(key: string, lineId: string): void;
   /** Sends a failed turn's message again. */
   retry(key: string): void;
@@ -203,7 +212,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
   };
   const ensureHistory = (key: string) => entry(key).history ?? loadHistory(key);
 
-  const run = async (key: string, text: string, keepFailed: boolean, appReply?: AppReply) => {
+  const run = async (key: string, text: string, keepFailed: boolean, appReply?: AppReply, continuation?: true) => {
     const target = entry(key);
     if (target.turn || lifetime.signal.aborted) return;
     const controller = new AbortController();
@@ -211,12 +220,12 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     const stop = () => controller.abort();
     lifetime.signal.addEventListener("abort", stop, { once: true });
     const failed = keepFailed && target.state.turn?.state === "error"
-      ? { id: `local-${++localId}`, role: "user" as const, text: target.state.turn.text, ...appMark(target.state.turn.appReply) }
+      ? { id: `local-${++localId}`, role: "user" as const, text: target.state.turn.text, ...appMark(target.state.turn.appReply, target.state.turn.continuation) }
       : null;
     update(key, (state) => ({
       ...state,
       lines: failed ? [...state.lines, failed] : state.lines,
-      turn: { text, reply: "", state: "starting", ...(appReply ? { appReply } : {}) },
+      turn: { text, reply: "", state: "starting", ...(appReply ? { appReply } : {}), ...(continuation ? { continuation: true } : {}) },
     }));
     if (failed) settleActivity(key, failed.id);
     const source = sourceFor(key);
@@ -227,6 +236,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
       if (controller.signal.aborted) return;
       let reply = "";
       const areas: ReadArea[] = [];
+      const sendOptions = appReply ? { appReply: { requestId: appReply.requestId } } : continuation ? { continuation: true as const } : undefined;
       await source.send(text, (event) => {
         if (event.type === "status") setTurn(key, (turn) => ({ ...turn, state: event.state }));
         else if (event.type === "delta") {
@@ -241,21 +251,22 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
           if (!known.some((item) => item.id === event.activity.id)) setActivity(key, [...known, { ...event.activity, after: null, inTurn: true }]);
         } else if (event.type === "done") {
           const userId = `local-${++localId}`;
+          const offers = event.offers?.length ? [...event.offers] : undefined;
           update(key, (state) => ({
             ...state,
             lines: state.lines.some((line) => line.id === event.messageId)
               ? state.lines
               : [
                 ...state.lines,
-                { id: userId, role: "user", text, ...appMark(appReply) },
-                { id: event.messageId, role: "bot", text: reply, ...(areas.length ? { areas: [...areas] } : {}) },
+                { id: userId, role: "user", text, ...appMark(appReply, continuation) },
+                { id: event.messageId, role: "bot", text: reply, ...(areas.length ? { areas: [...areas] } : {}), ...(offers ? { offers } : {}) },
               ],
             turn: null,
             unseen: state.unseen || viewing !== key,
           }));
           settleActivity(key, userId);
         } else setTurn(key, (turn) => ({ ...turn, state: "error", error: event.code }));
-      }, controller.signal, appReply ? { appReply: { requestId: appReply.requestId } } : undefined);
+      }, controller.signal, sendOptions);
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (cause instanceof BotsNoReply) {
@@ -297,19 +308,23 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
         ? { ...state, lines: state.lines.map((line) => (line.id === lineId ? withoutAreas(line, (other) => other !== area) : line)) }
         : state);
     },
+    dismissOffer(key, lineId, offerKey) {
+      update(key, (state) => state.lines.some((line) => line.id === lineId && line.offers?.some((offer) => accessOfferKey(offer) === offerKey))
+        ? { ...state, lines: state.lines.map((line) => (line.id === lineId ? withoutOffers(line, (offer) => accessOfferKey(offer) !== offerKey) : line)) }
+        : state);
+    },
     askAgain(key, lineId) {
       const target = entry(key);
       const { lines, turn } = target.state;
       const line = lines.at(-1);
-      if (lifetime.signal.aborted || target.turn || turn || line?.id !== lineId || line.role !== "bot" || !line.areas?.length) return;
-      update(key, (state) => ({ ...state, lines: state.lines.map((other) => (other.id === lineId ? withoutAreas(other) : other)) }));
-      const question = lines.at(-2);
-      if (question?.role === "user" && !question.app && !question.unreadableHistory && question.text) void run(key, question.text, true);
+      if (lifetime.signal.aborted || target.turn || turn || line?.id !== lineId || line.role !== "bot" || (!line.areas?.length && !line.offers?.length)) return;
+      update(key, (state) => ({ ...state, lines: state.lines.map((other) => (other.id === lineId ? withoutOffers(withoutAreas(other)) : other)) }));
+      void run(key, "", true, undefined, true);
     },
     activity: (key) => entries.get(key)?.activity ?? NO_ACTIVITY,
     retry(key) {
       const turn = entries.get(key)?.state.turn;
-      if (turn?.state === "error") void run(key, turn.text, false, turn.appReply);
+      if (turn?.state === "error") void run(key, turn.text, false, turn.appReply, turn.continuation);
     },
     view(key) {
       viewing = key;

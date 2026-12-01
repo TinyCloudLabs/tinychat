@@ -10,3 +10,8 @@ useDefault = true
 description = "Code identifier, not a value: ROUTE_UNAVAILABLE_HEADER (frontend/src/lib/connectors/webhooksApi.ts)"
 regexTarget = "secret"
 regexes = ['''^ROUTE_UNAVAILABLE_HEADER=$''']
+
+[[allowlists]]
+description = "Code identifiers, not values: LEGACY_KEYS_BODY and LEGACY_KEYS_NOTHING (frontend/src/lib/homeStrings.ts)"
+regexTarget = "secret"
+regexes = ['''^LEGACY_KEYS_BODY=$''', '''^LEGACY_KEYS_NOTHING=$''']

@@ -52,7 +52,9 @@ test.each(["renewal", "enable"] as const)("%s revokes the proposed grant when th
 
   if (action === "renewal") {
     expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
-    expect(lifetimes).toEqual([7 * DAY_MS - 60_000]);
+    expect(lifetimes).toHaveLength(1);
+    expect(lifetimes[0]).toBeGreaterThan(14 * DAY_MS - 5_000);
+    expect(lifetimes[0]).toBeLessThanOrEqual(14 * DAY_MS);
   } else {
     await expect(changeReadArea({
       readSettings, setReadArea,

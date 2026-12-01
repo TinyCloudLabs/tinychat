@@ -4,12 +4,13 @@
 // not the view's; without one it is the view's own and stops when the view goes.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { BotsError, BotsNoReply, type AppDecision, type BotMessage, type BotStep, type BotsApi, type SecretLine } from "./botsApi";
+import { BotsError, BotsNoReply, type AccessOffer, type AppDecision, type BotMessage, type BotStep, type BotsApi, type SecretLine } from "./botsApi";
 import type { BotsErrorCode } from "./botsStrings";
 import { isDeclinedReply } from "./askText";
 import { clearHistoryDecline, isHistoryDeclined } from "./historyAuthorization";
 import { createMainChatStore, endVisitIfLeft, mainChatFor, mountedView, setMainChat, stopMainChat, type MainChatCallbacks } from "./mainChatStore";
 import type { ReadArea } from "./trustbotReadAreas";
+import { accessOfferKey } from "./webHost";
 import type { WorkingStep } from "./workingStep";
 
 /**
@@ -21,6 +22,7 @@ export interface AppReply {
   decision: AppDecision;
   secret?: SecretLine;
   names?: string[];
+  secretCall?: { method: string; host: string };
 }
 
 /**
@@ -28,7 +30,14 @@ export interface AppReply {
  * `areas`, on a reply a turn in this page ended with, are the read areas that turn tried; in memory only, never on a
  * line read from history.
  */
-export type ChatLine = Pick<BotMessage, "id" | "role" | "text" | "unreadableHistory"> & { app?: AppDecision; secret?: SecretLine; names?: string[]; areas?: ReadArea[] };
+export type ChatLine = Pick<BotMessage, "id" | "role" | "text" | "unreadableHistory"> & {
+  app?: AppDecision;
+  secret?: SecretLine;
+  names?: string[];
+  secretCall?: { method: string; host: string };
+  areas?: ReadArea[];
+  offers?: AccessOffer[];
+};
 
 /** The read area behind each step that reads the owner's data. */
 const STEP_AREAS: Partial<Record<BotStep, ReadArea>> = { meetings: "meetings", feed: "feed_chats", chats: "feed_chats", telegram: "telegram" };
@@ -39,10 +48,21 @@ const withoutAreas = (line: ChatLine, keep: (area: ReadArea) => boolean = () => 
   return areas.length ? { ...rest, areas } : rest;
 };
 
+const withoutOffers = (line: ChatLine, keep: (offer: AccessOffer) => boolean = () => false): ChatLine => {
+  const offers = line.offers?.filter(keep) ?? [];
+  const { offers: _, ...rest } = line;
+  return offers.length ? { ...rest, offers } : rest;
+};
+
 /** What a line the app sent for this decision carries. */
-const appMark = (reply: AppReply | undefined) => reply
-  ? { app: reply.decision, ...(reply.secret ? { secret: reply.secret } : {}), ...(reply.names ? { names: reply.names } : {}) }
-  : {};
+const appMark = (reply: AppReply | undefined, continuation?: true) => reply
+  ? {
+    app: reply.decision,
+    ...(reply.secret ? { secret: reply.secret } : {}),
+    ...(reply.names ? { names: reply.names } : {}),
+    ...(reply.secretCall ? { secretCall: reply.secretCall } : {}),
+  }
+  : continuation ? { app: "access_granted" as const } : {};
 
 export interface MainTurn {
   text: string;
@@ -53,6 +73,8 @@ export interface MainTurn {
   step?: WorkingStep;
   /** Set when the turn reports a decision on a question card; `text` is then empty. */
   appReply?: AppReply;
+  /** Set when the turn continues automatically after an inline access grant. */
+  continuation?: true;
 }
 
 export interface MainChatState {
@@ -174,7 +196,7 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
     if (kept) endVisitIfLeft(store);
   }, [store, setState, kept]);
 
-  const run = useCallback(async (text: string, keepFailed: boolean, appReply?: AppReply) => {
+  const run = useCallback(async (text: string, keepFailed: boolean, appReply?: AppReply, continuation?: true) => {
     if (store.disposed || store.lifetime.signal.aborted || store.turnController) return;
     const controller = new AbortController();
     store.turnController = controller;
@@ -182,9 +204,13 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
       setState((current) => (current.turn ? { ...current, turn: update(current.turn) } : current));
     setState((current) => {
       const failed = keepFailed && current.turn?.state === "error"
-        ? [{ id: `local-${++store.localId}`, role: "user" as const, text: current.turn.text, ...appMark(current.turn.appReply) }]
+        ? [{ id: `local-${++store.localId}`, role: "user" as const, text: current.turn.text, ...appMark(current.turn.appReply, current.turn.continuation) }]
         : [];
-      return { ...current, lines: [...current.lines, ...failed], turn: { text, reply: "", state: "starting", ...(appReply ? { appReply } : {}) } };
+      return {
+        ...current,
+        lines: [...current.lines, ...failed],
+        turn: { text, reply: "", state: "starting", ...(appReply ? { appReply } : {}), ...(continuation ? { continuation: true } : {}) },
+      };
     });
     try {
       await (manualHistory ? undefined : mountedView(store)?.prepare?.());
@@ -192,6 +218,7 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
       if (controller.signal.aborted) return;
       let reply = "";
       const areas: ReadArea[] = [];
+      const sendOptions = appReply ? { appReply: { requestId: appReply.requestId } } : continuation ? { continuation: true as const } : undefined;
       await api.sendToMain(text, (event) => {
         if (event.type === "status") setTurn((turn) => ({ ...turn, state: event.state }));
         else if (event.type === "delta") {
@@ -202,14 +229,19 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
           if (area && !areas.includes(area)) areas.push(area);
           setTurn((turn) => ({ ...turn, step: { step: event.step, ...(event.host ? { host: event.host } : {}) } }));
         } else if (event.type === "done") {
+          const offers = event.offers?.length ? [...event.offers] : undefined;
           setState((current) => ({
             ...current,
             lines: current.lines.some(line => line.id === event.messageId) ? current.lines
-              : [...current.lines, { id: `local-${++store.localId}`, role: "user", text, ...appMark(appReply) }, { id: event.messageId, role: "bot", text: reply, ...(areas.length ? { areas: [...areas] } : {}) }],
+              : [
+                ...current.lines,
+                { id: `local-${++store.localId}`, role: "user", text, ...appMark(appReply, continuation) },
+                { id: event.messageId, role: "bot", text: reply, ...(areas.length ? { areas: [...areas] } : {}), ...(offers ? { offers } : {}) },
+              ],
             turn: null,
           }));
         } else if (event.type === "error") setTurn((turn) => ({ ...turn, state: "error", error: event.code }));
-      }, controller.signal, appReply ? { appReply: { requestId: appReply.requestId } } : undefined);
+      }, controller.signal, sendOptions);
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (cause instanceof BotsNoReply) {
@@ -226,7 +258,7 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
 
   const send = useCallback((text: string) => run(text, true), [run]);
   const retry = useCallback(() => {
-    if (state.turn?.state === "error") void run(state.turn.text, false, state.turn.appReply);
+    if (state.turn?.state === "error") void run(state.turn.text, false, state.turn.appReply, state.turn.continuation);
   }, [run, state.turn]);
   /** Tells Main what the owner decided on a question card; the service composes the words, none go from here. */
   const sendAppReply = useCallback((reply: AppReply) => {
@@ -241,18 +273,25 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
       : current);
   }, [setState]);
 
+  /** "Not now" on an inline access offer card under a reply. */
+  const dismissOffer = useCallback((lineId: string, offerKey: string) => {
+    setState((current) => current.lines.some((line) => line.id === lineId && line.offers?.some((offer) => accessOfferKey(offer) === offerKey))
+      ? { ...current, lines: current.lines.map((line) => line.id === lineId ? withoutOffers(line, (offer) => accessOfferKey(offer) !== offerKey) : line) }
+      : current);
+  }, [setState]);
+
   /**
-   * The owner gave access from a card under the reply `lineId`: the question before it goes again as a new turn, once.
-   * Only while that reply is still the newest line and no turn runs; its cards go first, so it never goes twice.
+   * The owner granted access from an inline card under the reply `lineId`: runs one app-composed continuation turn
+   * without duplicating the user bubble and without teaching URLs. Single-shot per tap: clears all cards first and
+   * ignores calls if cleared, busy, or no longer on that reply.
    */
   const askAgain = useCallback((lineId: string) => {
     const { lines, turn } = store.state;
     const line = lines.at(-1);
-    if (store.disposed || store.turnController || turn || line?.id !== lineId || line.role !== "bot" || !line.areas?.length) return;
-    setState((current) => ({ ...current, lines: current.lines.map((other) => other.id === lineId ? withoutAreas(other) : other) }));
-    const question = lines.at(-2);
-    if (question?.role === "user" && !question.app && !question.unreadableHistory && question.text) void run(question.text, true);
+    if (store.disposed || store.turnController || turn || line?.id !== lineId || line.role !== "bot" || (!line.areas?.length && !line.offers?.length)) return;
+    setState((current) => ({ ...current, lines: current.lines.map((other) => (other.id === lineId ? withoutOffers(withoutAreas(other)) : other)) }));
+    void run("", true, undefined, true);
   }, [store, setState, run]);
 
-  return { state, send, retry, sendAppReply, ensureHistory, loadHistory, requestHistory, clear, notNow, askAgain };
+  return { state, send, retry, sendAppReply, ensureHistory, loadHistory, requestHistory, clear, notNow, dismissOffer, askAgain };
 }
