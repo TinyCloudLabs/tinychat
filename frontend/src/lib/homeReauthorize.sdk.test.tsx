@@ -10,7 +10,7 @@ import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } 
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState } from "@/shell/homeFeatureAccess";
-import { homeFeaturesToRequest, sessionCoversHomeFeature, webSignInManifest, type HomeFeature } from "./homeFeatures";
+import { homeFeaturesToRequest, sessionCoversHomeFeature, webRestoreManifest, type HomeFeature } from "./homeFeatures";
 import { reauthorizeHome } from "./homeReauthorize";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 
@@ -73,7 +73,7 @@ function wallet(answer: "approve" | "decline"): EIP1193Provider {
 }
 
 async function signInBase(): Promise<TinyCloudWeb> {
-  const tcw = createTinyCloudWeb(wallet("approve"), { ...config, manifest: webSignInManifest(base, [], ADDRESS) });
+  const tcw = createTinyCloudWeb(wallet("approve"), { ...config, manifest: webRestoreManifest(base) });
   await tcw.signIn();
   return tcw;
 }
@@ -87,9 +87,9 @@ function reauthorize(features: readonly HomeFeature[], answer: "approve" | "decl
   }, { address: ADDRESS, features, config, canCommit: () => null });
 }
 
-/** A page reload: a new instance restores the saved session under the fresh web sign-in grant, as App's restore does. */
+/** A page reload: a new instance restores the saved session under the minimal restore manifest, as App's restore does. */
 async function reload(): Promise<TinyCloudWeb> {
-  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, manifest: webSignInManifest(base, [], ADDRESS) });
+  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, manifest: webRestoreManifest(base) });
   expect(restored.status).toBe("restored");
   return restored.tcw!;
 }
