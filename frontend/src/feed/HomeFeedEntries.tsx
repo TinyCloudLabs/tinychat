@@ -1685,7 +1685,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           <FeedMap className="min-w-0 flex-1" value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
             present={{ needs: !snoozedOnly && !expiredOnly, updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !!historyRows.length }} />
           <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
-            className={`relative flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
+            className={`relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
             <ArrowUpDownIcon aria-hidden className="size-4 shrink-0" />
             <span className="hidden min-[600px]:inline">{sortLabel}</span>
           </button>
