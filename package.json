@@ -19,9 +19,11 @@
     "@tinycloud/node-sdk-wasm": "1.8.0",
     "@tinycloud/replica": "0.4.8",
     "@tinycloud/web-sdk-wasm": "1.8.0",
+    "cross-spawn": "7.1.2",
     "ethers": "6.16.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
+    "react-router": "7.18.7",
     "ws": "8.20.1"
   },
   "scripts": {
