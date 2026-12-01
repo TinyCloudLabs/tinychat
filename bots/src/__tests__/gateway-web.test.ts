@@ -89,7 +89,8 @@ describe("the owner's setting is applied by the gateway", () => {
     gateway.setWebPolicy(BOT, { mode: "listed", hosts: ["docs.example.com"] });
     gateway.learnAddresses(BOT, ["https://evil.test/seen-before"]);
     expect(await call(gateway, "fetch", { url: "https://evil.test/seen-before" })).toEqual({ text: WEB_ERRORS.site, isError: true });
-    expect(await call(gateway, "fetch", { url: "https://docs.example.com.evil.test/" })).toEqual({ text: WEB_ERRORS.site, isError: true });
+    // Unseen URLs are refused as unseen before the host allowlist check, so they never emit an Allow <host> offer.
+    expect(await call(gateway, "fetch", { url: "https://docs.example.com.evil.test/" })).toEqual({ text: WEB_ERRORS.unseen, isError: true });
     expect(calls).toEqual([]);
   });
 

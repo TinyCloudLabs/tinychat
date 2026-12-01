@@ -48,7 +48,7 @@ export function BotPanel({ bot, activity, awake, onClose, onEdit, onDelete, main
         </button>
       ) : null}
       <div className="flex flex-col items-center gap-3">
-        <BotAvatar bot={bot.face} working={awake} size={88} decorative />
+        <BotAvatar bot={bot.face} size={88} decorative />
         {onClose ? <h2 className="max-w-full truncate font-display text-title-2">{bot.name}</h2> : null}
       </div>
       <section className="flex flex-col gap-2">

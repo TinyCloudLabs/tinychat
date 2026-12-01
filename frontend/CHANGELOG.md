@@ -16,6 +16,46 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.6
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.23.6-beta.0
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.23.5
+
+### Patch Changes
+
+- 702a3b9: Limit the TrustBot working ring indicator to the active working message row so navigation, header pill, sheet title, side panel, and AskBox avatars stay static while a turn runs.
+- 3adf039: Restore OpenKey runtime signer parity so OpenKey always handles runtime permission approval prompts across all OpenKey key types (`MANAGED`, `EXTERNAL`, and omitted `keyType`) without showing an extra SDK permission dialog beforehand, and tag `OpenKeyEIP1193Provider` with `isOpenKey = true`.
+- 51871da: Enable default-on TrustBot read scopes for Meetings and Feed/chats with persistent opt-out in Settings, 90-day renewable primary read grants (keeping Telegram at 7 days), in-chat one-tap permission offers with single-shot continuation, and per-call confirmation cards for mutating secret-backed requests after private or outside reads.
+- 25a73cf: Use `@tinycloud/web-sdk` 3.19.1 so runtime permission requests skip the extra SDK permission dialog across OpenKey sessions.
+
+## 0.23.5-beta.2
+
+### Patch Changes
+
+- 25a73cf: Use `@tinycloud/web-sdk` 3.19.1 so runtime permission requests skip the extra SDK permission dialog across OpenKey sessions.
+
+## 0.23.5-beta.1
+
+### Patch Changes
+
+- 51871da: Enable default-on TrustBot read scopes for Meetings and Feed/chats with persistent opt-out in Settings, 90-day renewable primary read grants (keeping Telegram at 7 days), in-chat one-tap permission offers with single-shot continuation, and per-call confirmation cards for mutating secret-backed requests after private or outside reads.
+
+## 0.23.5-beta.0
+
+### Patch Changes
+
+- 702a3b9: Limit the TrustBot working ring indicator to the active working message row so navigation, header pill, sheet title, side panel, and AskBox avatars stay static while a turn runs.
+- 3adf039: Restore OpenKey runtime signer parity so OpenKey always handles runtime permission approval prompts across all OpenKey key types (`MANAGED`, `EXTERNAL`, and omitted `keyType`) without showing an extra SDK permission dialog beforehand, and tag `OpenKeyEIP1193Provider` with `isOpenKey = true`.
+
 ## 0.23.4
 
 ### Patch Changes

@@ -22,7 +22,7 @@ import { enqueueMainSend, useMainBotBridge } from "./mainBotBridge";
 import { MainChat } from "./MainChat";
 import { isWorking, useMainChat } from "./useMainChat";
 import { AskCards } from "./AskCards";
-import { ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, signReadGrant } from "./trustbotReadGrant";
+import { ensureDefaultTrustBotReads, ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, setReadAreas, signReadGrant } from "./trustbotReadGrant";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import { listTelegramChats } from "./telegramChatReadAccess";
 import { newMainChat } from "./mainNewChat";
@@ -142,6 +142,7 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
   const meetings = useMemo(() => tcw ? {
     readSettings,
     setReadArea,
+    setReadAreas,
     signReadGrant: (serviceDid: string, areas: Parameters<typeof signReadGrant>[2]) => signReadGrant(tcw, serviceDid, areas),
     revokeReadGrant: revokeOwnerRead,
     stopStandingArea: async (area: Parameters<typeof setReadArea>[0]) => {
@@ -172,7 +173,10 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
     let current = true;
     const renew = () => {
       void ensureBotHistoryGrant(tcw).then(() => readHistoryNotice()).then(setNotice, () => {});
-      void ensureTrustBotReadGrant(tcw).then(renewed => {
+      void ensureDefaultTrustBotReads(tcw).then((provisioned) => {
+        if (current && provisioned) setReadRevision(revision => revision + 1);
+        return ensureTrustBotReadGrant(tcw);
+      }).then(renewed => {
         if (current && renewed) setReadRevision(revision => revision + 1);
       });
     };
@@ -224,6 +228,7 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
         earlierHistory={earlierHistory}
         face={face}
         onNotNow={chat.notNow}
+        onDismissOffer={chat.dismissOffer}
         onAskAgain={chat.askAgain}
       />
     </>

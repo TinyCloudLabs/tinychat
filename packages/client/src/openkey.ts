@@ -24,6 +24,7 @@ export interface ConnectWalletResult {
 // ── EIP-1193 Provider ────────────────────────────────────────────────
 
 export interface EIP1193Provider {
+  readonly isOpenKey?: boolean;
   on(event: string, listener: (...args: any[]) => void): void;
   removeListener(event: string, listener: (...args: any[]) => void): void;
   request(args: { method: string; params?: any[] }): Promise<any>;
@@ -31,9 +32,11 @@ export interface EIP1193Provider {
 
 /**
  * EIP-1193 compatible provider that routes signing to OpenKey.
- * TinyCloudWeb treats this like any browser wallet.
+ * Tagged with `isOpenKey = true` so `@tinycloud/web-sdk` recognizes it even without `config.openkey`.
  */
 class OpenKeyEIP1193Provider implements EIP1193Provider {
+  readonly isOpenKey = true;
+
   constructor(
     private openkey: OpenKey,
     private address: string,

@@ -86,7 +86,8 @@ test("on a bot's page the line stays under the reply text for the whole turn and
   await send(host, "When is high tide?");
   await act(async () => emit({ type: "status", state: "working" }));
   expect(line(host)).toBe("Working on it…");
-  expect(host.querySelector("h1 [data-bot-working]")).not.toBeNull();
+  expect(host.querySelector("h1 [data-bot-working]")).toBeNull();
+  expect(row(host)!.querySelector("[data-bot-working]")).not.toBeNull();
   expect(row(host)!.innerHTML).toContain(COMET);
   expect(host.querySelector("h1")!.innerHTML).toContain(COMET);
 

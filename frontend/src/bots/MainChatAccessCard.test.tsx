@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 const DID = "did:pkh:eip155:1:0x" + "11".repeat(20);
-type Turn = { text: string; emit: (event: MainEvent) => void; end: { resolve: () => void } };
+type Turn = { text: string; continuation?: true; emit: (event: MainEvent) => void; end: { resolve: () => void } };
 
 /** One stored settings value that each PUT changes, as the backend does, and a bots client whose replies the test sends. */
 function services(areas: Record<Exclude<ReadArea, "telegram">, ReadAreaState>) {
@@ -59,9 +59,9 @@ function services(areas: Record<Exclude<ReadArea, "telegram">, ReadAreaState>) {
   const bots: BotsApi = {
     getBotsStatus: async () => ({ enabled: true }),
     listMainMessages: async () => [],
-    sendToMain: (text, emit) => {
+    sendToMain: (text, emit, _signal, options) => {
       const end = Promise.withResolvers<void>();
-      turns.push({ text, emit, end });
+      turns.push({ text, continuation: options?.continuation, emit, end });
       return end.promise;
     },
   };
@@ -105,9 +105,8 @@ const button = (scope: Element | null | undefined, text: string) => [...(scope?.
 const click = async (node: HTMLElement | undefined) => { expect(node).toBeDefined(); await act(async () => { node!.click(); }); await flush(); };
 const meetingsStep: MainEvent = { type: "step", step: "meetings" };
 
-async function grantInCard(area: ReadArea, copy: { allow: string; confirm: string }) {
+async function grantInCard(area: ReadArea, copy: { allow: string }) {
   await click(button(card(area), copy.allow));
-  await click(button(card(area), copy.confirm));
 }
 
 test("an off area the reply tried shows its card under the newest reply only, in the chat view", async () => {
@@ -171,7 +170,10 @@ test("access given in the card hides it and asks the question again, once; the s
   await grantInCard("meetings", MEETINGS_ACCESS_STRINGS);
   expect(chat.log.puts).toEqual([{ area: "meetings", enabled: true }]);
   expect(card("meetings")).toBeNull();
-  expect(chat.turns.map((turn) => turn.text)).toEqual(["What did we decide on Monday?", "What did we decide on Monday?"]);
+  expect(chat.turns.map((turn) => ({ text: turn.text, continuation: turn.continuation }))).toEqual([
+    { text: "What did we decide on Monday?", continuation: undefined },
+    { text: "", continuation: true },
+  ]);
 
   await click(document.querySelector<HTMLButtonElement>(`button[aria-label="${BOTS_STRINGS.mainSettings}"]`)!);
   const after = settings().querySelector("[data-bots-read-area=meetings]")!;
