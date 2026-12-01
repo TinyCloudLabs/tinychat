@@ -142,10 +142,9 @@ export async function setCanvasPromoted(tcw: TinyCloudWeb, threadId: string): Pr
  * days) lack the grant. requestPermissions returns at once when the session
  * already covers it and otherwise asks the user, adding the grant to this
  * session on approval. A session without the grant first binds OpenKey's
- * signer; for an OpenKey-managed key OpenKey's sign screen is then the only
- * ask, and any other key keeps the SDK's dialog. The phone app's session
- * never signs and keeps the SDK request. Runs before any Canvas storage use;
- * remembered per session.
+ * signer; OpenKey handles the approval prompt without an extra SDK dialog
+ * beforehand. The phone app's session never signs and keeps the SDK request.
+ * Runs before any Canvas storage use; remembered per session.
  */
 export async function ensureCanvasAccess(tcw: TinyCloudWeb, connect?: StepUpConnect): Promise<void> {
   if (localStores.has(tcw) || accessGranted.has(tcw as unknown as object)) return;
