@@ -1,0 +1,15 @@
+{
+  "versions": {
+    "exo-desktop": "0.23.5",
+    "@tinychat/frontend": "0.23.5",
+    "@tinychat/backend": "0.14.12"
+  },
+  "changesets": [
+    ".changeset/pre/allowlist-legacy-keys-identifiers.md",
+    ".changeset/pre/granola-test-refused-port.md",
+    ".changeset/pre/limit-trustbot-working-ring-scope.md",
+    ".changeset/pre/openkey-runtime-signer-parity.md",
+    ".changeset/pre/trustbot-permissions-b2.md",
+    ".changeset/pre/web-sdk-3-19-1.md"
+  ]
+}
