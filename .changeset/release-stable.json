@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "exo-desktop": "0.23.6",
+    "@tinychat/frontend": "0.23.6",
+    "@tinychat/backend": "0.14.13"
+  },
+  "changesets": [
+    ".changeset/pre/deps-cross-spawn-react-router.md"
+  ]
+}
