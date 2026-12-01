@@ -16,6 +16,37 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.7
+
+### Patch Changes
+
+- faef3bc: Gate bot chat history loading and OpenKey authorization in `BotView` on `active` so hidden chat panes mounted behind Feed do not trigger history permission prompts until a bot is opened.
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+- cc8b677: When the default reads for Main cannot be turned on, the console names the reason by code.
+
+## 0.23.7-beta.2
+
+### Patch Changes
+
+- faef3bc: Gate bot chat history loading and OpenKey authorization in `BotView` on `active` so hidden chat panes mounted behind Feed do not trigger history permission prompts until a bot is opened.
+
+## 0.23.7-beta.1
+
+### Patch Changes
+
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+## 0.23.7-beta.0
+
+### Patch Changes
+
+- cc8b677: When the default reads for Main cannot be turned on, the console names the reason by code.
+
 ## 0.23.6
 
 ### Patch Changes
