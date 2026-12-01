@@ -8,7 +8,7 @@ import type { PermissionEntry } from "@tinycloud/web-sdk";
 import { createTinyCloudWeb, type EIP1193Provider } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
-import { webSignInManifest } from "../lib/homeFeatures";
+import { webRestoreManifest } from "../lib/homeFeatures";
 import { WEB_APP_MANIFEST } from "../lib/webSignInPrefetch";
 import type { connectWallet } from "@tinyboilerplate/client";
 import { authorizeBotHistory, botHistoryOwnerPermissions, clearHistoryDecline, HISTORY_DECLINED } from "../bots/historyAuthorization";
@@ -70,7 +70,7 @@ const ask: PermissionEntry[] = botHistoryOwnerPermissions(ADDRESS);
 
 /** A real signed-in SDK client whose own dialog is counted (and approved) instead of rendered. */
 async function signedIn() {
-  const tcw = createTinyCloudWeb(wallet, { ...config, manifest: webSignInManifest(WEB_APP_MANIFEST, [], ADDRESS) });
+  const tcw = createTinyCloudWeb(wallet, { ...config, manifest: webRestoreManifest(WEB_APP_MANIFEST) });
   await tcw.signIn();
   const dialogs = { shown: 0 };
   Object.assign(tcw, { _testHooks: { showModal: async () => { dialogs.shown++; events.push("dialog"); return { approved: true }; } } });

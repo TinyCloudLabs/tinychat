@@ -89,8 +89,9 @@ export const CONNECTOR_NETWORK_SETUP_DESCRIPTION = "Set up encryption for your c
 export const CONNECTOR_NETWORK_SETUP_MAX_MS = 3_600_000;
 
 /**
- * The one permission asked for on demand when a new account saves its first connector key: `network.create` on the owner's
- * encryption network and nothing else (no decrypt, no key). Never part of a sign-in.
+ * `network.create` on the owner's default encryption network (no decrypt, no key). Included in TinyCloud One's base
+ * sign-in manifest so new accounts can set up their encryption network without a second prompt, and requested on demand
+ * when restoring an older session that does not carry it.
  */
 export function connectorNetworkSetupPermission(
   address: string,

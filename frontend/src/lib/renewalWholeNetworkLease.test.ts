@@ -77,10 +77,12 @@ describe("a lease for a saved session", () => {
     expect(loadRenewalReceipt(owner.address)).toBeNull();
   });
 
-  test("that signed only the exact connector keys is still used and its receipt kept", async () => {
+  test("that signed only the exact keys and network.create is still used and its receipt kept", async () => {
     const signed = exactKeys();
     expect(Object.keys(signed).length).toBeGreaterThan(0);
-    expect(Object.keys(signed).every((resource) => resource.includes("/"))).toBe(true);
+    for (const [resource, abilities] of Object.entries(signed)) {
+      if (!resource.includes("/")) expect(abilities).toEqual(["tinycloud.encryption/network.create"]);
+    }
     const { owner, record, receipt, lease } = await leasedSession(signed);
     saveRenewalReceipt(owner.address, receipt);
     expect(await verifiedRenewalLease(receipt, record)).toBe(lease.authorization);

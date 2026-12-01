@@ -1,6 +1,5 @@
-// Mounted-App proof of the web's least-privilege sign-in: no connector secrets or decrypt grant until Connectors is
-// used, asked for in place when it is opened, and nothing else (Recording, chat, the feed) ever asks. Run by
-// src/App.connectorsGrant.test.ts in its own process (mock.module is process-wide).
+// Mounted-App proof of TinyCloud One's consolidated sign-in manifest and fallback in-place step-up for older sessions
+// that lack Connectors coverage. Run by src/App.connectorsGrant.test.ts in its own process (mock.module is process-wide).
 import { newIdbEnv } from "@/lib/voiceNotes/web/testing/idb";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -10,6 +9,7 @@ import { BrowserRouter } from "react-router-dom";
 import { validateManifest } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { installDom } from "@/test/dom";
+import { botHistoryOwnerPermissions } from "@/bots/historyAuthorization";
 import { PlatformContext } from "@/lib/platform";
 import { __resetStorageStatusForTests } from "@/lib/storageStatus";
 
@@ -309,15 +309,27 @@ afterEach(async () => {
 });
 afterAll(() => { mock.restore(); restoreImportDom(); globalThis.fetch = realFetch; Reflect.deleteProperty(globalThis, "localStorage"); });
 
-test("a fresh web sign-in asks for manifest.json with no connector secrets and no decrypt grant", async () => {
+const expectedSignInManifest = () => {
+  const base = readManifest("manifest.json");
+  return {
+    ...base,
+    decryptGrant: true,
+    permissions: [
+      ...(base.permissions ?? []),
+      ...botHistoryOwnerPermissions(ADDRESS),
+      grantApi.connectorNetworkSetupPermission(ADDRESS),
+    ],
+  };
+};
+
+test("a fresh web sign-in asks for the consolidated manifest (Connectors exact keys, Bot History, network.create, Canvas)", async () => {
   await mount();
   await signIn();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
   const config = lastSignInConfig!;
   expect(config.includeAccountRegistryPermissions).toBe(false);
-  expect(config.manifest).toEqual({ ...readManifest("manifest.json"), secrets: {} });
-  expect(JSON.stringify(config.manifest)).not.toContain("tinycloud.encryption");
-  expect(decryptGrantCalls).toBe(0);
+  expect(config.manifest).toEqual(expectedSignInManifest());
+  expect(decryptGrantCalls).toBe(1);
   // Recording's transcript delegation runs at sign-in, as before.
   expect(delegationCalls).toBeGreaterThan(0);
 });
@@ -326,8 +338,8 @@ test("a Recording flag left by the old Home site asks for nothing more at sign-i
   localStorage.setItem(FEATURES_KEY, JSON.stringify(["recording"]));
   await mount();
   await signIn();
-  expect(lastSignInConfig!.manifest).toEqual({ ...readManifest("manifest.json"), secrets: {} });
-  expect(decryptGrantCalls).toBe(0);
+  expect(lastSignInConfig!.manifest).toEqual(expectedSignInManifest());
+  expect(decryptGrantCalls).toBe(1);
 });
 
 const CONNECTORS_LANES = ["BackgroundDrainer", "GmeetSessionSync", "BackendReconciler"];
@@ -383,14 +395,14 @@ test("web sign-in remembers Connectors in the shared device/account feature reco
   await mount("/chat/connectors");
   await signIn();
   await navigate("/chat/connectors");
-  expect(lastSignInConfig!.manifest).toEqual({ ...readManifest("manifest.json"), decryptGrant: true });
+  expect(lastSignInConfig!.manifest).toEqual(expectedSignInManifest());
   expect(decryptGrantCalls).toBe(1);
   expect(prompt("connectors")).toBeNull();
   expect(mounted).toContain("ConnectorsPage");
   for (const lane of CONNECTORS_LANES) expect(mounted).toContain(lane);
 });
 
-test("opening Connectors asks once: Continue signs the full manifest with decrypt, swaps the session, and it then works", async () => {
+test("opening Connectors asks once: Continue signs the consolidated manifest, swaps the session, and it then works", async () => {
   await mount("/chat/connectors");
   await signIn();
   await navigate("/chat/connectors");
@@ -398,7 +410,7 @@ test("opening Connectors asks once: Continue signs the full manifest with decryp
   expect(mounted).not.toContain("ConnectorsPage");
   await clickInPrompt("connectors", "Continue");
   expect(reauthInstances).toBe(1);
-  expect(reauthConfig!.manifest).toEqual({ ...readManifest("manifest.json"), decryptGrant: true });
+  expect(reauthConfig!.manifest).toEqual(expectedSignInManifest());
   expect(persistedSessions).toEqual([{ tag: "re-authorised session" }]);
   expect(window.location.pathname).toBe("/chat/connectors");
   expect(prompt("connectors")).toBeNull();
@@ -613,13 +625,13 @@ test("an old full web session without a connected source leaves the feature reco
   expect(localStorage.getItem(FEATURES_KEY)).toBeNull();
 });
 
-test("the desktop app keeps its sign-in: the full manifest with decrypt, and Connectors opens with no ask", async () => {
+test("the desktop app uses the consolidated sign-in manifest, and Connectors opens with no ask", async () => {
   await mount("/chat/connectors");
   Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
   try {
     signInCovers = true;
     await signIn();
-    expect(lastSignInConfig!.manifest).toEqual({ ...readManifest("manifest.json"), decryptGrant: true });
+    expect(lastSignInConfig!.manifest).toEqual(expectedSignInManifest());
     expect(decryptGrantCalls).toBe(1);
     await navigate("/chat/connectors");
     expect(prompt("connectors")).toBeNull();
