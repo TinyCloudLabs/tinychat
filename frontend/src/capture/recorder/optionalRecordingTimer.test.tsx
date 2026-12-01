@@ -25,6 +25,7 @@ import {
 import { initialRecorderState } from "./recorderReducer";
 import { StaticRecorderProvider, useRecorder, type RecorderValue } from "./RecorderProvider";
 import { SettingsPanel, type SettingsPanelProps } from "./final/desktop/CaptureSettings";
+import { PhoneRecorder } from "./final/PhoneRecorder";
 import { selectRecorderView } from "./final/recorderView";
 import { RibbonView } from "./final/Ribbon";
 import { SidebarDockView } from "./final/SidebarDock";
@@ -159,5 +160,26 @@ describe("default idle and live states omit Stops at countdown", () => {
     expect(recorder.maxDurationMs).toBe(VOICE_NOTE_SAFETY_CAP_MS);
     expect(renderToStaticMarkup(<RibbonView recorder={recorder} elapsedMs={60_000} theme="night" />)).not.toMatch(/Stops at|Stops in/);
     expect(renderToStaticMarkup(<SidebarDockView recorder={recorder} elapsedMs={60_000} silencedSinceMs={null} theme="night" />)).not.toMatch(/Stops at|Stops in/);
+  });
+
+  test("PhoneRecorder permissionDenied omits countdown placeholder when autoStop is false and renders it when true", () => {
+    const denied = (autoStop: boolean) =>
+      renderToStaticMarkup(
+        <StaticRecorderProvider
+          value={{
+            phase: "idle",
+            mic: { state: "idle", reason: null },
+            permissionDenied: true,
+            autoStop,
+            maxDurationMs: autoStop ? HOUR : VOICE_NOTE_SAFETY_CAP_MS,
+          }}
+        >
+          <PhoneRecorder />
+        </StaticRecorderProvider>,
+      );
+
+    expect(denied(false)).not.toContain('data-placeholder="true"');
+    expect(denied(false)).not.toContain("pr-countdown");
+    expect(denied(true)).toMatch(/class="pr-countdown" data-placeholder="true" aria-hidden="true"/);
   });
 });
