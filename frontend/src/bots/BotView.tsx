@@ -21,6 +21,7 @@ import { LazyEarlierHistoryAction } from "./LazyEarlierHistoryAction";
 import type { EarlierHistoryMove } from "./earlierHistory";
 import { historyNoticeDeadline, type HistoryNotice } from "./historyNotice";
 import { WebAccessToggle } from "./MainChat";
+import { InlineAccessOffer } from "./InlineAccessOffer";
 import { FeedChatsAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { NewChat, type NewChatApi } from "./NewChat";
 import { activityText, BotPanel } from "./BotPanel";
@@ -32,6 +33,7 @@ import type { Asks } from "./useAsks";
 import { useBotActivity, useBotChat, type ActivityItem, type BotChats } from "./useBotChat";
 import { isWorking, type ChatLine } from "./useMainChat";
 import type { WebAccessApi } from "./WebAccess";
+import { accessOfferKey } from "./webHost";
 import { workingStepText } from "./workingStep";
 
 const StandingReadsCard = lazy(() => import("./StandingReadsCard"));
@@ -46,6 +48,7 @@ export interface MainBotControls {
   courier?: boolean;
   newChat?: NewChatApi;
   onNotNow?: (lineId: string, area: ReadArea) => void;
+  onDismissOffer?: (lineId: string, offerKey: string) => void;
   onAskAgain?: (lineId: string) => void;
 }
 
@@ -189,7 +192,8 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
   }, [meetingsApi]);
 
   const last = lines.at(-1);
-  const cards = main?.active && meetingsApi && readSettings && !turn && last?.role === "bot"
+  const offers = main?.active && !turn && last?.role === "bot" ? (last.offers ?? []) : [];
+  const cards = main?.active && meetingsApi && readSettings && !turn && last?.role === "bot" && offers.length === 0
     ? (last.areas ?? []).filter((area) => readSettings.areas[area] === "off" || readSettings.areas[area] === "ended")
     : [];
   const awaitingOwner = !!main?.asks && (
@@ -297,11 +301,28 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
                     {line.unreadableHistory
                       ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(bot.name)}</p>
                       : line.app
-                        ? <AppLine decision={line.app} names={line.names} live={line.id.startsWith("local-")} secret={line.secret} />
+                        ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
                         : <Line role={line.role} text={line.text} />}
                     {activity.filter((item) => !item.inTurn && item.after === line.id).map((item) => <ActivityLine key={item.id} item={item} />)}
                   </Fragment>
                 ))}
+                {last && offers.length > 0 ? offers.map((offer) => {
+                  const key = accessOfferKey(offer);
+                  return (
+                    <InlineAccessOffer
+                      key={`${last.id}:${key}`}
+                      offer={offer}
+                      meetings={meetingsApi}
+                      webAccess={main?.webAccess}
+                      onReadChanged={(stored) => {
+                        setReadSettings(stored);
+                        setRevision((current) => ({ ...current, settings: current.settings + 1 }));
+                      }}
+                      onGranted={() => main?.onAskAgain?.(last.id)}
+                      onDismiss={() => main?.onDismissOffer?.(last.id, key)}
+                    />
+                  );
+                }) : null}
                 {last && meetingsApi ? cards.map((area) => {
                   const Access = ACCESS[area];
                   return (
@@ -317,8 +338,10 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
                 {turn ? (
                   <>
                     {turn.appReply
-                      ? <AppLine decision={turn.appReply.decision} names={turn.appReply.names} live secret={turn.appReply.secret} />
-                      : <Line role="user" text={turn.text} />}
+                      ? <AppLine decision={turn.appReply.decision} names={turn.appReply.names} secretCall={turn.appReply.secretCall} live secret={turn.appReply.secret} />
+                      : turn.continuation
+                        ? <AppLine decision="access_granted" live />
+                        : <Line role="user" text={turn.text} />}
                     {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
                     {turn.reply ? <Line role="bot" text={turn.reply} /> : null}
                     {working ? <BotWorkingStatus bot={bot.face} step={workingStepText(turn.step, awaitingOwner)} /> : null}

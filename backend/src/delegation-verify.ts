@@ -1,10 +1,11 @@
-import { EXO_SYNC_GRANT_KIND, TRANSCRIPT_WRITER_GRANT_KIND, verifySiweSession, type VerifiedSiweSession } from "@tinyboilerplate/server";
+import { EXO_SYNC_GRANT_KIND, TRANSCRIPT_WRITER_GRANT_KIND, verifySiweSession, type SessionRenewal, type VerifiedSiweSession } from "@tinyboilerplate/server";
 import { createHash } from "node:crypto";
 import { makePkhSpaceId } from "@tinycloud/node-sdk/core";
 import { verifyDidKeyEd25519Signature } from "@tinycloud/sdk-core";
 import { siweToDelegationHeaders } from "@tinycloud/node-sdk-wasm";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { APP_ID, sameTinyCloudNode } from "@tinyboilerplate/core";
+import { sessionAuthorityEnd } from "./bot-history-key.js";
 import { backendDelegationPolicyHash } from "./manifest.js";
 
 export interface VerifiedTranscriptWriter {
@@ -31,6 +32,8 @@ export interface GrantInput {
   policy?: GrantPolicy;
   /** For "trustbot-read" only: the exact resources the grant must name (trustbot-reads/areas.ts). */
   expected?: ReadonlyArray<{ service: string; space?: "messages"; path: string; actions: readonly string[] }>;
+  /** Verified session renewal from the authenticated bearer (never from request body). */
+  renewal?: SessionRenewal;
 }
 export interface GrantDependencies {
   computeDelegationCid: TinyCloudNode["computeDelegationCid"];
@@ -98,7 +101,7 @@ export async function verifyTranscriptWriterGrant(input: GrantInput, deps: Grant
   let session: VerifiedSiweSession;
   try { session = await verifySiweSession(input.siwe, input.signature); } catch { return failure("bad_session_signature"); }
   if (session.address.toLowerCase() !== input.address.toLowerCase()) return failure("wrong_delegator");
-  const sessionExpiry = Date.parse(session.expirationTime ?? "");
+  const sessionExpiry = sessionAuthorityEnd(session, input.renewal);
   if (!Number.isFinite(sessionExpiry) || sessionExpiry <= now) return failure("session_expired");
   if (stripFragment(session.uri) !== sessionDid) return failure("session_mismatch");
   let proof: string;
@@ -132,8 +135,10 @@ export async function verifyTranscriptWriterGrant(input: GrantInput, deps: Grant
   }
   if (resources.length !== policyExpected.length) return failure("insufficient_delegation");
   if (typeof payload.exp !== "number" || payload.exp * 1000 <= now + 60_000) return failure("expired");
-  if (policy === "trustbot-read" && policyExpected.some(entry => entry.space === "messages") && payload.exp * 1000 > now + 7 * 86_400_000) return failure("expiry_too_long");
-  if (payload.exp * 1000 > Math.min(sessionExpiry, now + 30 * 86_400_000 + 300_000)) return failure("expiry_too_long");
+  const isMessagesRead = policy === "trustbot-read" && policyExpected.some(entry => entry.space === "messages");
+  if (isMessagesRead && payload.exp * 1000 > now + 7 * 86_400_000) return failure("expiry_too_long");
+  const maxLifetimeMs = policy === "trustbot-read" && !isMessagesRead ? 90 * 86_400_000 : 30 * 86_400_000;
+  if (payload.exp * 1000 > Math.min(sessionExpiry, now + maxLifetimeMs + 300_000)) return failure("expiry_too_long");
   if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || payload.nbf * 1000 > now + 60_000)) return failure("not_yet_valid");
   return { ok: true, verified: { cid: bundle.cid, authorization, ownerAddress: session.address.toLowerCase(), chainId: session.chainId, spaceId, sessionDid, backendDid: input.backendDid, policy, resources, expiresAt: new Date(payload.exp * 1000) } };
 }
