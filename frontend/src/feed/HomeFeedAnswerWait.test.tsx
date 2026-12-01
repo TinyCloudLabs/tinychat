@@ -149,7 +149,7 @@ async function answer(host: HTMLElement, cardId: string, label: string) {
 const undoButtons = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>("button")].filter((node) => node.textContent === "Undo" && reachable(node));
 /** The text of the one pill at the top: its words, Undo and the seconds left. */
 const pillText = (host: HTMLElement) => undoButtons(host)[0]?.parentElement?.textContent ?? null;
-const lines = (host: HTMLElement) => [...host.querySelectorAll('.sticky.h-0 [class*="rounded-full"]')].map((node) => node.textContent);
+const lines = (host: HTMLElement) => [...host.querySelectorAll('[data-send-pills] [class*="rounded-full"]')].map((node) => node.textContent);
 const announcement = (host: HTMLElement) => host.querySelector('div.sr-only[role="status"]')?.textContent ?? "";
 const needing = (host: HTMLElement) => host.textContent?.match(/(\d+) needs? you\./)?.[1];
 /** Whether a screen reader can reach it: no ancestor hides it or makes it inert. */
@@ -188,7 +188,7 @@ test("Undo brings the same card back open, with its options, and nothing is ever
   const host = await mount(feed.source);
   await answer(host, "alpha", "Proceed");
   await clock!.advance(2000);
-  expect(pillText(host)).toBe("Proceed·Undo·3");
+  expect(pillText(host)).toBe("Proceed·Send now·Undo·3");
   await act(async () => undoButtons(host)[0]!.click());
   expect(undoButtons(host)).toEqual([]);
   expect(option(rowOf(host, "alpha"), "Hold")).toBeDefined();
@@ -202,10 +202,10 @@ test("the pill says what was answered and counts down; a screen reader hears it,
   const feed = store([entry("alpha", "Ship the node update?", { summary: "Ship it?" })]);
   const host = await mount(feed.source);
   await answer(host, "alpha", "Proceed");
-  expect(pillText(host)).toBe("Proceed·Undo·5");
+  expect(pillText(host)).toBe("Proceed·Send now·Undo·5");
   expect(announcement(host)).toContain("Sending Proceed in 5 seconds. Undo is available until then.");
   await clock!.advance(1000);
-  expect(pillText(host)).toBe("Proceed·Undo·4");
+  expect(pillText(host)).toBe("Proceed·Send now·Undo·4");
 });
 
 test("the pill takes focus when it appears, since its card is gone, and Escape undoes the wait", async () => {
@@ -271,20 +271,25 @@ test("a write that fails brings the card back with the failure line, and says no
   expect(inPending(host, "alpha")).toBe(false);
 });
 
-test("one wait at a time: a second answer sends the first at once, and its pill says where it went", async () => {
+test("independent waits: a second answer keeps both undo pills counting down independently until each ends", async () => {
   const feed = store([entry("alpha", "First?", { summary: "First post", label: "Avery" }), entry("bravo", "Second?", { summary: "Second post", label: "Mira" })]);
   const host = await mount(feed.source);
   await answer(host, "alpha", "Proceed");
   expect(undoButtons(host)).toHaveLength(1);
   await clock!.advance(2000);
   await answer(host, "bravo", "Hold");
+  expect(feed.writes).toHaveLength(0);
+  expect(undoButtons(host)).toHaveLength(2);
+  expect(undoButtons(host).map((btn) => btn.parentElement?.textContent)).toEqual([
+    "Proceed·Send now·Undo·3",
+    "Hold·Send now·Undo·5",
+  ]);
+  await clock!.advance(3000);
   expect(feed.writes).toHaveLength(1);
   expect(feed.writes[0]).toMatchObject({ cardId: "alpha", choiceId: "proceed" });
-  expect(undoButtons(host)).toHaveLength(1);
-  expect(pillText(host)).toBe("Hold·Undo·5");
   expect(lines(host).join("|")).toContain("Sent to Avery");
-  expect(feed.writes.filter((write) => write.cardId === "alpha")).toHaveLength(1);
-  await clock!.advance(5000);
+  expect(undoButtons(host)).toHaveLength(1);
+  await clock!.advance(2000);
   expect(feed.writes).toHaveLength(2);
   expect(feed.writes[1]).toMatchObject({ cardId: "bravo", choiceId: "hold" });
   expect(inPending(host, "alpha")).toBe(true);
@@ -358,7 +363,7 @@ test("a Pending row opens its card with Change answer; changing the answer hides
   expect(rowsOf(host, "alpha")).toHaveLength(1);
   expect(rowOf(host, "alpha").hasAttribute("hidden")).toBe(true);
   expect(host.querySelectorAll("article")).toHaveLength(1);
-  expect(pillText(host)).toBe("Hold·Undo·5");
+  expect(pillText(host)).toBe("Hold·Send now·Undo·5");
   await act(async () => undoButtons(host)[0]!.click());
   expect(rowsOf(host, "alpha")).toHaveLength(1);
   expect(rowOf(host, "alpha").hasAttribute("hidden")).toBe(false);
@@ -500,7 +505,7 @@ test("an option chosen after the control opened the card goes through the one pi
   await act(async () => seeOptions(rowOf(host, "alpha"))!.click());
   await act(async () => option(rowOf(host, "alpha"), "Hold").click());
   expect(undoButtons(host)).toHaveLength(1);
-  expect(pillText(host)).toBe("Hold·Undo·5");
+  expect(pillText(host)).toBe("Hold·Send now·Undo·5");
   expect(rowOf(host, "alpha").hasAttribute("hidden")).toBe(true);
   await clock!.advance(5000);
   expect(feed.writes).toHaveLength(1);
@@ -556,7 +561,7 @@ test("an agent reply while the hidden card counts changes nothing the owner sees
   await clock!.advance(2000);
   await act(async () => feed.reply("alpha", "Noted."));
   expect(host.textContent).not.toContain("A newer version of this card arrived");
-  expect(pillText(host)).toBe("Hold·Undo·3");
+  expect(pillText(host)).toBe("Hold·Send now·Undo·3");
   expect(rowsOf(host, "alpha")).toHaveLength(1);
   expect(rowOf(host, "alpha").hasAttribute("hidden")).toBe(true);
   await clock!.advance(3000);
@@ -587,7 +592,7 @@ test("a post page opened while an answer counts leaves the pill's Undo reachable
 
 test("a post page opened while an answer counts does not send it early: left alone, the count still ends in exactly one write", async () => {
   const { feed, host } = await countingBehindPostPage();
-  expect(pillText(host)).toBe("Hold·Undo·3");
+  expect(pillText(host)).toBe("Hold·Send now·Undo·3");
   expect(feed.writes).toEqual([]);
   await clock!.advance(3000);
   expect(feed.writes).toHaveLength(1);
