@@ -237,13 +237,19 @@ export class ActionDesk {
     botId: string,
     payload: SecretCallPayload,
     outside: boolean,
-  ): { ok: true; id: string; binding: string } | { ok: false; error: "final" | "pending" | "daily" } {
+    grantUntil?: number,
+  ): { ok: true; id: string; binding: string; expiresAt: number } | { ok: false; error: "final" | "pending" | "daily" } {
     const ledger = this.#ledger(botId);
     if (ledger.final.has(actionHash(payload))) {
       console.log(JSON.stringify({ gateway: "actions", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: "final" }));
       return { ok: false, error: "final" };
     }
     const now = this.#now();
+    const expiresAt = grantUntil !== undefined ? Math.min(now + ACTION_EXPIRY_MS, grantUntil) : now + ACTION_EXPIRY_MS;
+    if (expiresAt <= now) {
+      console.log(JSON.stringify({ gateway: "actions", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: "expired" }));
+      return { ok: false, error: "final" };
+    }
     const day = utcDay(now);
     const owner = this.#ownerOf(botId);
     let ownerPending = 0;
@@ -263,14 +269,14 @@ export class ActionDesk {
     }
     const id = randomBytes(12).toString("hex");
     const binding = actionBinding(owner, botId, payload);
-    this.#issued.set(id, { bot: botId, binding, expiresAt: now + ACTION_EXPIRY_MS });
+    this.#issued.set(id, { bot: botId, binding, expiresAt });
     if (!this.#persist()) {
       this.#issued.delete(id);
       console.log(JSON.stringify({ gateway: "actions", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: "ledger_unsaved" }));
       return { ok: false, error: "pending" };
     }
-    ledger.outbox.push({ id, ...payload, binding, askedAt: now, outside });
+    ledger.outbox.push({ id, ...payload, binding, askedAt: now, expiresAt, outside });
     console.log(JSON.stringify({ gateway: "actions", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: "proposed" }));
-    return { ok: true, id, binding };
+    return { ok: true, id, binding, expiresAt };
   }
 }

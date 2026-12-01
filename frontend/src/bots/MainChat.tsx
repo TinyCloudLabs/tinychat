@@ -129,7 +129,7 @@ const WITHOUT_WEB_ACCESS = new WeakSet<WebAccessApi>();
  * Main's web access setting, behind one button so the chat stays the first thing in the sheet. When the service has
  * no web access route yet (404), opening it removes the button too, for as long as this page lives.
  */
-export function WebAccessToggle({ api }: { api: WebAccessApi }) {
+export function WebAccessToggle({ api, revision = 0 }: { api: WebAccessApi; revision?: number }) {
   const [shown, setShown] = useState(false);
   const [missing, setMissing] = useState(() => WITHOUT_WEB_ACCESS.has(api));
   const onMissing = useCallback(() => { WITHOUT_WEB_ACCESS.add(api); setMissing(true); }, [api]);
@@ -139,7 +139,7 @@ export function WebAccessToggle({ api }: { api: WebAccessApi }) {
       <Button type="button" variant="outline" size="sm" aria-expanded={shown} onClick={() => setShown((value) => !value)}>
         {WEB_ACCESS_STRINGS.title}
       </Button>
-      {shown ? <WebAccess api={api} onMissing={onMissing} /> : null}
+      {shown ? <WebAccess key={revision} api={api} onMissing={onMissing} /> : null}
     </div>
   );
 }
@@ -151,6 +151,7 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
   // A read area changed in a card remounts the settings view's sections, and one changed there remounts the cards, so
   // each reads the stored settings again once and neither shows a state the other replaced.
   const [revision, setRevision] = useState({ settings: 0, cards: 0 });
+  const [webRevision, setWebRevision] = useState(0);
   const changedInSettings = useCallback((stored: ReadSettings) => {
     setReadSettings(stored);
     setRevision((current) => ({ ...current, cards: current.cards + 1 }));
@@ -224,7 +225,7 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
       <ResponsiveSheetBody>
         <div ref={settingsTop} className={cn("mx-auto w-full max-w-2xl flex-col gap-5 py-4", settings ? "flex" : "hidden")} data-bots-main-settings="">
           <p className="text-center text-callout text-muted-foreground">{BOTS_STRINGS.modelLine}</p>
-          {open && webAccess ? <WebAccessToggle api={webAccess} /> : null}
+          {open && webAccess ? <WebAccessToggle api={webAccess} revision={webRevision} /> : null}
           {open && meetings ? <MeetingsAccess key={`meetings-${revision.settings}`} api={meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
           {open && meetings ? <FeedChatsAccess key={`feed-${revision.settings}`} api={meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
           {open && meetings ? <TelegramAccess key={`telegram-${revision.settings}`} api={meetings} onChanged={changedInSettings} /> : null}
@@ -258,6 +259,10 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
                 onReadChanged={(stored) => {
                   setReadSettings(stored);
                   setRevision((current) => ({ ...current, settings: current.settings + 1 }));
+                }}
+                onWebChanged={() => {
+                  setWebRevision((n) => n + 1);
+                  asks?.noteWeb(true);
                 }}
                 onGranted={() => onAskAgain?.(last.id)}
                 onDismiss={() => onDismissOffer?.(last.id, key)}

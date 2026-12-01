@@ -3,7 +3,7 @@
 
 const MAX_HOST_CHARS = 253;
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
-const LOCAL_SUFFIX = /\.(localhost|local|internal|lan|home|corp)$/;
+const LOCAL_SUFFIX = /\.(localhost|local|internal|lan|home|home\.arpa|corp|intranet)$/;
 
 const SHARED_HOSTS = new Set([
   "github.io", "githubusercontent.com", "github.dev", "gitlab.io", "bitbucket.io", "sourceforge.io", "codeberg.page", "pages.dev",
@@ -116,9 +116,9 @@ export function sanitizeSseBlock(block: string): string {
   try {
     parsed = JSON.parse(dataLines.join("\n"));
   } catch {
-    return `${block}\n\n`;
+    return "";
   }
-  if (!isPlainObject(parsed) || typeof parsed.messageId !== "string") return `${block}\n\n`;
+  if (!isPlainObject(parsed) || typeof parsed.messageId !== "string") return "";
   const offers = parsed.offers !== undefined ? parseAccessOffers(parsed.offers) : [];
   const clean = offers.length > 0 ? { messageId: parsed.messageId, offers } : { messageId: parsed.messageId };
   return `event: done\ndata: ${JSON.stringify(clean)}\n\n`;

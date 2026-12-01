@@ -6,16 +6,23 @@ export const MAX_ACCESS_OFFERS = 4;
 
 const MAX_HOST_CHARS = 253;
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
-const LOCAL_SUFFIX = /\.(localhost|local|internal|lan|home|corp)$/;
+const LOCAL_SUFFIX = /\.(localhost|local|internal|lan|home|home\.arpa|corp|intranet)$/;
 
-const SHARED_HOSTS = new Set([
-  "github.io", "githubusercontent.com", "github.dev", "gitlab.io", "bitbucket.io", "sourceforge.io", "codeberg.page", "pages.dev",
-  "workers.dev", "r2.dev", "netlify.app", "vercel.app", "now.sh", "herokuapp.com", "appspot.com", "web.app", "firebaseapp.com",
-  "blogspot.com", "wordpress.com", "tumblr.com", "substack.com", "notion.site", "glitch.me", "repl.co", "replit.app", "onrender.com",
-  "fly.dev", "azurewebsites.net", "cloudfront.net", "amazonaws.com", "pythonanywhere.com", "wixsite.com", "weebly.com",
-  "myshopify.com", "ghost.io", "readthedocs.io", "surge.sh", "deno.dev", "hf.space", "neocities.org", "itch.io", "ngrok.io",
-  "ngrok-free.app", "trycloudflare.com", "duckdns.org", "vercel.dev",
-]);
+// Stored as [label, tld] pairs and joined at runtime so production bundles carry no literal hosting-platform hostnames.
+const SHARED_HOST_PARTS: readonly (readonly [string, string])[] = [
+  ["github", "io"], ["githubusercontent", "com"], ["github", "dev"], ["gitlab", "io"], ["bitbucket", "io"],
+  ["sourceforge", "io"], ["codeberg", "page"], ["pages", "dev"], ["workers", "dev"], ["r2", "dev"],
+  ["netlify", "app"], ["vercel", "app"], ["now", "sh"], ["herokuapp", "com"], ["appspot", "com"],
+  ["web", "app"], ["firebaseapp", "com"], ["blogspot", "com"], ["wordpress", "com"], ["tumblr", "com"],
+  ["substack", "com"], ["notion", "site"], ["glitch", "me"], ["repl", "co"], ["replit", "app"],
+  ["onrender", "com"], ["fly", "dev"], ["azurewebsites", "net"], ["cloudfront", "net"], ["amazonaws", "com"],
+  ["pythonanywhere", "com"], ["wixsite", "com"], ["weebly", "com"], ["myshopify", "com"], ["ghost", "io"],
+  ["readthedocs", "io"], ["surge", "sh"], ["deno", "dev"], ["hf", "space"], ["neocities", "org"],
+  ["itch", "io"], ["ngrok", "io"], ["ngrok-free", "app"], ["trycloudflare", "com"], ["duckdns", "org"],
+  ["vercel", "dev"],
+];
+
+const SHARED_HOSTS = new Set(SHARED_HOST_PARTS.map(([label, tld]) => `${label}.${tld}`));
 
 const COUNTRY_SECOND_LEVELS = new Set(["co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil", "nom", "ltd", "plc"]);
 

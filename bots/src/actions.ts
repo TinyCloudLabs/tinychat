@@ -15,6 +15,8 @@ import { isRecord } from "./guards";
 import type { BotLayout } from "./layout";
 import { isBotKey, MAIN_KEY } from "./owner";
 import { SECRET_NAME, WRITE_METHODS, type WriteMethod } from "./secret-catalog";
+import { REQUEST_ID } from "./secret-store";
+import { plainWebText, untrusted } from "./web";
 
 export const ACTION_KINDS = ["message_bots", "secret_call"] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
@@ -22,6 +24,7 @@ export const MIN_TARGETS = 1;
 export const MAX_TARGETS = 8;
 export const MAX_ACTION_TEXT = 2000;
 export const MAX_BODY_PREVIEW_CHARS = 500;
+export const MAX_SECRET_REPLY_CHARS = 8000;
 export const MAX_PENDING_ACTIONS = 3;
 export const MAX_ACTIONS_PER_DAY = 10;
 export const ACTION_EXPIRY_MS = 24 * 60 * 60_000;
@@ -100,9 +103,20 @@ export function bodyPreviewOf(body: string | undefined): string | undefined {
   return chars.length <= MAX_BODY_PREVIEW_CHARS ? cleaned : `${chars.slice(0, MAX_BODY_PREVIEW_CHARS - 1).join("")}…`;
 }
 
+/** Frames an external HTTP response from an approved secret call: strips wrapper markers, bounds length, and wraps in untrusted(). */
+export function formatSecretCallReply(raw: string): string {
+  const plain = plainWebText(raw);
+  const chars = [...plain];
+  const bounded = chars.length <= MAX_SECRET_REPLY_CHARS
+    ? plain
+    : `${chars.slice(0, MAX_SECRET_REPLY_CHARS).join("")}\n[truncated]`;
+  return untrusted("service response", bounded);
+}
+
 /** Validated template for a mutating call_with_secret awaiting owner confirmation. Never holds a plaintext secret value. */
 export interface SecretCallPayload {
   kind: "secret_call";
+  secretId: string;
   secretName: string;
   method: WriteMethod;
   url: string;
@@ -148,11 +162,12 @@ export function actionBinding(ownerId: string, botId: string, payload: ActionPay
       ownerId,
       botId,
       "secret_call",
+      payload.secretId,
       payload.secretName,
       payload.method,
       payload.url,
       canonicalSecretHeaders(payload.headers),
-      sha256Hex(payload.body ?? ""),
+      payload.body === undefined ? null : sha256Hex(payload.body),
     ])).digest("hex");
   }
   return createHash("sha256").update(JSON.stringify(["tinycloud-action/1", ownerId, botId, payload.kind, [...payload.targets].sort(), payload.text])).digest("hex");
@@ -164,10 +179,11 @@ export function actionHash(payload: ActionPayload): string {
     return createHash("sha256").update(JSON.stringify([
       "tinycloud-action-final/1",
       "secret_call",
+      payload.secretId,
       payload.secretName,
       payload.method,
       payload.url,
-      sha256Hex(payload.body ?? ""),
+      payload.body === undefined ? null : sha256Hex(payload.body),
     ])).digest("hex");
   }
   return createHash("sha256").update(JSON.stringify(["tinycloud-action-final/1", payload.kind, [...payload.targets].sort(), normalizedQuestion(payload.text)])).digest("hex");
@@ -178,6 +194,7 @@ export type NewAction = ActionPayload & {
   id: string;
   binding: string;
   askedAt: number;
+  expiresAt?: number;
   outside: boolean;
 };
 
@@ -204,16 +221,33 @@ export function parseNewActions(input: unknown): NewAction[] | undefined {
     if (!Number.isSafeInteger(action.askedAt) || (action.askedAt as number) <= 0) return undefined;
     if (action.kind === "secret_call") {
       const headers = validSecretHeaders(action.headers);
-      if (typeof action.secretName !== "string" || !SECRET_NAME.test(action.secretName)
+      if (typeof action.secretId !== "string" || !REQUEST_ID.test(action.secretId)
+        || typeof action.secretName !== "string" || !SECRET_NAME.test(action.secretName)
         || typeof action.method !== "string" || !WRITE_METHODS.includes(action.method as WriteMethod)
         || typeof action.url !== "string" || !action.url.startsWith("https://") || action.url.length > 2048
         || typeof action.host !== "string" || !SITE_HOST.test(action.host)
         || typeof action.path !== "string" || !action.path.startsWith("/") || action.path.length > 2048
         || !headers
         || (action.body !== undefined && (typeof action.body !== "string" || action.body.length > 1024 * 1024))) return undefined;
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(action.url);
+      } catch {
+        return undefined;
+      }
+      if (parsedUrl.protocol !== "https:" || parsedUrl.username !== "" || parsedUrl.password !== ""
+        || parsedUrl.href !== action.url
+        || parsedUrl.hostname.toLowerCase() !== action.host
+        || `${parsedUrl.pathname}${parsedUrl.search}` !== action.path) return undefined;
+      const askedAt = action.askedAt as number;
+      if (action.expiresAt !== undefined) {
+        if (typeof action.expiresAt !== "number" || !Number.isSafeInteger(action.expiresAt)
+          || action.expiresAt <= askedAt || action.expiresAt > askedAt + ACTION_EXPIRY_MS) return undefined;
+      }
       actions.push({
         id: action.id,
         kind: "secret_call",
+        secretId: action.secretId,
         secretName: action.secretName,
         method: action.method as WriteMethod,
         url: action.url,
@@ -222,7 +256,8 @@ export function parseNewActions(input: unknown): NewAction[] | undefined {
         headers,
         ...(action.body !== undefined ? { body: action.body } : {}),
         binding: action.binding,
-        askedAt: action.askedAt as number,
+        askedAt,
+        ...(action.expiresAt !== undefined ? { expiresAt: action.expiresAt } : {}),
         outside: action.outside,
       });
       continue;
@@ -270,6 +305,7 @@ export interface ActionOutcome {
 }
 
 interface StoredSecretCall {
+  secretId: string;
   secretName: string;
   method: WriteMethod;
   host: string;
@@ -363,7 +399,8 @@ function validStored(value: unknown): value is StoredAction {
     || !Array.isArray(value.targets) || !value.targets.every(key => typeof key === "string")) return false;
   if (value.kind === "secret_call") {
     const sc = value.secretCall;
-    if (!isRecord(sc) || typeof sc.secretName !== "string" || !SECRET_NAME.test(sc.secretName)
+    if (!isRecord(sc) || typeof sc.secretId !== "string" || !REQUEST_ID.test(sc.secretId)
+      || typeof sc.secretName !== "string" || !SECRET_NAME.test(sc.secretName)
       || typeof sc.method !== "string" || !WRITE_METHODS.includes(sc.method as WriteMethod)
       || typeof sc.host !== "string" || !SITE_HOST.test(sc.host)
       || typeof sc.path !== "string" || !sc.path.startsWith("/")) return false;
@@ -438,14 +475,15 @@ export class ActionStore {
     delete action.text;
   }
 
-  /** Over for secret_call: wipes template headers/body/url immediately and records redacted outcome for Main. */
+  /** Over for secret_call: wipes template headers/body/url immediately and frames external outcome for Main. */
   #finishSecret(action: StoredAction, ok: boolean, replyText: string | undefined): void {
     action.state = "done";
     action.undelivered = true;
     wipeSecretCall(action.secretCall);
     if (action.secretCall) {
       action.secretCall.ok = ok;
-      if (replyText !== undefined) action.secretCall.replyText = replyText;
+      if (ok && replyText !== undefined) action.secretCall.replyText = formatSecretCallReply(replyText);
+      else delete action.secretCall.replyText;
     }
   }
 
@@ -485,17 +523,21 @@ export class ActionStore {
       if (actions.some(held => held.id === action.id)) continue;
       if (action.kind === "secret_call") {
         const preview = bodyPreviewOf(action.body);
+        const expiresAt = action.expiresAt !== undefined
+          ? Math.min(action.askedAt + ACTION_EXPIRY_MS, action.expiresAt)
+          : action.askedAt + ACTION_EXPIRY_MS;
         actions.push({
           id: action.id,
           kind: "secret_call",
           state: "pending",
           askedAt: action.askedAt,
-          expiresAt: action.askedAt + ACTION_EXPIRY_MS,
+          expiresAt,
           outside: action.outside,
           binding: action.binding,
           hash: actionHash(action),
           targets: [],
           secretCall: {
+            secretId: action.secretId,
             secretName: action.secretName,
             method: action.method,
             host: action.host,
@@ -595,6 +637,7 @@ export class ActionStore {
       if (!sc || !sc.url || !sc.headers) return { ok: false, error: "not_pending" };
       payload = {
         kind: "secret_call",
+        secretId: sc.secretId,
         secretName: sc.secretName,
         method: sc.method,
         url: sc.url,

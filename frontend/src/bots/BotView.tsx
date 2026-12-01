@@ -176,6 +176,7 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
 
   const [readSettings, setReadSettings] = useState<ReadSettings | null>(null);
   const [revision, setRevision] = useState({ settings: 0, cards: 0 });
+  const [webRevision, setWebRevision] = useState(0);
   const changedInSettings = useCallback((stored: ReadSettings) => {
     setReadSettings(stored);
     setRevision((current) => ({ ...current, cards: current.cards + 1 }));
@@ -225,7 +226,7 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
   };
   const mainSettings = main && (main.webAccess || main.meetings || main.courier || main.asks || main.newChat) ? (
     <>
-      {main.webAccess ? <WebAccessToggle api={main.webAccess} /> : null}
+      {main.webAccess ? <WebAccessToggle api={main.webAccess} revision={webRevision} /> : null}
       {main.meetings ? <MeetingsAccess key={`meetings-${revision.settings}`} api={main.meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
       {main.meetings ? <FeedChatsAccess key={`feed-${revision.settings}`} api={main.meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
       {main.meetings ? <TelegramAccess key={`telegram-${revision.settings}`} api={main.meetings} onChanged={changedInSettings} /> : null}
@@ -317,6 +318,10 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
                       onReadChanged={(stored) => {
                         setReadSettings(stored);
                         setRevision((current) => ({ ...current, settings: current.settings + 1 }));
+                      }}
+                      onWebChanged={() => {
+                        setWebRevision((n) => n + 1);
+                        main?.asks?.noteWeb(true);
                       }}
                       onGranted={() => main?.onAskAgain?.(last.id)}
                       onDismiss={() => main?.onDismissOffer?.(last.id, key)}
