@@ -10,8 +10,14 @@ import {
   stopAfterMs,
   subscribeTranscriberPreference,
 } from "@/lib/voiceNotes/transcriberPreference";
-import { recorderLayout } from "../shellCapabilities";
-import { AUTO_STOP_LABEL, AUTO_STOP_OFF_HINT_PHONE, STOP_AFTER_HINT, STOP_AFTER_LABEL, STOP_AFTER_OPTIONS, autoStopOnHint } from "../../recorderCopy";
+import {
+  AUTO_STOP_OFF_HINT,
+  AUTO_STOP_SECTION_HEADING,
+  AUTO_STOP_SWITCH_LABEL,
+  STOP_AFTER_HINT,
+  STOP_AFTER_OPTIONS,
+  autoStopOnHint,
+} from "../../recorderCopy";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
 import { InfoTip } from "@/components/ui/info-tip";
 import {
@@ -418,16 +424,16 @@ function Switch({
 function StopSection() {
   const stopAfter = useSyncExternalStore(subscribeTranscriberPreference, readStopAfterPreference, readStopAfterPreference);
   const choice = useSyncExternalStore(subscribeTranscriberPreference, readAutoStopChoice, readAutoStopChoice);
-  // A device that never chose gets the layout's default: on at the desktop layouts, off at the phone layout.
-  const on = autoStopEnabled(typeof window !== "undefined" && recorderLayout(window.innerWidth) === "phone", choice);
+  // Off by default across all layouts; opting in enables the automatic stop timer and duration choices.
+  const on = autoStopEnabled(choice);
   return (
     <section aria-labelledby="cs-stop-h" data-testid="settings-stop-after">
       <h3 id="cs-stop-h" className="cs-h">
-        {STOP_AFTER_LABEL}
+        {AUTO_STOP_SECTION_HEADING}
       </h3>
       <Switch
-        label={AUTO_STOP_LABEL}
-        description={on ? autoStopOnHint(stopAfterMs(stopAfter)) : AUTO_STOP_OFF_HINT_PHONE}
+        label={AUTO_STOP_SWITCH_LABEL}
+        description={on ? autoStopOnHint(stopAfterMs(stopAfter)) : AUTO_STOP_OFF_HINT}
         checked={on}
         pending={false}
         error={null}
@@ -476,6 +482,7 @@ export function SettingsPanel({
           Local transcription and meeting audio need the TinyCloud One app.
         </p>
         <MicrophoneSection microphone={microphone} />
+        <StopSection />
         <AudioCacheSettings />
       </>
     );
