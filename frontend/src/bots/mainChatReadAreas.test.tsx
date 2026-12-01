@@ -20,17 +20,17 @@ afterEach(() => {
 });
 
 type Chat = ReturnType<typeof useMainChat>;
-type Turn = { text: string; emit: (event: MainEvent) => void; end: { resolve: () => void } };
+type Turn = { text: string; continuation?: true; emit: (event: MainEvent) => void; end: { resolve: () => void } };
 
 function streamingApi(history: BotMessage[] = []) {
   const turns: Turn[] = [];
   const api: BotsApi = {
     getBotsStatus: async () => ({ enabled: true }),
     listMainMessages: async () => history,
-    sendToMain: (text, emit, signal) => {
+    sendToMain: (text, emit, signal, options) => {
       const end = Promise.withResolvers<void>();
       signal?.addEventListener("abort", () => end.reject(signal.reason));
-      turns.push({ text, emit, end });
+      turns.push({ text, continuation: options?.continuation, emit, end });
       return end.promise;
     },
   };
@@ -100,13 +100,16 @@ test("Not now drops that area from its reply only", async () => {
   expect(chat().state.lines[1]!.areas).toBeUndefined();
 });
 
-test("access given sends the question before the reply again, exactly once", async () => {
+test("access given continues the turn once without duplicating the user prompt", async () => {
   const { api, turns } = streamingApi();
   const { chat } = await mount(api);
   await act(async () => { void chat().send("What did we decide on Monday?"); });
   await reply(turns[0]!, [step("meetings")], "I need access.", "m-1");
   await act(async () => { chat().askAgain("m-1"); chat().askAgain("m-1"); });
-  expect(turns.map(turn => turn.text)).toEqual(["What did we decide on Monday?", "What did we decide on Monday?"]);
+  expect(turns.map(turn => ({ text: turn.text, continuation: turn.continuation }))).toEqual([
+    { text: "What did we decide on Monday?", continuation: undefined },
+    { text: "", continuation: true },
+  ]);
   expect(chat().state.lines[1]!.areas).toBeUndefined();
   await reply(turns[1]!, [step("meetings")], "You decided on Friday.", "m-2");
   await act(async () => { chat().askAgain("m-1"); });
@@ -144,5 +147,8 @@ test("a kept chat keeps the areas across leaving the Feed, and access given on r
   const back = await mount(api, scope);
   expect(back.chat().state.lines[1]!.areas).toEqual(["feed_chats"]);
   await act(async () => { back.chat().askAgain("m-1"); });
-  expect(turns.map(turn => turn.text)).toEqual(["Monday?", "Monday?"]);
+  expect(turns.map(turn => ({ text: turn.text, continuation: turn.continuation }))).toEqual([
+    { text: "Monday?", continuation: undefined },
+    { text: "", continuation: true },
+  ]);
 });

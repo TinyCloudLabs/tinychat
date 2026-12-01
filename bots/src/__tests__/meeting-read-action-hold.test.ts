@@ -65,8 +65,10 @@ test("a chat that read a meeting can propose to one recipient without lifting it
   const payload = { ...PROPOSAL, targets: [FIRST] };
   expect((await call(gateway, "propose_action", payload)).isError).toBe(false);
   const [proposal] = gateway.drainActions(BOT);
-  expect(proposal!.targets).toEqual([FIRST]);
-  expect(proposal!.text).toBe(payload.text);
+  expect(proposal?.kind).toBe("message_bots");
+  if (proposal?.kind !== "message_bots") throw new Error("expected message_bots");
+  expect(proposal.targets).toEqual([FIRST]);
+  expect(proposal.text).toBe(payload.text);
   expect(gateway.readsHeld(BOT)).toBe(true);
   // A model-facing tool call cannot spend the approval.
   const denied = await call(gateway, "spend_action", { id: proposal!.id, binding: proposal!.binding });

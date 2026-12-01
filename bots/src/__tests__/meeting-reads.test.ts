@@ -151,30 +151,32 @@ describe("a meeting read", () => {
   });
 });
 
-describe("the web pause after a meeting read", () => {
-  test("refuses search once a result reaches the conversation, until a new conversation is pushed", async () => {
+describe("the conversation hold mark after a meeting read", () => {
+  test("marks the conversation held once a result reaches it until a new conversation is pushed, while keeping web search available", async () => {
     const { gateway, held } = setup();
     on(gateway);
     expect((await search(gateway)).isError).toBe(false);
+    expect(gateway.readsHeld(BOT)).toBe(false);
     expect((await read(gateway)).isError).toBe(false);
     expect(held.saved).toEqual({ [BOT]: CONVERSATION });
-    expect(await search(gateway)).toEqual({ text: WEB_ERRORS.held, isError: true });
-    expect(await call(gateway, "/v1/mcp", "fetch", { url: "https://docs.example.com/g" })).toEqual({ text: WEB_ERRORS.held, isError: true });
-    // The same conversation, pushed again or with the setting turned off, stays paused.
+    expect(gateway.readsHeld(BOT)).toBe(true);
+    // Web search remains available under targeted post-read safety.
+    expect((await search(gateway)).isError).toBe(false);
+    // The same conversation, pushed again or with the setting turned off, stays marked held.
     on(gateway);
     gateway.setReads(BOT, { areas: [], conversation: CONVERSATION });
-    expect(await search(gateway)).toEqual({ text: WEB_ERRORS.held, isError: true });
+    expect(gateway.readsHeld(BOT)).toBe(true);
     // A cleared conversation has a new id.
     gateway.setReads(BOT, { areas: [], conversation: FRESH });
-    expect((await search(gateway)).isError).toBe(false);
+    expect(gateway.readsHeld(BOT)).toBe(false);
   });
 
-  test("a refused read does not pause the web", async () => {
+  test("a refused read does not mark the conversation held", async () => {
     const { gateway, held } = setup({ answer: () => Response.json({ ok: false, error: "ended" }) });
     on(gateway);
     expect((await read(gateway)).isError).toBe(true);
     expect(held.saved).toBeUndefined();
-    expect((await search(gateway)).isError).toBe(false);
+    expect(gateway.readsHeld(BOT)).toBe(false);
   });
 
   test("a result whose mark cannot be saved is withheld", async () => {
@@ -183,19 +185,19 @@ describe("the web pause after a meeting read", () => {
     const { gateway } = setup({ held });
     on(gateway);
     expect(await read(gateway)).toEqual({ text: READ_ERRORS.unavailable, isError: true });
-    expect((await search(gateway)).isError).toBe(false);
+    expect(gateway.readsHeld(BOT)).toBe(false);
   });
 
-  test("after a restart the saved mark holds until the supervisor pushes a conversation, and only for that conversation", async () => {
+  test("after a restart the saved mark holds until the supervisor pushes a fresh conversation", async () => {
     const { gateway } = setup({ held: memoryHeld({ [BOT]: CONVERSATION }) });
-    expect(await search(gateway)).toEqual({ text: WEB_ERRORS.held, isError: true });
+    expect(gateway.readsHeld(BOT)).toBe(true);
     gateway.dropToken(BOT);
     gateway.setToken(BOT, TOKEN);
     gateway.setWebPolicy(BOT, { mode: "any", hosts: [] });
-    expect(await search(gateway)).toEqual({ text: WEB_ERRORS.held, isError: true });
+    expect(gateway.readsHeld(BOT)).toBe(true);
     gateway.setReads(BOT, { areas: [], conversation: CONVERSATION });
-    expect(await search(gateway)).toEqual({ text: WEB_ERRORS.held, isError: true });
+    expect(gateway.readsHeld(BOT)).toBe(true);
     gateway.setReads(BOT, { areas: [], conversation: FRESH });
-    expect((await search(gateway)).isError).toBe(false);
+    expect(gateway.readsHeld(BOT)).toBe(false);
   });
 });
