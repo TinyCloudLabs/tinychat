@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { ConnectMeetingsLink } from "@/capture/home/desktop/ConnectMeetingsLink";
 import { composeManifestRequest } from "@tinycloud/web-sdk";
 import { NodeUserAuthorization } from "@tinycloud/node-sdk";
+import { botHistoryOwnerPermissions } from "../bots/historyAuthorization";
 import { encryptionDecryptGrant } from "./connectors/encryptionGrant";
 import { privateKeyToAccount } from "viem/accounts";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
@@ -12,7 +13,7 @@ import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } 
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState } from "@/shell/homeFeatureAccess";
-import { homeFeaturesToRequest, readHomeFeatures, rememberHomeFeature, webSignInManifest, sessionCoversHomeFeature, type HomeFeature } from "./homeFeatures";
+import { homeFeaturesToRequest, readHomeFeatures, rememberHomeFeature, webRestoreManifest, webSignInManifest, sessionCoversHomeFeature, type HomeFeature } from "./homeFeatures";
 import { reauthorizeHome } from "./homeReauthorize";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 
@@ -74,8 +75,9 @@ function wallet(answer: "approve" | "decline"): EIP1193Provider {
   } as EIP1193Provider;
 }
 
+/** Simulates a legacy pre-rollout web session signed without Connectors or encryption grants. */
 async function signInBase(): Promise<TinyCloudWeb> {
-  const tcw = createTinyCloudWeb(wallet("approve"), { ...config, manifest: webSignInManifest(base, readHomeFeatures(localStorage, ADDRESS), ADDRESS) });
+  const tcw = createTinyCloudWeb(wallet("approve"), { ...config, manifest: webRestoreManifest(base) });
   await tcw.signIn();
   return tcw;
 }
@@ -89,19 +91,20 @@ function reauthorize(features: readonly HomeFeature[], answer: "approve" | "decl
   }, { address: ADDRESS, features, config, canCommit: () => null });
 }
 
-/** Restore against the shipped full web manifest, as App does. */
+/** Restore against the minimal web restore manifest, as App does. */
 async function reload(): Promise<TinyCloudWeb> {
-  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, manifest: webSignInManifest(base, [], ADDRESS) });
+  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, manifest: webRestoreManifest(base) });
   expect(restored.status).toBe("restored");
   return restored.tcw!;
 }
 
-test("a new web account has no decrypt grant, while a device that used Connectors includes it", () => {
-  expect(webSignInManifest(base, [], ADDRESS)).toEqual({ ...base, secrets: {} });
+test("a new web account includes Connectors exact keys, Bot History key, and network.create in one approval, while restore manifest stays minimal", () => {
+  expect(webRestoreManifest(base)).toEqual({ ...base, secrets: {} });
   expect(base.permissions?.some((entry) => entry.service === "tinycloud.encryption")).toBe(false);
+  expect(webSignInManifest(base, [], ADDRESS).permissions?.filter((entry) => entry.service === "tinycloud.encryption")).toHaveLength(5);
   expect(rememberHomeFeature(localStorage, ADDRESS, "connectors")).toBe(true);
   const manifest = webSignInManifest(base, readHomeFeatures(localStorage, ADDRESS.toLowerCase()), ADDRESS);
-  expect(manifest.permissions?.filter((entry) => entry.service === "tinycloud.encryption")).toHaveLength(3);
+  expect(manifest.permissions?.filter((entry) => entry.service === "tinycloud.encryption")).toHaveLength(5);
   expect(readHomeFeatures(localStorage, "0x00000000000000000000000000000000000000a1")).toEqual([]);
   expect(base.secrets).not.toHaveProperty("ASSEMBLYAI_API_KEY");
 });
@@ -216,16 +219,17 @@ test("Capture's Connect meetings entry opens the same permission surface before 
 }, 30_000);
 
 
-test("web sign-in mirrors Home's secret KV and default-network abilities for unused and used Connectors", () => {
+test("web sign-in includes Connectors secret KV, exact keys, Bot History key, and network.create regardless of device flag", () => {
+  const network = encryptionDecryptGrant(ADDRESS).path;
+  const botHistoryPath = botHistoryOwnerPermissions(ADDRESS)[0]!.path;
   for (const used of [false, true]) {
     const manifest = webSignInManifest(base, used ? ["connectors"] : [], ADDRESS);
     const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
     const secretsSpace = resources.filter((entry) => entry.space === "secrets");
-    if (!used) expect(secretsSpace).toEqual([]);
     const secrets = secretsSpace.filter((entry) => entry.service === "tinycloud.kv");
-    expect(secrets.map((entry) => entry.path).sort()).toEqual(used ? [
+    expect(secrets.map((entry) => entry.path).sort()).toEqual([
       "vault/secrets/FIREFLIES_API_KEY", "vault/secrets/GRANOLA_API_KEY", "vault/secrets/scoped/google-meet/REFRESH_TOKEN",
-    ] : []);
+    ]);
     for (const entry of secrets) expect(entry.actions).toEqual(["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/del"]);
     const authorization = new NodeUserAuthorization({
       manifest, includeAccountRegistryPermissions: false, domain: "tinycloud.chat", sessionManager: {}, wasmBindings: {},
@@ -234,16 +238,17 @@ test("web sign-in mirrors Home's secret KV and default-network abilities for unu
       rawAbilities?: Record<string, string[]>;
       spaceAbilities: Record<string, Record<string, string[]>>;
     } }).resolveSignInCapabilities(ADDRESS, 1);
-    if (!used) expect(Object.keys(capabilities.spaceAbilities).filter((space) => space.endsWith(":secrets"))).toEqual([]);
-    expect(capabilities.rawAbilities ?? {}).toEqual(used ? {
-      [`${encryptionDecryptGrant(ADDRESS).path}/secrets/fireflies_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
-      [`${encryptionDecryptGrant(ADDRESS).path}/secrets/granola_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
-      [`${encryptionDecryptGrant(ADDRESS).path}/secrets/scoped/google-meet/refresh_token`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
-    } : {});
+    expect(capabilities.rawAbilities ?? {}).toEqual({
+      [network]: ["tinycloud.encryption/network.create"],
+      [`${network}/secrets/fireflies_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+      [`${network}/secrets/granola_api_key`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+      [`${network}/secrets/scoped/google-meet/refresh_token`]: ["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"],
+      [botHistoryPath]: ["tinycloud.encryption/key.create", "tinycloud.encryption/decrypt"],
+    });
   }
 });
 
-test("a newly signed non-Connectors web session reloads with its reduced base request", async () => {
+test("an older non-Connectors web session reloads cleanly with the minimal restore request", async () => {
   const initial = await signInBase();
   const saved = new Map(data);
   const restored = await reload();
@@ -267,9 +272,9 @@ test("a node that does not advertise named keys drops the exact connector keys, 
     await tcw.signIn();
     const asked = composeManifestRequest([webSignInManifest(base, ["connectors"], ADDRESS)], { includeAccountRegistryPermissions: false }).resources;
     const exactKeys = asked.filter((entry) => entry.service === "tinycloud.encryption" && entry.path.includes("/secrets/"));
-    expect(exactKeys).toHaveLength(3);
-    // The sign-in asks for no decrypt on the whole network; the three exact keys are not signed, so a Connectors step-up cannot be granted.
-    expect(asked.filter((entry) => entry.service === "tinycloud.encryption" && !entry.path.includes("/secrets/"))).toEqual([]);
+    expect(exactKeys).toHaveLength(4);
+    // The sign-in asks for network.create only on the bare network (no decrypt); exact keys are dropped when unsupported.
+    expect(asked.filter((entry) => entry.service === "tinycloud.encryption" && !entry.path.includes("/secrets/")).map((entry) => entry.actions)).toEqual([["tinycloud.encryption/network.create"]]);
     for (const entry of exactKeys) expect(tcw.hasPermissions([entry])).toBe(false);
     expect(sessionCoversHomeFeature(tcw, "connectors", ADDRESS)).toBe(false);
     expect((await reauthorize(["connectors"])).outcome).toBe("partial-folders");

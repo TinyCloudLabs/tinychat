@@ -34,8 +34,7 @@ import {
   offeredChatModelContextTokens,
 } from "@tinyboilerplate/core";
 import { desktopSignInWithRenewal, renewalRestoreFor, webSignInRenewal } from "./lib/renewalReceipt";
-import { withConnectorKeyGrants } from "./lib/connectors/encryptionGrant";
-import { homeFeaturesToRequest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
+import { baseSignInManifest, homeFeaturesToRequest, webRestoreManifest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
 import { rememberExistingWebConnectors } from "./lib/rememberWebConnectors";
 import { reauthorizeHome } from "./lib/homeReauthorize";
 import { homeWorkBusyNow, useInFlightWork, type InFlightWork } from "./lib/inFlightWork";
@@ -855,8 +854,8 @@ export function App() {
             includeAccountRegistryPermissions: false,
             tinycloudHosts: TINYCLOUD_HOSTS,
             uiPlatform: sdkUiPlatform(),
-            // Restore the base request. Any previously signed connector grants remain in the saved session.
-            manifest: appPlatform() === "web" ? webSignInManifest(manifest, [], storedAddress) : manifest,
+            // Restore with the minimal web base request so older persisted sessions without newer grants still restore.
+            manifest: appPlatform() === "web" ? webRestoreManifest(manifest) : manifest,
             // A restored session needs a signer for `tcw.session()` to exist (Main's history and the transcript
             // writer read it); this one answers the stored account and never signs. Details: TC-3019
             provider: readOnlyAccountProvider(storedAddress),
@@ -1282,11 +1281,11 @@ export function App() {
         ...registryPublishConfig(),
         tinycloudHosts: TINYCLOUD_HOSTS,
         uiPlatform: sdkUiPlatform(),
-        // The web asks for connector secrets and their decrypt grants only once this device has used Connectors (opening
-        // it asks in place otherwise). The desktop app signs in with them; the phone app signs in above, natively.
+        // Web and desktop sign in with one consolidated approval covering Connectors' exact keys, Bot History's single
+        // named key, encryption network creation, and Canvas SQL (no whole-network decrypt).
         manifest: platform === "web"
           ? webSignInManifest(manifest, readHomeFeatures(browserRevisionStore(), connectedAddress), connectedAddress)
-          : withConnectorKeyGrants(manifest, connectedAddress),
+          : baseSignInManifest(manifest, connectedAddress),
         // The dev WebView runs at localhost:5186, whose port the SDK signs into
         // SIWE's domain. Production accepts the fixed Tauri hostname instead.
         ...(import.meta.env.DEV && "__TAURI_INTERNALS__" in globalThis ? { domain: "localhost" } : {}),
