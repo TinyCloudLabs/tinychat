@@ -14,11 +14,12 @@ export interface InlineAccessOfferProps {
   meetings?: MeetingsAccessApi;
   webAccess?: WebAccessApi;
   onReadChanged?: (stored: ReadSettings) => void;
+  onWebChanged?: () => void;
   onGranted: () => void;
   onDismiss: () => void;
 }
 
-export function InlineAccessOffer({ offer, meetings, webAccess, onReadChanged, onGranted, onDismiss }: InlineAccessOfferProps) {
+export function InlineAccessOffer({ offer, meetings, webAccess, onReadChanged, onWebChanged, onGranted, onDismiss }: InlineAccessOfferProps) {
   const id = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,8 +64,8 @@ export function InlineAccessOffer({ offer, meetings, webAccess, onReadChanged, o
     return stored.areas[offer.area] === "on";
   });
 
-  const allowWebSite = () => run(async () => {
-    if (offer.kind !== "web_site" || !canonicalHost || !webAccess) return false;
+  const allowListedHost = async (): Promise<boolean> => {
+    if (!canonicalHost || !webAccess) return false;
     const current = await webAccess.getMainWeb();
     if (current.mode === "any") return true;
     const existing = current.mode === "listed" ? current.hosts : [];
@@ -73,19 +74,22 @@ export function InlineAccessOffer({ offer, meetings, webAccess, onReadChanged, o
       if (alive.current) setError(COPY.hostLimit);
       return false;
     }
-    // Never widens listed -> any.
+    // Preserves listed mode and merges into existing hosts; never widens listed -> any.
     await webAccess.setMainWeb({ mode: "listed", hosts: nextHosts });
+    onWebChanged?.();
     return true;
+  };
+
+  const allowWebSite = () => run(async () => {
+    if (offer.kind !== "web_site") return false;
+    return allowListedHost();
   });
 
   const allowWebOff = (mode: "listed" | "any") => run(async () => {
     if (offer.kind !== "web_off" || !webAccess) return false;
-    if (mode === "listed") {
-      if (!canonicalHost) return false;
-      await webAccess.setMainWeb({ mode: "listed", hosts: [canonicalHost] });
-      return true;
-    }
+    if (mode === "listed") return allowListedHost();
     await webAccess.setMainWeb({ mode: "any", hosts: [] });
+    onWebChanged?.();
     return true;
   });
 

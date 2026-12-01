@@ -188,8 +188,13 @@ test("webHost canonicalization and parseAccessOffers validate hosts, drop non-pr
   expect(listedHost("Docs.Example.COM")).toBe("docs.example.com");
   expect(listedHost("docs.example.com.")).toBe("docs.example.com");
   expect(listedHost("github.io")).toBeUndefined();
+  expect(listedHost("pages.dev")).toBeUndefined();
+  expect(listedHost("app.pages.dev")).toBe("app.pages.dev");
   expect(listedHost("co.uk")).toBeUndefined();
   expect(listedHost("127.0.0.1")).toBeUndefined();
+  expect(listedHost("localhost")).toBeUndefined();
+  expect(listedHost("router.home.arpa")).toBeUndefined();
+  expect(listedHost("portal.intranet")).toBeUndefined();
   expect(listedHost("https://docs.example.com/a")).toBeUndefined();
 
   const offers = parseAccessOffers([
@@ -281,15 +286,18 @@ test("InlineAccessOffer handles web_site (append without widening to any, 50-hos
   expect(granted).toBe(0);
   expect(host.querySelector('[role="alert"]')?.textContent).toBe(ACCESS_OFFER_STRINGS.hostLimit);
 
-  // web_off with host offers Allow <host> (listed) and Allow any site (any), and Not now dismisses cleanly.
-  currentWeb = { mode: "off", hosts: [], available: true, today: { searches: 0, pages: 0, blocked: 0 } };
+  // web_off with host offers Allow <host> (listed) and Allow any site (any), merges into existing listed hosts, and Not now dismisses cleanly.
+  currentWeb = { mode: "listed", hosts: ["existing.example.com"], available: true, today: { searches: 0, pages: 0, blocked: 0 } };
   const webOffOffer: AccessOffer = { kind: "web_off", host: "news.example.org", outside: false };
+  let webChanged = 0;
   dismissed = 0;
+  savedWeb.length = 0;
   await act(async () => {
     root.render(
       <InlineAccessOffer
         offer={webOffOffer}
         webAccess={webApi}
+        onWebChanged={() => { webChanged += 1; }}
         onDismiss={() => { dismissed += 1; }}
         onGranted={() => { granted += 1; }}
       />,
@@ -301,6 +309,13 @@ test("InlineAccessOffer handles web_site (append without widening to any, 50-hos
     ACCESS_OFFER_STRINGS.allowAnySite,
     ACCESS_OFFER_STRINGS.notNow,
   ]);
+  const allowOffHostBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === ACCESS_OFFER_STRINGS.allowHost("news.example.org"))!;
+  await act(async () => { allowOffHostBtn.click(); });
+  await flush();
+  expect(savedWeb).toEqual([{ mode: "listed", hosts: ["existing.example.com", "news.example.org"] }]);
+  expect(webChanged).toBe(1);
+
+  savedWeb.length = 0;
   const notNowBtn = [...host.querySelectorAll("button")].find((b) => b.textContent === ACCESS_OFFER_STRINGS.notNow)!;
   await act(async () => { notNowBtn.click(); });
   await flush();
@@ -336,6 +351,15 @@ test("MainChat renders SSE done.offers as one-tap inline cards and sends a singl
     },
   };
 
+  let currentWeb: WebSettings = { mode: "off", hosts: [], available: true, today: { searches: 0, pages: 0, blocked: 0 } };
+  let webLoads = 0;
+  const webAccess = {
+    getMainWeb: async () => { webLoads += 1; return currentWeb; },
+    setMainWeb: async (next: { mode: WebSettings["mode"]; hosts: string[] }) => {
+      currentWeb = { ...currentWeb, mode: next.mode, hosts: next.hosts };
+      return currentWeb;
+    },
+  };
   let chat!: ReturnType<typeof useMainChat>;
   function Harness() {
     chat = useMainChat(bots, undefined, undefined, true);
@@ -347,6 +371,7 @@ test("MainChat renders SSE done.offers as one-tap inline cards and sends a singl
         onSend={(text) => void chat.send(text)}
         onRetry={chat.retry}
         onRetryHistory={() => {}}
+        webAccess={webAccess}
         meetings={meetings}
         onDismissOffer={chat.dismissOffer}
         onAskAgain={chat.askAgain}
@@ -368,19 +393,33 @@ test("MainChat renders SSE done.offers as one-tap inline cards and sends a singl
     sends[0]!.emit({
       type: "done",
       messageId: "m-1",
-      offers: [{ kind: "read_area", area: "meetings", reason: "off", outside: false }],
+      offers: [
+        { kind: "read_area", area: "meetings", reason: "off", outside: false },
+        { kind: "web_off", host: "docs.example.com", outside: false },
+      ],
     });
     sends[0]!.end.resolve();
   });
   await flush();
 
-  const offerCard = document.querySelector('[data-access-offer="read_area"]')!;
-  expect(offerCard).not.toBeNull();
-  const allowButton = [...offerCard.querySelectorAll("button")].find((b) => b.textContent === ACCESS_OFFER_STRINGS.allowMeetings)!;
-  await act(async () => { allowButton.click(); });
+  // Expand Web access inside settings before accepting the inline offer to verify immediate reload while open.
+  const webToggleBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Web access")!;
+  await act(async () => { webToggleBtn.click(); });
   await flush();
 
-  expect(document.querySelector('[data-access-offer="read_area"]')).toBeNull();
+  const loadsBeforeWebOffer = webLoads;
+  const webOfferCard = document.querySelector('[data-access-offer="web_off"]')!;
+  expect(webOfferCard).not.toBeNull();
+  const allowWebBtn = [...webOfferCard.querySelectorAll("button")].find((b) => b.textContent === ACCESS_OFFER_STRINGS.allowHost("docs.example.com"))!;
+  await act(async () => { allowWebBtn.click(); });
+  await flush();
+
+  // Approving an inline web offer keeps WebAccessToggle expanded and reloads WebAccess immediately.
+  expect(webLoads).toBeGreaterThanOrEqual(loadsBeforeWebOffer + 2);
+  expect(document.querySelector<HTMLTextAreaElement>("[data-bots-main-settings] textarea")?.value).toBe("docs.example.com");
+  expect(currentWeb.mode).toBe("listed");
+  expect(currentWeb.hosts).toEqual(["docs.example.com"]);
+  expect(document.querySelector('[data-access-offer="web_off"]')).toBeNull();
   expect(sends).toHaveLength(2);
   expect(sends[1]!.text).toBe("");
   expect(sends[1]!.continuation).toBe(true);

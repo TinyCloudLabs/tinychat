@@ -757,6 +757,7 @@ export class Bot {
     }
     try {
       const args: Record<string, unknown> = {
+        secretId: payload.secretId,
         name: payload.secretName,
         method: payload.method,
         url: payload.url,
@@ -768,7 +769,7 @@ export class Bot {
         store.finishSecretCall(id, false);
         return;
       }
-      store.finishSecretCall(id, outcome.ok, outcome.text);
+      store.finishSecretCall(id, outcome.ok, outcome.ok ? outcome.text : undefined);
       log("action_sent", this.layout.botId, { action: "secret_call", ok: outcome.ok });
     } catch {
       store.finishSecretCall(id, false);

@@ -430,12 +430,27 @@ export class SecretGrants {
 
   /**
    * Validates one call_with_secret call without reading any secret or touching the network.
+   * When `expectedSecretId` is given, binds strictly to that grant id rather than any newer grant with the same name.
    * Returns either a refusal outcome or a prepared call ready to execute or hold for owner confirmation.
    */
-  prepareForBot(botId: string, args: Record<string, unknown>, pushed: readonly SecretPush[] = []): { ok: true; ready: PreparedSecretCall } | { ok: false; refused: SecretCallOutcome } {
+  prepareForBot(
+    botId: string,
+    args: Record<string, unknown>,
+    pushed: readonly SecretPush[] = [],
+    expectedSecretId?: string,
+  ): { ok: true; ready: PreparedSecretCall } | { ok: false; refused: SecretCallOutcome } {
     const name = secretName(args);
     if (!name) return { ok: false, refused: { result: refusal("invalid"), outcome: "invalid" } };
-    const found = this.#forName(botId, name);
+    let found: [string, GrantRecord] | undefined;
+    if (expectedSecretId !== undefined) {
+      const exact = this.#records.get(expectedSecretId);
+      if (!exact || exact.botId !== botId || exact.ask.name !== name) {
+        return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "grant_mismatch" } };
+      }
+      found = [expectedSecretId, exact];
+    } else {
+      found = this.#forName(botId, name);
+    }
     const now = this.#now();
     if (!found) {
       const listed = pushed.find(secret => secret.name === name);
@@ -504,8 +519,14 @@ export class SecretGrants {
    * hasn't been sent yet. Returns the tool result and a one-word outcome to log; neither ever holds the value, the
    * call's address, headers or body.
    */
-  async call(botId: string, args: Record<string, unknown>, net: GuardDeps, pushed: readonly SecretPush[] = []): Promise<SecretCallOutcome> {
-    const check = this.prepareForBot(botId, args, pushed);
+  async call(
+    botId: string,
+    args: Record<string, unknown>,
+    net: GuardDeps,
+    pushed: readonly SecretPush[] = [],
+    expectedSecretId?: string,
+  ): Promise<SecretCallOutcome> {
+    const check = this.prepareForBot(botId, args, pushed, expectedSecretId);
     if (!check.ok) return check.refused;
     return this.executePrepared(botId, check.ready, net);
   }

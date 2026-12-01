@@ -779,7 +779,8 @@ export function createBotsRouter(opts: {
         if (done) {
           sseBuffer += decoder.decode();
           await flushBlocks();
-          if (sseBuffer.length > 0) await writeChunk(sseBuffer);
+          // Any remaining trailing fragment lacked a blank-line terminator and is discarded rather than forwarded raw.
+          sseBuffer = "";
           break;
         }
         sseBuffer += decoder.decode(value, { stream: true });

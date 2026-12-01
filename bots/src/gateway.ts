@@ -21,6 +21,7 @@ import { bearerMatches, OWNER_DID } from "./owner";
 import { PLACEHOLDER, SECRET_TOOLS } from "./secret-call";
 import type { WriteMethod } from "./secret-catalog";
 import type { SecretGrants } from "./secret-grants";
+import { REQUEST_ID } from "./secret-store";
 import {
   addressKey, MAX_QUERY_CHARS, MAX_RESULTS, MCP_PROTOCOLS, type PageService, readableAddress, readPage, rpcFailure, rpcResult, search, TOOLS,
   toolText, type WebError, type WebProvider, WEB_ERRORS,
@@ -483,8 +484,13 @@ export class Gateway {
    */
   async executeApprovedSecretCall(botId: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
     if (!this.#secrets || !this.#secretNet) return { ok: false, text: "Secret calls aren't available right now." };
+    const { secretId, ...callArgs } = args;
+    if (typeof secretId !== "string" || !REQUEST_ID.test(secretId)) {
+      console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret_approved", outcome: "invalid_secret_id" }));
+      return { ok: false, text: "The approved request couldn't be matched to a secret grant." };
+    }
     this.#asks.markOutside(botId);
-    const { result, outcome } = await this.#secrets.call(botId, args, this.#secretNet, this.#asks.secrets(botId));
+    const { result, outcome } = await this.#secrets.call(botId, callArgs, this.#secretNet, this.#asks.secrets(botId), secretId);
     console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret_approved", outcome }));
     return { ok: outcome === "ok", text: result.content[0]?.text ?? "" };
   }
@@ -843,6 +849,7 @@ export class Gateway {
     if (prepared.method !== "GET" && prepared.method !== "HEAD" && postReadOrOutside) {
       const payload: SecretCallPayload = {
         kind: "secret_call",
+        secretId: check.ready.id,
         secretName: prepared.secret.name,
         method: prepared.method as WriteMethod,
         url: prepared.url.href,
@@ -851,7 +858,7 @@ export class Gateway {
         headers: prepared.headers.map(([k, v]) => [k, v] as const),
         ...(prepared.body !== undefined ? { body: prepared.body } : {}),
       };
-      const proposed = this.#actions.proposeSecretCall(botId, payload, true);
+      const proposed = this.#actions.proposeSecretCall(botId, payload, true, check.ready.record.until);
       if (!proposed.ok) {
         console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: `confirm_${proposed.error}` }));
         return toolText(ACTION_ERRORS[proposed.error], true);

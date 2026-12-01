@@ -16,6 +16,10 @@ describe("Backend SSE AccessOffer validator and secret_call action proxy", () =>
     expect(listedHost("127.0.0.1")).toBeUndefined();
     expect(listedHost("localhost")).toBeUndefined();
     expect(listedHost("intranet.internal")).toBeUndefined();
+    expect(listedHost("router.home.arpa")).toBeUndefined();
+    expect(listedHost("portal.intranet")).toBeUndefined();
+    expect(listedHost("pages.dev")).toBeUndefined();
+    expect(listedHost("app.pages.dev")).toBe("app.pages.dev");
 
     expect(parseAccessOffers([
       { kind: "read_area", area: "telegram", reason: "off" },
@@ -41,6 +45,46 @@ describe("Backend SSE AccessOffer validator and secret_call action proxy", () =>
     expect(sanitizeSseBlock(dirtyDone)).toBe('event: done\ndata: {"messageId":"b-1","offers":[{"kind":"web_site","host":"docs.example.com","outside":true}]}\n\n');
     const allInvalidDone = 'event: done\ndata: {"messageId":"b-2","offers":[{"kind":"read_area","area":"telegram","reason":"off"}]}';
     expect(sanitizeSseBlock(allInvalidDone)).toBe('event: done\ndata: {"messageId":"b-2"}\n\n');
+    expect(sanitizeSseBlock('event: done\ndata: {malformed')).toBe("");
+  });
+
+  test("SSE stream proxy discards unterminated trailing done fragments at EOF instead of forwarding raw bytes", async () => {
+    const upstreamSse = [
+      'event: delta\ndata: {"text":"partial"}\n\n',
+      'event: done\ndata: {"messageId":"b-eof","offers":[{"kind":"web_site","host":"portal.intranet"}]}',
+    ].join("");
+    const app = express();
+    app.use(express.json());
+    app.use("/api/bots", createBotsRouter({
+      config: {
+        serviceUrl: "http://bots.local",
+        serviceSecret: "s".repeat(32),
+        accountAllowed: () => true,
+        postTimeoutMs: 10_000,
+        fetchImpl: (async () => new Response(upstreamSse, { status: 200, headers: { "content-type": "text/event-stream" } })) as typeof fetch,
+      },
+      authMiddleware: (req, _res, next) => {
+        req.user = { address: OWNER, sessionId: "s" };
+        next();
+      },
+    }));
+    const server = createServer(app);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/bots/main/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "hi" }),
+      });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toBe('event: delta\ndata: {"text":"partial"}\n\n');
+      expect(text).not.toContain("portal.intranet");
+      expect(text).not.toContain("b-eof");
+    } finally {
+      server.close();
+    }
   });
 
   test("SSE stream proxy validates split chunks on done, supports continuation turns, and validates secret_call requests", async () => {
