@@ -98,14 +98,23 @@ const READS: Array<[string, Record<string, unknown>]> = [
 ];
 
 for (const [tool, args] of READS) {
-  test(`call_with_secret is refused after ${tool}, with nothing sent to the site`, async () => {
+  test(`mutating call_with_secret requires confirmation after ${tool}, with nothing sent to the site`, async () => {
     const { gateway, sent } = setup();
     expect((await call(gateway, "call_with_secret", CALL)).isError).toBe(false);
     const before = sent.length;
     expect(before).toBeGreaterThan(0);
 
     expect((await call(gateway, tool, args)).isError).toBe(false);
-    expect(await call(gateway, "call_with_secret", CALL)).toEqual({ text: SECRET_ERRORS.held(), isError: true });
+    const pending = await call(gateway, "call_with_secret", CALL);
+    expect(pending.isError).toBe(false);
+    expect(JSON.parse(pending.text)).toMatchObject({
+      state: "pending",
+      action: "secret_call",
+      secret: "OPENAI_API_KEY",
+      method: "POST",
+      host: "api.openai.com",
+      path: "/v1/audio",
+    });
     expect(sent.length).toBe(before);
   });
 
