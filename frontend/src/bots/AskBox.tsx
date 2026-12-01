@@ -53,7 +53,7 @@ export function useDraft(onSend: (text: string) => void, blocked: boolean) {
 }
 
 interface AskBoxProps {
-  /** Main is answering: the chip's ring turns and sending waits. */
+  /** Main is answering: sending waits until the turn finishes. */
   working: boolean;
   onSend: (text: string) => void;
   onOpenMain: () => void;
@@ -86,7 +86,7 @@ export function AskBox({ working, onSend, onOpenMain }: AskBoxProps) {
           aria-label={BOTS_STRINGS.openMain}
           className="tap-transparent flex h-[var(--tc-control-height)] shrink-0 items-center gap-1.5 rounded-full bg-surface-2 pl-1.5 pr-3 text-meta font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <BotAvatar bot={MAIN_BOT} working={working} size={26} decorative />
+          <BotAvatar bot={MAIN_BOT} size={26} decorative />
           <span>{BOTS_STRINGS.mainHandle}</span>
         </button>
         <span className="ml-auto" />
