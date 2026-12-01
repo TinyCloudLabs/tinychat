@@ -285,6 +285,7 @@ describe("TinyCloud One single sign-in approval", () => {
       // Canvas falls back to requestPermissions when missing from a legacy session.
       let askedCanvas = 0;
       const legacyCanvasTcw = {
+        session: () => null,
         hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions),
         requestPermissions: async () => { askedCanvas++; return { approved: true }; },
       } as unknown as TinyCloudWeb;
