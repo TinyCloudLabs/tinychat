@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+
+import { installDom } from "@/test/dom";
+import { MAIN_BOT } from "./BotAvatar";
+import { botRosterApi, type BotChatApi } from "./botChatApi";
+import type { BotHistoryAccess, BotsController, ControllerBot } from "./BotsChat";
+import { BotsChat } from "./BotsChat";
+import { ChatSlot } from "./ChatSlot";
+import { saveChatView } from "./chatViewSetting";
+import * as trustbotReadGrant from "./trustbotReadGrant";
+import type { BotChats } from "./useBotChat";
+
+const MAIN: ControllerBot = { key: "main", name: "Main", environment: "private", state: "active" };
+const READY: BotsController = { status: "ready", roster: { bots: [MAIN] } };
+
+let restoreDom: (() => void) | undefined;
+const roots = new Set<Root>();
+
+afterEach(async () => {
+  for (const root of roots) await act(async () => root.unmount());
+  roots.clear();
+  restoreDom?.();
+  restoreDom = undefined;
+});
+
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+function makeSpies() {
+  const listConversation = mock(async (_key: string) => ({ messages: [], activity: [] }));
+  const listMessages = mock(async (_key: string) => []);
+  const readNotice = mock(async (_key: string) => null);
+  const chatApi: BotChatApi = {
+    listMessages,
+    listConversation,
+    send: async () => {},
+    readNotice,
+    acknowledgeNotice: async (_key, notice) => notice,
+  };
+  const enabled = mock(async () => true);
+  const authorize = mock(async () => {});
+  const grant = mock(async () => {});
+  const read = mock(async () => [{ id: "archived-1", role: "bot" as const, text: "Archived greeting", at: "" }]);
+  const history: BotHistoryAccess = { enabled, authorize, grant, read };
+  return { chatApi, listConversation, listMessages, readNotice, history, enabled, authorize, grant, read };
+}
+
+describe("bot-history active gate", () => {
+  test("mounting BotsChat and ChatSlot with active={false} does not authorize or read history, leaves main unviewed, and keeps default-ON reads intact", async () => {
+    restoreDom = installDom();
+    const account = "did:pkh:eip155:1:0x00000000000000000000000000000000000000b1";
+    saveChatView(account, "bots");
+    const tcw = { did: account } as unknown as TinyCloudWeb;
+    const ensureDefaults = spyOn(trustbotReadGrant, "ensureDefaultTrustBotReads").mockResolvedValue(false);
+    const ensureGrant = spyOn(trustbotReadGrant, "ensureTrustBotReadGrant").mockResolvedValue(false);
+
+    try {
+      const { chatApi, listConversation, history, authorize, read } = makeSpies();
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(host);
+      roots.add(root);
+
+      await act(async () => {
+        await import("./BotsSurface");
+        root.render(
+          <MemoryRouter initialEntries={["/"]}>
+            <ChatSlot
+              account={account}
+              tcw={tcw}
+              active={false}
+              classic={<p>Classic</p>}
+              api={{
+                getBotsStatus: async () => ({ enabled: true }),
+                listMainMessages: async () => [],
+                sendToMain: async () => {},
+              }}
+              chatApi={chatApi}
+              rosterApi={{
+                ...botRosterApi,
+                list: async () => ({
+                  bots: [],
+                  deleted: [],
+                  capMode: "flat3",
+                  limits: null,
+                  canCreate: { private: false, regular: false },
+                }),
+              }}
+              history={history}
+            />
+          </MemoryRouter>,
+        );
+      });
+      await flush();
+
+      expect(host.querySelector('[data-chat-view="bots"]')).not.toBeNull();
+      expect(authorize).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(listConversation).not.toHaveBeenCalled();
+      // Default-ON TrustBot reads bootstrap still runs silently on mount.
+      expect(ensureDefaults).toHaveBeenCalledTimes(1);
+      expect(ensureDefaults).toHaveBeenCalledWith(tcw);
+    } finally {
+      ensureDefaults.mockRestore();
+      ensureGrant.mockRestore();
+    }
+  });
+
+  test("flipping active from false to true calls authorize and listConversation exactly once even while loading", async () => {
+    restoreDom = installDom();
+    const { chatApi, listConversation, history, authorize, read } = makeSpies();
+    const deferred = Promise.withResolvers<void>();
+    authorize.mockImplementation(() => deferred.promise);
+
+    let capturedChats: BotChats | null = null;
+    const viewCalls: (string | null)[] = [];
+    const onChats = (chats: BotChats | null) => {
+      if (chats && chats !== capturedChats) {
+        const origView = chats.view.bind(chats);
+        chats.view = (key) => {
+          viewCalls.push(key);
+          origView(key);
+        };
+      }
+      capturedChats = chats;
+    };
+
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.add(root);
+
+    const draw = (active: boolean) =>
+      act(async () => {
+        root.render(
+          <BotsChat
+            controller={READY}
+            selected="main"
+            faceOf={(b) => ({ ...MAIN_BOT, name: b.name })}
+            history={history}
+            active={active}
+            chatApi={chatApi}
+            onChats={onChats}
+          />,
+        );
+      });
+
+    await draw(false);
+    await flush();
+    expect(authorize).toHaveBeenCalledTimes(0);
+    expect(listConversation).toHaveBeenCalledTimes(0);
+    expect(read).toHaveBeenCalledTimes(0);
+    expect(viewCalls).not.toContain("main");
+
+    // Flip active false -> true while authorize() stays pending ("loading").
+    await draw(true);
+    await flush();
+    expect(listConversation).toHaveBeenCalledTimes(1);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(viewCalls.at(-1)).toBe("main");
+
+    // Resolve authorize and confirm no duplicate read or authorize occurred.
+    deferred.resolve();
+    await flush();
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(listConversation).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Archived greeting");
+  });
+
+  test("toggling active true -> false -> true calls chats.view(null) when inactive and reloads history on return", async () => {
+    restoreDom = installDom();
+    const { chatApi, listConversation, history, authorize, read } = makeSpies();
+    let capturedChats: BotChats | null = null;
+    const viewCalls: (string | null)[] = [];
+    const onChats = (chats: BotChats | null) => {
+      if (chats && chats !== capturedChats) {
+        const origView = chats.view.bind(chats);
+        chats.view = (key) => {
+          viewCalls.push(key);
+          origView(key);
+        };
+      }
+      capturedChats = chats;
+    };
+
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.add(root);
+
+    const draw = (active: boolean) =>
+      act(async () => {
+        root.render(
+          <BotsChat
+            controller={READY}
+            selected="main"
+            faceOf={(b) => ({ ...MAIN_BOT, name: b.name })}
+            history={history}
+            active={active}
+            chatApi={chatApi}
+            onChats={onChats}
+          />,
+        );
+      });
+
+    await draw(true);
+    await flush();
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(listConversation).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await draw(false);
+    await flush();
+    expect(viewCalls.at(-1)).toBeNull();
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(listConversation).toHaveBeenCalledTimes(1);
+
+    await draw(true);
+    await flush();
+    expect(viewCalls.at(-1)).toBe("main");
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(listConversation).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});
