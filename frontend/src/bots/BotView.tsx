@@ -152,6 +152,8 @@ function Composer({ bot, chats, blocked, onSend, inputRef }: { bot: ViewBot; cha
 export interface BotViewProps {
   bot: ViewBot;
   chats: BotChats;
+  /** Whether the Chat slot is visible on screen; defaults to true for standalone renders. */
+  active?: boolean;
   /** This bot's history expiry notice, when its permission to save history has expired. */
   notice?: HistoryNotice | null;
   acknowledgeNotice: (notice: HistoryNotice, renderedAt: number) => Promise<HistoryNotice>;
@@ -166,7 +168,7 @@ export interface BotViewProps {
   main?: MainBotControls;
 }
 
-export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, strip, manage, earlierHistory, main }: BotViewProps) {
+export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, onReconnect, strip, manage, earlierHistory, main }: BotViewProps) {
   const { lines, history, turn } = useBotChat(chats, bot.key);
   const activity = useBotActivity(chats, bot.key);
   const working = isWorking(turn);
@@ -203,10 +205,14 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
   );
 
   useEffect(() => {
+    if (!active) {
+      chats.view(null);
+      return;
+    }
     chats.view(bot.key);
     void chats.ensureHistory(bot.key);
     return () => chats.view(null);
-  }, [chats, bot.key]);
+  }, [active, chats, bot.key]);
 
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {

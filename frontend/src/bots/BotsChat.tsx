@@ -282,7 +282,9 @@ export function BotsChat<Bot extends ControllerBot>({
   useEffect(() => {
     const returned = active && !wasActive.current;
     wasActive.current = active;
-    if (returned && chats && chats.get(shown.key).history !== "idle") void chats.loadHistory(shown.key);
+    if (!returned || !chats) return;
+    const historyState = chats.get(shown.key).history;
+    if (historyState !== "idle" && historyState !== "loading") void chats.loadHistory(shown.key);
   }, [active, chats, shown.key]);
 
   const acknowledgeNotice = useCallback(
@@ -316,6 +318,7 @@ export function BotsChat<Bot extends ControllerBot>({
       <BotView
         bot={view}
         chats={chats}
+        active={active}
         notice={notice?.key === shown.key ? notice.notice : null}
         acknowledgeNotice={acknowledgeNotice}
         onReconnect={onReconnect}
