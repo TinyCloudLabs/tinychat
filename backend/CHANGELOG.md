@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.14.13
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
 ## 0.14.13-beta.0
 
 ### Patch Changes
