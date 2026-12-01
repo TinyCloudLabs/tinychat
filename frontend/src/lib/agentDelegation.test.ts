@@ -419,7 +419,13 @@ describe("Connect agent passkey support", () => {
   const SESSION = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
   const provider = { on() {}, removeListener() {}, request: async () => { throw new Error("no signing in tests"); } };
   const realWindow = (globalThis as { window?: unknown }).window;
-  afterEach(() => { (globalThis as { window?: unknown }).window = realWindow; });
+  const realNavigator = (globalThis as { navigator?: unknown }).navigator;
+  const realPublicKeyCredential = (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential;
+  afterEach(() => {
+    (globalThis as { window?: unknown }).window = realWindow;
+    Object.defineProperty(globalThis, "navigator", { value: realNavigator, configurable: true, writable: true });
+    (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential = realPublicKeyCredential;
+  });
 
   async function passkeysSupportedSentToOpenKey(): Promise<boolean | undefined> {
     let sent: boolean | undefined;
@@ -432,11 +438,36 @@ describe("Connect agent passkey support", () => {
 
   it("keeps passkeys on the web", async () => {
     (globalThis as { window?: unknown }).window = {};
+    (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential = class {};
+    Object.defineProperty(globalThis, "navigator", {
+      value: { userAgent: "Mozilla/5.0 Chrome/130.0.0.0", credentials: { get: async () => null } },
+      configurable: true,
+      writable: true,
+    });
     expect(await passkeysSupportedSentToOpenKey()).toBe(true);
   });
 
   it("turns passkeys off in the Tauri desktop shell", async () => {
     (globalThis as { window?: unknown }).window = { __TAURI_INTERNALS__: {} };
+    expect(await passkeysSupportedSentToOpenKey()).toBe(false);
+  });
+
+  it("turns passkeys off in Electron and when WebAuthn is missing", async () => {
+    (globalThis as { window?: unknown }).window = {};
+    (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential = class {};
+    Object.defineProperty(globalThis, "navigator", {
+      value: { userAgent: "Mozilla/5.0 Electron/33.2.0 Chrome/130.0.0.0", credentials: { get: async () => null } },
+      configurable: true,
+      writable: true,
+    });
+    expect(await passkeysSupportedSentToOpenKey()).toBe(false);
+
+    (globalThis as { PublicKeyCredential?: unknown }).PublicKeyCredential = undefined;
+    Object.defineProperty(globalThis, "navigator", {
+      value: { userAgent: "Mozilla/5.0 Chrome/130.0.0.0" },
+      configurable: true,
+      writable: true,
+    });
     expect(await passkeysSupportedSentToOpenKey()).toBe(false);
   });
 });
