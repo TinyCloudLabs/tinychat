@@ -1,7 +1,7 @@
 // Whether the web SDK shows its own "requesting additional permissions" dialog before OpenKey's sign screen, on the real
 // SDK: the real SDK signs in and runs requestPermissions; only the node, the dialog (the SDK's showModal test hook) and
-// OpenKey's signMessage are stand-ins. TinyChat declares an OpenKey-managed key's signer, so OpenKey's screen is the only
-// ask; any other key keeps the SDK's dialog. Details: TC-4210
+// OpenKey's signMessage are stand-ins. TinyChat always declares OpenKey's signer across all OpenKey key types (MANAGED,
+// EXTERNAL, and omitted), so OpenKey handles the approval prompt with zero SDK permission dialog. Details: TC-4210
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { privateKeyToAccount } from "viem/accounts";
 import type { PermissionEntry } from "@tinycloud/web-sdk";
@@ -99,16 +99,16 @@ function connection(ok: ReturnType<typeof openkey>, keyType?: string) {
   return { connect: connect as StepUpConnect, history: connect as unknown as typeof connectWallet, connects };
 }
 
-// Only an OpenKey-managed key has OpenKey's own approval screen. An external-wallet key signs in the wallet, and an
-// unknown key type is treated the same, so the SDK's dialog (which states the permissions and their limit) comes first.
+// Every OpenKey connection (managed, external, or omitted keyType) binds OpenKey's signer with `{ openKey: true }`,
+// so OpenKey handles the approval prompt and the SDK shows zero extra permission dialog.
 const KEY_TYPES = [
   { label: "an OpenKey-managed key", keyType: "MANAGED", order: ["sign"] },
-  { label: "an external-wallet key", keyType: "EXTERNAL", order: ["dialog", "sign"] },
-  { label: "a key of unknown type", keyType: undefined, order: ["dialog", "sign"] },
+  { label: "an external-wallet key", keyType: "EXTERNAL", order: ["sign"] },
+  { label: "a key of unknown type", keyType: undefined, order: ["sign"] },
 ] as const;
 
 for (const { label, keyType, order } of KEY_TYPES) {
-  const asks = order.length === 1 ? "no SDK dialog and exactly one OpenKey sign request" : "the SDK dialog and then exactly one OpenKey sign request";
+  const asks = "no SDK dialog and exactly one OpenKey sign request";
 
   test(`One Apps step-up on the real SDK with ${label}: ${asks}`, async () => {
     const { tcw, dialogs } = await signedIn();
@@ -182,3 +182,25 @@ test("a signer not declared OpenKey still gets the SDK dialog first, so the chec
   expect(dialogs.shown).toBe(1);
   expect(ok.requests).toHaveLength(1);
 });
+
+for (const { label, error } of [
+  { label: "OpenKey USER_CANCELLED on an external key", error: { code: "USER_CANCELLED", message: "User cancelled the request" } },
+  { label: "EIP-1193 wallet cancel (4001) inside OpenKey", error: { code: 4001, message: "User rejected the request." } },
+  { label: "wallet ACTION_REJECTED inside OpenKey", error: new Error("rejected", { cause: { code: "ACTION_REJECTED" } }) },
+]) {
+  test(`${label} resolves as a clean decline with zero SDK dialog`, async () => {
+    const { tcw, dialogs } = await signedIn();
+    const requests: { message: string }[] = [];
+    const client = {
+      signMessage: async (request: { message: string }) => {
+        requests.push(request);
+        events.push("sign");
+        throw error;
+      },
+    };
+    expect(await stepUpForApp(tcw, ask, connection({ requests, client }, "EXTERNAL").connect)).toBe(false);
+    expect(events).toEqual(["sign"]);
+    expect(requests).toHaveLength(1);
+    expect(dialogs.shown).toBe(0);
+  });
+}

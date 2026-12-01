@@ -1,7 +1,7 @@
-// Conversation Canvas access on the real SDK: a session without the canvas grant and an OpenKey-managed key shows no SDK
-// dialog before OpenKey's sign screen; any other key keeps the SDK's dialog. The real SDK signs in and runs
-// requestPermissions; only the node, the dialog (the SDK's showModal test hook) and OpenKey's signMessage are stand-ins.
-// Details: TC-4210
+// Conversation Canvas access on the real SDK: a session without the canvas grant binds OpenKey's signer with
+// `{ openKey: true }` for all OpenKey key types (MANAGED, EXTERNAL, and omitted), so OpenKey handles the approval
+// prompt with zero SDK dialog. The real SDK signs in and runs requestPermissions; only the node, the dialog (the SDK's
+// showModal test hook) and OpenKey's signMessage are stand-ins. Details: TC-4210
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { privateKeyToAccount } from "viem/accounts";
 import { createTinyCloudWeb, type EIP1193Provider } from "@tinyboilerplate/client";
@@ -92,13 +92,13 @@ function connector(ok: ReturnType<typeof openkey>, keyType: string | null = "MAN
 }
 
 for (const { label, keyType } of [{ label: "an external-wallet key", keyType: "EXTERNAL" }, { label: "a key of unknown type", keyType: null }]) {
-  test(`a session without the canvas grant and ${label}: the SDK dialog and then exactly one OpenKey sign request`, async () => {
+  test(`a session without the canvas grant and ${label}: no SDK dialog and exactly one OpenKey sign request`, async () => {
     const { tcw, dialogs } = await signedIn(false);
     const ok = openkey();
     await ensureCanvasAccess(tcw, connector(ok, keyType).connect);
     expect(tcw.hasPermissions(CANVAS_PERMISSIONS)).toBe(true);
-    expect(events).toEqual(["dialog", "sign"]);
-    expect(dialogs.shown).toBe(1);
+    expect(events).toEqual(["sign"]);
+    expect(dialogs.shown).toBe(0);
     expect(ok.requests).toHaveLength(1);
   });
 }
