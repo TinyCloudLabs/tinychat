@@ -37,7 +37,7 @@ import { egressPaths } from "./layout";
 import { BOT_ID } from "./owner";
 import { nodeSecretReader } from "./secret-node";
 import { secretRoute, SECRETS_ROUTE } from "./secret-routes";
-import { startSecretGrants } from "./secret-start";
+import { startSecretGrantsWithStatus } from "./secret-start";
 import { addressKey, readableAddress } from "./web";
 import { parseWebPolicy } from "./web-policy";
 import { parseAsksPush } from "./asks";
@@ -50,7 +50,8 @@ const aci = process.env.BOTS_HISTORY_ENABLED === "true" ? new BotAci(cfg.upstrea
 
 /** How often open secret requests are checked with OpenKey; it keeps an approval for 10 minutes. */
 const SECRET_POLL_MS = 5_000;
-const secrets = await startSecretGrants({ grantsDir: cfg.secretGrantsDir!, origins: SECRET_ORIGINS, reader: nodeSecretReader(SECRET_ORIGINS.node) });
+const secretStart = await startSecretGrantsWithStatus({ grantsDir: cfg.secretGrantsDir!, origins: SECRET_ORIGINS, reader: nodeSecretReader(SECRET_ORIGINS.node) });
+const secrets = secretStart.grants;
 if (secrets) setInterval(() => void secrets.poll().catch(() => undefined), SECRET_POLL_MS);
 
 // Budgets persist on the gateway's own volume. An unreadable budget file stops the start (fails closed) with one
@@ -129,6 +130,18 @@ const control = Bun.serve({
   maxRequestBodySize: MAX_ADMISSION_BYTES,
   async fetch(req) {
     const { pathname } = new URL(req.url);
+    if (pathname === "/telemetry") {
+      if (req.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
+      return Response.json(
+        gateway.telemetry({
+          dstackSocketReachable: secretStart.dstackSocketReachable,
+          secretsReady: secrets !== undefined,
+          approvalRequesterDid: secretStart.approvalRequesterDid,
+          courierEnabled: courier !== undefined,
+        }),
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
     if (pathname.startsWith("/courier/")) {
       try { return await courier?.control(req) ?? new Response(null, { status: 404 }); }
       catch { return new Response(null, { status: 503 }); }
