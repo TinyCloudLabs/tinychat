@@ -57,7 +57,7 @@ describe("AutoStopControls", () => {
 describe("limit state", () => {
   const live = recorderReducer(
     recorderReducer(initialRecorderState, { type: "START_REQUESTED" }),
-    { type: "STARTED", id: "rec-1", startedAt: 0, maxDurationMs: HOUR, elapsedAt: 0 },
+    { type: "STARTED", id: "rec-1", startedAt: 0, maxDurationMs: HOUR, elapsedAt: 0, autoStop: true },
   );
 
   test("an extension past an hour is kept: there is no 60-minute cap", () => {
