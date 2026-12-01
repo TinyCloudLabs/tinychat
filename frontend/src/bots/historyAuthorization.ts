@@ -87,23 +87,37 @@ export async function authorizeBotHistory(
   const exact = botHistoryOwnerPermissions(session.address);
   const request = ownerPermissionRequester(tcw, session, connect);
   const requirePermissions = async (permissions: PermissionEntry[]) => {
-    if (tcw.hasPermissions(permissions)) return;
+    const missing = permissions.filter((entry) => !tcw.hasPermissions([entry]));
+    if (missing.length === 0) return;
     if (declined === `${owner}:${session.sessionKey}`) throw new Error(HISTORY_DECLINED);
-    if (!(await request(permissions))) {
+    if (!(await request(missing))) {
       declined = `${owner}:${session.sessionKey}`;
       throw new Error(HISTORY_DECLINED);
     }
-    if (!tcw.hasPermissions(permissions)) throw new Error("history_authority_missing");
+    if (!missing.every((entry) => tcw.hasPermissions([entry]))) throw new Error("history_authority_missing");
   };
 
   // The chat needs the one key and the network that holds it, nothing wider. Earlier (v1) history is read only after
   // the owner asks for it separately (earlierHistory.ts), so a decline there never reaches this.
-  await requirePermissions(exact);
-  if (!(await tcw.getEncryptionNetwork(networkId))) {
-    await requirePermissions([{
-      service: "tinycloud.encryption", path: networkId, skipPrefix: true, actions: ["network.create"], description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
-    }]);
+  // Check whether the encryption network exists before prompting so new accounts approve both in one OpenKey request.
+  if (!tcw.hasPermissions(exact) && declined === `${owner}:${session.sessionKey}`) {
+    throw new Error(HISTORY_DECLINED);
   }
+  const existingNetwork = await tcw.getEncryptionNetwork(networkId);
+  assertSession();
+  const required: PermissionEntry[] = existingNetwork
+    ? exact
+    : [
+        ...exact,
+        {
+          service: "tinycloud.encryption",
+          path: networkId,
+          skipPrefix: true,
+          actions: ["network.create"],
+          description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
+        },
+      ];
+  await requirePermissions(required);
   assertSession();
   await tcw.ensureEncryptionNetwork();
   assertSession();
