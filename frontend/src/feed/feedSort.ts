@@ -1,17 +1,30 @@
-// Feed ordering and persistence: default Needs you ordering prioritizes P0-P5,
-// overdue/soonest deadlines, urgency, and age; explicit sort choices persist per device.
+// Feed ordering and persistence: default ordering shows most recent cards first;
+// explicit sort choices persist per device.
 
-export type FeedSortBy = "" | "priority" | "due" | "expires";
+export type FeedSortBy = "recent" | "priority" | "due" | "expires";
 
-export const FEED_SORT_VALUES: readonly FeedSortBy[] = ["", "priority", "due", "expires"];
-export const DEFAULT_FEED_SORT: FeedSortBy = "";
+export const FEED_SORT_VALUES: readonly FeedSortBy[] = ["recent", "priority", "due", "expires"];
+export const DEFAULT_FEED_SORT: FeedSortBy = "recent";
 export const FEED_SORT_KEY = "tinychat:feed-sort-by:v1";
 
-/** Reads the saved sort preference, falling back to default if missing, invalid, or storage is unavailable. */
+export const FEED_SORT_OPTIONS: readonly { value: FeedSortBy; label: string }[] = [
+  { value: "recent", label: "Most recent" },
+  { value: "priority", label: "Priority first" },
+  { value: "due", label: "Due first" },
+  { value: "expires", label: "Expires first" },
+];
+
+/** Plain-language label for a feed sort option. */
+export function feedSortLabel(sortBy: FeedSortBy): string {
+  return FEED_SORT_OPTIONS.find((option) => option.value === sortBy)?.label ?? "Most recent";
+}
+
+/** Reads the saved sort preference, migrating legacy default ("") or invalid values to Most recent. */
 export function readFeedSort(): FeedSortBy {
   try {
     if (typeof window === "undefined" || !window.localStorage) return DEFAULT_FEED_SORT;
     const saved = window.localStorage.getItem(FEED_SORT_KEY);
+    if (!saved) return DEFAULT_FEED_SORT;
     return FEED_SORT_VALUES.find((value) => value === saved) ?? DEFAULT_FEED_SORT;
   } catch {
     return DEFAULT_FEED_SORT;
