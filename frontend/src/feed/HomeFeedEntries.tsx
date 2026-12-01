@@ -15,7 +15,7 @@ import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
-import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, ErrorLine, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { AnswerOptions, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
@@ -29,6 +29,8 @@ import { HistoryTimeline, historyFromEntry } from "./HistoryTimeline";
 import { FeedMap } from "./FeedMap";
 import { STREAM_COVER_PX, STREAM_HEADING_CLASS, STREAM_ROOM_CLASS, STREAM_STICKY_TOP, type StreamSection } from "./feedStream";
 import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
+import { compareNeedsKeys, deadlineSortMs, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
+import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
 import { FloatingHeader } from "./FloatingHeader";
 import { AgentsPill } from "./AgentMarks";
@@ -50,7 +52,7 @@ import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAn
 import { PostPreview } from "./PostPreview";
 import { lazyTab } from "@/shell/lazyTab";
 import { labPageOf, postStatus } from "./postAnswers";
-import { cardGroup, cardPriority, compareWaiting, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
+import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
 import { HOME_EMPTY_BODY, HOME_EMPTY_CHAT, HOME_EMPTY_HOW, HOME_EMPTY_TITLE, NAV_LABEL_HOME } from "@/lib/homeStrings";
 import { markFeedFresh } from "@/lib/localFirst/requestLanes";
 import { AgentPrompt } from "@/home/AgentPromptCard";
@@ -312,9 +314,15 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     } catch { return false; }
   }
   const asking = !info && (!saved || followup) && (!setupChoice || isSetupChoiceIssuance(entry));
-  function choose(id: string, label: string) {
+  const recommended = typeof card.payload?.recommend === "string" ? card.payload.recommend : undefined;
+  function choose(id: string, label: string, immediate = false) {
     if (stale || saving || countdown.pending) return;
     setChoice(id);
+    if (immediate) {
+      if (!setupChoice) wait?.begin();
+      void save(id);
+      return;
+    }
     countdown.start(label, () => void save(id));
   }
   function sendOwn() {
@@ -323,7 +331,21 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     countdown.start(NOT_SENT_COPY.yourAnswer, () => void save(OWN_OPTION.id));
   }
   function undo() { countdown.undo(); setChoice(undefined); }
-  useAnnounceWait(setupChoice ? null : countdown.pending, undo, !setupChoice && saving);
+  const keyboardPickRef = useRef<(index: number, immediate: boolean) => boolean>(() => false);
+  keyboardPickRef.current = (index: number, immediate: boolean) => {
+    if (!asking || stale || saving || countdown.pending) return false;
+    const shown = displayOptions(card.choices ?? [], recommended).options;
+    const picked = shown[index];
+    if (!picked) return false;
+    choose(picked.id, picked.label, immediate);
+    return true;
+  };
+  useEffect(() => {
+    if (!wait?.registerOptions) return;
+    wait.registerOptions((index, immediate) => keyboardPickRef.current(index, immediate));
+    return () => wait.registerOptions?.(null);
+  }, [wait]);
+  useAnnounceWait(setupChoice ? null : countdown.pending, undo, !setupChoice && saving, setupChoice ? undefined : countdown.flush);
   const timing = cardTiming(entry);
   const timingLine = [timing.deadline && `Due ${shortTime(timing.deadline, now)}`, timing.expiresAt && `Matters until ${shortTime(timing.expiresAt, now)}`, timing.priority !== undefined && `Priority P${timing.priority}`].filter(Boolean).join(" · ");
   const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage ? entry.source.label : undefined} stale={stale}
@@ -333,8 +355,8 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     {timingLine && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
     {asking && followup && <p className="text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {entry.source.label} already did.</p>}
-    {asking && <AnswerOptions options={card.choices ?? []} pending={countdown.pending && choice ? { choiceId: choice, seconds: countdown.pending.seconds } : null}
-      saving={saving ? choice : undefined} chosen={failed ? choice : undefined} disabled={stale} onChoose={choose} onUndo={undo}
+    {asking && <AnswerOptions options={card.choices ?? []} suggested={recommended} pending={countdown.pending && choice ? { choiceId: choice, seconds: countdown.pending.seconds } : null}
+      saving={saving ? choice : undefined} chosen={failed ? choice : undefined} disabled={stale} onChoose={(id, label) => choose(id, label)} onUndo={undo} onSendNow={countdown.flush}
       own={setupChoice ? undefined : { open: ownOpen, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={stale || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
         state={choice === OWN_OPTION.id ? (saving ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void save(OWN_OPTION.id)} /> }} />}
     {thread}
@@ -372,8 +394,8 @@ function updateSnapshotEntry(snapshot: HomeFeedSnapshot | null, key: string, upd
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
 /**
- * `finishSetup`: the registry finish-setup and repair-storage cards, under the heading; each renders nothing unless its
- * gate says so.
+ * `finishSetup`: the consolidated registry status banner slot (and any failed-recording notice), under the heading;
+ * renders at most one registry banner when its gate says so.
  * `ask`: the tiny bots ask box, shown under the heading when the account has it. `linked`: the card the address names
  * (/chat/feed/<card id>), opened once the feed has loaded, or a note when the feed holds no such card.
  */
@@ -396,7 +418,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const [section, setSection] = useState<StreamSection>("needs");
   const [snoozedOnly, setSnoozedOnly] = useState(false);
   const [priorityMax, setPriorityMax] = useState("");
-  const [sortBy, setSortBy] = useState<"" | "priority" | "due" | "expires">("");
+  const [sortBy, setSortByState] = useState<FeedSortBy>(readFeedSort);
+  const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
+  const [autoAdvance, setAutoAdvance] = useState(true);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [active, setActive] = useState<HomeFeedEntry | null>(null);
   const [sticky, setSticky] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // Cards opened in place, by lineage.
@@ -458,12 +483,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const scrollTo = useRef<{ key: string; fold: boolean } | null>(null);
   /** The card the owner just opened or folded: focus goes to its fold control or to its row once the render has put it there. */
   const focusAfter = useRef<{ key: string; open: boolean } | null>(null);
+  // Shared monotonic sequence so keyboard undo ('u') always targets the latest pending pill across answers and owner actions.
+  const pillSeqRef = useRef(0);
   // Drop this card, Acknowledge, Ask me later and Show me later take the card away at once; a bar at the bottom
   // counts the same 5 s as every send, with Undo, and only then is the action written (held in the outbox).
-  const undoBar = useUndoBar((message) => setError({ lead: message, text: "Try again." }));
+  const undoBar = useUndoBar((message) => setError({ lead: message, text: "Try again." }), () => ++pillSeqRef.current);
   // An answer (or a go, a drop of an ask) waiting out its undo window keeps its card, mounted and out of sight, so the
   // count ends exactly as it did in the card; the card reports the wait here and the pill shows it. By card (lineage).
   const [waits, setWaits] = useState<ReadonlyMap<string, WaitReport>>(() => new Map());
+  const waitingKeysRef = useRef(new Set<string>());
+  const waitSeqRef = useRef(new Map<string, number>());
+  const frontLiftedRef = useRef<string | null>(null);
+  const optionPickersRef = useRef(new Map<string, (index: number, immediate: boolean) => boolean>());
+  const autoAdvanceRef = useRef<{
+    lift: boolean;
+    enabled: boolean;
+    liftedShownKey: string | null;
+    needsEntries: readonly HomeFeedEntry[];
+    lineageOf: (entry: HomeFeedEntry) => string;
+    hidden: (key: string) => boolean;
+    openNext: (entry: HomeFeedEntry) => void;
+  }>({
+    lift: false,
+    enabled: true,
+    liftedShownKey: null,
+    needsEntries: [],
+    lineageOf: () => "",
+    hidden: () => false,
+    openNext: () => {},
+  });
   // "Sent to <agent>" lines, each shown for a moment once an answer's held write has landed.
   const [sentTo, setSentTo] = useState<readonly { id: number; agent: string }[]>([]);
   const sentId = useRef(0);
@@ -476,35 +524,59 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   openingRef.current = { single, waits };
   const withOpened = (current: ReadonlySet<string>, key: string): ReadonlySet<string> => {
     const { single: only, waits: counting } = openingRef.current;
-    return only ? new Set([...current].filter((other) => counting.has(other)).concat(key)) : new Set(current).add(key);
+    return only ? new Set([...current].filter((other) => counting.has(other) || waitingKeysRef.current.has(other)).concat(key)) : new Set(current).add(key);
   };
   const waitControllers = useRef(new Map<string, CardWait & { agent: string }>());
-  /** The only place a new wait sends the others now: another card's answer (same flush as its own count ending) and any bar. */
-  function sendOtherWaits() {
-    undoBar.flushAll();
-    for (const send of [...pendingSends.current]) send();
-  }
-  const sendOtherWaitsRef = useRef(sendOtherWaits);
-  sendOtherWaitsRef.current = sendOtherWaits;
   /** A card's line to the feed, the same object for the card's life. `agent` is the card's verified author, as its row names it. */
   function waitFor(key: string, agent: string): CardWait {
     const existing = waitControllers.current.get(key);
     if (existing) { existing.agent = agent; return existing; }
     const controller: CardWait & { agent: string } = {
       agent,
-      report: (wait) => setWaits((current) => {
-        if (!wait && !current.has(key)) return current;
-        const next = new Map(current);
-        if (wait) next.set(key, wait); else next.delete(key);
-        return next;
-      }),
-      begin: () => sendOtherWaitsRef.current(),
+      report: (wait) => {
+        if (wait) {
+          waitingKeysRef.current.add(key);
+          if (wait.seconds !== null && !waitSeqRef.current.has(key)) waitSeqRef.current.set(key, ++pillSeqRef.current);
+          if (wait.seconds === null) waitSeqRef.current.delete(key);
+        } else {
+          waitingKeysRef.current.delete(key);
+          waitSeqRef.current.delete(key);
+        }
+        setWaits((current) => {
+          if (!wait && !current.has(key)) return current;
+          const next = new Map(current);
+          if (wait) next.set(key, wait); else next.delete(key);
+          return next;
+        });
+      },
+      begin: () => {
+        // Keep pending countdowns independent: mark this card as waiting and advance to the next decision when enabled.
+        waitingKeysRef.current.add(key);
+        waitSeqRef.current.set(key, ++pillSeqRef.current);
+        const ctx = autoAdvanceRef.current;
+        if (!ctx.lift || !ctx.enabled || ctx.liftedShownKey !== key) return;
+        const currentIndex = ctx.needsEntries.findIndex((candidate) => ctx.lineageOf(candidate) === key);
+        const orderedCandidates = currentIndex >= 0
+          ? [...ctx.needsEntries.slice(currentIndex + 1), ...ctx.needsEntries.slice(0, currentIndex)]
+          : [...ctx.needsEntries];
+        const nextEntry = orderedCandidates.find((candidate) => {
+          const candidateKey = ctx.lineageOf(candidate);
+          return candidateKey !== key && !waitingKeysRef.current.has(candidateKey) && !ctx.hidden(candidateKey);
+        });
+        if (nextEntry) ctx.openNext(nextEntry);
+      },
       sent: () => {
         // Sent and answered: it folds back to a row, now in Pending.
+        waitingKeysRef.current.delete(key);
+        waitSeqRef.current.delete(key);
         setOpened((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
         const id = ++sentId.current;
         setSentTo((current) => [...current, { id, agent: controller.agent }]);
         window.setTimeout(() => setSentTo((current) => current.filter((line) => line.id !== id)), SENT_NOTE_MS);
+      },
+      registerOptions: (picker) => {
+        if (picker) optionPickersRef.current.set(key, picker);
+        else optionPickersRef.current.delete(key);
       },
     };
     waitControllers.current.set(key, controller);
@@ -716,13 +788,21 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const heldHere = (entry: HomeFeedEntry) => heldOutcomes.has(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]));
   const pendingEntries = showsPending ? entries.filter((entry) => visible(entry) && !snoozedNow(entry, clock) && !expired(entry) && !closureOf(entry) && !agentClosed(entry) && !attention(entry) && !keepsNeeds(entry) && !heldHere(entry) && !!pendingStatus(entry)).sort(compare) : [];
   const pendingKeys = new Set(pendingEntries.map(keyOf));
+  const compareNeeds = (a: HomeFeedEntry, b: HomeFeedEntry) => {
+    const timingA = timingOf(a);
+    const timingB = timingOf(b);
+    return compareNeedsKeys(
+      { priority: timingA.priority, deadline: timingA.deadline, urgency: a.state.card.urgency, createdAt: a.state.card.createdAt, tieBreak: keyOf(a) },
+      { priority: timingB.priority, deadline: timingB.deadline, urgency: b.state.card.urgency, createdAt: b.state.card.createdAt, tieBreak: keyOf(b) },
+    );
+  };
   const matching = entries.filter((entry) => {
     if (!visible(entry) || pendingKeys.has(keyOf(entry))) return false;
     // A snoozed card is out of every view until its time comes, except the Filter's "Snoozed" list.
     if (snoozedOnly) return snoozedNow(entry, clock);
     // Dropped, acknowledged, past its "matters until", or closed by its agent: only in History, marked so.
     return !(snoozedNow(entry, clock) || expired(entry) || closureOf(entry) || agentClosed(entry));
-  }).sort((a, b) => { const first = contextFor(a)?.waiting; const second = contextFor(b)?.waiting; return first && second ? compareWaiting(first, second) || compare(a, b) : compare(a, b); });
+  }).sort((a, b) => needing(a) && needing(b) ? compareNeeds(a, b) : compare(a, b));
   // History, the stream's last section: what is done, answered or snoozed, and is not already a row above or in Pending.
   const shownAbove = new Set([...matching.map(keyOf), ...pendingKeys]);
   const historyList = snoozedOnly ? [] : all.filter((entry) => !all.some((other) => replaces(other, entry)) && visible(entry) && !shownAbove.has(keyOf(entry)) && inDone(entry));
@@ -769,7 +849,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // field go last, and ties keep the view's order.
   const sortValue = (row: Row) => Math.min(...(row.kind === "card" ? [row.item] : row.items).map((entry) => {
     const timing = timingOf(entry);
-    return sortBy === "priority" ? timing.priority ?? 9 : sortBy === "due" ? Date.parse(timing.deadline ?? "") || Infinity : Date.parse(timing.expiresAt ?? "") || Infinity;
+    return sortBy === "priority" ? timing.priority ?? Number.POSITIVE_INFINITY : sortBy === "due" ? deadlineSortMs(timing.deadline) : deadlineSortMs(timing.expiresAt);
   }));
   const ordered = (list: Row[]) => sortBy ? [...list].sort((first, second) => sortValue(first) - sortValue(second)) : list;
   const historyRows = ordered(rowsOf(historyList).sort((first, second) => newest(second) - newest(first)));
@@ -892,7 +972,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
    */
   function openFromAgent(entry: HomeFeedEntry) {
     leaveView();
-    setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax(""); setSortBy("");
+    setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax("");
     const inFeed = !snoozedNow(entry, clock) && !expired(entry) && !closureOf(entry);
     setSnoozedOnly(!inFeed && snoozedNow(entry, clock));
     openCard(entry);
@@ -924,9 +1004,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const key = lineageKey(entry);
     if (!sticky.has(key)) setSticky((current) => new Map(current).set(key, attention(entry)));
   }
-  /** Marks a card open. On a wide screen one card is lifted at a time: the others fold, except a card whose answer is counting down (kept, out of sight). */
+  /** Marks a card open. On a wide screen one card is lifted at a time: the others fold, except cards whose answers are counting down (kept mounted, out of sight). */
   function addOpen(key: string) {
-    setOpened((current) => lift ? new Set([...current].filter((other) => waits.has(other))).add(key) : withOpened(current, key));
+    frontLiftedRef.current = key;
+    setOpened((current) => lift ? new Set([...current].filter((other) => waits.has(other) || waitingKeysRef.current.has(other))).add(key) : withOpened(current, key));
   }
   /** Opens a card (in place, or lifted over the stream on a wide screen) and brings its row into view; in place, focus goes to its fold control, except from "See options", whose next stop is the first option. */
   function openCard(entry: HomeFeedEntry, moveFocus = true) {
@@ -975,8 +1056,6 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const key = lineageKey(entry);
     const index = shown.findIndex((candidate) => lineageKey(candidate) === key);
     const next = index < 0 ? undefined : shown[index + 1] ?? shown[index - 1];
-    // One wait at a time: an answer still counting is sent now (the bar flushes an earlier bar itself).
-    for (const send of [...pendingSends.current]) send();
     release(entry);
     // Shown again later (as a row in History), it is folded; Undo puts it back as it was.
     const wasOpen = isOpen(entry);
@@ -1006,8 +1085,6 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   function acknowledgeAll(list: readonly HomeFeedEntry[]) {
     if (list.length < 2) { if (list[0]) closeCard(list[0], "acknowledge"); return; }
     const keys = list.map(lineageKey);
-    // One wait at a time: an answer still counting is sent now (the bar flushes an earlier bar itself).
-    for (const send of [...pendingSends.current]) send();
     for (const entry of list) release(entry);
     const opening = list.filter(isOpen).map(lineageKey);
     setOpened((current) => { const remaining = new Set(current); for (const key of keys) remaining.delete(key); return remaining; });
@@ -1103,6 +1180,24 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     return lead ? shownTitle(lead) : entry.state.card.title;
   }
   const dueOf = (entry: HomeFeedEntry) => { const deadline = timingOf(entry).deadline; return deadline && attention(entry) ? deadline : undefined; };
+  /** Suggested option preview for unanswered Needs you folded rows: only when a suggested option exists. */
+  function suggestedPreviewOf(entry: HomeFeedEntry): { label: string; count: number } | undefined {
+    if (!attention(entry) || closureOf(entry) || answeredIn(entry) || entry.state.response) return undefined;
+    const record = contextFor(entry)?.record;
+    if (record) {
+      if (record.kind !== "ask" || !record.options.length) return undefined;
+      const { options, suggested } = displayOptions(record.options, record.recommend);
+      const match = suggested ? options.find((option) => option.id === suggested) : undefined;
+      return match ? { label: match.label, count: options.length } : undefined;
+    }
+    if (isTypedPayload(entry)) return undefined;
+    const choices = entry.state.card.choices;
+    if (!choices?.length) return undefined;
+    const recommended = typeof entry.state.card.payload?.recommend === "string" ? entry.state.card.payload.recommend : undefined;
+    const { options, suggested } = displayOptions(choices, recommended);
+    const match = suggested ? options.find((option) => option.id === suggested) : undefined;
+    return match ? { label: match.label, count: options.length } : undefined;
+  }
   /**
    * A card as a folded row: its post, cut at four lines, or its title when the agent wrote none. Where the card has
    * something more to say about where it stands (answered, snoozed, what a ship moved) that is `note`, one line under it.
@@ -1119,9 +1214,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const courier = courierMessage(entry.source, entry.state.card.payload);
     const text = postOf(entry) ?? entry.state.card.title;
     const line = describe(entry);
+    const suggestion = suggestedPreviewOf(entry);
     return <CompactCard layout={viewMode === "cards" ? "tile" : "row"} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
       text={text} now={clock} onOpen={() => openCard(entry)} controls={openCardId(lineageKey(entry))}
       {...(line !== text ? { note: line } : {})}
+      {...(suggestion ? { suggestion } : {})}
       {...(priority !== undefined ? { priority } : {})} {...(replies ? { replies } : {})} {...(status ? { status } : {})} {...(due ? { due } : {})}
       {...(type ? { type } : {})} {...(courier ? { courier: { ...courier, via: author } } : {})} />;
   }
@@ -1206,7 +1303,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const boxed = viewMode === "cards" || viewMode === "expanded";
     // "See N options" is a second opener of the same card (the mock's): it opens the card in place, as tapping the post does.
     const options = page || openHere || viewMode === "expanded" ? 0 : optionCountOf(entry);
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-4${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : ""}${boxed ? ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}` : ""}`}>
+    const kbFocused = focusedKey === keyOf(entry);
+    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-4${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxed ? ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}` : ""}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -1272,18 +1370,176 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // Cards lifted over the stream (a wide screen): one at a time shows, the rest wait out an answer's countdown, mounted and hidden.
   const retainedKeys = new Set(rows.flatMap((row) => row.kind === "card" && row.retained ? [lineageKey(row.item)] : []));
   const liftedCards = lift ? [...new Map(shown.filter((entry) => isOpen(entry) && !labPageOf(entry) && !retainedKeys.has(lineageKey(entry))).map((entry) => [lineageKey(entry), entry] as const)).values()] : [];
-  const liftedShown = liftedCards.find((entry) => !waits.has(lineageKey(entry)));
-  // The one place a wait shows: bars (Drop, Acknowledge, later), then an answer waiting or being written, then each send that landed.
+  const liftedShown = liftedCards.find((entry) => lineageKey(entry) === frontLiftedRef.current && !waits.has(lineageKey(entry)))
+    ?? liftedCards.find((entry) => !waits.has(lineageKey(entry)));
+  const needsEntries = needsRows.flatMap((row) => row.kind === "card" ? [row.item] : row.items).filter((entry) => attention(entry) && !folded(entry));
+  const remainingNeedsCount = needsEntries.filter((entry) => !waits.has(lineageKey(entry)) && !undoBar.hidden(lineageKey(entry))).length;
+  autoAdvanceRef.current = {
+    lift,
+    enabled: autoAdvance,
+    liftedShownKey: liftedShown ? lineageKey(liftedShown) : null,
+    needsEntries,
+    lineageOf: lineageKey,
+    hidden: undoBar.hidden,
+    openNext: (entry) => openCard(entry),
+  };
+  const undoWait = (key: string, wait: WaitReport) => {
+    waitingKeysRef.current.delete(key);
+    waitSeqRef.current.delete(key);
+    wait.undo();
+    if (lift) {
+      frontLiftedRef.current = key;
+      setOpened((current) => {
+        const next = new Set([...current].filter((other) => other !== key && (waits.has(other) || waitingKeysRef.current.has(other))));
+        next.add(key);
+        return next;
+      });
+    }
+  };
+  // The one place a wait shows: bars (Drop, Acknowledge, later), then independent answers waiting or being written, then each send that landed.
   const pills: PillItem[] = [
     ...undoBar.pills,
     ...[...waits.entries()].map(([key, wait]): PillItem => {
       const drop = wait.label === DROP_LABEL;
       if (wait.seconds === null) return { id: `wait:${key}`, text: SENDING_COPY, status: SENDING_COPY };
-      return { id: `wait:${key}`, text: drop ? "Dropped" : `${wait.label.charAt(0).toUpperCase()}${wait.label.slice(1)}`, seconds: wait.seconds, onUndo: wait.undo, focus: true,
-        status: `${drop ? "Dropping this card" : `Sending ${wait.label}`} in ${UNDO_SECONDS} seconds. ${UNDO_AVAILABLE}` };
+      return {
+        id: `wait:${key}`,
+        text: drop ? "Dropped" : `${wait.label.charAt(0).toUpperCase()}${wait.label.slice(1)}`,
+        seconds: wait.seconds,
+        onUndo: () => undoWait(key, wait),
+        ...(wait.flush ? { onSendNow: wait.flush } : {}),
+        focus: !liftedShown,
+        status: `${drop ? "Dropping this card" : `Sending ${wait.label}`} in ${UNDO_SECONDS} seconds. ${UNDO_AVAILABLE}`,
+      };
     }),
     ...sentTo.map((line): PillItem => ({ id: `sent:${line.id}`, text: `Sent to ${line.agent}`, status: `Sent to ${line.agent}.`, done: true })),
   ];
+  const keyboardRef = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
+  keyboardRef.current = (event: globalThis.KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || hasDisallowedModifier(event) || isEditableTarget(event.target)) return;
+    if (agentPage !== null || pageOpen || panel !== null) return;
+
+    const latestFlushableWait = () => {
+      let best: { seq: number; flush: () => void } | null = null;
+      for (const [key, wait] of waits.entries()) {
+        if (wait.seconds === null || !wait.flush) continue;
+        const seq = waitSeqRef.current.get(key) ?? 0;
+        if (!best || seq >= best.seq) best = { seq, flush: wait.flush };
+      }
+      return best?.flush ?? null;
+    };
+
+    const latestUndoable = () => {
+      let best: { seq: number; undo: () => void } | null = undoBar.latest();
+      for (const [key, wait] of waits.entries()) {
+        if (wait.seconds === null) continue;
+        const seq = waitSeqRef.current.get(key) ?? 0;
+        if (!best || seq >= best.seq) best = { seq, undo: () => undoWait(key, wait) };
+      }
+      return best?.undo ?? null;
+    };
+
+    const openEntryForShortcuts = (): HomeFeedEntry | undefined => {
+      if (liftedShown) return liftedShown;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeRowKey = activeEl?.closest<HTMLElement>("li[data-card-key]")?.dataset.cardKey;
+      if (activeRowKey) {
+        const activeEntry = shown.find((candidate) => keyOf(candidate) === activeRowKey && (isOpen(candidate) || viewMode === "expanded") && !waits.has(lineageKey(candidate)));
+        if (activeEntry) return activeEntry;
+      }
+      if (focusedKey) {
+        const focusedEntry = shown.find((candidate) => keyOf(candidate) === focusedKey && (isOpen(candidate) || viewMode === "expanded") && !waits.has(lineageKey(candidate)));
+        if (focusedEntry) return focusedEntry;
+      }
+      return shown.find((candidate) => isOpen(candidate) && !waits.has(lineageKey(candidate)));
+    };
+
+    const digit = digitShortcut(event);
+    if (digit) {
+      const openEntry = openEntryForShortcuts();
+      if (!openEntry) return;
+      const picker = optionPickersRef.current.get(lineageKey(openEntry));
+      if (picker?.(digit.index, digit.immediate)) event.preventDefault();
+      return;
+    }
+
+    if (event.key === "u" && !event.shiftKey) {
+      const undo = latestUndoable();
+      if (undo) { event.preventDefault(); undo(); }
+      return;
+    }
+
+    if (event.key === "a" && !event.shiftKey) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeRowKey = activeEl?.closest<HTMLElement>("li[data-card-key]")?.dataset.cardKey;
+      const targetKey = activeRowKey ?? focusedKey;
+      const target = liftedShown ?? (targetKey ? shown.find((candidate) => keyOf(candidate) === targetKey) : undefined);
+      if (target && canAcknowledge(target)) {
+        event.preventDefault();
+        closeCard(target, "acknowledge");
+      }
+      return;
+    }
+
+    if ((event.key === "j" || event.key === "k") && !event.shiftKey && !liftedShown) {
+      const root = mainRef.current;
+      if (!root) return;
+      const visibleRows = [...root.querySelectorAll<HTMLElement>("li[data-card-key]")].filter((row) => !row.hidden && !row.closest("[hidden],[inert]"));
+      if (!visibleRows.length) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeRowKey = activeEl?.closest<HTMLElement>("li[data-card-key]")?.dataset.cardKey;
+      const currentKey = activeRowKey ?? focusedKey;
+      const currentIndex = currentKey ? visibleRows.findIndex((row) => row.dataset.cardKey === currentKey) : -1;
+      const nextIndex = currentIndex < 0
+        ? (event.key === "j" ? 0 : visibleRows.length - 1)
+        : event.key === "j"
+          ? Math.min(currentIndex + 1, visibleRows.length - 1)
+          : Math.max(currentIndex - 1, 0);
+      const nextRow = visibleRows[nextIndex];
+      if (!nextRow?.dataset.cardKey) return;
+      event.preventDefault();
+      setFocusedKey(nextRow.dataset.cardKey);
+      const opener = nextRow.querySelector<HTMLElement>("button[data-card-row], button[aria-haspopup='dialog'], button:not([disabled])");
+      opener?.focus({ preventScroll: true });
+      opener?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl?.closest?.("[data-send-now]")) {
+        const flush = latestFlushableWait();
+        if (flush) { event.preventDefault(); flush(); }
+        return;
+      }
+      const flush = latestFlushableWait();
+      if (flush && !isInteractiveControl(event.target)) {
+        event.preventDefault();
+        flush();
+        return;
+      }
+      if (!liftedShown) {
+        const rowOpener = targetEl?.closest?.("button[data-card-row], button[aria-haspopup='dialog']");
+        const rowKey = rowOpener
+          ? rowOpener.closest<HTMLElement>("li[data-card-key]")?.dataset.cardKey
+          : !isInteractiveControl(event.target)
+            ? focusedKey
+            : undefined;
+        if (!rowKey) return;
+        const entry = shown.find((candidate) => keyOf(candidate) === rowKey);
+        if (!entry) return;
+        event.preventDefault();
+        setFocusedKey(rowKey);
+        if (labPageOf(entry)) { engage(entry); setPageKey(lineageKey(entry)); }
+        else openCard(entry);
+      }
+    }
+  };
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => keyboardRef.current(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   const clearFilters = () => setFilter(() => { setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax(""); setSortBy(""); setSnoozedOnly(false); });
   // The island's tap: the section's heading comes up under the pinned row.
   function goToSection(next: StreamSection) {
@@ -1418,7 +1674,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {agentPage === null && !!listed.length && <div aria-hidden className={STREAM_ROOM_CLASS} />}
       </div>
       <AnimatePresence>
-        {liftedCards.map((entry) => <DesktopCard key={lineageKey(entry)} id={openCardId(lineageKey(entry))} rowKey={keyOf(entry)} label={entry.state.card.title} open={entry === liftedShown} onClose={() => closeLifted(entry)}>{fullCard(entry, false, true)}</DesktopCard>)}
+        {liftedCards.map((entry) => {
+          const showAutoAdvance = entry === liftedShown && attention(entry) && remainingNeedsCount > 1;
+          const footer = showAutoAdvance ? <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/30 px-5 py-2.5 text-xs text-muted-foreground">
+            <button type="button" role="switch" aria-checked={autoAdvance} onClick={() => setAutoAdvance((on) => !on)}
+              className="inline-flex min-h-8 items-center gap-2 rounded-full px-1 font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span aria-hidden className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${autoAdvance ? "bg-foreground" : "bg-muted-foreground/30"}`}>
+                <span className={`size-3 rounded-full bg-background transition-transform ${autoAdvance ? "translate-x-3" : "translate-x-0"}`} />
+              </span>
+              <span>Next decision</span>
+            </button>
+            <span className="tabular-nums">{remainingNeedsCount - 1} more</span>
+          </div> : undefined;
+          return <DesktopCard key={lineageKey(entry)} id={openCardId(lineageKey(entry))} rowKey={keyOf(entry)} label={entry.state.card.title} open={entry === liftedShown} onClose={() => closeLifted(entry)} footer={footer}>{fullCard(entry, false, true)}</DesktopCard>;
+        })}
       </AnimatePresence>
     </MorphConfig>
     </div>

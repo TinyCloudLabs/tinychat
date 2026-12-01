@@ -7,7 +7,7 @@ import { makePkhSpaceId } from "@tinycloud/sdk-core";
 import { botHistoryOwnerPermissions } from "../../../frontend/src/bots/historyAuthorization";
 import { publishBotHistoryKeyDescriptor } from "../../../frontend/src/bots/botHistoryKey";
 import { readBotHistory } from "../../../frontend/src/bots/historyRead";
-import { webSignInManifest } from "../../../frontend/src/lib/homeFeatures";
+import { webRestoreManifest } from "../../../frontend/src/lib/homeFeatures";
 import { WEB_APP_MANIFEST } from "../../../frontend/src/lib/webSignInPrefetch";
 import { BOT_HISTORY_KEY_PATH, botHistoryNetworkId } from "../bot-history-key";
 import { HISTORY_PREFIX, historyBotId, historyOwner } from "../bot-history";
@@ -22,7 +22,7 @@ test.skipIf(!host)("old network grant opens bot history v1 after the named-key r
   const networkId = botHistoryNetworkId(address);
   const node = new TinyCloudNode({
     privateKey, host, prefix: "applications", autoCreateSpace: true, autoBootstrapAccount: false,
-    includeAccountRegistryPermissions: false, manifest: webSignInManifest(WEB_APP_MANIFEST, [], address),
+    includeAccountRegistryPermissions: false, manifest: webRestoreManifest(WEB_APP_MANIFEST),
   });
   try {
     await node.signIn();

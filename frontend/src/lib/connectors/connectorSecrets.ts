@@ -34,6 +34,7 @@ type SecretsTcw = Pick<TinyCloudWeb, "secrets"> & {
   ensureOwnedSpaceHosted?: TinyCloudWeb["ensureOwnedSpaceHosted"];
   session?: TinyCloudWeb["session"];
   ensureEncryptionNetwork?: TinyCloudWeb["ensureEncryptionNetwork"];
+  hasPermissions?: TinyCloudWeb["hasPermissions"];
 };
 
 /** The node's answer when the account's encryption network does not exist yet. */
@@ -246,19 +247,22 @@ export interface SaveConnectorKeyOptions {
 }
 
 /**
- * The first save of a new account: make its encryption network. Asks once (`network.create` on that network, nothing
- * else, short lived), then makes it. True when the network now exists; a decline or any failure is false.
+ * The first save of a new account: make its encryption network. Uses the session's existing `network.create` grant when
+ * present without prompting; falls back to asking once (`network.create` on that network, short lived) for older
+ * sessions that do not carry it. True when the network now exists; a decline or any failure is false.
  */
 async function createNetworkOnDemand(tcw: SecretsTcw, saveOptions: SaveConnectorKeyOptions): Promise<boolean> {
   try {
     const session = tcw.session?.();
     if (!session || typeof tcw.ensureEncryptionNetwork !== "function") return false;
+    const permission = connectorNetworkSetupPermission(session.address, session.chainId ?? 1);
+    if (typeof tcw.hasPermissions === "function" && tcw.hasPermissions([permission])) {
+      await tcw.ensureEncryptionNetwork();
+      return true;
+    }
     const requestApproval = saveOptions.requestApproval
       ?? ((permissions, maxExpiryMs) => stepUpForApp(tcw as TinyCloudWeb, permissions, undefined, { maxExpiryMs }));
-    const approved = await requestApproval(
-      [connectorNetworkSetupPermission(session.address, session.chainId ?? 1)],
-      CONNECTOR_NETWORK_SETUP_MAX_MS,
-    );
+    const approved = await requestApproval([permission], CONNECTOR_NETWORK_SETUP_MAX_MS);
     if (!approved) return false;
     await tcw.ensureEncryptionNetwork();
     return true;

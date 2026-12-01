@@ -1,8 +1,9 @@
 import { LayoutGridIcon, Rows3Icon, StretchHorizontalIcon } from "lucide-react";
 
 import type { FeedViewMode } from "./feedViewMode";
+import type { FeedSortBy } from "./feedSort";
 
-type SortBy = "" | "priority" | "due" | "expires";
+type SortBy = FeedSortBy;
 
 interface FilterPanelProps {
   agents: [string, string][]; agent: string; kinds: string[]; kind: string;

@@ -34,8 +34,9 @@ const descriptor = {
 const enabled = async () => ({ enabled: true });
 const connect = (async () => ({ address, openkey: { signMessage: async () => ({ signature: "x" }) } })) as unknown as typeof connectWallet;
 
-const label = (permissions: PermissionEntry[]) => `${permissions[0]!.path}:${permissions[0]!.actions.join(",")}`;
-const isNetworkDecrypt = (permissions: PermissionEntry[]) => permissions[0]!.path === networkId && permissions[0]!.actions.includes("decrypt");
+const entryLabel = (entry: PermissionEntry) => `${entry.path}:${entry.actions.join(",")}`;
+const label = (permissions: PermissionEntry[]) => permissions.map(entryLabel).join("+");
+const isNetworkDecrypt = (permissions: PermissionEntry[]) => permissions.some(entry => entry.path === networkId && entry.actions.includes("decrypt"));
 
 /** A session whose grants are exactly those the owner approved: `approve` decides each request. */
 function fixture(options: { network: boolean; approve?: (permissions: PermissionEntry[]) => boolean }) {
@@ -44,11 +45,11 @@ function fixture(options: { network: boolean; approve?: (permissions: Permission
   const kvCalls: string[] = [];
   const client = {
     session: () => ({ ...session }),
-    hasPermissions: (permissions: PermissionEntry[]) => granted.includes(label(permissions)),
+    hasPermissions: (permissions: PermissionEntry[]) => permissions.every(entry => granted.includes(entryLabel(entry))),
     requestPermissions: async (permissions: PermissionEntry[]) => {
       requests.push(permissions);
       const approved = options.approve?.(permissions) ?? true;
-      if (approved) granted.push(label(permissions));
+      if (approved) granted.push(...permissions.map(entryLabel));
       return { approved };
     },
     setRuntimePermissionSigner() {},
@@ -74,10 +75,11 @@ test("opening the chat with v1 history present asks only for the exact key", asy
   expect(f.kvCalls).toEqual([]);
 });
 
-test("opening the chat adds network.create only when the network is missing, and still no network-wide decrypt", async () => {
+test("opening the chat batches network.create into one request only when the network is missing, and still no network-wide decrypt", async () => {
   const f = fixture({ network: false });
   await authorizeBotHistory(f.client, connect, enabled, { postDescriptor: async () => {} });
-  expect(f.requests.map(label)).toEqual([`${networkId}/${BOT_HISTORY_KEY_PATH}:key.create,decrypt`, `${networkId}:network.create`]);
+  expect(f.requests).toHaveLength(1);
+  expect(f.requests[0]!.map(entryLabel)).toEqual([`${networkId}/${BOT_HISTORY_KEY_PATH}:key.create,decrypt`, `${networkId}:network.create`]);
   expect(f.requests.some(isNetworkDecrypt)).toBe(false);
 });
 

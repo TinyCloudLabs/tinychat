@@ -36,6 +36,20 @@ function screenReadinessError(context: ScreenReadyContext, reason: string, cause
   );
 }
 
+export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Waits for the harness to report ready. Resolves true when the screen's
  * readyWhen matched, false when the harness readiness cap fired first (the
@@ -43,14 +57,24 @@ function screenReadinessError(context: ScreenReadyContext, reason: string, cause
  */
 export async function waitForScreenReady(page: Page, context: ScreenReadyContext, timeoutMs = 20_000): Promise<boolean> {
   try {
-    await page.waitForFunction(
-      () => (window as Window & { exoUi?: { ready: boolean } }).exoUi?.ready === true,
+    const handle = await page.waitForFunction(
+      () => {
+        const exo = (window as Window & { exoUi?: { ready: boolean; readyWhenMatched?: boolean } }).exoUi;
+        return exo?.ready === true ? { readyWhenMatched: exo.readyWhenMatched === true } : false;
+      },
       undefined,
       { timeout: timeoutMs },
     );
-    return await page.evaluate(
-      () => (window as Window & { exoUi?: { readyWhenMatched?: boolean } }).exoUi?.readyWhenMatched === true,
-    );
+    try {
+      const value = await withTimeout(
+        handle.jsonValue() as Promise<{ readyWhenMatched: boolean }>,
+        timeoutMs,
+        `${context.screenId} readiness value`,
+      );
+      return value.readyWhenMatched === true;
+    } finally {
+      await handle.dispose().catch(() => {});
+    }
   } catch (error) {
     throw screenReadinessError(context, "never became ready", error);
   }
