@@ -1,0 +1,18 @@
+{
+  "versions": {
+    "exo-desktop": "0.23.4",
+    "@tinychat/frontend": "0.23.4"
+  },
+  "changesets": [
+    ".changeset/pre/batch-bot-history-auth.md",
+    ".changeset/pre/collapse-one-signin-approvals.md",
+    ".changeset/pre/consolidate-registry-status-banner.md",
+    ".changeset/pre/exact-keys-only.md",
+    ".changeset/pre/feed-fast-decision-queue.md",
+    ".changeset/pre/framed-app-direct-openkey-step-up.md",
+    ".changeset/pre/named-key-writes-on.md",
+    ".changeset/pre/older-keys-sync-approval.md",
+    ".changeset/pre/openkey-signer-skips-sdk-dialog.md",
+    ".changeset/pre/steady-keys-lease.md"
+  ]
+}
