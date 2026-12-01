@@ -1,7 +1,7 @@
 import { LayoutGridIcon, Rows3Icon, StretchHorizontalIcon } from "lucide-react";
 
 import type { FeedViewMode } from "./feedViewMode";
-import type { FeedSortBy } from "./feedSort";
+import { FEED_SORT_OPTIONS, type FeedSortBy } from "./feedSort";
 
 type SortBy = FeedSortBy;
 
@@ -10,11 +10,12 @@ interface FilterPanelProps {
   /** The task types (`payload.type`) the feed's cards name, as [id, word]; none hides the filter. */
   taskTypes: [string, string][]; taskType: string; setTaskType: (value: string) => void;
   projects: string[]; project: string; priorityMax: string; sortBy: SortBy;
-  snoozedOnly: boolean; filtersOn: number;
+  snoozedOnly: boolean; expiredOnly: boolean; expiredCount: number; filtersOn: number;
   setFilter: (update: () => void) => void;
   setAgent: (value: string) => void; setKind: (value: string) => void;
   setProject: (value: string) => void; setPriorityMax: (value: string) => void;
   setSortBy: (value: SortBy) => void; setSnoozedOnly: (value: boolean) => void;
+  setExpiredOnly: (value: boolean) => void;
   clearFilters: () => void;
   viewMode: FeedViewMode; setViewMode: (value: FeedViewMode) => void;
 }
@@ -25,7 +26,7 @@ const VIEWS: readonly { value: FeedViewMode; label: string; Icon: typeof Rows3Ic
   { value: "cards", label: "Cards", Icon: LayoutGridIcon },
 ];
 
-export function FilterPanel({ agents, agent, kinds, kind, taskTypes, taskType, setTaskType, projects, project, priorityMax, sortBy, snoozedOnly, filtersOn, setFilter, setAgent, setKind, setProject, setPriorityMax, setSortBy, setSnoozedOnly, clearFilters, viewMode, setViewMode }: FilterPanelProps) {
+export function FilterPanel({ agents, agent, kinds, kind, taskTypes, taskType, setTaskType, projects, project, priorityMax, sortBy, snoozedOnly, expiredOnly, expiredCount, filtersOn, setFilter, setAgent, setKind, setProject, setPriorityMax, setSortBy, setSnoozedOnly, setExpiredOnly, clearFilters, viewMode, setViewMode }: FilterPanelProps) {
   const fieldLabelClass = "mb-1 ml-0.5 block text-xs font-semibold text-muted-foreground";
   const selectClass = "h-11 w-full min-w-0 rounded-xl border border-border bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const toggleClass = "flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-border px-3 text-sm font-medium aria-pressed:border-foreground aria-pressed:bg-foreground aria-pressed:text-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -57,12 +58,13 @@ export function FilterPanel({ agents, agent, kinds, kind, taskTypes, taskType, s
         </select></label>
       <label className="mb-2.5 block min-w-0"><span className={fieldLabelClass}>Order</span>
         <select aria-label="Order" className={selectClass} value={sortBy} onChange={(event) => setSortBy(event.target.value as SortBy)}>
-          <option value="">Usual order</option><option value="priority">Priority first</option><option value="due">Due first</option><option value="expires">Expires first</option>
+          {FEED_SORT_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select></label>
     </div>
     <div className="mb-3 mt-1 h-px bg-border" />
-    <div className="flex gap-2">
-      <button type="button" aria-pressed={snoozedOnly} onClick={() => setFilter(() => setSnoozedOnly(!snoozedOnly))} className={toggleClass}>Snoozed</button>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" aria-pressed={snoozedOnly} onClick={() => setFilter(() => { const next = !snoozedOnly; setSnoozedOnly(next); if (next) setExpiredOnly(false); })} className={toggleClass}>Snoozed</button>
+      <button type="button" aria-pressed={expiredOnly} onClick={() => setFilter(() => { const next = !expiredOnly; setExpiredOnly(next); if (next) setSnoozedOnly(false); })} className={toggleClass}>{expiredCount > 0 ? `Expired (${expiredCount})` : "Expired"}</button>
       {!!filtersOn && <button type="button" className={toggleClass} onClick={clearFilters}>Clear filter</button>}
     </div>
   </div>;
