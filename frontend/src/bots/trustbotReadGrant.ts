@@ -9,6 +9,7 @@ import { BotsError, BotsRouteMissing } from "./botsApi";
 import { READ_AREAS, readAreaPermissions, type ReadArea } from "./trustbotReadAreas";
 import { mintTelegramReadGrant } from "./telegramReadConsent";
 import type { ChatReadAccessApi } from "./chatReadAccessApi";
+import { forgetPendingReadRevoke, pendingReadRevokes, rememberPendingReadRevoke } from "./readRevokePending";
 
 export type ReadAreaState = "off" | "on" | "ended";
 
@@ -110,12 +111,29 @@ export async function setReadArea(area: ReadArea, enabled: boolean, grant?: Read
 }
 
 const revokedReadGrant = new WeakMap<TinyCloudWeb, string>();
+/** The revokes awaiting the owner's signature, from an Off or a retry. The owner's window shows one at a time. */
+const revokesInFlight = new WeakMap<TinyCloudWeb, number>();
+/**
+ * The grants this handle has already tried to revoke, from an Off or a retry. The app builds a new handle at each
+ * sign-in, and a session renewal installs into the same handle with a new backend token, so the handle is what marks
+ * one sign-in.
+ */
+const retriedGrants = new WeakMap<TinyCloudWeb, Set<string>>();
 
 /** Revokes a read grant at the node, as the owner who signed it: the node takes a revocation only from them. */
 export async function revokeReadGrant(tcw: TinyCloudWeb, cid: string): Promise<void> {
   if (revokedReadGrant.get(tcw) !== cid) {
-    const revoked = await tcw.revokeDelegation(cid);
-    if (!revoked.ok) throw new Error("read_revoke_failed");
+    // The owner's window for this grant opens now, so this attempt is the handle's one try: a retry waits for the next sign-in.
+    let tried = retriedGrants.get(tcw);
+    if (!tried) retriedGrants.set(tcw, tried = new Set());
+    tried.add(cid);
+    revokesInFlight.set(tcw, (revokesInFlight.get(tcw) ?? 0) + 1);
+    try {
+      const revoked = await tcw.revokeDelegation(cid);
+      if (!revoked.ok) throw new Error("read_revoke_failed");
+    } finally {
+      revokesInFlight.set(tcw, (revokesInFlight.get(tcw) ?? 1) - 1);
+    }
     revokedReadGrant.set(tcw, cid);
   }
   await clearReplacedReadGrant(cid);
@@ -125,6 +143,11 @@ async function clearReplacedReadGrant(cid: string): Promise<void> {
   await request("PUT", "/api/bots/main/reads/renewal/revoked", { cid });
 }
 
+/** Whether this handle already asked the owner to end the grant and the node did not confirm. One the node confirmed needs no window: only its acknowledgement is left. */
+function triedWithoutConfirm(tcw: TinyCloudWeb, cid: string): boolean {
+  return retriedGrants.get(tcw)?.has(cid) === true && revokedReadGrant.get(tcw) !== cid;
+}
+
 /** A revoke that fails leaves the grant to its end date (7 days at most); the change the owner asked for still happens. */
 async function revokeQuietly(api: Pick<ReadAreaApi, "revokeReadGrant">, cid: string): Promise<boolean> {
   try {
@@ -132,6 +155,43 @@ async function revokeQuietly(api: Pick<ReadAreaApi, "revokeReadGrant">, cid: str
     return true;
   } catch {
     return false;
+  }
+}
+
+/** A change to the settings; `revokePending` is set when the grant's revoke at the node did not finish, and says whether it is kept for a retry. */
+export type ReadChange = ReadSettings & { revokePending?: { retrying: boolean } };
+
+/** Keeps a grant whose revoke did not finish, on this device, for the next tick; call it once the owner's Off has saved. */
+function keepForRetry(cid: string, expiresAt: number | null | undefined): boolean {
+  return rememberPendingReadRevoke(currentSession().getAddress(), cid, expiresAt ?? Date.now() + BOT_GRANT_MAX_LIFETIME_MS);
+}
+
+/** A hung node call must not hold the renewal tick (`renewing`), which keeps every grant renewed. */
+const RETRY_REVOKE_TIMEOUT_MS = 10_000;
+
+/**
+ * Retries the revokes the owner's earlier Off left unfinished; each one the node confirms is dropped. Ending a grant
+ * takes the owner's signature in the OpenKey window, so each grant is tried once per sign-in: a window the owner
+ * dismissed, or a call that failed or hung, is not tried again until the next sign-in. No retry starts while a revoke is
+ * awaiting the owner. One that hangs ends this tick's retries.
+ */
+async function retryPendingRevokes(tcw: TinyCloudWeb, api: Pick<ReadAreaApi, "revokeReadGrant">): Promise<void> {
+  const address = currentSession().getAddress();
+  let tried = retriedGrants.get(tcw);
+  if (!tried) retriedGrants.set(tcw, tried = new Set());
+  for (const { cid } of pendingReadRevokes(address)) {
+    if ((revokesInFlight.get(tcw) ?? 0) > 0) return;
+    if (triedWithoutConfirm(tcw, cid)) continue;
+    tried.add(cid);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hung = new Promise<"hung">(resolve => { timer = setTimeout(() => resolve("hung"), RETRY_REVOKE_TIMEOUT_MS); });
+    try {
+      const outcome = await Promise.race([revokeQuietly(api, cid), hung]);
+      if (outcome === "hung") return;
+      if (outcome) forgetPendingReadRevoke(address, cid);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -188,20 +248,25 @@ export async function ensureTrustBotReadGrant(tcw: TinyCloudWeb): Promise<boolea
   try {
     const token = currentSession().getToken();
     if (!token) return false;
-    const payload = await request("GET", "/api/bots/main/reads/renewal");
-    const saved = toReadSettings(payload);
-    const { renewAfter, replacedGrantCid } = payload as { renewAfter?: unknown; replacedGrantCid?: unknown };
-    if (currentSession().getToken() !== token) return false;
     const api = {
       signReadGrant: (did: string, areas: ReadArea[]) => signReadGrant(tcw, did, areas, true),
       revokeReadGrant: (cid: string) => revokeReadGrant(tcw, cid),
     };
+    await retryPendingRevokes(tcw, api);
+    if (currentSession().getToken() !== token) return false;
+    const payload = await request("GET", "/api/bots/main/reads/renewal");
+    const saved = toReadSettings(payload);
+    const { renewAfter, replacedGrantCid } = payload as { renewAfter?: unknown; replacedGrantCid?: unknown };
+    if (currentSession().getToken() !== token) return false;
     let recovered = false;
     if (typeof replacedGrantCid === "string") {
       let valid = true;
       try { CID.parse(replacedGrantCid); } catch { valid = false; }
       if (!valid || replacedGrantCid === saved.grantCid) await clearReplacedReadGrant(replacedGrantCid);
-      else recovered = await revokeQuietly(api, replacedGrantCid);
+      else if (!triedWithoutConfirm(tcw, replacedGrantCid) && (revokesInFlight.get(tcw) ?? 0) === 0) {
+        // Ending a grant takes the owner's signature: a grant this handle has tried, or a window still open, waits for the next sign-in.
+        recovered = await revokeQuietly(api, replacedGrantCid);
+      }
     }
     const session = tcw.session();
     if (typeof renewAfter !== "number" || !session?.siwe || !session.signature ||
@@ -224,13 +289,19 @@ export async function ensureTrustBotReadGrant(tcw: TinyCloudWeb): Promise<boolea
 
 /**
  * Turns `area` on or off from the settings last read. On: signs one grant for every area that will be on, stores it,
- * then revokes the grant it replaced. Off: when no other area stays on, revokes the grant, then turns the area off.
+ * then revokes the grant it replaced. Off: when no other area stays on, revokes the grant, then turns the area off. A
+ * revoke the node did not confirm does not stop the Off; the grant is kept on this device for the next renewal tick,
+ * and the result says `revokePending` so the owner is told.
  */
-export async function changeReadArea(api: ReadAreaApi, saved: ReadSettings, area: ReadArea, enabled: boolean): Promise<ReadSettings> {
+export async function changeReadArea(api: ReadAreaApi, saved: ReadSettings, area: ReadArea, enabled: boolean): Promise<ReadChange> {
   if (area === "telegram") {
     if (enabled) return replaceReadGrant(api, saved, ["telegram"], grant => api.setReadArea(area, true, grant), "telegram");
-    if (saved.telegramGrantCid) await revokeQuietly(api, saved.telegramGrantCid);
-    return api.setReadArea(area, false);
+    const cid = saved.telegramGrantCid;
+    const revoked = cid ? await revokeQuietly(api, cid) : true;
+    const result = await api.setReadArea(area, false);
+    if (revoked || !cid) return result;
+    const retrying = keepForRetry(cid, saved.telegramExpiresAt);
+    return { ...result, revokePending: { retrying } };
   }
   const names = (Object.keys(saved.areas) as ReadArea[]).filter(name => name !== "telegram");
   const others = names.filter((name) => name !== area && saved.areas[name] === "on");
@@ -239,8 +310,12 @@ export async function changeReadArea(api: ReadAreaApi, saved: ReadSettings, area
     return replaceReadGrant(api, saved, areas, grant => api.setReadArea(area, true, grant));
   }
   if (saved.standingAvailable) await api.stopStandingArea?.(area);
-  if (others.length === 0 && saved.grantCid) await revokeQuietly(api, saved.grantCid);
-  return api.setReadArea(area, false);
+  const cid = others.length === 0 ? saved.grantCid : null;
+  const revoked = cid ? await revokeQuietly(api, cid) : true;
+  const result = await api.setReadArea(area, false);
+  if (revoked || !cid) return result;
+  const retrying = keepForRetry(cid, saved.expiresAt);
+  return { ...result, revokePending: { retrying } };
 }
 
 /**

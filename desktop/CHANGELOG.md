@@ -1,5 +1,169 @@
 # exo-desktop
 
+## 0.23.4
+
+No changes in this release.
+
+## 0.23.4-beta.4
+
+No changes in this release.
+
+## 0.23.4-beta.3
+
+No changes in this release.
+
+## 0.23.4-beta.2
+
+No changes in this release.
+
+## 0.23.4-beta.1
+
+No changes in this release.
+
+## 0.23.4-beta.0
+
+No changes in this release.
+
+## 0.23.3
+
+No changes in this release.
+
+## 0.23.3-beta.0
+
+No changes in this release.
+
+## 0.23.2
+
+No changes in this release.
+
+## 0.23.2-beta.0
+
+No changes in this release.
+
+## 0.23.1
+
+No changes in this release.
+
+## 0.23.1-beta.0
+
+No changes in this release.
+
+## 0.23.0
+
+No changes in this release.
+
+## 0.23.0-beta.0
+
+No changes in this release.
+
+## 0.22.18
+
+No changes in this release.
+
+## 0.22.18-beta.0
+
+No changes in this release.
+
+## 0.22.17
+
+No changes in this release.
+
+## 0.22.17-beta.0
+
+No changes in this release.
+
+## 0.22.16
+
+No changes in this release.
+
+## 0.22.16-beta.0
+
+No changes in this release.
+
+## 0.22.15
+
+No changes in this release.
+
+## 0.22.15-beta.0
+
+No changes in this release.
+
+## 0.22.14
+
+No changes in this release.
+
+## 0.22.14-beta.0
+
+No changes in this release.
+
+## 0.22.13
+
+No changes in this release.
+
+## 0.22.13-beta.1
+
+No changes in this release.
+
+## 0.22.13-beta.0
+
+No changes in this release.
+
+## 0.22.12
+
+No changes in this release.
+
+## 0.22.12-beta.0
+
+No changes in this release.
+
+## 0.22.11
+
+No changes in this release.
+
+## 0.22.11-beta.0
+
+No changes in this release.
+
+## 0.22.10
+
+No changes in this release.
+
+## 0.22.10-beta.0
+
+No changes in this release.
+
+## 0.22.9
+
+No changes in this release.
+
+## 0.22.9-beta.0
+
+No changes in this release.
+
+## 0.22.8
+
+No changes in this release.
+
+## 0.22.8-beta.0
+
+No changes in this release.
+
+## 0.22.7
+
+No changes in this release.
+
+## 0.22.7-beta.0
+
+No changes in this release.
+
+## 0.22.6
+
+No changes in this release.
+
+## 0.22.6-beta.0
+
+No changes in this release.
+
 ## 0.22.5
 
 No changes in this release.
