@@ -26,6 +26,7 @@ import { BotHistory } from "./bot-history.js";
 import { createBotHistoryRouter, createSiblingHistoryRouter, startBotHistoryDrain } from "./routes/bot-history.js";
 import { botsFromEnv, createBotsRouter, removeBotFromService } from "./routes/bots.js";
 import { createBotsCourierRouter } from "./routes/bots-courier.js";
+import { createBotsTelemetryRouter } from "./routes/bots-telemetry.js";
 import { createTrustBotReadsInternalRouter, createTrustBotReadsRouter, TRUSTBOT_READS_INTERNAL_PREFIX } from "./routes/trustbot-reads.js";
 import { READ_AREA_NAMES } from "./trustbot-reads/areas.js";
 import type { TrustBotReadGrants } from "./trustbot-reads/grants.js";
@@ -774,6 +775,13 @@ async function main() {
   }
   // Its read-only status for the operator probe: the same key and gating, so no routes (404) unless that key is set.
   app.use(createAssemblyAiStatusRouter(process.env, assemblyAiMonitor));
+  // Operator bots telemetry proxy: no routes (404) unless BOTS_TELEMETRY_SECRET is set.
+  app.use(createBotsTelemetryRouter({
+    env: process.env,
+    botsConfig,
+    registry: botsRegistry,
+    capMode: capModeFromEnv(process.env),
+  }));
   app.use(
     "/api/auth",
     createAuthRouter({
