@@ -16,6 +16,81 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.4
+
+### Patch Changes
+
+- d394f44: Batch bot history key setup and encryption network creation into a single OpenKey approval prompt when an account does not yet have an encryption network.
+- 75868be: Include Connectors' exact named keys, Bot History's single named key, default encryption network creation (`network.create`), and Conversation Canvas SQL in TinyCloud One's base sign-in manifest so web and desktop users approve them in one OpenKey step without whole-network decryption. Existing sessions restored from before this change continue to restore cleanly and fall back to on-demand prompts when a permission is missing, and Telegram read consent remains a separate opt-in.
+- 8cc72be: Consolidate the Home finish-setup and repair-storage banners into a single mutually exclusive `RegistryStatusBanner` slot so at most one registry status banner can render at a time, with incomplete storage repair taking priority over finish-setup and staying coordinated with the shell finish-setup notice.
+- 23d1fdc: Connectors sign-in asks only for the keys Connectors uses and never for everything encrypted to your account. Older connector secrets still open through the separate one-hour approval.
+
+  Details: TC-4112
+
+- 2e66fe0: Add fast decision queue refinements to the Home feed: default auto-advance to the next decision with non-blocking bottom undo pills and immediate send flush, desktop keyboard triage (`j`/`k`, `Enter`, `1`-`4`, `Shift+1..4`, `u`, `a`), priority and deadline-first default sorting with persisted sort preference, and a muted suggested-option preview subline on folded rows.
+- 3647463: When a framed TinyCloud app requests additional permissions, open OpenKey directly instead of showing an intermediate in-app confirmation dialog. If the browser blocks the OpenKey popup, show a fallback notice with a "Continue in OpenKey" retry action.
+- cd7d6c4: Connector keys saved in the web, phone and desktop apps use their own encryption key.
+
+  Details: TC-3284
+
+- b56437b: Sync now asks for the one-hour approval to open an older connection, then reads it. If you decline, the saved connection stays as it is and the message says what to allow.
+
+  Details: TC-4241
+
+- 5d0d930: Opening a bot chat, approving an app request or turning on Conversation Canvas with an OpenKey-managed key shows only OpenKey's sign screen, with no SDK permission dialog before it. An external wallet key keeps the SDK permission dialog. Saying no on OpenKey's sign screen counts as a decline, so a bot chat asks nothing more until you choose to review the request.
+
+  Details: TC-4210
+
+- d51d3a9: Connectors asks to renew access for its own keys. Older saved connector keys move to their own keys in a separate approval that lasts one hour.
+
+  Details: TC-4112
+
+## 0.23.4-beta.4
+
+### Patch Changes
+
+- 75868be: Include Connectors' exact named keys, Bot History's single named key, default encryption network creation (`network.create`), and Conversation Canvas SQL in TinyCloud One's base sign-in manifest so web and desktop users approve them in one OpenKey step without whole-network decryption. Existing sessions restored from before this change continue to restore cleanly and fall back to on-demand prompts when a permission is missing, and Telegram read consent remains a separate opt-in.
+
+## 0.23.4-beta.3
+
+### Patch Changes
+
+- d394f44: Batch bot history key setup and encryption network creation into a single OpenKey approval prompt when an account does not yet have an encryption network.
+- b56437b: Sync now asks for the one-hour approval to open an older connection, then reads it. If you decline, the saved connection stays as it is and the message says what to allow.
+
+  Details: TC-4241
+
+## 0.23.4-beta.2
+
+### Patch Changes
+
+- 23d1fdc: Connectors sign-in asks only for the keys Connectors uses and never for everything encrypted to your account. Older connector secrets still open through the separate one-hour approval.
+
+  Details: TC-4112
+
+## 0.23.4-beta.1
+
+### Patch Changes
+
+- 2e66fe0: Add fast decision queue refinements to the Home feed: default auto-advance to the next decision with non-blocking bottom undo pills and immediate send flush, desktop keyboard triage (`j`/`k`, `Enter`, `1`-`4`, `Shift+1..4`, `u`, `a`), priority and deadline-first default sorting with persisted sort preference, and a muted suggested-option preview subline on folded rows.
+- 5d0d930: Opening a bot chat, approving an app request or turning on Conversation Canvas with an OpenKey-managed key shows only OpenKey's sign screen, with no SDK permission dialog before it. An external wallet key keeps the SDK permission dialog. Saying no on OpenKey's sign screen counts as a decline, so a bot chat asks nothing more until you choose to review the request.
+
+  Details: TC-4210
+
+## 0.23.4-beta.0
+
+### Patch Changes
+
+- 8cc72be: Consolidate the Home finish-setup and repair-storage banners into a single mutually exclusive `RegistryStatusBanner` slot so at most one registry status banner can render at a time, with incomplete storage repair taking priority over finish-setup and staying coordinated with the shell finish-setup notice.
+- 3647463: When a framed TinyCloud app requests additional permissions, open OpenKey directly instead of showing an intermediate in-app confirmation dialog. If the browser blocks the OpenKey popup, show a fallback notice with a "Continue in OpenKey" retry action.
+- cd7d6c4: Connector keys saved in the web, phone and desktop apps use their own encryption key.
+
+  Details: TC-3284
+
+- d51d3a9: Connectors asks to renew access for its own keys. Older saved connector keys move to their own keys in a separate approval that lasts one hour.
+
+  Details: TC-4112
+
 ## 0.23.3
 
 ### Patch Changes

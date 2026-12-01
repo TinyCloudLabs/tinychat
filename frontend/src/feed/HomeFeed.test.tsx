@@ -273,10 +273,10 @@ test("saving an answer waits for durability, then distinguishes saved, received,
   expect(view.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your own answer"]')?.value).toBe("Proceed with the isolated action");
   expect(store.responses).toEqual([]);
   expect(status(view.host)).toBeNull();
-  expect(view.host.querySelector(".sticky.h-0")?.textContent ?? "").not.toContain("Sent to");
+  expect(view.host.querySelector("[data-send-pills]")?.textContent ?? "").not.toContain("Sent to");
   await act(async () => write.resolve());
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, issuanceId: "issuance-1", kind: "answer", text: "Proceed with the isolated action" });
-  expect(view.host.querySelector(".sticky.h-0")?.textContent ?? "").toContain("Sent to Test agent");
+  expect(view.host.querySelector("[data-send-pills]")?.textContent ?? "").toContain("Sent to Test agent");
   await open(view.host);
   expect(status(view.host)).toContain("Proceed with the isolated action");
   expect(status(view.host)).not.toContain("got it");
@@ -649,10 +649,10 @@ test("an answer waits 5 seconds: nothing is written before, exactly one write at
   const undo = undoButton(view.host);
   expect(undo).not.toBeNull();
   // The count and its Undo moved out of the card to the pill; the pill's Undo takes focus, which HomeFeedAnswerWait.test.tsx pins.
-  expect(undo!.parentElement!.textContent).toBe("Hold·Undo·5");
+  expect(undo!.parentElement!.textContent).toBe("Hold·Send now·Undo·5");
   expect(view.host.querySelector('div.sr-only[role="status"]')!.textContent).toContain("Sending Hold in 5 seconds. Undo is available until then.");
   await clock!.advance(2000);
-  expect(undo!.parentElement!.textContent).toBe("Hold·Undo·3");
+  expect(undo!.parentElement!.textContent).toBe("Hold·Send now·Undo·3");
   await clock!.advance(2900);
   expect(store.responses).toEqual([]);
   await clock!.advance(100);
