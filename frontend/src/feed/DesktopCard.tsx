@@ -13,8 +13,8 @@ import { m, useIsPresent, useReducedMotion } from "motion/react";
 import { DESKTOP_CARD_CLOSE } from "./desktopCardStrings";
 
 const FOCUSABLE = "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex='-1'])";
-/** What a layer opened from inside the card (a sheet, a menu) may take focus into, which the trap must leave alone. */
-const OTHER_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper]";
+/** What a layer opened from inside the card (a sheet, a menu, or pending send pills) may take focus into, which the trap must leave alone. */
+const OTHER_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper],[data-send-pills]";
 
 /** The X: the card's header carries it where the in-place card carries its fold button. */
 export function DesktopCardClose({ onClick, ref }: { onClick: () => void; ref?: Ref<HTMLButtonElement> }) {
@@ -29,7 +29,7 @@ export function rowElement(key: string): HTMLElement | undefined {
   return [...document.querySelectorAll<HTMLElement>("[data-card-key]")].find((row) => row.dataset.cardKey === key);
 }
 
-export function DesktopCard({ label, rowKey, open, onClose, id, children }: {
+export function DesktopCard({ label, rowKey, open, onClose, id, footer, children }: {
   /** The card's title, as the dialog's name. */
   label: string;
   /** The card's row (its `data-card-key`): the card lifts from it and goes back to it. */
@@ -39,6 +39,8 @@ export function DesktopCard({ label, rowKey, open, onClose, id, children }: {
   onClose: () => void;
   /** The element id the row's "See N options" control points at. */
   id: string;
+  /** Optional footer bar rendered inside the dialog below the card body. */
+  footer?: ReactNode;
   children: ReactNode;
 }) {
   const reduce = useReducedMotion();
@@ -95,6 +97,7 @@ export function DesktopCard({ label, rowKey, open, onClose, id, children }: {
           : { initial: { opacity: 0, scale: 0.92, ...from }, animate: { opacity: 1, scale: 1, x: 0, y: 0 }, exit: { opacity: 0, scale: 0.92, ...from }, transition: { duration: 0.35, ease: [0.2, 0, 0, 1] } })}
         className="max-h-full w-full max-w-[600px] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card text-card-foreground shadow-float">
         {children}
+        {footer}
       </m.div>
     </m.div>,
     document.body,

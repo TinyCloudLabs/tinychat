@@ -90,14 +90,15 @@ async function open(row: HTMLElement) {
   await act(async () => row.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
 }
 
-test("a folded typed card is its post: not its title, its author, its time, or a count of options", async () => {
+test("a folded typed card shows its post and suggested preview, not its title, author, or time", async () => {
   const host = await mount([entry("typed", "Ship the node update?", { typed: true, post: "Ship the node update and lose two old databases for now? Nothing is deleted." })]);
   const row = rowOf(host, "typed");
   const own = row.querySelector("button")!;
   expect(own.textContent).toContain("Ship the node update and lose two old databases for now? Nothing is deleted.");
   expect(own.textContent).not.toContain("Ship the node update?");
   expect(own.textContent).not.toContain(AUTHOR);
-  expect(own.textContent).not.toMatch(/\boptions?\b|Read more|See \d/);
+  expect(own.textContent).not.toMatch(/Read more|See \d/);
+  expect(own.querySelector("[data-suggested-preview]")?.textContent).toMatch(/^Suggested: .+ · \d+ options?$/);
   expect(own.querySelector("time")).toBeNull();
 });
 
