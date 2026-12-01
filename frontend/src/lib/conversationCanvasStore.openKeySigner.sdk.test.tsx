@@ -7,7 +7,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { createTinyCloudWeb, type EIP1193Provider } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
-import { webSignInManifest } from "./homeFeatures";
+import { webRestoreManifest, webSignInManifest } from "./homeFeatures";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 import { setNativeSessionActive } from "./openkeyNative";
 import type { StepUpConnect } from "../apps/stepUp";
@@ -66,8 +66,10 @@ const wallet = {
 
 /** A real signed-in SDK client whose own dialog is counted instead of rendered; `withCanvas` is a session signed in after the canvas manifest entry shipped. */
 async function signedIn(withCanvas: boolean) {
-  const base = withCanvas ? WEB_APP_MANIFEST : { ...WEB_APP_MANIFEST, permissions: WEB_APP_MANIFEST.permissions!.filter((entry) => entry.path !== "canvas") };
-  const tcw = createTinyCloudWeb(wallet, { ...config, manifest: webSignInManifest(base, [], ADDRESS) });
+  const manifest = withCanvas
+    ? webSignInManifest(WEB_APP_MANIFEST, [], ADDRESS)
+    : webRestoreManifest({ ...WEB_APP_MANIFEST, permissions: WEB_APP_MANIFEST.permissions!.filter((entry) => entry.path !== "canvas") });
+  const tcw = createTinyCloudWeb(wallet, { ...config, manifest });
   await tcw.signIn();
   const dialogs = { shown: 0 };
   Object.assign(tcw, { _testHooks: { showModal: async () => { dialogs.shown++; events.push("dialog"); return { approved: true }; } } });

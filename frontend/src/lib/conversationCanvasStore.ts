@@ -155,7 +155,7 @@ export async function ensureCanvasAccess(tcw: TinyCloudWeb, connect?: StepUpConn
   }
   let approved: boolean;
   try {
-    const session = tcw.session();
+    const session = typeof tcw.session === "function" ? tcw.session() : null;
     if (session && !tcw.hasPermissions(CANVAS_PERMISSIONS) && !isNativeOpenKeySession()) await bindOpenKeySigner(tcw, session, connect);
     approved = (await tcw.requestPermissions(CANVAS_PERMISSIONS)).approved;
   } catch (error) {
