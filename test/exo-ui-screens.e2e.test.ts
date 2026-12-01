@@ -582,7 +582,7 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
                   "capture-stopped-minimised-error",
                 ].includes(screen.id);
                 let expectedRecorderStopErrors = 0;
-                let readyWhenMatched = true;
+                let readyWhenMatched: boolean;
                 page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
                 page.on("console", (message) => {
                   if (message.type() === "error") {
