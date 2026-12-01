@@ -16,6 +16,15 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.4-beta.1
+
+### Patch Changes
+
+- 2e66fe0: Add fast decision queue refinements to the Home feed: default auto-advance to the next decision with non-blocking bottom undo pills and immediate send flush, desktop keyboard triage (`j`/`k`, `Enter`, `1`-`4`, `Shift+1..4`, `u`, `a`), priority and deadline-first default sorting with persisted sort preference, and a muted suggested-option preview subline on folded rows.
+- 5d0d930: Opening a bot chat, approving an app request or turning on Conversation Canvas with an OpenKey-managed key shows only OpenKey's sign screen, with no SDK permission dialog before it. An external wallet key keeps the SDK permission dialog. Saying no on OpenKey's sign screen counts as a decline, so a bot chat asks nothing more until you choose to review the request.
+
+  Details: TC-4210
+
 ## 0.23.4-beta.0
 
 ### Patch Changes
