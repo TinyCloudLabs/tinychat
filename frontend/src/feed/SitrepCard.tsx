@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, isClosed, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
-import { AnsweredPanel, ANSWER_FAILED_COPY, AnswerFailedLine, ErrorLine, fieldClass as inputClass, NOT_SENT_COPY, PendingAnswer, UNDO_SECONDS, usePendingSend, fineClass, focusRing, kindWord, optionText, pillClass as buttonClass, quietClass } from "./cardKit";
+import { AnsweredPanel, ANSWER_FAILED_COPY, AnswerFailedLine, displayOptions, ErrorLine, fieldClass as inputClass, NOT_SENT_COPY, PendingAnswer, UNDO_SECONDS, usePendingSend, fineClass, focusRing, kindWord, optionText, pillClass as buttonClass, quietClass } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { CardWaitContext, useAnnounceWait } from "./cardWait";
 import { AnswerOptions, OWN_OPTION, OwnAnswerBox, type AnswerOption } from "./AnswerOptions";
@@ -189,7 +189,7 @@ export function SitrepCard(props: Props) {
   const wait = useContext(CardWaitContext);
   const [sending, setSending] = useState(false);
   const ran = (work: Promise<boolean>, announce: boolean) => { setSending(true); void work.then((ok) => { setSending(false); if (ok && announce) wait?.sent(); }); };
-  useAnnounceWait(countdown.pending, () => { countdown.undo(); setChosen(undefined); }, sending);
+  useAnnounceWait(countdown.pending, () => { countdown.undo(); setChosen(undefined); }, sending, countdown.flush);
   const [reason, setReason] = useState("");
   const [claimNote, setClaimNote] = useState("");
   const [followup, setFollowup] = useState(false);
@@ -268,13 +268,25 @@ export function SitrepCard(props: Props) {
     await send("sitrep.answer", { askId: record.id, action, ...(selected ? { choice: selected } : {}), text, at: new Date().toISOString() }, `ask:${action}:${selected ?? ""}:${text}`, false, undefined, hold);
     setText(""); setOwnOpen(false); setChosen(undefined); setFollowup(false); setJustSaved(true);
   }
-  /** One tap (or Send under "Your own answer") chooses: the answer waits out the undo window in its row, then is held and sent. */
-  function choose(choice: string, label: string) {
+  /** One tap (or Send under "Your own answer") chooses: the answer waits out the undo window, or flushes immediately when requested. */
+  function choose(choice: string, label: string, immediate = false) {
     if (stale || busyRef.current || countdown.pending) return;
     setChosen(choice);
     const own = choice === OWN_OPTION.id;
-    countdown.start(own ? NOT_SENT_COPY.yourAnswer : label, () => ran(perform(() => askAnswer("answer", own ? undefined : choice, true), ANSWER_FAILED_COPY, true), true));
+    const run = () => ran(perform(() => askAnswer("answer", own ? undefined : choice, true), ANSWER_FAILED_COPY, true), true);
+    if (immediate) {
+      wait?.begin();
+      run();
+      return;
+    }
+    countdown.start(own ? NOT_SENT_COPY.yourAnswer : label, run);
   }
+  const keyboardPickRef = useRef<(index: number, immediate: boolean) => boolean>(() => false);
+  useEffect(() => {
+    if (!wait?.registerOptions) return;
+    wait.registerOptions((index, immediate) => keyboardPickRef.current(index, immediate));
+    return () => wait.registerOptions?.(null);
+  }, [wait]);
   async function command(patch: Partial<SamState>, key: string) {
     const matching = owner.commands?.filter((event) => patch.doneAt ? !!event.state.doneAt : patch.lift ? !!event.state.lift : patch.clears?.some((request) => event.state.clears?.some((prior) => prior.ref === request.ref))).at(-1);
     const event = matching ?? await savePrivate(patch, key);
@@ -356,6 +368,14 @@ export function SitrepCard(props: Props) {
   const sourceRecord = sourcePayload && typeof sourcePayload === "object" ? sourcePayload as Record<string, unknown> : undefined;
   const sourceLine = sourceRecord && typeof sourceRecord.label === "string" ? `${sourceRecord.label}${typeof sourceRecord.ref === "string" && sourceRecord.ref ? ` · ${sourceRecord.ref}` : ""}` : undefined;
   const options: AnswerOption[] = record.kind === "ask" ? record.options.map((option) => ({ id: option.id, label: option.label, ...(option.detail ? { detail: option.detail } : {}), ...(option.cost ? { cost: option.cost } : {}) })) : [];
+  keyboardPickRef.current = (index: number, immediate: boolean) => {
+    if (record.kind !== "ask" || !asking || stale || busyRef.current || countdown.pending) return false;
+    const shown = displayOptions(options, record.recommend).options;
+    const target = shown[index];
+    if (!target) return false;
+    choose(target.id, target.label, immediate);
+    return true;
+  };
   const steer = record.kind === "ask" && record.mode === "proceeding" ? steerState(record, now, answers) : undefined;
   const optionLabel = (optionId?: string) => { const option = record.kind === "ask" ? record.options.find((candidate) => candidate.id === optionId) : undefined; return option && optionText(option.label); };
   // The card's history under Details, oldest first: posted, then each answer and snooze; the latest is current.
@@ -420,7 +440,7 @@ export function SitrepCard(props: Props) {
       {asking && <div className="mt-4"><AnswerOptions options={options} suggested={record.recommend} disabled={stale} note={timing}
         pending={countdown.pending && chosen ? { choiceId: chosen, seconds: countdown.pending.seconds } : null}
         saving={busy ? chosen : undefined} chosen={failed ? chosen : undefined}
-        onChoose={choose} onUndo={() => { countdown.undo(); setChosen(undefined); }}
+        onChoose={(id, label) => choose(id, label)} onUndo={() => { countdown.undo(); setChosen(undefined); }} onSendNow={countdown.flush}
         own={{ open: ownOpen || !options.length, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={waiting || busy} onText={setText} onSend={() => { if (text.trim()) choose(OWN_OPTION.id, OWN_OPTION.label); }} onCancel={() => { setText(""); setOwnOpen(false); }}
           state={chosen === OWN_OPTION.id ? (busy ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void perform(() => askAnswer("answer", undefined, true), ANSWER_FAILED_COPY, true)} /> }} /></div>}
       {!waiting && asking && steer === "open" && record.default && <div className="mt-3 flex flex-wrap gap-2">
@@ -573,7 +593,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   // The card stays out of sight while the go waits and while it is written (the feed's pill shows both).
   const wait = useContext(CardWaitContext);
   const [sending, setSending] = useState(false);
-  useAnnounceWait(countdown.pending, () => countdown.undo(), sending);
+  useAnnounceWait(countdown.pending, () => countdown.undo(), sending, countdown.flush);
   // The response whose write failed: whether it is still held is read when the line renders.
   const [failedId, setFailedId] = useState<string>();
   const pending = useRef<{ key: string; header: NewFeedResponse; payload: FeedResponsePayload } | undefined>(undefined);
