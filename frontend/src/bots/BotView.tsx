@@ -13,7 +13,7 @@ import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
 import { AppLine, AskCards, AsksToggle } from "./AskCards";
 import { MAX_MESSAGE_LENGTH, SendButton, sendOnEnter } from "./AskBox";
 import { BotAvatar } from "./BotAvatar";
-import { BotWorkingMark, BotWorkingStatus } from "./BotWorking";
+import { BotWorkingStatus } from "./BotWorking";
 import { BOT_VIEW_STRINGS, BOTS_STRINGS, HISTORY_RECONNECT_LABEL } from "./botsStrings";
 import { CourierSetup } from "./courier/CourierSetup";
 import { clearHistoryDecline } from "./historyAuthorization";
@@ -259,7 +259,7 @@ export function BotView({ bot, chats, notice, acknowledgeNotice, onReconnect, st
                   onClick={() => setPanelOpen((open) => !open)}
                   className="flex min-h-11 max-w-full items-center gap-2 rounded-full border border-border bg-card/90 py-1 pl-1 pr-4 text-callout font-medium shadow-sm backdrop-blur hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9"
                 >
-                  {working ? <BotWorkingMark bot={bot.face} size={28} /> : <BotAvatar bot={bot.face} size={28} decorative />}
+                  <BotAvatar bot={bot.face} size={28} decorative />
                   <span className="truncate">{bot.name}</span>
                 </button>
               </h1>
