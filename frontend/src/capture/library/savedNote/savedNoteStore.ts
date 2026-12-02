@@ -44,7 +44,18 @@ export function spaceSavedNoteStore(tcw: TinyCloudWeb, hasSpaceRow: () => boolea
     if (pinned !== currentAccountGeneration()) throw new AccountGenerationMoved();
     await assertRecordingNoteAccount(tcw.did ?? null);
   };
-  const check = guard(generation);
+  /** The guard under `pinned`; a moved counter re-asks once under the current one. Returns the counter that held. */
+  const settle = async (pinned: number): Promise<number> => {
+    try {
+      await guard(pinned)();
+      return pinned;
+    } catch (error) {
+      if (!(error instanceof AccountGenerationMoved)) throw error;
+      const current = currentAccountGeneration();
+      await guard(current)();
+      return current;
+    }
+  };
   const loadUnder = async (id: string, pinned: number) => {
     const stillCurrent = guard(pinned);
     await stillCurrent();
@@ -71,9 +82,11 @@ export function spaceSavedNoteStore(tcw: TinyCloudWeb, hasSpaceRow: () => boolea
       }
     },
     async save(id, md) {
-      await check();
+      // The guard is re-asked once if the counter moved, before and after the write; the write itself is never
+      // repeated, so one save is one revision, and another account's active session rejects ahead of any write.
+      const pinned = await settle(generation);
       const note = await saveNote(id, md, { savedEdit: true, owner: tcw.did ?? null });
-      await check();
+      await settle(pinned);
       return {
         record: { md: note.md, savedEditAt: note.savedEditAt },
         synced: syncRecordingNote(tcw, id).then(() => undefined),
