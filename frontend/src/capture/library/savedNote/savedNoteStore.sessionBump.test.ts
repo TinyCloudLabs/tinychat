@@ -5,6 +5,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { __resetStorageStatusForTests, beginStorageAccountSession } from "@/lib/storageStatus";
 import { advanceAccountGeneration } from "@/lib/voiceNotes/accountContext";
+import { loadNote } from "@/lib/voiceNotes/recordingNotes";
 import { spaceSavedNoteStore } from "./savedNoteStore";
 
 afterEach(() => __resetStorageStatusForTests());
@@ -15,6 +16,7 @@ const notFound = { ok: false, error: { code: "NOT_FOUND", message: "not found" }
 function spaceWith(did: string, during: (read: number) => void, reads: string[]): TinyCloudWeb {
   return {
     did, spaceId: did,
+    sql: { db: () => { throw new Error("offline"); } },
     kv: { get: async (key: string) => { reads.push(key); during(reads.length); return notFound; } },
   } as unknown as TinyCloudWeb;
 }
@@ -48,5 +50,36 @@ describe("spaceSavedNoteStore across an account counter advance", () => {
     const store = spaceSavedNoteStore(tcw);
     await expect(store.load("rec-switch")).rejects.toThrow("account changed");
     expect(reads).toHaveLength(1);
+  });
+
+  test("a same-account advance ahead of a save still saves, once", async () => {
+    const reads: string[] = [];
+    const tcw = spaceWith("did:bump:A", () => undefined, reads);
+    beginStorageAccountSession(tcw, "did:bump:A", "did:bump:A");
+    const store = spaceSavedNoteStore(tcw);
+    advanceAccountGeneration();
+    const saved = await store.save("rec-save-bump", "typed text");
+    saved.synced.catch(() => undefined);
+    expect(saved.record.md).toBe("typed text");
+    expect((await loadNote("rec-save-bump", "did:bump:A"))?.md).toBe("typed text");
+    expect((await loadNote("rec-save-bump", "did:bump:A"))?.savedEditAt).toBe(saved.record.savedEditAt);
+    // One save is one revision: the guard is re-asked, the write is not repeated.
+    (await store.save("rec-save-bump-two", "first")).synced.catch(() => undefined);
+    advanceAccountGeneration();
+    const second = await store.save("rec-save-bump-two", "second");
+    second.synced.catch(() => undefined);
+    expect((await loadNote("rec-save-bump-two", "did:bump:A"))?.revision).toBe(2);
+  });
+
+  test("a save from A's store after B becomes active rejects and writes nothing", async () => {
+    const reads: string[] = [];
+    const tcwA = spaceWith("did:bump:A", () => undefined, reads);
+    beginStorageAccountSession(tcwA, "did:bump:A", "did:bump:A");
+    const store = spaceSavedNoteStore(tcwA);
+    beginStorageAccountSession({}, "did:bump:B", "did:bump:B");
+    advanceAccountGeneration();
+    await expect(store.save("rec-save-switch", "B typed")).rejects.toThrow("account changed");
+    beginStorageAccountSession(tcwA, "did:bump:A", "did:bump:A");
+    expect(await loadNote("rec-save-switch", "did:bump:A")).toBeNull();
   });
 });

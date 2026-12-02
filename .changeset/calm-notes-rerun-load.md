@@ -2,4 +2,4 @@
 "@tinychat/frontend": patch
 ---
 
-Opening a saved recording after a reload does not show a false "could not be loaded" in its Notes pane when the account counter advances for the same account during the load.
+A saved recording opened after a reload loads its note and saves the text typed into it when the account counter advances for the same account, with no false "could not be loaded" or "account changed" error.
