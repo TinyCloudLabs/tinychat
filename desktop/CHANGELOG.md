@@ -1,5 +1,17 @@
 # exo-desktop
 
+## 0.23.9
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
+## 0.23.9-beta.0
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
 ## 0.23.8
 
 ### Patch Changes
