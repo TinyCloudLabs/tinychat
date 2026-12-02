@@ -1,5 +1,77 @@
 # exo-desktop
 
+## 0.23.7
+
+### Patch Changes
+
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+## 0.23.7-beta.2
+
+No changes in this release.
+
+## 0.23.7-beta.1
+
+### Patch Changes
+
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+## 0.23.7-beta.0
+
+No changes in this release.
+
+## 0.23.6
+
+No changes in this release.
+
+## 0.23.6-beta.0
+
+No changes in this release.
+
+## 0.23.5
+
+No changes in this release.
+
+## 0.23.5-beta.2
+
+No changes in this release.
+
+## 0.23.5-beta.1
+
+No changes in this release.
+
+## 0.23.5-beta.0
+
+No changes in this release.
+
+## 0.23.4
+
+No changes in this release.
+
+## 0.23.4-beta.4
+
+No changes in this release.
+
+## 0.23.4-beta.3
+
+No changes in this release.
+
+## 0.23.4-beta.2
+
+No changes in this release.
+
+## 0.23.4-beta.1
+
+No changes in this release.
+
+## 0.23.4-beta.0
+
+No changes in this release.
+
 ## 0.23.3
 
 No changes in this release.

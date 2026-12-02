@@ -9,12 +9,13 @@ import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive
 import { MAX_MESSAGE_LENGTH, SendButton, sendOnEnter, useDraft } from "./AskBox";
 import { focusSdkPrompt, useSdkPromptOpen } from "./useSdkPromptOpen";
 import { BotAvatar, MAIN_BOT } from "./BotAvatar";
-import { BotWorkingMark, BotWorkingStatus, type WorkingBot } from "./BotWorking";
+import { BotWorkingStatus, type WorkingBot } from "./BotWorking";
 import { acknowledgeHistoryNotice, historyNoticeDeadline, type HistoryNotice } from "./historyNotice";
 import { BOTS_STRINGS, botsErrorText, HISTORY_EXPIRY_NOTICE, HISTORY_RECONNECT_LABEL, WEB_ACCESS_STRINGS } from "./botsStrings";
 import { isWorking, type ChatLine, type MainChatState } from "./useMainChat";
 import { workingStepText } from "./workingStep";
 import { WebAccess, type WebAccessApi } from "./WebAccess";
+import { InlineAccessOffer } from "./InlineAccessOffer";
 import { FeedChatsAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { NewChat, type NewChatApi } from "./NewChat";
 import { AppLine, AskCards, AsksToggle } from "./AskCards";
@@ -26,6 +27,7 @@ import type { Asks } from "./useAsks";
 import type { ReadSettings } from "./trustbotReadGrant";
 import type { ReadArea } from "./trustbotReadAreas";
 import { CourierSetup } from "./courier/CourierSetup";
+import { accessOfferKey } from "./webHost";
 
 export function Line({ role, text }: Pick<ChatLine, "role" | "text">) {
   return role === "user" ? (
@@ -112,6 +114,8 @@ export interface MainChatProps {
   face?: WorkingBot;
   /** "Not now" on an access card under a reply. */
   onNotNow?: (lineId: string, area: ReadArea) => void;
+  /** "Not now" on an inline access offer card under a reply. */
+  onDismissOffer?: (lineId: string, offerKey: string) => void;
   /** Access given from a card under a reply: its question may go again. */
   onAskAgain?: (lineId: string) => void;
 }
@@ -125,7 +129,7 @@ const WITHOUT_WEB_ACCESS = new WeakSet<WebAccessApi>();
  * Main's web access setting, behind one button so the chat stays the first thing in the sheet. When the service has
  * no web access route yet (404), opening it removes the button too, for as long as this page lives.
  */
-export function WebAccessToggle({ api }: { api: WebAccessApi }) {
+export function WebAccessToggle({ api, revision = 0 }: { api: WebAccessApi; revision?: number }) {
   const [shown, setShown] = useState(false);
   const [missing, setMissing] = useState(() => WITHOUT_WEB_ACCESS.has(api));
   const onMissing = useCallback(() => { WITHOUT_WEB_ACCESS.add(api); setMissing(true); }, [api]);
@@ -135,18 +139,19 @@ export function WebAccessToggle({ api }: { api: WebAccessApi }) {
       <Button type="button" variant="outline" size="sm" aria-expanded={shown} onClick={() => setShown((value) => !value)}>
         {WEB_ACCESS_STRINGS.title}
       </Button>
-      {shown ? <WebAccess api={api} onMissing={onMissing} /> : null}
+      {shown ? <WebAccess key={revision} api={api} onMissing={onMissing} /> : null}
     </div>
   );
 }
 
 const StandingReadsCard = lazy(() => import("./StandingReadsCard"));
 
-export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHistory, onShowHistory, notice, onReconnect, webAccess, meetings, courier, asks, newChat, earlierHistory, face = MAIN_BOT, onNotNow, onAskAgain }: MainChatProps) {
+export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHistory, onShowHistory, notice, onReconnect, webAccess, meetings, courier, asks, newChat, earlierHistory, face = MAIN_BOT, onNotNow, onDismissOffer, onAskAgain }: MainChatProps) {
   const [readSettings, setReadSettings] = useState<ReadSettings | null>(null);
   // A read area changed in a card remounts the settings view's sections, and one changed there remounts the cards, so
   // each reads the stored settings again once and neither shows a state the other replaced.
   const [revision, setRevision] = useState({ settings: 0, cards: 0 });
+  const [webRevision, setWebRevision] = useState(0);
   const changedInSettings = useCallback((stored: ReadSettings) => {
     setReadSettings(stored);
     setRevision((current) => ({ ...current, cards: current.cards + 1 }));
@@ -159,7 +164,8 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
   const working = isWorking(turn);
   // The newest reply's cards: one for each area its turn tried that is off or ended, until the owner writes again.
   const last = lines.at(-1);
-  const cards = open && meetings && readSettings && !turn && last?.role === "bot"
+  const offers = open && !turn && last?.role === "bot" ? (last.offers ?? []) : [];
+  const cards = open && meetings && readSettings && !turn && last?.role === "bot" && offers.length === 0
     ? (last.areas ?? []).filter((area) => readSettings.areas[area] === "off" || readSettings.areas[area] === "ended") : [];
   // A question, a proposal or a secret request the owner has not decided: the bot waits on them.
   const awaitingOwner = !!asks && (asks.pending.some((request) => request.state === "pending") || asks.secrets.some((secret) => secret.state === "pending"));
@@ -200,7 +206,7 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
       contentProps={{ "data-bots-main-chat": "" }}
       title={
         <span className="flex items-center gap-3">
-          {working ? <BotWorkingMark bot={face} size={32} /> : <BotAvatar bot={face} size={32} decorative />}
+          <BotAvatar bot={face} size={32} decorative />
           {MAIN_BOT.name}
         </span>
       }
@@ -219,7 +225,7 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
       <ResponsiveSheetBody>
         <div ref={settingsTop} className={cn("mx-auto w-full max-w-2xl flex-col gap-5 py-4", settings ? "flex" : "hidden")} data-bots-main-settings="">
           <p className="text-center text-callout text-muted-foreground">{BOTS_STRINGS.modelLine}</p>
-          {open && webAccess ? <WebAccessToggle api={webAccess} /> : null}
+          {open && webAccess ? <WebAccessToggle api={webAccess} revision={webRevision} /> : null}
           {open && meetings ? <MeetingsAccess key={`meetings-${revision.settings}`} api={meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
           {open && meetings ? <FeedChatsAccess key={`feed-${revision.settings}`} api={meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
           {open && meetings ? <TelegramAccess key={`telegram-${revision.settings}`} api={meetings} onChanged={changedInSettings} /> : null}
@@ -240,8 +246,29 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
           {open && earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
           {lines.map((line) => (
             line.unreadableHistory ? <p key={line.id} className="text-callout text-muted-foreground">{line.text}</p>
-              : line.app ? <AppLine key={line.id} decision={line.app} names={line.names} live={line.id.startsWith("local-")} secret={line.secret} /> : <Line key={line.id} role={line.role} text={line.text} />
+              : line.app ? <AppLine key={line.id} decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} /> : <Line key={line.id} role={line.role} text={line.text} />
           ))}
+          {last && offers.length > 0 ? offers.map((offer) => {
+            const key = accessOfferKey(offer);
+            return (
+              <InlineAccessOffer
+                key={`${last.id}:${key}`}
+                offer={offer}
+                meetings={meetings}
+                webAccess={webAccess}
+                onReadChanged={(stored) => {
+                  setReadSettings(stored);
+                  setRevision((current) => ({ ...current, settings: current.settings + 1 }));
+                }}
+                onWebChanged={() => {
+                  setWebRevision((n) => n + 1);
+                  asks?.noteWeb(true);
+                }}
+                onGranted={() => onAskAgain?.(last.id)}
+                onDismiss={() => onDismissOffer?.(last.id, key)}
+              />
+            );
+          }) : null}
           {last && meetings ? cards.map((area) => {
             const Access = ACCESS[area];
             return (
@@ -256,7 +283,11 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
           }) : null}
           {turn ? (
             <>
-              {turn.appReply ? <AppLine decision={turn.appReply.decision} names={turn.appReply.names} live secret={turn.appReply.secret} /> : <Line role="user" text={turn.text} />}
+              {turn.appReply
+                ? <AppLine decision={turn.appReply.decision} names={turn.appReply.names} secretCall={turn.appReply.secretCall} live secret={turn.appReply.secret} />
+                : turn.continuation
+                  ? <AppLine decision="access_granted" live />
+                  : <Line role="user" text={turn.text} />}
               {turn.reply ? <Line role="bot" text={turn.reply} /> : null}
               {working ? <BotWorkingStatus bot={face} step={workingStepText(turn.step, awaitingOwner)} /> : null}
               {turn.state === "error" ? <Failure text={botsErrorText(turn.error ?? "failed", MAIN_BOT.name)} onRetry={onRetry} declined={turn.error === "history_declined"} /> : null}

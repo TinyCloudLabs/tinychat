@@ -136,7 +136,9 @@ export function createBotChatApi({ baseUrl, getToken, fetch: fetchImpl = (input,
       // The owner's local date and time zone, as the meeting chat sends them, so the bot reads "today" as the owner does.
       const body = options?.appReply
         ? { appReply: { requestId: options.appReply.requestId } }
-        : { text, clientContext: currentAgentClientContext() };
+        : options?.continuation
+          ? { continuation: true }
+          : { text, clientContext: currentAgentClientContext() };
       const response = await request("POST", `${botPath(key)}/messages`, { signal, body });
       if (response.status === 400) throw new BotsError("invalid");
       // The backend's own `message` is never shown: only its code picks the owner's line (botsStrings.ts).

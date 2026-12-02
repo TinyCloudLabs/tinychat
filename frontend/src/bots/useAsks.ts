@@ -33,6 +33,11 @@ export const CLOSED_POLL_MS = 30_000;
 /** What the owner sees where a card was. A proposal's line follows its request: sending, then what was sent. */
 export type AskOutcome = { id: string; kind: "declined" | "expired" } | { id: string; kind: "action"; request: ActionRequest };
 
+const secretCallInfo = (request: ActionRequest): { method: string; host: string } | undefined =>
+  request.action === "secret_call" && request.secretCall
+    ? { method: request.secretCall.method, host: request.secretCall.host }
+    : undefined;
+
 /** The recipients' names as the card shows them. */
 export const actionNames = (request: ActionRequest): string[] => request.targets.map((target) => target.name ?? ACTION_STRINGS.missing);
 
@@ -142,10 +147,13 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
     const now = Date.now();
     const cards = list.filter((request): request is AskRequest | ActionRequest => request.kind !== "secret");
     applySecrets(list.filter((request): request is SecretRequest => request.kind === "secret"), now);
-    // While asks are off no card is shown, whatever an older read says is pending.
-    const live = enabledRef.current
-      ? cards.filter((request) => request.state === "pending" && Date.parse(request.expiresAt) > now && !decided.current.has(request.id))
-      : [];
+    // While asks are off, ask_owner and message_bots cards are hidden; secret_call write confirmations still show.
+    const live = cards.filter((request) =>
+      request.state === "pending"
+      && Date.parse(request.expiresAt) > now
+      && !decided.current.has(request.id)
+      && (enabledRef.current || (request.kind === "action" && request.action === "secret_call")),
+    );
     const liveIds = new Set(live.map((request) => request.id));
     const gone: AskOutcome[] = [];
     for (const id of watched.current) {
@@ -174,7 +182,13 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
       if (request.kind === "action") {
         if ((request.state === "done" || request.state === "declined") && request.undelivered && !told.current.has(request.id)) {
           told.current.add(request.id);
-          onDecidedRef.current({ requestId: request.id, decision: request.state === "done" ? "action_approved" : "action_declined", names: actionNames(request) });
+          const secretCall = secretCallInfo(request);
+          onDecidedRef.current({
+            requestId: request.id,
+            decision: request.state === "done" ? "action_approved" : "action_declined",
+            names: actionNames(request),
+            ...(secretCall ? { secretCall } : {}),
+          });
         }
         continue;
       }
@@ -208,7 +222,7 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
   }, [api, support, enabled, pendingKey, open]);
 
   useEffect(() => {
-    if (support !== "yes" || !enabled) return;
+    if (support !== "yes") return;
     const controller = new AbortController();
     const refresh = () => {
       attempt(() => api.listRequests(controller.signal)).then(
@@ -301,7 +315,15 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
         setRequests((current) => current.filter((candidate) => candidate.id !== request.id));
         setOutcomes((current) => [...current.filter((outcome) => outcome.id !== request.id), { id: request.id, kind: "action", request: action }]);
       }
-      if (action.state === "declined") onDecidedRef.current({ requestId: request.id, decision: "action_declined", names: actionNames(action) });
+      if (action.state === "declined") {
+        const secretCall = secretCallInfo(action);
+        onDecidedRef.current({
+          requestId: request.id,
+          decision: "action_declined",
+          names: actionNames(action),
+          ...(secretCall ? { secretCall } : {}),
+        });
+      }
       return "ok";
     }
     if (alive.current) {
