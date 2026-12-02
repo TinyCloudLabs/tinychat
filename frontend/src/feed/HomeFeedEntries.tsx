@@ -679,36 +679,93 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   }, [source]);
 
   /**
-   * The card's revisions, oldest first: those Home loaded as entries (with their owner history), and the rest of the
-   * output's stored revisions, which carry no response, message or view.
+   * Pre-indexed revisions, reply chains, and lineage keys per (sourceId, cardId),
+   * avoiding O(N^3) rescans across every render/click/scroll.
    */
-  const revisionsOf = (entry: HomeFeedEntry): HomeFeedEntry[] => {
-    const known = new Map<number, HomeFeedEntry>();
-    const candidates = [...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? []), ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []), ...(active ? [active] : []), entry]
-      .filter((candidate) => candidate.source.sourceId === entry.source.sourceId && candidate.state.card.cardId === entry.state.card.cardId);
-    for (const candidate of candidates) known.set(candidate.state.card.revision, candidate);
-    for (const card of candidates.flatMap((candidate) => candidate.earlierRevisions ?? [])) {
-      if (!known.has(card.revision)) known.set(card.revision, storedRevisionEntry(entry.source, card));
+  const { revisionsOf, replyChain, lineageKey, answeredIn } = useMemo(() => {
+    const byCard = new Map<string, Map<number, HomeFeedEntry>>();
+    const allKnown = [
+      ...(snapshot?.entries ?? []),
+      ...(snapshot?.historicalEntries ?? []),
+      ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []),
+      ...(active ? [active] : []),
+    ];
+    for (const candidate of allKnown) {
+      const cardKey = `${candidate.source.sourceId}\0${candidate.state.card.cardId}`;
+      let map = byCard.get(cardKey);
+      if (!map) {
+        map = new Map<number, HomeFeedEntry>();
+        byCard.set(cardKey, map);
+      }
+      map.set(candidate.state.card.revision, candidate);
     }
-    return [...known.values()].sort((a, b) => a.state.card.revision - b.state.card.revision);
-  };
-  /**
-   * A plain card's run of reply-only revisions ending at `entry`, oldest first: the revisions that differ from their
-   * predecessor only by appended agent replies. Typed cards and any other change start a new run.
-   */
-  const replyChain = (entry: HomeFeedEntry): HomeFeedEntry[] => {
-    if (isTypedPayload(entry)) return [entry];
-    const chain = [entry];
-    for (const previous of revisionsOf(entry).filter((candidate) => candidate.state.card.revision < entry.state.card.revision).reverse()) {
-      if (!isReplyOnlyRevision(previous, chain[0]!)) break;
-      chain.unshift(previous);
+    const sortedByCard = new Map<string, HomeFeedEntry[]>();
+    for (const [cardKey, map] of byCard) {
+      const sampleSource = map.values().next().value!.source;
+      const existing = [...map.values()];
+      for (const candidate of existing) {
+        for (const card of candidate.earlierRevisions ?? []) {
+          if (!map.has(card.revision)) map.set(card.revision, storedRevisionEntry(sampleSource, card));
+        }
+      }
+      sortedByCard.set(cardKey, [...map.values()].sort((a, b) => a.state.card.revision - b.state.card.revision));
     }
-    return chain;
-  };
-  /** One identity for a card across reply-only revisions: its drafts, countdowns and view state survive them. */
-  const lineageKey = (entry: HomeFeedEntry) => keyOf(replyChain(entry)[0]!);
-  /** The revision in the reply-only run that holds the stored answer, if any. */
-  const answeredIn = (entry: HomeFeedEntry) => isTypedPayload(entry) ? undefined : [...replyChain(entry)].reverse().find((candidate) => candidate.state.response);
+    const revisionsOfFn = (entry: HomeFeedEntry): HomeFeedEntry[] => {
+      const cardKey = `${entry.source.sourceId}\0${entry.state.card.cardId}`;
+      const base = byCard.get(cardKey);
+      if (base && base.get(entry.state.card.revision) === entry) {
+        return sortedByCard.get(cardKey)!;
+      }
+      const known = new Map<number, HomeFeedEntry>(base);
+      known.set(entry.state.card.revision, entry);
+      for (const card of entry.earlierRevisions ?? []) {
+        if (!known.has(card.revision)) known.set(card.revision, storedRevisionEntry(entry.source, card));
+      }
+      return [...known.values()].sort((a, b) => a.state.card.revision - b.state.card.revision);
+    };
+    const chainCache = new WeakMap<HomeFeedEntry, HomeFeedEntry[]>();
+    const replyChainFn = (entry: HomeFeedEntry): HomeFeedEntry[] => {
+      const cached = chainCache.get(entry);
+      if (cached) return cached;
+      if (isTypedPayload(entry)) {
+        const single = [entry];
+        chainCache.set(entry, single);
+        return single;
+      }
+      const chain = [entry];
+      const revisions = revisionsOfFn(entry);
+      for (let i = revisions.length - 1; i >= 0; i -= 1) {
+        const previous = revisions[i]!;
+        if (previous.state.card.revision >= entry.state.card.revision) continue;
+        if (!isReplyOnlyRevision(previous, chain[0]!)) break;
+        chain.unshift(previous);
+      }
+      chainCache.set(entry, chain);
+      return chain;
+    };
+    const lineageCache = new WeakMap<HomeFeedEntry, string>();
+    const lineageKeyFn = (entry: HomeFeedEntry): string => {
+      const cached = lineageCache.get(entry);
+      if (cached !== undefined) return cached;
+      const computed = keyOf(replyChainFn(entry)[0]!);
+      lineageCache.set(entry, computed);
+      return computed;
+    };
+    const answeredInFn = (entry: HomeFeedEntry) => {
+      if (isTypedPayload(entry)) return undefined;
+      const chain = replyChainFn(entry);
+      for (let i = chain.length - 1; i >= 0; i -= 1) {
+        if (chain[i]!.state.response) return chain[i];
+      }
+      return undefined;
+    };
+    return {
+      revisionsOf: revisionsOfFn,
+      replyChain: replyChainFn,
+      lineageKey: lineageKeyFn,
+      answeredIn: answeredInFn,
+    };
+  }, [snapshot, active]);
   const contextFor = useMemo(() => {
     const current = typedContexts(snapshot?.entries ?? [], snapshot?.sitrep, clock);
     const retained = new Map<string, ReturnType<typeof current>>();
@@ -737,17 +794,40 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
    */
   const closureOf = (entry: HomeFeedEntry) => ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
     ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" as const : undefined);
-  const all = [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()];
+  const all = useMemo(
+    () => [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()],
+    [snapshot],
+  );
   // In History/Expired a revision that only gained agent replies is shown as its latest revision, once; so is a typed
   // card its agent closed, and any expired revision superseded by a newer revision of the same card (updated info or revived).
-  const replaces = (newer: HomeFeedEntry, older: HomeFeedEntry) => {
-    if (newer === older || newer.state.card.revision <= older.state.card.revision) return false;
-    const sameCard = newer.source.sourceId === older.source.sourceId && newer.state.card.cardId === older.state.card.cardId;
-    return lineageKey(newer) === lineageKey(older)
-      || (sameCard && expired(older))
-      || (sameCard && isTypedPayload(older) && closesRecord(newer));
-  };
-  const deduplicatedAll = all.filter((entry) => !all.some((other) => replaces(other, entry)));
+  // Grouping by (sourceId, cardId) keeps deduplication linear instead of O(N^2)/O(N^3).
+  const deduplicatedAll = useMemo(() => {
+    const groups = new Map<string, HomeFeedEntry[]>();
+    for (const entry of all) {
+      const cardKey = `${entry.source.sourceId}\0${entry.state.card.cardId}`;
+      const list = groups.get(cardKey);
+      if (list) list.push(entry);
+      else groups.set(cardKey, [entry]);
+    }
+    const isExpired = (entry: HomeFeedEntry) => {
+      const at = cardTiming(entry, contextFor(entry)).expiresAt;
+      if (at && Date.parse(at) <= clock) return true;
+      const context = contextFor(entry);
+      if (context?.projection.attention === "expired") return true;
+      const record = context?.record as { status?: unknown } | undefined;
+      return record?.status === "expired";
+    };
+    const replaces = (newer: HomeFeedEntry, older: HomeFeedEntry) => {
+      if (newer === older || newer.state.card.revision <= older.state.card.revision) return false;
+      return lineageKey(newer) === lineageKey(older)
+        || isExpired(older)
+        || (isTypedPayload(older) && closesRecord(newer));
+    };
+    return all.filter((entry) => {
+      const peers = groups.get(`${entry.source.sourceId}\0${entry.state.card.cardId}`);
+      return !peers || peers.length <= 1 || !peers.some((other) => replaces(other, entry));
+    });
+  }, [all, lineageKey, contextFor, clock]);
   const entries = snoozedOnly || expiredOnly
     ? deduplicatedAll
     : snapshot?.entries ?? [];
@@ -1430,24 +1510,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     </section></li>;
   }
 
-  const agents = [...new Map((snapshot?.entries ?? []).map((entry) => [entry.source.sourceId, entry.source.label])).entries()];
-  const projects = [...new Set((snapshot?.entries ?? []).map(projectOf).filter(Boolean))].sort();
-  const kinds = [...new Set((snapshot?.entries ?? []).map(kindOf))].sort();
-  // The task types the feed's cards name, in the list's own order (its precedence), as their words.
-  const presentTypes = new Set((snapshot?.entries ?? []).map((entry) => parseCardType(entry.state.card.payload?.type)));
-  const taskTypes = CARD_TYPES.filter((entry) => presentTypes.has(entry.id)).map((entry): [string, string] => [entry.id, entry.label]);
+  const { agents, projects, kinds, taskTypes, pillAgents } = useMemo(() => {
+    const snapEntries = snapshot?.entries ?? [];
+    const presentTypes = new Set(snapEntries.map((entry) => parseCardType(entry.state.card.payload?.type)));
+    return {
+      agents: [...new Map(snapEntries.map((entry) => [entry.source.sourceId, entry.source.label])).entries()],
+      projects: [...new Set(snapEntries.map(projectOf).filter(Boolean))].sort(),
+      kinds: [...new Set(snapEntries.map(kindOf))].sort(),
+      // The task types the feed's cards name, in the list's own order (its precedence), as their words.
+      taskTypes: CARD_TYPES.filter((entry) => presentTypes.has(entry.id)).map((entry): [string, string] => [entry.id, entry.label]),
+      // The agents on the Agents pill: one mark per agent (connection and crew member), newest card first.
+      pillAgents: [...new Map([...snapEntries].sort((a, b) => b.state.card.createdAt.localeCompare(a.state.card.createdAt)).map((entry) => {
+        const record = contextFor(entry)?.record;
+        return [agentKey(entry, record), { key: agentKey(entry, record), name: cardAuthor(entry, record).name }] as const;
+      })).values()],
+    };
+  }, [snapshot, contextFor]);
   const filtersOn = [agent, kind, taskType, project, priorityMax].filter(Boolean).length + (snoozedOnly ? 1 : 0) + (expiredOnly ? 1 : 0);
   const sortLabel = feedSortLabel(sortBy);
-  const today = (snapshot?.entries ?? []).filter((entry) => !attention(entry) && !expired(entry) && new Date(entry.state.card.createdAt).toDateString() === new Date(clock).toDateString()).length;
+  const today = useMemo(() => {
+    const todayStr = new Date(clock).toDateString();
+    return (snapshot?.entries ?? []).filter((entry) => !attention(entry) && !expired(entry) && new Date(entry.state.card.createdAt).toDateString() === todayStr).length;
+  }, [snapshot, clock, contextFor, replyChain, answeredIn]);
   // Home shows only the heading and its empty card until the first card arrives; while loading, the controls are
   // already in place so nothing moves when cards land.
   const bare = !!snapshot && !snapshot.entries.length && !snapshot.historicalEntries?.length;
-  // The agents on the Agents pill: one mark per agent (connection and crew member), newest card first.
-  const pillAgents = [...new Map([...(snapshot?.entries ?? [])].sort((a, b) => b.state.card.createdAt.localeCompare(a.state.card.createdAt)).map((entry) => {
-    const record = contextFor(entry)?.record;
-    return [agentKey(entry, record), { key: agentKey(entry, record), name: cardAuthor(entry, record).name }] as const;
-  })).values()];
-  const unreadReplies = (snapshot?.entries ?? []).some((entry) => (repliesOf(entry)?.unread ?? 0) > 0);
+  const unreadReplies = useMemo(
+    () => (snapshot?.entries ?? []).some((entry) => (repliesOf(entry)?.unread ?? 0) > 0),
+    [snapshot, contextFor, revisionsOf],
+  );
   const pageEntry = pageKey ? all.find((entry) => lineageKey(entry) === pageKey && !all.some((other) => other !== entry && other.state.card.revision > entry.state.card.revision && lineageKey(other) === pageKey)) : undefined;
   const pageOpen = pageEntry && labPageOf(pageEntry);
   // Cards lifted over the stream (a wide screen): one at a time shows, the rest wait out an answer's countdown, mounted and hidden.
@@ -1641,11 +1732,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       const line = root.getBoundingClientRect().top + STREAM_STICKY_TOP + 8;
       let current: StreamSection = "needs";
       for (const node of root.querySelectorAll<HTMLElement>("[data-stream]")) if (node.getBoundingClientRect().top <= line) current = node.dataset.stream as StreamSection;
-      setSection(current);
+      setSection((previous) => (previous === current ? previous : current));
+    };
+    let rafId: number | null = null;
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        sync();
+      });
     };
     sync();
-    root.addEventListener("scroll", sync, { passive: true });
-    return () => root.removeEventListener("scroll", sync);
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      root.removeEventListener("scroll", onScroll);
+    };
   }, [listed.length, snoozedOnly, expiredOnly]);
   const sectionNode = ([id, heading, list]: StreamPart) => {
     if (!list.length && !(id === "needs" && listed.length)) return null;

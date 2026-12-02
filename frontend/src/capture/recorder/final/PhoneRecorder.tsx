@@ -6,6 +6,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -572,10 +573,12 @@ export function PhoneRecorder({
 
   // The controller reports a rejected Pause, Resume, Stop or Discard only as `recorder.error`.
   const lastControl = useRef<string | null>(null);
-  const control = (name: "pause" | "resume" | "stop" | "discard") => {
+  const recorderControlRef = useRef(recorder);
+  recorderControlRef.current = recorder;
+  const control = useCallback((name: "pause" | "resume" | "stop" | "discard") => {
     lastControl.current = name;
-    recorder[name]();
-  };
+    recorderControlRef.current[name]();
+  }, []);
   useEffect(() => {
     if (!recorder.error) return;
     console.error(
@@ -600,17 +603,21 @@ export function PhoneRecorder({
       : view.ring === "paused" || view.ring === "still-resumable"
         ? "resume"
         : null);
-  const ringAction =
-    ringKind === null
-      ? null
-      : {
-          label: ringKind === "pause" ? "Pause recording" : ringKind === "stop" ? "Try again" : "Resume recording",
-          disabled: view.tapRingAction === null,
-          onPress: () => {
-            hapticLight();
-            control(ringKind);
+  const ringDisabled = view.tapRingAction === null;
+  const ringAction = useMemo(
+    () =>
+      ringKind === null
+        ? null
+        : {
+            label: ringKind === "pause" ? "Pause recording" : ringKind === "stop" ? "Try again" : "Resume recording",
+            disabled: ringDisabled,
+            onPress: () => {
+              hapticLight();
+              control(ringKind);
+            },
           },
-        };
+    [ringKind, ringDisabled, control],
+  );
 
   const stop = modeStop(choice.mode);
   const sheetOpen = discardOpen || choice.asking || notesOpen;
