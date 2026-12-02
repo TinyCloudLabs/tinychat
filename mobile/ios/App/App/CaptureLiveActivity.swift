@@ -9,13 +9,34 @@ import os
 enum CaptureLiveActivity {
     private static let log = Logger(subsystem: "xyz.tinycloud.exo", category: "live-activity")
     private static let lock = NSLock()
+    private static var installed = false
     /// Updates and ends run one after another, in the order the engine published them.
     private static var tail: Task<Void, Never>?
 
     static func install() {
-        CaptureEngine.shared.micStateChanged = { update($0) }
+        lock.lock()
+        let alreadyInstalled = installed
+        installed = true
+        lock.unlock()
+        if !alreadyInstalled {
+            CaptureEngine.shared.micStateChanged = { update($0) }
+        }
         // An activity left by a process that died mid-recording; recovery owns that note now.
         update(CaptureEngine.shared.status())
+    }
+
+    static func ensureInstalled() {
+        lock.lock()
+        let alreadyInstalled = installed
+        if !alreadyInstalled { installed = true }
+        lock.unlock()
+        if !alreadyInstalled {
+            CaptureEngine.shared.micStateChanged = { update($0) }
+        }
+    }
+
+    static var hasActiveActivity: Bool {
+        Activity<RecordingActivityAttributes>.activities.contains { $0.activityState == .active }
     }
 
     static func content(for status: [String: Any], now: Date = Date()) -> RecordingActivityAttributes.ContentState? {
