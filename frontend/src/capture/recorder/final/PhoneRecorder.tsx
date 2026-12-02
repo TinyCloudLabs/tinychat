@@ -731,8 +731,8 @@ export function PhoneRecorder({
               <div className="pr-countdown">{view.timer.countdown.text}</div>
               <AutoStopControls />
             </>
-          ) : idleDenied ? (
-            // Mic denied keeps the recording layout's positions, so it holds the stop time's line.
+          ) : idleDenied && recorder.autoStop ? (
+            // Mic denied keeps the recording layout's positions, holding the stop time's line only when auto-stop is on.
             <div className="pr-countdown" data-placeholder="true" aria-hidden="true">{FINAL_COPY.stopAt("0:00")}</div>
           ) : null}
         </div>

@@ -42,7 +42,6 @@ import { ensureAppleSpeechAssets, ensureOnDeviceModel, onDeviceSttStore } from "
 import { autoStopEnabled, effectiveCaptureOptions, readTranscriberPreference, readUploadAudioPreference, recordingLimitMs,
   setDefaultIdentifySpeakers, setDefaultTranscriber, settleDefaults, subscribeTranscriberPreference, writeAccountDefaults,
   } from "@/lib/voiceNotes/transcriberPreference";
-import { recorderLayout } from "./final/shellCapabilities";
 import {
   clearDiscarded,
   unmarkDiscarded,
@@ -418,8 +417,8 @@ export function createVoiceNoteRecorderController({ tcw, available, transcriber,
     send(status.elapsedMs === undefined ? event : { ...event, elapsedMs: status.elapsedMs, elapsedAt: Date.now() });
   };
 
-  /** Whether this device stops recordings by itself now: its choice, else the layout's default (off at the phone layout). */
-  const autoStopNow = () => autoStopEnabled(typeof window !== "undefined" && Number.isFinite(window.innerWidth) && recorderLayout(window.innerWidth) === "phone");
+  /** Whether this device stops recordings by itself now: its choice, else off across all layouts. */
+  const autoStopNow = () => autoStopEnabled();
 
   const activePickup = (status: CaptureStatus): Extract<RecorderEvent, { type: "PICKED_UP" }> => {
     if (!status.id || status.startedAt === null) throw new Error("Native recording status has no active id or start time");
