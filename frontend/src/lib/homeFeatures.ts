@@ -1,5 +1,6 @@
 import { APP_ID, type RequiredManifestEntry } from "@tinyboilerplate/core";
 import { composeManifestRequest, type Manifest, type PermissionEntry, type TinyCloudWeb } from "@tinycloud/web-sdk";
+import { calendarLinkingEnabled } from "./calendarLink/calendarLinkFeature";
 import { connectorKeyDecryptGrants, encryptionDecryptGrant, withConnectorDecryptGrants } from "./connectors/encryptionGrant";
 
 /**
@@ -52,12 +53,15 @@ export function rememberHomeFeature(store: Pick<Storage, "getItem" | "setItem"> 
  * meeting storage Connectors writes. The sign-in asks for them through the manifest itself; this list is only what a
  * session must cover for Connectors to open.
  */
+const KV_RW = ["get", "put", "del"] as const;
+const SECRET_KV = (path: string): RequiredManifestEntry => ({ service: "tinycloud.kv", space: "secrets", path, actions: [...KV_RW], skipPrefix: true });
+
 const CONNECTORS_ENTRIES: readonly RequiredManifestEntry[] = [
   { service: "tinycloud.sql", path: "connectors", actions: ["read", "write", "schema"] },
   { service: "tinycloud.kv", path: "connectors/", actions: ["get", "put", "del", "list"] },
-  { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/FIREFLIES_API_KEY", actions: ["get", "put", "del"], skipPrefix: true },
-  { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/GRANOLA_API_KEY", actions: ["get", "put", "del"], skipPrefix: true },
-  { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/scoped/google-meet/REFRESH_TOKEN", actions: ["get", "put", "del"], skipPrefix: true },
+  SECRET_KV("vault/secrets/FIREFLIES_API_KEY"),
+  SECRET_KV("vault/secrets/GRANOLA_API_KEY"),
+  SECRET_KV("vault/secrets/scoped/google-meet/REFRESH_TOKEN"),
 ];
 
 /**
@@ -65,21 +69,48 @@ const CONNECTORS_ENTRIES: readonly RequiredManifestEntry[] = [
  * once this device has used Connectors. Without that, the secrets block is emptied, so neither the secret keys nor the
  * decrypt and default-network abilities the SDK derives from them are asked for.
  */
-export function webSignInManifest(base: Manifest, flags: readonly HomeFeature[], address: string): Manifest {
-  return flags.includes("connectors") ? withConnectorDecryptGrants(base, address) : { ...base, secrets: {} };
+export function webSignInManifest(
+  base: Manifest,
+  flags: readonly HomeFeature[],
+  address: string,
+  includeCalendarLink = calendarLinkingEnabled(),
+): Manifest {
+  if (!flags.includes("connectors")) return { ...base, secrets: {} };
+  const withSecrets: Manifest = includeCalendarLink
+    ? {
+        ...base,
+        secrets: {
+          ...base.secrets,
+          GOOGLE_CALENDAR_LINK_REFRESH_TOKEN: {
+            name: "REFRESH_TOKEN",
+            scope: "google-calendar-link",
+            actions: ["read", "write", "delete"],
+            description: "Store your Google Calendar sign-in, encrypted, in your secrets space.",
+          },
+        },
+      }
+    : base;
+  return withConnectorDecryptGrants(withSecrets, address, 1, includeCalendarLink);
 }
 
 /**
  * Connectors' set and the decrypt grant, resolved the way the SDK checks a manifest against a session before it reuses
  * one at sign-in: the resources of the composed request.
  */
-export function homeFeatureCoverageEntries(_feature: HomeFeature, address: string): PermissionEntry[] {
+export function homeFeatureCoverageEntries(
+  _feature: HomeFeature,
+  address: string,
+  includeCalendarLink = calendarLinkingEnabled(),
+): PermissionEntry[] {
+  const entries = includeCalendarLink
+    ? [...CONNECTORS_ENTRIES, SECRET_KV("vault/secrets/scoped/google-calendar-link/REFRESH_TOKEN")]
+    : CONNECTORS_ENTRIES;
   const request = composeManifestRequest([{
     manifest_version: 1,
     app_id: APP_ID,
     name: "TinyCloud One",
     defaults: false,
-    permissions: [...CONNECTORS_ENTRIES, encryptionDecryptGrant(address), ...connectorKeyDecryptGrants(address)],
+    permissions: [...entries, encryptionDecryptGrant(address), ...connectorKeyDecryptGrants(address, 1, includeCalendarLink)],
   } as Manifest], { includeAccountRegistryPermissions: false });
   return request.resources as PermissionEntry[];
 }

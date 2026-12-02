@@ -27,6 +27,7 @@ import {
   CALENDAR_LINK_UNAVAILABLE_COPY,
   GOOGLE_CALENDAR_LINK_CONSENT_COPY,
 } from "@/lib/connectors/consentCopy";
+import { isSecretsUnlocked, unlockSecrets } from "@/lib/connectors/connectorSecrets";
 import {
   disconnectCalendarLink,
   onCalendarLinkStatus,
@@ -244,7 +245,13 @@ export function useCalendarLinkSettings(input: {
       readStatus: () => readCalendarLinkStatus(tcw),
       routes: () => probeGoogleOAuthRoutes({ backendUrl, sessionStore }),
       disconnect: (removeDetails) => disconnectCalendarLink({ tcw, backendUrl, sessionStore, removeDetails }),
-      backfill: async () => (await calendarLinkRunner({ tcw, backendUrl, sessionStore })?.backfill()) ?? null,
+      backfill: async () => {
+        if (!isSecretsUnlocked(tcw)) {
+          const unlocked = await unlockSecrets(tcw).catch(() => null);
+          if (!unlocked?.ok) return null;
+        }
+        return (await calendarLinkRunner({ tcw, backendUrl, sessionStore })?.backfill()) ?? null;
+      },
     }, (update) => setView((old) => ({ ...old, ...update })), () => onLink.current());
     actions.current = controller;
     setView(INITIAL_VIEW);
