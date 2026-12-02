@@ -3,7 +3,7 @@ import { linkedCalendarLink, parseCalendarLink, type CalendarLink, type GoogleCa
 
 import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 
-import { calendarLinkPersonNames, extractOneOnOneTitleName } from "./calendarTitleName";
+import { calendarLinkPersonNames, extractOneOnOneTitleName, inferOwnerNameFromCalendarTitles, readCalendarOwnerName } from "./calendarTitleName";
 import { inviteeSuggestion } from "./inviteeSuggestion";
 import { reconcileWithCalendarGuest } from "./namingRunner";
 
@@ -84,5 +84,47 @@ describe("reconcileWithCalendarGuest", () => {
     }, calGuest)).toEqual({
       Them: { name: "Dana Lee", basis: "self-introduction", quote: "I'm Dana Lee filling in" },
     });
+  });
+});
+
+describe("inferOwnerNameFromCalendarTitles and readCalendarOwnerName", () => {
+  test("identifies the unique person paired with 2+ distinct partners across 1:1 titles and prefers full name", () => {
+    expect(inferOwnerNameFromCalendarTitles([
+      "Hunter<>Robin",
+      "30 min call between Robin Sample and Mattia Pomelli",
+      "Robin Sample and Albiona Hoti",
+      "Call with Hugo",
+      "TinyCloud<>Sparq",
+    ])).toBe("Robin Sample");
+  });
+
+  test("returns null when fewer than 2 distinct partners or ambiguous", () => {
+    expect(inferOwnerNameFromCalendarTitles(["Hunter<>Robin"])).toBeNull();
+    expect(inferOwnerNameFromCalendarTitles(["Alice Smith and Bob Jones", "Alice Smith and Carol Lee", "Bob Jones and Carol Lee"])).toBeNull();
+  });
+
+  test("caches the owner lookup per space instance and falls back cleanly on query error", async () => {
+    let calls = 0;
+    const space = {
+      sql: {
+        db: () => ({
+          query: async () => {
+            calls += 1;
+            return { ok: true as const, data: { rows: [["Hunter<>Robin"], ["Robin Sample and Albiona Hoti"]] } };
+          },
+        }),
+      },
+    } as never;
+    expect(await readCalendarOwnerName(space)).toBe("Robin Sample");
+    expect(await readCalendarOwnerName(space)).toBe("Robin Sample");
+    expect(calls).toBe(1);
+
+    const broken = { sql: { db: () => ({ query: async () => { throw new Error("down"); } }) } } as never;
+    expect(await readCalendarOwnerName(broken)).toBeNull();
+  });
+
+  test("calendarLinkPersonNames includes both sides of a two-sided 1:1 title for LLM spelling even when self is unknown", () => {
+    const titled = linkFor("30 min call between Robin Sample and Mattia Pomelli", [ME_BLANK, OTHER_BLANK]);
+    expect(calendarLinkPersonNames(titled, [])).toEqual(["Robin Sample", "Mattia Pomelli"]);
   });
 });

@@ -6,6 +6,7 @@ import { readCallParticipants } from "./callParticipants";
 import type { SpeakerNames } from "./speakerNames";
 import { calendarLinkingEnabled } from "@/lib/calendarLink/calendarLinkFeature";
 import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
+import { readCalendarOwnerName } from "@/lib/speakerNaming/calendarTitleName";
 import { dismissedInviteeLabels, inviteeSuggestion } from "@/lib/speakerNaming/inviteeSuggestion";
 import { canSuggestNames, currentNameSuggestions, shownNameSuggestions, type ShownNameSuggestions } from "@/lib/speakerNaming/nameSuggestions";
 import { speakerNameSuggestionsEnabled } from "@/lib/speakerNaming/namingFeature";
@@ -55,14 +56,22 @@ export function useNameSuggestions(options: {
   const dismissedRef = useRef(dismissed);
   dismissedRef.current = dismissed;
 
+  const [calendarOwner, setCalendarOwner] = useState<string | null>(null);
+  useEffect(() => {
+    if (!calendarLinkingEnabled()) return;
+    let alive = true;
+    void readCalendarOwnerName(tcw).then((name) => { if (alive) setCalendarOwner(name); });
+    return () => { alive = false; };
+  }, [tcw]);
+
   // The invitee the note's calendar link suggests, with the event it is of.
   const invited = useMemo(() => {
     if (!calendarLinkingEnabled() || !sentences || metadata === null || typeof metadata !== "object") return null;
     const link = parseCalendarLink((metadata as Record<string, unknown>)[CALENDAR_LINK_KEY]);
-    const selfNames = [overrides?.Me, overrides?.You].filter((name): name is string => Boolean(name));
+    const selfNames = [overrides?.Me, overrides?.You, calendarOwner].filter((name): name is string => Boolean(name));
     const found = inviteeSuggestion(link, readCallParticipants(metadata), sentences, selfNames);
     return found === null || link?.event_id === undefined ? null : { ...found, eventId: link.event_id };
-  }, [metadata, overrides, sentences]);
+  }, [metadata, overrides, calendarOwner, sentences]);
   // Its dismissal belongs to one note linked to one event.
   const invitedKey = row !== null && invited !== null ? `${row.id}\n${invited.eventId}` : null;
   const [invitedLocal, setInvitedLocal] = useState<{ key: string; labels: ReadonlySet<string> } | null>(null);

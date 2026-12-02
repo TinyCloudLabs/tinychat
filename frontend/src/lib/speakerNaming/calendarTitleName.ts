@@ -2,7 +2,8 @@
 //
 // Only strict 1:1 person patterns qualify ("Call with X", "… between A and B", "A <> B", "A and B"), and generic
 // topic/company words are rejected so raw event titles never reach the naming model or appear as speaker suggestions.
-import { calendarLinkInviteeNames, calendarLinkState, type CalendarLink } from "@tinyboilerplate/core";
+import { CALENDAR_LINK_KEY, calendarLinkInviteeNames, calendarLinkState, CONNECTORS_SQL_DB_NAME, type CalendarLink } from "@tinyboilerplate/core";
+import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { cleanSpeakerName } from "@/capture/library/speakerNames";
 import { isPersonName } from "@/lib/meetingTitle";
@@ -59,6 +60,55 @@ export function selfNamesFromLink(link: CalendarLink | null, extra: readonly str
   return out;
 }
 
+/** Two valid person names from a two-sided 1:1 title ("between A and B", "A <> B", "A and B"), or null. */
+function twoSidedTitlePeople(title: string | undefined): [string, string] | null {
+  if (!title) return null;
+  const trimmed = title.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/\bbetween\s+(.+?)\s+and\s+(.+?)$/i)
+    ?? trimmed.match(/^(.+?)\s*(?:<>|<->|\/|&|\band\b|\bx\b)\s*(.+?)$/i);
+  if (!match) return null;
+  const left = titlePersonName(match[1]!);
+  const right = titlePersonName(match[2]!);
+  if (!left || !right) return null;
+  const leftFirst = flatText(left).split(" ")[0] ?? "";
+  const rightFirst = flatText(right).split(" ")[0] ?? "";
+  if (!leftFirst || !rightFirst || leftFirst === rightFirst) return null;
+  return [left, right];
+}
+
+/**
+ * Infers the calendar owner's own name from a set of 2-invitee calendar titles: the single person paired with at
+ * least 2 distinct partners (and at least twice as many distinct partners as anyone else). Null when ambiguous.
+ */
+export function inferOwnerNameFromCalendarTitles(titles: readonly string[]): string | null {
+  const partners = new Map<string, Set<string>>();
+  const bestLabel = new Map<string, string>();
+  for (const title of titles) {
+    const pair = twoSidedTitlePeople(title);
+    if (!pair) continue;
+    const [left, right] = pair;
+    const leftKey = flatText(left).split(" ")[0]!;
+    const rightKey = flatText(right).split(" ")[0]!;
+    let leftSet = partners.get(leftKey);
+    if (!leftSet) { leftSet = new Set(); partners.set(leftKey, leftSet); }
+    leftSet.add(rightKey);
+    let rightSet = partners.get(rightKey);
+    if (!rightSet) { rightSet = new Set(); partners.set(rightKey, rightSet); }
+    rightSet.add(leftKey);
+    if (!bestLabel.has(leftKey) || (left.includes(" ") && !bestLabel.get(leftKey)!.includes(" "))) bestLabel.set(leftKey, left);
+    if (!bestLabel.has(rightKey) || (right.includes(" ") && !bestLabel.get(rightKey)!.includes(" "))) bestLabel.set(rightKey, right);
+  }
+  const ranked = [...partners.entries()]
+    .map(([key, set]) => ({ key, count: set.size }))
+    .sort((a, b) => b.count - a.count);
+  const top = ranked[0];
+  if (!top || top.count < 2) return null;
+  const second = ranked[1];
+  if (second && top.count < second.count * 2) return null;
+  return bestLabel.get(top.key) ?? null;
+}
+
 /**
  * Extracts the single other person's name from a 1:1 calendar event title, or null when the title is not an explicit
  * 1:1 person pattern or cannot unambiguously separate self from the other person.
@@ -68,35 +118,23 @@ export function extractOneOnOneTitleName(title: string | undefined, selfNames: r
   const trimmed = title.trim();
   if (!trimmed) return null;
 
-  const between = trimmed.match(/\bbetween\s+(.+?)\s+and\s+(.+?)$/i);
-  if (between) {
-    const people = [between[1]!, between[2]!].map(titlePersonName).filter((name): name is string => name !== null);
-    if (people.length === 2) {
-      const others = people.filter((name) => !matchesSelf(name, selfNames));
-      if (others.length === 1) return others[0]!;
-    }
-  }
-
   const withPerson = trimmed.match(/^(?:(?:\d+\s*min(?:ute)?s?\s+)?(?:quick\s+)?)?(?:call|chat|meeting|intro|sync|coffee|1:1|1-1|catch-?up)\s+with\s+(.+?)$/i);
   if (withPerson) {
     const person = titlePersonName(withPerson[1]!);
     if (person && !matchesSelf(person, selfNames)) return person;
   }
 
-  const pair = trimmed.match(/^(.+?)\s*(?:<>|<->|\/|&|\band\b|\bx\b)\s*(.+?)$/i);
+  const pair = twoSidedTitlePeople(trimmed);
   if (pair) {
-    const people = [pair[1]!, pair[2]!].map(titlePersonName).filter((name): name is string => name !== null);
-    if (people.length === 2) {
-      const others = people.filter((name) => !matchesSelf(name, selfNames));
-      if (others.length === 1) return others[0]!;
-    }
+    const others = pair.filter((name) => !matchesSelf(name, selfNames));
+    if (others.length === 1) return others[0]!;
   }
   return null;
 }
 
 /**
  * Display names of people invited to a linked event, falling back on a 2-invitee (1:1) event whose other invitee has
- * no Google `displayName` to a strictly extracted 1:1 person name from the event title.
+ * no Google `displayName` to strictly extracted 1:1 person name(s) from the event title.
  */
 export function calendarLinkPersonNames(link: CalendarLink | null, selfNames: readonly string[] = []): string[] {
   const names = calendarLinkInviteeNames(link);
@@ -105,6 +143,42 @@ export function calendarLinkPersonNames(link: CalendarLink | null, selfNames: re
   const others = link.invitees.filter((invitee) => !invitee.self && invitee.response !== "declined");
   if (others.length !== 1) return names;
   if (isPersonName(cleanSpeakerName(others[0]!.name))) return names;
-  const fromTitle = extractOneOnOneTitleName(link.title, selfNamesFromLink(link, selfNames));
-  return fromTitle ? [...names, fromTitle] : names;
+  const resolvedSelf = selfNamesFromLink(link, selfNames);
+  const fromTitle = extractOneOnOneTitleName(link.title, resolvedSelf);
+  if (fromTitle) return [...names, fromTitle];
+  // Even when self is unknown on a brand-new account, both person names on a two-sided 1:1 title are valid spellings for the model.
+  const pair = twoSidedTitlePeople(link.title);
+  return pair ? [...names, ...pair] : names;
+}
+
+const ownerNameCache = new WeakMap<object, Promise<string | null>>();
+
+/**
+ * Reads and caches the calendar owner's own name from their 2-invitee linked calendar titles (at most once per space
+ * session). Returns null when the space has fewer than 2 distinct 1:1 partners or cannot be read.
+ */
+export function readCalendarOwnerName(space: Pick<TinyCloudWeb, "sql">): Promise<string | null> {
+  const cached = ownerNameCache.get(space);
+  if (cached) return cached;
+  const pending = (async () => {
+    try {
+      const result = await space.sql.db(CONNECTORS_SQL_DB_NAME).query(
+        `SELECT DISTINCT json_extract(metadata, '$.${CALENDAR_LINK_KEY}.title') FROM connector_meeting
+          WHERE json_valid(metadata)
+            AND json_extract(metadata, '$.${CALENDAR_LINK_KEY}.event_id') IS NOT NULL
+            AND json_array_length(metadata, '$.${CALENDAR_LINK_KEY}.invitees') = 2
+          LIMIT 50`,
+        [],
+      );
+      if (!result.ok) return null;
+      const titles = (result.data.rows as unknown[][])
+        .map((row) => row[0])
+        .filter((title): title is string => typeof title === "string");
+      return inferOwnerNameFromCalendarTitles(titles);
+    } catch {
+      return null;
+    }
+  })();
+  ownerNameCache.set(space, pending);
+  return pending;
 }

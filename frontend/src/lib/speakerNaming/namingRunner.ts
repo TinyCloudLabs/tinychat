@@ -28,6 +28,7 @@ import { readTranscriptCommit } from "@/lib/voiceNotes/voiceNoteCommits";
 import { writeRowNameSuggestions } from "@/lib/voiceNotes/nameSuggestionRows";
 import { VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 
+import { readCalendarOwnerName } from "./calendarTitleName";
 import { readCandidateNames } from "./candidateNames";
 import { inviteeSuggestion, type InviteeSuggestion } from "./inviteeSuggestion";
 import { NAME_SUGGESTIONS_KEY, NAMED_ENGINES } from "./nameSuggestions";
@@ -146,9 +147,13 @@ export function createNamingRunner(deps: NamingRunnerDeps): NamingRunner {
       }
       const callParticipants = parseCallParticipants(extracted(row[6]));
       const calLink = calendarLinkingEnabled() ? parseCalendarLink(extracted(row[7])) : null;
-      const selfNames = (callParticipants?.people ?? [])
-        .filter((person) => person.self && person.name)
-        .map((person) => person.name);
+      const calendarOwner = calLink ? await readCalendarOwnerName(space) : null;
+      const selfNames = [
+        ...(callParticipants?.people ?? [])
+          .filter((person) => person.self && person.name)
+          .map((person) => person.name),
+        ...(calendarOwner ? [calendarOwner] : []),
+      ];
       const candidates = await readCandidateNames(space, {
         // The people of this call, as the names in the call read them (the same reader, so the same cleaning).
         call: callParticipants?.people.map((person) => person.name) ?? [],
