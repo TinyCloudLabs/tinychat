@@ -1,5 +1,17 @@
 # exo-desktop
 
+## 0.23.10
+
+No changes in this release.
+
+## 0.23.10-beta.1
+
+No changes in this release.
+
+## 0.23.10-beta.0
+
+No changes in this release.
+
 ## 0.23.9
 
 ### Patch Changes
