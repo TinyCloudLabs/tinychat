@@ -17,6 +17,7 @@ import { OWN_SIDE_LABELS } from "@/capture/library/speakerNamesCopy";
 import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { isPersonName } from "@/lib/meetingTitle";
 
+import { extractOneOnOneTitleName, selfNamesFromLink } from "./calendarTitleName";
 import { suggestibleLabels } from "./namingPrompt";
 
 export const INVITEE_SUGGESTION_DISMISSED_KEY = "invitee_suggestion_dismissed";
@@ -39,12 +40,13 @@ export interface InviteeSuggestion {
  *     be suggested for (`suggestibleLabels`). A one-sided note's only speaker may be the user.
  */
 export function inviteeSuggestion(link: CalendarLink | null, call: CallParticipants | null,
-  sentences: readonly FirefliesSentence[]): InviteeSuggestion | null {
+  sentences: readonly FirefliesSentence[], selfNames: readonly string[] = []): InviteeSuggestion | null {
   if (link === null || calendarLinkState(link) !== "linked" || link.attendees_omitted || call !== null) return null;
   if (!link.invitees.some((invitee) => invitee.self)) return null;
   const others = link.invitees.filter((invitee) => !invitee.self && invitee.response !== "declined");
   if (others.length !== 1 || others[0]!.response !== "accepted") return null;
-  const name = cleanSpeakerName(others[0]!.name);
+  const direct = cleanSpeakerName(others[0]!.name);
+  const name = isPersonName(direct) ? direct : (extractOneOnOneTitleName(link.title, selfNamesFromLink(link, selfNames)) ?? "");
   if (!isPersonName(name)) return null;
   const remote = new Set(sentences.flatMap((sentence) =>
     sentence.speaker_name === null || sentence.speaker_name === "" || OWN_SIDE_LABELS.has(sentence.speaker_name) ? [] : [sentence.speaker_name]));

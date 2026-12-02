@@ -59,9 +59,10 @@ export function useNameSuggestions(options: {
   const invited = useMemo(() => {
     if (!calendarLinkingEnabled() || !sentences || metadata === null || typeof metadata !== "object") return null;
     const link = parseCalendarLink((metadata as Record<string, unknown>)[CALENDAR_LINK_KEY]);
-    const found = inviteeSuggestion(link, readCallParticipants(metadata), sentences);
+    const selfNames = [overrides?.Me, overrides?.You].filter((name): name is string => Boolean(name));
+    const found = inviteeSuggestion(link, readCallParticipants(metadata), sentences, selfNames);
     return found === null || link?.event_id === undefined ? null : { ...found, eventId: link.event_id };
-  }, [metadata, sentences]);
+  }, [metadata, overrides, sentences]);
   // Its dismissal belongs to one note linked to one event.
   const invitedKey = row !== null && invited !== null ? `${row.id}\n${invited.eventId}` : null;
   const [invitedLocal, setInvitedLocal] = useState<{ key: string; labels: ReadonlySet<string> } | null>(null);

@@ -13,13 +13,16 @@
 //   5. participants of the meetings the connectors brought in during the 180 days before the note: first those of
 //      a meeting that ran while the note was recorded, then by how many meetings a name is in.
 // Generic labels, email addresses and phone numbers are not names. Compared without case; the first 60 are kept.
-import { CONNECTORS_SQL_DB_NAME, FIREFLIES_MEETING_SOURCE } from "@tinyboilerplate/core";
+import { CONNECTORS_SQL_DB_NAME, FIREFLIES_MEETING_SOURCE, type CalendarLink } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { cleanSpeakerName, SPEAKER_NAMES_KEY } from "@/capture/library/speakerNames";
+import { OWN_SIDE_LABELS } from "@/capture/library/speakerNamesCopy";
 import { GMEET_MEETING_SOURCE } from "@/lib/connectors/gmeetNormalize";
 import { GRANOLA_CSV_SOURCE } from "@/lib/connectors/granolaCsv";
 import { isPersonName } from "@/lib/meetingTitle";
+
+import { calendarLinkPersonNames } from "./calendarTitleName";
 
 export const MAX_CANDIDATE_NAMES = 60;
 export const CANDIDATE_WINDOW_DAYS = 180;
@@ -85,15 +88,23 @@ function participantNames(cell: unknown): string[] {
  * transcript per row. Throws when the space cannot be read.
  */
 export async function readCandidateNames(space: Pick<TinyCloudWeb, "sql">,
-  note: { call: readonly string[]; invited?: readonly string[]; earlier: readonly string[]; startedAt: string | null; durationSecs: number | null }): Promise<string[]> {
+  note: { call: readonly string[]; invited?: readonly string[]; calendarLink?: CalendarLink | null; selfNames?: readonly string[]; earlier: readonly string[]; startedAt: string | null; durationSecs: number | null }): Promise<string[]> {
   const db = space.sql.db(CONNECTORS_SQL_DB_NAME);
   const named = await db.query(
     `SELECT json_extract(metadata, '$.${SPEAKER_NAMES_KEY}') FROM connector_meeting
       WHERE json_valid(metadata) AND json_extract(metadata, '$.${SPEAKER_NAMES_KEY}') IS NOT NULL ORDER BY started_at DESC`, []);
   if (!named.ok) throw new Error(`Read speaker names: ${named.error.message}`);
+  const ownNames: string[] = [...(note.selfNames ?? [])];
   const typed = (named.data.rows as unknown[][]).flatMap((row) => {
     const names = parsed(row[0]);
-    return names !== null && typeof names === "object" ? Object.values(names).filter((name): name is string => typeof name === "string") : [];
+    if (names === null || typeof names !== "object") return [];
+    const values: string[] = [];
+    for (const [label, name] of Object.entries(names as Record<string, unknown>)) {
+      if (typeof name !== "string") continue;
+      values.push(name);
+      if (OWN_SIDE_LABELS.has(label)) ownNames.push(name);
+    }
+    return values;
   });
 
   const start = Date.parse(note.startedAt ?? "");
@@ -114,5 +125,6 @@ export async function readCandidateNames(space: Pick<TinyCloudWeb, "sql">,
       return [{ participants: participantNames(row[0]), overlaps: ended >= start }];
     });
   }
-  return candidateNames({ call: note.call, invited: note.invited, earlier: note.earlier, named: typed, meetings });
+  const invited = note.calendarLink ? calendarLinkPersonNames(note.calendarLink, ownNames) : note.invited;
+  return candidateNames({ call: note.call, invited, earlier: note.earlier, named: typed, meetings });
 }

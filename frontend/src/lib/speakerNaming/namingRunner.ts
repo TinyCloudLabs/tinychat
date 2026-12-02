@@ -14,7 +14,7 @@
 // becomes a name when the user accepts it. A run with no names still writes an empty result, so the note is not
 // read again. A failed run writes nothing and is tried again on the next change or opening, once per note in a
 // session. It logs nothing: no transcript text, no model text, no error message.
-import { CALENDAR_LINK_KEY, calendarLinkInviteeNames, parseCalendarLink } from "@tinyboilerplate/core";
+import { CALENDAR_LINK_KEY, parseCalendarLink } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { captureEvents } from "@/capture/captureEvents";
@@ -29,10 +29,11 @@ import { writeRowNameSuggestions } from "@/lib/voiceNotes/nameSuggestionRows";
 import { VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 
 import { readCandidateNames } from "./candidateNames";
+import { inviteeSuggestion, type InviteeSuggestion } from "./inviteeSuggestion";
 import { NAME_SUGGESTIONS_KEY, NAMED_ENGINES } from "./nameSuggestions";
 import { MAX_NAMING_REQUEST_BYTES, NAMING_MODEL, namingRequestBytes, type ReadNames } from "./namingChat";
-import { buildNamingPrompt, suggestibleLabels } from "./namingPrompt";
-import { agreeOnNames } from "./parseNaming";
+import { buildNamingPrompt, flatText, suggestibleLabels } from "./namingPrompt";
+import { agreeOnNames, type SuggestedName } from "./parseNaming";
 
 /** A note's automatic runs that may fail in one session: the first and one more. */
 const AUTOMATIC_ATTEMPTS = 2;
@@ -86,6 +87,28 @@ function earlierNames(cell: unknown): string[] {
   return Array.isArray(list) ? list.filter((name): name is string => typeof name === "string") : [];
 }
 
+/**
+ * Drops a conflicting weak `inferred` LLM guess on a 1:1 when the linked calendar event already identifies the remote
+ * guest, so an incidental third-party mention never hides the 1:1 calendar suggestion. Strong evidence
+ * (`self-introduction`, `introduced`, `thanked`) still wins.
+ */
+export function reconcileWithCalendarGuest(
+  names: Record<string, SuggestedName>,
+  calendarGuest: InviteeSuggestion | null,
+): Record<string, SuggestedName> {
+  if (!calendarGuest) return names;
+  const guess = names[calendarGuest.label];
+  if (!guess || guess.basis !== "inferred") return names;
+  const calNorm = flatText(calendarGuest.name);
+  const guessNorm = flatText(guess.name);
+  const calFirst = calNorm.split(" ")[0] ?? "";
+  const guessFirst = guessNorm.split(" ")[0] ?? "";
+  if (calNorm === guessNorm || (calFirst !== "" && calFirst === guessFirst)) return names;
+  const filtered: Record<string, SuggestedName> = { ...names };
+  delete filtered[calendarGuest.label];
+  return filtered;
+}
+
 export function createNamingRunner(deps: NamingRunnerDeps): NamingRunner {
   const space = scheduledSpace(deps.tcw);
   const jobs = new Map<string, Job>();
@@ -121,11 +144,17 @@ export function createNamingRunner(deps: NamingRunnerDeps): NamingRunner {
         settled.set(sourceId, commit.hash);
         return;
       }
+      const callParticipants = parseCallParticipants(extracted(row[6]));
+      const calLink = calendarLinkingEnabled() ? parseCalendarLink(extracted(row[7])) : null;
+      const selfNames = (callParticipants?.people ?? [])
+        .filter((person) => person.self && person.name)
+        .map((person) => person.name);
       const candidates = await readCandidateNames(space, {
         // The people of this call, as the names in the call read them (the same reader, so the same cleaning).
-        call: parseCallParticipants(extracted(row[6]))?.people.map((person) => person.name) ?? [],
-        // The people invited to the linked event, by display name: of the link nothing else reaches the model.
-        invited: calendarLinkingEnabled() ? calendarLinkInviteeNames(parseCalendarLink(extracted(row[7]))) : [],
+        call: callParticipants?.people.map((person) => person.name) ?? [],
+        // The people invited to the linked event, by display name (or strict 1:1 title person name when Google omits displayName).
+        calendarLink: calLink,
+        selfNames,
         earlier: earlierNames(row[5]),
         startedAt: typeof row[1] === "string" ? row[1] : null,
         durationSecs: typeof row[2] === "number" ? row[2] : null,
@@ -142,8 +171,10 @@ export function createNamingRunner(deps: NamingRunnerDeps): NamingRunner {
       if (!current()) return;
       const outcome = agreeOnNames(replies, prompt, candidates, eligible);
       if (!outcome.ok) throw new Error("Too few readings");
+      const calGuest = calLink ? inviteeSuggestion(calLink, callParticipants, transcript.sentences, selfNames) : null;
+      const reconciledNames = reconcileWithCalendarGuest(outcome.names, calGuest);
       await writeRowNameSuggestions(deps.tcw, String(row[0]),
-        { hash: commit.hash, model: NAMING_MODEL, at: new Date().toISOString(), names: outcome.names, dismissed: [] }, job.menu);
+        { hash: commit.hash, model: NAMING_MODEL, at: new Date().toISOString(), names: reconciledNames, dismissed: [] }, job.menu);
       settled.set(sourceId, commit.hash);
       // The open note reads its row again. A listener that asks the runner about the note again ends at the hash.
       captureEvents.emit("library-changed", { source: VOICE_NOTE_SOURCE, sourceId });
