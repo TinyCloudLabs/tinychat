@@ -1,5 +1,21 @@
 # exo-desktop
 
+## 0.23.8
+
+### Patch Changes
+
+- 4ea6f7a: The desktop app adds an ExoDesktop token to its user agent, so TinyCloud sign-in can recognise the app.
+
+## 0.23.8-beta.1
+
+No changes in this release.
+
+## 0.23.8-beta.0
+
+### Patch Changes
+
+- 4ea6f7a: The desktop app adds an ExoDesktop token to its user agent, so TinyCloud sign-in can recognise the app.
+
 ## 0.23.7
 
 ### Patch Changes

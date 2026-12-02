@@ -250,10 +250,9 @@ export const ACCESS_OFFER_STRINGS = {
 } as const;
 
 // TC-4423: shown after the owner turns a read area off and the grant's revoke at the node did not finish. `date` is
-// when the grant ends by itself, when known; `retrying` is whether this device keeps the grant to try the revoke on the
-// next visit to the app, a sign-in or a reload (ending it takes the owner's signature in the OpenKey window).
-export const READ_REVOKE_PENDING = (date: string | undefined, retrying: boolean) =>
-  `We couldn't cancel ${MAIN}'s approval yet.${date ? ` It ends on ${date}.` : ""}${retrying ? " We'll ask you again next time you open TinyCloud One." : ""}`;
+// when the grant ends by itself, when known.
+export const READ_REVOKE_PENDING = (date: string | undefined) =>
+  `We couldn't cancel ${MAIN}'s approval yet.${date ? ` It ends on ${date}.` : ""}`;
 
 // The owner's "Start a new chat" with Main (TC-3808).
 export const NEW_CHAT_STRINGS = {
