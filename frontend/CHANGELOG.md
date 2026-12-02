@@ -16,6 +16,13 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.10
+
+### Patch Changes
+
+- 4110364: A saved recording opened after a reload loads its note and saves the text typed into it when the account counter advances for the same account, with no false "could not be loaded" or "account changed" error.
+- 9724a58: The sign-out dialog for voice notes names the recording as the thing that is only on this device, not in TinyCloud.
+
 ## 0.23.10-beta.1
 
 ### Patch Changes
