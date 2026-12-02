@@ -22,6 +22,12 @@
  * it asks for, as before.
  */
 
+import {
+  __setNetworkConditionsForTests,
+  backgroundSyncAllowed,
+  subscribeNetworkConditions,
+} from "./networkConditions";
+
 export type Lane = "foreground" | "background";
 
 /** Background work resumes only after the foreground has been quiet this long. */
@@ -45,6 +51,7 @@ let pumpTimer: ReturnType<typeof setTimeout> | undefined;
 const backgroundQueue: QueuedWork[] = [];
 const idleWaiters = new Set<() => void>();
 let visibilityHooked = false;
+let unsubscribeNetwork: (() => void) | null = null;
 /** undecided until App names the first screen; holding while a Feed landing waits; then released for good. */
 let feedFirst: "undecided" | "holding" | "released" = "undecided";
 let feedFirstCap: ReturnType<typeof setTimeout> | undefined;
@@ -100,9 +107,13 @@ function pump(): void {
     visibilityHooked = true;
     document.addEventListener("visibilitychange", pump);
   }
+  if (!unsubscribeNetwork) {
+    unsubscribeNetwork = subscribeNetworkConditions(pump);
+  }
   clearTimeout(pumpTimer);
   pumpTimer = undefined;
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return; // visibilitychange pumps again
+  if (!backgroundSyncAllowed()) return; // network/power change pumps again
   if (feedFirst === "holding") {
     if (backgroundQueue.length > 0 || idleWaiters.size > 0) armFeedFirstCap();
     return; // releaseFeedFirst pumps again
@@ -203,6 +214,9 @@ export function resetLanesForTests(): void {
   backgroundQueue.length = 0;
   idleWaiters.clear();
   visibilityHooked = false;
+  unsubscribeNetwork?.();
+  unsubscribeNetwork = null;
+  __setNetworkConditionsForTests(null);
   feedFirst = "undecided";
   clearTimeout(feedFirstCap);
   feedFirstCap = undefined;

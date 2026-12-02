@@ -22,6 +22,7 @@ public final class RecordingLibrary {
     // A session started here can finish while the asynchronous launch scan runs.
     private var startedHere: Set<String> = []
     private var didRecover = false
+    private var cachedAccountState: CaptureAccountState?
     private let metricLock = NSLock()
     private var syncDurations: [String: (count: Int, totalMs: Double, maxMs: Double)] = [:]
     public var gate: ((String) -> Void)?
@@ -45,8 +46,15 @@ public final class RecordingLibrary {
     }
 
     private func accountStateUnlocked() throws -> CaptureAccountState {
-        guard FileManager.default.fileExists(atPath: accountStateURL.path) else { return CaptureAccountState() }
-        return try JSONDecoder().decode(CaptureAccountState.self, from: Data(contentsOf: accountStateURL))
+        if let cached = cachedAccountState { return cached }
+        let state: CaptureAccountState
+        if FileManager.default.fileExists(atPath: accountStateURL.path) {
+            state = try JSONDecoder().decode(CaptureAccountState.self, from: Data(contentsOf: accountStateURL))
+        } else {
+            state = CaptureAccountState()
+        }
+        cachedAccountState = state
+        return state
     }
 
     public func migrateLegacyAccount(_ legacy: CaptureDefaults?) throws {
@@ -90,6 +98,7 @@ public final class RecordingLibrary {
             _ = try FileManager.default.replaceItemAt(accountStateURL, withItemAt: tmp)
         } else { try FileManager.default.moveItem(at: tmp, to: accountStateURL) }
         try sync(root)
+        cachedAccountState = state
     }
     public func sessionURL(_ id: String) -> URL { url("sessions/\(id)") }
     public func journalURL(_ id: String) -> URL { sessionURL(id).appendingPathComponent("journal.jsonl") }
@@ -432,6 +441,51 @@ public final class RecordingLibrary {
             item["rev"] = rev + 1
             try publishSidecarUnlocked(id, item, failpointName: "ledger.write")
             return rev + 1
+        }
+    }
+
+    /// Update capture/transcription options on a committed (pending) recording sidecar.
+    /// Unowned recordings (`owner == nil`) stay local (`"on-device"` or `"off"`).
+    /// Switching away from `"on-device"` clears `stt.requested` so launch recovery will not
+    /// re-queue local transcription for a recording moved to another method.
+    public func updateNoteOptions(_ id: String, transcriber: String? = nil,
+                                  identifySpeakers: Bool? = nil,
+                                  uploadAudio: Bool? = nil) throws -> [String: Any] {
+        guard Self.validID(id) else { throw CaptureError.invalidArgument }
+        if let transcriber, !["off", "on-device", "private-cloud", "assemblyai"].contains(transcriber) {
+            throw CaptureError.invalidArgument
+        }
+        return try queue.sync {
+            guard !FileManager.default.fileExists(atPath: url("tombstones/\(id)").path) else {
+                throw CaptureError.tombstoned
+            }
+            guard FileManager.default.fileExists(atPath: sidecarURL(id).path) else {
+                throw CaptureError.notFound
+            }
+            try check("options.write")
+            var item = try readSidecarUnlocked(id)
+            var options = item["options"] as? [String: Any] ?? [:]
+            let hasOwner = (item["owner"] as? String)?.isEmpty == false
+            if let transcriber {
+                let effective = hasOwner || transcriber == "off" || transcriber == "on-device"
+                    ? transcriber
+                    : "on-device"
+                options["transcriber"] = effective
+                if effective != "on-device", var stt = item["stt"] as? [String: Any] {
+                    stt["requested"] = false
+                    item["stt"] = stt
+                }
+            }
+            if let identifySpeakers {
+                options["identifySpeakers"] = identifySpeakers
+            }
+            if let uploadAudio {
+                options["uploadAudio"] = uploadAudio
+            }
+            item["options"] = options
+            item["rev"] = (item["rev"] as? Int ?? 0) + 1
+            try publishSidecarUnlocked(id, item, failpointName: "options.write")
+            return options
         }
     }
 
