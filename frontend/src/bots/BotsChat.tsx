@@ -20,7 +20,7 @@ import type { EarlierHistoryMove } from "./earlierHistory";
 import { mainBotBridgeStore, takePendingMainSend } from "./mainBotBridge";
 import { newMainChat } from "./mainNewChat";
 import { listTelegramChats } from "./telegramChatReadAccess";
-import { ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, signReadGrant } from "./trustbotReadGrant";
+import { ensureDefaultTrustBotReads, ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, setReadAreas, signReadGrant } from "./trustbotReadGrant";
 import { useAsks, type AsksApi } from "./useAsks";
 import { useBotChat, useBotChats, type BotChatSource, type BotChats } from "./useBotChat";
 import { isWorking } from "./useMainChat";
@@ -198,6 +198,7 @@ export function BotsChat<Bot extends ControllerBot>({
   const meetings = useMemo(() => tcw && typeof tcw.did === "string" ? {
     readSettings,
     setReadArea,
+    setReadAreas,
     signReadGrant: (serviceDid: string, areas: Parameters<typeof signReadGrant>[2]) => signReadGrant(tcw, serviceDid, areas),
     revokeReadGrant: revokeOwnerRead,
     stopStandingArea: async (area: Parameters<typeof setReadArea>[0]) => {
@@ -214,13 +215,16 @@ export function BotsChat<Bot extends ControllerBot>({
   useEffect(() => {
     if (!tcw || typeof tcw.did !== "string") return;
     let current = true;
-    const renew = () => {
-      void ensureTrustBotReadGrant(tcw).then((renewed) => {
+    const syncReads = () => {
+      void ensureDefaultTrustBotReads(tcw).then((provisioned) => {
+        if (current && provisioned) setReadRevision((rev) => rev + 1);
+        return ensureTrustBotReadGrant(tcw);
+      }).then((renewed) => {
         if (current && renewed) setReadRevision((rev) => rev + 1);
       });
     };
-    renew();
-    const timer = setInterval(renew, NOTICE_MS);
+    syncReads();
+    const timer = setInterval(syncReads, NOTICE_MS);
     return () => { current = false; clearInterval(timer); };
   }, [tcw]);
 
@@ -231,6 +235,9 @@ export function BotsChat<Bot extends ControllerBot>({
 
   const onNotNow = useCallback((lineId: string, area: Parameters<BotChats["notNow"]>[2]) => {
     chats?.notNow("main", lineId, area);
+  }, [chats]);
+  const onDismissOffer = useCallback((lineId: string, offerKey: string) => {
+    chats?.dismissOffer("main", lineId, offerKey);
   }, [chats]);
   const onAskAgain = useCallback((lineId: string) => {
     chats?.askAgain("main", lineId);
@@ -245,6 +252,7 @@ export function BotsChat<Bot extends ControllerBot>({
       courier: Boolean(tcw && typeof tcw.did === "string"),
       newChat,
       onNotNow,
+      onDismissOffer,
       onAskAgain,
     }
     : undefined;
@@ -274,7 +282,9 @@ export function BotsChat<Bot extends ControllerBot>({
   useEffect(() => {
     const returned = active && !wasActive.current;
     wasActive.current = active;
-    if (returned && chats && chats.get(shown.key).history !== "idle") void chats.loadHistory(shown.key);
+    if (!returned || !chats) return;
+    const historyState = chats.get(shown.key).history;
+    if (historyState !== "idle" && historyState !== "loading") void chats.loadHistory(shown.key);
   }, [active, chats, shown.key]);
 
   const acknowledgeNotice = useCallback(
@@ -308,6 +318,7 @@ export function BotsChat<Bot extends ControllerBot>({
       <BotView
         bot={view}
         chats={chats}
+        active={active}
         notice={notice?.key === shown.key ? notice.notice : null}
         acknowledgeNotice={acknowledgeNotice}
         onReconnect={onReconnect}

@@ -2,7 +2,7 @@
 // card's post (its title when the agent wrote none), cut at four lines; at the row's end its due date, its task type
 // and its status marks. Nothing else: the agent's name, the time and the options are in the open card. Also the status
 // mark the open card shares. Posts add a thumbnail.
-import { AlarmClockIcon, ArrowUpRightIcon, CheckCheckIcon, CheckIcon, CircleAlertIcon, Clock3Icon, MailIcon, MessageCircleIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
+import { AlarmClockIcon, ArrowUpRightIcon, CheckCheckIcon, CheckIcon, CircleAlertIcon, Clock3Icon, MailIcon, MessageCircleIcon, PlayIcon, TimerOffIcon, TriangleAlertIcon } from "lucide-react";
 
 import { AgentMark, PlatformName, type Platform } from "./AgentMark";
 import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
@@ -11,6 +11,7 @@ import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
 export function StatusMark({ status }: { status?: string }) {
   if (!status || status === "Information") return null;
   if (status === "Needs you") return <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-foreground px-2 text-[11px] font-semibold text-background">Needs you</span>;
+  if (status === "Expired") return <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border bg-muted/70 px-1.5 text-label font-medium text-muted-foreground [&_svg]:size-3"><TimerOffIcon aria-hidden />Expired</span>;
   const quiet = "inline-flex shrink-0 items-center gap-1 text-meta text-muted-foreground [&_svg]:size-3.5";
   if (status.startsWith("Waiting on")) return <span className={quiet} title={status}><Clock3Icon aria-hidden />Waiting</span>;
   if (status === "Answered") return <span className={quiet}><CheckCheckIcon aria-hidden />Answered</span>;
@@ -100,7 +101,7 @@ export function DueMark({ due, now, className = "" }: { due: string; now?: numbe
   return <span title={Number.isNaN(at.getTime()) ? undefined : `Due ${at.toLocaleString()}`} className={`font-medium ${overdue ? "text-destructive" : "text-foreground"} ${className}`}>{text}</span>;
 }
 
-export function CompactCard({ agentKey, author, platform, priority, due, now, status, replies, text, note, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row" }: {
+export function CompactCard({ agentKey, author, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row" }: {
   agentKey: string; author: string; platform?: Platform;
   /** The card's task type, at the top of the row's end, or at the top right of a tile (TypeLabel). */
   type?: CardType;
@@ -109,7 +110,7 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
    * relayed it, is in its accessible name; the open card shows it.
    */
   courier?: { from?: string; via: string };
-  /** The agent's priority, 0 (highest) to 5 (Sam, 23:30Z). Only P0 and P1 show, at the row's end (PriorityMark). */
+  /** The agent's priority, 0 (highest) to 5. Only P0 and P1 show, at the row's end (PriorityMark). */
   priority?: number;
   /** When the card is due (ISO), at the row's end (DueMark); `now` is the clock it is read against. */
   due?: string; now?: number;
@@ -121,6 +122,8 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
   text: string;
   /** Where the card stands when that is more than its post: what was chosen, when it comes back, what a ship moved. One line under the text. */
   note?: string;
+  /** Compact muted preview of the suggested option and option count on unanswered Needs you rows. */
+  suggestion?: { label: string; count: number };
   /** A post's page, as a 44px square at the row's end; `video` adds a play badge. */
   thumb?: { src: string; video: boolean };
   onOpen: () => void;
@@ -140,6 +143,10 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
   const hasMarks = priority === 0 || priority === 1 || !!replies?.count || (!needsYou && !!status && status !== "Information");
   const marks = hasMarks && <span className="flex items-center gap-2"><PriorityMark priority={priority} /><ReplyCount replies={replies} />{!needsYou && <StatusMark status={status} />}</span>;
   const noteLine = note && <span className="mt-1 block truncate text-[13px] leading-[18px] text-muted-foreground">{note}</span>;
+  const suggestionText = needsYou && suggestion
+    ? `Suggested: ${suggestion.label} · ${suggestion.count} ${suggestion.count === 1 ? "option" : "options"}`
+    : undefined;
+  const suggestionLine = suggestionText && <span data-suggested-preview="" className="mt-1 block truncate text-[12.5px] leading-[17px] text-muted-foreground">{suggestionText}</span>;
   if (layout === "tile") {
     return <button type="button" onClick={onOpen} {...opens}
       className={`flex h-full min-h-[132px] w-full min-w-0 flex-col gap-1.5 p-3.5 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/30 ${ring}`}>
@@ -154,12 +161,13 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
       </span>
       <span className={textClass}>{doneMark}{text}</span>
       {noteLine}
+      {suggestionLine}
       {(marks || due) && <span className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1 text-meta text-muted-foreground">{marks}{due && <DueMark due={due} now={now} className="whitespace-nowrap" />}</span>}
     </button>;
   }
   const hasEnd = !!thumb || !!type || !!due || hasMarks;
   // The row prints no author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
-  const name = [courier?.from ?? author, text, note, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
+  const name = [courier?.from ?? author, text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
     .filter((part): part is string => typeof part === "string" && part.trim() !== "").join(". ");
   return <button type="button" onClick={onOpen} {...opens} aria-label={name}
     className="flex min-h-11 w-full min-w-0 items-start gap-3 px-4 pb-3 pt-3.5 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none min-[600px]:px-5 min-[600px]:pb-3.5 min-[600px]:pt-4">
@@ -167,6 +175,7 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
     <span className="min-w-0 flex-1">
       <span className={textClass}>{doneMark}{text}</span>
       {noteLine}
+      {suggestionLine}
       {courier && <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-muted-foreground">
         <CourierMark />
         <span className="min-w-0 truncate font-medium text-foreground/80">{courier.from ?? author}</span>

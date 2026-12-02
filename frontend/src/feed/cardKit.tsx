@@ -304,9 +304,9 @@ export function usePendingSend(guard: { stale: boolean; onRefused: (label: strin
   }, [stop]);
   const wait = useContext(CardWaitContext);
   const start = useCallback((label: string, run: () => void) => {
-    // One wait at a time: whatever else counts (another card's answer, a Drop or Acknowledge) is sent now.
-    wait?.begin();
+    // Flush any prior pending send on this same card before starting a new countdown, then notify the feed.
     flush();
+    wait?.begin();
     send.current = { label, run };
     setPending({ label, seconds: UNDO_SECONDS });
     for (let elapsed = 1; elapsed < UNDO_SECONDS; elapsed++) {
@@ -325,7 +325,7 @@ export function usePendingSend(guard: { stale: boolean; onRefused: (label: strin
     // Unmounting mid-countdown sends: the owner chose this answer.
     return () => { registry?.delete(flush); window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", hidden); flush(); };
   }, [registry, flush]);
-  return { pending, start, undo };
+  return { pending, start, undo, flush };
 }
 
 /**

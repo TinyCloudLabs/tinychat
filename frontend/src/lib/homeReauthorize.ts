@@ -32,8 +32,9 @@ export interface HomeReauthorizeDeps {
 }
 
 /**
- * The one permission Connectors needs beyond its storage: unlocking what is encrypted to the account. OpenKey lets the
- * owner leave a permission out, and the SDK then returns a session whose signed approval lacks it.
+ * The one permission Connectors needs beyond its storage: opening its own connector keys (decrypt on each exact key,
+ * never on the whole encryption network). OpenKey lets the owner leave a permission out, and the SDK then returns a
+ * session whose signed approval lacks it.
  */
 const UNLOCK_SERVICE = "tinycloud.encryption";
 
@@ -152,8 +153,9 @@ export async function reauthorizeHome(
       // Everything else covered and only unlock permissions left out is its own answer, so the owner is told which:
       // the master grant alone, the per-secret folders alone, or both.
       const folderPaths = new Set(connectorKeyDecryptGrants(address).map((grant) => grant.path));
-      const folderEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && folderPaths.has(entry.path));
-      const masterEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && !folderPaths.has(entry.path));
+      const isNamedSecretKey = (entry: PermissionEntry) => folderPaths.has(entry.path) || entry.path.includes("/secrets/");
+      const folderEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && isNamedSecretKey(entry));
+      const masterEntries = asked.filter((entry) => entry.service === UNLOCK_SERVICE && !isNamedSecretKey(entry));
       const leftOutUnlock = created.hasPermissions(asked.filter((entry) => entry.service !== UNLOCK_SERVICE));
       const leftOutFolders = leftOutUnlock && folderEntries.length > 0 && !created.hasPermissions(folderEntries);
       const leftOutMaster = leftOutUnlock && masterEntries.length > 0 && !created.hasPermissions(masterEntries);

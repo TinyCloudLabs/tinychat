@@ -89,14 +89,25 @@ let spy: { mockRestore(): void };
 beforeEach(() => { spy = spyOn(console, "log").mockImplementation(() => {}); });
 afterEach(() => spy.mockRestore());
 
-test("call_with_secret works before a meeting read and is refused after it, with nothing sent to the site", async () => {
+test("mutating call_with_secret works before a meeting read and requires confirmation after it, with nothing sent to the site", async () => {
   const { gateway, sent } = setup();
   expect((await call(gateway, "call_with_secret", CALL)).isError).toBe(false);
   const before = sent.length;
   expect(before).toBeGreaterThan(0);
 
   await call(gateway, "tinycloud_read_meeting", { focus: "summary" });
-  const refused = await call(gateway, "call_with_secret", CALL);
-  expect(refused).toEqual({ text: SECRET_ERRORS.held(), isError: true });
+  const pending = await call(gateway, "call_with_secret", CALL);
+  expect(pending.isError).toBe(false);
+  expect(JSON.parse(pending.text)).toMatchObject({
+    state: "pending",
+    action: "secret_call",
+    secret: "OPENAI_API_KEY",
+    method: "POST",
+    host: "api.openai.com",
+    path: "/v1/audio",
+  });
   expect(sent.length).toBe(before);
+  const drained = gateway.drainActions(BOT);
+  expect(drained).toHaveLength(1);
+  expect(drained[0]!.kind).toBe("secret_call");
 });

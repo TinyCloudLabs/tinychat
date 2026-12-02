@@ -41,7 +41,7 @@ test("the real ask is one network.create entry on the account's network, lasting
       requested.push({ permissions, options });
       return { approved: true };
     },
-    hasPermissions: () => true,
+    hasPermissions: () => requested.length > 0,
     ensureEncryptionNetwork: async () => ({}),
   } as unknown as TinyCloudWeb;
 
@@ -57,4 +57,35 @@ test("the real ask is one network.create entry on the account's network, lasting
   expect(options.expiryMs).toBeDefined();
   expect(options.expiryMs!).toBeLessThanOrEqual(3_600_000);
   expect(options.expiryMs!).toBeGreaterThan(0);
+});
+
+test("when the session already carries network.create, the first save initializes the network without prompting", async () => {
+  const requested: unknown[] = [];
+  const siwe = `Expiration Time: ${new Date(Date.now() + 7 * DAY_MS).toISOString()}`;
+  let puts = 0;
+  let ensured = 0;
+  const tcw = {
+    did: `did:pkh:eip155:1:${ADDRESS}`,
+    secrets: {
+      isUnlocked: true,
+      put: async () => (++puts === 1
+        ? { ok: false, error: { code: "STORAGE_ERROR", message: "failed to tinycloud.encryption/key.create: network_not_found" } }
+        : { ok: true }),
+    },
+    session: () => ({ address: ADDRESS, chainId: 1, sessionKey: "k", siwe }),
+    setRuntimePermissionSigner: () => {},
+    requestPermissions: async (permissions: unknown) => {
+      requested.push(permissions);
+      return { approved: true };
+    },
+    hasPermissions: () => true,
+    ensureEncryptionNetwork: async () => { ensured++; return {}; },
+  } as unknown as TinyCloudWeb;
+
+  const result = await saveConnectorKey(tcw, { secretName: "FIREFLIES_API_KEY" }, "k1");
+
+  expect(result.ok).toBe(true);
+  expect(puts).toBe(2);
+  expect(ensured).toBe(1);
+  expect(requested).toHaveLength(0);
 });
