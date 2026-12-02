@@ -28,6 +28,11 @@ export interface SavedNoteStore {
   ): Promise<{ record: SavedNoteRecord; synced: Promise<void> }>;
 }
 
+/** The account counter moved while a load was running. Only this error is re-run; an owner mismatch is not. */
+class AccountGenerationMoved extends Error {
+  constructor() { super("Recording note account changed"); }
+}
+
 /**
  * The note of a saved recording: the device's copy first, else the space's (adopted, so the first edit is a revision of
  * it), and every save through the same local-first write the recorder's note uses. `hasSpaceRow` is read when the
@@ -35,22 +40,35 @@ export interface SavedNoteStore {
  */
 export function spaceSavedNoteStore(tcw: TinyCloudWeb, hasSpaceRow: () => boolean = () => true): SavedNoteStore {
   const generation = currentAccountGeneration();
-  const check = async () => {
-    if (generation !== currentAccountGeneration()) throw new Error("Recording note account changed");
+  const guard = (pinned: number) => async () => {
+    if (pinned !== currentAccountGeneration()) throw new AccountGenerationMoved();
     await assertRecordingNoteAccount(tcw.did ?? null);
+  };
+  const check = guard(generation);
+  const loadUnder = async (id: string, pinned: number) => {
+    const stillCurrent = guard(pinned);
+    await stillCurrent();
+    let note = await loadNote(id, tcw.did ?? null);
+    // A recording with no row in the space has no note there either: its note is the device's, read or not.
+    if (!note && hasSpaceRow()) {
+      const remote = await readRecordingNoteFromSpace(tcw, id);
+      await stillCurrent();
+      if (remote) note = await adoptNote(remote, tcw.did ?? null);
+    }
+    await stillCurrent();
+    return note ? { md: note.md, savedEditAt: note.savedEditAt } : null;
   };
   return {
     async load(id) {
-      await check();
-      let note = await loadNote(id, tcw.did ?? null);
-      // A recording with no row in the space has no note there either: its note is the device's, read or not.
-      if (!note && hasSpaceRow()) {
-        const remote = await readRecordingNoteFromSpace(tcw, id);
-        await check();
-        if (remote) note = await adoptNote(remote, tcw.did ?? null);
+      try {
+        return await loadUnder(id, generation);
+      } catch (error) {
+        // The counter moves on every session start (restore, then ready), including for the same account. Re-run
+        // once under the current counter: its first step re-asks whether this account is still the active one, so a
+        // real account change still rejects and nothing is read for another account.
+        if (!(error instanceof AccountGenerationMoved)) throw error;
+        return loadUnder(id, currentAccountGeneration());
       }
-      await check();
-      return note ? { md: note.md, savedEditAt: note.savedEditAt } : null;
     },
     async save(id, md) {
       await check();
