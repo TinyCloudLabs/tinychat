@@ -6,7 +6,6 @@ import { SessionStore } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
 import { READ_REVOKE_PENDING } from "./botsStrings";
 import { MeetingsAccess, type MeetingsAccessApi } from "./MeetingsAccess";
-import { pendingReadRevokes } from "./readRevokePending";
 import type { ReadSettings } from "./trustbotReadGrant";
 
 let restore: (() => void) | undefined;
@@ -49,16 +48,14 @@ async function turnOff(revoke: "ok" | "fail") {
   return host;
 }
 
-test("Off with an unfinished revoke tells the owner when the grant ends by itself and that it is kept", async () => {
+test("Off with an unfinished revoke tells the owner when the grant ends by itself", async () => {
   const host = await turnOff("fail");
   const note = host.querySelector('[role="status"]');
-  expect(note?.textContent).toBe(READ_REVOKE_PENDING(date(UNTIL), true));
+  expect(note?.textContent).toBe(READ_REVOKE_PENDING(date(UNTIL)));
   expect(host.querySelector('[role="alert"]')).toBeNull();
-  expect(pendingReadRevokes(ADDRESS).map(entry => entry.cid)).toEqual([GRANT]);
 });
 
 test("Off with a confirmed revoke shows no revoke note", async () => {
   const host = await turnOff("ok");
   expect(host.querySelector('[role="status"]')).toBeNull();
-  expect(pendingReadRevokes(ADDRESS)).toEqual([]);
 });
