@@ -51,7 +51,7 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   // Set after an Off the node did not confirm: when the grant ends by itself, in ms (null when not known), and whether it is kept for a retry.
-  const [revokePending, setRevokePending] = useState<{ endsAt: number | null; retrying: boolean } | null>(null);
+  const [revokePending, setRevokePending] = useState<{ endsAt: number | null } | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -94,7 +94,7 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
       const { revokePending: unfinished, ...stored } = await changeReadArea(api, await api.readSettings(), AREA, enabled);
       if (!alive.current) return;
       setSaved(stored);
-      if (unfinished) setRevokePending({ endsAt: (AREA === "telegram" ? saved.telegramExpiresAt : saved.expiresAt) ?? null, retrying: unfinished.retrying });
+      if (unfinished) setRevokePending({ endsAt: (AREA === "telegram" ? saved.telegramExpiresAt : saved.expiresAt) ?? null });
       onSettings?.(stored);
       onChanged?.(stored);
     } catch {
@@ -115,7 +115,7 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
       <div className="flex flex-col gap-1">
         <h2 id={`${id}-title`} className="text-headline">{COPY.title}</h2>
         {line ? <p className="text-callout text-muted-foreground">{line}</p> : null}
-        {revokePending ? <p role="status" className="text-callout text-muted-foreground">{READ_REVOKE_PENDING(revokePending.endsAt === null ? undefined : dateOf(revokePending.endsAt), revokePending.retrying)}</p> : null}
+        {revokePending ? <p role="status" className="text-callout text-muted-foreground">{READ_REVOKE_PENDING(revokePending.endsAt === null ? undefined : dateOf(revokePending.endsAt))}</p> : null}
       </div>
       <div className="flex flex-wrap gap-2">
         {state === "on" ? (
