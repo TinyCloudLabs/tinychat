@@ -412,6 +412,27 @@ export function createFakeVoiceNotes(now: () => number = () => Date.now()): Fake
       s.options = { ...s.options, ...options, transcriber: s.owner ? (options.transcriber ?? s.options.transcriber) : "on-device" };
       stateChanged();
     },
+    async setNoteOptions({ id, transcriber, identifySpeakers, uploadAudio }) {
+      const note = checked(id);
+      if (transcriber !== undefined && !["off", "on-device", "private-cloud", "assemblyai"].includes(transcriber)) {
+        throw failure("invalid_argument");
+      }
+      const prev: CaptureOptions = note.options ?? { transcriber: "on-device", identifySpeakers: false };
+      const nextTranscriber = transcriber === undefined
+        ? prev.transcriber
+        : (note.owner || transcriber === "off" || transcriber === "on-device" ? transcriber : "on-device");
+      note.options = {
+        ...prev,
+        transcriber: nextTranscriber,
+        ...(identifySpeakers !== undefined ? { identifySpeakers } : {}),
+        ...(uploadAudio !== undefined ? { uploadAudio } : {}),
+      };
+      if (nextTranscriber !== "on-device" && note.stt) {
+        note.stt = { ...note.stt, requested: false };
+      }
+      note.rev = (note.rev ?? 0) + 1;
+      return { options: structuredClone(note.options) };
+    },
     async getCaptureDefaults() { return { ...defaults,
       accountDid: accountStatus !== "signed_out" ? defaults.accountDid : null,
       transcriber: accountStatus === "signed_in" ? defaults.transcriber : "on-device",
