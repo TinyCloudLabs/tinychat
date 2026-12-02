@@ -163,6 +163,7 @@ import { deletePendingRecordings, savePendingRecordings } from "./lib/voiceNotes
 import { clearPlaybackCacheForSignOut, hasVerifiedSpaceCopy } from "./lib/voiceNotes/audioPlaybackCache";
 import { PendingVoiceNoteSignOutDialog } from "./chat/PendingVoiceNoteSignOutDialog";
 import { RecordingOverlay } from "./capture/recorder/RecordingOverlay";
+import { importPhoneRecorder } from "./capture/recorder/final/LazyPhoneRecorder";
 import { AppLockGate } from "./components/AppLockGate";
 import { shouldMountRecordingOverlay } from "./capture/recorder/recordingOverlayVisibility";
 import { handoffBeforeCredentialClear, withCaptureDeadline } from "./lib/voiceNotes/accountHandoff";
@@ -1565,6 +1566,11 @@ export function App() {
   useEffect(() => {
     if (deviceCapture) for (const screen of [DeviceCaptureSurface, DeviceCaptureSettings]) screen.preload().catch(() => {});
   }, [deviceCapture]);
+  useEffect(() => {
+    if (voiceNotesInApp && (isReady || deviceCapture)) {
+      importPhoneRecorder().catch(() => {});
+    }
+  }, [voiceNotesInApp, isReady, deviceCapture]);
   const settleSignedOut = useCallback(() => {
     setError(null);
     setState("unauthenticated");
@@ -1642,6 +1648,15 @@ export function App() {
       navigate(HOME_PATH, { replace: true });
     }
   }, [navigate]);
+
+  const onSelectionAuthFailure = useCallback(() => {
+    void (async () => {
+      try { await clearSessionAfterHandoff(sessionStoreRef.current); }
+      catch { return; }
+      setError("Your session expired. Sign in again to continue.");
+      setState("recoverableError");
+    })();
+  }, []);
 
   // The composer's toolbar: the model chip (a sheet on phones) and, with the
   // paywall on, the usage chip. App owns both, so they survive ChatWorkspace's
@@ -1735,12 +1750,7 @@ export function App() {
                   selectionView={selectionView}
                   memoryRef={memoryRef}
                   onSelectionView={setSelectionView}
-                  onSelectionAuthFailure={() => { void (async () => {
-                    try { await clearSessionAfterHandoff(sessionStoreRef.current); }
-                    catch { return; }
-                    setError("Your session expired. Sign in again to continue.");
-                    setState("recoverableError");
-                  })(); }}
+                  onSelectionAuthFailure={onSelectionAuthFailure}
                   onMemoryUpdated={onMemoryUpdated}
                   contextTokensFor={contextTokensFor}
                   onBackgroundUsageSettled={refreshBillingStatus}

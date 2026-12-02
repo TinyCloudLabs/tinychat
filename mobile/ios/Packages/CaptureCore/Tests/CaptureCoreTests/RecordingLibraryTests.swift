@@ -1141,4 +1141,48 @@ final class RecordingLibraryTests: XCTestCase {
         }
         XCTAssertNotNil(try library.openAudio(id))
     }
+
+    func testUpdateNoteOptionsSwitchesTranscriberClearsSttRequestedAndEnforcesOwnerGuard() throws {
+        let (library, root) = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let owned = UUID().uuidString.lowercased()
+        _ = try library.commit(owned, sidecar: [
+            "id": owned, "version": 2, "owner": "did:test", "rev": 1,
+            "options": ["transcriber": "on-device", "identifySpeakers": true, "uploadAudio": true],
+            "stt": ["state": "queued", "requested": true],
+            "ledger": ["audio": ["state": "pending"]]
+        ]) { try Data("audio".utf8).write(to: $0) }
+
+        let switched = try library.updateNoteOptions(owned, transcriber: "private-cloud")
+        XCTAssertEqual(switched["transcriber"] as? String, "private-cloud")
+        XCTAssertEqual(switched["identifySpeakers"] as? Bool, true)
+        XCTAssertEqual(switched["uploadAudio"] as? Bool, true)
+
+        let sidecar = try library.readSidecar(owned)
+        XCTAssertEqual(sidecar["rev"] as? Int, 2)
+        XCTAssertEqual((sidecar["stt"] as? [String: Any])?["requested"] as? Bool, false)
+        XCTAssertEqual((sidecar["options"] as? [String: Any])?["transcriber"] as? String, "private-cloud")
+
+        // Invalid transcriber is rejected without mutating the sidecar.
+        XCTAssertThrowsError(try library.updateNoteOptions(owned, transcriber: "bogus")) { error in
+            XCTAssertEqual(error as? CaptureError, .invalidArgument)
+        }
+        XCTAssertEqual((try library.readSidecar(owned))["rev"] as? Int, 2)
+
+        // Unowned (signed-out) recording allows switching between "off" and "on-device",
+        // but clamps cloud transcribers back to "on-device".
+        let unowned = UUID().uuidString.lowercased()
+        _ = try library.commit(unowned, sidecar: [
+            "id": unowned, "version": 2, "owner": NSNull(), "rev": 1,
+            "options": ["transcriber": "on-device", "identifySpeakers": false],
+            "stt": ["state": "waiting_for_model", "requested": true],
+            "ledger": ["audio": ["state": "pending"]]
+        ]) { try Data("local".utf8).write(to: $0) }
+
+        let skipped = try library.updateNoteOptions(unowned, transcriber: "off")
+        XCTAssertEqual(skipped["transcriber"] as? String, "off")
+        XCTAssertEqual(((try library.readSidecar(unowned))["stt"] as? [String: Any])?["requested"] as? Bool, false)
+
+        let clamped = try library.updateNoteOptions(unowned, transcriber: "assemblyai")
+        XCTAssertEqual(clamped["transcriber"] as? String, "on-device")
+    }
 }
