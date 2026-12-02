@@ -115,7 +115,7 @@ export const capacitorPtxPut: PtxPut = async (request) => {
     if (!Number.isSafeInteger(request.contentLength) || (request.contentLength ?? 0) < 1)
       throw new PrivateCloudError("invalid_argument", "The recording size is invalid");
     const uploadId = request.correlationId;
-    const upload = { uploadId, generation: currentAccountGeneration(), cancelled: false, nativeStarted: false };
+    const upload = { uploadId, sourceId: request.nativeFileId, generation: currentAccountGeneration(), cancelled: false, nativeStarted: false };
     activeNativeUpload = upload;
     const progress = await (VoiceNotes.addListener as unknown as (event: string, listener: (event: { uploadId: string; loaded: number; total: number }) => void) => Promise<{ remove(): Promise<void> }>) ("audioUploadProgress", (event) => {
       if (event.uploadId === uploadId) request.onProgress?.(event.loaded, event.total);
@@ -171,15 +171,16 @@ export const capacitorPtxPut: PtxPut = async (request) => {
   return { status: response.status, body };
 };
 
-let activeNativeUpload: { uploadId: string; generation: number; cancelled: boolean; nativeStarted: boolean } | null = null;
+let activeNativeUpload: { uploadId: string; sourceId?: string; generation: number; cancelled: boolean; nativeStarted: boolean } | null = null;
 subscribeAccountGeneration((generation) => {
   if (activeNativeUpload && activeNativeUpload.generation !== generation) {
     void cancelActiveNativeUpload().catch((cause) => logPipelineError("Cancelling the superseded account's native upload failed", cause));
   }
 });
-async function cancelActiveNativeUpload(): Promise<void> {
+async function cancelActiveNativeUpload(onlySourceId?: string): Promise<void> {
   const upload = activeNativeUpload;
   if (!upload) return;
+  if (onlySourceId !== undefined && upload.sourceId !== onlySourceId) return;
   upload.cancelled = true;
   activeNativeUpload = null;
   if (upload.nativeStarted && VoiceNotes.cancelAudioUpload) await VoiceNotes.cancelAudioUpload({ uploadId: upload.uploadId });
@@ -1982,6 +1983,10 @@ export interface VoiceNoteTranscriber {
   consentPowerful?(): void;
   /** Stops sending: waiting notes are dropped, the running one stops before its upload, unsent jobs are cancelled. */
   turnOff(): Promise<void>;
+  /** Stops pending or active cloud transcription for one note (used when switching its transcription method). */
+  cancelNote?(sourceId: string): Promise<string | null>;
+  /** Starts Powerful transcription for a pending note that was switched to Powerful. */
+  transcribePowerful?(sourceId: string): Promise<string | null>;
   /** Transcribe / Retry for one note. Only while available and consented. */
   transcribe(sourceId: string, audio?: VoiceNoteAudio): void;
   /**
@@ -2094,6 +2099,8 @@ export function createVoiceNoteTranscriber(deps: VoiceNoteTranscriberDeps): Voic
   };
   /** Notes queued but not started; turning off empties it, and a dropped note never starts. */
   const waiting = new Set<string>();
+  /** Notes explicitly cancelled when the user switches transcription method. */
+  const cancelledNotes = new Set<string>();
   const sourceRetains = new Map<string, () => void>();
   const retainSourceFor = (sourceId: string, owner: string) => {
     if (!sourceRetains.has(sourceId)) sourceRetains.set(sourceId, retainSource(owner, sourceId));
@@ -2416,13 +2423,18 @@ export function createVoiceNoteTranscriber(deps: VoiceNoteTranscriberDeps): Voic
     if (!explicit && current?.kind === "failed" && !isAutomaticRetryableCode(current.code)
       && !hasHeldHint(sourceId) && !(cloud.hasRemoteJob?.(sourceId) ?? false)) return null;
     const account = { generation: currentAccountGeneration(), did: deps.tcw().did };
+    cancelledNotes.delete(sourceId);
     retainSourceFor(sourceId, account.did);
     waiting.add(sourceId);
     jobs.set(sourceId, { kind: "active", status: { kind: "waiting", position: waiting.size } });
     emit();
     chain = chain.then(async () => {
-      // Dropped by turn-off while it waited, or turned off since: never starts.
-      if (!waiting.delete(sourceId)) {
+      // Dropped by turn-off or per-note cancel while it waited, or turned off since: never starts.
+      if (!waiting.delete(sourceId) || cancelledNotes.has(sourceId)) {
+        if (cancelledNotes.has(sourceId)) {
+          jobs.delete(sourceId);
+          emit();
+        }
         releaseSourceFor(sourceId);
         return;
       }
@@ -2458,12 +2470,12 @@ export function createVoiceNoteTranscriber(deps: VoiceNoteTranscriberDeps): Voic
           sourceId,
           audio,
           account,
-          allowed: (scope) => identityCurrent() && (scope === "account" || state.consented),
+          allowed: (scope) => identityCurrent() && !cancelledNotes.has(sourceId) && (scope === "account" || state.consented),
           overrideCommitted: isChosen(sourceId),
           explicit: explicit || holdStates.get(sourceId) === "released",
           explicitRerun,
           report: (status) => {
-            if (jobs.get(sourceId)?.kind !== "active") return;
+            if (cancelledNotes.has(sourceId) || jobs.get(sourceId)?.kind !== "active") return;
             jobs.set(sourceId, { kind: "active", status });
             emit();
           },
@@ -2489,13 +2501,13 @@ export function createVoiceNoteTranscriber(deps: VoiceNoteTranscriberDeps): Voic
           releaseSourceFor(sourceId);
           return;
         }
-        // Whatever stopped a note after the user turned transcription off is not a failure to show.
+        // Whatever stopped a note after the user turned transcription off or switched methods is not a failure to show.
         if (!identityCurrent()) {
           recoveryNeeded = true;
           nextRecoveryAt = now();
           jobs.delete(sourceId);
           console.warn("[Transcription] Stopped a private cloud job: its account is no longer the signed-in one", sourceId);
-        } else if (!state.consented || voiceNoteErrorCode(err) === "transcription_off") {
+        } else if (!state.consented || cancelledNotes.has(sourceId) || voiceNoteErrorCode(err) === "transcription_off") {
           jobs.delete(sourceId);
           if (!settleChoice(sourceId)) reportChoicePersistenceFailure(sourceId);
         } else {
@@ -2904,6 +2916,28 @@ export function createVoiceNoteTranscriber(deps: VoiceNoteTranscriberDeps): Voic
           && !choices.remove(sourceId)) reportChoicePersistenceFailure(sourceId);
     },
 
+    async cancelNote(sourceId) {
+      const current = jobs.get(sourceId);
+      if (current?.kind === "active" && current.status.kind === "saving") {
+        return "This note is already saving its transcript. Wait a moment.";
+      }
+      cancelledNotes.add(sourceId);
+      waiting.delete(sourceId);
+      chosenPrivate.delete(sourceId);
+      choices.remove(sourceId);
+      setLimitBlockedChoice(deps.tcw().did, sourceId, false);
+      clearAutomaticRetry(sourceId, true);
+      cloud?.clearTerminalFailure?.(sourceId);
+      jobs.delete(sourceId);
+      releaseSourceFor(sourceId);
+      emit();
+      try { await cancelActiveNativeUpload(sourceId); }
+      catch (err) { logPipelineError("Cancelling the native upload failed", err); }
+      try { await cloud?.releaseUnsent(sourceId); }
+      catch (err) { logPipelineError("Releasing unsent private cloud job failed; it expires on its own", err); }
+      return null;
+    },
+
     transcribe(sourceId, audio) {
       const current = jobs.get(sourceId);
       if (current?.kind === "failed" && current.code === "private_choice_persistence_failed" && !choices.add(sourceId)) {
@@ -3097,6 +3131,29 @@ export function voiceNoteTranscriberFor(
     consentPowerful() {
       hosted.consent();
       void hosted.resume();
+    },
+    async cancelNote(sourceId) {
+      const privateJob = privateTranscriber.snapshot().jobs.get(sourceId);
+      const hostedJob = hosted.jobs.get(sourceId);
+      if ((privateJob?.kind === "active" && privateJob.status.kind === "saving")
+        || (hostedJob?.kind === "active" && hostedJob.status.kind === "saving")) {
+        return "This note is already saving its transcript. Wait a moment.";
+      }
+      const privateErr = await privateTranscriber.cancelNote?.(sourceId) ?? null;
+      const hostedErr = await hosted.cancel(sourceId);
+      return privateErr ?? hostedErr;
+    },
+    async transcribePowerful(sourceId) {
+      if (!powerfulAvailable) return "Powerful transcription isn’t available right now. Try again later.";
+      if (!hosted.consented()) return "Enable Powerful transcription before trying again.";
+      const { recordings } = await VoiceNotes.listPending();
+      const recording = recordings.find((item) => item.id === sourceId);
+      if (recording) {
+        void hosted.run(recording, false, true);
+        return null;
+      }
+      const started = await hosted.startSpaceOnly(sourceId);
+      return started ? null : "Could not find this recording to transcribe with Powerful.";
     },
     transcribe(sourceId, audio) {
       void VoiceNotes.listPending().then(({ recordings }) => {

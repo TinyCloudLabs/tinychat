@@ -116,6 +116,30 @@ export function useVoiceNoteRecorder({ tcw, enabled = true, backendUrl, sessionS
   );
   const pending = useSyncExternalStore(pendingStore.subscribe, pendingStore.snapshot);
 
+  const actions = useMemo(
+    () => ({
+      setNoteText: controller.setNoteText,
+      markMoment: controller.markMoment,
+      setTranscriber: controller.setTranscriber,
+      setIdentifySpeakers: controller.setIdentifySpeakers,
+      record: () => void controller.record(),
+      stop: () => void controller.stop(),
+      pause: () => void controller.pause(),
+      resume: () => void controller.resume(),
+      discard: () => void controller.discard(),
+      retryPending: () => controller.retryPending(),
+      openSettings: () => controller.openSettings(),
+      dismissShortcutRecovery: () => controller.dismissShortcutRecovery(),
+      dismissOutcome: controller.dismissOutcome,
+      dismissCaptureIssue: controller.dismissCaptureIssue,
+      setOnPresent: controller.setOnPresent,
+      subscribeLevel: controller.subscribeLevel,
+      subscribeLevels: controller.subscribeLevels,
+    }),
+    [controller],
+  );
+  const extendLimit = useMemo(() => controller.extendLimit, [controller]);
+
   return useMemo(
     () => ({
       available,
@@ -124,27 +148,11 @@ export function useVoiceNoteRecorder({ tcw, enabled = true, backendUrl, sessionS
       note,
       noteStatus,
       noteSyncError,
-      setNoteText: controller.setNoteText,
-      markMoment: controller.markMoment,
-      setTranscriber: controller.setTranscriber,
-      setIdentifySpeakers: controller.setIdentifySpeakers,
       pending,
       transcription: transcriptionProps(transcriber, snapshot),
-      record: () => void controller.record(),
-      stop: () => void controller.stop(),
-      pause: () => void controller.pause(),
-      resume: () => void controller.resume(),
-      discard: () => void controller.discard(),
-      retryPending: () => controller.retryPending(),
-      openSettings: () => controller.openSettings(),
-      extendLimit: controller.extendLimit,
-      dismissShortcutRecovery: () => controller.dismissShortcutRecovery(),
-      dismissOutcome: controller.dismissOutcome,
-      dismissCaptureIssue: controller.dismissCaptureIssue,
-      setOnPresent: controller.setOnPresent,
-      subscribeLevel: controller.subscribeLevel,
-      subscribeLevels: controller.subscribeLevels,
+      extendLimit,
+      ...actions,
     }),
-    [available, controller, note, noteStatus, noteSyncError, pending, snapshot, state, transcriber, transcriberChoice],
+    [actions, available, extendLimit, note, noteStatus, noteSyncError, pending, snapshot, state, transcriber, transcriberChoice],
   );
 }

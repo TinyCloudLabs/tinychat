@@ -27,7 +27,7 @@ import type { NotePipeline, PipelineRoute } from "@/lib/voiceNotes/notePipeline"
 import type { NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
 import type { AppPlatform } from "@/lib/platform";
 import { activityForNote, deviceName, noteStatus } from "../activity/activitySelector";
-import type { LocalTranscript } from "@/lib/voiceNotes/nativeVoiceNotes";
+import type { LocalTranscript, TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { transcriptionStatusText } from "@/lib/voiceNotes/voiceNoteTranscription";
 import { HOSTED_DELAYED_ROW, LOCAL_COPY } from "@/lib/voiceNotes/notePipelineCopy";
 import { storageFullPrecedesChoiceFailure, storageFullTranscriptCopy, TRANSCRIPT_STORAGE_FULL_CODE, transcriptionErrorCopy, voiceNoteTranscriptionFailureForCode } from "@/lib/voiceNotes/transcriptionErrors";
@@ -42,6 +42,7 @@ import { OnDeviceNoteStatus } from "./OnDeviceNoteStatus";
 import { privateRefusalCopy } from "@/capture/recorder/privateInstead";
 import { TranscribeAction } from "./TranscribeAction";
 import type { TranscribeActionProps } from "./TranscribeAction";
+import { PendingTranscriberSwitcher } from "./PendingTranscriberSwitcher";
 import { HowThisGotHere } from "./HowThisGotHere";
 import { CombineActions } from "./combine/CombineActions";
 import { CombinedSummary } from "./combine/CombinedSummary";
@@ -112,6 +113,8 @@ export interface NoteDetailViewProps {
   speakerNames?: SpeakerNamesController;
   /** The owner is sharing it (TC-3195): a "Shared" badge before the meta line. */
   shared?: boolean;
+  /** Called after a pending recording's transcription method is switched. */
+  onTranscriptionMethodChanged?: (method: TranscriberId) => void;
 }
 
 /**
@@ -323,8 +326,38 @@ export function transcriptStepLine(pipeline: NotePipeline, route?: PipelineRoute
   return step.blocker?.cause ?? step.caption ?? (route === "on-device" ? LOCAL_COPY.notStarted : SAVED_NOTE_COPY.transcriptAfterSpace);
 }
 
+function pendingTranscriberId(
+  view: NotePipelineView | null | undefined,
+  optionsTranscriber: string | undefined,
+  provider: "private" | "powerful" | "unknown",
+  outcome: "none" | "pending" | "failed" | "skipped" | "transcribed" | "no_speech",
+): TranscriberId {
+  if (view?.route === "on-device" || view?.provider === "local") return "on-device";
+  if (view?.route === "off" || view?.provider === "off") return "off";
+  if (view?.provider === "powerful") return "assemblyai";
+  if (view?.provider === "private") return "private-cloud";
+  if (
+    optionsTranscriber === "off"
+    || optionsTranscriber === "on-device"
+    || optionsTranscriber === "private-cloud"
+    || optionsTranscriber === "assemblyai"
+  ) {
+    return optionsTranscriber;
+  }
+  if (provider === "powerful") return "assemblyai";
+  if (provider === "private") return "private-cloud";
+  if (outcome === "skipped") return "off";
+  return captureCapabilities().localTranscription ? "on-device" : "private-cloud";
+}
+
 /** A voice note with no transcript yet: where its pipeline stands, else what the phone says about its on-device transcription, else where private cloud stands, else "No transcript.". */
-function NoTranscript(props: { item: LibraryItem; metadata: MeetingMetadataRead; transcription: VoiceNoteTranscriptionProps | undefined; hasCommittedTranscript: boolean }) {
+function NoTranscript(props: {
+  item: LibraryItem;
+  metadata: MeetingMetadataRead;
+  transcription: VoiceNoteTranscriptionProps | undefined;
+  hasCommittedTranscript: boolean;
+  onTranscriptionMethodChanged?: (method: TranscriberId) => void;
+}) {
   const outcome = voiceNoteTranscriptState(props.metadata.status === "ok" ? props.metadata.metadata : null).status;
   const errorCode = props.metadata.status === "ok" && typeof props.metadata.metadata.transcription_error_code === "string"
     ? props.metadata.metadata.transcription_error_code
@@ -334,14 +367,26 @@ function NoTranscript(props: { item: LibraryItem; metadata: MeetingMetadataRead;
   const capture = props.metadata.status === "ok" ? props.metadata.metadata.capture : null;
   const options = capture && typeof capture === "object" ? (capture as { options?: { transcriber?: string } }).options : null;
   const provider = view?.provider === "powerful" || options?.transcriber === "assemblyai" ? "powerful" : view?.provider === "private" || options?.transcriber === "private-cloud" ? "private" : "unknown";
+  const currentMethod = pendingTranscriberId(view, options?.transcriber, provider, outcome);
+  const job = props.transcription?.jobs.get(props.item.sourceId);
   const stepperShown = view !== null && !view.pipeline.done;
   const line = !stepperShown || outcome === "no_speech" ? null : transcriptStepLine(view.pipeline, view.route);
+  const switcher = outcome === "no_speech" || job?.kind === "done" ? null : (
+    <PendingTranscriberSwitcher
+      noteId={props.item.sourceId}
+      current={currentMethod}
+      onPhone={props.item.onPhone === true}
+      durationSecs={props.item.durationSecs}
+      privateAudioSource={privateAudioSource}
+      transcription={props.transcription}
+      onSwitched={props.onTranscriptionMethodChanged}
+    />
+  );
   // The phone is making this note's transcript and the stepper says where that stands. The private route's "Not transcribed"
   // and Transcribe would contradict it, so they are not offered; only the pipeline's own actions are.
   const onPhoneRoute = stepperShown && view.route === "on-device" && outcome !== "no_speech";
   if (line !== null || onPhoneRoute) {
     // The stepper above says what is happening and offers its action; what is left here adds something it does not.
-    const job = props.transcription?.jobs.get(props.item.sourceId);
     // A private-cloud note the stepper still waits on (its hand-over is on its way) is spoken for by the stepper; once the
     // stepper skips the transcript step nothing will start one, and the Transcribe action below stands.
     const privateComing = stepperShown && line !== null && view.route === "private-cloud" && job === undefined;
@@ -350,11 +395,12 @@ function NoTranscript(props: { item: LibraryItem; metadata: MeetingMetadataRead;
     // "Will appear here" would sit beside a Transcribe action that says it won't unless asked.
     const shownLine = status !== null && line === SAVED_NOTE_COPY.transcriptHere ? null : line;
     return (
-      <>
+      <div className="flex flex-col gap-2">
         {shownLine !== null && <p className="text-callout text-muted-foreground" data-testid="note-transcript-pipeline">{shownLine}</p>}
         {status}
         <OnDeviceNoteStatus noteId={props.item.sourceId} fallback={null} transcription={props.transcription} durationSecs={props.item.durationSecs} privateAudioSource={privateAudioSource} stepperShown />
-      </>
+        {switcher}
+      </div>
     );
   }
   // A plain function of its props (no hooks), so its "nothing to say" is known here.
@@ -364,7 +410,15 @@ function NoTranscript(props: { item: LibraryItem; metadata: MeetingMetadataRead;
     </p>
   );
   if (outcome === "no_speech") return status;
-  return <OnDeviceNoteStatus noteId={props.item.sourceId} fallback={status} transcription={props.transcription} durationSecs={props.item.durationSecs} privateAudioSource={privateAudioSource} />;
+  const showPendingSwitcher = props.item.onPhone === true || job?.kind === "active" || job?.kind === "blocked";
+  const onDevice = <OnDeviceNoteStatus noteId={props.item.sourceId} fallback={status} transcription={props.transcription} durationSecs={props.item.durationSecs} privateAudioSource={privateAudioSource} />;
+  if (!showPendingSwitcher || switcher === null) return onDevice;
+  return (
+    <div className="flex flex-col gap-2">
+      {onDevice}
+      {switcher}
+    </div>
+  );
 }
 
 /** The transcript text a voice note's row carries (`transcript_text`), for when its body can't be read. */
@@ -504,7 +558,25 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
           </Button>
         </div>
       ) : voiceNote && transcribeJob ? (
-        <TranscriptionStatus job={transcribeJob} durationSecs={item.durationSecs} />
+        <div className="flex flex-col gap-2">
+          <TranscriptionStatus job={transcribeJob} durationSecs={item.durationSecs} />
+          <PendingTranscriberSwitcher
+            noteId={item.sourceId}
+            current={pendingTranscriberId(
+              props.activityView,
+              metadata?.status === "ok" && metadata.metadata.capture && typeof metadata.metadata.capture === "object"
+                ? (metadata.metadata.capture as { options?: { transcriber?: string } }).options?.transcriber
+                : undefined,
+              props.activityView?.provider === "powerful" ? "powerful" : props.activityView?.provider === "private" ? "private" : "unknown",
+              voiceNoteTranscriptState(metadata?.status === "ok" ? metadata.metadata : null).status,
+            )}
+            onPhone={item.onPhone === true}
+            durationSecs={item.durationSecs}
+            privateAudioSource={privateAudioSourceFromMetadata(metadata?.status === "ok" ? metadata.metadata : null)}
+            transcription={props.transcription}
+            onSwitched={props.onTranscriptionMethodChanged}
+          />
+        </div>
       ) : voiceNote ? (
         metadata === undefined ? (
           <Skeleton lines={1} className="w-40" />
@@ -534,7 +606,7 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
             enabled={props.desktopWhisper}
             localRead={props.localTranscript === undefined ? "loading" : props.localTranscriptRead ?? "missing"}
             onReadRetry={props.onLocalTranscriptRetry}
-            fallback={<NoTranscript item={item} metadata={metadata} transcription={props.transcription} hasCommittedTranscript={props.transcriptProvenance != null} />}
+            fallback={<NoTranscript item={item} metadata={metadata} transcription={props.transcription} hasCommittedTranscript={props.transcriptProvenance != null} onTranscriptionMethodChanged={props.onTranscriptionMethodChanged} />}
           />
         )
       ) : (
