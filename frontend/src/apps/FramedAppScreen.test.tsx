@@ -17,10 +17,10 @@ afterAll(restoreDom);
 
 const OWNER_ADDRESS = "0x1111111111111111111111111111111111111111";
 const OTHER_ADDRESS = "0x2222222222222222222222222222222222222222";
-const EXPLORER = framedApp("xyz.tinycloud.explorer")!;
+const DRIVE = framedApp("xyz.tinycloud.tinydrive")!;
 const SESSION_DID = "did:key:z6Mkk7yqnGF3YwTrLpqrW6PGsKci7dNqh1CjnvMbzrMerSeL";
-const PUBLIC_SPACE = `tinycloud:pkh:eip155:1:${OWNER_ADDRESS}:public`;
-const PUBLIC_READ: PermissionEntry = { service: "tinycloud.kv", space: "public", path: "", actions: ["tinycloud.kv/get"] };
+const AGENTS_SPACE = `tinycloud:pkh:eip155:1:${OWNER_ADDRESS}:agents`;
+const AGENTS_READ: PermissionEntry = { service: "tinycloud.kv", space: "agents", path: "", actions: ["tinycloud.kv/get"] };
 
 function createMockTcw(options: { approveRequest?: boolean } = {}) {
   const held = new Set<string>();
@@ -44,7 +44,7 @@ function createMockTcw(options: { approveRequest?: boolean } = {}) {
     },
     delegateTo: async (_audience: string, entries: PermissionEntry[]) => {
       delegationCount += 1;
-      const spaceId = entries[0]?.space ?? PUBLIC_SPACE;
+      const spaceId = entries[0]?.space ?? AGENTS_SPACE;
       return {
         prompted: false,
         delegation: {
@@ -72,7 +72,7 @@ describe("FramedAppScreen step-up flow", () => {
   let root: Root;
 
   beforeEach(() => {
-    (window as unknown as HappyWindow).happyDOM.setURL("https://tinycloud.one/chat/apps/xyz.tinycloud.explorer");
+    (window as unknown as HappyWindow).happyDOM.setURL("https://tinycloud.one/chat/apps/xyz.tinycloud.tinydrive");
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -93,7 +93,7 @@ describe("FramedAppScreen step-up flow", () => {
     act(() => {
       root.render(
         <FramedAppScreen
-          appId={EXPLORER.id}
+          appId={DRIVE.id}
           tcw={tcw}
           connect={connect}
           fallback={<p>fallback</p>}
@@ -108,7 +108,7 @@ describe("FramedAppScreen step-up flow", () => {
       await act(async () => {
         const event = new window.Event("message");
         Object.defineProperties(event, {
-          origin: { value: EXPLORER.origin },
+          origin: { value: DRIVE.origin },
           source: { value: frameWindow },
           data: { value: data },
         });
@@ -117,11 +117,11 @@ describe("FramedAppScreen step-up flow", () => {
       await flush();
     };
 
-    const hello = () => sendFromFrame({ v: 1, type: "tc-embed/hello", appId: EXPLORER.id, sessionDid: SESSION_DID, nonce: "nonce-hello-00000001" });
-    const requestPublic = (nonce = "nonce-request-000001") =>
-      sendFromFrame({ v: 1, type: "tc-embed/request", nonce, permissions: [PUBLIC_READ] });
+    const hello = () => sendFromFrame({ v: 1, type: "tc-embed/hello", appId: DRIVE.id, sessionDid: SESSION_DID, nonce: "nonce-hello-00000001" });
+    const requestAgents = (nonce = "nonce-request-000001") =>
+      sendFromFrame({ v: 1, type: "tc-embed/request", nonce, permissions: [AGENTS_READ] });
 
-    return { posted, hello, requestPublic };
+    return { posted, hello, requestAgents };
   }
 
   const buttonByText = (label: string) => [...host.querySelectorAll("button")].find((button) => button.textContent === label);
@@ -136,9 +136,9 @@ describe("FramedAppScreen step-up flow", () => {
       };
     };
 
-    const { posted, hello, requestPublic } = mountFrame(connect);
+    const { posted, hello, requestAgents } = mountFrame(connect);
     await hello();
-    await requestPublic("nonce-direct-0000001");
+    await requestAgents("nonce-direct-0000001");
 
     expect(connectCalls).toBe(1);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
@@ -147,11 +147,11 @@ describe("FramedAppScreen step-up flow", () => {
     expect(buttonByText(ASK_CONTINUE)).toBeUndefined();
 
     const lastGrant = posted.at(-1);
-    expect(lastGrant?.targetOrigin).toBe(EXPLORER.origin);
+    expect(lastGrant?.targetOrigin).toBe(DRIVE.origin);
     expect(lastGrant?.message.type).toBe("tc-embed/grant");
     if (lastGrant?.message.type === "tc-embed/grant") {
       expect(lastGrant.message.nonce).toBe("nonce-direct-0000001");
-      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(PUBLIC_SPACE);
+      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(AGENTS_SPACE);
     }
   });
 
@@ -166,9 +166,9 @@ describe("FramedAppScreen step-up flow", () => {
       };
     };
 
-    const { posted, hello, requestPublic } = mountFrame(connect);
+    const { posted, hello, requestAgents } = mountFrame(connect);
     await hello();
-    await requestPublic("nonce-popup-00000001");
+    await requestAgents("nonce-popup-00000001");
 
     expect(connectCalls).toBe(1);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
@@ -176,7 +176,7 @@ describe("FramedAppScreen step-up flow", () => {
 
     const banner = host.querySelector('[data-testid="one-app-popup-blocked"]');
     expect(banner).not.toBeNull();
-    expect(banner?.textContent).toContain(askPopupBlocked(EXPLORER.name));
+    expect(banner?.textContent).toContain(askPopupBlocked(DRIVE.name));
 
     const retryButton = buttonByText(ASK_CONTINUE);
     expect(retryButton).toBeDefined();
@@ -191,7 +191,7 @@ describe("FramedAppScreen step-up flow", () => {
     expect(lastGrant?.message.type).toBe("tc-embed/grant");
     if (lastGrant?.message.type === "tc-embed/grant") {
       expect(lastGrant.message.nonce).toBe("nonce-popup-00000001");
-      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(PUBLIC_SPACE);
+      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(AGENTS_SPACE);
     }
   });
 
@@ -200,9 +200,9 @@ describe("FramedAppScreen step-up flow", () => {
       throw { code: "POPUP_BLOCKED", message: "Popup blocked" };
     };
 
-    const { posted, hello, requestPublic } = mountFrame(connect);
+    const { posted, hello, requestAgents } = mountFrame(connect);
     await hello();
-    await requestPublic("nonce-popup-cancel01");
+    await requestAgents("nonce-popup-cancel01");
 
     expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).not.toBeNull();
     const closeButton = buttonByText(ASK_CLOSE);
@@ -213,7 +213,7 @@ describe("FramedAppScreen step-up flow", () => {
     await flush();
 
     expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
-    expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(EXPLORER.name));
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(DRIVE.name));
     expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-popup-cancel01" });
   });
 
@@ -222,11 +222,11 @@ describe("FramedAppScreen step-up flow", () => {
       const connect: StepUpConnect = async () => {
         throw { code: "USER_CANCELLED", message: "User cancelled" };
       };
-      const { posted, hello, requestPublic } = mountFrame(connect);
+      const { posted, hello, requestAgents } = mountFrame(connect);
       await hello();
-      await requestPublic("nonce-cancel-0000001");
+      await requestAgents("nonce-cancel-0000001");
       expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
-      expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(EXPLORER.name));
+      expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(DRIVE.name));
       expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-cancel-0000001" });
     }
 
@@ -238,9 +238,9 @@ describe("FramedAppScreen step-up flow", () => {
         address: OTHER_ADDRESS,
         openkey: { signMessage: async () => ({ signature: "0xsig" }) },
       });
-      const { posted, hello, requestPublic } = mountFrame(connect);
+      const { posted, hello, requestAgents } = mountFrame(connect);
       await hello();
-      await requestPublic("nonce-wrong-00000001");
+      await requestAgents("nonce-wrong-00000001");
       expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
       expect(host.querySelector('[role="status"]')?.textContent).toBe(FEATURE_ACCESS_WRONG_ACCOUNT);
       expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-wrong-00000001" });
@@ -253,9 +253,9 @@ describe("FramedAppScreen step-up flow", () => {
       const connect: StepUpConnect = async () => {
         throw { code: "TIMEOUT", message: "Timed out" };
       };
-      const { posted, hello, requestPublic } = mountFrame(connect);
+      const { posted, hello, requestAgents } = mountFrame(connect);
       await hello();
-      await requestPublic("nonce-failed-0000001");
+      await requestAgents("nonce-failed-0000001");
       expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
       expect(host.querySelector('[role="status"]')?.textContent).toBe(FEATURE_ACCESS_FAILED);
       expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-failed-0000001" });
