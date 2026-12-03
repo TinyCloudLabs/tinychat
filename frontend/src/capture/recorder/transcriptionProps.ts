@@ -43,6 +43,8 @@ export interface VoiceNoteTranscriptionProps {
   onCancelNote?: (sourceId: string) => Promise<string | null> | string | null;
   /** Starts one user-confirmed rerun. */
   onTranscribeAgain?: (sourceId: string, engine: VoiceNoteRerunEngine) => Promise<string | null> | string | null;
+  /** Stored-audio Retry checks the durable job and owner inventory. */
+  onRetryStoredNote?: (sourceId: string) => Promise<string | null>;
   onConsent: () => void;
   onTurnOff: () => void;
   /** Asks again; resolves once the check has answered. */
@@ -81,6 +83,7 @@ export function transcriptionProps(
     onTranscribePowerful: (sourceId) => transcriber.transcribePowerful?.(sourceId) ?? "Powerful transcription isn’t available here.",
     onCancelNote: (sourceId) => transcriber.cancelNote?.(sourceId) ?? null,
     onTranscribeAgain: (sourceId, engine) => transcriber.transcribeAgain?.(sourceId, engine) ?? "Transcription isn’t available here.",
+    onRetryStoredNote: (sourceId) => transcriber.retryStoredNote?.(sourceId) ?? Promise.resolve("Stored-audio retry is unavailable."),
     onConsent: () => transcriber.consent(),
     onTurnOff: () => void transcriber.turnOff(),
     onRecheck: () => transcriber.check(),

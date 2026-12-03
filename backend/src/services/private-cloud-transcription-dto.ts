@@ -292,7 +292,7 @@ export function parseCreated(body: unknown, requestedBytes: number) {
   });
 }
 
-export function parseJob(body: unknown, expectedId: string): PublicJob | null {
+export function parseJob(body: unknown, expectedId?: string): PublicJob | null {
   return parseOrNull(() => job(body, expectedId));
 }
 
