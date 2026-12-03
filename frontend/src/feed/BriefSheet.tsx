@@ -88,7 +88,7 @@ export function BriefSheet({ brief, open, onOpenChange }: {
   const frame = page?.format === "html" ? page.href : undefined;
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:duration-250 data-[state=closed]:duration-150 motion-reduce:!animate-none" />
+      <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:duration-250 data-[state=closed]:duration-150 motion-reduce:!animate-none" />
       <Dialog.Content
         aria-describedby={undefined}
         className={[
@@ -96,9 +96,9 @@ export function BriefSheet({ brief, open, onOpenChange }: {
           // Phone: the whole screen, clear of the status bar, the notch and the home indicator.
           "inset-x-0 top-0 h-[var(--tc-app-height,100dvh)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]",
           // 640px up: centred with margins rather than a transform, so the keyframes' own transform cannot knock it
-          // off centre mid-animation. A framed page has no height of its own, so its sheet takes the full 85%.
-          "sm:inset-0 sm:m-auto sm:max-h-[min(85vh,calc(var(--tc-app-height,100dvh)-2rem))] sm:w-[calc(100%-2rem)] sm:max-w-2xl sm:rounded-sheet sm:border sm:border-border sm:p-0 sm:shadow-float",
-          frame ? "sm:h-[min(85vh,calc(var(--tc-app-height,100dvh)-2rem))]" : "sm:h-fit",
+          // off centre mid-animation. Always give the sheet a definite 88% viewport height (never h-fit, which
+          // collapses flex-1's 0% flex-basis in WebKit) and a wide reading measure over the open card behind it.
+          "sm:inset-0 sm:m-auto sm:h-[min(88vh,calc(var(--tc-app-height,100dvh)-2rem))] sm:max-h-[min(88vh,calc(var(--tc-app-height,100dvh)-2rem))] sm:w-[calc(100%-2rem)] sm:max-w-3xl sm:rounded-sheet sm:border sm:border-border sm:p-0 sm:shadow-float",
           // Phone motion: the sheet rises from below the screen and drops back.
           "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:slide-in-from-bottom-full data-[state=closed]:slide-out-to-bottom-full data-[state=open]:duration-350 data-[state=open]:ease-drawer data-[state=closed]:duration-250 data-[state=closed]:ease-exit",
           // 640px up: a small rise, scale and fade instead, quicker on the way out.
@@ -106,7 +106,7 @@ export function BriefSheet({ brief, open, onOpenChange }: {
           "motion-reduce:!animate-none",
         ].join(" ")}
       >
-        <div className="flex shrink-0 items-start gap-2 border-b border-border py-2 pl-4 pr-2 sm:pl-6">
+        <div className="flex shrink-0 items-start gap-2 border-b border-border py-2.5 pl-4 pr-2 sm:pl-8 sm:pr-4">
           <div className="min-w-0 flex-1 py-1.5">
             <p className="text-meta text-muted-foreground">Brief</p>
             <Dialog.Title className="break-words font-display text-title-2">{brief.title}</Dialog.Title>
@@ -121,11 +121,11 @@ export function BriefSheet({ brief, open, onOpenChange }: {
                 with no background of its own expects. */}
             <iframe src={frame} title={brief.title} sandbox="allow-popups" referrerPolicy="no-referrer" className="min-h-0 w-full flex-1 rounded-lg border border-border bg-white" />
           </div>
-          : <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
+          : <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-8 sm:py-6">
             {brief.markdown ? <BriefMarkdown markdown={brief.markdown} /> : page ? <BriefPage href={page.href} /> : <Unavailable />}
           </div>}
         {/* On a phone the X and Escape are enough, as in Details; from 640px a footer Close. */}
-        <div className="hidden shrink-0 justify-end border-t border-border px-4 py-3 sm:flex sm:px-6">
+        <div className="hidden shrink-0 justify-end border-t border-border px-4 py-3 sm:flex sm:px-8">
           <Dialog.Close className="min-h-11 rounded-lg border border-border px-4 text-sm transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-surface-2 fine:min-h-10">Close</Dialog.Close>
         </div>
       </Dialog.Content>

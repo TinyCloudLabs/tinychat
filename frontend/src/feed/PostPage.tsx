@@ -14,7 +14,7 @@ import type { FeedResponse, NewFeedResponse } from "@tinycloud/sdk-services/feed
 
 import { Button } from "@/components/ui/button";
 import { NAV_LABEL_HOME } from "@/lib/homeStrings";
-import { ANSWER_FAILED_COPY, ANSWER_HELD_COPY, NOT_SENT_COPY, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { ANSWER_FAILED_COPY, ANSWER_HELD_COPY, InlineText, NOT_SENT_COPY, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { FeedLink } from "./FeedLink";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
@@ -32,7 +32,7 @@ function Media({ media }: { media: LabPageMedia }) {
         <video src={media.src} poster={media.poster} controls playsInline preload="metadata" className="block aspect-video w-full rounded-xl border border-border bg-black object-contain focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background" />
       </div>
       : <FeedLink href={media.src}><img src={media.src} alt={media.caption ?? ""} loading="lazy" className="block w-full rounded-xl border border-border bg-muted" /></FeedLink>}
-    {media.caption && <figcaption className="mt-1 text-xs text-muted-foreground">{media.caption}</figcaption>}
+    {media.caption && <figcaption className="mt-1 text-xs text-muted-foreground"><InlineText text={media.caption} /></figcaption>}
   </figure>;
 }
 
@@ -47,7 +47,7 @@ function PageQuestionView({ question, index, count, answer, disabled, onChange }
   }
   return <section aria-label={question.header ?? question.question} className="space-y-3 border-t border-border pt-4">
     <p className="text-xs font-medium text-muted-foreground">{index + 1} of {count}{question.header ? ` · ${question.header}` : ""}</p>
-    <p className="whitespace-pre-line break-words font-medium leading-snug">{question.question}</p>
+    <p className="whitespace-pre-line break-words font-medium leading-snug"><InlineText text={question.question} /></p>
     {!!question.media?.length && <div className={`grid gap-3 ${question.media.length === 2 ? "sm:grid-cols-2" : ""}`}>{question.media.map((media) => <Media key={media.src} media={media} />)}</div>}
     {!!options.length && <fieldset className="space-y-2 text-sm"><legend className="mb-2 text-xs font-medium text-muted-foreground">{question.multi ? "Choose any that fit" : "Choose an option"}</legend>
       {options.map((option) => {
