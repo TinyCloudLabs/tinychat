@@ -19,6 +19,8 @@ import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOp
 import { retryAfterHide } from "./retryAfterHide";
 import { AnswerOptions, EditAnswerBox, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
 import type { BatchItem, BatchResult } from "./BatchApprove";
+import { DECIDE_COPY, decisionsCount, rankDecisions } from "./decideRank";
+import { readDecideView, saveDecideView } from "./feedViewMode";
 import { batchApprovalOf, choiceEdit, editedTextProblem, RESOLUTION_WORD, resolutionOf, waitingOnOf } from "./cardLifecycle";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
@@ -466,6 +468,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const [section, setSection] = useState<StreamSection>("needs");
   const [snoozedOnly, setSnoozedOnly] = useState(false);
   const [expiredOnly, setExpiredOnly] = useState(false);
+  // Decide view (decideRank.ts): only decisions, ranked by one fixed rule, above Updates. Kept on this device.
+  const [decide, setDecideState] = useState(readDecideView);
+  const setDecide = (on: boolean) => { setDecideState(on); saveDecideView(on); };
   // Approve several (BatchApprove.tsx): open under the Needs you heading.
   const [batchOpen, setBatchOpen] = useState(false);
   const batchButton = useRef<HTMLButtonElement>(null);
@@ -1052,13 +1057,23 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     return [...list].sort((first, second) => sortValue(first) - sortValue(second) || newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
   };
   const historyRows = ordered(rowsOf(historyList).sort((first, second) => newest(second) - newest(first)));
-  const needsRows = ordered(rows.filter(rowNeeds));
+  // In Decide every decision is its own row (groups opened up), in Decide order: the first is the next to tap.
+  const needsRows = decide && !snoozedOnly && !expiredOnly
+    ? rankDecisions(rows.filter(rowNeeds).flatMap((row): Row[] => row.kind === "card" ? [row] : row.items.map((item) => ({ kind: "card", item }))), (row) => {
+      const entry = (row as Extract<Row, { kind: "card" }>).item;
+      const timing = timingOf(entry);
+      return { ...(timing.deadline ? { deadline: timing.deadline } : {}), ...(timing.priority !== undefined ? { priority: timing.priority } : {}), createdAt: entry.state.card.createdAt, tieBreak: keyOf(entry) };
+    }, clock)
+    : ordered(rows.filter(rowNeeds));
   const updateRows = ordered(rows.filter((row) => !rowNeeds(row)).sort((first, second) => newest(second) - newest(first)));
   const countOf = (list: Row[]) => list.reduce((count, row) => count + (row.kind === "card" ? 1 : row.items.length), 0);
   type StreamPart = readonly [StreamSection | "", string, Row[]];
   const sections: StreamPart[] = snoozedOnly || expiredOnly
     ? [["", "", ordered([...rows].sort((first, second) => newest(second) - newest(first)))]]
-    : [["needs", "Needs you", needsRows], ["updates", "Updates", updateRows], ["history", "History", historyRows]];
+    : decide
+      // Decide: decisions, then Updates; Pending and History step aside until Decide is off.
+      ? [["needs", DECIDE_COPY.heading, needsRows], ["updates", "Updates", updateRows]]
+      : [["needs", "Needs you", needsRows], ["updates", "Updates", updateRows], ["history", "History", historyRows]];
   // The cards in the order the stream shows them, top to bottom (where focus goes when one is taken away), Pending before History.
   const listed = sections.flatMap(([, , list]) => list.flatMap((row) => row.kind === "card" ? [row.item] : row.items));
   const shown = [...listed, ...pendingEntries];
@@ -1851,9 +1866,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {id === "needs" && batchItems.length >= 2 && !batchOpen && <div className="sticky top-[55px] z-[6] h-0">
         <button ref={batchButton} type="button" aria-label={approveSeveralLabel(batchItems.length)} aria-expanded={false} onClick={() => setBatchOpen(true)} className="absolute -top-1.5 right-1 inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:top-0">{APPROVE_SEVERAL}</button>
       </div>}
-      {heading && <h2 className={(id === "updates" && acknowledgeable.length) || (id === "needs" && batchItems.length >= 2) ? `${STREAM_HEADING_CLASS} !justify-start gap-2` : STREAM_HEADING_CLASS}><span>{heading}</span><span className="tabular-nums">{countOf(list)}</span></h2>}
+      {heading && <h2 className={(id === "updates" && acknowledgeable.length) || (id === "needs" && batchItems.length >= 2) ? `${STREAM_HEADING_CLASS} !justify-start gap-2` : STREAM_HEADING_CLASS}><span>{heading}</span><span className="tabular-nums">{id === "needs" && decide ? decisionsCount(countOf(list)) : countOf(list)}</span></h2>}
+      {id === "needs" && decide && <details className="mb-2 px-1 text-[13px] text-muted-foreground">
+        <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8">{DECIDE_COPY.howSorted}</summary>
+        <ol className="mt-1 list-decimal space-y-0.5 pl-5">{DECIDE_COPY.rules.map((rule) => <li key={rule}>{rule}</li>)}</ol>
+        <p className="mt-1">{DECIDE_COPY.footnote}</p>
+      </details>}
       {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
-      {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
+      {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
     </section>;
   };
   return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
@@ -1866,6 +1886,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         <header ref={headerRef} className="scroll-mt-4">
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="min-w-0 flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
+            {/* Decide: only decisions, next one first (decideRank.ts). A view switch, kept on this device. */}
+            {!bare && <button type="button" aria-pressed={decide} aria-label={DECIDE_COPY.toggleLabel(decide)} onClick={() => { setDecide(!decide); mainRef.current?.scrollTo({ top: 0 }); }}
+              className={`relative flex h-11 shrink-0 items-center justify-center rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:h-9 ${decide ? "border-foreground bg-foreground text-background" : "border-border"}`}>
+              {DECIDE_COPY.toggle}
+            </button>}
             {!bare && pillAgents.length > 0 && <AgentsPill agents={pillAgents} unread={unreadReplies} open={agentPage !== null}
               onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setAgentPage("list"); }} />}
           </div>
@@ -1882,7 +1907,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           (activePanel === "sort" ? sortButton.current : filterButton.current)?.focus();
         }}>
           <FeedMap className="min-w-0 flex-1" value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
-            present={{ needs: !snoozedOnly && !expiredOnly, updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !!historyRows.length }} />
+            present={{ needs: !snoozedOnly && !expiredOnly, updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !decide && !!historyRows.length }} />
           <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
             className={`relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
             <ArrowUpDownIcon aria-hidden className="size-4 shrink-0" />
@@ -1955,7 +1980,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         </div>)}
       {agentPage === null && (!!listed.length || !!pendingEntries.length) && <div className="mb-4 space-y-6">
         {sections.filter(([id]) => id !== "history").map(sectionNode)}
-        {!!pendingEntries.length && <PendingCard items={pendingEntries.map((entry): PendingItem => {
+        {!!pendingEntries.length && !decide && <PendingCard items={pendingEntries.map((entry): PendingItem => {
           const record = contextFor(entry)?.record;
           const author = cardAuthor(entry, record).name;
           const status = pendingStatus(entry)!;
