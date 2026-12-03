@@ -15,7 +15,8 @@ const INVISIBLE = /[\p{Cf}\u00A0\uFEFF\u3164\u115F\u1160\u2800\uFFA0]/gu;
 // Every line break reads as "\n" before the rules run: NEL (U+0085) is not whitespace to a regex, so a link would run on through it.
 const LINE_BREAK = /\r\n|[\r\n\u0085\u2028\u2029]/g;
 
-// Applied in order: a bearer token before the URL it may sit in, links before the tokens inside them.
+// Unwraps [label](url) when the target is a link (or a redacted [link] stand-in) before TITLE_RULES scrub any remaining URL or token in the label itself.
+const MARKDOWN_TITLE_LINK = /\[([^\]\r\n]+)\]\((?:<?(?:[a-z][a-z0-9+.-]*:\/\/|https?:|www\.)[^\s<>)"']*>?|\[link\])(?:\s+"[^"\r\n]*")?\)/gi;
 const TITLE_RULES: ReadonlyArray<[pattern: RegExp, replace: (match: string) => string]> = [
   // The word after "Bearer" (or "Bearer:", "Bearer="), on the same line, including one the guard already turned into
   // "[link]". Case-sensitive, so a "ring bearer" keeps its word.
@@ -48,7 +49,7 @@ const TITLE_RULES: ReadonlyArray<[pattern: RegExp, replace: (match: string) => s
  */
 export function shownTitle(title: string, courier = false): string {
   const visible = title.replace(INVISIBLE, "").normalize("NFKC").replace(LINE_BREAK, "\n");
-  const guarded = redactSecrets(visible).replaceAll(REDACTED, TITLE_LINK);
+  const guarded = redactSecrets(visible).replaceAll(REDACTED, TITLE_LINK).replace(MARKDOWN_TITLE_LINK, "$1");
   const redacted = TITLE_RULES.reduce((text, [pattern, replace]) => text.replace(pattern, replace), guarded);
   if (!courier) return redacted;
   const line = redacted.split("\n").map((part) => part.replace(/\s+/g, " ").trim()).find(Boolean) ?? "";

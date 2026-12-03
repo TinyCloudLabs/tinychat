@@ -29,6 +29,81 @@ function source(): HomeFeedSource {
   } as unknown as HomeFeedSource;
 }
 
+const BRIEF_MARKDOWN = [
+  "## Background",
+  "",
+  "Review round `landing-teleport-r4` covers the 27-second Teleport animation and three landing-page tabs. Check the [interactive preview](https://explorer.tinycloud.xyz/review) before choosing.",
+  "",
+  "## Options & trade-offs",
+  "",
+  "- **Answer the round myself:** opens the review page so you can leave per-question notes.",
+  "- **Ship it for review:** moves the change onto `main` for PR review without deploying live.",
+  "- **Wait for now:** leaves the watcher running and keeps the branch on the agent's machine.",
+  "",
+  "## Verification",
+  "",
+  "All unit, lint and Playwright checks passed across desktop and phone viewports.",
+].join("\n");
+
+function briefAndLinksSource(): HomeFeedSource {
+  const createdAt = new Date(Date.parse("2026-10-29T12:00:00.000Z") - 15 * 60_000).toISOString();
+  const teleport: HomeFeedEntry = {
+    source: {
+      sourceId: "rocinante",
+      agentDid: "did:key:lab-nimbus",
+      label: "Nimbus",
+      output: { spaceId: "owner", database: "xyz.tinycloud.tinychat/feed/feed_output_rocinante" },
+      responses: { spaceId: "owner", database: "xyz.tinycloud.tinychat/feed/feed_responses_rocinante" },
+    },
+    state: {
+      card: {
+        cardId: "teleport-brief-card",
+        revision: 1,
+        issuanceId: "issuance-teleport-1",
+        kind: "ask",
+        needsResponse: true,
+        title: "Ready to answer the Teleport review round?",
+        body: [
+          "- Do: Calls today. Briefs: [Veer](https://reports.synthetic-example.ts.net/brief-veer.html) · [cyber.Fund](https://reports.synthetic-example.ts.net/brief-cyberfund.html)",
+          "- Do: Put Drive at explorer.tinycloud.xyz once ready.",
+        ].join("\n"),
+        urgency: 2,
+        createdAt,
+        choices: [
+          { id: "self", label: "Answer the round myself" },
+          { id: "ship", label: "Ship it for review" },
+          { id: "wait", label: "Wait for now" },
+        ],
+        payload: {
+          type: "review",
+          priority: 1,
+          summary: "Do: Calls today. Briefs: [Veer](https://reports.synthetic-example.ts.net/brief-veer.html) · [cyber.Fund](https://reports.synthetic-example.ts.net/brief-cyberfund.html)",
+          brief: {
+            title: "Ready to answer the Teleport review round?",
+            markdown: BRIEF_MARKDOWN,
+          },
+        },
+      },
+      response: null,
+      acknowledgement: null,
+      outcome: null,
+    },
+    view: { sourceId: "rocinante", cardId: "teleport-brief-card", revision: 1, issuanceId: "issuance-teleport-1" },
+  };
+  const quiet = async () => {};
+  return {
+    async load() {
+      return structuredClone({ entries: [teleport], historicalEntries: [], settings: { defaultSelector: "needs-action" as const } });
+    },
+    async saveResponse(_entry, response) { return { ...response, sequence: 1 }; },
+    markSeen: quiet,
+    snooze: quiet,
+    setDefaultSelector: quiet,
+    subscribe() { return () => {}; },
+  };
+}
+
 export const homeFeedDetailsScreens: HarnessScreen[] = [
   { id: "home-feed-details", group: "homeFeedDetails", layout: "document", interactive: true, render: () => <FeedViewEntries realEntries={[]} source={source()} /> },
+  { id: "home-feed-brief-links", group: "homeFeedDetails", layout: "document", interactive: true, render: () => <FeedViewEntries realEntries={[]} source={briefAndLinksSource()} /> },
 ];
