@@ -32,20 +32,25 @@ export function FloatingHeader({ scrollRef, children, className, inert }: { scro
     let last = scroller.scrollTop;
     // Distance travelled in the current direction; it resets whenever the direction flips.
     let travel = 0;
-    const onScroll = () => {
+    let headerHeight = headerRef.current?.offsetHeight ?? 0;
+    const measureHeader = () => {
+      const header = headerRef.current;
+      headerHeight = header?.offsetHeight ?? 0;
+      const keep = header?.querySelector<HTMLElement>("[data-float-keep]");
+      setKeepAt(keep ? Math.max(0, keep.offsetTop - 8) : 0);
+      const pin = header?.querySelector<HTMLElement>("[data-float-pin]");
+      setPinAt(pin ? Math.max(0, pin.offsetTop - 3) : 0);
+    };
+    const updateScroll = () => {
       const top = scroller.scrollTop;
       const delta = top - last;
       last = top;
       setScrolled(top > 0);
       const spot = spotRef.current;
       setStuck(!!spot && spot.getBoundingClientRect().top < scroller.getBoundingClientRect().top - 1);
-      const keep = headerRef.current?.querySelector<HTMLElement>("[data-float-keep]");
-      setKeepAt(keep ? Math.max(0, keep.offsetTop - 8) : 0);
-      const pin = headerRef.current?.querySelector<HTMLElement>("[data-float-pin]");
-      setPinAt(pin ? Math.max(0, pin.offsetTop - 3) : 0);
       // Near the top there's room for the header without covering anything, so it always shows. This also covers
       // iOS rubber-banding, where scrollTop briefly goes negative.
-      if (top < (headerRef.current?.offsetHeight ?? 0)) {
+      if (top < headerHeight) {
         travel = 0;
         setHiddenByScroll(false);
         return;
@@ -55,9 +60,26 @@ export function FloatingHeader({ scrollRef, children, className, inert }: { scro
       if (travel > THRESHOLD_PX) setHiddenByScroll(true);
       else if (travel < -THRESHOLD_PX) setHiddenByScroll(false);
     };
-    onScroll();
+    let rafId: number | null = null;
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        updateScroll();
+      });
+    };
+    measureHeader();
+    updateScroll();
+    const resizeObserver = typeof ResizeObserver !== "undefined" && headerRef.current
+      ? new ResizeObserver(measureHeader)
+      : null;
+    if (resizeObserver && headerRef.current) resizeObserver.observe(headerRef.current);
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    return () => scroller.removeEventListener("scroll", onScroll);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      scroller.removeEventListener("scroll", onScroll);
+    };
   }, [scrollRef]);
 
   // Someone tabbing into the header must be able to see what they're on, so keyboard focus inside always shows it.

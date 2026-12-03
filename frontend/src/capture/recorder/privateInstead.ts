@@ -5,6 +5,7 @@ import { deviceName } from "@/lib/platform";
 // phone's own record of the note says that job has ended, so the two never both transcribe it.
 import { VoiceNotes } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { cancelOnDeviceNote } from "@/lib/voiceNotes/onDeviceSttStore";
+import { pendingStore } from "@/lib/voiceNotes/recorderSaves";
 import { privateRefusal, type PrivateAudioSource, type PrivateEligibilityRefusal, type VoiceNoteTranscriptionProps } from "./transcriptionProps";
 import { formatExactDuration } from "@/capture/library/formatters";
 import { PRIVATE_DURATION_MARGIN_SECONDS, type PrivateStartRefusal, type TranscriptionAdmissionRefusal } from "@/lib/voiceNotes/voiceNoteTranscription";
@@ -50,16 +51,16 @@ export interface StopWait {
   sleep: (ms: number) => Promise<void>;
 }
 
-const DEFAULT_WAIT: StopWait = { intervalMs: 250, timeoutMs: 20_000, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
+export const DEFAULT_STOP_WAIT: StopWait = { intervalMs: 250, timeoutMs: 20_000, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
 
 const FINISHED = `This note finished transcribing on ${deviceName()} just now.`;
 
-async function readOnDeviceState(noteId: string): Promise<{ state: string | undefined } | { failure: string }> {
+export async function readOnDeviceState(noteId: string): Promise<{ state: string | undefined; found: boolean } | { failure: string }> {
   try {
     const { recordings } = await VoiceNotes.listPending();
     const recording = recordings.find((candidate) => candidate.id === noteId);
-    if (!recording) return { failure: `Could not confirm the on-device transcription stopped: the note was not found on ${deviceName()}.` };
-    return { state: recording.stt?.state };
+    if (!recording) return { state: undefined, found: false };
+    return { state: recording.stt?.state, found: true };
   } catch (caught) {
     console.error("[OnDeviceStt] reading the note around cancel failed", noteId, caught);
     return { failure: `Could not confirm the on-device transcription stopped: ${readableError(caught)}` };
@@ -72,13 +73,14 @@ async function readOnDeviceState(noteId: string): Promise<{ state: string | unde
  * stopped, but a cancel that arrives after the worker finished can overwrite `done` with
  * `cancelled`, so a stopped note is only handed over when it has no transcript.
  */
-async function waitForOnDeviceToEnd(noteId: string, wait: StopWait): Promise<string | null> {
+export async function waitForOnDeviceToEnd(noteId: string, wait: StopWait): Promise<string | null> {
   const deadline = Date.now() + wait.timeoutMs;
   for (;;) {
     const read = await readOnDeviceState(noteId);
     if ("failure" in read) return read.failure;
+    if (!read.found) return `Could not confirm the on-device transcription stopped: the note was not found on ${deviceName()}.`;
     if (read.state === "done") return FINISHED;
-    if (read.state === "cancelled" || read.state === "failed") {
+    if (read.state === "cancelled" || read.state === "failed" || read.state === undefined) {
       try {
         const { transcript } = await VoiceNotes.getTranscript({ id: noteId });
         return transcript ? FINISHED : null;
@@ -96,7 +98,7 @@ export async function switchToPrivate(
   transcription: VoiceNoteTranscriptionProps,
   noteId: string,
   durationSecs: number | null,
-  wait: StopWait = DEFAULT_WAIT,
+  wait: StopWait = DEFAULT_STOP_WAIT,
   source?: PrivateAudioSource,
   sizeBytes?: number | null,
 ): Promise<string | null> {
@@ -105,11 +107,18 @@ export async function switchToPrivate(
   if (limit?.kind === "duration" || limit?.kind === "bytes" || limit?.kind === "browser-wav-too-large") return privateRefusalCopy(limit);
   const before = await readOnDeviceState(noteId);
   if ("failure" in before) return before.failure;
+  if (!before.found) return `Could not confirm the on-device transcription stopped: the note was not found on ${deviceName()}.`;
   if (before.state === "done") return FINISHED;
   const failure = await cancelOnDeviceNote(noteId);
   if (failure !== null) return failure;
   const unconfirmed = await waitForOnDeviceToEnd(noteId, wait);
   if (unconfirmed !== null) return unconfirmed;
+  if (VoiceNotes.setNoteOptions) {
+    try {
+      await VoiceNotes.setNoteOptions({ id: noteId, transcriber: "private-cloud" });
+      pendingStore.recordRowCreated();
+    } catch { /* Best-effort sidecar update. */ }
+  }
   const refusal = transcription.onTranscribePrivately(noteId, durationSecs, sizeBytes ?? source?.sizeBytes);
   return refusal ? privateRefusalCopy(refusal) : null;
 }

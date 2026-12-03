@@ -1,4 +1,4 @@
-import OpenKey from "@openkey/sdk";
+import OpenKey, { type AuthResult } from "@openkey/sdk";
 import type { Config as TinyCloudWebSdkConfig } from "@tinycloud/web-sdk";
 
 // ── Configuration ────────────────────────────────────────────────────
@@ -15,6 +15,8 @@ export interface ConnectWalletConfig {
 export interface ConnectWalletResult {
   address: string;
   keyId: string;
+  /** OpenKey's key type: a `MANAGED` key signs in OpenKey's own approval screen; an `EXTERNAL` key signs in the linked wallet. */
+  keyType: AuthResult["keyType"];
   openkey: OpenKey;
   web3Provider: EIP1193Provider;
 }
@@ -22,6 +24,7 @@ export interface ConnectWalletResult {
 // ── EIP-1193 Provider ────────────────────────────────────────────────
 
 export interface EIP1193Provider {
+  readonly isOpenKey?: boolean;
   on(event: string, listener: (...args: any[]) => void): void;
   removeListener(event: string, listener: (...args: any[]) => void): void;
   request(args: { method: string; params?: any[] }): Promise<any>;
@@ -29,9 +32,11 @@ export interface EIP1193Provider {
 
 /**
  * EIP-1193 compatible provider that routes signing to OpenKey.
- * TinyCloudWeb treats this like any browser wallet.
+ * Tagged with `isOpenKey = true` so `@tinycloud/web-sdk` recognizes it even without `config.openkey`.
  */
 class OpenKeyEIP1193Provider implements EIP1193Provider {
+  readonly isOpenKey = true;
+
   constructor(
     private openkey: OpenKey,
     private address: string,
@@ -141,6 +146,7 @@ export async function connectWallet(config?: ConnectWalletConfig): Promise<Conne
   return {
     address: authResult.address,
     keyId: authResult.keyId,
+    keyType: authResult.keyType,
     openkey,
     web3Provider: eip1193,
   };

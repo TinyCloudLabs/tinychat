@@ -16,6 +16,7 @@
 		E0A1C0DE0000000000000201 /* OnDeviceSttPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000000202 /* OnDeviceSttPlugin.swift */; };
 		E0A1C0DE0000000000000203 /* ExoStt in Frameworks */ = {isa = PBXBuildFile; productRef = E0A1C0DE0000000000000204 /* ExoStt */; };
 		E0A1C0DE0000000000002861 /* ReplicaStorePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000002862 /* ReplicaStorePlugin.swift */; };
+		E0A1C0DE0000000000002871 /* NetworkConditionsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000002872 /* NetworkConditionsPlugin.swift */; };
 		E0A1C0DE0000000000002863 /* ReplicaStore in Frameworks */ = {isa = PBXBuildFile; productRef = E0A1C0DE0000000000002864 /* ReplicaStore */; };
 		50379B232058CBB4000EE86E /* capacitor.config.json in Resources */ = {isa = PBXBuildFile; fileRef = 50379B222058CBB4000EE86E /* capacitor.config.json */; };
 		504EC3081FED79650016851F /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504EC3071FED79650016851F /* AppDelegate.swift */; };
@@ -35,6 +36,7 @@
 		E0A1C0DE0000000000000F02 /* WebViewRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000000F01 /* WebViewRecovery.swift */; };
 		E0A1C0DE0000000000003678 /* FrameProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000003677 /* FrameProbe.swift */; };
 		E0A1C0DE0000000000001002 /* AppLockPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000001001 /* AppLockPlugin.swift */; };
+		E0A1C0DE0000000000003717 /* ScreenshotReportPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000003716 /* ScreenshotReportPlugin.swift */; };
 		E0A1C0DE0000000000001004 /* AudioDiagnosticsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000001003 /* AudioDiagnosticsPlugin.swift */; };
 		E0A1C0DE0000000000000006 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000000005 /* PrivacyInfo.xcprivacy */; };
 		E0A1C0DE0000000000000008 /* HealthPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0A1C0DE0000000000000007 /* HealthPlugin.swift */; };
@@ -90,11 +92,13 @@
 		E0A1C0DE0000000000000024 /* CaptureLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureLiveActivity.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000000202 /* OnDeviceSttPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceSttPlugin.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000002862 /* ReplicaStorePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplicaStorePlugin.swift; sourceTree = "<group>"; };
+		E0A1C0DE0000000000002872 /* NetworkConditionsPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkConditionsPlugin.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000000003 /* ExoBridgeViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExoBridgeViewController.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000000301 /* ExoDevLogPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExoDevLogPlugin.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000000F01 /* WebViewRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewRecovery.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000003677 /* FrameProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameProbe.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000001001 /* AppLockPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLockPlugin.swift; sourceTree = "<group>"; };
+		E0A1C0DE0000000000003716 /* ScreenshotReportPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotReportPlugin.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000001003 /* AudioDiagnosticsPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDiagnosticsPlugin.swift; sourceTree = "<group>"; };
 		E0A1C0DE0000000000000005 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		E0A1C0DE0000000000000007 /* HealthPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthPlugin.swift; sourceTree = "<group>"; };
@@ -157,12 +161,14 @@
 				E0A1C0DE0000000000000F01 /* WebViewRecovery.swift */,
 				E0A1C0DE0000000000003677 /* FrameProbe.swift */,
 				E0A1C0DE0000000000001001 /* AppLockPlugin.swift */,
+				E0A1C0DE0000000000003716 /* ScreenshotReportPlugin.swift */,
 				E0A1C0DE0000000000001003 /* AudioDiagnosticsPlugin.swift */,
 				E0A1C0DE0000000000000001 /* VoiceNotesPlugin.swift */,
 				E0A1C0DE0000000000000022 /* AppLifecycleHooks.swift */,
 				E0A1C0DE0000000000000024 /* CaptureLiveActivity.swift */,
 				E0A1C0DE0000000000000202 /* OnDeviceSttPlugin.swift */,
 				E0A1C0DE0000000000002862 /* ReplicaStorePlugin.swift */,
+				E0A1C0DE0000000000002872 /* NetworkConditionsPlugin.swift */,
 				E0A1C0DE0000000000000007 /* HealthPlugin.swift */,
 				E0A1C0DE0000000000000010 /* LocationRecorder.swift */,
 				E0A1C0DE0000000000000012 /* LocationPlugin.swift */,
@@ -363,12 +369,14 @@
 				E0A1C0DE0000000000000F02 /* WebViewRecovery.swift in Sources */,
 				E0A1C0DE0000000000003678 /* FrameProbe.swift in Sources */,
 				E0A1C0DE0000000000001002 /* AppLockPlugin.swift in Sources */,
+				E0A1C0DE0000000000003717 /* ScreenshotReportPlugin.swift in Sources */,
 				E0A1C0DE0000000000001004 /* AudioDiagnosticsPlugin.swift in Sources */,
 				E0A1C0DE0000000000000002 /* VoiceNotesPlugin.swift in Sources */,
 				E0A1C0DE0000000000000023 /* AppLifecycleHooks.swift in Sources */,
 				E0A1C0DE0000000000000025 /* CaptureLiveActivity.swift in Sources */,
 				E0A1C0DE0000000000000201 /* OnDeviceSttPlugin.swift in Sources */,
 				E0A1C0DE0000000000002861 /* ReplicaStorePlugin.swift in Sources */,
+				E0A1C0DE0000000000002871 /* NetworkConditionsPlugin.swift in Sources */,
 				E0A1C0DE0000000000000008 /* HealthPlugin.swift in Sources */,
 				E0A1C0DE0000000000000011 /* LocationRecorder.swift in Sources */,
 				E0A1C0DE0000000000000013 /* LocationPlugin.swift in Sources */,
