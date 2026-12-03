@@ -312,6 +312,9 @@ export function buildNotePipelineInput(facts: NotePipelineFacts): NotePipelineIn
   // The ledger's own record that the transcript reached the space is durable evidence too (a receipt has no library row read).
   const ledgerOutcome = facts.native?.transcriptSync?.state === "saved" ? facts.native.transcriptOutcome ?? "none" : "none";
   const outcome = rowOutcome !== "none" ? rowOutcome : ledgerOutcome;
+  const marker = facts.rowMetadata?.transcription_recovery_state;
+  const recoveryState = marker === "deferred" ? "needs_attention" : marker;
+  const storedAudio = rowHasCommittedAudio(facts.rowMetadata);
   const localNoteError = facts.localNoteError ?? null;
   const hasNotesOrMoments = localNoteError !== null || facts.localNote?.hasContent === true || typeof facts.rowMetadata?.note_kv_key === "string";
   const transcriptProvider = facts.native?.transcriber === "assemblyai" ? "powerful" : facts.native?.transcriber === "private-cloud" ? "private" : providerFromMetadata(facts.rowMetadata);
@@ -345,6 +348,8 @@ export function buildNotePipelineInput(facts: NotePipelineFacts): NotePipelineIn
       inSpace: outcome === "none" ? null : outcome,
       ...(persistedState === undefined ? {} : { persistedState }),
       ...(errorCode === undefined ? {} : { errorCode }),
+      ...(storedAudio ? { storedAudio: true } : {}),
+      ...(recoveryState === "needs_attention" || recoveryState === "active" ? { recoveryState } : {}),
       onDevice: route === "on-device" ? onDeviceInput(facts) : null,
       cloud: route === "private-cloud" ? facts.cloudJob : null,
       // Jobs are written the moment a saved note is handed over, after the check: no job and no check pending is no hand-over.
@@ -363,6 +368,9 @@ export function buildNotePipelineInput(facts: NotePipelineFacts): NotePipelineIn
 /** What the transcript step's "Try again" means right now: write the transcript again, fetch the model, or transcribe again. */
 export function transcriptRetryTarget(input: NotePipelineInput): "reread" | "private-cloud" | "record" | "sync" | "model" | "note" {
   if (input.transcript.readError != null && input.transcript.inSpace === null) return "reread";
+  if (input.transcript.recoveryState === "needs_attention" && input.transcript.storedAudio === true
+    && (input.transcript.persistedState === "pending" || input.transcript.persistedState === "failed"))
+    return "private-cloud";
   if (input.route === "private-cloud") return "private-cloud";
   const od = input.transcript.onDevice;
   if (od?.sync?.state === "unrecorded") return "record";
@@ -456,7 +464,7 @@ export async function runPipelineAction(kind: PipelineActionKind, env: PipelineA
                 return null;
               case "private-cloud": {
                 if (!env.transcription) return "Private transcription isn't available here.";
-                if (env.input.transcriptProvider === "powerful") {
+                if (env.input.transcriptProvider === "powerful" && env.input.transcript.recoveryState !== "needs_attention") {
                   env.transcription.onTranscribe(env.id);
                   return null;
                 }
