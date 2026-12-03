@@ -389,6 +389,8 @@ export interface PipelineActionEnv {
   transcription: VoiceNoteTranscriptionProps | undefined;
   /** The transcription props as they are now, after an action ran (`transcription` is as they were when it began). */
   latestTranscription: () => VoiceNoteTranscriptionProps | undefined;
+  /** Durable space claim for a saved-audio transcription attempt. */
+  recoveryAttemptId?: string | null;
   /** The saved note's duration and recorded source, used to re-run Private admission on Retry. */
   durationSecs?: number | null;
   privateAudioSource?: PrivateAudioSource;
@@ -458,6 +460,11 @@ export async function runPipelineAction(kind: PipelineActionKind, env: PipelineA
             await syncRecordingNote(env.tcw, env.id);
             return null;
           case "transcript":
+            if ((env.input.transcript.recoveryState === "needs_attention" || env.recoveryAttemptId != null)
+              && env.input.transcript.storedAudio === true) {
+              if (!env.transcription?.onRetryStoredNote) return "Stored-audio retry is unavailable.";
+              return await env.transcription.onRetryStoredNote(env.id);
+            }
             switch (transcriptRetryTarget(env.input)) {
               case "reread":
                 env.reread();
@@ -1066,6 +1073,8 @@ function useNotePipelinesWithLedger(entries: readonly { id: string; source: Note
       durationSecs: source.durationSecs ?? (captureDurationMs === null ? null : captureDurationMs / 1000)
         ?? (recording === undefined ? null : recording.durationMs / 1000),
       privateAudioSource,
+      recoveryAttemptId: typeof rowMetadata?.transcription_recovery_attempt_id === "string"
+        ? rowMetadata.transcription_recovery_attempt_id : null,
       saveNow: rec.retryPending,
       signIn: rec.signIn,
       reviewConsent: rec.reviewPrivateConsent,

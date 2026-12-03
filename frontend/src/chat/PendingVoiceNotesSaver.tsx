@@ -194,7 +194,9 @@ export function PendingVoiceNotesSaver({
       void recheckVoiceNoteAvailabilityAutomatically(transcriber, isAccountCurrent);
       void transcriber.check({ current: isAccountCurrent, automatic: true }).then(async () => {
         if (disposed || !isAccountCurrent()) return;
-        await recoverStaleVoiceNotes(tcw, createVoiceNoteRecoverySession(tcw, backendUrl, sessionStore, transcriber));
+        await recoverStaleVoiceNotes(tcw,
+          createVoiceNoteRecoverySession(tcw, backendUrl, sessionStore, transcriber),
+          Date.now(), () => !disposed && isAccountCurrent() && (pipeline.isAccepting?.() ?? true));
       }).catch((error: unknown) => logVoiceNoteError("Checking stored voice notes failed", error));
     }
     void foreground();
