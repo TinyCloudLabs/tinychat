@@ -6,7 +6,7 @@
 // dark mode follows.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, TriangleAlertIcon } from "lucide-react";
-import { snoozePresets } from "@tinyboilerplate/core/feed/sitrep";
+import { findSecrets, snoozePresets } from "@tinyboilerplate/core/feed/sitrep";
 import { safeUrl } from "./feedData";
 import { CardWaitContext } from "./cardWait";
 import { FeedLink } from "./FeedLink";
@@ -111,20 +111,37 @@ export function OptionButtons({ options: given, suggested: recommended, saving, 
   </div>;
 }
 
-const INLINE_LINK = /\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()"'\]]+[^\s<>()"'\].,;:!?])/g;
+const INLINE_LINK = new RegExp(
+  [
+    String.raw`\[(?<mdLabel>[^\]\r\n]+)\]\((?:<(?<mdAngleHref>[^\s<>]+)>|(?<mdHref>[^\s<>()"']+(?:\([^\s<>()"']*\)[^\s<>()"']*)*))(?:\s+"[^"\r\n]*")?\)`,
+    String.raw`(?<url>https?:\/\/(?:[^\s<>()"'\]]*\([^\s<>()"'\]]*\))+[^\s<>()"'\].,;:!?]*|https?:\/\/[^\s<>()"'\]]+[^\s<>()"'\].,;:!?])`,
+    String.raw`(?<host>(?<![\w@:/.-])(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*tinycloud\.(?:xyz|one|chat|host)|(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+ts\.net)(?:\/(?:[^\s<>()"'\]]*\([^\s<>()"'\]]*\)|[^\s<>()"'\]]+)*[^\s<>()"'\].,;:!?])?(?![\w-]))`,
+  ].join("|"),
+  "g",
+);
+
 function inline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
   let last = 0;
   for (const match of text.matchAll(INLINE_LINK)) {
-    const href = match[2] ?? match[3]!;
+    const groups = match.groups ?? {};
+    const rawHref = groups.mdAngleHref ?? groups.mdHref ?? groups.url ?? (groups.host ? `https://${groups.host}` : "");
+    const label = groups.mdLabel?.trim() || groups.host || rawHref;
+    const valid = safeUrl(rawHref) && findSecrets(rawHref).length === 0;
+    if (!valid && !groups.mdLabel) continue;
     if (match.index > last) parts.push(text.slice(last, match.index));
-    parts.push(safeUrl(href)
-      ? <FeedLink key={match.index} href={href} className="break-words underline underline-offset-[3px]">{match[1] ?? href}</FeedLink>
-      : match[1] ?? href);
+    parts.push(valid
+      ? <FeedLink key={match.index} href={rawHref} className="break-words underline underline-offset-[3px]">{label}</FeedLink>
+      : label);
     last = match.index + match[0].length;
   }
   if (last < text.length) parts.push(text.slice(last));
   return parts;
+}
+
+/** Inline card prose with safe clickable Markdown, http(s), and TinyCloud/tailnet links. */
+export function InlineText({ text }: { text: string }) {
+  return <>{inline(text)}</>;
 }
 const LIST_ITEM = /^\s*[-*•]\s+/;
 /**
