@@ -11,6 +11,8 @@ mod recorder;
 mod call_names;
 #[cfg(feature = "transcription")]
 mod call_prompt;
+#[cfg(feature = "transcription")]
+mod channel_diarizer;
 #[cfg(debug_assertions)]
 mod dev_log;
 mod google_oauth;
@@ -141,6 +143,7 @@ pub fn run() {
             recorder::files::recorder_whisper_cleanup_stages,
             local::recorder_whisper_start,
             local::recorder_local_stt_start,
+            channel_diarizer::recorder_diarize_channel,
             recorder::files::delete_audio_file,
             recorder::engine::recorder_start,
             recorder::engine::recorder_pause,
@@ -208,6 +211,7 @@ pub fn run() {
             recorder::files::recorder_whisper_cleanup_stages,
             local::recorder_whisper_start,
             local::recorder_local_stt_start,
+            channel_diarizer::recorder_diarize_channel,
             recorder::files::delete_audio_file,
             recorder::engine::recorder_start,
             recorder::engine::recorder_pause,
