@@ -1,7 +1,7 @@
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { buildPtxUploadOrigin, createPrivateCloudApi, PrivateCloudError } from "@/lib/privateCloud";
-import { captureAccountContext, isAccountContextCurrent } from "./accountContext";
+import { captureAccountContext, isAccountContextCurrent, isAccountWorkAllowed } from "./accountContext";
 import { createHeldResultStore } from "./heldResults";
 import { createVoiceNoteCloudForBuild, localStorageVoiceNotePendingStore,
   transcribeVoiceNote, voiceNoteErrorCode, type PendingVoiceNoteJob, type VoiceNotePendingStore,
@@ -13,8 +13,13 @@ import { loadVoiceNoteAudio } from "./voiceNoteStore";
 function claimedPending(sourceId: string, attemptId: string, transcriptionId: string | null): VoiceNotePendingStore {
   let pending: PendingVoiceNoteJob | null = { attemptId, transcriptionId };
   return {
+    allowKeyRotation: false,
     read: (id) => id === sourceId ? pending : null,
-    write: (id, value) => { if (id === sourceId) pending = value; },
+    write: (id, value) => {
+      if (id !== sourceId) return;
+      if (value.attemptId !== attemptId) throw new PrivateCloudError("idempotency_conflict", "The durable recovery claim has a different key");
+      pending = value;
+    },
     clear: (id) => { if (id === sourceId) pending = null; },
     sourceIds: () => pending ? [sourceId] : [],
   };
@@ -23,6 +28,7 @@ function claimedPending(sourceId: string, attemptId: string, transcriptionId: st
 /** Per-owner session adapter. An unknown PTX result never authorizes a second create. */
 export function createVoiceNoteRecoverySession(tcw: TinyCloudWeb, backendUrl: string,
   sessionStore: SessionStore, transcriber: VoiceNoteTranscriber): VoiceNoteRecoverySession {
+  const account = captureAccountContext(tcw);
   const api = createPrivateCloudApi(backendUrl, { sessionStore });
   const local = localStorageVoiceNotePendingStore(tcw.did);
   const held = createHeldResultStore(tcw.did);
@@ -44,9 +50,10 @@ export function createVoiceNoteRecoverySession(tcw: TinyCloudWeb, backendUrl: st
         throw error;
       }
     },
-    async run(sourceId, attemptId, jobId) {
-      const account = captureAccountContext(tcw);
-      if (!isAccountContextCurrent(account, tcw)) return "unknown";
+    async run(sourceId, attemptId, jobId, current, explicit) {
+      const allowed = () => isAccountContextCurrent(account, tcw) && isAccountWorkAllowed(tcw)
+        && (current?.() ?? true) && transcriber.snapshot().consented;
+      if (!allowed()) return "unknown";
       const capabilities = transcriber.snapshot().capabilities;
       if (!capabilities || !transcriber.snapshot().consented) return "busy";
       const cloud = createVoiceNoteCloudForBuild(backendUrl, sessionStore, tcw.did,
@@ -58,10 +65,12 @@ export function createVoiceNoteRecoverySession(tcw: TinyCloudWeb, backendUrl: st
           ? await loadVoiceNoteAudio(tcw, sourceId, { maxBytes: capabilities.max_bytes })
           : null;
         if (stored !== null && !stored.ok) return "failed";
+        if (!allowed()) return "unknown";
         await transcribeVoiceNote({ tcw, cloud, held, capabilities, sourceId,
           ...(stored?.ok ? { audio: stored.data } : {}),
-          account: { did: tcw.did, generation: account.generation },
-          allowed: () => isAccountContextCurrent(account, tcw) && transcriber.snapshot().consented,
+          ...(explicit ? { explicit: true } : {}),
+          account: { did: account.did, generation: account.generation },
+          allowed,
           report: () => {} });
         return "done";
       } catch (error) {

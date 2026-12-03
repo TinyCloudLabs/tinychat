@@ -29,6 +29,9 @@ export const PRIVATE_CLOUD_PENDING_KEY = "exo.transcriber.privateCloudPending";
 
 export const PRIVATE_CLOUD_BASE_PATH = "/api/transcriber/private-cloud";
 
+/** Largest inventory page accepted by the private cloud transcription list route. */
+export const RECOVERY_JOB_LIST_LIMIT = 50;
+
 export type PrivateCloudJobStatus =
   | "awaiting_upload"
   | "queued"

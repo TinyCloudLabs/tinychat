@@ -266,6 +266,8 @@ export interface PendingVoiceNoteJob {
 export interface VoiceNotePendingStore {
   read(sourceId: string): PendingVoiceNoteJob | null;
   write(sourceId: string, job: PendingVoiceNoteJob): void;
+  /** A space claim cannot be rotated inside this device's pending store. */
+  allowKeyRotation?: boolean;
   clear(sourceId: string, options?: { held?: "verified_commit" | "note_gone" }): void;
   clearExplicitReruns?(): void;
   sourceIds(): string[];
@@ -1254,6 +1256,7 @@ export function createVoiceNoteCloud(deps: VoiceNoteCloudDeps): VoiceNoteCloud {
         // the old key made that still waits for its upload is cancelled first (it holds the slot).
         const code = err instanceof PrivateCloudError ? err.code : null;
         if (fresh > 0 || (code !== "idempotency_conflict" && code !== "transcription_not_found")) throw err;
+        if (pending.allowKeyRotation === false) throw err;
         if (current.transcriptionId !== null) await cancelQuietly(current.transcriptionId);
         guard();
         current = { ...current, attemptId: newId(), transcriptionId: null };
@@ -1287,6 +1290,7 @@ export function createVoiceNoteCloud(deps: VoiceNoteCloudDeps): VoiceNoteCloud {
         current = await readJob(job.transcriptionId, guard);
       } catch (err) {
         if (!(err instanceof PrivateCloudError && err.code === "transcription_not_found")) throw err;
+        if (pending.allowKeyRotation === false) throw err;
         if (job.failure) throw err;
         job = null;
         pending.clear(sourceId);
