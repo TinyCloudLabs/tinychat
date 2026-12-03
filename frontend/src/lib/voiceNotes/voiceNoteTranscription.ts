@@ -505,15 +505,20 @@ export function localStorageVoiceNoteHoldStore(
 /** Keep PTX's speech regions and speaker/channel identity in the saved body. */
 export function voiceNoteSentences(transcript: Pick<PrivateCloudTranscript, "segments" | "diarized" | "speakers" | "channels">): FirefliesSentence[] {
   const speakerNames = new Map(transcript.speakers?.map((speaker) => [speaker.id, speaker.name]));
+  const labelFor = (id: string) => speakerNames.get(id) ?? (id.match(/^speaker_(\d+)$/) ? `Speaker ${Number(id.slice(8)) + 1}` : id);
   const segments = transcript.segments
-    .map((seg) => ({ start: seg.start, end: seg.end, text: typeof seg.text === "string" ? seg.text.trim() : "",
-      channel: seg.channel === 0 || seg.channel === 1 ? seg.channel as 0 | 1 : undefined,
-      speakerId: transcript.diarized ? seg.speaker_id ?? null : null,
-      speaker: transcript.channels === 2 ? (seg.channel === 0 ? "Me" : "Them")
-        : transcript.diarized && seg.speaker_id
-        ? speakerNames.get(seg.speaker_id) ?? (seg.speaker_id.match(/^speaker_(\d+)$/)
-          ? `Speaker ${Number(seg.speaker_id.slice(8)) + 1}` : seg.speaker_id)
-        : null }))
+    .map((seg) => {
+      const stereoDiarizedRemote = transcript.channels === 2 && seg.channel === 1 && transcript.diarized && Boolean(seg.speaker_id);
+      const speakerId = transcript.channels === 2
+        ? (stereoDiarizedRemote ? seg.speaker_id ?? null : null)
+        : (transcript.diarized ? seg.speaker_id ?? null : null);
+      const speaker = transcript.channels === 2
+        ? (seg.channel === 0 ? "Me" : stereoDiarizedRemote ? labelFor(seg.speaker_id!) : "Them")
+        : transcript.diarized && seg.speaker_id ? labelFor(seg.speaker_id) : null;
+      return { start: seg.start, end: seg.end, text: typeof seg.text === "string" ? seg.text.trim() : "",
+        channel: seg.channel === 0 || seg.channel === 1 ? seg.channel as 0 | 1 : undefined,
+        speakerId, speaker };
+    })
     .filter((seg) => seg.text.length > 0 && Number.isFinite(seg.start) && Number.isFinite(seg.end))
     .flatMap((seg) => splitLongTimedSegment({ ...seg, timing: "engine" as const }, 30))
     .sort((a, b) => a.start - b.start || (a.channel ?? -1) - (b.channel ?? -1) || a.end - b.end);
@@ -610,7 +615,7 @@ export function prepareVoiceNoteTranscript(transcript: PrivateCloudTranscript, t
       language: transcript.language ?? null,
       transcript_text: sentences.map((s) => s.text).join("\n"),
       transcription_outcome: "transcribed",
-      speaker_labels: transcript.channels === 2 ? "channels" : transcript.diarized ? "diarized" : "single-speaker",
+      speaker_labels: transcript.diarized ? "diarized" : transcript.channels === 2 ? "channels" : "single-speaker",
       ...statsMetadata,
     },
   };
@@ -1365,6 +1370,7 @@ export function createVoiceNoteCloud(deps: VoiceNoteCloudDeps): VoiceNoteCloud {
       channel_mode: channelCount === 2 ? "separate" : "mixed",
       channel_labels: [...(channelCount === 2 ? ME_THEM_CHANNEL_LABELS : VOICE_NOTE_CHANNEL_LABELS)],
       ...(identifySpeakers && channelCount === 1 && capabilities.diarization === true ? { diarize: true } : {}),
+      ...(identifySpeakers && channelCount === 2 && capabilities.stereo_diarization === true ? { diarize_channel: 1 as const } : {}),
     };
     const revalidate = () => {
       const latest = privateCloudLimits(currentCapabilities());
@@ -1898,7 +1904,10 @@ export async function transcribeVoiceNote(args: {
     ...statsMetadata,
     transcription_stats_missing: statsMissing ? true : null,
   };
-  const prepared = prepareVoiceNoteTranscript(transcript, transcribedAt(), rev, commitStatsMetadata);
+  let prepared = prepareVoiceNoteTranscript(transcript, transcribedAt(), rev, commitStatsMetadata);
+  if (transcript.channels === 2 && prepared.sentences.length > 0) {
+    prepared = await (await import("./channelDiarization")).finalizeStereoPrivateTranscript(sourceId, prepared);
+  }
   try {
     await commitPrepared(prepared, transcriptionId);
   } catch (err) {

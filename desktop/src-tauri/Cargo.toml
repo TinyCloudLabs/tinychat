@@ -26,6 +26,8 @@ call-names = { path = "../call-names" }
 # Offer to record when a call starts: the call-app table, the prompt's state machine and its
 # watcher (src/call_prompt.rs).
 call-prompt = { path = "../call-prompt" }
+# On-device pyannote Community-1 CoreML channel diarizer (src/channel_diarizer.rs).
+channel-diarizer = { path = "../channel-diarizer", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
@@ -199,6 +201,7 @@ transcription = [
     "dep:audio-actual",
     "dep:cpal",
     "dep:anlg-mp3",
+    "dep:channel-diarizer",
     "dep:exo-local-transcription",
     "dep:hound",
     "dep:tauri-plugin-settings",
