@@ -1,5 +1,29 @@
 # @tinychat/backend
 
+## 0.14.16
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.14.16-beta.0
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.14.15
+
+### Patch Changes
+
+- 1da5679: Bump `ws` override from `8.20.1` to `8.23.0` to resolve `CVE-2026-140009`.
+
+## 0.14.15-beta.0
+
+### Patch Changes
+
+- 1da5679: Bump `ws` override from `8.20.1` to `8.23.0` to resolve `CVE-2026-140009`.
+
 ## 0.14.14
 
 ### Patch Changes

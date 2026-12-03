@@ -24,7 +24,7 @@ import type { MeetingMetadataRead, TranscriptRead } from "@/lib/connectors/meeti
 import { UPLOAD_MEETING_SOURCE } from "@/lib/audioUpload";
 import { captureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import type { NotePipeline, PipelineRoute } from "@/lib/voiceNotes/notePipeline";
-import type { NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
+import { rowHasCommittedAudio, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
 import type { AppPlatform } from "@/lib/platform";
 import { activityForNote, deviceName, noteStatus } from "../activity/activitySelector";
 import type { LocalTranscript, TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
@@ -180,6 +180,7 @@ export function VoiceNoteTranscriptionStatus(props: {
   privateAudioSource?: PrivateAudioSource;
   provider?: "private" | "powerful" | "unknown";
   hasCommittedTranscript?: boolean;
+  recoveryNeeded?: boolean;
 }) {
   const { item, transcription, privateAudioSource } = props;
   const provider = props.provider ?? "private";
@@ -215,6 +216,14 @@ export function VoiceNoteTranscriptionStatus(props: {
       <div className="flex flex-col gap-2" data-testid="voice-note-transcription-held">
         <p role="status" className="min-w-0 text-callout text-muted-foreground">{job.message}</p>
         <TranscribeAction noteId={item.sourceId} transcription={transcription} durationSecs={item.durationSecs} privateAudioSource={privateAudioSource} />
+      </div>
+    );
+  }
+  if (props.recoveryNeeded && (props.outcome === "pending" || props.outcome === "failed")) {
+    return (
+      <div className="flex flex-col gap-2" data-testid="voice-note-transcription-recovery">
+        <p role="alert" className="min-w-0 text-callout text-destructive">Not transcribed</p>
+        <TranscribeAction noteId={item.sourceId} transcription={transcription} durationSecs={item.durationSecs} privateAudioSource={privateAudioSource} label="Try again" recovery />
       </div>
     );
   }
@@ -369,6 +378,14 @@ function NoTranscript(props: {
   const provider = view?.provider === "powerful" || options?.transcriber === "assemblyai" ? "powerful" : view?.provider === "private" || options?.transcriber === "private-cloud" ? "private" : "unknown";
   const currentMethod = pendingTranscriberId(view, options?.transcriber, provider, outcome);
   const job = props.transcription?.jobs.get(props.item.sourceId);
+  const recoveryNeeded = props.metadata.status === "ok"
+    && (props.metadata.metadata.transcription_recovery_state === "needs_attention"
+      || props.metadata.metadata.transcription_recovery_state === "deferred")
+    && rowHasCommittedAudio(props.metadata.metadata)
+    && (outcome === "pending" || outcome === "failed")
+    && job?.kind !== "active" && job?.kind !== "done"
+    && view?.input?.transcript.onDevice?.stt?.state !== "queued"
+    && view?.input?.transcript.onDevice?.stt?.state !== "running";
   const stepperShown = view !== null && !view.pipeline.done;
   const line = !stepperShown || outcome === "no_speech" ? null : transcriptStepLine(view.pipeline, view.route);
   const switcher = outcome === "no_speech" || job?.kind === "done" ? null : (
@@ -390,8 +407,8 @@ function NoTranscript(props: {
     // A private-cloud note the stepper still waits on (its hand-over is on its way) is spoken for by the stepper; once the
     // stepper skips the transcript step nothing will start one, and the Transcribe action below stands.
     const privateComing = stepperShown && line !== null && view.route === "private-cloud" && job === undefined;
-    const stepperCovers = onPhoneRoute || privateComing || job?.kind === "active" || job?.kind === "failed";
-    const status = stepperCovers ? null : VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript });
+    const stepperCovers = !recoveryNeeded && (onPhoneRoute || privateComing || job?.kind === "active" || job?.kind === "failed");
+    const status = stepperCovers ? null : VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript, recoveryNeeded });
     // "Will appear here" would sit beside a Transcribe action that says it won't unless asked.
     const shownLine = status !== null && line === SAVED_NOTE_COPY.transcriptHere ? null : line;
     return (
@@ -404,7 +421,7 @@ function NoTranscript(props: {
     );
   }
   // A plain function of its props (no hooks), so its "nothing to say" is known here.
-  const status = VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript }) ?? (
+  const status = VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript, recoveryNeeded }) ?? (
     <p className="text-callout text-muted-foreground" data-testid={props.item.onPhone ? "note-transcript-on-phone" : undefined}>
       {props.item.onPhone ? "No transcript yet. It shows here once this note is saved to your space." : "No transcript."}
     </p>
@@ -557,7 +574,7 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
             <RefreshCwIcon aria-hidden /> Try again
           </Button>
         </div>
-      ) : voiceNote && transcribeJob ? (
+      ) : voiceNote && transcribeJob && !(transcribeJob.state === "needs-attention" && metadata?.status === "ok" && metadata.metadata.transcription_recovery_state === "needs_attention") ? (
         <div className="flex flex-col gap-2">
           <TranscriptionStatus job={transcribeJob} durationSecs={item.durationSecs} />
           <PendingTranscriberSwitcher
