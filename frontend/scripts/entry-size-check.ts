@@ -28,7 +28,11 @@ import path from "node:path";
 // rules (draftOf in cardLifecycle.ts) and the draft-first layout sit in the Feed modules the app starts with; the
 // draft's reader (DraftBlock) loads on demand. The remaining 3,176 bytes are headroom; the lazy-loading work that wins
 // them back is TC-4328.
-const ENTRY_CHUNK_BUDGET = 7_673_000;
+// 7,678,000: Feed rules and reason chips (TC-2205) measure 7,674,815 bytes at boot, 1,815 over the 7,673,000 budget.
+// Only the Feed's hooks for them are at boot (reading the owner's rules, the Rules button, the chips' place); the safety
+// floor, the rule records, the suggestion and the Rules list (feedRules, ruleSuggest, RulesPanel) load on demand. The
+// remaining 3,185 bytes are headroom; the lazy-loading work that wins them back is TC-4328.
+const ENTRY_CHUNK_BUDGET = 7_678_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const html = readFileSync(path.join(dist, "index.html"), "utf8");

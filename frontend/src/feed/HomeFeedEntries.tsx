@@ -3,7 +3,7 @@ import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
-import type { FeedResponse, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
+import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView } from "./FeedView";
 import { CARD_TYPES, courierMessage, parseCardType, safeUrl, type FeedCard } from "./feedData";
@@ -22,6 +22,8 @@ import type { BatchItem, BatchResult } from "./BatchApprove";
 import { DECIDE_COPY, decisionsCount, rankDecisions } from "./decideRank";
 import { readDecideView, saveDecideView } from "./feedViewMode";
 import { batchApprovalOf, choiceEdit, draftOf, editedTextProblem, RESOLUTION_WORD, resolutionOf, waitingOnOf } from "./cardLifecycle";
+import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
+import type { FeedRuleRecord } from "./feedRules";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
 import { CompactCard, type Replies } from "./CompactCard";
@@ -74,6 +76,9 @@ const LazyFilterPanel = lazyTab("Filter", () => import("./FilterPanel").then((mo
 const LazyDraftBlock = lazyTab("the draft", () => import("./DraftBlock").then((module) => module.DraftBlock));
 /** Approve several, in a chunk of its own: only a tap on its button needs it. */
 const LazyBatchApprove = lazyTab("Approve several", () => import("./BatchApprove").then((module) => module.BatchApprove));
+/** Every tap teaches (feedRules.ts): the Rules list, a rule suggestion and reason chips, in one chunk loaded once the Feed shows. */
+const LazyRuleCenter = lazyTab("Rules", () => import("./RulesPanel").then((module) => module.RuleCenter));
+const LazyReasonChips = lazyTab("reasons", () => import("./RulesPanel").then((module) => module.ReasonChips));
 /** A post's page, in a chunk of its own: boot never needs it (TC-2882). */
 const LazyPostPage = lazyTab("the post", () => import("./PostPage").then((module) => module.PostPage));
 
@@ -234,6 +239,9 @@ interface FootActions {
   /** "Bring back now" on a snoozed card opened from the Snoozed list. */
   wake?: ReactNode;
 }
+
+/** The reason the owner already gave for this card's answer ("Why: <chip>" in its message header), if any. */
+const reasonSent = (entry: HomeFeedEntry) => entry.responses?.find((response) => response.kind === "message" && response.payloadType === REASON_MESSAGE_TYPE && response.text?.startsWith("Why: "))?.text?.slice(5);
 
 /**
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
@@ -406,6 +414,10 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     {draftFirst?.block}
     {timingLine && !draftFirst && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
+    {/* Why? (optional): one tap tells the agent the reason; skipping it changes nothing (feedRules.ts). */}
+    {!info && saved && !asking && !locked && source.sendMessage && Array.isArray(target.state.card.payload?.reasonChips) && target.state.card.payload.reasonChips.length > 0 && <LazyReasonChips card={target.state.card}
+      {...(saved.choiceId ? { choiceId: saved.choiceId } : {})} {...(reasonSent(target) ? { sent: reasonSent(target)! } : {})}
+      send={async (message, payload) => { onSaved(target, await source.sendMessage!(target, message, payload)); }} />}
     {asking && followup && <p className="text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {entry.source.label} already did.</p>}
     {asking && <AnswerOptions options={(card.choices ?? []).map((option) => choiceEdit(card, option.id) ? { ...option, editable: true } : option)} suggested={recommended}
       {...(editing && choiceEdit(card, editing.choiceId) ? { editor: { choiceId: editing.choiceId, box: <EditAnswerBox label={editing.label} text={editText} maxLength={choiceEdit(card, editing.choiceId)!.maxLength}
@@ -471,6 +483,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     LazyBriefSheet.preload().catch(() => {});
     LazyBatchApprove.preload().catch(() => {});
     LazyDraftBlock.preload().catch(() => {});
+    LazyRuleCenter.preload().catch(() => {});
   }, [feedShown]);
   // The Feed is one stream (Needs you, Updates, Pending, History); the island over it is its map. `section` is the one
   // under the pinned row: a tap on the island scrolls to a section, and scrolling moves it. Snoozed, priority and order
@@ -481,6 +494,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // Decide view (decideRank.ts): only decisions, ranked by one fixed rule, above Updates. Kept on this device.
   const [decide, setDecideState] = useState(readDecideView);
   const setDecide = (on: boolean) => { setDecideState(on); saveDecideView(on); };
+  // Every tap teaches (feedRules.ts): the owner's rules as read from each agent's response database (null until read,
+  // or when they can't be: then no rule is suggested), and the Rules list (open, with the rule a link names).
+  const [ruleRecords, setRuleRecords] = useState<FeedRuleRecord[] | null>(null);
+  const [rulesOpen, setRulesOpen] = useState<string | false>(() => {
+    try { return new URLSearchParams(window.location.search).get(RULES_LINK_PARAM) ?? false; } catch { return false; }
+  });
   // Approve several (BatchApprove.tsx): open under the Needs you heading.
   const [batchOpen, setBatchOpen] = useState(false);
   const batchButton = useRef<HTMLButtonElement>(null);
@@ -860,6 +879,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     () => [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()],
     [snapshot],
   );
+  // Rules (feedRules.ts): read once the feed is in, and again whenever a rule message arrives or the owner writes one.
+  const ruleTally = useMemo(() => all.reduce((count, entry) => count + (entry.responses?.filter((response) => response.payloadType === RULE_MESSAGE_TYPE).length ?? 0), 0), [all]);
+  const ruleSources = snapshot ? [...new Set(all.map((entry) => entry.source.sourceId))].sort().join("\0") : null;
+  const refreshRules = useCallback(() => {
+    if (!source.listRules) return;
+    void source.listRules().then((records) => { if (currentSource.current === source) setRuleRecords(records); }, () => {});
+  }, [source]);
+  useEffect(() => { if (ruleSources !== null) refreshRules(); }, [ruleSources, ruleTally, refreshRules]);
+  const plainAll = useMemo(() => all.filter((entry) => !isTypedPayload(entry)), [all]);
   // In History/Expired a revision that only gained agent replies is shown as its latest revision, once; so is a typed
   // card its agent closed, and any expired revision superseded by a newer revision of the same card (updated info or revived).
   // Grouping by (sourceId, cardId) keeps deduplication linear instead of O(N^2)/O(N^3).
@@ -1909,6 +1937,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
               className={`relative flex h-11 shrink-0 items-center justify-center rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:h-9 ${decide ? "border-foreground bg-foreground text-background" : "border-border"}`}>
               {DECIDE_COPY.toggle}
             </button>}
+            {/* Rules: every rule the owner approved, with one-tap revoke. Shown once there is one. */}
+            {!bare && (!!ruleRecords?.length || rulesOpen !== false) && <button type="button" aria-expanded={rulesOpen !== false} aria-controls="feed-rules" onClick={() => { setRulesOpen(rulesOpen === false ? "" : false); mainRef.current?.scrollTo({ top: 0 }); }}
+              className={`relative flex h-11 shrink-0 items-center justify-center rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:h-9 ${rulesOpen !== false ? "border-foreground bg-foreground text-background" : "border-border"}`}>
+              Rules
+            </button>}
             {!bare && pillAgents.length > 0 && <AgentsPill agents={pillAgents} unread={unreadReplies} open={agentPage !== null}
               onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setAgentPage("list"); }} />}
           </div>
@@ -1996,6 +2029,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : "Nothing needs you."}</p>
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
         </div>)}
+      {/* Rules and the suggested rule (RulesPanel.tsx): what it shows and writes is decided there, on demand. */}
+      {snapshot && agentPage === null && !bare && <div id="feed-rules"><LazyRuleCenter records={ruleRecords} open={rulesOpen} onOpen={setRulesOpen} entries={plainAll} current={snapshot.entries} now={clock}
+        {...(source.sendMessage ? { send: async (entry: HomeFeedEntry, message: NewFeedMessage, payload: FeedResponsePayload) => { await source.sendMessage!(entry, message, payload); refreshRef.current(); } } : {})}
+        onWritten={refreshRules} onRevoked={(record) => setRuleRecords((current) => [...(current ?? []), record])} /></div>}
       {agentPage === null && (!!listed.length || !!pendingEntries.length) && <div className="mb-4 space-y-6">
         {sections.filter(([id]) => id !== "history").map(sectionNode)}
         {!!pendingEntries.length && !decide && <PendingCard items={pendingEntries.map((entry): PendingItem => {
