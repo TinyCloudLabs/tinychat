@@ -57,7 +57,7 @@ export function LedgerView({ rows, now, state, more = false, onRefresh }: Ledger
                 );
               })}
             </ul>
-            {more ? <p className="py-4 text-label text-muted-foreground">More tasks not shown.</p> : null}
+            {more ? <p className="py-4 text-label text-muted-foreground">Showing up to 50 tasks per agent.</p> : null}
           </>
         ) : null}
       </div>
