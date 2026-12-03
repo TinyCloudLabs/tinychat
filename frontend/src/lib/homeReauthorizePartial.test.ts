@@ -1,17 +1,22 @@
 import { expect, test } from "bun:test";
-import type { ISessionStorage, PermissionEntry, PersistedSessionData, TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { ISessionStorage, Manifest, PermissionEntry, PersistedSessionData, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { reauthorizeHome, type HomeReauthorizeDeps } from "./homeReauthorize";
+import { encryptionDecryptGrant } from "./connectors/encryptionGrant";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 
 const ADDRESS = "0x00000000000000000000000000000000000000A1";
 const OLD = { tag: "old session" } as unknown as PersistedSessionData;
 const NEW = { tag: "new session" } as unknown as PersistedSessionData;
+const MANIFEST_WITH_MASTER: Manifest = {
+  ...WEB_APP_MANIFEST,
+  permissions: [...(WEB_APP_MANIFEST.permissions ?? []), encryptionDecryptGrant(ADDRESS)],
+};
 
 /**
  * An OpenKey approval whose signed approval lacks `missing`: hasPermissions answers like the SDK does, true only when
  * the session covers every entry asked about.
  */
-function approvedWithout(missing: (entry: PermissionEntry) => boolean) {
+function approvedWithout(missing: (entry: PermissionEntry) => boolean, manifest: Manifest = WEB_APP_MANIFEST) {
   const records = new Map<string, PersistedSessionData>([[ADDRESS, OLD]]);
   const storage: ISessionStorage = {
     save: async (address, data) => { records.set(address, data); },
@@ -24,7 +29,7 @@ function approvedWithout(missing: (entry: PermissionEntry) => boolean) {
   const deps: HomeReauthorizeDeps = {
     connect: async () => ({ address: ADDRESS, openkey: { tag: "openkey" }, web3Provider: { request: async () => null } }),
     prefetch: {
-      manifest: async () => WEB_APP_MANIFEST,
+      manifest: async () => manifest,
       nonceForSigning: async () => "nonce-1",
       guardSigning: (provider) => provider,
       complete: () => { calls.completed += 1; },
@@ -44,7 +49,7 @@ function approvedWithout(missing: (entry: PermissionEntry) => boolean) {
 const input = { address: ADDRESS, features: ["connectors" as const], config: { autoCreateSpace: true }, canCommit: () => null };
 
 test("everything allowed except unlocking encrypted data is its own outcome, and nothing is kept", async () => {
-  const { deps, records, calls } = approvedWithout((entry) => entry.service === "tinycloud.encryption");
+  const { deps, records, calls } = approvedWithout((entry) => entry.path === encryptionDecryptGrant(ADDRESS).path, MANIFEST_WITH_MASTER);
   expect((await reauthorizeHome(deps, input)).outcome).toBe("partial");
   expect(calls.verified).toBe(0);
   expect(calls.completed).toBe(0);

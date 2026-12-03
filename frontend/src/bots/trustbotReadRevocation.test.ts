@@ -41,7 +41,7 @@ function setup() {
   return { tcw, saved, revoked, lifetimes };
 }
 
-test.each(["renewal", "enable"] as const)("%s revokes the proposed grant when the backend refuses its save", async action => {
+test.each(["renewal", "enable"] as const)("%s: only the owner's enable revokes the proposed grant when the backend refuses its save", async action => {
   const { tcw, saved, revoked, lifetimes } = setup();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
     if (init?.method === "GET") return Response.json(saved);
@@ -52,7 +52,9 @@ test.each(["renewal", "enable"] as const)("%s revokes the proposed grant when th
 
   if (action === "renewal") {
     expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
-    expect(lifetimes).toEqual([7 * DAY_MS - 60_000]);
+    expect(lifetimes).toHaveLength(1);
+    expect(lifetimes[0]).toBeGreaterThan(14 * DAY_MS - 5_000);
+    expect(lifetimes[0]).toBeLessThanOrEqual(14 * DAY_MS);
   } else {
     await expect(changeReadArea({
       readSettings, setReadArea,
@@ -61,27 +63,36 @@ test.each(["renewal", "enable"] as const)("%s revokes the proposed grant when th
     }, saved, "meetings", true)).rejects.toThrow();
   }
 
-  expect(revoked).toEqual(["replacement"]);
+  expect(revoked).toEqual(action === "renewal" ? [] : ["replacement"]);
 });
 
-test("the next renewal tick revokes the prior grant when the committed save lost its response", async () => {
+test("the renewal tick clears the prior grant's note without a revoke when the committed save lost its response", async () => {
   const { tcw, saved, revoked, lifetimes } = setup();
+  const prior = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
+  const replacement = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+  saved.grantCid = prior;
   let committed = false;
+  let cleared = false;
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (String(_url).endsWith("/renewal/revoked")) {
+      cleared = true;
+      return new Response(null, { status: 204 });
+    }
     if (init?.method === "PUT") {
       committed = true;
       throw new DOMException("Timed out", "TimeoutError");
     }
     return Response.json(committed ? {
-      ...saved, grantCid: "replacement", replacedGrantCid: "prior",
+      ...saved, grantCid: replacement, replacedGrantCid: cleared ? null : prior,
       expiresAt: Date.now() + 6 * DAY_MS, renewAfter: Date.now() + 3 * DAY_MS,
     } : saved);
   });
 
   expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
   expect(revoked).toEqual([]);
-  expect(await ensureTrustBotReadGrant(tcw)).toBe(true);
   expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
-  expect(revoked).toEqual(["prior"]);
+  expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
+  expect(revoked).toEqual([]);
+  expect(cleared).toBe(true);
   expect(lifetimes).toHaveLength(1);
 });

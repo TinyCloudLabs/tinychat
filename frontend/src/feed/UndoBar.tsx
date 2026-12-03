@@ -24,11 +24,11 @@ export interface UndoItem {
   /** Anything to put back on Undo beyond showing the card again. */
   undo?: () => void;
 }
-interface Pending extends UndoItem { id: number; endsAt: number }
+interface Pending extends UndoItem { id: number; seq: number; endsAt: number }
 
-/** At most this many pills show; an older one is committed at once. */
-const MAX_BARS = 1;
-export function useUndoBar(onError: (message: string, cause?: unknown) => void) {
+/** Maximum concurrent undo pills before older items commit immediately. */
+const MAX_BARS = 5;
+export function useUndoBar(onError: (message: string, cause?: unknown) => void, nextSeq?: () => number) {
   const [items, setItems] = useState<Pending[]>([]);
   // A page that is about to move to tinycloud.one waits while an action counts: its flush on the way out would write
   // the held send after the move had cleared this origin's outbox, and leave it behind.
@@ -39,6 +39,8 @@ export function useUndoBar(onError: (message: string, cause?: unknown) => void) 
   const [now, setNow] = useState(() => Date.now());
   const live = useRef<Pending[]>([]);
   const nextId = useRef(1);
+  const seqRef = useRef(nextSeq);
+  seqRef.current = nextSeq;
   const errorRef = useRef(onError);
   errorRef.current = onError;
   const commit = useCallback((item: Pending) => {
@@ -77,7 +79,9 @@ export function useUndoBar(onError: (message: string, cause?: unknown) => void) 
     return () => { window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", hidden); flush(); };
   }, [commit]);
   const push = useCallback((item: UndoItem) => {
-    const pending: Pending = { ...item, id: nextId.current++, endsAt: Date.now() + UNDO_SECONDS * 1000 };
+    const id = nextId.current++;
+    const seq = seqRef.current ? seqRef.current() : id;
+    const pending: Pending = { ...item, id, seq, endsAt: Date.now() + UNDO_SECONDS * 1000 };
     const kept = live.current.filter((other) => other.key !== item.key);
     live.current = [...kept, pending];
     for (const old of live.current.slice(0, Math.max(0, live.current.length - MAX_BARS))) commit(old);
@@ -90,11 +94,15 @@ export function useUndoBar(onError: (message: string, cause?: unknown) => void) 
     setItems(live.current);
     item?.undo?.();
   }, []);
+  const latest = useCallback(() => {
+    const top = live.current.at(-1);
+    return top ? { seq: top.seq, undo: () => undo(top.id) } : null;
+  }, [undo]);
   const hidden = useCallback((key: string) => committing.has(key) || items.some((item) => (item.keys ?? [item.key]).includes(key)), [items, committing]);
-  /** Every count that runs ends now: a new wait starts, so only one waits at a time. */
+  /** Flushes every pending bar item immediately. */
   const flushAll = useCallback(() => { for (const item of [...live.current]) commit(item); }, [commit]);
   const pills: PillItem[] = items.map((item) => ({
     id: `undo:${item.id}`, text: item.text, seconds: Math.max(1, Math.ceil((item.endsAt - now) / 1000)), onUndo: () => undo(item.id), status: item.announce,
   }));
-  return { push, hidden, pills, flushAll };
+  return { push, hidden, pills, flushAll, latest };
 }

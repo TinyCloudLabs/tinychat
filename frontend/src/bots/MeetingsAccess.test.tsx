@@ -72,46 +72,43 @@ test("a 404 renders nothing", async () => {
   expect(host.innerHTML).toBe("");
 });
 
-test("off shows the line and the button, and the sheet shows the confirmation with the bot's name", async () => {
+test("off shows the line and the one-tap button without a confirmation dialog", async () => {
   const { api, puts } = fake(settings("off"));
   const host = await render(api);
   expect(host.textContent).toContain("Meetings");
   expect(host.textContent).toContain(`${BOT} can't read your meetings.`);
-  await click(host, `Let ${BOT} read them`);
-  const sheet = host.querySelector('[role="alertdialog"]')!;
-  expect(sheet.textContent).toContain(`Let ${BOT} read your meetings?`);
-  expect(sheet.textContent).toContain(`${BOT} can read your recordings, transcripts and meeting notes for 7 days, then it stops. It can't change them. What it reads goes to the AI model service to write its answer. Once ${BOT} reads a meeting, it can't use the web or your secrets, or send messages to other bots, in this chat until you start a new chat.`);
-  expect(button(host, "Allow for 7 days")).toBeDefined();
-  await click(host, "Not now");
+  expect(button(host, `Let ${BOT} read them`)).toBeDefined();
   expect(host.querySelector('[role="alertdialog"]')).toBeNull();
   expect(puts).toHaveLength(0);
 });
 
-test("Allow signs over the areas already on plus meetings and sends the grant", async () => {
+test("Allow signs over the areas already on plus meetings and sends the grant in one tap", async () => {
   const { api, puts, signed } = fake(settings("off", UNTIL, { feed: "on", chats: "ended" }));
   const host = await render(api);
   await click(host, `Let ${BOT} read them`);
-  await click(host, "Allow for 7 days");
+  expect(host.querySelector('[role="alertdialog"]')).toBeNull();
   expect(signed).toEqual([{ did: DID, areas: ["meetings", "feed"] }]);
   expect(puts).toEqual([{ area: "meetings", enabled: true, grant: GRANT }]);
-  expect(host.textContent).toContain(`${BOT} can read your meetings until ${date(UNTIL)}.`);
+  expect(host.textContent).toContain(`${BOT} can read your meetings until ${date(UNTIL)} (renews automatically).`);
 });
 
 test("on shows the end date and Turn off sends enabled false", async () => {
   const { api, puts, signed } = fake(settings("on", UNTIL));
   const host = await render(api);
-  expect(host.textContent).toContain(`${BOT} can read your meetings until ${date(UNTIL)}.`);
+  expect(host.textContent).toContain(`${BOT} can read your meetings until ${date(UNTIL)} (renews automatically).`);
   await click(host, "Turn off");
   expect(puts).toEqual([{ area: "meetings", enabled: false, grant: undefined }]);
   expect(signed).toHaveLength(0);
   expect(host.textContent).toContain(`${BOT} can't read your meetings.`);
 });
 
-test("ended shows its line and offers the same sheet", async () => {
-  const host = await render(fake(settings("ended")).api);
+test("ended shows its line and enables in one tap", async () => {
+  const { api, puts } = fake(settings("ended"));
+  const host = await render(api);
   expect(host.textContent).toContain(`${BOT}'s access to your meetings has ended.`);
   await click(host, `Let ${BOT} read them`);
-  expect(host.querySelector('[role="alertdialog"]')).not.toBeNull();
+  expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(puts).toHaveLength(1);
 });
 
 test("a failed save shows the failure line", async () => {
@@ -130,7 +127,6 @@ test("a refused signature sends nothing and shows the failure line", async () =>
   const { api, puts } = fake(settings("off"), { sign: async () => { throw new Error("read_authority_missing"); } });
   const host = await render(api);
   await click(host, `Let ${BOT} read them`);
-  await click(host, "Allow for 7 days");
   expect(puts).toHaveLength(0);
   expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't change this. Try again.");
 });
@@ -165,16 +161,14 @@ test("a new grant revokes the one it replaced, after the new one is stored", asy
   const { api, calls } = fake(settings("ended", UNTIL, {}, OLD_CID));
   const host = await render(api);
   await click(host, `Let ${BOT} read them`);
-  await click(host, "Allow for 7 days");
   expect(calls).toEqual(["put on", `revoke ${OLD_CID}`]);
-  expect(host.textContent).toContain(`${BOT} can read your meetings until ${date(UNTIL)}.`);
+  expect(host.textContent).toContain(`${BOT} can read your meetings until ${date(UNTIL)} (renews automatically).`);
 });
 
 test("a refused new grant revokes nothing", async () => {
   const { api, calls } = fake(settings("ended", UNTIL, {}, OLD_CID), { set: async () => { throw new BotsError("failed"); } });
   const host = await render(api);
   await click(host, `Let ${BOT} read them`);
-  await click(host, "Allow for 7 days");
   expect(calls).toEqual(["put on"]);
   expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't change this. Try again.");
 });

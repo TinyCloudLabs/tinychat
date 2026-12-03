@@ -1,5 +1,5 @@
 // What each TinyChat web flow asks OpenKey to sign, and what the resulting session may do, on the installed web SDK.
-// __fixtures__/session-grants.beta26.json holds both as captured on web-sdk 3.12.0-beta.26 (production before the
+// __fixtures__/session-grants.tc4244.json holds both as captured on web-sdk 3.12.0-beta.26 (production before the
 // 3.12.0-beta.37 repin). Every flow must ask for the same thing in the same words, and the session must hold exactly
 // the same resources and actions: nothing missing, nothing extra. Details: TC-3030
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
@@ -8,12 +8,14 @@ import { BrowserSessionStorage, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
-import { webSignInManifest } from "./homeFeatures";
+import { webRestoreManifest, webSignInManifest } from "./homeFeatures";
 import { reauthorizeHome } from "./homeReauthorize";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 import { readOnlyAccountProvider } from "./replication/readOnlyAccountProvider";
 import { AGENT_CONSENT_MANIFEST, MCP_CONSENT_MANIFEST, actionsFromAuthJwt, ephemeralAgentSdkConfig, mintAgentDelegation } from "./agentDelegation";
-import production from "./__fixtures__/session-grants.beta26.json";
+import production from "./__fixtures__/session-grants.tc4244.json";
+// The consolidated single sign-in flow: Connectors exact keys, Bot History named key, network.create, and Canvas SQL.
+import oneSignIn from "./__fixtures__/session-grants.one-signin.json";
 
 // Anvil's second default key: a well-known test key, never a real account. The fixture was captured with it.
 const account = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
@@ -85,27 +87,27 @@ function recaps(siwe: string) {
 }
 
 async function restore() {
-  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, manifest: webSignInManifest(base, [], ADDRESS), provider: readOnlyAccountProvider(ADDRESS) });
+  const restored = await restoreTinyCloudWebSession(ADDRESS, { ...config, manifest: webRestoreManifest(base), provider: readOnlyAccountProvider(ADDRESS) });
   expect(restored.status).toBe("restored");
   return restored.tcw!;
 }
 
-test("web sign-in and restore, before Connectors: the same consent and the same grant as production", async () => {
-  const session = await createTinyCloudWeb(wallet, { ...config, manifest: webSignInManifest(base, [], ADDRESS) }).signIn();
+test("legacy pre-rollout web session restores cleanly against the minimal restore manifest", async () => {
+  const session = await createTinyCloudWeb(wallet, { ...config, manifest: webRestoreManifest(base) }).signIn();
   expect(signed.map(consent)).toEqual([production.signInBase.consent]);
   expect(recaps(session.siwe)).toEqual(production.signInBase.recaps);
   expect(recaps((await restore()).session()!.siwe)).toEqual(production.restoreBase.recaps);
 });
 
-test("web sign-in and restore, with Connectors: the same consent and the same grant as production", async () => {
-  const session = await createTinyCloudWeb(wallet, { ...config, manifest: webSignInManifest(base, ["connectors"], ADDRESS) }).signIn();
-  expect(signed.map(consent)).toEqual([production.signInConnectors.consent]);
-  expect(recaps(session.siwe)).toEqual(production.signInConnectors.recaps);
-  expect(recaps((await restore()).session()!.siwe)).toEqual(production.restoreConnectors.recaps);
+test("fresh web sign-in and restore: one approval covers Connectors exact keys, Bot History, network.create, and Canvas SQL", async () => {
+  const session = await createTinyCloudWeb(wallet, { ...config, manifest: webSignInManifest(base, [], ADDRESS) }).signIn();
+  expect(signed.map(consent)).toEqual([oneSignIn.signInOne.consent]);
+  expect(recaps(session.siwe)).toEqual(oneSignIn.signInOne.recaps);
+  expect(recaps((await restore()).session()!.siwe)).toEqual(oneSignIn.restoreOne.recaps);
 });
 
-test("the step-up to Connectors: granted, with the same consent and the same grant as production", async () => {
-  await createTinyCloudWeb(wallet, { ...config, manifest: webSignInManifest(base, [], ADDRESS) }).signIn();
+test("the step-up from a legacy session to Connectors grants the consolidated manifest", async () => {
+  await createTinyCloudWeb(wallet, { ...config, manifest: webRestoreManifest(base) }).signIn();
   signed = [];
   const result = await reauthorizeHome({
     connect: async () => ({ address: ADDRESS, openkey: {} as never, web3Provider: wallet }),
@@ -114,8 +116,8 @@ test("the step-up to Connectors: granted, with the same consent and the same gra
     verify: async () => ({ token: "bearer", expiresIn: 3600 }),
   }, { address: ADDRESS, features: ["connectors"], config, canCommit: () => null });
   expect(result.outcome).toBe("granted");
-  expect(signed.map(consent)).toEqual([production.stepUpConnectors.consent]);
-  if (result.outcome === "granted") expect(recaps(result.tcw.session()!.siwe)).toEqual(production.stepUpConnectors.recaps);
+  expect(signed.map(consent)).toEqual([oneSignIn.stepUpLegacy.consent]);
+  if (result.outcome === "granted") expect(recaps(result.tcw.session()!.siwe)).toEqual(oneSignIn.stepUpLegacy.recaps);
 });
 
 function consentSession(manifest: typeof AGENT_CONSENT_MANIFEST) {

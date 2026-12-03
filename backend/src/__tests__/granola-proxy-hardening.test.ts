@@ -299,9 +299,8 @@ describe("granola proxy: upstream outcomes map to stable answers", () => {
   });
 
   it("answers 502 when nothing is listening upstream", async () => {
-    const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
-    const baseUrl = `http://127.0.0.1:${closed.port}`;
-    closed.stop(true);
+    // A freed ephemeral port can be handed to the app's own listen(0) in this process, which then answers 404; port 1 is one nothing here binds, so the connection is refused.
+    const baseUrl = "http://127.0.0.1:1";
     await withApp({ baseUrl }, async (h) => {
       const res = await call(h, "/v1/notes");
       expect(res.status).toBe(502);

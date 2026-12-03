@@ -35,4 +35,20 @@ export const ACTION_STRINGS = {
   lineSent: (names: string) => `You sent ${BOT}’s message to ${names}.`,
   lineDeclined: (names: string) => `You chose not to send ${BOT}’s message to ${names}.`,
   otherBots: "other bots",
+
+  /** One-tap confirmation card for a mutating secret-backed request after reading private or outside data. */
+  secretCallTitle: (method: string, host: string) => `${BOT} wants to send a ${method} request to ${host}`,
+  secretCallPath: "Path",
+  secretCallSecret: "Secret",
+  secretCallBody: "Request body",
+  secretCallFooter: "Only this exact request will be sent once. Your secret value stays hidden from TrustBot.",
+  secretCallAllowOnce: "Allow once",
+  secretCallDecline: "Don’t allow",
+  secretCallSending: "Sending request…",
+  secretCallDone: (method: string, host: string) => `Sent ${method} request to ${host}.`,
+  secretCallFailed: (method: string, host: string) => `Couldn’t complete ${method} request to ${host}.`,
+  secretCallDeclined: "You chose not to allow this request.",
+  secretCallExpired: "This request expired. Nothing was sent.",
+  secretCallLineAllowed: (method: string, host: string) => `You allowed ${BOT}’s ${method} request to ${host}.`,
+  secretCallLineDeclined: (method: string, host: string) => `You chose not to allow ${BOT}’s ${method} request to ${host}.`,
 } as const;

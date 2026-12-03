@@ -1,5 +1,5 @@
 // One's side of the embed protocol, free of React and the SDK so every
-// acceptance rule is testable. The screen supplies the SDK calls and the ask card through `EmbedHostDeps`.
+// acceptance rule is testable. The screen supplies the SDK calls and OpenKey step-up through `EmbedHostDeps`.
 
 import type { PermissionEntry } from "@tinycloud/web-sdk";
 import type { FramedOneApp, OneAppOwner } from "./registry";
@@ -46,8 +46,8 @@ export interface EmbedHostDeps {
   // No revoke: the SDK revokes with the owner's wallet, so every revoke asked OpenKey for a signature (TC-3483).
   // A grant is terminal, lasts an hour and goes to a key that lives only in the frame's memory.
   /**
-   * Shows the ask card for `scopes` (the spaces that exist), noting `missing` (space names known not to be set up);
-   * on Continue runs the OpenKey step-up for `entries`. True once One holds them.
+   * Runs the OpenKey step-up for `entries` directly, noting `missing` (space names known not to be set up) if needed.
+   * True once One holds them.
    */
   stepUp(scopes: ScopeId[], entries: PermissionEntry[], missing: string[]): Promise<boolean>;
   /**

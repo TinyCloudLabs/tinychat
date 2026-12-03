@@ -1,7 +1,9 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type MutableRefObject,
@@ -20,8 +22,7 @@ export interface CaptureDotState {
   status: string;
 }
 
-interface MinimizedValue {
-  elapsedMs: number;
+interface MinimizedControlValue {
   /** When this view first saw the mic silenced; null while it is not. */
   silencedSinceMs: number | null;
   /** Runs a recorder control and remembers which, so a rejection can be logged by name. */
@@ -33,7 +34,23 @@ interface MinimizedValue {
   minimizedCount: number;
 }
 
-const MinimizedContext = createContext<MinimizedValue | null>(null);
+const MinimizedControlContext = createContext<MinimizedControlValue | null>(null);
+const MinimizedElapsedContext = createContext<number | null>(null);
+
+/**
+ * Isolated 500 ms timer provider so periodic elapsed ticks only re-render consumers
+ * of `useMinimizedElapsed()` (Ribbon, SidebarDock, HeaderLiveChip) rather than the
+ * entire shell tree under `MinimizedProvider`.
+ */
+function MinimizedElapsedProvider({ children }: { children: ReactNode }) {
+  const recorder = useRecorder();
+  const elapsedMs = useRecordedElapsed(recorder.elapsedMs, recorder);
+  return (
+    <MinimizedElapsedContext.Provider value={elapsedMs}>
+      {children}
+    </MinimizedElapsedContext.Provider>
+  );
+}
 
 /**
  * Holds the recorded-time clock above the Ribbon/dock swap, so crossing a
@@ -42,7 +59,6 @@ const MinimizedContext = createContext<MinimizedValue | null>(null);
  */
 export function MinimizedProvider({ children }: { children: ReactNode }) {
   const recorder = useRecorder();
-  const elapsedMs = useRecordedElapsed(recorder.elapsedMs, recorder);
   const controls = useRef(0);
   const active =
     recorder.phase === "starting" || recorder.phase === "recording";
@@ -51,10 +67,12 @@ export function MinimizedProvider({ children }: { children: ReactNode }) {
   );
   // The controller reports a rejected Pause, Resume or Stop only as `recorder.error`. The open sheet logs its own.
   const lastControl = useRef<Control | null>(null);
-  const control = (name: Control) => {
+  const recorderRef = useRef(recorder);
+  recorderRef.current = recorder;
+  const control = useCallback((name: Control) => {
     lastControl.current = name;
-    recorder[name]();
-  };
+    recorderRef.current[name]();
+  }, []);
   useEffect(() => {
     if (!recorder.error || recorder.sheetOpen) return;
     console.error(
@@ -70,41 +88,52 @@ export function MinimizedProvider({ children }: { children: ReactNode }) {
       setMinimizedCount((count) => count + 1);
     sheetWasOpen.current = recorder.sheetOpen;
   }, [recorder.sheetOpen, active]);
-  let captureDot: CaptureDotState | null = null;
-  if (active) {
-    const view = minimizedView(recorder, elapsedMs, silencedSinceMs);
+
+  const captureDotRef = useRef<CaptureDotState | null>(null);
+  const captureDot = useMemo<CaptureDotState | null>(() => {
+    if (!active) {
+      captureDotRef.current = null;
+      return null;
+    }
+    const view = minimizedView(recorder, recorder.elapsedMs, silencedSinceMs);
     const { dot } = view.pill;
-    captureDot = {
-      kind:
-        dot === "red" ? "live" : dot === "filled-grey" ? "paused" : "hollow",
-      status: view.status,
-    };
-  }
+    const kind: CaptureDotState["kind"] =
+      dot === "red" ? "live" : dot === "filled-grey" ? "paused" : "hollow";
+    const status = view.status;
+    const prev = captureDotRef.current;
+    if (prev && prev.kind === kind && prev.status === status) return prev;
+    const next = { kind, status };
+    captureDotRef.current = next;
+    return next;
+  }, [active, recorder, silencedSinceMs]);
+
+  const controlValue = useMemo<MinimizedControlValue>(
+    () => ({
+      silencedSinceMs,
+      control,
+      captureDot,
+      controls,
+      minimizedCount,
+    }),
+    [silencedSinceMs, control, captureDot, minimizedCount],
+  );
+
   return (
-    <MinimizedContext.Provider
-      value={{
-        elapsedMs,
-        silencedSinceMs,
-        control,
-        captureDot,
-        controls,
-        minimizedCount,
-      }}
-    >
-      {children}
-    </MinimizedContext.Provider>
+    <MinimizedControlContext.Provider value={controlValue}>
+      <MinimizedElapsedProvider>{children}</MinimizedElapsedProvider>
+    </MinimizedControlContext.Provider>
   );
 }
 
 export function useMinimizedElapsed(): number {
-  const value = useContext(MinimizedContext);
+  const value = useContext(MinimizedElapsedContext);
   if (value === null)
     throw new Error("useMinimizedElapsed needs a MinimizedProvider");
-  return value.elapsedMs;
+  return value;
 }
 
 export function useMinimizedSilencedSince(): number | null {
-  const value = useContext(MinimizedContext);
+  const value = useContext(MinimizedControlContext);
   if (value === null)
     throw new Error("useMinimizedSilencedSince needs a MinimizedProvider");
   return value.silencedSinceMs;
@@ -113,26 +142,29 @@ export function useMinimizedSilencedSince(): number | null {
 /** The recorder with Pause, Resume and Stop routed through the provider, which names the one that fails. */
 export function useMinimizedRecorder(): RecorderValue {
   const recorder = useRecorder();
-  const value = useContext(MinimizedContext);
+  const value = useContext(MinimizedControlContext);
   if (value === null)
     throw new Error("useMinimizedRecorder needs a MinimizedProvider");
   const { control } = value;
-  return {
-    ...recorder,
-    pause: () => control("pause"),
-    resume: () => control("resume"),
-    stop: () => control("stop"),
-  };
+  return useMemo(
+    () => ({
+      ...recorder,
+      pause: () => control("pause"),
+      resume: () => control("resume"),
+      stop: () => control("stop"),
+    }),
+    [recorder, control],
+  );
 }
 
 /** The Capture item's dot; null outside the final recorder, so the sidebar is untouched. */
 export function useCaptureDot(): CaptureDotState | null {
-  return useContext(MinimizedContext)?.captureDot ?? null;
+  return useContext(MinimizedControlContext)?.captureDot ?? null;
 }
 
 /** True when this control appears with no other on screen: only then does it animate in. */
 export function useEntrance(): boolean {
-  const value = useContext(MinimizedContext);
+  const value = useContext(MinimizedControlContext);
   if (value === null) throw new Error("useEntrance needs a MinimizedProvider");
   const { controls } = value;
   const [entering] = useState(() => controls.current === 0);
@@ -153,7 +185,7 @@ const ANNOUNCEMENT_MS = 2000;
  * breakpoint is crossed.
  */
 export function useMinimizedAnnouncement(entering: boolean): string {
-  const value = useContext(MinimizedContext);
+  const value = useContext(MinimizedControlContext);
   if (value === null)
     throw new Error("useMinimizedAnnouncement needs a MinimizedProvider");
   const { minimizedCount } = value;

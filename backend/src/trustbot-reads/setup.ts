@@ -5,7 +5,8 @@ import { assertKvResult, createBackendIdentity, isKvMissingKeyResult, withSessio
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { createDstackKeyClient, type DstackKeyClient } from "../attestation/dstackClient.js";
 import { isKvPreconditionFailed } from "../exo/activated-grant.js";
-import { TRUSTBOT_READ_GRANT_KEY_PREFIX, TrustBotReadGrants, type ReadGrantStore } from "./grants.js";
+import type { StandingReadRuntime } from "./standing.js";
+import { PRIMARY_READ_GRANT_MAX_MS, TELEGRAM_READ_GRANT_MAX_MS, TRUSTBOT_READ_GRANT_KEY_PREFIX, TRUSTBOT_TELEGRAM_READ_GRANT_KEY_PREFIX, TrustBotReadGrants, type ReadGrantStore } from "./grants.js";
 
 /** The read identity's own space prefix. It keeps nothing there; the prefix only names its session. */
 const READER_PREFIX = "xyz.tinycloud.tinychat.trustbot-reads";
@@ -75,10 +76,12 @@ export async function startTrustBotReads(options: {
   otherDelegateDids: ReadonlyArray<string | undefined>;
   dstack?: DstackKeyClient;
   createIdentity?: typeof createBackendIdentity;
-}): Promise<TrustBotReadGrants | undefined> {
+  standing?: StandingReadRuntime;
+}): Promise<(TrustBotReadGrants & { telegram: TrustBotReadGrants }) | undefined> {
   let root: Buffer | undefined;
   let privateKey: Buffer | undefined;
   let sealSecret: Buffer | undefined;
+  let telegramSeal: Uint8Array | undefined;
   try {
     root = await (options.dstack ?? createDstackKeyClient()).getKey(READER_KEY_PATH);
     if (root.length < 32 || !root.some(byte => byte !== 0)) throw new Error("trustbot_reader_key_unavailable");
@@ -102,14 +105,21 @@ export async function startTrustBotReads(options: {
       console.error("[startup] TrustBot's read identity is already used for other grants; TrustBot reads are off.");
       return undefined;
     }
-    return new TrustBotReadGrants({
-      reader,
-      store: backendGrantStore(options.backendNode),
-      host: options.host,
-      sealSecret,
-      // Grants belong to the reader they were issued to and sealed for.
-      keyPrefix: `${TRUSTBOT_READ_GRANT_KEY_PREFIX}v1/${did.slice(did.lastIndexOf(":") + 1)}/`,
+    const store = backendGrantStore(options.backendNode);
+    // Grants belong to the reader they were issued to and sealed for.
+    const readerId = did.slice(did.lastIndexOf(":") + 1);
+    telegramSeal = new Uint8Array(hkdfSync("sha256", sealSecret, Buffer.alloc(0), "tinychat.trustbot-telegram-grant/v1", 32));
+    const telegram = new TrustBotReadGrants({
+      reader, store, host: options.host, areas: ["telegram"], sealSecret: telegramSeal,
+      keyPrefix: `${TRUSTBOT_TELEGRAM_READ_GRANT_KEY_PREFIX}v1/${readerId}/`,
+      maxLifetimeMs: TELEGRAM_READ_GRANT_MAX_MS,
     });
+    // Standing reads cover the main grant's areas only; the Telegram instance has none.
+    return Object.assign(new TrustBotReadGrants({
+      reader, store, host: options.host, sealSecret, keyPrefix: `${TRUSTBOT_READ_GRANT_KEY_PREFIX}v1/${readerId}/`,
+      maxLifetimeMs: PRIMARY_READ_GRANT_MAX_MS,
+      standing: options.standing,
+    }), { telegram });
   } catch {
     console.error("[startup] TrustBot's enclave read identity is unavailable; TrustBot reads are off.");
     return undefined;
@@ -117,5 +127,6 @@ export async function startTrustBotReads(options: {
     root?.fill(0);
     privateKey?.fill(0);
     sealSecret?.fill(0);
+    telegramSeal?.fill(0);
   }
 }
