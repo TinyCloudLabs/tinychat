@@ -6,10 +6,12 @@ export interface LedgerViewProps {
   rows: readonly LedgerRow[];
   now: number;
   state: "loading" | "ready" | "failed";
+  /** Some agent has more tasks than are read; the newest are shown. */
+  more?: boolean;
   onRefresh(): void;
 }
 
-export function LedgerView({ rows, now, state, onRefresh }: LedgerViewProps) {
+export function LedgerView({ rows, now, state, more = false, onRefresh }: LedgerViewProps) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto" data-scroll-root>
       <div className="mx-auto w-full max-w-5xl px-4 pb-28 pt-7 sm:px-8 sm:pb-12">
@@ -43,7 +45,7 @@ export function LedgerView({ rows, now, state, onRefresh }: LedgerViewProps) {
                       <h3 className="text-headline text-foreground">{row.title}</h3>
                       <p className="mt-1.5 text-label text-muted-foreground">{row.agentLabel}</p>
                       {row.condition ? <p className="mt-3 text-body text-foreground">{row.condition}</p> : null}
-                      {row.note ? <p className="mt-2 whitespace-pre-wrap text-label leading-relaxed text-muted-foreground">{row.note}</p> : null}
+                      {row.note ? <p className="mt-2 whitespace-pre-wrap text-label leading-relaxed text-muted-foreground">Note from the agent: {row.note}</p> : null}
                       {row.evidence && row.checkedBy ? <p className="mt-2 text-label text-muted-foreground">Checked by {row.checkedBy}: {row.evidence}</p> : null}
                       {dependencies ? <p className="mt-2 text-label text-muted-foreground">{dependencies}</p> : null}
                     </div>
@@ -55,6 +57,7 @@ export function LedgerView({ rows, now, state, onRefresh }: LedgerViewProps) {
                 );
               })}
             </ul>
+            {more ? <p className="py-4 text-label text-muted-foreground">More tasks not shown.</p> : null}
           </>
         ) : null}
       </div>
