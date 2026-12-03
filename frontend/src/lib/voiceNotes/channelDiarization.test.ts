@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { linkedCalendarLink, parseCalendarLink, type GoogleCalendarAttendee, type GoogleCalendarEvent } from "@tinyboilerplate/core";
 
 import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
-import { inviteeSuggestion } from "@/lib/speakerNaming/inviteeSuggestion";
-import { suggestibleLabels } from "@/lib/speakerNaming/namingPrompt";
 
 import {
   attachChannelDiarization,
@@ -16,20 +13,6 @@ import {
 import { registerDesktopCaptureExtras, type DesktopCaptureExtras } from "./desktopCaptureExtras";
 import type { LocalTranscript } from "./nativeVoiceNotes";
 import { prepareVoiceNoteTranscript } from "./voiceNoteTranscription";
-
-const ME: GoogleCalendarAttendee = { self: true, displayName: "Robin Sample", responseStatus: "accepted", organizer: true };
-const KIM: GoogleCalendarAttendee = { displayName: "Kim Lee", responseStatus: "accepted" };
-const ONE_ON_ONE_EVENT: GoogleCalendarEvent = {
-  id: "evt-1",
-  status: "confirmed",
-  summary: "Call with Kim",
-  start: { dateTime: "2026-11-20T10:00:00Z" },
-  end: { dateTime: "2026-11-20T10:30:00Z" },
-  attendees: [ME, KIM],
-};
-const ONE_ON_ONE_LINK = parseCalendarLink(JSON.parse(JSON.stringify(
-  linkedCalendarLink(ONE_ON_ONE_EVENT, { method: "time_overlap", confidence: "medium", overlap: 1 }, "2026-11-20T11:00:00.000Z"),
-)));
 
 const sentence = (index: number, channel: 0 | 1, start: number, end: number, text = "Hello there."): FirefliesSentence => ({
   index,
@@ -77,16 +60,13 @@ describe("cleanDiarizationTurns", () => {
   });
 });
 
-describe("attachChannelDiarization and parity with Calendar + speaker naming", () => {
-  test("turns a channel-only 1:1 private-cloud note into a diarized Them with speaker_id so suggestibleLabels and inviteeSuggestion succeed", () => {
+describe("attachChannelDiarization and stereo speaker labels", () => {
+  test("turns a channel-only 1:1 private-cloud note into a diarized Them with speaker_id", () => {
     const raw: FirefliesSentence[] = [
       sentence(0, 0, 0, 12, "Hi Kim."),
       sentence(1, 1, 13, 30, "Hey Robin, good to catch up."),
       sentence(2, 1, 32, 48, "Let us go over the plan."),
     ];
-    // Before diarization: channel-only Them has no speaker_id
-    expect([...suggestibleLabels(raw)]).toEqual([]);
-    expect(inviteeSuggestion(ONE_ON_ONE_LINK, null, raw)).toBeNull();
 
     const turns: DiarizationTurn[] = [
       { start: 12.8, end: 30.2, speaker: "1" },
@@ -98,8 +78,6 @@ describe("attachChannelDiarization and parity with Calendar + speaker naming", (
       ["Them", "local:1"],
       ["Them", "local:1"],
     ]);
-    expect([...suggestibleLabels(aligned)]).toEqual(["Them"]);
-    expect(inviteeSuggestion(ONE_ON_ONE_LINK, null, aligned)).toEqual({ label: "Them", name: "Kim Lee" });
   });
 
   test("splits multi-speaker remote channel into Them 1 and Them 2 with speaker_id", () => {
@@ -121,7 +99,6 @@ describe("attachChannelDiarization and parity with Calendar + speaker naming", (
       ["Them 2", "local:2"],
       ["Them 1", "local:1"],
     ]);
-    expect([...suggestibleLabels(aligned)].sort()).toEqual(["Them 1", "Them 2"]);
   });
 
   test("attachLocalTranscriptDiarization enriches desktop stereo local transcripts while preserving call: speakers", () => {

@@ -7,11 +7,57 @@ import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
 
 import { captureEngineKind } from "./captureEngine";
-import { nameChannelSpeakers } from "./channelSpeakers";
 import { commandAbsent } from "./desktop/tauriDesktopCaptureExtras";
 import { getDesktopCaptureExtras } from "./desktopCaptureExtras";
 import type { LocalTranscript } from "./nativeVoiceNotes";
 import type { VoiceNoteTranscriptSave } from "./voiceNoteStore";
+
+const STRAY_VOICE_MAX_SHARE = 0.05;
+const STRAY_VOICE_MAX_SECONDS = 30;
+const BACKCHANNEL_MAX_AVG_TURN_SECONDS = 1;
+const BACKCHANNEL_MAX_SHARE = 0.12;
+
+function sentenceGap(a: FirefliesSentence, b: FirefliesSentence): number {
+  return Math.max(0, a.start_time - b.end_time, b.start_time - a.end_time);
+}
+
+/**
+ * Normalises speaker names for a stereo note's sentences: channel 0 stays "Me", channel 1 becomes "Them" (when 0–1
+ * main voices) or "Them 1", "Them 2", … in order of first appearance, folding stray / backchannel ghost voices into
+ * the nearest main voice in time.
+ */
+function nameChannelSpeakers(sentences: readonly FirefliesSentence[]): FirefliesSentence[] {
+  const others = sentences.filter((sentence) => sentence.channel === 1);
+  const stats = new Map<string, { spoke: number; turns: number }>();
+  for (const sentence of others) {
+    if (!sentence.speaker_id) continue;
+    const entry = stats.get(sentence.speaker_id) ?? { spoke: 0, turns: 0 };
+    entry.spoke += Math.max(0, sentence.end_time - sentence.start_time);
+    entry.turns += 1;
+    stats.set(sentence.speaker_id, entry);
+  }
+  const total = [...stats.values()].reduce((sum, entry) => sum + entry.spoke, 0);
+  const voices = [...stats]
+    .filter(([, { spoke, turns }]) => {
+      const share = total > 0 ? spoke / total : 0;
+      const isStray = spoke < STRAY_VOICE_MAX_SECONDS && share < STRAY_VOICE_MAX_SHARE;
+      const isBackchannel = turns > 0 && spoke / turns < BACKCHANNEL_MAX_AVG_TURN_SECONDS && share < BACKCHANNEL_MAX_SHARE;
+      return !isStray && !isBackchannel;
+    })
+    .map(([id]) => id);
+  const names = new Map(voices.map((id, index) => [id, `Them ${index + 1}`]));
+  const named = others.filter((sentence) => sentence.speaker_id && names.has(sentence.speaker_id));
+
+  return sentences.map((sentence) => {
+    if (sentence.channel === 0) return { ...sentence, speaker_name: "Me" };
+    if (sentence.channel !== 1) return sentence;
+    if (voices.length < 2) return { ...sentence, speaker_name: "Them" };
+    const own = sentence.speaker_id ? names.get(sentence.speaker_id) : undefined;
+    if (own) return { ...sentence, speaker_name: own };
+    const nearest = named.reduce((best, candidate) => (sentenceGap(candidate, sentence) < sentenceGap(best, sentence) ? candidate : best));
+    return { ...sentence, speaker_name: names.get(nearest.speaker_id!)! };
+  });
+}
 
 export interface DiarizationTurn {
   start: number;
