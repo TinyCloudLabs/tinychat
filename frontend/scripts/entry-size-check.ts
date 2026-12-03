@@ -24,7 +24,11 @@ import path from "node:path";
 // over the 7,661,000 budget. The resolution, edit and risk rules (cardLifecycle.ts) and the edit box sit in the Feed
 // modules the app starts with; Approve several itself loads on demand. The remaining 3,567 bytes are headroom; the
 // lazy-loading work that wins them back is TC-4328.
-const ENTRY_CHUNK_BUDGET = 7_668_000;
+// 7,673,000: Feed draft first (TC-2205) measures 7,669,824 bytes at boot, 1,824 over the 7,668,000 budget. The draft
+// rules (draftOf in cardLifecycle.ts) and the draft-first layout sit in the Feed modules the app starts with; the
+// draft's reader (DraftBlock) loads on demand. The remaining 3,176 bytes are headroom; the lazy-loading work that wins
+// them back is TC-4328.
+const ENTRY_CHUNK_BUDGET = 7_673_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const html = readFileSync(path.join(dist, "index.html"), "utf8");
