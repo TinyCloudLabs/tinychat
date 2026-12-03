@@ -15,7 +15,7 @@ import type { HomeFeedEntry } from "./feedStoreTypes";
 import { ComposerField } from "./ComposerField";
 import { StatefulSendButton } from "./StatefulSendButton";
 import { ShortTime } from "./ShortTime";
-import { COMMENT_COPY, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { COMMENT_COPY, InlineText, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
 import { isOwnerAction } from "./ownerActions";
 
@@ -118,7 +118,7 @@ function MineBubble({ text, tail = true }: { text: string; tail?: boolean }) {
 }
 /** The agent's line: a left-aligned grey bubble. `tail` on the last of a run. */
 function TheirBubble({ line, tail = true }: { line: ConversationLine; tail?: boolean }) {
-  return <p className={`relative w-fit max-w-[80%] whitespace-pre-wrap break-words rounded-[18px] bg-muted px-3 py-2 text-[15px] leading-snug text-foreground ${tail ? "rounded-bl-[4px]" : ""}`}>{line.text}{tail && <Tail mine={false} />}</p>;
+  return <p className={`relative w-fit max-w-[80%] whitespace-pre-wrap break-words rounded-[18px] bg-muted px-3 py-2 text-[15px] leading-snug text-foreground ${tail ? "rounded-bl-[4px]" : ""}`}><InlineText text={line.text} />{tail && <Tail mine={false} />}</p>;
 }
 /** A run of the agent's lines: its name and time once, then the bubbles close together, the last with a tail. */
 function TheirRun({ lines }: { lines: readonly ConversationLine[] }) {

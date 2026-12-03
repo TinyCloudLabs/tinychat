@@ -32,6 +32,8 @@ export interface BottomSheetProps {
   bare?: boolean;
   /** More classes for the sheet itself, e.g. a width cap on wide screens. */
   className?: string;
+  /** Optional classes for the modal overlay, e.g. when layering over another dialog. */
+  overlayClassName?: string;
   /** Icon buttons in the header, before the close button. */
   headerActions?: React.ReactNode;
 }
@@ -50,11 +52,12 @@ export function BottomSheet({
   contentProps,
   bare = false,
   className,
+  overlayClassName,
   headerActions,
 }: BottomSheetProps) {
   const content = (
     <Drawer.Portal>
-      {modal && <Drawer.Overlay className="fixed inset-0 z-50 bg-black/50" />}
+      {modal && <Drawer.Overlay className={cn("fixed inset-0 z-50 bg-black/50", overlayClassName)} />}
       <Drawer.Content
         onOpenAutoFocus={onOpenAutoFocus}
         onCloseAutoFocus={onCloseAutoFocus}

@@ -9,6 +9,7 @@
 // the people the same way.
 import { callRoster, parseCallParticipants, type CallParticipants, type CallRoster } from "@/capture/library/callParticipants";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
+import { captureEngineKind } from "./captureEngine";
 import { getDesktopCaptureExtras } from "./desktopCaptureExtras";
 import { assignCallSpeakers, mayNameCallSpeakers } from "./desktop/callSpeakers";
 import type { LocalTranscript, VoiceNoteRecording } from "./nativeVoiceNotes";
@@ -79,16 +80,25 @@ export async function readCallRosterOnThisMac(sourceId: string): Promise<CallRos
   return rememberedCallRoster(sourceId);
 }
 
+async function diarizeFallbackOnThisMac(note: Pick<VoiceNoteRecording, "id" | "channels">, transcript: LocalTranscript): Promise<LocalTranscript> {
+  if (note.channels !== 2 || (!getDesktopCaptureExtras()?.channelDiarizer && captureEngineKind() !== "tauri")) return transcript;
+  const { attachLocalTranscriptDiarization, diarizeChannelOnThisMac } = await import("./channelDiarization");
+  const turns = await diarizeChannelOnThisMac(note.id, false);
+  return turns ? attachLocalTranscriptDiarization(transcript, turns) : transcript;
+}
+
 /**
  * `transcript` with each remote line named after the person the call window showed speaking (`assignCallSpeakers`),
- * or unchanged: on the Parakeet route, for a recording of one side, in a build without the timeline, when there is no
- * timeline or no people, and when the reads fail or take longer than `waitMs`. Never throws; logs no names.
+ * falling back to on-device channel-1 audio diarization (`recorder_diarize_channel`) when no call-window timeline
+ * applies (e.g. non-Meet/Zoom calls, Parakeet, or Accessibility off). Never throws; logs no names.
  */
 export async function nameCallSpeakersOnThisMac(note: Pick<VoiceNoteRecording, "id" | "channels">, transcript: LocalTranscript,
   waitMs = CALL_SPEAKERS_WAIT_MS): Promise<LocalTranscript> {
-  if (note.channels !== 2 || !mayNameCallSpeakers(transcript.segments, transcript.engine)) return transcript;
+  if (note.channels !== 2) return transcript;
   const callNames = getDesktopCaptureExtras()?.callNames;
-  if (!callNames?.readSpeaking) return transcript;
+  if (!mayNameCallSpeakers(transcript.segments, transcript.engine) || !callNames?.readSpeaking) {
+    return diarizeFallbackOnThisMac(note, transcript);
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timelineRead = callNames.readSpeaking(note.id);
@@ -100,17 +110,17 @@ export async function nameCallSpeakersOnThisMac(note: Pick<VoiceNoteRecording, "
       // The read may still settle: nothing waits for it, and a late rejection is not reported.
       timelineRead.catch(() => undefined);
       logPipeline("call_speakers", note.id, "timed_out");
-      return transcript;
+      return diarizeFallbackOnThisMac(note, transcript);
     }
-    if (timeline === null || timeline === undefined) return transcript;
+    if (timeline === null || timeline === undefined) return diarizeFallbackOnThisMac(note, transcript);
     const people = await Promise.race([rosterRead, late]);
     const roster = people === "late" ? null : people;
     const named = assignCallSpeakers({ segments: transcript.segments, engine: transcript.engine, timeline, roster });
     logPipeline("call_speakers", note.id, named.assigned > 0 ? "named" : "none");
-    return named.assigned > 0 ? { ...transcript, segments: named.segments } : transcript;
+    return named.assigned > 0 ? { ...transcript, segments: named.segments } : diarizeFallbackOnThisMac(note, transcript);
   } catch (error) {
     logPipelineError("call_speakers", error, note.id);
-    return transcript;
+    return diarizeFallbackOnThisMac(note, transcript);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }

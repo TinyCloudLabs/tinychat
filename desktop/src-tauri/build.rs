@@ -54,6 +54,7 @@ fn main() {
             "recorder_audio_envelope",
             "recorder_whisper_start",
             "recorder_local_stt_start",
+            "recorder_diarize_channel",
             "recorder_whisper_cleanup_stages",
             "delete_audio_file",
             "recorder_start",
