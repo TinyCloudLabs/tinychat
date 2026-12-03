@@ -23,6 +23,8 @@ import { isTinyCloudNetworkFailure, logVoiceNoteError, pendingSaveMessage, pendi
 import { advanceAccountGeneration, captureAccountContext, currentAccountGeneration, isAccountContextCurrent, mountVoiceNoteAccount } from "@/lib/voiceNotes/accountContext";
 import { saveDeferredForAccountTransition, type VoiceNotePipeline } from "@/lib/voiceNotes/voiceNotePipeline";
 import { recheckVoiceNoteAvailabilityAutomatically, transcribeSavedNote, voiceNoteTranscriberFor } from "@/lib/voiceNotes/voiceNoteTranscription";
+import { recoverStaleVoiceNotes } from "@/lib/voiceNotes/voiceNoteRecovery";
+import { createVoiceNoteRecoverySession } from "@/lib/voiceNotes/voiceNoteRecoverySession";
 import { runStorageRecoveryPass, runStorageRecoveryWork, storageScopeFor, subscribeStorageRecoveryWake } from "@/lib/storageStatus";
 
 let recovery: (() => Promise<void>) | null = null;
@@ -188,7 +190,13 @@ export function PendingVoiceNotesSaver({
     const unsubscribeWake = subscribeStorageRecoveryWake(() => {
       if (!runInFlight) void run();
     }, storageScope);
-    if (transcriber) void recheckVoiceNoteAvailabilityAutomatically(transcriber, isAccountCurrent);
+    if (transcriber) {
+      void recheckVoiceNoteAvailabilityAutomatically(transcriber, isAccountCurrent);
+      void transcriber.check({ current: isAccountCurrent, automatic: true }).then(async () => {
+        if (disposed || !isAccountCurrent()) return;
+        await recoverStaleVoiceNotes(tcw, createVoiceNoteRecoverySession(tcw, backendUrl, sessionStore, transcriber));
+      }).catch((error: unknown) => logVoiceNoteError("Checking stored voice notes failed", error));
+    }
     void foreground();
     const onOnline = () => {
       pendingStore.setOnline(true);

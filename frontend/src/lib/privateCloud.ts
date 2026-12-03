@@ -60,6 +60,7 @@ export interface PrivateCloudJob {
   duration_seconds?: number | null;
   stats?: PrivateCloudTranscriptionStats | null;
   created_at?: string;
+  retention?: { transcript_expires_at?: string | null };
   updated_at?: string;
   progress?: {
     stage?: string | null;
@@ -251,7 +252,9 @@ export interface PrivateCloudApi {
   /** The service capabilities; a missing route is a retryable error. */
   capabilities(): Promise<PrivateCloudCapabilities>;
   /** This account's jobs (tenant-scoped by the backend). */
-  list(): Promise<PrivateCloudJob[]>;
+  list(limit?: number): Promise<PrivateCloudJob[]>;
+  /** Tenant-scoped lookup for a durable recovery attempt; does not create a job. */
+  byIdempotencyKey(attemptId: string): Promise<PrivateCloudJob>;
   get(id: string, signal?: AbortSignal): Promise<PrivateCloudJob>;
   result(id: string, signal?: AbortSignal): Promise<PrivateCloudResult>;
   cancel(id: string): Promise<void>;
@@ -334,7 +337,8 @@ export function createPrivateCloudApi(
     return token;
   };
 
-  async function request(path: string, method: "GET" | "POST" | "DELETE", callerSignal?: AbortSignal): Promise<Response> {
+  async function request(path: string, method: "GET" | "POST" | "DELETE", callerSignal?: AbortSignal,
+    extraHeaders: Record<string, string> = {}): Promise<Response> {
     const token = bearer();
     if (token === null) throw new PrivateCloudError("unauthenticated", "Not signed in");
     const timeout = AbortSignal.timeout(20_000);
@@ -343,7 +347,7 @@ export function createPrivateCloudApi(
     try {
       response = await fetchImpl(`${backendUrl}${PRIVATE_CLOUD_BASE_PATH}${path}`, {
         method,
-        headers: { Authorization: `Bearer ${token}`, [REQUEST_HEADER_NAME]: REQUEST_HEADER_VALUE },
+        headers: { Authorization: `Bearer ${token}`, [REQUEST_HEADER_NAME]: REQUEST_HEADER_VALUE, ...extraHeaders },
         signal,
       });
     } catch {
@@ -373,13 +377,24 @@ export function createPrivateCloudApi(
       return json<PrivateCloudCapabilities>(response);
     },
 
-    async list() {
-      const response = await request("/transcriptions?limit=20", "GET");
+    async list(limit = 20) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+        throw new PrivateCloudError("invalid_argument", "The job list limit must be between 1 and 100");
+      const response = await request(`/transcriptions?limit=${limit}`, "GET");
       if (response.status === 404) throw new PrivateCloudError("service_unavailable", "Private transcription could not be reached. Try again.");
       if (!response.ok) throw await readError(response);
       const body = await json<{ transcriptions?: unknown }>(response);
       if (!Array.isArray(body.transcriptions)) throw new PrivateCloudError("upstream_bad_response", "Unexpected job list");
       return body.transcriptions as PrivateCloudJob[];
+    },
+
+    async byIdempotencyKey(attemptId) {
+      if (!UUID_RE.test(attemptId)) throw new PrivateCloudError("invalid_argument", "The attempt id must be a UUID");
+      const response = await request("/transcriptions/by-idempotency-key", "GET", undefined,
+        { "Idempotency-Key": attemptId });
+      if (response.status === 404) throw new PrivateCloudError("transcription_not_found", "No such transcription");
+      if (!response.ok) throw await readError(response);
+      return json<PrivateCloudJob>(response);
     },
 
     async get(id, signal) {

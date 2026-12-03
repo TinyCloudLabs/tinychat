@@ -196,17 +196,21 @@ const FETCH_PUT_TIMEOUT_MS = 240_000;
  */
 export function createFetchPtxPut(
   fetchImpl: typeof fetch = fetch,
-  timeoutMs = FETCH_PUT_TIMEOUT_MS,
+  timeoutMs?: number,
 ): PtxPut {
   return async (request) => {
+    const bytes = base64ToBytes(request.base64) as Uint8Array<ArrayBuffer>;
+    // PTX permits 32 KiB/s after a 60 s grace, with a 30 min PUT and time for its response.
+    const transferMs = Math.ceil(bytes.byteLength / 32_768 * 1_000) + 60_000 + 180_000;
+    const deadlineMs = timeoutMs ?? Math.min(1_980_000, Math.max(FETCH_PUT_TIMEOUT_MS, transferMs));
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), deadlineMs);
     let response: Response;
     try {
       response = await fetchImpl(request.url, {
         method: "PUT",
         headers: { Authorization: `Bearer ${request.capability}`, "Content-Type": request.contentType },
-        body: base64ToBytes(request.base64) as Uint8Array<ArrayBuffer>,
+        body: bytes,
         redirect: "manual",
         signal: controller.signal,
       });
@@ -1549,6 +1553,7 @@ export function createVoiceNoteCloudForBuild(
   backendUrl: string,
   sessionStore: SessionStore,
   accountDid: string,
+  pending: VoiceNotePendingStore = localStorageVoiceNotePendingStore(accountDid),
 ): VoiceNoteCloud | null {
   const origin = buildPtxUploadOrigin();
   if (origin === null) return null;
@@ -1558,7 +1563,7 @@ export function createVoiceNoteCloudForBuild(
     create: (request) => createPrivateCloudJob(backendUrl, { sessionStore }, request),
     put: web ? createFetchPtxPut() : capacitorPtxPut,
     origin,
-    pending: localStorageVoiceNotePendingStore(accountDid),
+    pending,
     uploadSupported: () => web ? Promise.resolve(true) : devicePtxUploadSupported(),
   });
 }
@@ -2007,6 +2012,8 @@ export interface VoiceNoteTranscriber {
   transcribePrivately(sourceId: string, durationSecs: number | null, sizeBytes?: number | null): PrivateStartRefusal | null;
   /** Starts only after the detail's explicit confirmation; reruns are never added to resume choices. */
   transcribeAgain?(sourceId: string, engine: VoiceNoteRerunEngine): Promise<string | null>;
+  /** Rejoins a durable private job or retries verified space audio with an inventory check. */
+  retryStoredNote?(sourceId: string): Promise<string | null>;
   /**
    * Use the committed native options. A note that did not begin in the app (a shortcut, intent or widget start, or a
    * source this app does not know) is never sent from here, whatever the defaults say: it is held, and only
@@ -3173,6 +3180,13 @@ export function voiceNoteTranscriberFor(
           if (!used) privateTranscriber.transcribe(sourceId, audio);
         });
       });
+    },
+    async retryStoredNote(sourceId) {
+      const [{ retryStaleVoiceNote }, { createVoiceNoteRecoverySession }] = await Promise.all([
+        import("./voiceNoteRecovery"), import("./voiceNoteRecoverySession"),
+      ]);
+      return retryStaleVoiceNote(ref.current,
+        createVoiceNoteRecoverySession(ref.current, backendUrl, sessionStore, transcriber), sourceId);
     },
     async transcribeAgain(sourceId, engine) {
       if (engine !== "private-cloud" && privateTranscriber.snapshot().jobs.get(sourceId)?.kind === "active")
