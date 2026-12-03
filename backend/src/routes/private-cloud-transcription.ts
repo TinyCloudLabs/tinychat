@@ -40,6 +40,7 @@ import {
  *                                          channel_labels?, diarize? } + Idempotency-Key (UUID)
  *                                         → { id, status, byte_size, upload?: { path, capability, expires_at } }
  *   GET    /transcriptions?limit=        the caller's jobs (resume after relaunch)
+ *   GET    /transcriptions/by-idempotency-key  status for the caller's Idempotency-Key
  *   GET    /transcriptions/:id           status
  *   GET    /transcriptions/:id/result    202 { id, status } | 200 result
  *   POST   /transcriptions/:id/cancel
@@ -282,6 +283,21 @@ export function createPrivateCloudTranscriptionRouter(options: PrivateCloudTrans
       const response = await call({ method: "GET", path: `/v1/transcriptions?limit=${limit}` });
       if (response.status !== 200) return upstreamError("list", response);
       return rebuilt(200, parseJobList(response.body, limit), response);
+    }),
+  );
+
+  router.get(
+    "/transcriptions/by-idempotency-key",
+    handle("get_by_idempotency_key", async (req, call) => {
+      const idempotencyKey = req.get("idempotency-key");
+      if (idempotencyKey === undefined || !UUID_RE.test(idempotencyKey)) return fail("invalid_idempotency_key");
+      const response = await call({
+        method: "GET",
+        path: "/v1/transcriptions/by-idempotency-key",
+        idempotencyKey: `tc:${idempotencyKey.toLowerCase()}`,
+      });
+      if (response.status !== 200) return upstreamError("get_by_idempotency_key", response);
+      return rebuilt(200, parseJob(response.body), response);
     }),
   );
 
