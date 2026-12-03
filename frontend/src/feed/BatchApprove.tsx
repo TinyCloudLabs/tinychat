@@ -16,8 +16,6 @@ export interface BatchItem {
 export type BatchResult = { ok: true } | { ok: false; reason: string };
 
 export const BATCH_COPY = {
-  open: "Approve several",
-  openLabel: (count: number) => `Approve several: ${count} low-risk ${count === 1 ? "card" : "cards"} can be approved together`,
   heading: "Approve several",
   explain: "Only low-risk cards their agents marked for batch approval are listed. Spend, access, send, publish, ship and rule cards, P0 and P1, and urgent cards always need their own tap.",
   review: (count: number) => count ? `Review ${count}` : "Review",
