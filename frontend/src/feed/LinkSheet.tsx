@@ -29,7 +29,8 @@ export function LinkSheet({ url, open, opener, onOpenChange }: { url: string; op
   return <BottomSheet open={open} onOpenChange={onOpenChange} height="full" bare title={host}
     onOpenAutoFocus={(event) => { event.preventDefault(); closeRef.current?.focus({ preventScroll: true }); }}
     onCloseAutoFocus={(event) => { if (opener?.isConnected) { event.preventDefault(); opener.focus({ preventScroll: true }); } }}
-    className="sm:mx-auto sm:w-[calc(100%-2rem)] sm:max-w-4xl" contentProps={{ "data-link-sheet": "" }}>
+    overlayClassName="z-[60]"
+    className="z-[60] sm:mx-auto sm:w-[calc(100%-2rem)] sm:max-w-4xl" contentProps={{ "data-link-sheet": "" }}>
     <div className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pl-4 pr-2">
       <div className="min-w-0 flex-1">
         <p aria-hidden className="truncate font-display text-headline">{host}</p>

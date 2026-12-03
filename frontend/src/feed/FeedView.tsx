@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, quietClass } from "./cardKit";
+import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
 import { HomeFeedEntries } from "./HomeFeedEntries";
@@ -153,7 +153,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
       {sample && (card.render === "post" || card.render === "image") && <CardImage image={card.lead.image} alt={card.lead.text} />}
       {expanded && card.render === "thread" && card.replies?.map((reply, index) => (
         <div key={index} className="mt-3 min-w-0 border-l border-border pl-4 text-[15px]">
-          <p className="whitespace-pre-wrap break-words">{reply.text}</p>
+          <p className="whitespace-pre-wrap break-words"><InlineText text={reply.text} /></p>
         </div>
       ))}
       {expanded && card.render === "article" && card.body && (sample || readBody) && <ArticleBody body={card.body} readBody={readBody ?? readArticleBody} />}
@@ -254,11 +254,11 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           ? <div className="mt-4 flex min-w-0 items-start gap-3"><h2 className="min-w-0 flex-1 break-words font-display text-title-2">{card.title}</h2><span className="mt-1 shrink-0"><TypeLabel type={card.type} /></span></div>
           : <div className="mt-4 flex justify-end"><TypeLabel type={card.type} /></div>
         : card.title && card.render !== "article" && <h2 className="mt-4 break-words font-display text-title-2">{card.title}</h2>}
-      {card.lead.text && <p className="mt-4 whitespace-pre-wrap break-words text-sm leading-relaxed">{card.lead.text}</p>}
+      {card.lead.text && <CardBody text={card.lead.text} className="mt-4 text-sm leading-relaxed" />}
       {sample && (card.render === "post" || card.render === "image") && <CardImage image={card.lead.image} alt={card.lead.text} />}
       {card.render === "thread" && card.replies?.map((reply, index) => (
         <div key={index} className="mt-3 min-w-0 border-l-2 border-border pl-4 text-sm">
-          <p className="whitespace-pre-wrap break-words">{reply.text}</p>
+          <p className="whitespace-pre-wrap break-words"><InlineText text={reply.text} /></p>
         </div>
       ))}
       {card.render === "article" && <div className="mt-4 min-w-0 border-t border-border pt-4">
