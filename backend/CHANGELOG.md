@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.14.15-beta.0
+
+### Patch Changes
+
+- 1da5679: Bump `ws` override from `8.20.1` to `8.23.0` to resolve `CVE-2026-140009`.
+
 ## 0.14.14
 
 ### Patch Changes
