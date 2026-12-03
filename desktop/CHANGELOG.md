@@ -1,5 +1,11 @@
 # exo-desktop
 
+## 0.23.11-beta.1
+
+### Patch Changes
+
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
 ## 0.23.11-beta.0
 
 No changes in this release.
