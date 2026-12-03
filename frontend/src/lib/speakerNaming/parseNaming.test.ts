@@ -83,4 +83,18 @@ describe("candidateFor", () => {
     expect(candidateFor("Smith", [...CANDIDATES, "Emma Smith"])).toBe("Smith");
     expect(candidateFor("Olga", CANDIDATES)).toBe("Olga");
   });
+
+  test("accepts a verbatim quote from one speaker even when brief crosstalk splits their turn", () => {
+    const crosstalk = buildNamingPrompt([
+      { index: 0, speaker_name: "Them 1", speaker_id: "2A", text: "I am going to catch you guys later.", start_time: 10, end_time: 22 },
+      { index: 1, speaker_name: "Them 2", speaker_id: "2B", text: "See you. Peace,", start_time: 22, end_time: 23 },
+      { index: 2, speaker_name: "Me", speaker_id: "1A", text: "See.", start_time: 22, end_time: 23 },
+      { index: 3, speaker_name: "Them 2", speaker_id: "2B", text: "Asha.", start_time: 23, end_time: 24 },
+    ], CANDIDATES);
+    const reply = JSON.stringify({ speakers: [{ speaker: "S1", name: "Asha", basis: "thanked", quote: "See you. Peace, Asha." }] });
+    expect(agreeOnNames([reply, reply], crosstalk, CANDIDATES, new Set(["Them 1"]))).toEqual({
+      ok: true,
+      names: { "Them 1": { name: "Asha Raman", basis: "thanked", quote: "See you. Peace, Asha." } },
+    });
+  });
 });

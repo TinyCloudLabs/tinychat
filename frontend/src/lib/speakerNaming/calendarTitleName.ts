@@ -60,13 +60,22 @@ export function selfNamesFromLink(link: CalendarLink | null, extra: readonly str
   return out;
 }
 
+const MEETING_WRAP = "(?:call|chat|meeting|intro|sync|coffee|1:1|1-1|catch[\\s-]?up)";
+const LEADING_WRAP = new RegExp(`^(?:(?:quick|weekly|monthly)\\s+)?${MEETING_WRAP}(?:\\s*[:\\-–—]\\s*|\\s+)`, "i");
+const TRAILING_WRAP = new RegExp(`(?:\\s*[:\\-–—]\\s*|\\s+)${MEETING_WRAP}$`, "i");
+const PAIR_SPLIT = /^(.+?)\s*(?:<>|<->|\/|&|\band\b|\bx\b)\s*(.+?)$/i;
+
+function stripMeetingWrap(title: string): string {
+  return title.trim().replace(LEADING_WRAP, "").replace(TRAILING_WRAP, "").trim();
+}
+
 /** Two valid person names from a two-sided 1:1 title ("between A and B", "A <> B", "A and B"), or null. */
 function twoSidedTitlePeople(title: string | undefined): [string, string] | null {
   if (!title) return null;
   const trimmed = title.trim();
   if (!trimmed) return null;
-  const match = trimmed.match(/\bbetween\s+(.+?)\s+and\s+(.+?)$/i)
-    ?? trimmed.match(/^(.+?)\s*(?:<>|<->|\/|&|\band\b|\bx\b)\s*(.+?)$/i);
+  const unwrapped = stripMeetingWrap(trimmed);
+  const match = trimmed.match(/\bbetween\s+(.+?)\s+and\s+(.+?)$/i) ?? unwrapped.match(PAIR_SPLIT);
   if (!match) return null;
   const left = titlePersonName(match[1]!);
   const right = titlePersonName(match[2]!);
@@ -128,6 +137,14 @@ export function extractOneOnOneTitleName(title: string | undefined, selfNames: r
   if (pair) {
     const others = pair.filter((name) => !matchesSelf(name, selfNames));
     if (others.length === 1) return others[0]!;
+  }
+  const split = stripMeetingWrap(trimmed).match(PAIR_SPLIT);
+  if (split && selfNames.length > 0) {
+    const [rawLeft, rawRight] = [split[1]!.trim(), split[2]!.trim()];
+    const leftPerson = titlePersonName(rawLeft);
+    const rightPerson = titlePersonName(rawRight);
+    if (leftPerson && !matchesSelf(leftPerson, selfNames) && matchesSelf(rawRight, selfNames)) return leftPerson;
+    if (rightPerson && !matchesSelf(rightPerson, selfNames) && matchesSelf(rawLeft, selfNames)) return rightPerson;
   }
   return null;
 }

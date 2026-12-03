@@ -99,7 +99,9 @@ export function agreeOnNames(replies: readonly string[], prompt: NamingPrompt, c
       const read = reading.find((entry) => entry.speaker === speaker);
       if (!read) continue;
       const quote = flatText(read.quote);
-      if (quote === "" || !prompt.transcript.includes(quote)) continue;
+      const inTranscript = quote !== "" && (prompt.transcript.includes(quote)
+        || (prompt.speakerTranscripts?.some((text) => text.includes(quote)) ?? false));
+      if (!inTranscript) continue;
       const name = cleanSpeakerName(candidateFor(read.name, candidates));
       if (!isPersonName(name)) continue;
       const key = flatText(name);

@@ -43,6 +43,8 @@ export interface NamingPrompt {
   labels: ReadonlyMap<string, string>;
   /** The transcript's words, flattened (`flatText`): a quoted piece of evidence has to occur in it. */
   transcript: string;
+  /** Each speaker's own words flattened (`flatText`), so brief simultaneous crosstalk does not break a verbatim quote. */
+  speakerTranscripts?: readonly string[];
 }
 
 // eslint-disable-next-line no-control-regex -- control characters are what this removes
@@ -118,9 +120,16 @@ Transcript:
 <transcript>
 ${turns.map((turn) => `${turn.speaker} [${clock(turn.start)}]: ${turn.text}`).join("\n")}
 </transcript>`;
+  const bySpeaker = new Map<string, string[]>();
+  for (const turn of turns) {
+    const list = bySpeaker.get(turn.speaker);
+    if (list) list.push(turn.text);
+    else bySpeaker.set(turn.speaker, [turn.text]);
+  }
   return {
     messages: [{ role: "system", content: NAMING_SYSTEM_PROMPT }, { role: "user", content: user }],
     labels: new Map([...shown].map(([stored, speaker]) => [speaker, stored])),
     transcript: flatText(turns.map((turn) => turn.text).join(" ")),
+    speakerTranscripts: [...bySpeaker.values()].map((parts) => flatText(parts.join(" "))),
   };
 }

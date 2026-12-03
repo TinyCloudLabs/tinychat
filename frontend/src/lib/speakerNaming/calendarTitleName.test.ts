@@ -127,4 +127,11 @@ describe("inferOwnerNameFromCalendarTitles and readCalendarOwnerName", () => {
     const titled = linkFor("30 min call between Robin Sample and Mattia Pomelli", [ME_BLANK, OTHER_BLANK]);
     expect(calendarLinkPersonNames(titled, [])).toEqual(["Robin Sample", "Mattia Pomelli"]);
   });
+
+  test("strips leading/trailing meeting wrappers and topic suffixes attached to self on two-sided 1:1 titles", () => {
+    expect(extractOneOnOneTitleName("Alex<>Robin Sync", ["Robin Sample"])).toBe("Alex");
+    expect(extractOneOnOneTitleName("Catch up Robin/Alex", ["Robin Sample"])).toBe("Alex");
+    expect(extractOneOnOneTitleName("Alex<>Robin ProjectX", ["Robin Sample"])).toBe("Alex");
+    expect(extractOneOnOneTitleName("AcmeCorp <> Alex", ["Robin Sample"])).toBeNull();
+  });
 });
