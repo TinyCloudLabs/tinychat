@@ -42,8 +42,8 @@ test("a flood from one folder neither hides another folder's tasks nor reports t
 test("the view says when more tasks are not shown, and only then", () => {
   const row: LedgerRow = { id: "a/t", title: "T", stage: "Building", stageSince: "2026-11-23T12:00:00Z", agentLabel: "Agent a", blockedBy: 0, blocks: 0 };
   const render = (more: boolean) => renderToStaticMarkup(<LedgerView rows={[row]} now={Date.parse("2026-11-23T14:00:00Z")} state="ready" more={more} onRefresh={() => {}} />);
-  expect(render(true)).toContain("More tasks not shown.");
-  expect(render(false)).not.toContain("More tasks not shown.");
+  expect(render(true)).toContain("Showing up to 50 tasks per agent.");
+  expect(render(false)).not.toContain("Showing up to 50 tasks per agent.");
 });
 
 test("an agent's note is labelled as the agent's own text, apart from the check line", () => {
