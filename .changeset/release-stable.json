@@ -1,0 +1,12 @@
+{
+  "versions": {
+    "exo-desktop": "0.23.11",
+    "@tinychat/frontend": "0.23.11",
+    "@tinychat/backend": "0.14.14"
+  },
+  "changesets": [
+    ".changeset/pre/feed-inline-links-and-brief-sheet.md",
+    ".changeset/pre/lovely-grapes-push.md",
+    ".changeset/pre/private-local-diarization-parity.md"
+  ]
+}
