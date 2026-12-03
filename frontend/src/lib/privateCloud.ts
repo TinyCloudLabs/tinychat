@@ -239,6 +239,8 @@ export interface PrivateCloudCapabilities {
   content_types?: string[];
   /** True only when PTX can diarize (speaker turns) this deployment's jobs. */
   diarization?: boolean;
+  /** True only when PTX supports diarizing one channel of a separate-channel stereo job (`diarize_channel`). */
+  stereo_diarization?: boolean;
   [key: string]: unknown;
 }
 
@@ -477,6 +479,8 @@ export interface PrivateCloudCreateBody {
   channel_labels?: string[];
   /** Speaker turns (contract C2); only when capabilities report `diarization: true`. */
   diarize?: boolean;
+  /** Diarize one channel of a separate-channel stereo job; only when capabilities report `stereo_diarization: true`. */
+  diarize_channel?: 0 | 1;
 }
 
 export interface PrivateCloudCreated {
