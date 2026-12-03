@@ -3,7 +3,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { AppBar } from "@/apps/AppBar";
 import { accountCacheKey, readLocal } from "@/lib/localFirst/localCache";
 import { appPinId } from "@/shell/navPins";
-import { foldLedger, LEDGER_APP_ID, type LedgerRecord } from "./model";
+import { foldLedger, LEDGER_APP_ID, orderForOwner, type LedgerRecord } from "./model";
 import { loadLedger } from "./loadLedger";
 import { LedgerView } from "./LedgerView";
 
@@ -39,7 +39,7 @@ export function LedgerScreen({ tcw, accountDid }: { tcw: TinyCloudWeb | null; ac
     return () => { live = false; };
   }, [tcw, accountDid, refresh]);
   const current = loaded.client === tcw && loaded.account === accountDid;
-  const rows = useMemo(() => current && accountDid ? foldLedger(loaded.records, now, loaded.names) : [], [loaded, current, accountDid, now]);
+  const rows = useMemo(() => current && accountDid ? orderForOwner(foldLedger(loaded.records, now, loaded.names)) : [], [loaded, current, accountDid, now]);
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label="Ledger">
       <AppBar name="Ledger" glyph="tasks" accountDid={accountDid} pin={appPinId(LEDGER_APP_ID)} />

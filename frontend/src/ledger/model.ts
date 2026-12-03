@@ -18,6 +18,8 @@ export interface LedgerRow {
   evidence?: string;
   checkedBy?: string;
   blockedBy: number;
+  /** Titles of the visible tasks this one waits on, in the order the agent listed them. */
+  blockers?: string[];
   blocks: number;
 }
 interface TaskSnapshot {
@@ -151,8 +153,22 @@ export function foldLedger(records: readonly LedgerRecord[], now: number, agentN
     visible.set(id, snapshot);
   }
   for (const snapshot of visible.values()) {
-    snapshot.row.blockedBy = snapshot.blockedBy.filter((ref) => ref !== snapshot.row.id && visible.has(ref)).length;
+    const blockers = snapshot.blockedBy.filter((ref) => ref !== snapshot.row.id && visible.has(ref));
+    snapshot.row.blockedBy = blockers.length;
+    snapshot.row.blockers = blockers.map((ref) => visible.get(ref)!.row.title);
     snapshot.row.blocks = snapshot.blocks.filter((ref) => ref !== snapshot.row.id && visible.has(ref)).length;
   }
   return [...visible.values()].sort((a, b) => b.order.localeCompare(a.order) || a.row.id.localeCompare(b.row.id)).map(({ row }) => row);
+}
+
+/** The owner's reading order: what waits on them first, then what is stuck, then work in progress, then finished work. Stable within a group. */
+export function orderForOwner(rows: readonly LedgerRow[]): LedgerRow[] {
+  const rank = (row: LedgerRow) => {
+    if (row.condition && /^waiting on you/i.test(row.condition)) return 0;
+    if ((row.condition && /^blocked:/i.test(row.condition)) || row.blockedBy > 0) return 1;
+    if (row.stage === "Checked" || row.stage === "Dropped") return 4;
+    if (row.stage === "Released" || row.stage === "Turned on" || row.stage === "Done by agent, not checked") return 3;
+    return 2;
+  };
+  return rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row);
 }

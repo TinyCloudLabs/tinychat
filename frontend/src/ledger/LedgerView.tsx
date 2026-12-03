@@ -16,7 +16,7 @@ export function LedgerView({ rows, now, state, onRefresh }: LedgerViewProps) {
         <div className="mb-8 flex items-start justify-between gap-3">
           <div>
             <h2 className="font-display text-title-1 text-foreground">What your agents are doing</h2>
-            <p className="mt-2 text-body text-muted-foreground">{rows.length ? `${rows.length} ${rows.length === 1 ? "task" : "tasks"}` : "Ledger"}</p>
+            <p className="mt-2 text-body text-muted-foreground">{rows.length ? `${rows.length} ${rows.length === 1 ? "task" : "tasks"}` : state === "ready" ? "No tasks" : ""}</p>
           </div>
           <Button variant="ghost" size="icon" aria-label="Refresh ledger" disabled={state === "loading"} onClick={onRefresh}>
             <RefreshCwIcon aria-hidden className="size-4" />
@@ -35,7 +35,8 @@ export function LedgerView({ rows, now, state, onRefresh }: LedgerViewProps) {
                 const minutes = Math.max(0, Math.floor((now - Date.parse(row.stageSince)) / 60_000));
                 const elapsed = minutes < 1 ? "Under 1m" : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
                 const tasks = (count: number) => `${count} ${count === 1 ? "task" : "tasks"}`;
-                const dependencies = [row.blockedBy ? `Blocked by ${tasks(row.blockedBy)}` : "", row.blocks ? `Blocks ${tasks(row.blocks)}` : ""].filter(Boolean).join(" · ");
+                const blockedBy = row.blockers?.length && row.blockers.length <= 2 ? `Blocked by ${row.blockers.join(", ")}` : row.blockedBy ? `Blocked by ${tasks(row.blockedBy)}` : "";
+                const dependencies = [blockedBy, row.blocks ? `Blocks ${tasks(row.blocks)}` : ""].filter(Boolean).join(" · ");
                 return (
                   <li key={row.id} className="grid gap-3 py-5 [overflow-wrap:anywhere] md:grid-cols-[minmax(0,1fr)_13rem] md:gap-6">
                     <div className="min-w-0">
