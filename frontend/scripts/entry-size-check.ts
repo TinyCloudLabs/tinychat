@@ -27,7 +27,11 @@ import path from "node:path";
 // 7,670,000: the Decide view with its review fixes (focus after Approve several, the Decide count read out, the heading
 // that wraps at 320 px) measures 7,668,962 bytes at boot, 962 over the 7,668,000 before it. The Decide rank and its words
 // sit in the Feed modules the app starts with. The remaining 1,038 bytes are headroom; TC-4328 wins them back.
-const ENTRY_CHUNK_BUDGET = 7_670_000;
+// 7,673,000: Feed draft first (TC-2205) measures 7,670,856 bytes at boot, 856 over the 7,670,000 budget. The draft
+// rules (draftOf in cardLifecycle.ts) and the draft-first layout sit in the Feed modules the app starts with; the
+// draft's reader (DraftBlock) loads on demand. The remaining 2,144 bytes are headroom; the lazy-loading work that wins
+// them back is TC-4328.
+const ENTRY_CHUNK_BUDGET = 7_673_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const html = readFileSync(path.join(dist, "index.html"), "utf8");
