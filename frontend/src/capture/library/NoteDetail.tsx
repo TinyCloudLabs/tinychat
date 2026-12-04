@@ -29,7 +29,11 @@ import { useCombineFlow } from "./combine/useCombineFlow";
 import { useCombinedMeeting } from "./combine/useCombinedMeeting";
 import { useCombinedSummary } from "./combine/useCombinedSummary";
 import type { SummaryRunner } from "@/lib/meetingSummary/summaryRunner";
+import type { NamingRunner } from "@/lib/speakerNaming/namingRunner";
+import type { CalendarLinkRunner } from "@/lib/calendarLink/linkRunner";
 import { applySpeakerNames } from "./speakerNames";
+import { useNameSuggestions } from "./useNameSuggestions";
+import { useCalendarLink } from "./useCalendarLink";
 import { useSpeakerNames } from "./useSpeakerNames";
 import { callSpeakerLabels } from "./callParticipants";
 import { useWordFixApplier, useWordFixedSentences } from "@/lib/wordFixes/wordFixesStore";
@@ -76,6 +80,10 @@ export function NoteDetail(props: {
   activityControl?: ReactNode;
   /** Makes a combined meeting's summary (CaptureSurface owns it); without one no summary is shown. */
   summaries?: SummaryRunner;
+  /** Suggests names for a voice note's speakers (CaptureSurface owns it); without one no suggestion is made or shown. */
+  naming?: NamingRunner;
+  /** Links the note to a calendar event (CaptureSurface owns it); without one no event is shown or offered. */
+  calendarLinks?: CalendarLinkRunner;
   /** A Granola meeting was deleted from this page: the page shows the "Meeting deleted" notice. */
   onGranolaDeleted?: () => void;
 }) {
@@ -233,6 +241,20 @@ export function NoteDetail(props: {
       && reads.metadata?.status === "failed" ? item : null,
   });
   const names = speakerNames?.names;
+  const nameSuggestions = useNameSuggestions({
+    tcw: props.tcw,
+    naming: props.naming,
+    row: item !== null && !item.onPhone && item.source === VOICE_NOTE_SOURCE && reads.metadata?.status === "ok" ? item : null,
+    metadata: reads.metadata?.status === "ok" ? reads.metadata.metadata : null,
+    overrides: names,
+    sentences: storedSentences,
+  });
+  const calendarLink = useCalendarLink({
+    tcw: props.tcw,
+    runner: props.calendarLinks,
+    row: item,
+    metadata: reads.metadata?.status === "ok" ? reads.metadata.metadata : null,
+  });
   const onCopy = useCallback(async (withTimestamps = false) => {
     const pasted = item?.metadata?.capture === "pasted" && reads.metadata?.status === "ok"
       ? reads.metadata.metadata.transcript_text : null;
@@ -285,6 +307,8 @@ export function NoteDetail(props: {
         onDeleteGranola={deleteSource === "granola" && deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
         onDeleteSource={deleteSource && deleteSource !== "granola" && deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
         speakerNames={speakerNames}
+        nameSuggestions={nameSuggestions}
+        calendarLink={calendarLink}
       />
       {/* The visible list: a capture already inside a combined meeting is never offered for a new combine. */}
       <CombineSheet flow={flow} items={library.items} now={new Date()} />

@@ -6,8 +6,19 @@ const MAX_NAMES = 3;
 const MAX_NAME_LENGTH = 40;
 /** Generic speaker and placeholder labels from recorded notes and diarization; they are not names. */
 const GENERIC_NAMES = new Set(["me", "them", "unknown", "unknown speaker", "speaker", "guest", "host"]);
-const SPEAKER_LABEL = /^speaker(\s*\d+|\s*[a-z])?$/i;
+// "Them 2" is one person of the other side of a recorded call, as unnamed as "Speaker 2".
+const SPEAKER_LABEL = /^(speaker(\s*\d+|\s*[a-z])?|them\s*\d+)$/i;
 const PARTICIPANT_LABEL = /^participant\s*\d*$/i;
+
+/**
+ * Whether a participant or speaker value can be a person's name. Not names: an empty value, a generic label
+ * ("Speaker 2", "Them"), and contact details (an email address, or a phone number: 7+ digits and no letters).
+ */
+export function isPersonName(name: string): boolean {
+  if (!name || GENERIC_NAMES.has(name.toLowerCase()) || SPEAKER_LABEL.test(name) || PARTICIPANT_LABEL.test(name)) return false;
+  const digits = name.replace(/\D/g, "").length;
+  return !name.includes("@") && !(digits >= 7 && !/\p{L}/u.test(name));
+}
 
 export interface AutoMeetingTitleInput {
   startedAt: unknown;
@@ -45,10 +56,7 @@ function participantSummary(value: unknown): string | null {
   for (const raw of value) {
     const name = cleanText(raw);
     const key = name.toLowerCase();
-    if (!name || GENERIC_NAMES.has(key) || SPEAKER_LABEL.test(name) || PARTICIPANT_LABEL.test(name) || seen.has(key)) continue;
-    // Contact details are not names: an email address, or a phone number (7+ digits and no letters).
-    const digits = name.replace(/\D/g, "").length;
-    if (name.includes("@") || (digits >= 7 && !/\p{L}/u.test(name))) continue;
+    if (seen.has(key) || !isPersonName(name)) continue;
     seen.add(key);
     names.push(truncate(name, MAX_NAME_LENGTH));
   }
