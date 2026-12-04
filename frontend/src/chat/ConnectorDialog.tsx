@@ -410,14 +410,14 @@ const GranolaConnectDialog: FC<ConnectorConnectDialogProps> = ({
               value={apiKey} onChange={(event) => setApiKey(event.target.value)}
               disabled={busy} placeholder="grn_…" aria-invalid={error !== null}
               aria-describedby={error ? "granola-key-help granola-key-error" : "granola-key-help"}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:text-sm"
+              className="min-h-11 w-full rounded-md border border-border bg-background px-3 py-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-0 fine:text-sm"
             />
             <p id="granola-key-help" className="text-xs text-muted-foreground">
               Paste the key from the Granola desktop app: Settings → Connectors → API keys, with “Personal notes” on. API keys need a Granola Business or Enterprise plan.
             </p>
             <p className="text-xs text-muted-foreground">
               <a href={GRANOLA_API_KEY_URL} target="_blank" rel="noreferrer"
-                className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline">
+                className="inline-flex min-h-11 items-center gap-1 text-primary underline-offset-4 hover:underline fine:min-h-0">
                 Where to find your API key
                 <ExternalLinkIcon className="size-3" aria-hidden />
               </a>
@@ -686,14 +686,14 @@ const KeyEntryPanel: FC<{
       disabled={validating}
       placeholder="ff-…"
       // 16px on touch (no iOS focus zoom); compact text with a mouse.
-      className="w-full rounded-md border border-border bg-background px-3 py-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:text-sm"
+      className="min-h-11 w-full rounded-md border border-border bg-background px-3 py-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-0 fine:text-sm"
     />
     <p className="text-xs text-muted-foreground">
       <a
         href={FIREFLIES_API_KEY_URL}
         target="_blank"
         rel="noreferrer"
-        className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline"
+        className="inline-flex min-h-11 items-center gap-1 text-primary underline-offset-4 hover:underline fine:min-h-0"
       >
         Find your API key here
         <ExternalLinkIcon className="size-3" aria-hidden />
@@ -2122,7 +2122,7 @@ const GmeetDonePanel: FC<{
               onChange={(e) => onMeetingCodeChange(e.target.value)}
               placeholder="abc-defg-hij"
               // 16px on touch (no iOS focus zoom); compact text with a mouse.
-              className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:text-xs"
+              className="min-h-11 w-full rounded-md border border-border bg-background px-3 py-1.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-0 fine:text-xs"
             />
             <Button
               size="sm"
@@ -2158,7 +2158,7 @@ const GmeetDonePanel: FC<{
           <button
             type="button"
             onClick={onDecline}
-            className="self-start text-xs text-muted-foreground underline-offset-4 hover:underline"
+            className="inline-flex min-h-11 min-w-11 items-center self-start text-xs text-muted-foreground underline-offset-4 hover:underline fine:min-h-0 fine:min-w-0"
           >
             Not now
           </button>
@@ -2483,7 +2483,7 @@ export const ConnectorDisconnectDialog: FC<ConnectorDisconnectDialogProps> = ({
         </AlertDialogHeader>
 
         {itemCount > 0 && (
-          <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-sm">
+          <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-sm">
             <input
               type="checkbox"
               className="mt-0.5 size-4 shrink-0 cursor-pointer accent-primary"
@@ -2528,7 +2528,7 @@ export const ConnectorDisconnectDialog: FC<ConnectorDisconnectDialogProps> = ({
         )}
 
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={running} className="h-8 px-3 text-xs">
+          <AlertDialogCancel disabled={running} className="min-h-11 px-3 text-xs fine:h-8 fine:min-h-0">
             {retry || progress?.done ? "Close" : "Cancel"}
           </AlertDialogCancel>
           <Button

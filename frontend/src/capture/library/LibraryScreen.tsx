@@ -104,7 +104,7 @@ export function LibraryScreen(props: {
           <div className="-mr-2">{refresh}</div>
         </div>
       )}
-      <div className={cn(props.column, "flex flex-col gap-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2")}>
+      <div className={cn(props.column, "flex flex-col gap-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1rem)]")}>
         <LibraryListView
           status={library.status}
           items={only ? library.all : library.items}
@@ -113,6 +113,7 @@ export function LibraryScreen(props: {
           onRetry={library.retry}
           now={props.now}
           selectedId={props.selectedId}
+          pushed={props.pushed}
           pipelines={props.pipelines}
           activityViews={props.activityViews}
           platform={props.platform}
