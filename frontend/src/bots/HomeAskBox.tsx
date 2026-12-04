@@ -18,7 +18,7 @@ import type { BotRosterApi } from "./botRosterApi";
 import { useBotsNav } from "./botsNav";
 import type { WorkingBot } from "./BotWorking";
 import { useSavedChatView } from "./chatViewSetting";
-import { enqueueMainSend, useMainBotBridge } from "./mainBotBridge";
+import { enqueueMainSend, readPendingMainDraft, setPendingMainDraft, useMainBotBridge } from "./mainBotBridge";
 import { MainChat } from "./MainChat";
 import { isWorking, useMainChat } from "./useMainChat";
 import { AskCards } from "./AskCards";
@@ -59,10 +59,18 @@ function useMainFace(roster: RosterRead | null): WorkingBot | undefined {
 function MainAskHandoff({ account }: { account: string }) {
   const navigate = useNavigate();
   const bridge = useMainBotBridge(account);
+  const [draft, setDraftState] = useState(() => bridge?.getDraft?.() ?? readPendingMainDraft(account));
+  const setDraft = useCallback((text: string) => {
+    setDraftState(text);
+    if (bridge?.setDraft) bridge.setDraft(text);
+    else setPendingMainDraft(account, text);
+  }, [account, bridge]);
   const openChat = useCallback(() => {
     void navigate(botPath("main"));
   }, [navigate]);
   const send = useCallback((text: string) => {
+    setPendingMainDraft(account, "");
+    bridge?.setDraft?.("");
     if (bridge) bridge.sendMain(text);
     else enqueueMainSend(account, text);
     void navigate(botPath("main"));
@@ -70,7 +78,7 @@ function MainAskHandoff({ account }: { account: string }) {
   const asks = bridge?.asks;
   return (
     <>
-      <AskBox working={bridge?.working ?? false} onSend={send} onOpenMain={openChat} />
+      <AskBox working={bridge?.working ?? false} draft={draft} onDraftChange={setDraft} onSend={send} onOpenMain={openChat} />
       {asks && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
         <div className="mb-6 flex flex-col gap-3" data-home-asks="">
           <AskCards asks={asks} />
@@ -202,7 +210,7 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
   };
   return (
     <>
-      <AskBox working={isWorking(chat.state.turn)} onSend={send} onOpenMain={openChat} />
+      <AskBox working={isWorking(chat.state.turn)} draft={chat.draft} onDraftChange={chat.setDraft} onSend={send} onOpenMain={openChat} />
       {/* The same requests as in Main's chat: they are shown here only while the chat is closed. */}
       {!open && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
         <div className="mb-6 flex flex-col gap-3" data-home-asks="">
@@ -214,6 +222,8 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
         open={open}
         onOpenChange={setOpen}
         state={chat.state}
+        draft={chat.draft}
+        onDraftChange={chat.setDraft}
         onSend={send}
         onRetry={chat.retry}
         onRetryHistory={() => void chat.loadHistory()}

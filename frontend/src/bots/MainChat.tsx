@@ -1,6 +1,6 @@
 // Main's chat, over Home: a full-height sheet on a phone, a dialog on a wider screen. Main's reply is
 // shown as plain text, never as HTML.
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ArrowLeftIcon, SlidersHorizontalIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -92,6 +92,8 @@ export interface MainChatProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   state: MainChatState;
+  draft?: string;
+  onDraftChange?: (text: string) => void;
   onSend: (text: string) => void;
   onRetry: () => void;
   onRetryHistory: () => void;
@@ -146,7 +148,9 @@ export function WebAccessToggle({ api, revision = 0 }: { api: WebAccessApi; revi
 
 const StandingReadsCard = lazy(() => import("./StandingReadsCard"));
 
-export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHistory, onShowHistory, notice, onReconnect, webAccess, meetings, courier, asks, newChat, earlierHistory, face = MAIN_BOT, onNotNow, onDismissOffer, onAskAgain }: MainChatProps) {
+const NEAR_BOTTOM_PX = 80;
+
+export function MainChat({ open, onOpenChange, state, draft: controlledDraft, onDraftChange, onSend, onRetry, onRetryHistory, onShowHistory, notice, onReconnect, webAccess, meetings, courier, asks, newChat, earlierHistory, face = MAIN_BOT, onNotNow, onDismissOffer, onAskAgain }: MainChatProps) {
   const [readSettings, setReadSettings] = useState<ReadSettings | null>(null);
   // A read area changed in a card remounts the settings view's sections, and one changed there remounts the cards, so
   // each reads the stored settings again once and neither shows a state the other replaced.
@@ -171,16 +175,71 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
   const awaitingOwner = !!asks && (asks.pending.some((request) => request.state === "pending") || asks.secrets.some((secret) => secret.state === "pending"));
   const sdkPromptOpen = useSdkPromptOpen();
   // Modal content remounts when yielding to the SDK; keep the draft above that boundary.
-  const composer = useDraft(onSend, working);
+  const composer = useDraft(onSend, working, { draft: controlledDraft, onDraftChange });
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const promptHadFocus = useRef(false);
   const setDraft = composer.setDraft;
-  useEffect(() => { if (!open) setDraft(""); }, [open, setDraft]);
+  const hasSharedDraft = controlledDraft !== undefined;
+  useEffect(() => { if (!open && !hasSharedDraft) setDraft(""); }, [open, hasSharedDraft, setDraft]);
+  const chatListRef = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const settingsTop = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+  const olderScrollRef = useRef<{ scrollHeight: number; scrollTop: number; count: number } | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevTurnRef = useRef(turn);
+
   useEffect(() => {
-    if (!settings) end.current?.scrollIntoView({ block: "end" });
-  }, [settings, open, lines.length, turn?.text, turn?.reply, turn?.state, asks?.pending.length, asks?.secrets.length]);
+    if (!open) return;
+    const scroller = chatListRef.current?.parentElement;
+    if (!scroller) return;
+    const onScroll = () => {
+      nearBottomRef.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= NEAR_BOTTOM_PX;
+    };
+    onScroll();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [open]);
+
+  const handleShowHistory = useCallback(() => {
+    if (!onShowHistory) return;
+    const scroller = chatListRef.current?.parentElement;
+    if (scroller) {
+      olderScrollRef.current = {
+        scrollHeight: scroller.scrollHeight,
+        scrollTop: scroller.scrollTop,
+        count: lines.length,
+      };
+    }
+    onShowHistory();
+  }, [onShowHistory, lines.length]);
+
+  useLayoutEffect(() => {
+    const scroller = chatListRef.current?.parentElement;
+    const anchor = olderScrollRef.current;
+    if (anchor) {
+      if (lines.length > anchor.count && scroller) {
+        const delta = scroller.scrollHeight - anchor.scrollHeight;
+        scroller.scrollTop = anchor.scrollTop + Math.max(0, delta);
+        olderScrollRef.current = null;
+        prevTurnRef.current = turn;
+        wasOpenRef.current = open;
+        return;
+      }
+      if (history === "loading") return;
+      olderScrollRef.current = null;
+      return;
+    }
+    const openedNow = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    const turnStarted = turn !== null && prevTurnRef.current === null;
+    prevTurnRef.current = turn;
+    if (openedNow || turnStarted) nearBottomRef.current = true;
+    if (open && !settings && nearBottomRef.current) {
+      end.current?.scrollIntoView({ block: "end" });
+    }
+  }, [settings, open, history, lines.length, turn, asks?.pending.length, asks?.secrets.length]);
+
   useEffect(() => {
     if (settings) settingsTop.current?.scrollIntoView({ block: "start" });
   }, [settings]);
@@ -234,14 +293,14 @@ export function MainChat({ open, onOpenChange, state, onSend, onRetry, onRetryHi
           {open && asks ? <AsksToggle asks={asks} /> : null}
           {open && newChat ? <NewChat api={newChat} /> : null}
         </div>
-        <div className={cn("mx-auto w-full max-w-2xl flex-col gap-5 py-4", settings ? "hidden" : "flex")}>
+        <div ref={chatListRef} className={cn("mx-auto w-full max-w-2xl flex-col gap-5 py-4", settings ? "hidden" : "flex")}>
           {open && notice && onReconnect ? <ExpiryNotice key={`${notice.id}:${notice.deliveredAt ?? notice.renderAttemptAt ?? "initial"}`} notice={notice} onReconnect={onReconnect} /> : null}
           {onShowHistory && (history === "idle" || history === "declined") ? <div className="flex flex-col items-start gap-3 text-callout text-muted-foreground">
             {history === "declined" ? <p>Older messages stay hidden until you approve access.</p> : null}
-            <Button type="button" variant="outline" size="sm" onClick={onShowHistory}>Show older messages</Button>
+            <Button type="button" variant="outline" size="sm" onClick={handleShowHistory}>Show older messages</Button>
           </div> : null}
           {history === "loading" ? <p role="status" className="text-callout text-muted-foreground">{BOTS_STRINGS.historyLoading}</p> : null}
-          {history === "failed" && !working ? <Failure text={BOTS_STRINGS.historyFailed} onRetry={onShowHistory ?? onRetryHistory} /> : null}
+          {history === "failed" && !working ? <Failure text={BOTS_STRINGS.historyFailed} onRetry={onShowHistory ? handleShowHistory : onRetryHistory} /> : null}
           {history === "declined" && !onShowHistory && !working ? <Failure text={botsErrorText("history_declined", MAIN_BOT.name)} onRetry={onRetryHistory} declined /> : null}
           {open && earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
           {lines.map((line) => (
