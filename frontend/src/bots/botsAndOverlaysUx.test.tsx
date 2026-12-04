@@ -75,14 +75,12 @@ mock.module("@/components/ui/responsive-sheet", () => realResponsiveSheet);
 
 const { ImageBudgetScope } = await import("@/components/assistant-ui/image-budget");
 const { MarkdownText } = await import("@/components/assistant-ui/markdown-text");
-const { ResponsiveSheet } = realResponsiveSheet;
 const { LinkSheetHost } = await import("@/feed/FeedLink");
 const { MAIN_BOT } = await import("./BotAvatar");
 import type { BotChatApi } from "./botChatApi";
 import type { BotRoster, BotRosterApi, RosterBot } from "./botRosterApi";
 import type { BotsApi, MainEvent } from "./botsApi";
 const { botsNavStore } = await import("./botsNav");
-const { BotView } = await import("./BotView.tsx?unmocked");
 const { ChatSlot } = await import("./ChatSlot");
 const { HomeAskBox } = await import("./HomeAskBox");
 const { MainChat } = await import("./MainChat");
@@ -278,7 +276,7 @@ describe("Overlays, Bots, Markdown, and Chat UX", () => {
     roots.add(root);
 
     let scrollHeightVal = 400;
-    let clientHeightVal = 300;
+    const clientHeightVal = 300;
     let endScrollCalls = 0;
 
     const initialState: MainChatState = {
