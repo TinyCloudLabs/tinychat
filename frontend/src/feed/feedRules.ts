@@ -15,7 +15,7 @@
 // or read); only the names in feedRuleNames.ts are in the app's first chunk. The suggestion, the Rules list and the
 // messages they write are in ruleSuggest.ts and RulesPanel.tsx.
 import type { FeedCard, FeedResponse, FeedResponsePayload, NewFeedMessage } from "@tinycloud/sdk-services/feed";
-import { choiceEdit, draftOf } from "./cardLifecycle";
+import { choiceEdit, riskFlagged } from "./cardLifecycle";
 
 /** Card types a rule may answer. Everything else is never offered. */
 export const RULE_TYPES: ReadonlySet<string> = new Set(["do", "review", "direction", "answer"]);
@@ -108,11 +108,12 @@ export function ruleFloorRefusal(card: FeedCard, choiceId: string): string | und
   if (RULE_FLOOR_TYPES.has(type)) return `${type} cards always need you`;
   if (!RULE_TYPES.has(type)) return "only do, review, direction and answer cards";
   if (payload.rule !== undefined || payload.proposedRule !== undefined) return "a rule can never approve a rule";
-  if (payload.outward === true || payload.destructive === true) return "outward-facing or destructive";
-  if (draftOf(card) || payload.draft !== undefined) return "a draft is read before it is approved";
+  // Fail closed, as the publisher does: any flag value other than undefined or false ("true", 1, "yes") counts.
+  if (riskFlagged(payload)) return "outward-facing or destructive";
+  if (payload.draft !== undefined) return "a draft is read before it is approved";
   const priority = payload.priority;
   if (typeof priority !== "number" || !Number.isInteger(priority) || priority < RULE_MIN_PRIORITY || priority > 5) return "P0, P1 and unprioritized cards need you";
-  if (!Number.isFinite(card.urgency) || card.urgency > RULE_MAX_URGENCY) return "urgent cards need you";
+  if (!Number.isInteger(card.urgency) || card.urgency < 0 || card.urgency > RULE_MAX_URGENCY) return "urgent cards need you";
   const choice = card.choices?.find((candidate) => candidate.id === choiceId);
   if (!choice) return "no such choice";
   if (choiceEdit(card, choiceId) !== undefined) return "an editable choice needs your words";

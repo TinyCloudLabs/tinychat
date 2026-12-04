@@ -246,3 +246,132 @@ test("reason chips: optional, one tap sends the reason as a message, and only th
   expect(feed.messages).toEqual([expect.objectContaining({ cardId: "chipcard", text: "Why: Low risk", payload: { type: "feed.reason", version: 1, data: { chip: "Low risk", choiceId: "ok" } } })]);
   expect(rowOf(host, "chipcard")!.querySelector("[data-reason-chips]")!.textContent).toBe("Why: Low risk");
 });
+
+// Review fixes: focus never drops to the page, sentences in plain words, the suggestion after the cards and quiet,
+// the header row wraps, the revoke link focuses its rule, and a card that claims a rule is checked against the rules.
+const frames = async () => { for (let index = 0; index < 4; index++) { await clock?.advance(20); await act(async () => {}); } };
+const threeAnswered = () => [answeredEntry("a", reviewPayload, "ok", 1), answeredEntry("b", reviewPayload, "ok", 2), answeredEntry("c", reviewPayload, "ok", 3), entry("open", "Something else?")];
+const needsHeadingOf = (host: HTMLElement) => host.querySelector<HTMLElement>('section[data-stream="needs"] h2');
+
+test("the suggested rule comes after the Needs you list, in quiet pills, never a filled button", async () => {
+  const host = await mount(store(threeAnswered()).source);
+  await settle();
+  const notice = suggestionOf(host)!;
+  const needs = host.querySelector<HTMLElement>('section[data-stream="needs"]')!;
+  expect(needs.contains(notice)).toBe(true);
+  const list = needs.querySelector("ul")!;
+  expect(list.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  for (const node of notice.querySelectorAll("button")) expect(node.className).not.toContain("bg-foreground");
+});
+
+test("focus after the suggestion's buttons: Not now, review Cancel, Approve rule and Done", async () => {
+  let host = await mount(store(threeAnswered()).source);
+  await settle();
+  await act(async () => button(suggestionOf(host)!, "Review rule")!.click());
+  await settle();
+  expect(document.activeElement?.textContent).toBe("Approve this rule?");
+  await act(async () => button(suggestionOf(host)!, "Cancel")!.click());
+  await settle();
+  expect(document.activeElement).toBe(button(suggestionOf(host)!, "Review rule")!);
+  await act(async () => button(suggestionOf(host)!, "Review rule")!.click());
+  await settle();
+  await act(async () => button(suggestionOf(host)!, "Approve rule")!.click());
+  await settle();
+  expect((document.activeElement as HTMLElement | null)?.textContent).toContain("Rule approved.");
+  await act(async () => button(host, "Done")!.click());
+  await frames();
+  expect(document.activeElement).toBe(needsHeadingOf(host)!);
+
+  window.localStorage.clear();
+  host = await mount(store(threeAnswered()).source);
+  await settle();
+  await act(async () => button(suggestionOf(host)!, "Not now")!.click());
+  await frames();
+  expect(suggestionOf(host)).toBeNull();
+  expect(document.activeElement).toBe(needsHeadingOf(host)!);
+});
+
+test("the review says the rule lasts as long as the agent still offers that choice", async () => {
+  const host = await mount(store(threeAnswered()).source);
+  await settle();
+  await act(async () => button(suggestionOf(host)!, "Review rule")!.click());
+  await settle();
+  expect(suggestionOf(host)!.textContent).toContain("as long as Avery still offers “Looks good”.");
+});
+
+test("Revoke focuses the Rules heading and says the rule was revoked; Close returns focus to the Rules button", async () => {
+  const host = await mount(store([answeredEntry("a"), entry("open", "Something else?")], [activeRule()]).source);
+  await settle();
+  await act(async () => button(host, "Rules")!.click());
+  await settle();
+  const panel = rulesPanel(host)!;
+  await act(async () => button(panel, "Revoke rule: Answer “Looks good” on review cards for tinychat.")!.click());
+  await settle();
+  expect(document.activeElement?.id).toBe("feed-rules-title");
+  expect(rulesPanel(host)!.querySelector('[role="status"]')!.textContent).toBe("Rule revoked: Answer “Looks good” on review cards for tinychat.");
+  await act(async () => button(rulesPanel(host)!, "Close")!.click());
+  await frames();
+  expect(rulesPanel(host)).toBeNull();
+  expect(document.activeElement).toBe(button(host, "Rules")!);
+});
+
+test("the revoke link (?rules=<id>) focuses that rule", async () => {
+  restore ??= installDom();
+  window.history.replaceState({}, "", "/chat/feed?rules=rule-a");
+  const host = await mount(store([answeredEntry("a"), entry("open", "Something else?")], [activeRule()]).source);
+  await settle();
+  expect(document.activeElement).toBe(rulesPanel(host)!.querySelector('[data-rule-id="rule-a"]'));
+});
+
+test("a reason chip keeps focus: on the Why line once it is sent", async () => {
+  const chipCard = answeredEntry("chipcard", { ...reviewPayload, reasonChips: ["Low risk", "Trust Avery"] });
+  const host = await mount(store([chipCard, entry("open", "Something else?")]).source);
+  await settle();
+  await act(async () => button(host, "History")?.click());
+  await openCard(host, "chipcard");
+  await settle();
+  const group = rowOf(host, "chipcard")!.querySelector<HTMLElement>('[aria-label="Why? (optional)"]')!;
+  await act(async () => button(group, "Low risk")!.click());
+  await settle();
+  expect(document.activeElement).toBe(rowOf(host, "chipcard")!.querySelector("[data-reason-chips]"));
+});
+
+test("rule sentences use the owner's words for card types and never a raw rule key", async () => {
+  const task = { type: "do", project: "site", priority: 3, ruleKey: "release-notes" };
+  const host = await mount(store(["a", "b", "c"].map((id, index) => answeredEntry(id, task, "ok", index + 1)).concat(entry("open", "Something else?"))).source);
+  await settle();
+  const text = suggestionOf(host)!.textContent ?? "";
+  expect(text).toContain("on 3 task cards for site about “release notes” from Avery.");
+  expect(text).not.toContain("do cards");
+  expect(text).not.toContain("(release-notes)");
+});
+
+test("the header row wraps on a narrow screen so the Feed title keeps its width", async () => {
+  const host = await mount(store([answeredEntry("a"), entry("open", "Something else?")], [activeRule()]).source);
+  await settle();
+  const title = host.querySelector("header h1")!;
+  expect(title.parentElement!.className).toContain("flex-wrap");
+  expect(title.className).toContain("min-w-fit");
+  expect(title.className).not.toContain("min-w-0");
+});
+
+test("a card that says a rule answered it is marked when no active rule of that agent matches", async () => {
+  const claim = (cardId: string, ruleId: string) => {
+    const item = entry(cardId, `Auto-approved by rule: ${cardId}`, { type: "news", autoApproval: { ruleId, choiceId: "ok" } }, []);
+    item.state.card = { ...item.state.card, kind: "update", needsResponse: false, createdAt: "2026-12-03T11:00:00Z" };
+    return item;
+  };
+  const host = await mount(store([claim("matched", "rule-a"), claim("unknown", "rule-zzz"), claim("revoked", "rule-r"), entry("open", "Something else?")],
+    [activeRule(), activeRule({ id: "rule-r", state: "revoked", revokedAt: "2026-12-02T00:00:00Z" })]).source);
+  await settle();
+  const markOn = async (cardId: string) => {
+    await openCard(host, cardId);
+    await settle();
+    expect(rowOf(host, cardId)!.querySelector('button[aria-label="Show less"]')).not.toBeNull();
+    const mark = rowOf(host, cardId)!.querySelector("[data-auto-approval-unmatched]");
+    await act(async () => rowOf(host, cardId)!.querySelector<HTMLButtonElement>('button[aria-label="Show less"]')?.click());
+    return mark;
+  };
+  expect(await markOn("matched")).toBeNull();
+  for (const cardId of ["unknown", "revoked"]) expect((await markOn(cardId))?.textContent).toContain("Not matched to an active rule");
+});

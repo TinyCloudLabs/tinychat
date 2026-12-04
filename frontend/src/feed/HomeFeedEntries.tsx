@@ -78,6 +78,7 @@ const LazyDraftBlock = lazyTab("the draft", () => import("./DraftBlock").then((m
 const LazyBatchApprove = lazyTab("Approve several", () => import("./BatchApprove").then((module) => module.BatchApprove));
 /** Every tap teaches (feedRules.ts): the Rules list, a rule suggestion and reason chips, in one chunk loaded once the Feed shows. */
 const LazyRuleCenter = lazyTab("Rules", () => import("./RulesPanel").then((module) => module.RuleCenter));
+const LazyAutoApprovalMark = lazyTab("the rule check", () => import("./RulesPanel").then((module) => module.AutoApprovalMark));
 const LazyReasonChips = lazyTab("reasons", () => import("./RulesPanel").then((module) => module.ReasonChips));
 /** A post's page, in a chunk of its own: boot never needs it (TC-2882). */
 const LazyPostPage = lazyTab("the post", () => import("./PostPage").then((module) => module.PostPage));
@@ -504,6 +505,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const [batchOpen, setBatchOpen] = useState(false);
   const batchButton = useRef<HTMLButtonElement>(null);
   const needsHeading = useRef<HTMLHeadingElement>(null);
+  const rulesButton = useRef<HTMLButtonElement>(null);
   const [priorityMax, setPriorityMax] = useState("");
   const [sortBy, setSortByState] = useState<FeedSortBy>(readFeedSort);
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
@@ -1588,6 +1590,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         <FeedLink href={waitingOn.url} className="inline-flex min-h-11 items-center underline underline-offset-[3px]">{waitingOn.label}</FeedLink>
         <span>· closes itself once it is {waitingOn.resolveOn.join(" or ")}</span>
       </p>}
+      {/* A card that says a rule answered it is checked against the owner's rules (RulesPanel.tsx, on demand). */}
+      {!retained && !context && typeof (entry.state.card.payload?.autoApproval as { ruleId?: unknown } | undefined)?.ruleId === "string" && <LazyAutoApprovalMark card={entry.state.card} sourceId={entry.source.sourceId} records={ruleRecords} now={clock} />}
       {!retained && held?.outcome === "sent" && <p role="status" className="mt-3 text-[13px] text-muted-foreground">{HELD_ANSWER_COPY.sent}</p>}
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
       {held?.outcome === "held" && <div role="status" className="mt-3 text-[13px]"><AnswerFailedLine held />{words && <p className="mt-1 text-foreground"><b className="font-semibold" {...(words.full ? { title: words.full, "aria-label": `“${words.full}”` } : {})}>{words.label}</b></p>}</div>}
@@ -1912,6 +1916,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       root.removeEventListener("scroll", onScroll);
     };
   }, [listed.length, snoozedOnly, expiredOnly]);
+  /** Rules' shared inputs: the Rules list and the suggested rule are two places of one RuleCenter (RulesPanel.tsx). */
+  const ruleCenterProps = () => ({
+    records: ruleRecords, open: rulesOpen, onOpen: setRulesOpen, entries: plainAll, current: snapshot?.entries ?? [], now: clock,
+    ...(source.sendMessage ? { send: async (entry: HomeFeedEntry, message: NewFeedMessage, payload: FeedResponsePayload) => { await source.sendMessage!(entry, message, payload); refreshRef.current(); } } : {}),
+    onWritten: refreshRules, onRevoked: (record: FeedRuleRecord) => setRuleRecords((current) => [...(current ?? []), record]),
+  });
+  /**
+   * The suggested rule: an offer after the cards that need the owner, never above them. When it goes ("Not now",
+   * Done), focus moves to the Needs you heading, or the first card.
+   */
+  const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()}
+    onLeave={() => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus())} /></div>;
   const sectionNode = ([id, heading, list]: StreamPart) => {
     if (!list.length && !(id === "needs" && listed.length)) return null;
     return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
@@ -1932,6 +1948,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {id === "needs" && decide && <p className="mb-2 px-1 text-[13px] text-muted-foreground">{DECIDE_COPY.hidden}</p>}
       {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
       {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
+      {id === "needs" && ruleSuggestionSlot()}
     </section>;
   };
   return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
@@ -1942,15 +1959,16 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           Filter. Scrolled, the row stays at the top over the cards; the title comes back on scroll up. */}
       <FloatingHeader scrollRef={mainRef} inert={!!pageEntry || !!liftedShown} className="-mx-3 mb-3 px-3 pb-2 pt-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
         <header ref={headerRef} className="scroll-mt-4">
-          <div className="flex min-w-0 items-center gap-2">
-            <h1 className="min-w-0 flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
+          {/* The row wraps on a narrow screen: the pills go to the next line and "Feed" keeps its full width. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h1 className="min-w-fit flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
             {/* Decide: only decisions, next one first (decideRank.ts). A view switch, kept on this device. */}
             {!bare && <button type="button" aria-pressed={decide} aria-label={DECIDE_COPY.toggleLabel} onClick={() => { setDecide(!decide); mainRef.current?.scrollTo({ top: 0 }); }}
               className={`relative flex h-11 shrink-0 items-center justify-center rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:h-9 ${decide ? "border-foreground bg-foreground text-background" : "border-border"}`}>
               {DECIDE_COPY.toggle}
             </button>}
             {/* Rules: every rule the owner approved, with one-tap revoke. Shown once there is one. */}
-            {!bare && (!!ruleRecords?.length || rulesOpen !== false) && <button type="button" aria-expanded={rulesOpen !== false} aria-controls="feed-rules" onClick={() => { setRulesOpen(rulesOpen === false ? "" : false); mainRef.current?.scrollTo({ top: 0 }); }}
+            {!bare && (!!ruleRecords?.length || rulesOpen !== false) && <button ref={rulesButton} type="button" aria-expanded={rulesOpen !== false} aria-controls="feed-rules" onClick={() => { setRulesOpen(rulesOpen === false ? "" : false); mainRef.current?.scrollTo({ top: 0 }); }}
               className={`relative flex h-11 shrink-0 items-center justify-center rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:h-9 ${rulesOpen !== false ? "border-foreground bg-foreground text-background" : "border-border"}`}>
               Rules
             </button>}
@@ -2041,10 +2059,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : "Nothing needs you."}</p>
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
         </div>)}
-      {/* Rules and the suggested rule (RulesPanel.tsx): what it shows and writes is decided there, on demand. */}
-      {snapshot && agentPage === null && !bare && <div id="feed-rules"><LazyRuleCenter records={ruleRecords} open={rulesOpen} onOpen={setRulesOpen} entries={plainAll} current={snapshot.entries} now={clock}
-        {...(source.sendMessage ? { send: async (entry: HomeFeedEntry, message: NewFeedMessage, payload: FeedResponsePayload) => { await source.sendMessage!(entry, message, payload); refreshRef.current(); } } : {})}
-        onWritten={refreshRules} onRevoked={(record) => setRuleRecords((current) => [...(current ?? []), record])} /></div>}
+      {/* The Rules list (RulesPanel.tsx), opened by the Rules button: what it shows and writes is decided there, on demand. */}
+      {snapshot && agentPage === null && !bare && <div id="feed-rules"><LazyRuleCenter part="panel" {...ruleCenterProps()} onOpen={(next) => {
+        setRulesOpen(next);
+        // Close gives focus back to the Rules button (or, when it is gone, the Needs you heading).
+        if (next === false) requestAnimationFrame(() => (rulesButton.current ?? needsHeading.current)?.focus());
+      }} /></div>}
       {agentPage === null && (!!listed.length || !!pendingEntries.length) && <div className="mb-4 space-y-6">
         {sections.filter(([id]) => id !== "history").map(sectionNode)}
         {!!pendingEntries.length && !decide && <PendingCard items={pendingEntries.map((entry): PendingItem => {
@@ -2059,6 +2079,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         })} />}
         {sections.filter(([id]) => id === "history").map(sectionNode)}
       </div>}
+      {/* With no Needs you section to follow, the suggested rule comes after everything that needs the owner. */}
+      {!listed.length && ruleSuggestionSlot()}
       {/* Room under the stream, so the last section can still come up under the pinned row. */}
       {agentPage === null && !!listed.length && <div aria-hidden className={STREAM_ROOM_CLASS} />}
       </div>

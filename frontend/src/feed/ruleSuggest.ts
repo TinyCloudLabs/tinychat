@@ -99,10 +99,35 @@ export function ruleSuggestion(answered: readonly AnsweredCard[], views: readonl
 export const suggestionKey = (sourceId: string, condition: RuleCondition, action: RuleAction) =>
   JSON.stringify([sourceId, condition.type, condition.project, condition.ruleKey ?? null, action.choiceId, action.choiceLabel]);
 
-/** "review cards for tinychat (release-notes)". */
-export const ruleScope = (condition: RuleCondition) => `${condition.type} cards for ${condition.project}${condition.ruleKey ? ` (${condition.ruleKey})` : ""}`;
+/** The card types in the owner's words: the sentence the owner approves and revokes by never shows a raw type. */
+const TYPE_WORD: Record<string, string> = { do: "task", review: "review", direction: "direction", answer: "question" };
+/** A rule key in plain words: "release-notes" reads "release notes". */
+const keyWords = (key: string) => key.replace(/[-_.:/]+/g, " ").replace(/\s+/g, " ").trim();
+/** "review cards for tinychat", "task cards for site about “release notes”". */
+export const ruleScope = (condition: RuleCondition) =>
+  `${TYPE_WORD[condition.type] ?? condition.type} cards for ${condition.project}${condition.ruleKey ? ` about “${keyWords(condition.ruleKey)}”` : ""}`;
 /** "Answer “Approve” on review cards for tinychat." */
 export const ruleSentence = (rule: Pick<FeedRule, "condition" | "action">) => `Answer “${rule.action.choiceLabel}” on ${ruleScope(rule.condition)}.`;
+
+/**
+ * Whether a card that says a rule answered it (`payload.autoApproval.ruleId`) names a rule of the same agent that was
+ * active when the card was written, with the same choice. False for a missing, unknown, revoked, expired, conflicting or
+ * not-yet-created rule: the Feed then marks the card "Not matched to an active rule".
+ */
+export function autoApprovalMatched(card: FeedCard, sourceId: string, views: readonly RuleView[]): boolean {
+  const claim = card.payload?.autoApproval;
+  const value = claim && typeof claim === "object" && !Array.isArray(claim) ? claim as Record<string, unknown> : undefined;
+  const ruleId = typeof value?.ruleId === "string" ? value.ruleId : undefined;
+  const at = Date.parse(card.createdAt);
+  if (!ruleId || !Number.isFinite(at)) return false;
+  const view = views.find((candidate) => candidate.sourceId === sourceId && candidate.rule.id === ruleId);
+  if (!view || view.status === "outside-floor") return false;
+  if (!(Date.parse(view.rule.createdAt) <= at)) return false;
+  if (view.rule.expiresAt !== null && !(Date.parse(view.rule.expiresAt) > at)) return false;
+  if (view.rule.state === "revoked" && !(view.rule.revokedAt && Date.parse(view.rule.revokedAt) > at)) return false;
+  if (value?.choiceId !== undefined && value.choiceId !== view.rule.action.choiceId) return false;
+  return true;
+}
 
 /** The rule record the owner approves, written as a message on the suggestion's newest card. */
 export function newRuleMessage(suggestion: RuleSuggestion, options: { untilRevoked: boolean; now: Date; id?: string; responseId?: string }): { message: NewFeedMessage; payload: FeedResponsePayload; rule: FeedRule } {
