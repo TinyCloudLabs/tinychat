@@ -20,7 +20,10 @@ import path from "node:path";
 // 7,661,000: Fireflies and Google Meet per-item deletion (TC-4414) measures 7,656,967 bytes at boot, 4,967 over
 // the 7,652,000 budget. Source-marker guards and the Library delete flow share startup connector modules.
 // The remaining 4,033 bytes are headroom; the lazy-loading work that wins them back is TC-4328.
-const ENTRY_CHUNK_BUDGET = 7_661_000;
+// 7,663,000: keeping unchanged Feed cards across syncs (snapshotSharing.ts) measures 7,662,598 bytes at boot, 2,567 over
+// the 7,660,031 before it. It runs on every Feed load, the first one included, so it stays in the Feed module the app
+// starts with. The remaining 402 bytes are headroom.
+const ENTRY_CHUNK_BUDGET = 7_663_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const html = readFileSync(path.join(dist, "index.html"), "utf8");
