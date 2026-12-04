@@ -26,7 +26,6 @@
 
 import { getAddress } from "viem";
 import type { Manifest } from "@tinycloud/web-sdk";
-import { calendarLinkingEnabled } from "../calendarLink/calendarLinkFeature";
 import { LEGACY_KEYS_APPROVAL_DESCRIPTION } from "../homeStrings";
 
 /** A permission entry this app asks the SDK for on the owner's encryption network. */
@@ -119,7 +118,7 @@ export function connectorNetworkSetupPermission(
 export function connectorKeyDecryptGrants(
   address: string,
   chainId = 1,
-  includeCalendarLink = calendarLinkingEnabled(),
+  includeCalendarLink = false,
 ): { service: string; path: string; actions: string[]; skipPrefix: true; description: string }[] {
   const network = encryptionNetworkId(address, chainId);
   const keys = includeCalendarLink ? [...CONNECTOR_SECRET_KEYS, CALENDAR_LINK_SECRET_KEY] : CONNECTOR_SECRET_KEYS;
@@ -132,6 +131,20 @@ export function connectorKeyDecryptGrants(
   }));
 }
 
+/** What the approval for Calendar linking's stored token says. */
+export const CALENDAR_LINK_KV_DESCRIPTION = "Store your Google Calendar sign-in, encrypted, in your secrets space.";
+
+/**
+ * Calendar linking's own key, asked for by its step-up when the owner links (`calendarLinkStepUp.ts`), never by the
+ * sign-in: `includeCalendarLink` stays false there so the sign-in's signed message keeps its size.
+ */
+export function calendarLinkDecryptGrants(
+  address: string,
+  chainId = 1,
+): { service: string; path: string; actions: string[]; skipPrefix: true; description: string }[] {
+  return connectorKeyDecryptGrants(address, chainId, true).filter((grant) => grant.path.endsWith(`/${CALENDAR_LINK_SECRET_KEY.keyPath}`));
+}
+
 /**
  * `manifest` plus the exact-key grants only: nothing here reaches the whole network, so a grant built from it can carry
  * the renewal lease. Older secrets still sealed to the whole network are opened through
@@ -141,7 +154,7 @@ export function withConnectorKeyGrants(
   manifest: Manifest,
   address: string,
   chainId = 1,
-  includeCalendarLink = calendarLinkingEnabled(),
+  includeCalendarLink = false,
 ): Manifest {
   const existing = manifest.permissions ?? [];
   const added = connectorKeyDecryptGrants(address, chainId, includeCalendarLink).filter(
