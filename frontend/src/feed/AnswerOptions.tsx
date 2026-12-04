@@ -79,19 +79,20 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
   return <fieldset className="text-sm" onKeyDown={onKeyDown}>
     <legend className="sr-only">Choose an option</legend>
     <div className="grid gap-2">
-    {options.map((option) => {
+    {options.map((option, index) => {
       const held = waitingId === option.id;
       const isOwn = option === OWN_OPTION;
       const writing = isOwn && !!own?.open;
       const pressed = held || (!waiting && chosen === option.id);
       const off = disabled || (waiting && !held);
+      const keyHint = !isOwn && index < 4 ? String(index + 1) : undefined;
       const shell = writing && !held ? "" : isOwn && !pressed ? "bg-muted" : `bg-background ring-inset ${pressed ? "bg-selected ring-[1.5px] ring-foreground" : "ring-1 ring-muted-foreground"}`;
       return <div key={option.id} className={`relative min-w-0 rounded-xl ${shell} ${off ? "opacity-50" : ""}`}>
         {writing
           ? <div className={held ? "invisible" : ""}>{own?.box}</div>
           : isOwn
             ? <button type="button" aria-pressed={false} disabled={off} onClick={() => choose(option)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-sm font-medium hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring fine:min-h-9"><PencilIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />{option.label}</button>
-            : <button type="button" aria-pressed={pressed} disabled={off} onClick={() => choose(option)} className={`flex min-h-11 w-full flex-col justify-center gap-px rounded-xl px-3.5 py-[9px] text-left transition-[background-color,transform] hover:bg-muted active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent disabled:active:scale-100 ${held ? "invisible" : ""}`}>
+            : <button type="button" aria-pressed={pressed} aria-keyshortcuts={keyHint} data-key-hint={keyHint} disabled={off} onClick={() => choose(option)} className={`relative flex min-h-11 w-full flex-col justify-center gap-px rounded-xl px-3.5 py-[9px] text-left transition-[background-color,transform] hover:bg-muted active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent disabled:active:scale-100 ${keyHint ? "fine:pr-9 fine:after:pointer-events-none fine:after:absolute fine:after:right-3 fine:after:top-1/2 fine:after:-translate-y-1/2 fine:after:rounded fine:after:border fine:after:border-border fine:after:px-1.5 fine:after:py-0.5 fine:after:font-mono fine:after:text-[11px] fine:after:leading-none fine:after:text-muted-foreground fine:after:content-[attr(data-key-hint)]" : ""} ${held ? "invisible" : ""}`}>
               <span className="min-w-0 break-words text-[13.5px] font-semibold leading-[17px]">{option.label}</span>
               {suggested === option.id && <span className="block text-[11px] leading-[14px] text-muted-foreground">Suggested</span>}
               {option.detail && <span className="block break-words text-[12.5px] leading-[1.35] text-muted-foreground">{option.detail}</span>}
