@@ -2,20 +2,27 @@
 // status says the account has bots, and a read of Main's messages comes back (Sam, 11-13: "hide this bar until chat
 // is working"). Until then, and for everyone else, Home shows no box at all. A failed read is tried again each minute.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { openKeyFailureOf } from "../lib/authErrors";
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
 import { AskBox } from "./AskBox";
-import { BotsError, botsApi, type BotsApi } from "./botsApi";
+import { botPath } from "./botPath";
+import { botsApi, type BotsApi } from "./botsApi";
+import { botRosterApi } from "./botChatApi";
+import type { BotRosterApi } from "./botRosterApi";
+import { useBotsNav } from "./botsNav";
+import type { WorkingBot } from "./BotWorking";
+import { useSavedChatView } from "./chatViewSetting";
+import { enqueueMainSend, useMainBotBridge } from "./mainBotBridge";
 import { MainChat } from "./MainChat";
 import { isWorking, useMainChat } from "./useMainChat";
 import { AskCards } from "./AskCards";
-import { ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, signReadGrant } from "./trustbotReadGrant";
+import { ensureDefaultTrustBotReads, ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, setReadAreas, signReadGrant } from "./trustbotReadGrant";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import { listTelegramChats } from "./telegramChatReadAccess";
 import { newMainChat } from "./mainNewChat";
@@ -24,23 +31,62 @@ import { useAsks } from "./useAsks";
 
 const RETRY_MS = 60_000;
 
-/** History steps that fail because the session is gone. */
-const SESSION_GONE: Record<string, true> = { history_session_missing: true, history_session_expired: true, history_signed_out: true };
+type RosterRead = Pick<BotRosterApi, "list">;
 
-/** Authorizes Main's history before a send. A session that is gone reads as signed out, not as a reply that didn't come. */
-async function prepareHistory(tcw: TinyCloudWeb): Promise<void> {
-  if (!(await botHistoryEnabled())) return;
-  try {
-    await authorizeBotHistory(tcw);
-    await ensureBotHistoryGrant(tcw);
-  } catch (cause) {
-    const gone = (cause instanceof Error && Object.hasOwn(SESSION_GONE, cause.message)) || openKeyFailureOf(cause).kind === "session-ended";
-    throw gone ? new BotsError("signed_out") : cause;
-  }
+/**
+ * The main bot's icon as its owner picked it: the Chat slot's list when that is loaded, else one read of the roster.
+ * Until either answers, and where neither does, there is none and the chat shows the first icon.
+ */
+function useMainFace(roster: RosterRead | null): WorkingBot | undefined {
+  const listed = useBotsNav()?.bots.find((bot) => bot.key === "main")?.face;
+  const [read, setRead] = useState<WorkingBot>();
+  useEffect(() => {
+    if (!roster) return;
+    const controller = new AbortController();
+    void roster.list(controller.signal).then(({ bots }) => {
+      const main = bots.find((bot) => bot.key === "main");
+      if (main && !controller.signal.aborted) setRead({ key: main.key, name: main.name, shape: main.shape, colour: main.colour });
+    }, () => {});
+    return () => controller.abort();
+  }, [roster]);
+  return listed ?? read;
 }
 
-export function HomeAskBox({ api = botsApi, tcw, onReconnect }: { api?: BotsApi; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
+/**
+ * Unified Feed entry point (Option A): keeps the quick AskBox and pending approval/question cards on Feed,
+ * and hands off straight into /chat/bot/main (backed by the single BotChats store owned by BotsSurface).
+ */
+function MainAskHandoff({ account }: { account: string }) {
+  const navigate = useNavigate();
+  const bridge = useMainBotBridge(account);
+  const openChat = useCallback(() => {
+    void navigate(botPath("main"));
+  }, [navigate]);
+  const send = useCallback((text: string) => {
+    if (bridge) bridge.sendMain(text);
+    else enqueueMainSend(account, text);
+    void navigate(botPath("main"));
+  }, [account, bridge, navigate]);
+  const asks = bridge?.asks;
+  return (
+    <>
+      <AskBox working={bridge?.working ?? false} onSend={send} onOpenMain={openChat} />
+      {asks && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
+        <div className="mb-6 flex flex-col gap-3" data-home-asks="">
+          <AskCards asks={asks} />
+          <SecretCards asks={asks} onMessage={openChat} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** `roster` reads the main bot's icon. Without it only the real client reads one, so a stand-in `api` makes no other call. */
+export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
   const [working, setWorking] = useState(false);
+  const inRouter = useInRouterContext();
+  const account = tcw?.did ?? null;
+  const [savedView] = useSavedChatView(account);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -56,10 +102,13 @@ export function HomeAskBox({ api = botsApi, tcw, onReconnect }: { api?: BotsApi;
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
-  return working ? <MainAsk api={api} tcw={tcw} onReconnect={onReconnect} /> : null;
+  if (!working) return null;
+  if (inRouter && account !== null && savedView !== "classic") return <MainAskHandoff account={account} />;
+  return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;
 }
 
-function MainAsk({ api, tcw, onReconnect }: { api: BotsApi; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
+function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
+  const face = useMainFace(roster);
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
     const local = await api.listMainMessages(signal);
     if (!(await botHistoryEnabled())) return local;
@@ -69,7 +118,8 @@ function MainAsk({ api, tcw, onReconnect }: { api: BotsApi; tcw?: TinyCloudWeb; 
     return [...new Map([...archived, ...local].map(message => [message.id, message])).values()];
   } }, [api, tcw]);
   const refreshRequests = useRef<() => void>(() => {});
-  const chat = useMainChat(client, tcw ? () => prepareHistory(tcw) : undefined, () => refreshRequests.current());
+  // The chat is the signed-in account's for this page session, so leaving the Feed keeps its lines and its running turn.
+  const chat = useMainChat(client, undefined, () => refreshRequests.current(), true, { owner: api, account: tcw ? `${tcw.did}:${tcw.spaceId}` : "" });
   const [open, setOpen] = useState(false);
   const asks = useAsks(client, { open, onDecided: chat.sendAppReply, owner: tcw?.did });
   const refreshAsks = asks.refresh;
@@ -92,6 +142,7 @@ function MainAsk({ api, tcw, onReconnect }: { api: BotsApi; tcw?: TinyCloudWeb; 
   const meetings = useMemo(() => tcw ? {
     readSettings,
     setReadArea,
+    setReadAreas,
     signReadGrant: (serviceDid: string, areas: Parameters<typeof signReadGrant>[2]) => signReadGrant(tcw, serviceDid, areas),
     revokeReadGrant: revokeOwnerRead,
     stopStandingArea: async (area: Parameters<typeof setReadArea>[0]) => {
@@ -122,7 +173,10 @@ function MainAsk({ api, tcw, onReconnect }: { api: BotsApi; tcw?: TinyCloudWeb; 
     let current = true;
     const renew = () => {
       void ensureBotHistoryGrant(tcw).then(() => readHistoryNotice()).then(setNotice, () => {});
-      void ensureTrustBotReadGrant(tcw).then(renewed => {
+      void ensureDefaultTrustBotReads(tcw).then((provisioned) => {
+        if (current && provisioned) setReadRevision(revision => revision + 1);
+        return ensureTrustBotReadGrant(tcw);
+      }).then(renewed => {
         if (current && renewed) setReadRevision(revision => revision + 1);
       });
     };
@@ -163,6 +217,7 @@ function MainAsk({ api, tcw, onReconnect }: { api: BotsApi; tcw?: TinyCloudWeb; 
         onSend={send}
         onRetry={chat.retry}
         onRetryHistory={() => void chat.loadHistory()}
+        onShowHistory={() => void chat.requestHistory()}
         notice={notice}
         onReconnect={onReconnect}
         webAccess={webAccess}
@@ -171,6 +226,10 @@ function MainAsk({ api, tcw, onReconnect }: { api: BotsApi; tcw?: TinyCloudWeb; 
         asks={asks}
         newChat={newChat}
         earlierHistory={earlierHistory}
+        face={face}
+        onNotNow={chat.notNow}
+        onDismissOffer={chat.dismissOffer}
+        onAskAgain={chat.askAgain}
       />
     </>
   );

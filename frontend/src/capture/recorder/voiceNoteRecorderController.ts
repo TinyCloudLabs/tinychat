@@ -375,7 +375,7 @@ export function createVoiceNoteRecorderController({ tcw, available, transcriber,
     choice = next;
     return true;
   };
-  const acceptNativeOptions = (status: CaptureStatus | MicStateEvent) => {
+  const acceptNativeOptions = (status: { id?: string | null; options?: CaptureOptions; owner?: string | null }) => {
     if (status.id && "owner" in status) liveNoteOwner = status.owner ?? null;
     if (closed || !status.options || (status.id && state.recordingId && status.id !== state.recordingId)) return;
     nativeOptions = status.options;
@@ -489,20 +489,25 @@ export function createVoiceNoteRecorderController({ tcw, available, transcriber,
     let timer: ReturnType<typeof setTimeout> | undefined;
     const operation = (async () => {
       let error: string | null = null;
+      let status: CaptureStatus | undefined;
       try {
-        await (control === "pause" ? VoiceNotes.pause() : VoiceNotes.resume());
+        const returned = await (control === "pause" ? VoiceNotes.pause() : VoiceNotes.resume());
+        if (returned && typeof returned === "object" && "state" in returned) {
+          status = returned;
+        }
       } catch (caught) {
         error = `${control === "pause" ? "Could not pause" : "Could not resume"}: ${messageOf(caught)}`;
       }
       if (!controlStillCurrent(operationId, recordingId)) return;
 
-      let status: CaptureStatus | undefined;
-      try {
-        status = await VoiceNotes.status();
-      } catch (caught) {
-        console.warn(`[VoiceNotes] Could not read status after ${control}`, caught);
+      if (!status) {
+        try {
+          status = await VoiceNotes.status();
+        } catch (caught) {
+          console.warn(`[VoiceNotes] Could not read status after ${control}`, caught);
+        }
+        if (!controlStillCurrent(operationId, recordingId)) return;
       }
-      if (!controlStillCurrent(operationId, recordingId)) return;
 
       if (!status) {
         send(control === "pause"
@@ -1172,13 +1177,17 @@ export function createVoiceNoteRecorderController({ tcw, available, transcriber,
         if (attempt.cancelled) return;
         const elapsedAt = Date.now();
         nativeOptions = null;
-        try {
-          const status = await VoiceNotes.status();
-          if (status.id === started.id) acceptNativeOptions(status);
-        } catch (caught) {
-          console.warn("[VoiceNotes] Started, but recording options could not be read", caught);
+        if (started.options && "owner" in started) {
+          acceptNativeOptions(started);
+        } else {
+          try {
+            const status = await VoiceNotes.status();
+            if (status.id === started.id) acceptNativeOptions(status);
+          } catch (caught) {
+            console.warn("[VoiceNotes] Started, but recording options could not be read", caught);
+          }
+          if (attempt.cancelled) return;
         }
-        if (attempt.cancelled) return;
         send({
           type: "STARTED",
           id: started.id,

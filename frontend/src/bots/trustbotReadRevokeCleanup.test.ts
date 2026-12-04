@@ -42,15 +42,16 @@ function setup(pending: string = PRIOR) {
   return { state, client };
 }
 
-test("confirmed revoke clears the replaced grant, but a refused revoke keeps it pending", async () => {
+test("the tick clears the replaced grant's note with no revoke, and a refused acknowledgement leaves it for the next tick", async () => {
   const { state, client } = setup();
   const tcw = client();
-  state.nodeOk = false;
+  state.ackOk = false;
   expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
   expect(state.pending).toBe(PRIOR);
-  state.nodeOk = true;
-  expect(await ensureTrustBotReadGrant(tcw)).toBe(true);
+  state.ackOk = true;
+  expect(await ensureTrustBotReadGrant(client())).toBe(false);
   expect(state.pending).toBeNull();
+  expect(state.revoked).toEqual([]);
 });
 
 test.each(["", "prior", "bafy-not-a-cid", `${PRIOR}\n`, "https://node.test/" + PRIOR])(
@@ -62,24 +63,13 @@ test.each(["", "prior", "bafy-not-a-cid", `${PRIOR}\n`, "https://node.test/" + P
   },
 );
 
-test("successful cleanup prevents further revokes even with a new browser client", async () => {
+test("a cleared note stays cleared across new browser clients, and no tick revokes", async () => {
   const { state, client } = setup();
-  expect(await ensureTrustBotReadGrant(client())).toBe(true);
   expect(await ensureTrustBotReadGrant(client())).toBe(false);
   expect(await ensureTrustBotReadGrant(client())).toBe(false);
-  expect(state.revoked).toEqual([PRIOR]);
-});
-
-test("a failed acknowledgement retries cleanup without repeating a confirmed node revoke", async () => {
-  const { state, client } = setup();
-  const tcw = client();
-  state.ackOk = false;
-  expect(await ensureTrustBotReadGrant(tcw)).toBe(false);
-  expect(state.pending).toBe(PRIOR);
-  state.ackOk = true;
-  expect(await ensureTrustBotReadGrant(tcw)).toBe(true);
+  expect(await ensureTrustBotReadGrant(client())).toBe(false);
+  expect(state.revoked).toEqual([]);
   expect(state.pending).toBeNull();
-  expect(state.revoked).toEqual([PRIOR]);
 });
 
 test("the settings revoke path also acknowledges a confirmed replaced grant", async () => {

@@ -5,7 +5,7 @@ import type { ReadSettings } from "./trustbotReadGrant";
 import { standingReadsView, stopStandingReads, type StandingReadsView } from "./trustbotStandingReads";
 
 const labels = { meetings: "meetings", feed_chats: "feed and chats" };
-const openKeySettings = new URL("/dashboard/settings#renewing-permissions", import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so").href;
+const openKeySettings = new URL("/dashboard/settings#apps-and-access", import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so").href;
 const dateOf = (at: number) => new Date(at).toLocaleDateString(undefined, { dateStyle: "medium" });
 
 export default function StandingReadsCard({ settings, revoke }: {

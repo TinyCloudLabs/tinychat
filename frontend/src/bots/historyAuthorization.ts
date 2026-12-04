@@ -3,6 +3,7 @@ import type { ClientSession, TinyCloudWeb, PermissionEntry } from "@tinycloud/we
 import { connectWallet } from "@tinyboilerplate/client";
 import { APP_NAME } from "../lib/homeSite";
 import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
+import { bindRuntimeSigner, requestPermissionsDeclared } from "../lib/openKeySigner";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import {
   BOT_HISTORY_KEY_MAX_MS,
@@ -10,16 +11,18 @@ import {
   botHistoryKeyUrn,
   isCurrentHistorySession,
   publishBotHistoryKeyDescriptor,
+  readBackendSession,
   type SignedBotHistoryKeyEnvelope,
 } from "./botHistoryKey";
+import { sessionAuthorityEnd } from "./botGrantLifetime";
 import { botsApi } from "./botsApi";
 
 export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 7 days).";
 
-export function botHistoryOwnerPermissions(address: string): PermissionEntry[] {
+export function botHistoryOwnerPermissions(address: string, chainId = 1): PermissionEntry[] {
   return [{
     service: "tinycloud.encryption",
-    path: botHistoryKeyUrn(address),
+    path: botHistoryKeyUrn(address, chainId),
     skipPrefix: true,
     actions: ["key.create", "decrypt"],
     description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
@@ -47,22 +50,20 @@ export interface AuthorizeBotHistoryOptions {
  */
 export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSession, connect = connectWallet) {
   const owner = session.address.toLowerCase();
-  let connected: Awaited<ReturnType<typeof connectWallet>> | undefined;
+  let declared: boolean | undefined;
   const assertSession = () => {
     if (!isCurrentHistorySession(tcw, session)) throw new Error("history_authority_missing");
   };
   return async (permissions: PermissionEntry[]): Promise<boolean> => {
     assertSession();
-    if (!connected) {
+    if (declared === undefined) {
       const wallet = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
       if (wallet.address.toLowerCase() !== owner || !isCurrentHistorySession(tcw, session)) throw new Error("history_owner_changed");
-      tcw.setRuntimePermissionSigner({ signMessage: async message => (await wallet.openkey.signMessage({ message })).signature });
-      connected = wallet;
+      declared = bindRuntimeSigner(tcw, wallet);
     }
-    const expires = Date.parse(/^Expiration Time:\s*(\S+)/im.exec(session.siwe)?.[1] ?? "");
-    const remainingMs = expires - Date.now();
+    const remainingMs = sessionAuthorityEnd(session.siwe, readBackendSession()?.token ?? null) - Date.now();
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) throw new Error("history_session_expired");
-    const result = await tcw.requestPermissions(permissions, { expiryMs: Math.min(remainingMs, BOT_HISTORY_KEY_MAX_MS) });
+    const result = await requestPermissionsDeclared(tcw, permissions, { expiryMs: Math.min(remainingMs, BOT_HISTORY_KEY_MAX_MS) }, declared);
     assertSession();
     return result.approved;
   };
@@ -86,23 +87,37 @@ export async function authorizeBotHistory(
   const exact = botHistoryOwnerPermissions(session.address);
   const request = ownerPermissionRequester(tcw, session, connect);
   const requirePermissions = async (permissions: PermissionEntry[]) => {
-    if (tcw.hasPermissions(permissions)) return;
+    const missing = permissions.filter((entry) => !tcw.hasPermissions([entry]));
+    if (missing.length === 0) return;
     if (declined === `${owner}:${session.sessionKey}`) throw new Error(HISTORY_DECLINED);
-    if (!(await request(permissions))) {
+    if (!(await request(missing))) {
       declined = `${owner}:${session.sessionKey}`;
       throw new Error(HISTORY_DECLINED);
     }
-    if (!tcw.hasPermissions(permissions)) throw new Error("history_authority_missing");
+    if (!missing.every((entry) => tcw.hasPermissions([entry]))) throw new Error("history_authority_missing");
   };
 
   // The chat needs the one key and the network that holds it, nothing wider. Earlier (v1) history is read only after
   // the owner asks for it separately (earlierHistory.ts), so a decline there never reaches this.
-  await requirePermissions(exact);
-  if (!(await tcw.getEncryptionNetwork(networkId))) {
-    await requirePermissions([{
-      service: "tinycloud.encryption", path: networkId, skipPrefix: true, actions: ["network.create"], description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
-    }]);
+  // Check whether the encryption network exists before prompting so new accounts approve both in one OpenKey request.
+  if (!tcw.hasPermissions(exact) && declined === `${owner}:${session.sessionKey}`) {
+    throw new Error(HISTORY_DECLINED);
   }
+  const existingNetwork = await tcw.getEncryptionNetwork(networkId);
+  assertSession();
+  const required: PermissionEntry[] = existingNetwork
+    ? exact
+    : [
+        ...exact,
+        {
+          service: "tinycloud.encryption",
+          path: networkId,
+          skipPrefix: true,
+          actions: ["network.create"],
+          description: BOT_HISTORY_KEY_APPROVAL_DESCRIPTION,
+        },
+      ];
+  await requirePermissions(required);
   assertSession();
   await tcw.ensureEncryptionNetwork();
   assertSession();

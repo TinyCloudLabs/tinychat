@@ -1,5 +1,337 @@
 # exo-desktop
 
+## 0.23.13-beta.1
+
+No changes in this release.
+
+## 0.23.13-beta.0
+
+No changes in this release.
+
+## 0.23.12
+
+No changes in this release.
+
+## 0.23.12-beta.0
+
+No changes in this release.
+
+## 0.23.11
+
+### Patch Changes
+
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.23.11-beta.1
+
+### Patch Changes
+
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.23.11-beta.0
+
+No changes in this release.
+
+## 0.23.10
+
+No changes in this release.
+
+## 0.23.10-beta.1
+
+No changes in this release.
+
+## 0.23.10-beta.0
+
+No changes in this release.
+
+## 0.23.9
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
+## 0.23.9-beta.0
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
+## 0.23.8
+
+### Patch Changes
+
+- 4ea6f7a: The desktop app adds an ExoDesktop token to its user agent, so TinyCloud sign-in can recognise the app.
+
+## 0.23.8-beta.1
+
+No changes in this release.
+
+## 0.23.8-beta.0
+
+### Patch Changes
+
+- 4ea6f7a: The desktop app adds an ExoDesktop token to its user agent, so TinyCloud sign-in can recognise the app.
+
+## 0.23.7
+
+### Patch Changes
+
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+## 0.23.7-beta.2
+
+No changes in this release.
+
+## 0.23.7-beta.1
+
+### Patch Changes
+
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+## 0.23.7-beta.0
+
+No changes in this release.
+
+## 0.23.6
+
+No changes in this release.
+
+## 0.23.6-beta.0
+
+No changes in this release.
+
+## 0.23.5
+
+No changes in this release.
+
+## 0.23.5-beta.2
+
+No changes in this release.
+
+## 0.23.5-beta.1
+
+No changes in this release.
+
+## 0.23.5-beta.0
+
+No changes in this release.
+
+## 0.23.4
+
+No changes in this release.
+
+## 0.23.4-beta.4
+
+No changes in this release.
+
+## 0.23.4-beta.3
+
+No changes in this release.
+
+## 0.23.4-beta.2
+
+No changes in this release.
+
+## 0.23.4-beta.1
+
+No changes in this release.
+
+## 0.23.4-beta.0
+
+No changes in this release.
+
+## 0.23.3
+
+No changes in this release.
+
+## 0.23.3-beta.0
+
+No changes in this release.
+
+## 0.23.2
+
+No changes in this release.
+
+## 0.23.2-beta.0
+
+No changes in this release.
+
+## 0.23.1
+
+No changes in this release.
+
+## 0.23.1-beta.0
+
+No changes in this release.
+
+## 0.23.0
+
+No changes in this release.
+
+## 0.23.0-beta.0
+
+No changes in this release.
+
+## 0.22.18
+
+No changes in this release.
+
+## 0.22.18-beta.0
+
+No changes in this release.
+
+## 0.22.17
+
+No changes in this release.
+
+## 0.22.17-beta.0
+
+No changes in this release.
+
+## 0.22.16
+
+No changes in this release.
+
+## 0.22.16-beta.0
+
+No changes in this release.
+
+## 0.22.15
+
+No changes in this release.
+
+## 0.22.15-beta.0
+
+No changes in this release.
+
+## 0.22.14
+
+No changes in this release.
+
+## 0.22.14-beta.0
+
+No changes in this release.
+
+## 0.22.13
+
+No changes in this release.
+
+## 0.22.13-beta.1
+
+No changes in this release.
+
+## 0.22.13-beta.0
+
+No changes in this release.
+
+## 0.22.12
+
+No changes in this release.
+
+## 0.22.12-beta.0
+
+No changes in this release.
+
+## 0.22.11
+
+No changes in this release.
+
+## 0.22.11-beta.0
+
+No changes in this release.
+
+## 0.22.10
+
+No changes in this release.
+
+## 0.22.10-beta.0
+
+No changes in this release.
+
+## 0.22.9
+
+No changes in this release.
+
+## 0.22.9-beta.0
+
+No changes in this release.
+
+## 0.22.8
+
+No changes in this release.
+
+## 0.22.8-beta.0
+
+No changes in this release.
+
+## 0.22.7
+
+No changes in this release.
+
+## 0.22.7-beta.0
+
+No changes in this release.
+
+## 0.22.6
+
+No changes in this release.
+
+## 0.22.6-beta.0
+
+No changes in this release.
+
+## 0.22.5
+
+No changes in this release.
+
+## 0.22.5-beta.0
+
+No changes in this release.
+
+## 0.22.4
+
+No changes in this release.
+
+## 0.22.4-beta.0
+
+No changes in this release.
+
+## 0.22.3
+
+No changes in this release.
+
+## 0.22.3-beta.1
+
+No changes in this release.
+
+## 0.22.3-beta.0
+
+No changes in this release.
+
+## 0.22.2
+
+No changes in this release.
+
+## 0.22.2-beta.3
+
+No changes in this release.
+
+## 0.22.2-beta.2
+
+No changes in this release.
+
+## 0.22.2-beta.1
+
+No changes in this release.
+
+## 0.22.2-beta.0
+
+No changes in this release.
+
 ## 0.22.1
 
 No changes in this release.

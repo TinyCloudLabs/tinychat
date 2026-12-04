@@ -23,6 +23,7 @@ import { isStandingArea } from "../trustbot-reads/standing-types.js";
 import { delegatedMeetingPort } from "../trustbot-reads/meeting-port.js";
 import { delegatedTelegramPort, isTelegramTool, listTelegramChats, runTelegramTool, TelegramReadError } from "../trustbot-reads/telegram.js";
 import { botOwnerDid, botsServiceHeaders, type BotsConfig } from "./bots.js";
+import { logSafeError } from "../log-safe-error.js";
 
 export { TRUSTBOT_MEETING_TOOLS };
 export const TRUSTBOT_READS_INTERNAL_PREFIX = "/api/internal/bots/main/reads";
@@ -102,14 +103,16 @@ export function createTrustBotReadsRouter(
       // The service's copy of the setting goes with the bot's working state; it is given again whenever the owner looks.
       if (READ_AREA_NAMES.some(area => status.areas[area] === "on")) void pushToService(config, req.user!.address, status);
       res.json(readView(status));
-    } catch {
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "trustbot_reads_unavailable", route: "status", ...logSafeError(error) }));
       res.status(503).json({ error: "reads_unavailable" });
     }
   });
   router.get("/renewal", async (req, res) => {
     try {
       res.json({ serviceDid: grants.serviceDid, ...await grants.renewalStatus(req.user!.address), ...await readStatus(grants, telegramGrants, req.user!.address) });
-    } catch {
+    } catch (error) {
+      console.warn(JSON.stringify({ event: "trustbot_reads_unavailable", route: "renewal", ...logSafeError(error) }));
       res.status(503).json({ error: "reads_unavailable" });
     }
   });
@@ -193,6 +196,31 @@ export function createTrustBotReadsRouter(
       res.status(503).json({ error: "reads_unavailable" });
     }
   });
+  router.put("/bulk", express.json({ limit: "96kb" }), async (req, res) => {
+    const input: unknown = req.body;
+    if (!input || typeof input !== "object" || Array.isArray(input)) { res.status(400).json({ error: "invalid_reads" }); return; }
+    const { enabled, areas, grant } = input as { enabled?: unknown; areas?: unknown; grant?: unknown };
+    if (enabled !== true || !Array.isArray(areas) || areas.length === 0 || areas.some(area => !isReadArea(area) || area === "telegram")
+      || !grant || typeof grant !== "object" || Array.isArray(grant)) {
+      res.status(400).json({ error: "invalid_reads" });
+      return;
+    }
+    const { serialized, siwe, signature } = grant as Record<string, unknown>;
+    if (typeof serialized !== "string" || typeof siwe !== "string" || typeof signature !== "string") {
+      res.status(400).json({ error: "invalid_reads" });
+      return;
+    }
+    const address = req.user!.address;
+    try {
+      await grants.enableAreas(address, areas as ("meetings" | "feed_chats")[], { serialized, siwe, signature }, req.user!.renewal);
+      const status = await readStatus(grants, telegramGrants, address);
+      if (!await pushToService(config, address, status)) console.warn("[trustbot-reads] service_push=failed");
+      res.json(readView(status));
+    } catch (error) {
+      if (error instanceof ReadGrantInvalid) { res.status(400).json({ error: "invalid_grant", code: error.code }); return; }
+      res.status(503).json({ error: "reads_unavailable" });
+    }
+  });
   router.put("/:area", express.json({ limit: "96kb" }), async (req, res) => {
     const area = req.params.area;
     const renewing = area === "renewal";
@@ -211,8 +239,10 @@ export function createTrustBotReadsRouter(
         const { serialized, siwe, signature } = grant as Record<string, unknown>;
         if (typeof serialized !== "string" || typeof siwe !== "string" || typeof signature !== "string") { res.status(400).json({ error: "invalid_reads" }); return; }
         const envelope = { serialized, siwe, signature };
-        if (renewing && typeof replaces === "string") await grants.renew(address, replaces, envelope);
-        else if (isReadArea(area)) await selected.enable(address, area, envelope);
+        // Renewal is strictly taken from the authenticated session bearer, never from the request body.
+        const renewal = area === "telegram" ? undefined : req.user!.renewal;
+        if (renewing && typeof replaces === "string") await grants.renew(address, replaces, envelope, renewal);
+        else if (isReadArea(area)) await selected.enable(address, area, envelope, renewal);
         else { res.status(400).json({ error: "invalid_reads" }); return; }
       } else { res.status(400).json({ error: "invalid_reads" }); return; }
       const status = await readStatus(grants, telegramGrants, address);

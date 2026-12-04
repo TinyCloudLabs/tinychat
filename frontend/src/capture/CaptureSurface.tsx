@@ -71,6 +71,7 @@ import { UploadSheet } from "./upload/UploadSheet";
 import { useUploadDeps } from "./upload/useUploadDeps";
 import { ActivityPanel } from "./activity/ActivityPanel";
 import { FailureNotificationHost } from "./activity/FailureNotificationHost";
+import { PinToast, usePinToast } from "@/apps/PinToast";
 import { sidebarActivityStore } from "./activity/sidebarActivityStore";
 import type { NotePipelineSource } from "@/lib/voiceNotes/useNotePipeline";
 import { RecordingRenameProvider } from "./library/rename/RecordingRename";
@@ -195,6 +196,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
   const storageFull = useSyncExternalStore(subscribeStorageReadOnly, isStorageReadOnly, () => false);
   const { deps: uploadDeps } = useUploadDeps(tcw, backendUrl, sessionStore);
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [notice, showNotice] = usePinToast();
   const [recentNoteId, setRecentNoteId] = useState<string | null>(null);
   useEffect(() => {
     const fromHistory = (location.state as { recentNoteSheet?: unknown } | null)?.recentNoteSheet;
@@ -320,6 +322,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
       data-layout={wide ? "panes" : "stack"}
     >
       <PipelineBridge entries={pipelineEntries} onViews={setActivityViews} />
+      <PinToast message={notice} />
       <FailureNotificationHost accountDid={tcw.did} items={library.items} views={activityViews} platform={platform}
         visibleNoteId={visibleNoteId} onOpenPath={openNotificationPath} />
       <div
@@ -428,6 +431,8 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             key={screen.noteId ?? recentNoteId}
             library={library}
             tcw={tcw}
+            backendUrl={backendUrl}
+            sessionStore={sessionStore}
             pushed={!wide}
             onBack={() => {
               if (recentNoteId !== null) closeRecentNote();
@@ -441,6 +446,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             summaries={summaries}
             naming={naming}
             calendarLinks={calendarLinks}
+            onGranolaDeleted={() => showNotice("Meeting deleted")}
           />
         ) : wide ? (
           empty ? (

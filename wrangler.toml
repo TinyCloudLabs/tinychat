@@ -26,8 +26,8 @@ VITE_BACKEND_URL = "https://api.tinycloud.chat"
 VITE_ONE_APPS = "true"
 VITE_ONE_NAV = "true"
 VITE_GRANOLA_CONNECTOR_ENABLED = "true"
-# Suggested speaker names in voice notes (VITE_SPEAKER_NAME_SUGGESTIONS) stay unset, on previews too, until the
-# suggestions pass their accuracy gate on recordings the prompt was not tuned on.
-# VITE_SPEAKER_NAME_SUGGESTIONS = "true"
-# Calendar linking (VITE_CALENDAR_LINKING) stays unset until its read-only Google consent is confirmed on a live account.
-# VITE_CALENDAR_LINKING = "true"
+# Connector keys are saved under their own encryption key (TC-3284). Production only: previews leave it off.
+VITE_CONNECTOR_NAMED_KEY_WRITES = "true"
+# Suggested speaker names and Google Calendar linking in voice notes.
+VITE_SPEAKER_NAME_SUGGESTIONS = "true"
+VITE_CALENDAR_LINKING = "true"

@@ -7,7 +7,6 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { ExternalLinkIcon } from "lucide-react";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -32,27 +31,25 @@ import { stepUpForApp, type StepUpConnect } from "./stepUp";
 import {
   ASK_CLOSE,
   ASK_CONTINUE,
-  ASK_NOT_NOW,
-  askBody,
   askNotInApp,
+  askPopupBlocked,
   askTitle,
   COURIER_MISSING,
   courierMissing,
-  joinScopes,
   missingSpacesLine,
   openSeparately,
   opensSeparatelyTitle,
   stepUpFailedLine,
-  type ScopeId,
+  type StepUpFailure,
 } from "./strings";
 
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
 
-interface Ask {
-  scopes: ScopeId[];
-  /** Space names known not to be set up, named under the body. */
+interface PopupBlocked {
+  /** Space names known not to be set up, shown under the fallback notice when present. */
   missing: string[];
-  answer(proceed: boolean): void;
+  retry(): void;
+  cancel(): void;
 }
 
 /** Spaces the app asked for that aren't set up. `none`: nothing it asked for exists (Close only). */
@@ -147,14 +144,17 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
   const theme = useResolvedTheme();
   const themeRef = useRef<EmbedTheme>(theme);
   themeRef.current = theme;
-  const [ask, setAsk] = useState<Ask | null>(null);
+  const [popupBlocked, setPopupBlocked] = useState<PopupBlocked | null>(null);
   const [failedLine, setFailedLine] = useState<string | null>(null);
   const [missing, setMissing] = useState<Missing | null>(null);
   const src = useMemo(() => frameUrl(app), [app]);
   const hostRef = useRef<EmbedHost | null>(null);
+  const connectRef = useRef(connect);
+  connectRef.current = connect;
 
   // One host per mount: its close ends the frame's grant for good, so a remount (StrictMode included) starts a fresh one.
   useEffect(() => {
+    let active = true;
     const host = new EmbedHost({
       app,
       owner: { address, chainId },
@@ -162,8 +162,9 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
       post: (message) => frameRef.current?.contentWindow?.postMessage(message, app.origin),
       holds: (entries) => tcw.hasPermissions(entries),
       delegate: frameGrantDelegate(tcw),
-      stepUp: (scopes, entries, missingSpaces) => askThenStepUp(scopes, entries, missingSpaces),
+      stepUp: (_scopes, entries, missingSpaces) => requestStepUp(entries, missingSpaces, () => active),
       missing: (spaces, none) => {
+        setPopupBlocked(null);
         setFailedLine(null);
         setMissing({ spaces, none });
       },
@@ -175,52 +176,76 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
     window.addEventListener("message", onMessage);
     const untrack = trackEmbed(() => host.close());
     return () => {
+      active = false;
       window.removeEventListener("message", onMessage);
       untrack();
       if (hostRef.current === host) hostRef.current = null;
       void host.close();
     };
-    // askThenStepUp only uses state setters and these same props.
+    // requestStepUp only uses state setters, connectRef and these same props.
   }, [app, address, chainId, tcw]);
 
   useEffect(() => { hostRef.current?.setTheme(theme); }, [theme]);
 
-  function askThenStepUp(scopes: ScopeId[], entries: PermissionEntry[], missingSpaces: string[]): Promise<boolean> {
+  function requestStepUp(entries: PermissionEntry[], missingSpaces: string[], isActive: () => boolean): Promise<boolean> {
     // The phone app's session never signs (OpenKey's canonical key stays out of the app): no OpenKey step-up there.
     if (isNativeOpenKeySession()) {
+      setPopupBlocked(null);
       setMissing(null);
       setFailedLine(askNotInApp(app.name));
       return Promise.resolve(false);
     }
     return new Promise<boolean>((resolve) => {
       let settled = false;
-      setFailedLine(null);
-      setMissing(null);
-      setAsk({ scopes, missing: missingSpaces, answer: (proceed) => {
+      const finish = (approved: boolean, failure?: StepUpFailure) => {
         if (settled) return;
         settled = true;
-        setAsk(null);
-        if (!proceed) {
-          setFailedLine(stepUpFailedLine(app.name, { kind: "declined" }));
-          resolve(false);
+        if (isActive()) {
+          setPopupBlocked(null);
+          if (approved) {
+            if (missingSpaces.length > 0) setMissing({ spaces: missingSpaces, none: false });
+          } else if (failure) {
+            setFailedLine(stepUpFailedLine(app.name, failure));
+          }
+        }
+        resolve(approved);
+      };
+      const attempt = () => {
+        if (settled || !isActive()) {
+          finish(false);
           return;
         }
-        stepUpForApp(tcw, entries, connect).then((approved) => {
-          if (!approved) setFailedLine(stepUpFailedLine(app.name, { kind: "declined" }));
-          resolve(approved);
+        setFailedLine(null);
+        setMissing(null);
+        setPopupBlocked(null);
+        stepUpForApp(tcw, entries, connectRef.current).then((approved) => {
+          finish(approved, approved ? undefined : { kind: "declined" });
         }, (error: unknown) => {
           console.warn("[One Apps] step-up failed", app.id, error);
           const ownerChanged = error instanceof Error && error.message === "one_apps_owner_changed";
-          setFailedLine(stepUpFailedLine(app.name, ownerChanged ? { kind: "wrong-account" } : openKeyFailureOf(error)));
-          resolve(false);
+          const failure: StepUpFailure = ownerChanged ? { kind: "wrong-account" } : openKeyFailureOf(error);
+          if (failure.kind === "popup-blocked") {
+            if (settled || !isActive()) {
+              finish(false);
+              return;
+            }
+            setPopupBlocked({
+              missing: missingSpaces,
+              retry: () => attempt(),
+              cancel: () => finish(false, { kind: "declined" }),
+            });
+            return;
+          }
+          finish(false, failure);
         });
-      } });
+      };
+      attempt();
     });
   }
 
   const missingLine = missing ? missingSpacesLine(app.name, missing.spaces, missing.none) : undefined;
   const courierLine = missing !== null && courierMissing(missing.spaces);
-  const askMissingLine = ask ? missingSpacesLine(app.name, ask.missing, false) : undefined;
+  const popupBlockedMissingLine = popupBlocked ? missingSpacesLine(app.name, popupBlocked.missing, false) : undefined;
   const courierHref = courierPage();
   const courierText = (
     <>
@@ -232,6 +257,22 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
 
   return (
     <div className="relative flex h-full min-h-0 flex-1 flex-col [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)]" data-testid="one-app-frame">
+      {popupBlocked && (
+        <div
+          role="status"
+          data-testid="one-app-popup-blocked"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-4 py-2 text-sm"
+        >
+          <div className="space-y-1">
+            <p>{askPopupBlocked(app.name)}</p>
+            {popupBlockedMissingLine && <p className="text-muted-foreground">{popupBlockedMissingLine}</p>}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={popupBlocked.cancel}>{ASK_CLOSE}</Button>
+            <Button type="button" size="sm" onClick={popupBlocked.retry}>{ASK_CONTINUE}</Button>
+          </div>
+        </div>
+      )}
       {failedLine && (
         <p role="status" className="border-b border-border bg-muted px-4 py-2 text-sm">{failedLine}</p>
       )}
@@ -250,19 +291,6 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
         referrerPolicy="strict-origin"
         className="min-h-0 w-full flex-1 border-0 bg-background"
       />
-      <AlertDialog open={ask !== null} onOpenChange={(open) => { if (!open) ask?.answer(false); }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{askTitle(app.name)}</AlertDialogTitle>
-            <AlertDialogDescription>{askBody(app.name, joinScopes(ask?.scopes ?? []))}</AlertDialogDescription>
-            {askMissingLine && <p className="text-sm text-muted-foreground">{askMissingLine}</p>}
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => ask?.answer(false)}>{ASK_NOT_NOW}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => ask?.answer(true)}>{ASK_CONTINUE}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
       <AlertDialog open={missing !== null && missing.none && Boolean(missingLine || courierLine)} onOpenChange={(open) => { if (!open) setMissing(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>

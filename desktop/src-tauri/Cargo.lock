@@ -1512,6 +1512,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "channel-diarizer"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "chardetng"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2908,11 +2916,12 @@ dependencies = [
 
 [[package]]
 name = "exo-desktop"
-version = "0.22.1"
+version = "0.23.13-beta.1"
 dependencies = [
  "audio-actual",
  "call-names",
  "call-prompt",
+ "channel-diarizer",
  "cpal",
  "exo-local-transcription",
  "futures-util",

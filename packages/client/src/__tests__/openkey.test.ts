@@ -49,4 +49,10 @@ describe("connectWallet", () => {
       appName: "TinyCloud App",
     });
   });
+
+  test("tags OpenKeyEIP1193Provider with isOpenKey = true", async () => {
+    const result = await connectWallet();
+
+    expect(result.web3Provider.isOpenKey).toBe(true);
+  });
 });

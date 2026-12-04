@@ -22,6 +22,12 @@
  * it asks for, as before.
  */
 
+import {
+  __setNetworkConditionsForTests,
+  backgroundSyncAllowed,
+  subscribeNetworkConditions,
+} from "./networkConditions";
+
 export type Lane = "foreground" | "background";
 
 /** Background work resumes only after the foreground has been quiet this long. */
@@ -45,6 +51,7 @@ let pumpTimer: ReturnType<typeof setTimeout> | undefined;
 const backgroundQueue: QueuedWork[] = [];
 const idleWaiters = new Set<() => void>();
 let visibilityHooked = false;
+let unsubscribeNetwork: (() => void) | null = null;
 /** undecided until App names the first screen; holding while a Feed landing waits; then released for good. */
 let feedFirst: "undecided" | "holding" | "released" = "undecided";
 let feedFirstCap: ReturnType<typeof setTimeout> | undefined;
@@ -100,9 +107,13 @@ function pump(): void {
     visibilityHooked = true;
     document.addEventListener("visibilitychange", pump);
   }
+  if (!unsubscribeNetwork) {
+    unsubscribeNetwork = subscribeNetworkConditions(pump);
+  }
   clearTimeout(pumpTimer);
   pumpTimer = undefined;
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return; // visibilitychange pumps again
+  if (!backgroundSyncAllowed()) return; // network/power change pumps again
   if (feedFirst === "holding") {
     if (backgroundQueue.length > 0 || idleWaiters.size > 0) armFeedFirstCap();
     return; // releaseFeedFirst pumps again
@@ -118,7 +129,10 @@ function pump(): void {
   while (backgroundActive < BACKGROUND_CONCURRENCY && backgroundQueue.length > 0) {
     const next = backgroundQueue.shift() as QueuedWork;
     backgroundActive++;
-    void next.work().then(next.resolve, next.reject).finally(() => {
+    // Work that throws before it returns a promise (reading `tcw.sql` after sign-out does) settles like any other
+    // failure: to its caller, with the lane freed. A throw out of the pump would be an uncaught error and would leave
+    // `backgroundActive` counted for good, so no later background work could start.
+    void new Promise<unknown>((run) => { run(next.work()); }).then(next.resolve, next.reject).finally(() => {
       backgroundActive--;
       pump();
     });
@@ -200,6 +214,9 @@ export function resetLanesForTests(): void {
   backgroundQueue.length = 0;
   idleWaiters.clear();
   visibilityHooked = false;
+  unsubscribeNetwork?.();
+  unsubscribeNetwork = null;
+  __setNetworkConditionsForTests(null);
   feedFirst = "undecided";
   clearTimeout(feedFirstCap);
   feedFirstCap = undefined;

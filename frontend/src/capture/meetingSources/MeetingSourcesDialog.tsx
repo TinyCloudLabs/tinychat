@@ -8,13 +8,9 @@ import { PlugIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import {
-  HISTORICAL_RESYNC_CONFIRM_COPY,
-  cancelHistoricalResync,
-  confirmHistoricalResync,
   disableBackgroundSync,
   dismissReveal,
   enableBackgroundSync,
-  requestHistoricalResync,
   rotateCredentials,
   supportsBackgroundNotifications,
 } from "@/chat/backgroundSyncState";
@@ -275,6 +271,8 @@ export function MeetingSourcesDialog({
               manage={
                 d.id === "fireflies" ? (
                   <FirefliesManagePanel
+                    backendUrl={backendUrl}
+                    sessionStore={sessionStore}
                     tcw={tcw}
                     descriptor={d}
                     connection={connection ?? null}
@@ -307,8 +305,14 @@ export function MeetingSourcesDialog({
                     {d.id === "granola" && (
                       <div className="ms-opt">
                         <div className="ms-opt-copy">
-                          <p className="ms-opt-text">{GRANOLA_CSV_STRINGS.allowBackNote}</p>
-                          <GranolaAllowBack backendUrl={backendUrl} sessionStore={sessionStore} />
+                          <GranolaAllowBack buttonClassName="ms-btn2 ms-btn-wrap" note={GRANOLA_CSV_STRINGS.allowBackNote} noteClassName="ms-opt-text mt-2" tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+                        </div>
+                      </div>
+                    )}
+                    {d.id === "google-meet" && (
+                      <div className="ms-opt">
+                        <div className="ms-opt-copy">
+                          <GranolaAllowBack source="google-meet" buttonClassName="ms-btn2 ms-btn-wrap" note="After this, Google Meet syncs can bring back meetings you deleted." noteClassName="ms-opt-text mt-2" tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
                         </div>
                       </div>
                     )}
@@ -468,6 +472,8 @@ function CalendarLinkSource(props: {
 
 function FirefliesManagePanel({
   tcw,
+  backendUrl,
+  sessionStore,
   descriptor,
   connection,
   webhooks,
@@ -479,6 +485,8 @@ function FirefliesManagePanel({
   onDisconnect,
 }: {
   tcw: TinyCloudWeb;
+  backendUrl: string;
+  sessionStore: SessionStore;
   descriptor: ConnectorDescriptor;
   connection: ConnectorConnection | null;
   webhooks: ReturnType<typeof createConnectorWebhooksClient>;
@@ -495,14 +503,22 @@ function FirefliesManagePanel({
   const [rotateOpen, setRotateOpen] = useState(false);
   const [rotating, setRotating] = useState(false);
   const rotateOpener = useRef<HTMLElement | null>(null);
+  const allowBack = (
+    <div className="ms-opt">
+      <div className="ms-opt-copy">
+        <GranolaAllowBack source="fireflies" buttonClassName="ms-btn2 ms-btn-wrap" note="After this, Fireflies syncs can bring back meetings you deleted." noteClassName="ms-opt-text mt-2" tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+      </div>
+    </div>
+  );
 
   if (!supportsBackgroundNotifications(descriptor, connection)) {
-    return <DisconnectRow name={descriptor.name} syncing={syncing} onDisconnect={onDisconnect} />;
+    return <>{allowBack}<DisconnectRow name={descriptor.name} syncing={syncing} onDisconnect={onDisconnect} /></>;
   }
 
   return (
     <>
       <FirefliesManage
+        allowBack={allowBack}
         connectorName={descriptor.name}
         state={state}
         consentVariant={sync.consentVariant}
@@ -526,7 +542,6 @@ function FirefliesManagePanel({
         onCopy={copyToClipboard}
         onSync={() => void sync.runSync()}
         onRetry={sync.retry}
-        onBringBack={() => emit(requestHistoricalResync)}
         onDisconnect={onDisconnect}
         syncing={syncing}
       />
@@ -549,18 +564,6 @@ function FirefliesManagePanel({
           document.querySelector<HTMLElement>("[data-reveal-done]") ?? rotateOpener.current
         }
         testId="confirm-rotate"
-      />
-      <ConfirmDialog
-        open={state.resyncConfirming}
-        title={HISTORICAL_RESYNC_CONFIRM_COPY.heading}
-        message={HISTORICAL_RESYNC_CONFIRM_COPY.body}
-        keepLabel={HISTORICAL_RESYNC_CONFIRM_COPY.cancelLabel}
-        dropLabel={HISTORICAL_RESYNC_CONFIRM_COPY.confirmLabel}
-        busy={state.busy === "clearing-ledger"}
-        error={state.notice?.tone === "error" ? state.notice.message : null}
-        onKeep={() => emit(cancelHistoricalResync)}
-        onDrop={() => void confirmHistoricalResync(deps, emit)}
-        testId="confirm-bring-back"
       />
     </>
   );

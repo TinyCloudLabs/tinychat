@@ -16,6 +16,611 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.13-beta.1
+
+### Patch Changes
+
+- a517dbb: Drive replaces Explorer in One Apps. explorer.tinycloud.xyz now serves Drive (TinyDrive): your TinyCloud as drives, folders and files. One frames it there and hands it one drive at a time, when you open it: the data your apps keep, the files in your own space (to read and add files), or what your agents keep. Drive gets no delete, no SQL, no secrets and not the list of your grants. The phone app does not frame Drive yet: its tile opens Drive's own page. The phone app's Explorer step-up ceiling is removed (OpenKey's pinned copy keeps it until OpenKey updates its pin).
+
+## 0.23.13-beta.0
+
+### Patch Changes
+
+- 1c89dbb: Fix iOS Record a Voice Note shortcut failing from the Action Button with an unknown error by broadening background-to-foreground retry, guarding optional audio session hints, ensuring Live Activity setup, and surfacing readable shortcut errors.
+
+## 0.23.12
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.23.12-beta.0
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.23.11
+
+### Patch Changes
+
+- 39223bb: Feed cards turn inline Markdown links, web links and TinyCloud or tailnet addresses in card text, replies and post questions into clickable links, and Read the brief opens in a full-height reading sheet on desktop and Mac without collapsing its body or closing the card behind it on Escape.
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.23.11-beta.1
+
+### Patch Changes
+
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.23.11-beta.0
+
+### Patch Changes
+
+- 39223bb: Feed cards turn inline Markdown links, web links and TinyCloud or tailnet addresses in card text, replies and post questions into clickable links, and Read the brief opens in a full-height reading sheet on desktop and Mac without collapsing its body or closing the card behind it on Escape.
+
+## 0.23.10
+
+### Patch Changes
+
+- 4110364: A saved recording opened after a reload loads its note and saves the text typed into it when the account counter advances for the same account, with no false "could not be loaded" or "account changed" error.
+- 9724a58: The sign-out dialog for voice notes names the recording as the thing that is only on this device, not in TinyCloud.
+
+## 0.23.10-beta.1
+
+### Patch Changes
+
+- 4110364: A saved recording opened after a reload loads its note and saves the text typed into it when the account counter advances for the same account, with no false "could not be loaded" or "account changed" error.
+
+## 0.23.10-beta.0
+
+### Patch Changes
+
+- 9724a58: The sign-out dialog for voice notes names the recording as the thing that is only on this device, not in TinyCloud.
+
+## 0.23.9
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
+## 0.23.9-beta.0
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
+## 0.23.8
+
+### Patch Changes
+
+- 40f2251: The background check on Home opens no sign window. Ending a replaced read grant takes the owner's own click on Turn on or Turn off. The check clears the backend's note of a replaced grant without a signature, and a revoke left unfinished is not retried in the background.
+
+## 0.23.8-beta.1
+
+### Patch Changes
+
+- 40f2251: The background check on Home opens no sign window. Ending a replaced read grant takes the owner's own click on Turn on or Turn off. The check clears the backend's note of a replaced grant without a signature, and a revoke left unfinished is not retried in the background.
+
+## 0.23.8-beta.0
+
+No changes in this release.
+
+## 0.23.7
+
+### Patch Changes
+
+- faef3bc: Gate bot chat history loading and OpenKey authorization in `BotView` on `active` so hidden chat panes mounted behind Feed do not trigger history permission prompts until a bot is opened.
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+- cc8b677: When the default reads for Main cannot be turned on, the console names the reason by code.
+
+## 0.23.7-beta.2
+
+### Patch Changes
+
+- faef3bc: Gate bot chat history loading and OpenKey authorization in `BotView` on `active` so hidden chat panes mounted behind Feed do not trigger history permission prompts until a bot is opened.
+
+## 0.23.7-beta.1
+
+### Patch Changes
+
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+## 0.23.7-beta.0
+
+### Patch Changes
+
+- cc8b677: When the default reads for Main cannot be turned on, the console names the reason by code.
+
+## 0.23.6
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.23.6-beta.0
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.23.5
+
+### Patch Changes
+
+- 702a3b9: Limit the TrustBot working ring indicator to the active working message row so navigation, header pill, sheet title, side panel, and AskBox avatars stay static while a turn runs.
+- 3adf039: Restore OpenKey runtime signer parity so OpenKey always handles runtime permission approval prompts across all OpenKey key types (`MANAGED`, `EXTERNAL`, and omitted `keyType`) without showing an extra SDK permission dialog beforehand, and tag `OpenKeyEIP1193Provider` with `isOpenKey = true`.
+- 51871da: Enable default-on TrustBot read scopes for Meetings and Feed/chats with persistent opt-out in Settings, 90-day renewable primary read grants (keeping Telegram at 7 days), in-chat one-tap permission offers with single-shot continuation, and per-call confirmation cards for mutating secret-backed requests after private or outside reads.
+- 25a73cf: Use `@tinycloud/web-sdk` 3.19.1 so runtime permission requests skip the extra SDK permission dialog across OpenKey sessions.
+
+## 0.23.5-beta.2
+
+### Patch Changes
+
+- 25a73cf: Use `@tinycloud/web-sdk` 3.19.1 so runtime permission requests skip the extra SDK permission dialog across OpenKey sessions.
+
+## 0.23.5-beta.1
+
+### Patch Changes
+
+- 51871da: Enable default-on TrustBot read scopes for Meetings and Feed/chats with persistent opt-out in Settings, 90-day renewable primary read grants (keeping Telegram at 7 days), in-chat one-tap permission offers with single-shot continuation, and per-call confirmation cards for mutating secret-backed requests after private or outside reads.
+
+## 0.23.5-beta.0
+
+### Patch Changes
+
+- 702a3b9: Limit the TrustBot working ring indicator to the active working message row so navigation, header pill, sheet title, side panel, and AskBox avatars stay static while a turn runs.
+- 3adf039: Restore OpenKey runtime signer parity so OpenKey always handles runtime permission approval prompts across all OpenKey key types (`MANAGED`, `EXTERNAL`, and omitted `keyType`) without showing an extra SDK permission dialog beforehand, and tag `OpenKeyEIP1193Provider` with `isOpenKey = true`.
+
+## 0.23.4
+
+### Patch Changes
+
+- d394f44: Batch bot history key setup and encryption network creation into a single OpenKey approval prompt when an account does not yet have an encryption network.
+- 75868be: Include Connectors' exact named keys, Bot History's single named key, default encryption network creation (`network.create`), and Conversation Canvas SQL in TinyCloud One's base sign-in manifest so web and desktop users approve them in one OpenKey step without whole-network decryption. Existing sessions restored from before this change continue to restore cleanly and fall back to on-demand prompts when a permission is missing, and Telegram read consent remains a separate opt-in.
+- 8cc72be: Consolidate the Home finish-setup and repair-storage banners into a single mutually exclusive `RegistryStatusBanner` slot so at most one registry status banner can render at a time, with incomplete storage repair taking priority over finish-setup and staying coordinated with the shell finish-setup notice.
+- 23d1fdc: Connectors sign-in asks only for the keys Connectors uses and never for everything encrypted to your account. Older connector secrets still open through the separate one-hour approval.
+
+  Details: TC-4112
+
+- 2e66fe0: Add fast decision queue refinements to the Home feed: default auto-advance to the next decision with non-blocking bottom undo pills and immediate send flush, desktop keyboard triage (`j`/`k`, `Enter`, `1`-`4`, `Shift+1..4`, `u`, `a`), priority and deadline-first default sorting with persisted sort preference, and a muted suggested-option preview subline on folded rows.
+- 3647463: When a framed TinyCloud app requests additional permissions, open OpenKey directly instead of showing an intermediate in-app confirmation dialog. If the browser blocks the OpenKey popup, show a fallback notice with a "Continue in OpenKey" retry action.
+- cd7d6c4: Connector keys saved in the web, phone and desktop apps use their own encryption key.
+
+  Details: TC-3284
+
+- b56437b: Sync now asks for the one-hour approval to open an older connection, then reads it. If you decline, the saved connection stays as it is and the message says what to allow.
+
+  Details: TC-4241
+
+- 5d0d930: Opening a bot chat, approving an app request or turning on Conversation Canvas with an OpenKey-managed key shows only OpenKey's sign screen, with no SDK permission dialog before it. An external wallet key keeps the SDK permission dialog. Saying no on OpenKey's sign screen counts as a decline, so a bot chat asks nothing more until you choose to review the request.
+
+  Details: TC-4210
+
+- d51d3a9: Connectors asks to renew access for its own keys. Older saved connector keys move to their own keys in a separate approval that lasts one hour.
+
+  Details: TC-4112
+
+## 0.23.4-beta.4
+
+### Patch Changes
+
+- 75868be: Include Connectors' exact named keys, Bot History's single named key, default encryption network creation (`network.create`), and Conversation Canvas SQL in TinyCloud One's base sign-in manifest so web and desktop users approve them in one OpenKey step without whole-network decryption. Existing sessions restored from before this change continue to restore cleanly and fall back to on-demand prompts when a permission is missing, and Telegram read consent remains a separate opt-in.
+
+## 0.23.4-beta.3
+
+### Patch Changes
+
+- d394f44: Batch bot history key setup and encryption network creation into a single OpenKey approval prompt when an account does not yet have an encryption network.
+- b56437b: Sync now asks for the one-hour approval to open an older connection, then reads it. If you decline, the saved connection stays as it is and the message says what to allow.
+
+  Details: TC-4241
+
+## 0.23.4-beta.2
+
+### Patch Changes
+
+- 23d1fdc: Connectors sign-in asks only for the keys Connectors uses and never for everything encrypted to your account. Older connector secrets still open through the separate one-hour approval.
+
+  Details: TC-4112
+
+## 0.23.4-beta.1
+
+### Patch Changes
+
+- 2e66fe0: Add fast decision queue refinements to the Home feed: default auto-advance to the next decision with non-blocking bottom undo pills and immediate send flush, desktop keyboard triage (`j`/`k`, `Enter`, `1`-`4`, `Shift+1..4`, `u`, `a`), priority and deadline-first default sorting with persisted sort preference, and a muted suggested-option preview subline on folded rows.
+- 5d0d930: Opening a bot chat, approving an app request or turning on Conversation Canvas with an OpenKey-managed key shows only OpenKey's sign screen, with no SDK permission dialog before it. An external wallet key keeps the SDK permission dialog. Saying no on OpenKey's sign screen counts as a decline, so a bot chat asks nothing more until you choose to review the request.
+
+  Details: TC-4210
+
+## 0.23.4-beta.0
+
+### Patch Changes
+
+- 8cc72be: Consolidate the Home finish-setup and repair-storage banners into a single mutually exclusive `RegistryStatusBanner` slot so at most one registry status banner can render at a time, with incomplete storage repair taking priority over finish-setup and staying coordinated with the shell finish-setup notice.
+- 3647463: When a framed TinyCloud app requests additional permissions, open OpenKey directly instead of showing an intermediate in-app confirmation dialog. If the browser blocks the OpenKey popup, show a fallback notice with a "Continue in OpenKey" retry action.
+- cd7d6c4: Connector keys saved in the web, phone and desktop apps use their own encryption key.
+
+  Details: TC-3284
+
+- d51d3a9: Connectors asks to renew access for its own keys. Older saved connector keys move to their own keys in a separate approval that lasts one hour.
+
+  Details: TC-4112
+
+## 0.23.3
+
+### Patch Changes
+
+- 4faaa34: Detect Electron runtimes and missing WebAuthn support when opening OpenKey so clients without passkey support proceed with session-based authorization, and update Connectors access copy to remove the obsolete renewal confirmation reference.
+
+## 0.23.3-beta.0
+
+### Patch Changes
+
+- 4faaa34: Detect Electron runtimes and missing WebAuthn support when opening OpenKey so clients without passkey support proceed with session-based authorization, and update Connectors access copy to remove the obsolete renewal confirmation reference.
+
+## 0.23.2
+
+### Patch Changes
+
+- 33646a3: Home shows a "Repair storage settings" card when your storage settings are missing some of your spaces, so your apps and agents can't reach that data. The button adds the missing spaces to your public record after you approve it in OpenKey. The card appears once TinyChat uses a TinyCloud SDK release that can repair storage settings.
+
+## 0.23.2-beta.0
+
+### Patch Changes
+
+- 33646a3: Home shows a "Repair storage settings" card when your storage settings are missing some of your spaces, so your apps and agents can't reach that data. The button adds the missing spaces to your public record after you approve it in OpenKey. The card appears once TinyChat uses a TinyCloud SDK release that can repair storage settings.
+
+## 0.23.1
+
+### Patch Changes
+
+- 773f804: Home no longer offers "Finish setup" for storage settings. It saved settings that listed only one space, which made the account's other data unreachable. It comes back once it saves every space.
+
+## 0.23.1-beta.0
+
+### Patch Changes
+
+- 773f804: Home no longer offers "Finish setup" for storage settings. It saved settings that listed only one space, which made the account's other data unreachable. It comes back once it saves every space.
+
+## 0.23.0
+
+### Minor Changes
+
+- 3fa9e59: Unify Feed's TrustBot ask box with `/chat/bot/main`, bring TrustBot settings, contextual access cards, and approval cards into the Bots chat view, and default admitted accounts to Bots view in Chat.
+
+## 0.23.0-beta.0
+
+### Minor Changes
+
+- 3fa9e59: Unify Feed's TrustBot ask box with `/chat/bot/main`, bring TrustBot settings, contextual access cards, and approval cards into the Bots chat view, and default admitted accounts to Bots view in Chat.
+
+## 0.22.18
+
+### Patch Changes
+
+- 5ea46ba: When the owner turns a TrustBot read area off or a grant is replaced, and the OpenKey window is dismissed, no second window opens during that visit. The kept grant is tried on the next sign-in or reload.
+
+  Details: TC-4423
+
+## 0.22.18-beta.0
+
+### Patch Changes
+
+- 5ea46ba: When the owner turns a TrustBot read area off or a grant is replaced, and the OpenKey window is dismissed, no second window opens during that visit. The kept grant is tried on the next sign-in or reload.
+
+  Details: TC-4423
+
+## 0.22.17
+
+### Patch Changes
+
+- 87a643d: When ending a TrustBot read grant doesn't finish, the status line tells the owner they'll be asked on their next visit to the app, by reload or sign-in.
+
+  Details: TC-4423
+
+## 0.22.17-beta.0
+
+### Patch Changes
+
+- 87a643d: When ending a TrustBot read grant doesn't finish, the status line tells the owner they'll be asked on their next visit to the app, by reload or sign-in.
+
+  Details: TC-4423
+
+## 0.22.16
+
+### Patch Changes
+
+- 2fec3b8: A kept TrustBot read grant whose revoke did not finish is tried once per sign-in. Ending a grant takes the owner's signature in the OpenKey window, so a window the owner dismissed, or a call that failed or hung, is not tried until the next sign-in, and no retry starts while another revoke awaits the owner. The status line tells the owner they will be asked on the next sign-in.
+
+  Details: TC-4423
+
+## 0.22.16-beta.0
+
+### Patch Changes
+
+- 2fec3b8: A kept TrustBot read grant whose revoke did not finish is tried once per sign-in. Ending a grant takes the owner's signature in the OpenKey window, so a window the owner dismissed, or a call that failed or hung, is not tried until the next sign-in, and no retry starts while another revoke awaits the owner. The status line tells the owner they will be asked on the next sign-in.
+
+  Details: TC-4423
+
+## 0.22.15
+
+### Patch Changes
+
+- 0f8e551: When turning a TrustBot read area off cannot confirm the revoke of its grant at the node, the app keeps the grant id on the device, retries the revoke on each renewal tick until the node confirms it or the grant ends, and shows the owner a message with the date the grant ends by itself. The setting is turned off in every case.
+
+  Details: TC-4423
+
+## 0.22.15-beta.0
+
+### Patch Changes
+
+- 0f8e551: When turning a TrustBot read area off cannot confirm the revoke of its grant at the node, the app keeps the grant id on the device, retries the revoke on each renewal tick until the node confirms it or the grant ends, and shows the owner a message with the date the grant ends by itself. The setting is turned off in every case.
+
+  Details: TC-4423
+
+## 0.22.14
+
+### Patch Changes
+
+- 1633c8a: Signing out with background work queued reports no uncaught error, and the background queue keeps running after a task in it fails. A transcript preview read cut off by sign-out is not logged as an error. The notetaker outcome reasons show in the Capture meeting sheet.
+
+  Details: TC-4462
+
+## 0.22.14-beta.0
+
+### Patch Changes
+
+- 1633c8a: Signing out with background work queued reports no uncaught error, and the background queue keeps running after a task in it fails. A transcript preview read cut off by sign-out is not logged as an error. The notetaker outcome reasons show in the Capture meeting sheet.
+
+  Details: TC-4462
+
+## 0.22.13
+
+### Patch Changes
+
+- 948ed01: A calendar auto-join recording that ends failed keeps the transcription service's error code on its record as one of a closed list of values; any other value is recorded as other and the service's message text is never kept. The decision log line for a failed recording carries that code. The Settings notetaker section shows the specific reason in plain words, such as the notetaker not being admitted from the waiting room in time or being removed from the meeting.
+
+  Details: TC-4461
+
+- f11fd5c: Home shows a dismissible notice when a calendar auto-join recording from the last day did not finish. It names the most recent meeting and the reason in plain words, and one Dismiss hides every recording it counts. Dismissals are kept per account on the device. A status read that fails changes nothing.
+
+  Details: TC-4461
+
+## 0.22.13-beta.1
+
+### Patch Changes
+
+- f11fd5c: Home shows a dismissible notice when a calendar auto-join recording from the last day did not finish. It names the most recent meeting and the reason in plain words, and one Dismiss hides every recording it counts. Dismissals are kept per account on the device. A status read that fails changes nothing.
+
+  Details: TC-4461
+
+## 0.22.13-beta.0
+
+### Patch Changes
+
+- 948ed01: A calendar auto-join recording that ends failed keeps the transcription service's error code on its record as one of a closed list of values; any other value is recorded as other and the service's message text is never kept. The decision log line for a failed recording carries that code. The Settings notetaker section shows the specific reason in plain words, such as the notetaker not being admitted from the waiting room in time or being removed from the meeting.
+
+  Details: TC-4461
+
+## 0.22.12
+
+### Patch Changes
+
+- 6b74c53: The web app uses TinyCloud web-sdk 3.18.0. TinyCloud One never shows the SDK's own setup toast; its finish-setup notice stays the one prompt for publishing your record, with the same Publish as the Home card.
+
+  Details: TC-4322
+
+## 0.22.12-beta.0
+
+### Patch Changes
+
+- 6b74c53: The web app uses TinyCloud web-sdk 3.18.0. TinyCloud One never shows the SDK's own setup toast; its finish-setup notice stays the one prompt for publishing your record, with the same Publish as the Home card.
+
+  Details: TC-4322
+
+## 0.22.11
+
+### Patch Changes
+
+- ffc6ac9: Signing out of TinyCloud One waits while you confirm in OpenKey's sign-out window, then shows whether OpenKey signed you out. If you don't confirm within 2 minutes, it shows that the sign-out wasn't confirmed.
+
+  Details: TC-4447
+
+## 0.22.11-beta.0
+
+### Patch Changes
+
+- ffc6ac9: Signing out of TinyCloud One waits while you confirm in OpenKey's sign-out window, then shows whether OpenKey signed you out. If you don't confirm within 2 minutes, it shows that the sign-out wasn't confirmed.
+
+  Details: TC-4447
+
+## 0.22.10
+
+### Patch Changes
+
+- 4bcc6fe: The web app uses the published OpenKey sdk 0.13.0-beta.5. A sign-in window that is slow to load waits, and offers "Open in a new window" after 15 seconds. Once a page has opened a popup sign-in, its embedded requests open as popups too, so a page uses one OpenKey session. Sign-in on tinycloud.one and its finish-setup card work the same way.
+
+## 0.22.10-beta.0
+
+### Patch Changes
+
+- 4bcc6fe: The web app uses the published OpenKey sdk 0.13.0-beta.5. A sign-in window that is slow to load waits, and offers "Open in a new window" after 15 seconds. Once a page has opened a popup sign-in, its embedded requests open as popups too, so a page uses one OpenKey session. Sign-in on tinycloud.one and its finish-setup card work the same way.
+
+## 0.22.9
+
+### Patch Changes
+
+- 8d5e9b7: The web app uses the published TinyCloud web-sdk 3.17.0. The release adds OpenKey account setup for an unregistered owner who signs in to a third-party app. Sign-in on tinycloud.one and its finish-setup card are unchanged.
+
+## 0.22.9-beta.0
+
+### Patch Changes
+
+- 8d5e9b7: The web app uses the published TinyCloud web-sdk 3.17.0. The release adds OpenKey account setup for an unregistered owner who signs in to a third-party app. Sign-in on tinycloud.one and its finish-setup card are unchanged.
+
+## 0.22.8
+
+### Patch Changes
+
+- a268140: The agent guides and skills on /agents follow the reviewed guides at prompts 3360636a. The onboarding guide selects the TinyCloud CLI executable once and the blocks after it call that path directly.
+
+## 0.22.8-beta.0
+
+### Patch Changes
+
+- a268140: The agent guides and skills on /agents follow the reviewed guides at prompts 3360636a. The onboarding guide selects the TinyCloud CLI executable once and the blocks after it call that path directly.
+
+## 0.22.7
+
+### Patch Changes
+
+- cf12c92: TinyChat uses the published TinyCloud SDK release 3.16.0 (web-sdk 3.16.0, node-sdk 3.16.0, web-sdk-wasm 1.8.0). Publishing an account's registry record follows the SDK: the wallet or OpenKey signature prompt is the consent, and the SDK publishes only from TinyCloud One and Home. Anywhere else the owner is sent to TinyCloud One to finish setup. The Home card for this step reads "Let your apps find your space" and has a Publish button. It stays hidden for that account on that device once the record is published, and a refused signature or an unavailable service leaves it showing. The desktop app does not show it. Sign-in does not publish the record on its own.
+
+## 0.22.7-beta.0
+
+### Patch Changes
+
+- cf12c92: TinyChat uses the published TinyCloud SDK release 3.16.0 (web-sdk 3.16.0, node-sdk 3.16.0, web-sdk-wasm 1.8.0). Publishing an account's registry record follows the SDK: the wallet or OpenKey signature prompt is the consent, and the SDK publishes only from TinyCloud One and Home. Anywhere else the owner is sent to TinyCloud One to finish setup. The Home card for this step reads "Let your apps find your space" and has a Publish button. It stays hidden for that account on that device once the record is published, and a refused signature or an unavailable service leaves it showing. The desktop app does not show it. Sign-in does not publish the record on its own.
+
+## 0.22.6
+
+### Patch Changes
+
+- 5355ad3: Allow TrustBot to propose and deliver an exact owner-approved message to one or more admitted bots after reading private data. Approval remains bound to the owner, recipients and message and can be used only once; unapproved exports remain held.
+
+  Keep the backend's reply deadline longer than the bot's configured turn budget. Distinguish an interrupted connection from an execution timeout so an already-running task is not described as unable to start.
+
+- 5355ad3: The Feed reconnects its live updates on its own after the connection drops, at once when the browser is back online, and when you choose Try again. The note says "You're offline." only when the browser is offline.
+- 5355ad3: TrustBot's chat on the Feed keeps its messages, and a reply still on its way, when the owner goes to another tab and comes back. Sign-out or another account clears it.
+- 5355ad3: TrustBot asks for access to meetings, Feed and chats, or Telegram in the conversation, under the reply that needed it, only when it needed it. Allowing it there asks the question again; "Not now" hides the card.
+- 5355ad3: TrustBot's sheet opens on the conversation alone. Web access, the read settings, questions and Start a new chat move to a settings view behind a header button, with Back to return to the chat.
+
+## 0.22.6-beta.0
+
+### Patch Changes
+
+- 5355ad3: Allow TrustBot to propose and deliver an exact owner-approved message to one or more admitted bots after reading private data. Approval remains bound to the owner, recipients and message and can be used only once; unapproved exports remain held.
+
+  Keep the backend's reply deadline longer than the bot's configured turn budget. Distinguish an interrupted connection from an execution timeout so an already-running task is not described as unable to start.
+
+- 5355ad3: The Feed reconnects its live updates on its own after the connection drops, at once when the browser is back online, and when you choose Try again. The note says "You're offline." only when the browser is offline.
+- 5355ad3: TrustBot's chat on the Feed keeps its messages, and a reply still on its way, when the owner goes to another tab and comes back. Sign-out or another account clears it.
+- 5355ad3: TrustBot asks for access to meetings, Feed and chats, or Telegram in the conversation, under the reply that needed it, only when it needed it. Allowing it there asks the question again; "Not now" hides the card.
+- 5355ad3: TrustBot's sheet opens on the conversation alone. Web access, the read settings, questions and Start a new chat move to a settings view behind a header button, with Back to return to the chat.
+
+## 0.22.5
+
+### Patch Changes
+
+- ed7ff22: Delete individual Fireflies and Google Meet meetings and their transcripts from the Library. Sync skips deleted meetings until the user allows them back. Each source has its own allow-back control, and account deletion clears the Fireflies server markers.
+
+  Details: TC-4414
+
+## 0.22.5-beta.0
+
+### Patch Changes
+
+- ed7ff22: Delete individual Fireflies and Google Meet meetings and their transcripts from the Library. Sync skips deleted meetings until the user allows them back. Each source has its own allow-back control, and account deletion clears the Fireflies server markers.
+
+  Details: TC-4414
+
+## 0.22.4
+
+### Patch Changes
+
+- 666483e: Delete one Granola meeting and its transcript from the Library. Deleted meetings stay out of CSV imports and Granola sync until the user allows them back.
+
+  Details: TC-4413
+
+## 0.22.4-beta.0
+
+### Patch Changes
+
+- 666483e: Delete one Granola meeting and its transcript from the Library. Deleted meetings stay out of CSV imports and Granola sync until the user allows them back.
+
+  Details: TC-4413
+
+## 0.22.3
+
+### Patch Changes
+
+- d917860: The bot working line keeps every word readable while its glare moves, and a reply that comes back at once no longer flashes the working row.
+- 3812337: While a bot works on your message, the chat shows what it is doing: searching the web, reading a page, waiting for your approval, using a tool or writing the reply.
+
+  Details: TC-4382
+
+## 0.22.3-beta.1
+
+### Patch Changes
+
+- d917860: The bot working line keeps every word readable while its glare moves, and a reply that comes back at once no longer flashes the working row.
+
+## 0.22.3-beta.0
+
+### Patch Changes
+
+- 3812337: While a bot works on your message, the chat shows what it is doing: searching the web, reading a page, waiting for your approval, using a tool or writing the reply.
+
+  Details: TC-4382
+
+## 0.22.2
+
+### Patch Changes
+
+- 75286d1: The agent guides and skills on /agents follow the reviewed guides at prompts c2f46910. The apps guide tells an agent to fetch the skill's served files when no local skill file is present, so an agent that opens the apps page can save a first record.
+
+  Details: TC-4317
+
+- 4c57f71: The main bot's questions and requests are on by default, so it can ask the owner a question, request a secret and propose actions. Each one reaches the owner as a card to approve or decline. An owner who turns them off keeps them off, even after the bot's working state is deleted, and a damaged setting file reads as off.
+
+  Details: TC-4330
+
+- 10c78cd: Load Main's saved messages when the owner chooses Show older messages. Keep chat usable when history approval is declined and disclose Connectors access on the legacy history request.
+
+  Details: TC-3583
+
+- 258098a: A session restored through its renewal lease keeps reading bot history past the end its sign-in message names. The backend binds the renewed end it verified at sign-in renewal into the session bearer, for that session key only and never past the owner-signed lease, and accepts the session's history key descriptor and history grants up to that end. One reads the same end from the bearer, so it stops showing the session as signed out while the renewal holds. A session without a renewal keeps its signed end.
+
+  Details: TC-4322
+
+## 0.22.2-beta.3
+
+### Patch Changes
+
+- 10c78cd: Load Main's saved messages when the owner chooses Show older messages. Keep chat usable when history approval is declined and disclose Connectors access on the legacy history request.
+
+  Details: TC-3583
+
+## 0.22.2-beta.2
+
+### Patch Changes
+
+- 75286d1: The agent guides and skills on /agents follow the reviewed guides at prompts c2f46910. The apps guide tells an agent to fetch the skill's served files when no local skill file is present, so an agent that opens the apps page can save a first record.
+
+  Details: TC-4317
+
+## 0.22.2-beta.1
+
+### Patch Changes
+
+- 4c57f71: The main bot's questions and requests are on by default, so it can ask the owner a question, request a secret and propose actions. Each one reaches the owner as a card to approve or decline. An owner who turns them off keeps them off, even after the bot's working state is deleted, and a damaged setting file reads as off.
+
+  Details: TC-4330
+
+## 0.22.2-beta.0
+
+### Patch Changes
+
+- 258098a: A session restored through its renewal lease keeps reading bot history past the end its sign-in message names. The backend binds the renewed end it verified at sign-in renewal into the session bearer, for that session key only and never past the owner-signed lease, and accepts the session's history key descriptor and history grants up to that end. One reads the same end from the bearer, so it stops showing the session as signed out while the renewal holds. A session without a renewal keeps its signed end.
+
+  Details: TC-4322
+
 ## 0.22.1
 
 ### Patch Changes

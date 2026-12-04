@@ -13,16 +13,16 @@ import { AnimatePresence, LayoutGroup, LazyMotion, MotionConfig, type Transition
 
 import { cn } from "@/lib/utils";
 
-/** One tween for every box in the morph. */
-const LAYOUT_TWEEN: Transition = { duration: 0.35, ease: [0.2, 0, 0, 1] };
+/** One tween for every box in the morph. Kept crisp for native-speed touch feedback. */
+const LAYOUT_TWEEN: Transition = { duration: 0.2, ease: [0.2, 0, 0, 1] };
 /** With reduced motion, boxes jump straight to their new size. */
 const INSTANT: Transition = { duration: 0 };
 /**
  * The old content leaves fast, before the box has shrunk much, so a tall card never hangs over the cards below;
- * the new content arrives a moment later, while the box is still growing. Both well inside the box's tween.
+ * the new content arrives immediately as the box grows, without a blank pause after the tap.
  */
-const FADE_IN: Transition = { duration: 0.15, delay: 0.08, ease: "easeOut" };
-const FADE_OUT: Transition = { duration: 0.12, ease: "easeIn" };
+const FADE_IN: Transition = { duration: 0.14, delay: 0, ease: "easeOut" };
+const FADE_OUT: Transition = { duration: 0.1, ease: "easeIn" };
 
 /** motion's animation features (motionFeatures.ts), fetched once Home has rendered. */
 const loadMotionFeatures = () => import("./motionFeatures").then((module) => module.default);

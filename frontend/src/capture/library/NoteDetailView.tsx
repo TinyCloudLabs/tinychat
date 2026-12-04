@@ -7,7 +7,7 @@
 // Pushed (a phone): the page header with Back. Beside the list (wide): the
 // title as the pane's heading.
 import { useContext, useState, type ReactNode } from "react";
-import { CheckIcon, CopyIcon, Loader2Icon, RefreshCwIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, Loader2Icon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 
 import { MeetingAudioPlayer } from "@/chat/MeetingAudioPlayer";
 import { NotePlaybackContext } from "@/lib/audio/notePlayback";
@@ -24,10 +24,10 @@ import type { MeetingMetadataRead, TranscriptRead } from "@/lib/connectors/meeti
 import { UPLOAD_MEETING_SOURCE } from "@/lib/audioUpload";
 import { captureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import type { NotePipeline, PipelineRoute } from "@/lib/voiceNotes/notePipeline";
-import type { NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
+import { rowHasCommittedAudio, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
 import type { AppPlatform } from "@/lib/platform";
 import { activityForNote, deviceName, noteStatus } from "../activity/activitySelector";
-import type { LocalTranscript } from "@/lib/voiceNotes/nativeVoiceNotes";
+import type { LocalTranscript, TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { transcriptionStatusText } from "@/lib/voiceNotes/voiceNoteTranscription";
 import { HOSTED_DELAYED_ROW, LOCAL_COPY } from "@/lib/voiceNotes/notePipelineCopy";
 import { storageFullPrecedesChoiceFailure, storageFullTranscriptCopy, TRANSCRIPT_STORAGE_FULL_CODE, transcriptionErrorCopy, voiceNoteTranscriptionFailureForCode } from "@/lib/voiceNotes/transcriptionErrors";
@@ -42,6 +42,7 @@ import { OnDeviceNoteStatus } from "./OnDeviceNoteStatus";
 import { privateRefusalCopy } from "@/capture/recorder/privateInstead";
 import { TranscribeAction } from "./TranscribeAction";
 import type { TranscribeActionProps } from "./TranscribeAction";
+import { PendingTranscriberSwitcher } from "./PendingTranscriberSwitcher";
 import { HowThisGotHere } from "./HowThisGotHere";
 import { CalendarLinkChip } from "./CalendarLinkChip";
 import type { CalendarLinkController } from "./useCalendarLink";
@@ -110,6 +111,8 @@ export interface NoteDetailViewProps {
   activityControl?: ReactNode;
   /** Combine two captures of one meeting (TC-1152): the entry on a meeting, the actions on a combined one. */
   combine?: CombineDetail;
+  onDeleteGranola?: () => void;
+  onDeleteSource?: () => void;
   /** The note's speaker names (TC-2189); without them the labels stay as stored. */
   speakerNames?: SpeakerNamesController;
   /** The note's suggested speaker names; without them none is shown and the menu has no "Suggest names". */
@@ -118,6 +121,8 @@ export interface NoteDetailViewProps {
   calendarLink?: CalendarLinkController;
   /** The owner is sharing it (TC-3195): a "Shared" badge before the meta line. */
   shared?: boolean;
+  /** Called after a pending recording's transcription method is switched. */
+  onTranscriptionMethodChanged?: (method: TranscriberId) => void;
 }
 
 /**
@@ -183,6 +188,7 @@ export function VoiceNoteTranscriptionStatus(props: {
   privateAudioSource?: PrivateAudioSource;
   provider?: "private" | "powerful" | "unknown";
   hasCommittedTranscript?: boolean;
+  recoveryNeeded?: boolean;
 }) {
   const { item, transcription, privateAudioSource } = props;
   const provider = props.provider ?? "private";
@@ -218,6 +224,14 @@ export function VoiceNoteTranscriptionStatus(props: {
       <div className="flex flex-col gap-2" data-testid="voice-note-transcription-held">
         <p role="status" className="min-w-0 text-callout text-muted-foreground">{job.message}</p>
         <TranscribeAction noteId={item.sourceId} transcription={transcription} durationSecs={item.durationSecs} privateAudioSource={privateAudioSource} />
+      </div>
+    );
+  }
+  if (props.recoveryNeeded && (props.outcome === "pending" || props.outcome === "failed")) {
+    return (
+      <div className="flex flex-col gap-2" data-testid="voice-note-transcription-recovery">
+        <p role="alert" className="min-w-0 text-callout text-destructive">Not transcribed</p>
+        <TranscribeAction noteId={item.sourceId} transcription={transcription} durationSecs={item.durationSecs} privateAudioSource={privateAudioSource} label="Try again" recovery />
       </div>
     );
   }
@@ -329,8 +343,38 @@ export function transcriptStepLine(pipeline: NotePipeline, route?: PipelineRoute
   return step.blocker?.cause ?? step.caption ?? (route === "on-device" ? LOCAL_COPY.notStarted : SAVED_NOTE_COPY.transcriptAfterSpace);
 }
 
+function pendingTranscriberId(
+  view: NotePipelineView | null | undefined,
+  optionsTranscriber: string | undefined,
+  provider: "private" | "powerful" | "unknown",
+  outcome: "none" | "pending" | "failed" | "skipped" | "transcribed" | "no_speech",
+): TranscriberId {
+  if (view?.route === "on-device" || view?.provider === "local") return "on-device";
+  if (view?.route === "off" || view?.provider === "off") return "off";
+  if (view?.provider === "powerful") return "assemblyai";
+  if (view?.provider === "private") return "private-cloud";
+  if (
+    optionsTranscriber === "off"
+    || optionsTranscriber === "on-device"
+    || optionsTranscriber === "private-cloud"
+    || optionsTranscriber === "assemblyai"
+  ) {
+    return optionsTranscriber;
+  }
+  if (provider === "powerful") return "assemblyai";
+  if (provider === "private") return "private-cloud";
+  if (outcome === "skipped") return "off";
+  return captureCapabilities().localTranscription ? "on-device" : "private-cloud";
+}
+
 /** A voice note with no transcript yet: where its pipeline stands, else what the phone says about its on-device transcription, else where private cloud stands, else "No transcript.". */
-function NoTranscript(props: { item: LibraryItem; metadata: MeetingMetadataRead; transcription: VoiceNoteTranscriptionProps | undefined; hasCommittedTranscript: boolean }) {
+function NoTranscript(props: {
+  item: LibraryItem;
+  metadata: MeetingMetadataRead;
+  transcription: VoiceNoteTranscriptionProps | undefined;
+  hasCommittedTranscript: boolean;
+  onTranscriptionMethodChanged?: (method: TranscriberId) => void;
+}) {
   const outcome = voiceNoteTranscriptState(props.metadata.status === "ok" ? props.metadata.metadata : null).status;
   const errorCode = props.metadata.status === "ok" && typeof props.metadata.metadata.transcription_error_code === "string"
     ? props.metadata.metadata.transcription_error_code
@@ -340,37 +384,66 @@ function NoTranscript(props: { item: LibraryItem; metadata: MeetingMetadataRead;
   const capture = props.metadata.status === "ok" ? props.metadata.metadata.capture : null;
   const options = capture && typeof capture === "object" ? (capture as { options?: { transcriber?: string } }).options : null;
   const provider = view?.provider === "powerful" || options?.transcriber === "assemblyai" ? "powerful" : view?.provider === "private" || options?.transcriber === "private-cloud" ? "private" : "unknown";
+  const currentMethod = pendingTranscriberId(view, options?.transcriber, provider, outcome);
+  const job = props.transcription?.jobs.get(props.item.sourceId);
+  const recoveryNeeded = props.metadata.status === "ok"
+    && (props.metadata.metadata.transcription_recovery_state === "needs_attention"
+      || props.metadata.metadata.transcription_recovery_state === "deferred")
+    && rowHasCommittedAudio(props.metadata.metadata)
+    && (outcome === "pending" || outcome === "failed")
+    && job?.kind !== "active" && job?.kind !== "done"
+    && view?.input?.transcript.onDevice?.stt?.state !== "queued"
+    && view?.input?.transcript.onDevice?.stt?.state !== "running";
   const stepperShown = view !== null && !view.pipeline.done;
   const line = !stepperShown || outcome === "no_speech" ? null : transcriptStepLine(view.pipeline, view.route);
+  const switcher = outcome === "no_speech" || job?.kind === "done" ? null : (
+    <PendingTranscriberSwitcher
+      noteId={props.item.sourceId}
+      current={currentMethod}
+      onPhone={props.item.onPhone === true}
+      durationSecs={props.item.durationSecs}
+      privateAudioSource={privateAudioSource}
+      transcription={props.transcription}
+      onSwitched={props.onTranscriptionMethodChanged}
+    />
+  );
   // The phone is making this note's transcript and the stepper says where that stands. The private route's "Not transcribed"
   // and Transcribe would contradict it, so they are not offered; only the pipeline's own actions are.
   const onPhoneRoute = stepperShown && view.route === "on-device" && outcome !== "no_speech";
   if (line !== null || onPhoneRoute) {
     // The stepper above says what is happening and offers its action; what is left here adds something it does not.
-    const job = props.transcription?.jobs.get(props.item.sourceId);
     // A private-cloud note the stepper still waits on (its hand-over is on its way) is spoken for by the stepper; once the
     // stepper skips the transcript step nothing will start one, and the Transcribe action below stands.
     const privateComing = stepperShown && line !== null && view.route === "private-cloud" && job === undefined;
-    const stepperCovers = onPhoneRoute || privateComing || job?.kind === "active" || job?.kind === "failed";
-    const status = stepperCovers ? null : VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript });
+    const stepperCovers = !recoveryNeeded && (onPhoneRoute || privateComing || job?.kind === "active" || job?.kind === "failed");
+    const status = stepperCovers ? null : VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript, recoveryNeeded });
     // "Will appear here" would sit beside a Transcribe action that says it won't unless asked.
     const shownLine = status !== null && line === SAVED_NOTE_COPY.transcriptHere ? null : line;
     return (
-      <>
+      <div className="flex flex-col gap-2">
         {shownLine !== null && <p className="text-callout text-muted-foreground" data-testid="note-transcript-pipeline">{shownLine}</p>}
         {status}
         <OnDeviceNoteStatus noteId={props.item.sourceId} fallback={null} transcription={props.transcription} durationSecs={props.item.durationSecs} privateAudioSource={privateAudioSource} stepperShown />
-      </>
+        {switcher}
+      </div>
     );
   }
   // A plain function of its props (no hooks), so its "nothing to say" is known here.
-  const status = VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript }) ?? (
+  const status = VoiceNoteTranscriptionStatus({ item: props.item, outcome, errorCode, transcription: props.transcription, privateAudioSource, provider, hasCommittedTranscript: props.hasCommittedTranscript, recoveryNeeded }) ?? (
     <p className="text-callout text-muted-foreground" data-testid={props.item.onPhone ? "note-transcript-on-phone" : undefined}>
       {props.item.onPhone ? "No transcript yet. It shows here once this note is saved to your space." : "No transcript."}
     </p>
   );
   if (outcome === "no_speech") return status;
-  return <OnDeviceNoteStatus noteId={props.item.sourceId} fallback={status} transcription={props.transcription} durationSecs={props.item.durationSecs} privateAudioSource={privateAudioSource} />;
+  const showPendingSwitcher = props.item.onPhone === true || job?.kind === "active" || job?.kind === "blocked";
+  const onDevice = <OnDeviceNoteStatus noteId={props.item.sourceId} fallback={status} transcription={props.transcription} durationSecs={props.item.durationSecs} privateAudioSource={privateAudioSource} />;
+  if (!showPendingSwitcher || switcher === null) return onDevice;
+  return (
+    <div className="flex flex-col gap-2">
+      {onDevice}
+      {switcher}
+    </div>
+  );
 }
 
 /** The transcript text a voice note's row carries (`transcript_text`), for when its body can't be read. */
@@ -518,8 +591,26 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
             <RefreshCwIcon aria-hidden /> Try again
           </Button>
         </div>
-      ) : voiceNote && transcribeJob ? (
-        <TranscriptionStatus job={transcribeJob} durationSecs={item.durationSecs} />
+      ) : voiceNote && transcribeJob && !(transcribeJob.state === "needs-attention" && metadata?.status === "ok" && metadata.metadata.transcription_recovery_state === "needs_attention") ? (
+        <div className="flex flex-col gap-2">
+          <TranscriptionStatus job={transcribeJob} durationSecs={item.durationSecs} />
+          <PendingTranscriberSwitcher
+            noteId={item.sourceId}
+            current={pendingTranscriberId(
+              props.activityView,
+              metadata?.status === "ok" && metadata.metadata.capture && typeof metadata.metadata.capture === "object"
+                ? (metadata.metadata.capture as { options?: { transcriber?: string } }).options?.transcriber
+                : undefined,
+              props.activityView?.provider === "powerful" ? "powerful" : props.activityView?.provider === "private" ? "private" : "unknown",
+              voiceNoteTranscriptState(metadata?.status === "ok" ? metadata.metadata : null).status,
+            )}
+            onPhone={item.onPhone === true}
+            durationSecs={item.durationSecs}
+            privateAudioSource={privateAudioSourceFromMetadata(metadata?.status === "ok" ? metadata.metadata : null)}
+            transcription={props.transcription}
+            onSwitched={props.onTranscriptionMethodChanged}
+          />
+        </div>
       ) : voiceNote ? (
         metadata === undefined ? (
           <Skeleton lines={1} className="w-40" />
@@ -549,7 +640,7 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
             enabled={props.desktopWhisper}
             localRead={props.localTranscript === undefined ? "loading" : props.localTranscriptRead ?? "missing"}
             onReadRetry={props.onLocalTranscriptRetry}
-            fallback={<NoTranscript item={item} metadata={metadata} transcription={props.transcription} hasCommittedTranscript={props.transcriptProvenance != null} />}
+            fallback={<NoTranscript item={item} metadata={metadata} transcription={props.transcription} hasCommittedTranscript={props.transcriptProvenance != null} onTranscriptionMethodChanged={props.onTranscriptionMethodChanged} />}
           />
         )
       ) : (
@@ -665,6 +756,8 @@ function NoteDetailViewContent(props: NoteDetailViewProps) {
         <CalendarLinkChip calendarLink={props.calendarLink} />
         {activityStatus && <div className="flex flex-wrap items-center gap-3" data-testid="note-detail-status"><p className={activityStatus.startsWith("Needs attention") ? "text-callout text-amber-700 dark:text-amber-300" : "text-callout text-muted-foreground"}>{activityStatus}</p>{statusJobs.flatMap((job) => job.action ? [job.action] : []).map((action, index) => <button key={`${action.label}:${index}`} type="button" className="min-h-11 text-callout text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={action.run}>{action.label}</button>)}{!statusJobs.some((job) => job.action) && activityRetry && <button type="button" className="min-h-11 text-callout text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={activityRetry}>Try again</button>}</div>}
         <CombineActions combine={props.combine} />
+        {item.source === "granola" && props.onDeleteGranola && <div className="pt-2"><Button type="button" variant="outline" className="text-destructive" onClick={props.onDeleteGranola} data-testid="granola-delete"><Trash2Icon aria-hidden /> Delete meeting</Button></div>}
+        {(item.source === "fireflies" || item.source === "google-meet") && props.onDeleteSource && <div className="pt-2"><Button type="button" variant="outline" className="text-destructive" onClick={props.onDeleteSource} data-testid="source-delete"><Trash2Icon aria-hidden /> Delete meeting</Button></div>}
       </header>
       {props.audio ? (
         <MeetingAudioPlayer key={`${item.source}:${item.sourceId}`} {...noteAudioPlayerProps(props.audio)} durationSecs={item.durationSecs}
