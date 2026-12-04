@@ -3,7 +3,7 @@ import { calendarMeetEvent, calendarOccurrenceKey, type EligibleCalendarEvent, t
 
 // These two moved to @tinyboilerplate/core with calendar linking. The tests written before the move import them
 // from here, and a pull request may not change an existing test's lines.
-export { normalizeGoogleMeetUrl, type GoogleCalendarEvent } from "@tinyboilerplate/core";
+export { calendarMeetEvent, normalizeGoogleMeetUrl, type EligibleCalendarEvent, type GoogleCalendarEvent } from "@tinyboilerplate/core";
 
 export function calendarOccurrenceIdentity(tenant: string, subject: string, event: GoogleCalendarEvent): string | null {
   const identity = calendarOccurrenceKey(event);
