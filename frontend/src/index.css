@@ -431,3 +431,13 @@ html [data-vaul-overlay][data-state="closed"] {
 html[data-pill] main [data-scroll-root]:not([data-bottom-chrome="self"]) {
   padding-bottom: var(--tc-bottom-chrome);
 }
+
+/* Home's empty-feed actions meet the 44x44px touch target on coarse pointers. */
+@media (pointer: coarse), (any-pointer: coarse) {
+  section[aria-labelledby="home-empty-title"] a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
+}

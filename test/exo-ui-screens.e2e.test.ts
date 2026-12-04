@@ -876,8 +876,8 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
           }
         }
         expect(failures).toEqual([]);
-        // WebKit takes several seconds per page for the shell screens (they run the whole chat).
-      }, 600_000);
+        // WebKit and 290+ screen shards take ~10–12 minutes per viewport; CI shards allow 30 minutes.
+      }, 1_200_000);
     }
   }
 

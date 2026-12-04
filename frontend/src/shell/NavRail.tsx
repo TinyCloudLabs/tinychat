@@ -30,7 +30,7 @@ export function NavRail({
 }) {
   const storageFull = useStorageReadOnly();
   const { pathname } = useLocation();
-  const onSettings = current === null;
+  const onSettings = pathname === PATHS.settings || pathname.startsWith(`${PATHS.settings}/`);
   return (
     <nav
       aria-label="Primary"

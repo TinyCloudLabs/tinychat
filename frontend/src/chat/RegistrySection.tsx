@@ -274,7 +274,7 @@ export function RegistrySection(props: RegistrySectionProps) {
       {statusNotice && (
         <p
           role={statusNotice.tone === "error" ? "alert" : "status"}
-          className={`mt-3 text-xs ${statusNotice.tone === "error" ? "text-destructive" : "text-emerald-600 dark:text-emerald-400"}`}
+          className={`mt-3 text-xs ${statusNotice.tone === "error" ? "text-destructive" : "text-emerald-700 dark:text-emerald-400"}`}
         >
           {statusNotice.text}
         </p>
@@ -422,7 +422,7 @@ export function RegistrySection(props: RegistrySectionProps) {
                           );
                         }}
                         placeholder="https://node.tinycloud.xyz"
-                        className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="min-h-11 w-full rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-0 fine:text-xs"
                       />
                     </div>
                   );
@@ -449,7 +449,7 @@ export function RegistrySection(props: RegistrySectionProps) {
                           });
                         }}
                         placeholder="https://node.tinycloud.xyz"
-                        className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="min-h-11 w-full rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-0 fine:text-xs"
                       />
                     </div>
                   );
@@ -472,7 +472,7 @@ export function RegistrySection(props: RegistrySectionProps) {
                     setDraft((prev) => (prev ? { ...prev, encryptionUrl: nextValue } : prev));
                   }}
                   placeholder={REGISTRY_EDITOR_COPY.notSet}
-                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="min-h-11 w-full rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-body focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-0 fine:text-xs"
                 />
               </div>
 
