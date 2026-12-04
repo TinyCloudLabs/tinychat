@@ -1,8 +1,8 @@
 import { APP_ID, type RequiredManifestEntry } from "@tinyboilerplate/core";
 import { composeManifestRequest, type Manifest, type PermissionEntry, type TinyCloudWeb } from "@tinycloud/web-sdk";
 import { botHistoryOwnerPermissions } from "../bots/historyAuthorization";
-import { calendarLinkingEnabled } from "./calendarLink/calendarLinkFeature";
 import {
+  CALENDAR_LINK_KV_DESCRIPTION,
   connectorKeyDecryptGrants,
   connectorNetworkSetupPermission,
   withConnectorKeyGrants,
@@ -93,12 +93,15 @@ function manifestCoversCanvas(permissions: readonly PermissionEntry[]): boolean 
  * SQL), the exact connector KV secrets and their exact named-key decrypt/create grants (never whole-network
  * decrypt), the single named Bot History key, and `network.create` on the default encryption network so new accounts
  * can initialize encryption without a second prompt. Telegram read consent stays separate as explicit opt-in.
+ * Calendar linking's key is not part of it (`includeCalendarLink` is false at every sign-in call): the grant's signed
+ * message must stay within the backend's size limit for the transcript delegation, so linking asks for its own key
+ * when the owner links (`calendarLinkStepUp.ts`).
  */
 export function baseSignInManifest(
   base: Manifest,
   address: string,
   chainId = 1,
-  includeCalendarLink = calendarLinkingEnabled(),
+  includeCalendarLink = false,
 ): Manifest {
   const withSecrets: Manifest = includeCalendarLink
     ? {
@@ -109,7 +112,7 @@ export function baseSignInManifest(
             name: "REFRESH_TOKEN",
             scope: "google-calendar-link",
             actions: ["read", "write", "delete"],
-            description: "Store your Google Calendar sign-in, encrypted, in your secrets space.",
+            description: CALENDAR_LINK_KV_DESCRIPTION,
           },
         },
       }
@@ -138,7 +141,7 @@ export function webSignInManifest(
   base: Manifest,
   _flags: readonly HomeFeature[],
   address: string,
-  includeCalendarLink = calendarLinkingEnabled(),
+  includeCalendarLink = false,
 ): Manifest {
   return baseSignInManifest(base, address, 1, includeCalendarLink);
 }
@@ -150,7 +153,7 @@ export function webSignInManifest(
 export function homeFeatureCoverageEntries(
   _feature: HomeFeature,
   address: string,
-  includeCalendarLink = calendarLinkingEnabled(),
+  includeCalendarLink = false,
 ): PermissionEntry[] {
   const entries = includeCalendarLink
     ? [...CONNECTORS_ENTRIES, SECRET_KV("vault/secrets/scoped/google-calendar-link/REFRESH_TOKEN")]
