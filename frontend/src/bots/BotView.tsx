@@ -6,7 +6,7 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useRef, useSta
 import { SlidersHorizontalIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { ResponsiveSheet } from "@/components/ui/responsive-sheet";
+import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import { useSizeClass } from "@/lib/sizeClass";
 import { BriefMarkdown } from "@/feed/BriefMarkdown";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
@@ -109,8 +109,11 @@ function ExpiryNotice({ bot, notice, acknowledge, onReconnect }: {
 }
 
 /** Main's composer, with the draft held by the conversations so it outlasts a switch to another bot. */
-function Composer({ bot, chats, blocked, onSend, inputRef }: { bot: ViewBot; chats: BotChats; blocked: boolean; onSend: (text: string) => void; inputRef?: RefObject<HTMLTextAreaElement | null> }) {
+function Composer({ bot, chats, active, blocked, onSend, inputRef }: { bot: ViewBot; chats: BotChats; active: boolean; blocked: boolean; onSend: (text: string) => void; inputRef?: RefObject<HTMLTextAreaElement | null> }) {
   const [draft, setDraftState] = useState(() => chats.draft(bot.key));
+  useEffect(() => {
+    if (active) setDraftState(chats.draft(bot.key));
+  }, [active, chats, bot.key]);
   const setDraft = (text: string) => {
     setDraftState(text);
     chats.setDraft(bot.key, text);
@@ -365,8 +368,8 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
               </div>
             </div>
           </div>
-          <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
-            <Composer key={bot.key} bot={bot} chats={chats} blocked={working} onSend={(text) => void chats.send(bot.key, text)} inputRef={composerInput} />
+          <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)] [html[data-keyboard=open]_&]:pb-2">
+            <Composer key={bot.key} bot={bot} chats={chats} active={active} blocked={working} onSend={(text) => void chats.send(bot.key, text)} inputRef={composerInput} />
           </div>
         </section>
         {column && panel ? (
@@ -377,7 +380,9 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
       </div>
       {!column ? (
         <ResponsiveSheet open={panelOpen} onOpenChange={setPanelOpen} title={bot.name} contentProps={{ "data-bot-panel-sheet": "" }}>
-          <div id={panelId}>{panel}</div>
+          <ResponsiveSheetBody className="px-0 pb-0 pt-0">
+            <div id={panelId}>{panel}</div>
+          </ResponsiveSheetBody>
         </ResponsiveSheet>
       ) : null}
       {dialog === "edit" && manage ? <EditBotDialog botKey={bot.key} name={bot.name} manage={manage} onClose={() => setDialog(null)} /> : null}

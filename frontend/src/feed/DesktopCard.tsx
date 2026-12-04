@@ -18,7 +18,12 @@ const OTHER_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]
 
 function hasTopDialogOver(shell: HTMLElement | null): boolean {
   return [...document.querySelectorAll<HTMLElement>("[role=dialog],[role=alertdialog]")].some(
-    (dialog) => dialog !== shell && !shell?.contains(dialog) && !dialog.closest("[inert],[hidden]"),
+    (dialog) =>
+      dialog !== shell &&
+      !shell?.contains(dialog) &&
+      !dialog.hidden &&
+      dialog.getAttribute("data-state") !== "closed" &&
+      !dialog.closest("[inert],[hidden],[aria-hidden='true']"),
   );
 }
 
@@ -87,7 +92,9 @@ export function DesktopCard({ label, rowKey, open, onClose, id, footer, children
   }, [active, onClose]);
 
   function trap(event: ReactKeyboardEvent) {
-    if (event.key !== "Tab" || !shell.current) return;
+    const target = event.target as Element | null;
+    const inOtherLayer = !!target && !shell.current?.contains(target) && !!target.closest?.(OTHER_LAYER);
+    if (event.key !== "Tab" || !shell.current || inOtherLayer || hasTopDialogOver(shell.current)) return;
     const stops = [...shell.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((stop) => !stop.closest("[inert],[hidden]"));
     if (!stops.length) return;
     const first = stops[0]!, last = stops[stops.length - 1]!;
@@ -104,9 +111,9 @@ export function DesktopCard({ label, rowKey, open, onClose, id, footer, children
         {...(reduce
           ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: 0.12 } }
           : { initial: { opacity: 0, scale: 0.92, ...from }, animate: { opacity: 1, scale: 1, x: 0, y: 0 }, exit: { opacity: 0, scale: 0.92, ...from }, transition: { duration: 0.35, ease: [0.2, 0, 0, 1] } })}
-        className="max-h-full w-full max-w-[600px] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card text-card-foreground shadow-float">
-        {children}
-        {footer}
+        className="flex max-h-full w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-float">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
+        {footer && <div className="shrink-0">{footer}</div>}
       </m.div>
     </m.div>,
     document.body,

@@ -29,6 +29,7 @@ import { useSizeClass } from "@/lib/sizeClass";
 import { cn } from "@/lib/utils";
 import { activeMeetings, useMeetingBot } from "@/chat/TranscriberSection";
 import { useNavKind } from "@/shell/navItems";
+import { ONE_NAV_ENABLED } from "@/shell/navPins";
 import { goUp } from "@/shell/navigation";
 import { PAGE_COLUMN, PageHeader } from "@/shell/PageHeader";
 import { PATHS, type Screen } from "@/shell/routes";
@@ -335,7 +336,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
         data-scroll-root={wide ? "" : undefined}
       >
         <div
-          className={homeOnly ? "h-full" : desktopHome ? "hidden" : wide ? "flex flex-col" : libraryScreen || noteScreen || pastedOpenNote !== null ? "hidden" : `${SCROLLER} flex flex-col`}
+          className={homeOnly ? "h-full" : desktopHome ? "hidden" : wide ? "flex flex-col" : libraryScreen || noteScreen || pastedOpenNote !== null ? "hidden" : `${SCROLLER} flex flex-col [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1rem)]`}
           data-scroll-root={wide || desktopHome ? undefined : ""}
           data-testid="capture-home"
         >
@@ -354,6 +355,34 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
               now={now}
               activityControl={sidebarActivity ? undefined : activityControl}
             />
+          ) : ONE_NAV_ENABLED ? (
+            <>
+              {!sidebarActivity && (
+                <div className={cn(column, "flex items-center justify-end pt-2 empty:hidden")}>
+                  {activityControl}
+                </div>
+              )}
+              <div className={cn(column, "flex flex-1 flex-col gap-6 pt-3 pb-4")}>
+                <SoftActions
+                  onUpload={() => setSheet("upload")}
+                  {...(bot.listStatus === "dark" ? {} : { onMeeting: () => setSheet("meeting") })}
+                />
+                <SoftCaptureHome
+                  inProgress={inProgress}
+                  recent={{ status: library.status, items: library.items }}
+                  scanFailure={recorder.recoveryScanFailure}
+                  onRetryRecent={library.retry}
+                  onOpenRecentNote={openRecentNote}
+                  pipelines={pipelines}
+                  pipelineNotes={library.items}
+                  modelProgress={modelProgress}
+                  pipelineActionError={actionTarget?.view.actionError}
+                  onPipelineAction={(kind: PipelineActionKind, id: string) => activityViews.get(id)?.onAction(kind)}
+                  onOpenLibrary={() => navigate(PATHS.library)}
+                  now={now}
+                />
+              </div>
+            </>
           ) : (
             <>
           <PageHeader
