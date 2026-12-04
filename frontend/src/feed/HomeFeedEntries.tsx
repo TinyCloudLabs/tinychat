@@ -469,6 +469,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // Approve several (BatchApprove.tsx): open under the Needs you heading.
   const [batchOpen, setBatchOpen] = useState(false);
   const batchButton = useRef<HTMLButtonElement>(null);
+  const needsHeading = useRef<HTMLHeadingElement>(null);
   const [priorityMax, setPriorityMax] = useState("");
   const [sortBy, setSortByState] = useState<FeedSortBy>(readFeedSort);
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
@@ -1089,12 +1090,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         onSaved(entry, await retryAfterHide(() => source.saveResponse(entry, response, undefined, { hold: true }), () => !!source.holdsAnswer?.(entry, response.responseId)));
         return { ok: true };
       } catch {
-        return { ok: false, reason: source.holdsAnswer?.(entry, response.responseId) ? "It's held and goes when the connection is back." : "Couldn't send. Try again." };
+        return { ok: false, reason: source.holdsAnswer?.(entry, response.responseId) ? "It's held and goes when the connection is back." : "The connection dropped. Try again." };
       }
     }));
-    return Object.fromEntries(keys.map((key, index) => { const result = results[index]; return [key, result?.status === "fulfilled" ? result.value : { ok: false, reason: "Couldn't send. Try again." }]; }));
+    return Object.fromEntries(keys.map((key, index) => { const result = results[index]; return [key, result?.status === "fulfilled" ? result.value : { ok: false, reason: "The connection dropped. Try again." }]; }));
   }
-  function closeBatch() { setBatchOpen(false); requestAnimationFrame(() => batchButton.current?.focus()); }
+  // Focus goes back to Approve several, or when it is gone (fewer than two cards left) to the Needs you heading, or the
+  // first card: never to the page.
+  function closeBatch() {
+    setBatchOpen(false);
+    requestAnimationFrame(() => {
+      const target = batchButton.current ?? needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button");
+      target?.focus();
+    });
+  }
   // What "Acknowledge all" at the Updates heading takes: the cards in that section whose own Acknowledge is allowed.
   const acknowledgeable = (sections.find(([id]) => id === "updates")?.[2] ?? [])
     .flatMap((row) => row.kind === "card" ? (row.retained ? [] : [row.item]) : row.items).filter((entry) => canAcknowledge(entry));
@@ -1851,7 +1860,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {id === "needs" && batchItems.length >= 2 && !batchOpen && <div className="sticky top-[55px] z-[6] h-0">
         <button ref={batchButton} type="button" aria-label={approveSeveralLabel(batchItems.length)} aria-expanded={false} onClick={() => setBatchOpen(true)} className="absolute -top-1.5 right-1 inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:top-0">{APPROVE_SEVERAL}</button>
       </div>}
-      {heading && <h2 className={(id === "updates" && acknowledgeable.length) || (id === "needs" && batchItems.length >= 2) ? `${STREAM_HEADING_CLASS} !justify-start gap-2` : STREAM_HEADING_CLASS}><span>{heading}</span><span className="tabular-nums">{countOf(list)}</span></h2>}
+      {heading && <h2 ref={id === "needs" ? needsHeading : undefined} tabIndex={id === "needs" ? -1 : undefined} className={(id === "updates" && acknowledgeable.length) || (id === "needs" && batchItems.length >= 2) ? `${STREAM_HEADING_CLASS} !justify-start gap-2 focus:outline-none` : `${STREAM_HEADING_CLASS} focus:outline-none`}><span>{heading}</span><span className="tabular-nums">{countOf(list)}</span></h2>}
       {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
       {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
     </section>;

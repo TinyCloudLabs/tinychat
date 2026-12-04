@@ -246,3 +246,42 @@ test("with fewer than two eligible cards there is no Approve several", async () 
   const host = await mount(feed.source);
   expect([...host.querySelectorAll("button")].some((node) => node.textContent === "Approve several")).toBe(false);
 });
+
+test("after Done or Cancel in Approve several, focus goes to Approve several or, when it is gone, the Needs you heading", async () => {
+  const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))); });
+  const feed = store([entry("one", "First low-risk card", batch), entry("two", "Second low-risk card", batch), entry("three", "Third low-risk card", batch)]);
+  const host = await mount(feed.source);
+  const panelOf = () => [...host.querySelectorAll<HTMLElement>("section")].find((node) => node.querySelector('input[type="checkbox"]') && !node.querySelector("section"))!;
+  await act(async () => button(host, "Approve several: 3 low-risk cards can be approved together")!.click());
+  await act(async () => button(panelOf(), "Cancel")!.click());
+  await frame();
+  expect(document.activeElement).toBe(button(host, "Approve several: 3 low-risk cards can be approved together")!);
+
+  await act(async () => button(host, "Approve several: 3 low-risk cards can be approved together")!.click());
+  const panel = panelOf();
+  for (const box of [...panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].slice(0, 2)) await act(async () => { box.click(); });
+  await act(async () => button(panel, "Review 2")!.click());
+  await act(async () => button(panel, "Approve 2")!.click());
+  await act(async () => {});
+  expect(panel.textContent).toContain("2 sent");
+  expect(panel.querySelector('[role="status"]')).toBeNull();
+  await act(async () => button(panel, "Done")!.click());
+  await frame();
+  expect(button(host, "Approve several: 1 low-risk cards can be approved together")).toBeUndefined();
+  const heading = needsSection(host)!.querySelector("h2")!;
+  expect(document.activeElement).toBe(heading);
+  expect(heading.tabIndex).toBe(-1);
+});
+
+test("a batch card whose write fails says the connection dropped", async () => {
+  const feed = store([entry("one", "First low-risk card", batch), entry("two", "Second low-risk card", batch)]);
+  feed.failing.add("two");
+  const host = await mount(feed.source);
+  await act(async () => button(host, "Approve several: 2 low-risk cards can be approved together")!.click());
+  const panel = [...host.querySelectorAll<HTMLElement>("section")].find((node) => node.querySelector('input[type="checkbox"]') && !node.querySelector("section"))!;
+  for (const box of panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) await act(async () => { box.click(); });
+  await act(async () => button(panel, "Review 2")!.click());
+  await act(async () => button(panel, "Approve 2")!.click());
+  await act(async () => {});
+  expect(panel.textContent).toContain("Second low-risk card: Not sent. The connection dropped. Try again.");
+});
