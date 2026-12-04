@@ -12,6 +12,8 @@
     "core:image:default",
     "core:resources:default",
     "core:window:allow-set-title",
+    "opener:allow-open-url",
+    "opener:allow-default-urls",
     "allow-google-oauth-listen",
     "allow-google-oauth-wait",
     "allow-google-oauth-cancel",

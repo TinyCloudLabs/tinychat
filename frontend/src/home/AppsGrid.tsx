@@ -11,6 +11,7 @@ import { AppTileIcon, type GlyphId } from "@/apps/icons";
 import { PinToast, usePinToast } from "@/apps/PinToast";
 import { ADD_APP_TITLE, pinApp, unpinApp } from "@/apps/strings";
 import { connectorsAriaLabel } from "@/chat/useBackgroundDrain";
+import { openLinkInApp } from "@/feed/inAppLink";
 import { APPS_LAUNCHER_TITLE, APPS_OPENS_NEW_TAB, APPS_PIN_HINT, appPinnedToast, appUnpinnedToast } from "@/lib/homeStrings";
 import { cn } from "@/lib/utils";
 import { NavBadge } from "@/shell/NavBadge";
@@ -194,7 +195,13 @@ function Tile({
   return (
     <li style={{ "--i": index } as CSSProperties} className="group relative flex min-w-0">
       {tile.newTab !== undefined ? (
-        <a href={tile.newTab} target="_blank" rel="noopener noreferrer" {...shared}>
+        <a
+          href={tile.newTab}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(event) => openLinkInApp(tile.newTab!, event.nativeEvent, { sheet: false })}
+          {...shared}
+        >
           {body}
         </a>
       ) : (

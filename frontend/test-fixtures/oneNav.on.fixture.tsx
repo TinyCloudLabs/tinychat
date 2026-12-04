@@ -60,4 +60,17 @@ describe("One's new navigation and Add an app on", () => {
   test("Share can be pinned", () => {
     expect(NAV_APP_IDS).toContain("xyz.tinycloud.share");
   });
+
+  test("on Mac desktop (platform tauri), OneAppsPage opens unframed apps in 1 click directly from the grid", async () => {
+    const { PlatformContext } = await import("@/lib/platform");
+    const markup = render(
+      <PlatformContext.Provider value="tauri">
+        <AppsPage accountDid={ACCOUNT} />
+      </PlatformContext.Provider>,
+      PATHS.apps,
+    );
+    expect(markup).toContain('href="https://secrets.tinycloud.xyz/app"');
+    expect(markup).toContain('target="_blank"');
+    expect(markup).toContain("lucide-arrow-up-right");
+  });
 });
