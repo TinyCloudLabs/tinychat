@@ -474,6 +474,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // Approve several (BatchApprove.tsx): open under the Needs you heading.
   const [batchOpen, setBatchOpen] = useState(false);
   const batchButton = useRef<HTMLButtonElement>(null);
+  const needsHeading = useRef<HTMLHeadingElement>(null);
   const [priorityMax, setPriorityMax] = useState("");
   const [sortBy, setSortByState] = useState<FeedSortBy>(readFeedSort);
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
@@ -1104,12 +1105,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         onSaved(entry, await retryAfterHide(() => source.saveResponse(entry, response, undefined, { hold: true }), () => !!source.holdsAnswer?.(entry, response.responseId)));
         return { ok: true };
       } catch {
-        return { ok: false, reason: source.holdsAnswer?.(entry, response.responseId) ? "It's held and goes when the connection is back." : "Couldn't send. Try again." };
+        return { ok: false, reason: source.holdsAnswer?.(entry, response.responseId) ? "It's held and goes when the connection is back." : "The connection dropped. Try again." };
       }
     }));
-    return Object.fromEntries(keys.map((key, index) => { const result = results[index]; return [key, result?.status === "fulfilled" ? result.value : { ok: false, reason: "Couldn't send. Try again." }]; }));
+    return Object.fromEntries(keys.map((key, index) => { const result = results[index]; return [key, result?.status === "fulfilled" ? result.value : { ok: false, reason: "The connection dropped. Try again." }]; }));
   }
-  function closeBatch() { setBatchOpen(false); requestAnimationFrame(() => batchButton.current?.focus()); }
+  // Focus goes back to Approve several, or when it is gone (fewer than two cards left) to the Needs you heading, or the
+  // first card: never to the page.
+  function closeBatch() {
+    setBatchOpen(false);
+    requestAnimationFrame(() => {
+      const target = batchButton.current ?? needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button");
+      target?.focus();
+    });
+  }
   // What "Acknowledge all" at the Updates heading takes: the cards in that section whose own Acknowledge is allowed.
   const acknowledgeable = (sections.find(([id]) => id === "updates")?.[2] ?? [])
     .flatMap((row) => row.kind === "card" ? (row.retained ? [] : [row.item]) : row.items).filter((entry) => canAcknowledge(entry));
@@ -1866,12 +1875,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {id === "needs" && batchItems.length >= 2 && !batchOpen && <div className="sticky top-[55px] z-[6] h-0">
         <button ref={batchButton} type="button" aria-label={approveSeveralLabel(batchItems.length)} aria-expanded={false} onClick={() => setBatchOpen(true)} className="absolute -top-1.5 right-1 inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:top-0">{APPROVE_SEVERAL}</button>
       </div>}
-      {heading && <h2 className={(id === "updates" && acknowledgeable.length) || (id === "needs" && batchItems.length >= 2) ? `${STREAM_HEADING_CLASS} !justify-start gap-2` : STREAM_HEADING_CLASS}><span>{heading}</span><span className="tabular-nums">{id === "needs" && decide ? decisionsCount(countOf(list)) : countOf(list)}</span></h2>}
+      {heading && <h2 ref={id === "needs" ? needsHeading : undefined} tabIndex={id === "needs" ? -1 : undefined} className={(id === "updates" && acknowledgeable.length) || (id === "needs" && batchItems.length >= 2) ? `${STREAM_HEADING_CLASS} !justify-start flex-wrap gap-x-2 !pr-[10.5rem] focus:outline-none` : `${STREAM_HEADING_CLASS} focus:outline-none`}><span>{heading}</span><span className="tabular-nums">{id === "needs" && decide ? decisionsCount(countOf(list)) : countOf(list)}</span></h2>}
+      {/* Decide: the count of decisions left, said politely when it changes (the heading's own count is not announced). */}
+      {id === "needs" && decide && <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{DECIDE_COPY.left(countOf(list))}</p>}
       {id === "needs" && decide && <details className="mb-2 px-1 text-[13px] text-muted-foreground">
         <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8">{DECIDE_COPY.howSorted}</summary>
         <ol className="mt-1 list-decimal space-y-0.5 pl-5">{DECIDE_COPY.rules.map((rule) => <li key={rule}>{rule}</li>)}</ol>
         <p className="mt-1">{DECIDE_COPY.footnote}</p>
       </details>}
+      {id === "needs" && decide && <p className="mb-2 px-1 text-[13px] text-muted-foreground">{DECIDE_COPY.hidden}</p>}
       {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
       {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
     </section>;
@@ -1887,7 +1899,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="min-w-0 flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
             {/* Decide: only decisions, next one first (decideRank.ts). A view switch, kept on this device. */}
-            {!bare && <button type="button" aria-pressed={decide} aria-label={DECIDE_COPY.toggleLabel(decide)} onClick={() => { setDecide(!decide); mainRef.current?.scrollTo({ top: 0 }); }}
+            {!bare && <button type="button" aria-pressed={decide} aria-label={DECIDE_COPY.toggleLabel} onClick={() => { setDecide(!decide); mainRef.current?.scrollTo({ top: 0 }); }}
               className={`relative flex h-11 shrink-0 items-center justify-center rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:h-9 ${decide ? "border-foreground bg-foreground text-background" : "border-border"}`}>
               {DECIDE_COPY.toggle}
             </button>}

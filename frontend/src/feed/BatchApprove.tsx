@@ -53,7 +53,7 @@ export function BatchApprove({ items, onApprove, onClose }: {
   }
   async function send(keys: readonly string[]) {
     setStep("sending");
-    const outcome = await onApprove(keys).catch(() => Object.fromEntries(keys.map((key) => [key, { ok: false, reason: "Couldn't send." } as BatchResult])));
+    const outcome = await onApprove(keys).catch(() => Object.fromEntries(keys.map((key) => [key, { ok: false, reason: "The connection dropped. Try again." } as BatchResult])));
     setResults((current) => ({ ...current, ...outcome }));
     setStep("results");
   }
@@ -103,7 +103,8 @@ export function BatchApprove({ items, onApprove, onClose }: {
     {step === "sending" && <h3 id={`${id}-heading`} ref={headingRef} tabIndex={-1} aria-live="polite" className="text-[15px] font-semibold focus:outline-none">{BATCH_COPY.sending}</h3>}
     {step === "results" && <>
       <h3 id={`${id}-heading`} ref={headingRef} tabIndex={-1} className="text-[15px] font-semibold focus:outline-none">{BATCH_COPY.resultsHeading(sentCount, failedKeys.length)}</h3>
-      <ul role="status" aria-live="polite" className="mt-2 space-y-1">
+      {/* The heading takes focus and is read first; the list keeps its list semantics. */}
+      <ul className="mt-2 space-y-1">
         {Object.entries(results).map(([key, result]) => <li key={key} className="flex items-start gap-2">
           {result.ok ? <CheckIcon aria-hidden className="mt-0.5 size-4 shrink-0" /> : <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />}
           <span className="min-w-0 break-words"><span className="font-medium">{nameOf(key)?.title ?? "A card"}</span>: {result.ok ? "Sent" : `Not sent. ${result.reason}`}</span>

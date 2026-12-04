@@ -68,7 +68,8 @@ export const decisionsCount = (count: number) => count === 0 ? "No decisions" : 
 
 export const DECIDE_COPY = {
   toggle: "Decide",
-  toggleLabel: (on: boolean) => on ? "Decide view on: only decisions, next one first" : "Decide view: only decisions, next one first",
+  /** One fixed name; aria-pressed says whether it is on. */
+  toggleLabel: "Decide view: only decisions, next one first",
   heading: "Decide",
   howSorted: "How this is sorted",
   rules: [
@@ -78,4 +79,6 @@ export const DECIDE_COPY = {
   ],
   footnote: "Only the deadline, priority and posting time each agent set. Expired and resolved cards are left out.",
   empty: "No decisions waiting. Updates are below.",
+  hidden: "Pending and History are hidden while Decide is on.",
+  left: (count: number) => count === 0 ? "No decisions left" : `${decisionsCount(count)} left`,
 } as const;
