@@ -141,3 +141,25 @@ test("with nothing to decide the section says so and Updates remain", async () =
   await act(async () => decideButton(host).click());
   expect(host.textContent).toContain("Release notes are out");
 });
+
+test("the Decide button keeps one name and says on or off with aria-pressed; the count left is announced politely", async () => {
+  const host = await mount(feed().source);
+  const name = decideButton(host).getAttribute("aria-label");
+  expect(name).toBe("Decide view: only decisions, next one first");
+  await act(async () => decideButton(host).click());
+  expect(decideButton(host).getAttribute("aria-label")).toBe(name);
+  expect(decideButton(host).getAttribute("aria-pressed")).toBe("true");
+  const needs = needsSection(host)!;
+  const live = needs.querySelector('[role="status"][aria-live="polite"]');
+  expect(live?.textContent).toBe("5 decisions left");
+  expect(needs.textContent).toContain("Pending and History are hidden while Decide is on.");
+});
+
+test("with Approve several beside it, the Decide heading wraps clear of the button instead of running under it", async () => {
+  const batch = { type: "review", priority: 3, batch: { eligible: true, choiceId: "approve" } };
+  const host = await mount(store([entry("one", "First", batch), entry("two", "Second", batch)]).source);
+  await act(async () => decideButton(host).click());
+  const heading = needsSection(host)!.querySelector("h2")!;
+  expect(heading.className).toContain("flex-wrap");
+  expect(heading.className).toContain("!pr-[10.5rem]");
+});

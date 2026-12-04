@@ -2,7 +2,7 @@
 // is sent. Plain cards (HomeFeedEntries.tsx) and typed asks (SitrepCard.tsx) share these rows and their words. The
 // wait itself is the caller's `usePendingSend` (cardKit.tsx): the caller calls `start(label, run)` from `onChoose`
 // and passes the countdown down as `pending`, so the view-change registry, pagehide and the stale-card guard apply.
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { PencilIcon } from "lucide-react";
 import { ComposerField } from "./ComposerField";
 import { StatefulSendButton, type SendState } from "./StatefulSendButton";
@@ -66,6 +66,20 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
   const waiting = waitingId !== undefined;
   const waitingLabel = options.find((option) => option.id === waitingId)?.label;
   function undo() { setUndone(true); onUndo(); }
+  // A text box that closes without starting a wait (Cancel, Escape) gives focus back to the button it replaced, so it
+  // never drops to the page. A send moves focus to Undo instead (its autoFocus), so this only acts on a lost focus.
+  const writingId = own?.open ? OWN_OPTION.id : editor?.choiceId;
+  const lastWriting = useRef(writingId);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  useEffect(() => {
+    const was = lastWriting.current;
+    lastWriting.current = writingId;
+    if (was === undefined || writingId !== undefined || waiting) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    buttons.current.get(was)?.focus();
+  }, [writingId, waiting]);
+  const buttonRef = (id: string) => (node: HTMLButtonElement | null) => { if (node) buttons.current.set(id, node); else buttons.current.delete(id); };
   function choose(option: AnswerOption) {
     // A tap during the wait would flush the waiting answer and start another: nothing changes until it is sent or undone.
     if (waiting || disabled) return;
@@ -96,8 +110,8 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
         {writing
           ? <div className={held ? "invisible" : ""}>{isOwn ? own?.box : editor?.box}</div>
           : isOwn
-            ? <button type="button" aria-pressed={false} disabled={off} onClick={() => choose(option)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-sm font-medium hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring fine:min-h-9"><PencilIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />{option.label}</button>
-            : <button type="button" aria-pressed={pressed} disabled={off} onClick={() => choose(option)} className={`flex min-h-11 w-full flex-col justify-center gap-px rounded-xl px-3.5 py-[9px] text-left transition-[background-color,transform] hover:bg-muted active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent disabled:active:scale-100 ${held ? "invisible" : ""}`}>
+            ? <button ref={buttonRef(option.id)} type="button" aria-pressed={false} disabled={off} onClick={() => choose(option)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-sm font-medium hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring fine:min-h-9"><PencilIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />{option.label}</button>
+            : <button ref={buttonRef(option.id)} type="button" aria-pressed={pressed} disabled={off} onClick={() => choose(option)} className={`flex min-h-11 w-full flex-col justify-center gap-px rounded-xl px-3.5 py-[9px] text-left transition-[background-color,transform] hover:bg-muted active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent disabled:active:scale-100 ${held ? "invisible" : ""}`}>
               <span className="min-w-0 break-words text-[13.5px] font-semibold leading-[17px]">{option.label}</span>
               {suggested === option.id && <span className="block text-[11px] leading-[14px] text-muted-foreground">Suggested</span>}
               {option.detail && <span className="block break-words text-[12.5px] leading-[1.35] text-muted-foreground">{option.detail}</span>}

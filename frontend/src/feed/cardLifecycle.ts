@@ -170,8 +170,8 @@ export interface BatchApproval { choiceId: string; label: string }
  * is necessary and never sufficient:
  * - an untyped card with choices that still needs an answer (the caller checks it is in Needs you, unanswered and not over),
  * - `payload.batch.eligible === true` and `payload.batch.choiceId` naming one of its choices, which is not editable,
- * - `payload.type` in BATCH_TYPES, `payload.priority` an integer from BATCH_MIN_PRIORITY to 5, and `urgency` at most
- *   BATCH_MAX_URGENCY,
+ * - `payload.type` in BATCH_TYPES, `payload.priority` an integer from BATCH_MIN_PRIORITY to 5, and `urgency` an
+ *   integer from 0 to BATCH_MAX_URGENCY,
  * - not resolved or expired.
  */
 export function batchApprovalOf(card: FeedCard, now: number): BatchApproval | undefined {
@@ -182,12 +182,13 @@ export function batchApprovalOf(card: FeedCard, now: number): BatchApproval | un
   if (!batch || batch.eligible !== true || typeof batch.choiceId !== "string") return undefined;
   const choice = card.choices?.find((candidate) => candidate.id === batch.choiceId);
   if (!choice || choiceEdit(card, choice.id) !== undefined) return undefined;
-  // A drafted post, email or PR is read before it is approved: never in a batch.
-  if (draftOf(card)) return undefined;
+  // A drafted post, email or PR is read before it is approved: never in a batch. Any `draft` key counts, even one too
+  // malformed to show, so a broken draft can't slip a card into a batch.
+  if (payload.draft !== undefined) return undefined;
   if (typeof payload.type !== "string" || !BATCH_TYPES.has(payload.type)) return undefined;
   const priority = payload.priority;
   if (typeof priority !== "number" || !Number.isInteger(priority) || priority < BATCH_MIN_PRIORITY || priority > 5) return undefined;
-  if (!Number.isFinite(card.urgency) || card.urgency > BATCH_MAX_URGENCY) return undefined;
+  if (!Number.isInteger(card.urgency) || card.urgency < 0 || card.urgency > BATCH_MAX_URGENCY) return undefined;
   if (lifecycleOver(card, now)) return undefined;
   return { choiceId: choice.id, label: choice.label };
 }

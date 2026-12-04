@@ -36,4 +36,11 @@ describe("payload.draft", () => {
     expect(batchApprovalOf(card(batch), NOW)).toBeDefined();
     expect(batchApprovalOf(card({ ...batch, draft }), NOW)).toBeUndefined();
   });
+
+  test("a card with any draft key, even a malformed one, is never batch-approved", () => {
+    const batch = { type: "review", priority: 3, batch: { eligible: true, choiceId: "approve" } };
+    for (const bad of [{ kind: "tweet", markdown: "x" }, { kind: "post", markdown: "" }, { kind: "post", markdown: "x", maxLength: 0 }, "post", null, 0, false, []]) {
+      expect(batchApprovalOf(card({ ...batch, draft: bad }), NOW)).toBeUndefined();
+    }
+  });
 });
