@@ -10,6 +10,7 @@ import {
   googleOAuthConfigFromEnv,
   googleOAuthNativeReturnEnabled,
   googleDesktopClientId,
+  googleDesktopClientSecret,
   validDesktopRedirectUri,
   type GoogleOAuthConfig,
   type GoogleOAuthPort,
@@ -304,6 +305,7 @@ export interface GoogleOAuthRouterOptions {
    */
   nativeReturn?: boolean;
   desktopClientId?: string;
+  desktopClientSecret?: string;
   desktopOAuth?: (redirectUri: string) => GoogleOAuthPort;
 }
 
@@ -326,9 +328,10 @@ export function createGoogleOAuthRouter(
   };
   const nativeReturn = options.nativeReturn ?? googleOAuthNativeReturnEnabled();
   const desktopClientId = options.desktopClientId ?? googleDesktopClientId();
+  const desktopClientSecret = options.desktopClientSecret ?? googleDesktopClientSecret();
   const desktopOAuth = (redirectUri: string): GoogleOAuthPort =>
     options.desktopOAuth?.(redirectUri) ?? new GoogleOAuthClient({
-      ...config, clientId: desktopClientId, clientSecret: "", redirectUri,
+      ...config, clientId: desktopClientId, clientSecret: desktopClientSecret, redirectUri,
     });
 
   const router = Router();
