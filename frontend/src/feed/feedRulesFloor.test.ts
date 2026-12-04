@@ -101,3 +101,53 @@ describe("a card that claims a rule answered it", () => {
     expect(autoApprovalMatched(claimed({ ruleId: "rule-a" }, "not a date"), "agent-1", views)).toBe(false);
   });
 });
+
+describe("a claimed rule must be one that could have answered the card", () => {
+  const rule: FeedRule = { id: "rule-a", condition: { type: "review", project: "tinychat" }, action: { choiceId: "ok", choiceLabel: "Looks good" },
+    createdAt: "2026-12-01T00:00:00Z", approvedByResponseId: "r", expiresAt: null, state: "active" };
+  const views: RuleView[] = [{ sourceId: "agent-1", agent: "Avery", rule, status: "active", origin: { responseId: "r", cardId: "c", revision: 1, issuanceId: "i", createdAt: rule.createdAt } }];
+  const claim = { ruleId: "rule-a", choiceId: "ok" };
+
+  test("a resolution revision outside the rule's condition or the floor is not matched", () => {
+    expect(autoApprovalMatched(card({ autoApproval: claim }), "agent-1", views)).toBe(true);
+    for (const [name, claimed] of [
+      ["another project", card({ autoApproval: claim, project: "openkey" })],
+      ["a spend card", card({ autoApproval: claim, type: "spend" })],
+      ["an outward card", card({ autoApproval: claim, outward: true })],
+      ["a P0 card", card({ autoApproval: claim, priority: 0 })],
+      ["an urgent card", card({ autoApproval: claim }, { urgency: 3 })],
+      ["no condition", card({ autoApproval: claim, project: undefined })],
+    ] as const) {
+      expect({ name, matched: autoApprovalMatched(claimed, "agent-1", views) }).toEqual({ name, matched: false });
+    }
+  });
+
+  test("a relabelled choice is not matched", () => {
+    const relabelled = card({ autoApproval: claim }, { choices: [{ id: "ok", label: "Approve and deploy" }, { id: "hold", label: "Hold" }] });
+    expect(autoApprovalMatched(relabelled, "agent-1", views)).toBe(false);
+    expect(autoApprovalMatched(card({ autoApproval: claim }, { choices: [{ id: "hold", label: "Hold" }] }), "agent-1", views)).toBe(false);
+  });
+
+  test("an update is checked against the card it names, which must be found at that exact revision", () => {
+    const original = card();
+    const names = { ...claim, cardId: original.cardId, revision: original.revision, issuanceId: original.issuanceId };
+    const update = card({ type: "news", autoApproval: names }, { kind: "update", needsResponse: false, choices: [] });
+    expect(autoApprovalMatched(update, "agent-1", views, original)).toBe(true);
+    // Not found, or another revision or issuance: not matched.
+    expect(autoApprovalMatched(update, "agent-1", views, null)).toBe(false);
+    expect(autoApprovalMatched(update, "agent-1", views)).toBe(false);
+    expect(autoApprovalMatched(update, "agent-1", views, { ...original, revision: 2 })).toBe(false);
+    expect(autoApprovalMatched(update, "agent-1", views, { ...original, issuanceId: "other" })).toBe(false);
+    // An incomplete reference never falls back to the update itself.
+    for (const partial of [{ ...claim, cardId: "c" }, { ...names, revision: "1" }, { ...names, issuanceId: 7 }]) {
+      expect(autoApprovalMatched(card({ type: "news", autoApproval: partial }, { kind: "update", needsResponse: false, choices: [] }), "agent-1", views, original)).toBe(false);
+    }
+    // The named card is held to the same checks as a resolution revision.
+    for (const named of [
+      card({ project: "openkey" }), card({ type: "spend" }), card({ outward: true }), card({ priority: 0 }),
+      card({}, { choices: [{ id: "ok", label: "Approve and deploy" }] }),
+    ]) {
+      expect(autoApprovalMatched(update, "agent-1", views, named)).toBe(false);
+    }
+  });
+});

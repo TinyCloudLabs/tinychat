@@ -1591,7 +1591,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         <span>· closes itself once it is {waitingOn.resolveOn.join(" or ")}</span>
       </p>}
       {/* A card that says a rule answered it is checked against the owner's rules (RulesPanel.tsx, on demand). */}
-      {!retained && !context && typeof (entry.state.card.payload?.autoApproval as { ruleId?: unknown } | undefined)?.ruleId === "string" && <LazyAutoApprovalMark card={entry.state.card} sourceId={entry.source.sourceId} records={ruleRecords} now={clock} />}
+      {!retained && !context && typeof (entry.state.card.payload?.autoApproval as { ruleId?: unknown } | undefined)?.ruleId === "string" && <LazyAutoApprovalMark card={entry.state.card} sourceId={entry.source.sourceId} records={ruleRecords} now={clock} entries={all} />}
       {!retained && held?.outcome === "sent" && <p role="status" className="mt-3 text-[13px] text-muted-foreground">{HELD_ANSWER_COPY.sent}</p>}
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
       {held?.outcome === "held" && <div role="status" className="mt-3 text-[13px]"><AnswerFailedLine held />{words && <p className="mt-1 text-foreground"><b className="font-semibold" {...(words.full ? { title: words.full, "aria-label": `“${words.full}”` } : {})}>{words.label}</b></p>}</div>}

@@ -4,7 +4,7 @@ import { useMemo, useEffect, useRef, useState } from "react";
 import { TriangleAlertIcon } from "lucide-react";
 import type { FeedCard, FeedResponsePayload, NewFeedMessage } from "@tinycloud/sdk-services/feed";
 import { RULE_DEFAULT_DAYS, RULE_REPEATS, type FeedRuleRecord, type RuleView } from "./feedRules";
-import { autoApprovalMatched, dismissSuggestion, newRuleMessage, readDismissedSuggestions, reasonMessage, revokeRuleMessage, ruleScope, ruleSentence, ruleSuggestion, ruleViews, type RuleSuggestion } from "./ruleSuggest";
+import { autoApprovalMatched, autoApprovalRef, dismissSuggestion, newRuleMessage, readDismissedSuggestions, reasonMessage, revokeRuleMessage, ruleScope, ruleSentence, ruleSuggestion, ruleViews, type RuleSuggestion } from "./ruleSuggest";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { reasonChipsOf } from "./feedRules";
 import { shortTime } from "./ShortTime";
@@ -171,15 +171,33 @@ export function ReasonChips({ card, choiceId, sent, send }: {
 }
 
 /**
- * On a card that says one of the owner's rules answered it: a warning when no such rule of that agent was active then.
- * Nothing while the rules are unread, and nothing when the rule matches.
+ * On a card that says one of the owner's rules answered it: a warning when no such rule of that agent was active then,
+ * or when that rule could not have answered the card (outside its condition or the floor, a relabelled choice, or an
+ * update whose named card is not in the Feed). Nothing while the rules are unread, and nothing when the rule matches.
  */
-export function AutoApprovalMark({ card, sourceId, records, now }: { card: FeedCard; sourceId: string; records: FeedRuleRecord[] | null; now: number }) {
+export function AutoApprovalMark({ card, sourceId, records, now, entries = [] }: {
+  card: FeedCard; sourceId: string; records: FeedRuleRecord[] | null; now: number;
+  /** The Feed's cards, current and earlier: an update's claim is checked against the card it names. */
+  entries?: readonly HomeFeedEntry[];
+}) {
   const views = useMemo(() => records ? ruleViews(records, now) : null, [records, now]);
-  if (!views || autoApprovalMatched(card, sourceId, views)) return null;
+  const named = useMemo(() => namedCard(card, sourceId, entries), [card, sourceId, entries]);
+  if (!views || autoApprovalMatched(card, sourceId, views, named)) return null;
   return <p data-auto-approval-unmatched className="mt-3 flex items-start gap-1.5 text-[13px] font-medium">
     <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" /><span>Not matched to an active rule. Check what was answered, and your Rules.</span>
   </p>;
+}
+
+/** The card an update's auto-approval claim names, at that exact revision, among this agent's cards; null when absent. */
+export function namedCard(card: FeedCard, sourceId: string, entries: readonly HomeFeedEntry[]): FeedCard | null | undefined {
+  const ref = autoApprovalRef(card.payload?.autoApproval);
+  if (!ref) return undefined;
+  for (const entry of entries) {
+    if (entry.source.sourceId !== sourceId || entry.state.card.cardId !== ref.cardId) continue;
+    const found = [entry.state.card, ...(entry.earlierRevisions ?? [])].find((revision) => sameCard(revision, ref));
+    if (found) return found;
+  }
+  return null;
 }
 
 const sameCard = (a: Pick<FeedCard, "cardId" | "revision" | "issuanceId">, b: Pick<FeedCard, "cardId" | "revision" | "issuanceId">) =>

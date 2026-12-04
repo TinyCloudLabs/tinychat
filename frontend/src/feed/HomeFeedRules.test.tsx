@@ -356,12 +356,14 @@ test("the header row wraps on a narrow screen so the Feed title keeps its width"
 });
 
 test("a card that says a rule answered it is marked when no active rule of that agent matches", async () => {
+  // The update names the card the rule answered, as the publisher writes it.
+  const answered = entry("answered", "Merge the docs fix?", { type: "review", project: "tinychat", priority: 3 }, [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }]);
   const claim = (cardId: string, ruleId: string) => {
-    const item = entry(cardId, `Auto-approved by rule: ${cardId}`, { type: "news", autoApproval: { ruleId, choiceId: "ok" } }, []);
+    const item = entry(cardId, `Auto-approved by rule: ${cardId}`, { type: "news", autoApproval: { ruleId, choiceId: "ok", cardId: "answered", revision: 1, issuanceId: "issuance-answered" } }, []);
     item.state.card = { ...item.state.card, kind: "update", needsResponse: false, createdAt: "2026-12-03T11:00:00Z" };
     return item;
   };
-  const host = await mount(store([claim("matched", "rule-a"), claim("unknown", "rule-zzz"), claim("revoked", "rule-r"), entry("open", "Something else?")],
+  const host = await mount(store([answered, claim("matched", "rule-a"), claim("unknown", "rule-zzz"), claim("revoked", "rule-r"), entry("open", "Something else?")],
     [activeRule(), activeRule({ id: "rule-r", state: "revoked", revokedAt: "2026-12-02T00:00:00Z" })]).source);
   await settle();
   const markOn = async (cardId: string) => {
@@ -374,4 +376,41 @@ test("a card that says a rule answered it is marked when no active rule of that 
   };
   expect(await markOn("matched")).toBeNull();
   for (const cardId of ["unknown", "revoked"]) expect((await markOn(cardId))?.textContent).toContain("Not matched to an active rule");
+});
+
+test("an update is marked when the card it names is missing, outside the rule, or relabelled; a resolution revision is checked itself", async () => {
+  const reviewPayload = { type: "review", project: "tinychat", priority: 3 };
+  const looksGood = [{ id: "ok", label: "Looks good" }, { id: "hold", label: "Hold" }];
+  const originals = [
+    entry("outside", "Spend on the openkey account?", { ...reviewPayload, project: "openkey" }, looksGood),
+    entry("relabelled", "Deploy?", reviewPayload, [{ id: "ok", label: "Approve and deploy" }, { id: "hold", label: "Hold" }]),
+  ];
+  const update = (cardId: string, names: string) => {
+    const item = entry(cardId, `Auto-approved by rule: ${names}`, { type: "news", autoApproval: { ruleId: "rule-a", choiceId: "ok", cardId: names, revision: 1, issuanceId: `issuance-${names}` } }, []);
+    item.state.card = { ...item.state.card, kind: "update", needsResponse: false, createdAt: "2026-12-03T11:00:00Z" };
+    return item;
+  };
+  const resolution = (cardId: string, payload: Record<string, unknown>, choices = looksGood) => {
+    const item = entry(cardId, `Resolved ${cardId}`, { ...payload, autoApproval: { ruleId: "rule-a", choiceId: "ok" }, resolution: { state: "resolved", reason: "Auto-approved by rule", at: "2026-12-03T11:00:00Z" } }, choices);
+    item.state.card = { ...item.state.card, revision: 2, issuanceId: `${cardId}-r2`, createdAt: "2026-12-03T11:00:00Z" };
+    item.view = { ...item.view, revision: 2, issuanceId: `${cardId}-r2` };
+    return item;
+  };
+  const host = await mount(store([
+    ...originals, update("names-missing", "gone"), update("names-outside", "outside"), update("names-relabelled", "relabelled"),
+    resolution("resolved-inside", reviewPayload), resolution("resolved-spend", { ...reviewPayload, type: "spend" }),
+    resolution("resolved-relabelled", reviewPayload, [{ id: "ok", label: "Approve and deploy" }]),
+  ], [activeRule()]).source);
+  await settle();
+  const markOn = async (cardId: string) => {
+    await openCard(host, cardId);
+    await settle();
+    const mark = rowOf(host, cardId)!.querySelector("[data-auto-approval-unmatched]");
+    await act(async () => rowOf(host, cardId)!.querySelector<HTMLButtonElement>('button[aria-label="Show less"]')?.click());
+    return mark;
+  };
+  for (const cardId of ["names-missing", "names-outside", "names-relabelled", "resolved-spend", "resolved-relabelled"]) {
+    expect({ cardId, text: (await markOn(cardId))?.textContent }).toEqual({ cardId, text: expect.stringContaining("Not matched to an active rule") });
+  }
+  expect(await markOn("resolved-inside")).toBeNull();
 });

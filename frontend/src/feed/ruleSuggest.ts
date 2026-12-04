@@ -111,22 +111,54 @@ export const ruleSentence = (rule: Pick<FeedRule, "condition" | "action">) => `A
 
 /**
  * Whether a card that says a rule answered it (`payload.autoApproval.ruleId`) names a rule of the same agent that was
- * active when the card was written, with the same choice. False for a missing, unknown, revoked, expired, conflicting or
- * not-yet-created rule: the Feed then marks the card "Not matched to an active rule".
+ * active when the card was written, with the same choice, and whether that rule could really have answered the card it
+ * names. False for a missing, unknown, revoked, expired, conflicting or not-yet-created rule: the Feed then marks the
+ * card "Not matched to an active rule".
+ *
+ * Which card the rule answered:
+ * - an update that names one (`autoApproval.cardId`, `revision`, `issuanceId`): that card, passed in as `named` once the
+ *   Feed has found it. Not found, or not the card named: not matched.
+ * - otherwise the card itself (the resolution revision of the answered card).
+ * That card must be inside the rule's condition, pass the safety floor for the rule's choice, and still offer that
+ * choice under the rule's label: the same checks the publisher makes before a rule answers (ruleFor).
  */
-export function autoApprovalMatched(card: FeedCard, sourceId: string, views: readonly RuleView[]): boolean {
+export function autoApprovalMatched(card: FeedCard, sourceId: string, views: readonly RuleView[], named?: FeedCard | null): boolean {
   const claim = card.payload?.autoApproval;
   const value = claim && typeof claim === "object" && !Array.isArray(claim) ? claim as Record<string, unknown> : undefined;
   const ruleId = typeof value?.ruleId === "string" ? value.ruleId : undefined;
   const at = Date.parse(card.createdAt);
-  if (!ruleId || !Number.isFinite(at)) return false;
+  if (!value || !ruleId || !Number.isFinite(at)) return false;
   const view = views.find((candidate) => candidate.sourceId === sourceId && candidate.rule.id === ruleId);
   if (!view || view.status === "outside-floor") return false;
   if (!(Date.parse(view.rule.createdAt) <= at)) return false;
   if (view.rule.expiresAt !== null && !(Date.parse(view.rule.expiresAt) > at)) return false;
   if (view.rule.state === "revoked" && !(view.rule.revokedAt && Date.parse(view.rule.revokedAt) > at)) return false;
-  if (value?.choiceId !== undefined && value.choiceId !== view.rule.action.choiceId) return false;
-  return true;
+  if (value.choiceId !== undefined && value.choiceId !== view.rule.action.choiceId) return false;
+  const answered = autoApprovedCard(card, value, named);
+  return !!answered && ruleCouldAnswer(answered, view.rule);
+}
+
+/** The card an auto-approval claim says the rule answered: the named card, or the claiming card itself; else undefined. */
+export function autoApprovedCard(card: FeedCard, claim: Record<string, unknown>, named?: FeedCard | null): FeedCard | undefined {
+  if (claim.cardId === undefined && claim.revision === undefined && claim.issuanceId === undefined) return card;
+  const ref = autoApprovalRef(claim);
+  if (!ref || !named) return undefined;
+  return named.cardId === ref.cardId && named.revision === ref.revision && named.issuanceId === ref.issuanceId ? named : undefined;
+}
+
+/** The card an update's auto-approval claim names, when it names one completely. */
+export function autoApprovalRef(claim: unknown): Pick<FeedCard, "cardId" | "revision" | "issuanceId"> | undefined {
+  const value = claim && typeof claim === "object" && !Array.isArray(claim) ? claim as Record<string, unknown> : undefined;
+  if (!value || typeof value.cardId !== "string" || typeof value.issuanceId !== "string" || !Number.isInteger(value.revision)) return undefined;
+  return { cardId: value.cardId, revision: value.revision as number, issuanceId: value.issuanceId };
+}
+
+/** The publisher's checks before a rule answers a card, without the clock: condition, floor, and the choice's label. */
+function ruleCouldAnswer(card: FeedCard, rule: FeedRule): boolean {
+  const condition = ruleConditionOf(card);
+  return !!condition && sameCondition(rule.condition, condition)
+    && ruleFloorRefusal(card, rule.action.choiceId) === undefined
+    && card.choices?.find((choice) => choice.id === rule.action.choiceId)?.label === rule.action.choiceLabel;
 }
 
 /** The rule record the owner approves, written as a message on the suggestion's newest card. */
