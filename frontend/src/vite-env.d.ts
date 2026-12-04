@@ -65,6 +65,16 @@ interface ImportMetaEnv {
   /** TC-3716: the feedback service origin bug reports go to (default https://feedback.tinycloud.xyz). */
   readonly VITE_FEEDBACK_ORIGIN?: string;
   /**
+   * "true" turns on suggested speaker names in voice notes (the runs, the note menu's Suggest names, the setting, and
+   * showing a stored suggestion).
+   */
+  readonly VITE_SPEAKER_NAME_SUGGESTIONS?: string;
+  /**
+   * "true" turns on calendar linking (the Google Calendar consent in Settings, the runner that links notes to
+   * events, the note's calendar chip, and invitees as naming candidates).
+   */
+  readonly VITE_CALENDAR_LINKING?: string;
+  /**
    * TC-3547: "true" turns on the finish-setup registry publish (Home card, ?finish-setup=registry, the setup notice).
    * Unset = off: the web-sdk's first registry record lists only one space (incident 2026-11-30; registryConsent/publishFlag.ts).
    */

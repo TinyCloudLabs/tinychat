@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 /** A navigation or launcher icon: a lucide icon or a One Apps glyph. Both take a class and aria-hidden. */
 export type AppIcon = LucideIcon | ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }>;
 
-export type GlyphId = "recording" | "secrets" | "credentials" | "explorer" | "account" | "courier" | "ledger" | "share" | "connectors";
+export type GlyphId = "recording" | "secrets" | "credentials" | "drive" | "account" | "courier" | "ledger" | "share" | "connectors";
 
 const n = (value: number) => Math.round(value * 100) / 100;
 
@@ -78,16 +78,10 @@ const GLYPHS: Readonly<Record<GlyphId, GlyphParts>> = {
     cloud: cloudAt(24, 5, 0.9),
     overInkLine: line("M17.3 18.6l4.6 4.5 8.6-9", 3.3),
   },
-  // A magnifier looking at the cloud.
-  explorer: {
-    tool: (
-      <>
-        <circle cx="21" cy="21" r="14.5" />
-        <rect x="-3.4" y="0" width="6.8" height="14" rx="3.4" transform="translate(31 31) rotate(-45)" />
-      </>
-    ),
-    overInk: <circle cx="21" cy="21" r="10.8" />,
-    overCloud: cloudAt(21, 15.2, 0.48),
+  // A folder that holds the cloud.
+  drive: {
+    tool: <path d="M6.5 16.5a3 3 0 0 1 3-3h8.8l4.2 4.5H38.5a3 3 0 0 1 3 3V39a3 3 0 0 1-3 3h-29a3 3 0 0 1-3-3z" />,
+    cloud: cloudAt(24, 21.5, 0.68),
   },
   // A person whose shoulders are the cloud.
   account: {
@@ -221,7 +215,7 @@ export const GLYPH_ICONS: Readonly<Record<GlyphId, AppIcon>> = {
   recording: monoGlyph("recording"),
   secrets: monoGlyph("secrets"),
   credentials: monoGlyph("credentials"),
-  explorer: monoGlyph("explorer"),
+  drive: monoGlyph("drive"),
   account: monoGlyph("account"),
   courier: monoGlyph("courier"),
   ledger: monoGlyph("ledger"),

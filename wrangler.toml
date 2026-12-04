@@ -28,3 +28,6 @@ VITE_ONE_NAV = "true"
 VITE_GRANOLA_CONNECTOR_ENABLED = "true"
 # Connector keys are saved under their own encryption key (TC-3284). Production only: previews leave it off.
 VITE_CONNECTOR_NAMED_KEY_WRITES = "true"
+# Suggested speaker names and Google Calendar linking in voice notes.
+VITE_SPEAKER_NAME_SUGGESTIONS = "true"
+VITE_CALENDAR_LINKING = "true"

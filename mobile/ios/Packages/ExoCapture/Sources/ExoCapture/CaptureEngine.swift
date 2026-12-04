@@ -590,11 +590,17 @@ public final class CaptureEngine {
             try debugHardwareAcquisition?()
             #endif
             _ = try inputRouter.list()
-            try audioSession.setPrefersNoInterruptionsFromSystemAlerts(true)
-            try audioSession.setPrefersInterruptionOnRouteDisconnect(false)
+            do { try audioSession.setPrefersNoInterruptionsFromSystemAlerts(true) }
+            catch { log.error("Audio session prefersNoInterruptionsFromSystemAlerts failed: \(String(describing: error), privacy: .public)") }
+            do { try audioSession.setPrefersInterruptionOnRouteDisconnect(false) }
+            catch { log.error("Audio session prefersInterruptionOnRouteDisconnect failed: \(String(describing: error), privacy: .public)") }
             try audioSession.setActive(true)
             graphActive = true
-            try inputRouter.apply()
+            do { try inputRouter.apply() }
+            catch {
+                log.error("Audio session preferred input apply failed, using automatic route: \(String(describing: error), privacy: .public)")
+                try? audioSession.setPreferredInput(nil)
+            }
         }
         let engine: AVAudioEngine?
         let format: AVAudioFormat
