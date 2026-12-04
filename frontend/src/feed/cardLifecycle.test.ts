@@ -122,4 +122,11 @@ describe("Approve several: the risk rule", () => {
     expect(batchApprovalOf(card({}, { needsResponse: false }), NOW)).toBeUndefined();
     expect(batchApprovalOf(card({}, { choices: [] }), NOW)).toBeUndefined();
   });
+
+  test("urgency must be an integer from 0 to the batch maximum", () => {
+    for (const urgency of [0, 1]) expect(batchApprovalOf(card({}, { urgency }), NOW)).toBeDefined();
+    for (const urgency of [-9, -1, 0.5, 1.5, -0.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "1" as never]) {
+      expect(batchApprovalOf(card({}, { urgency }), NOW)).toBeUndefined();
+    }
+  });
 });
