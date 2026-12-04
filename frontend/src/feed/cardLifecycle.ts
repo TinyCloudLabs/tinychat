@@ -170,10 +170,18 @@ export interface BatchApproval { choiceId: string; label: string }
  * is necessary and never sufficient:
  * - an untyped card with choices that still needs an answer (the caller checks it is in Needs you, unanswered and not over),
  * - `payload.batch.eligible === true` and `payload.batch.choiceId` naming one of its choices, which is not editable,
+ * - no `payload.draft` of any shape, and not outward-facing or destructive (riskFlagged),
  * - `payload.type` in BATCH_TYPES, `payload.priority` an integer from BATCH_MIN_PRIORITY to 5, and `urgency` an
  *   integer from 0 to BATCH_MAX_URGENCY,
  * - not resolved or expired.
  */
+/**
+ * True when the card says it is outward-facing or destructive. Fails closed, as the publisher does: any value of
+ * `payload.outward` or `payload.destructive` other than undefined or false ("true", 1, "yes") counts.
+ */
+export const riskFlagged = (payload: Record<string, unknown>) =>
+  (payload.outward !== undefined && payload.outward !== false) || (payload.destructive !== undefined && payload.destructive !== false);
+
 export function batchApprovalOf(card: FeedCard, now: number): BatchApproval | undefined {
   const payload = card.payload ?? {};
   if (!card.needsResponse || !card.choices?.length) return undefined;
@@ -185,6 +193,7 @@ export function batchApprovalOf(card: FeedCard, now: number): BatchApproval | un
   // A drafted post, email or PR is read before it is approved: never in a batch. Any `draft` key counts, even one too
   // malformed to show, so a broken draft can't slip a card into a batch.
   if (payload.draft !== undefined) return undefined;
+  if (riskFlagged(payload)) return undefined;
   if (typeof payload.type !== "string" || !BATCH_TYPES.has(payload.type)) return undefined;
   const priority = payload.priority;
   if (typeof priority !== "number" || !Number.isInteger(priority) || priority < BATCH_MIN_PRIORITY || priority > 5) return undefined;
