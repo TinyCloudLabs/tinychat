@@ -16,6 +16,25 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.14
+
+### Patch Changes
+
+- 90cb30f: External links and unframed apps in the Mac desktop app now open directly in your default browser on both plain click and Cmd-click, including billing links, Feed links, and One Apps tiles. On the web, passkey and account links open in a browser tab rather than the Feed link sheet, and subdomain framing checks cover Tailscale (`ts.net`) and common workspace hosts.
+
+  Embedded One Apps screens now show a non-blocking loading state while an app starts, an offline notice when your connection drops, and an option to open the app in its own tab if loading takes longer than eight seconds.
+
+  Desktop update checks now read the repository's recent releases list rather than `/releases/latest`, so stable update checks still find the highest SemVer `exo-desktop@...` release when backend or frontend tags were published more recently.
+
+- d197b52: Improve feed keyboard shortcuts, overlays, card layouts, and bot/chat UX:
+  - Guard global feed shortcuts when the feed is inert or hidden, when a modal, alert dialog, or recorder sheet is open above it, or when focus is inside an editable field; keep `j`/`k` navigation clear of the sticky feed header and hide stream filter/sort controls while viewing an agent profile.
+  - Keep the desktop card header and `Next decision` footer pinned while long cards scroll internally, and yield the card's `Tab` focus trap when a nested sheet or dialog opens above it.
+  - Deduplicate redundant `Reference` vs `Card ID` labels in card details, add desktop `1`–`4` key hints and `aria-keyshortcuts` on answer options without altering button text, enlarge coarse-pointer touch targets on pending send pills, cap filter popover height with readable type labels, and prevent card action buttons from overflowing narrow viewports.
+  - Prevent Vaul drag-dismiss conflicts inside link sheets (`data-vaul-no-drag`) and show a slow-frame hint after 8 seconds, use `--tc-app-height` and safe-area bottom spacing on post pages, and update standing-reads product copy to TinyCloud One.
+  - Forward `className`, `onCloseAutoFocus`, and `bare` across both branches of `ResponsiveSheet`, keep mobile `AlertDialogContent` inset and scrollable, clear the phone `PillTabBar` in `BotView` and make the mobile bot panel sheet scrollable, open chat markdown links safely in-app or in a new tab while wrapping wide tables in horizontal scroll containers, preserve scroll position when loading older `MainChat` messages, only auto-scroll streaming replies when near the bottom, keep `HomeAskBox` drafts synced with `MainChat` and `BotView`, and keep thread actions keyboard-visible.
+
+- fd0b9da: Clean up duplicate Recording and Connectors chrome under One navigation, render meeting sources directly inline on Connectors, polish shell/library/note accessibility and active-recording sign-out protection, and resolve remaining Exo UI touch-target, text-size, and contrast findings so the legacy screen allowlist is empty.
+
 ## 0.23.14-beta.2
 
 ### Patch Changes

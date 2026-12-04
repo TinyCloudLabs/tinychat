@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.14.19
+
+### Patch Changes
+
+- 5edae1c: Pass `GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET` on Desktop Google OAuth token exchange and refresh requests.
+
 ## 0.14.19-beta.0
 
 ### Patch Changes
