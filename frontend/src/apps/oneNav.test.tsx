@@ -150,6 +150,12 @@ describe("the Apps grid", () => {
     expect(markup.split("lucide-arrow-up-right")).toHaveLength(4);
     // The phone app has no tabs: every tile opens its screen in One.
     expect(gridTiles(0, oneAppsFor("ios", true), null).every((tile) => tile.newTab === undefined)).toBe(true);
+    // On Mac desktop (tauri://localhost), every app not framed there opens directly from its tile, while Recording and Connectors stay inside One.
+    const tauriTiles = gridTiles(0, oneAppsFor("tauri", true), "tauri://localhost");
+    expect(tauriTiles.filter((tile) => tile.newTab === undefined).map((tile) => tile.pin)).toEqual(["capture", "connectors"]);
+    expect(tauriTiles.filter((tile) => tile.newTab !== undefined).map((tile) => tile.name)).toEqual(
+      oneAppsFor("tauri", true).filter((app) => app.kind !== "native").map((app) => app.name),
+    );
   });
 
   test("on a phone, pinned apps come first in grid order, then the rest in theirs", () => {
@@ -263,6 +269,14 @@ describe("the open app's bar", () => {
     const markup = ssr(<OneAppScreen appId={share.id} tcw={null} accountDid={ACCOUNT} fallback={null} />, appRoute(share), "ios");
     expect(markup).toContain(opensSeparatelyTitle(share.name, true));
     expect(markup).toContain(openSeparately(share.name, true));
+  });
+
+  test("on Mac desktop it says opens in your browser / Open <Name> in browser instead of new tab", () => {
+    const share = oneAppsFor("tauri", true).find((app) => app.id === "xyz.tinycloud.share")!;
+    const markup = ssr(<OneAppScreen appId={share.id} tcw={null} accountDid={ACCOUNT} fallback={null} />, appRoute(share), "tauri");
+    expect(markup).toContain(opensSeparatelyTitle(share.name, false, true));
+    expect(markup).toContain(openSeparately(share.name, false, true));
+    expect(markup).not.toContain("in its own tab");
   });
 });
 
@@ -410,5 +424,31 @@ describe("mounted", () => {
       expect(host.querySelector('[role="status"]')!.textContent).toBe(COPY_FAILED);
       expect(copyButton().textContent).toBe(COPY_PROMPT);
     });
+  });
+
+  test("clicking an external app tile in AppsGrid on Tauri invokes the system browser opener", async () => {
+    const invoked: Array<[string, Record<string, unknown> | undefined]> = [];
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: (cmd: string, args?: Record<string, unknown>) => {
+        invoked.push([cmd, args]);
+        return Promise.resolve();
+      },
+    };
+    try {
+      const tiles = gridTiles(0, oneAppsFor("tauri", true), "tauri://localhost");
+      mount(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={() => {}} onUnpin={() => {}} addApp={false} />);
+      const secrets = oneAppsFor("tauri", true).find((app) => app.id === "xyz.tinycloud.secrets")!;
+      const anchor = [...host.querySelectorAll("ul a")].find((node) => node.textContent?.startsWith(secrets.name))!;
+      let prevented = false;
+      await act(async () => {
+        const event = new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+        anchor.dispatchEvent(event as unknown as Event);
+        prevented = event.defaultPrevented;
+      });
+      expect(prevented).toBe(true);
+      expect(invoked).toEqual([["plugin:opener|open_url", { url: appUrl(secrets) }]]);
+    } finally {
+      delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
   });
 });

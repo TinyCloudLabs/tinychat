@@ -7,14 +7,13 @@ use tauri_plugin_opener::OpenerExt;
 const TAG_PREFIX: &str = "exo-desktop@";
 const MAX_TAG_LEN: usize = 64;
 const USER_AGENT: &str = "TinyCloudOne-Desktop-Updater";
-const RELEASES_LATEST_URL: &str =
-    "https://api.github.com/repos/TinyCloudLabs/tinychat/releases/latest";
 const RELEASES_LIST_URL: &str =
-    "https://api.github.com/repos/TinyCloudLabs/tinychat/releases?per_page=20";
+    "https://api.github.com/repos/TinyCloudLabs/tinychat/releases?per_page=30";
 const RELEASE_TAG_URL_PREFIX: &str =
     "https://github.com/TinyCloudLabs/tinychat/releases/tag/";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BODY_BYTES: usize = 512 * 1024;
+const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,12 +179,12 @@ pub(crate) fn is_beta_channel(version: &str) -> bool {
     version.contains("-beta.")
 }
 
-pub(crate) fn releases_endpoint(current_version: &str) -> &'static str {
-    if is_beta_channel(current_version) {
-        RELEASES_LIST_URL
-    } else {
-        RELEASES_LATEST_URL
-    }
+pub(crate) fn releases_endpoint(_current_version: &str) -> &'static str {
+    RELEASES_LIST_URL
+}
+
+pub(crate) fn is_allowed_redirect_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" && matches!(url.host_str(), Some("api.github.com" | "github.com"))
 }
 
 pub(crate) fn compare_versions(current: &str, latest: &str) -> Result<Ordering, String> {
@@ -199,25 +198,35 @@ pub(crate) fn parse_release_response(
     beta: bool,
     body: &[u8],
 ) -> Result<UpdateCheckResult, String> {
-    let tag = if beta {
-        let releases: Vec<GithubRelease> =
-            serde_json::from_slice(body).map_err(|_| "Could not read release feed".to_string())?;
-        releases
-            .into_iter()
-            .find(|release| !release.draft && validate_release_tag(&release.tag_name).is_ok())
-            .map(|release| release.tag_name)
-            .ok_or_else(|| "No desktop release found".to_string())?
-    } else {
-        let release: GithubRelease =
-            serde_json::from_slice(body).map_err(|_| "Could not read release feed".to_string())?;
-        if release.draft || release.prerelease {
-            return Err("No published desktop release found".into());
-        }
-        validate_release_tag(&release.tag_name)?;
-        release.tag_name
-    };
+    parse_semver(current_version)?;
+    let releases: Vec<GithubRelease> =
+        serde_json::from_slice(body).map_err(|_| "Could not read release feed".to_string())?;
 
-    let latest_version = validate_release_tag(&tag)?.to_string();
+    let mut best: Option<(SemVer, String, String)> = None;
+    for release in releases {
+        if release.draft {
+            continue;
+        }
+        let Ok(version_str) = validate_release_tag(&release.tag_name) else {
+            continue;
+        };
+        let Ok(semver) = parse_semver(version_str) else {
+            continue;
+        };
+        if !beta && (release.prerelease || semver.prerelease.is_some()) {
+            continue;
+        }
+        let replace = match &best {
+            None => true,
+            Some((best_semver, _, _)) => semver > *best_semver,
+        };
+        if replace {
+            best = Some((semver, version_str.to_string(), release.tag_name));
+        }
+    }
+
+    let (_, latest_version, tag) =
+        best.ok_or_else(|| "No published desktop release found".to_string())?;
     let update_available = compare_versions(current_version, &latest_version)? == Ordering::Greater;
     Ok(UpdateCheckResult {
         current_version: current_version.to_string(),
@@ -253,9 +262,20 @@ pub async fn check_desktop_update(app: tauri::AppHandle) -> Result<UpdateCheckRe
     let beta = is_beta_channel(&current_version);
     let url = releases_endpoint(&current_version);
 
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error("Too many redirects");
+        }
+        if is_allowed_redirect_url(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("Disallowed redirect target")
+        }
+    });
+
     let client = reqwest::Client::builder()
         .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(redirect_policy)
         .timeout(REQUEST_TIMEOUT)
         .user_agent(USER_AGENT)
         .build()
@@ -291,6 +311,18 @@ mod tests {
 
     #[test]
     fn semver_ordering_handles_stable_and_prerelease() {
+        assert_eq!(
+            compare_versions("0.23.9", "0.23.10").unwrap(),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("0.23.13-beta.1", "0.23.13-beta.2").unwrap(),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("0.23.13-beta.2", "0.23.13").unwrap(),
+            Ordering::Greater
+        );
         assert_eq!(
             compare_versions("0.23.7-beta.0", "0.23.7").unwrap(),
             Ordering::Greater
@@ -348,39 +380,98 @@ mod tests {
     }
 
     #[test]
-    fn channel_routing_selects_expected_endpoint() {
-        assert_eq!(releases_endpoint("0.23.7-beta.0"), RELEASES_LIST_URL);
-        assert_eq!(releases_endpoint("0.23.7"), RELEASES_LATEST_URL);
+    fn channel_routing_selects_releases_list_for_all_channels() {
+        assert_eq!(releases_endpoint("0.23.13-beta.0"), RELEASES_LIST_URL);
+        assert_eq!(releases_endpoint("0.23.13"), RELEASES_LIST_URL);
+        assert!(RELEASES_LIST_URL.ends_with("?per_page=30"));
     }
 
     #[test]
-    fn parses_beta_list_skipping_drafts_and_non_desktop_tags() {
+    fn redirect_allowlist_accepts_only_https_github_hosts() {
+        for allowed in [
+            "https://api.github.com/repositories/12345/releases?per_page=30",
+            "https://github.com/TinyCloudLabs/tinychat/releases",
+        ] {
+            let url = reqwest::Url::parse(allowed).unwrap();
+            assert!(is_allowed_redirect_url(&url), "should allow {allowed}");
+        }
+        for denied in [
+            "http://api.github.com/repositories/12345/releases",
+            "http://github.com/TinyCloudLabs/tinychat/releases",
+            "https://api.github.com.evil.example/releases",
+            "https://evil.example/releases",
+            "https://raw.githubusercontent.com/TinyCloudLabs/tinychat/main/README.md",
+        ] {
+            let url = reqwest::Url::parse(denied).unwrap();
+            assert!(!is_allowed_redirect_url(&url), "should reject {denied}");
+        }
+    }
+
+    #[test]
+    fn parses_beta_list_skipping_drafts_and_non_desktop_tags_and_picking_highest_semver() {
         let json = br#"[
-            {"tag_name": "exo-desktop@0.23.8-beta.0", "draft": true},
-            {"tag_name": "@tinychat/frontend@0.23.8-beta.1", "draft": false},
-            {"tag_name": "exo-desktop@0.23.7-beta.10", "draft": false},
-            {"tag_name": "exo-desktop@0.23.7-beta.2", "draft": false}
+            {"tag_name": "exo-desktop@0.23.14-beta.0", "draft": true, "prerelease": true},
+            {"tag_name": "@tinychat/backend@0.1.9", "draft": false, "prerelease": false},
+            {"tag_name": "@tinychat/frontend@0.23.13", "draft": false, "prerelease": false},
+            {"tag_name": "exo-desktop@0.23.13-beta.1", "draft": false, "prerelease": true},
+            {"tag_name": "exo-desktop@0.23.13-beta.2", "draft": false, "prerelease": true},
+            {"tag_name": "exo-desktop@0.23.9", "draft": false, "prerelease": false}
         ]"#;
-        let result = parse_release_response("0.23.7-beta.2", true, json).unwrap();
+        let result = parse_release_response("0.23.13-beta.1", true, json).unwrap();
         assert_eq!(
             result,
             UpdateCheckResult {
-                current_version: "0.23.7-beta.2".into(),
-                latest_version: "0.23.7-beta.10".into(),
-                tag: "exo-desktop@0.23.7-beta.10".into(),
+                current_version: "0.23.13-beta.1".into(),
+                latest_version: "0.23.13-beta.2".into(),
+                tag: "exo-desktop@0.23.13-beta.2".into(),
                 update_available: true,
             }
         );
+
+        // Once 0.23.13 stable is published alongside 0.23.13-beta.2, 0.23.13 wins over 0.23.13-beta.2 even if listed later.
+        let with_stable = br#"[
+            {"tag_name": "exo-desktop@0.23.13-beta.2", "draft": false, "prerelease": true},
+            {"tag_name": "exo-desktop@0.23.13", "draft": false, "prerelease": false},
+            {"tag_name": "exo-desktop@0.23.13-beta.1", "draft": false, "prerelease": true}
+        ]"#;
+        let promoted = parse_release_response("0.23.13-beta.2", true, with_stable).unwrap();
+        assert_eq!(promoted.latest_version, "0.23.13");
+        assert_eq!(promoted.tag, "exo-desktop@0.23.13");
+        assert!(promoted.update_available);
     }
 
     #[test]
-    fn parses_stable_latest_release() {
-        let json = br#"{"tag_name": "exo-desktop@0.23.7", "draft": false, "prerelease": false, "html_url": "https://evil.example/hijack"}"#;
-        let same = parse_release_response("0.23.7", false, json).unwrap();
+    fn parses_stable_list_across_mixed_monorepo_tags_and_ignores_prereleases() {
+        // Newer backend/frontend releases and desktop betas sit above the latest stable desktop release.
+        let json = br#"[
+            {"tag_name": "@tinychat/backend@0.1.12", "draft": false, "prerelease": false},
+            {"tag_name": "@tinychat/frontend@0.23.14-beta.1", "draft": false, "prerelease": true},
+            {"tag_name": "exo-desktop@0.23.14-beta.1", "draft": false, "prerelease": true},
+            {"tag_name": "exo-desktop@0.23.14-beta.0", "draft": false, "prerelease": false},
+            {"tag_name": "exo-desktop@0.23.9", "draft": false, "prerelease": false},
+            {"tag_name": "exo-desktop@0.23.10", "draft": false, "prerelease": false, "html_url": "https://evil.example/hijack"},
+            {"tag_name": "@tinychat/frontend@0.23.10", "draft": false, "prerelease": false}
+        ]"#;
+        let newer = parse_release_response("0.23.9", false, json).unwrap();
+        assert_eq!(
+            newer,
+            UpdateCheckResult {
+                current_version: "0.23.9".into(),
+                latest_version: "0.23.10".into(),
+                tag: "exo-desktop@0.23.10".into(),
+                update_available: true,
+            }
+        );
+
+        let same = parse_release_response("0.23.10", false, json).unwrap();
         assert!(!same.update_available);
-        let newer = parse_release_response("0.23.6", false, json).unwrap();
-        assert!(newer.update_available);
-        let prerelease = br#"{"tag_name": "exo-desktop@0.23.8-beta.0", "draft": false, "prerelease": true}"#;
-        assert!(parse_release_response("0.23.7", false, prerelease).is_err());
+        assert_eq!(same.latest_version, "0.23.10");
+
+        let only_non_desktop_or_beta = br#"[
+            {"tag_name": "@tinychat/backend@0.1.12", "draft": false, "prerelease": false},
+            {"tag_name": "exo-desktop@0.23.14-beta.0", "draft": false, "prerelease": true},
+            {"tag_name": "exo-desktop@0.23.13", "draft": true, "prerelease": false}
+        ]"#;
+        assert!(parse_release_response("0.23.12", false, only_non_desktop_or_beta).is_err());
     }
 }
