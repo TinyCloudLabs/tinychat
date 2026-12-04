@@ -79,6 +79,14 @@ export function googleDesktopClientId(env: NodeJS.ProcessEnv = process.env): str
   return (env.GOOGLE_OAUTH_DESKTOP_CLIENT_ID ?? "").trim();
 }
 
+/**
+ * Google's "Desktop app" OAuth client type also issues a client secret that Google requires on
+ * `/token` exchange and refresh requests alongside PKCE.
+ */
+export function googleDesktopClientSecret(env: NodeJS.ProcessEnv = process.env): string {
+  return (env.GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET ?? "").trim();
+}
+
 export function validDesktopRedirectUri(value: unknown): value is string {
   if (typeof value !== "string") return false;
   try {
