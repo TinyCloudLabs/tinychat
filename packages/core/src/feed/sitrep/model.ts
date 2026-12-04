@@ -65,7 +65,19 @@ export function nextClaimDecisionAt(owner: SitrepOwnerData, id: string, now: num
  * refused to write (a one-tap approval link, a key, a credential in any field): a card from a connected agent never
  * went through that guard, and Home must not render it as links or an approval.
  */
+// A payload object is parsed (schema check plus secret guard) once, not once per caller per render. Payloads are
+// read-only once loaded; a new load brings new objects, so the cache never serves a changed payload.
+const parsedPayloads = new WeakMap<object, SitrepCardPayload | null>();
+
 export function parseSitrepCardPayload(value: unknown): SitrepCardPayload | null {
+  if (!value || typeof value !== "object") return parseSitrepCardPayloadUncached(value);
+  if (parsedPayloads.has(value)) return parsedPayloads.get(value)!;
+  const result = parseSitrepCardPayloadUncached(value);
+  parsedPayloads.set(value, result);
+  return result;
+}
+
+function parseSitrepCardPayloadUncached(value: unknown): SitrepCardPayload | null {
   if (!value || typeof value !== "object" || !("version" in value) || value.version !== 1 || !("record" in value)) return null;
   const record = value.record;
   if (!record || typeof record !== "object" || !("kind" in record) || typeof record.kind !== "string" || !isKind(record.kind)) return null;
