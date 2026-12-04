@@ -11,7 +11,7 @@ import { FramedAppScreen } from "./FramedAppScreen";
 import { framedApp } from "./registry";
 import type { StepUpConnect } from "./stepUp";
 import { ASK_CLOSE, ASK_CONTINUE, askDeclined, askPopupBlocked } from "./strings";
-import { jest, mock } from "bun:test";
+import { mock, spyOn } from "bun:test";
 import { FRAME_SLOW_MS } from "./FramedAppScreen";
 import { appUrl } from "./registry";
 import { frameOffline, frameSlowHint, loadingApp, openAppInNewTab } from "./strings";
@@ -270,6 +270,7 @@ describe("FramedAppScreen step-up flow", () => {
 describe("FramedAppScreen loading, offline and slow-load UX", () => {
   let host: HTMLDivElement;
   let root: Root;
+  let savedOnLine: PropertyDescriptor | undefined;
   const noopConnect: StepUpConnect = async () => ({
     address: OWNER_ADDRESS,
     openkey: { signMessage: async () => ({ signature: "0xsig" }) },
@@ -279,6 +280,7 @@ describe("FramedAppScreen loading, offline and slow-load UX", () => {
     const win = window as unknown as HappyWindow;
     win.happyDOM.settings.disableIframePageLoading = true;
     win.happyDOM.setURL("https://tinycloud.one/chat/apps/xyz.tinycloud.tinydrive");
+    savedOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
     Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
     host = document.createElement("div");
     document.body.append(host);
@@ -286,12 +288,12 @@ describe("FramedAppScreen loading, offline and slow-load UX", () => {
   });
 
   afterEach(() => {
-    jest.useRealTimers();
-    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-    (window as unknown as HappyWindow).happyDOM.settings.disableIframePageLoading = false;
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
     act(() => root.unmount());
     host.remove();
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    (window as unknown as HappyWindow).happyDOM.settings.disableIframePageLoading = false;
+    if (savedOnLine) Object.defineProperty(navigator, "onLine", savedOnLine);
+    else Reflect.deleteProperty(navigator, "onLine");
   });
 
   test("shows a non-blocking loading indicator until iframe load or first embed message", async () => {
@@ -355,39 +357,51 @@ describe("FramedAppScreen loading, offline and slow-load UX", () => {
   });
 
   test("shows a slow-load helper bar with Open in new tab after 8 seconds without load, wired to openLinkInApp", async () => {
-    jest.useFakeTimers();
-    const invoke = mock((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve());
-    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+    const realSetTimeout = globalThis.setTimeout;
+    let fireSlowTimer: (() => void) | null = null;
+    let recordedDelay: number | undefined;
+    const timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((cb: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === FRAME_SLOW_MS && typeof cb === "function") {
+        recordedDelay = ms;
+        fireSlowTimer = () => { (cb as (...a: unknown[]) => void)(...args); };
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(cb, ms, ...(args as []));
+    }) as typeof setTimeout);
 
-    act(() => {
-      root.render(<FramedAppScreen appId={DRIVE.id} tcw={createMockTcw()} connect={noopConnect} fallback={<p>fallback</p>} />);
-    });
-    expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
+    try {
+      const invoke = mock((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve());
+      (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
 
-    act(() => {
-      jest.advanceTimersByTime(FRAME_SLOW_MS - 1);
-    });
-    expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
+      act(() => {
+        root.render(<FramedAppScreen appId={DRIVE.id} tcw={createMockTcw()} connect={noopConnect} fallback={<p>fallback</p>} />);
+      });
+      expect(recordedDelay).toBe(8_000);
+      expect(fireSlowTimer).not.toBeNull();
+      expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
 
-    act(() => {
-      jest.advanceTimersByTime(1);
-    });
-    const slowBar = host.querySelector('[data-testid="one-app-slow-load"]');
-    expect(slowBar).not.toBeNull();
-    expect(slowBar?.textContent).toContain(frameSlowHint(DRIVE.name));
+      act(() => {
+        fireSlowTimer!();
+      });
+      const slowBar = host.querySelector('[data-testid="one-app-slow-load"]');
+      expect(slowBar).not.toBeNull();
+      expect(slowBar?.textContent).toContain(frameSlowHint(DRIVE.name));
 
-    const link = slowBar!.querySelector("a")!;
-    expect(link.getAttribute("href")).toBe(appUrl(DRIVE));
-    expect(link.textContent).toContain(openAppInNewTab(DRIVE.name));
+      const link = slowBar!.querySelector("a")!;
+      expect(link.getAttribute("href")).toBe(appUrl(DRIVE));
+      expect(link.textContent).toContain(openAppInNewTab(DRIVE.name));
 
-    await act(async () => {
-      link.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }) as unknown as Event);
-    });
-    expect(invoke.mock.calls).toEqual([["plugin:opener|open_url", { url: appUrl(DRIVE) }]]);
+      await act(async () => {
+        link.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }) as unknown as Event);
+      });
+      expect(invoke.mock.calls).toEqual([["plugin:opener|open_url", { url: appUrl(DRIVE) }]]);
 
-    await act(async () => {
-      host.querySelector("iframe")!.dispatchEvent(new window.Event("load"));
-    });
-    expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
+      await act(async () => {
+        host.querySelector("iframe")!.dispatchEvent(new window.Event("load"));
+      });
+      expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
+    } finally {
+      timerSpy.mockRestore();
+    }
   });
 });
