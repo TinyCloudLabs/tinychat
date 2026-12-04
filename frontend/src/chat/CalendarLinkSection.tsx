@@ -27,6 +27,7 @@ import {
   CALENDAR_LINK_UNAVAILABLE_COPY,
   GOOGLE_CALENDAR_LINK_CONSENT_COPY,
 } from "@/lib/connectors/consentCopy";
+import { ensureCalendarLinkGrant } from "@/lib/calendarLink/calendarLinkStepUp";
 import { isSecretsUnlocked, unlockSecrets } from "@/lib/connectors/connectorSecrets";
 import {
   disconnectCalendarLink,
@@ -246,6 +247,7 @@ export function useCalendarLinkSettings(input: {
       routes: () => probeGoogleOAuthRoutes({ backendUrl, sessionStore }),
       disconnect: (removeDetails) => disconnectCalendarLink({ tcw, backendUrl, sessionStore, removeDetails }),
       backfill: async () => {
+        if (!await ensureCalendarLinkGrant(tcw)) return null;
         if (!isSecretsUnlocked(tcw)) {
           const unlocked = await unlockSecrets(tcw).catch(() => null);
           if (!unlocked?.ok) return null;
