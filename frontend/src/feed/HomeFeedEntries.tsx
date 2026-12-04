@@ -57,9 +57,12 @@ import { HOME_EMPTY_BODY, HOME_EMPTY_CHAT, HOME_EMPTY_HOW, HOME_EMPTY_TITLE, NAV
 import { markFeedFresh } from "@/lib/localFirst/requestLanes";
 import { AgentPrompt } from "@/home/AgentPromptCard";
 import { FEED_CARD_LINK_COPY, FEED_SKILL_URL, liveUpdatesOff } from "./strings";
+import { sameData, shareSnapshot } from "./snapshotSharing";
 
 /** How long "Sent to <agent>" stays once an answer's held write has landed. */
 const SENT_NOTE_MS = 1400;
+/** A load that changes nothing still moves the clock once it is this far behind, so relative times stay current. */
+const CLOCK_STALE_MS = 60_000;
 /** The pill's words while a send is written (TC-3299), and the screen-reader line every wait ends with. */
 const SENDING_COPY = "Sending…";
 const UNDO_AVAILABLE = "Undo is available until then.";
@@ -416,6 +419,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     void LazyFilterPanel.preload().catch(() => {});
   }, []);
   const [snapshot, setSnapshot] = useState<HomeFeedSnapshot | null>(null);
+  // The snapshot on screen, for a load to compare against (snapshotSharing.ts).
+  const shownSnapshot = useRef<HomeFeedSnapshot | null>(null);
+  shownSnapshot.current = snapshot;
   // Once the feed has loaded, the parts only a tap opens (a post's page, a brief) load too, so a tap never waits.
   const feedShown = snapshot !== null;
   useEffect(() => {
@@ -612,6 +618,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     committed.current.clear();
     activeRef.current = null;
     setNetworkLoaded(false);
+    shownSnapshot.current = null;
     setSnapshot(null); setActive(null); setError(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
     setExpandedGroups(new Set()); setAgentPage(null); ownDrafts.current.clear();
     const refresh = async () => {
@@ -641,7 +648,17 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           if (next.relatedEntries) next.relatedEntries = next.relatedEntries.map(reconcile);
           if (next.historicalEntries) next.historicalEntries = next.historicalEntries.map(reconcile);
           loaded = true;
-          setSnapshot(next); setNetworkLoaded(true); setClock(Date.now()); setError(next.connectionError ? liveUpdatesOff(navigator.onLine !== false) : null);
+          // A load that changed nothing keeps the snapshot on screen (no render), and one that changed some cards keeps
+          // the other cards' objects, so the memos and caches keyed on them still hold. The clock moves with a change
+          // (everything is recomputed then anyway) or by its own timer, and at most a minute behind for "5m ago" times.
+          const shown = shownSnapshot.current;
+          const shared = shareSnapshot(shown, next);
+          const now = Date.now();
+          if (shared !== shown) { shownSnapshot.current = shared; setSnapshot(shared); setClock(now); }
+          else setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
+          setNetworkLoaded(true);
+          const nextError = next.connectionError ? liveUpdatesOff(navigator.onLine !== false) : null;
+          setError((current) => sameData(current, nextError) ? current : nextError);
           markFeedFresh();
           // The first load registered the agents: answers held when the page last closed go now.
           if (!flushed && source.flushHeldAnswers) {
@@ -671,6 +688,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     // load's fingerprint instead of loading again.
     void (source.cached?.() ?? Promise.resolve(null)).then((local) => {
       if (!alive || loaded || !local) return;
+      shownSnapshot.current = local;
       setSnapshot(local); setClock(Date.now());
     }).catch(() => {});
     const unsubscribe = source.subscribe(refreshRef.current);
@@ -767,8 +785,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     };
   }, [snapshot, active]);
   const contextFor = useMemo(() => {
-    const current = typedContexts(snapshot?.entries ?? [], snapshot?.sitrep, clock);
+    const entries = snapshot?.entries ?? [];
+    const current = typedContexts(entries, snapshot?.sitrep, clock);
     const retained = new Map<string, ReturnType<typeof current>>();
+    const cardKey = (candidate: HomeFeedEntry) => JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId]);
+    // How many current entries each card has, and which entries are current: the fallback below can be skipped for a
+    // current entry that is the only one of its card and has no related entries (it would rebuild the same set).
+    const perCard = new Map<string, number>();
+    for (const candidate of entries) perCard.set(cardKey(candidate), (perCard.get(cardKey(candidate)) ?? 0) + 1);
+    const currentEntries = new Set(entries);
     return (entry: HomeFeedEntry) => {
       const existing = current(entry); if (existing) return existing;
       // typedContexts only builds contexts for typed (sitrep) payloads, so a plain card never gets one. Without this
@@ -776,9 +801,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       if (!isTypedPayload(entry)) return undefined;
       const key = keyOf(entry); if (retained.has(key)) return retained.get(key);
       const related = (snapshot?.relatedEntries ?? []).filter((candidate) => entry.modelScope !== undefined && candidate.modelScope === entry.modelScope);
-      const replacements = new Set([entry, ...related].map((candidate) => JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId])));
-      const peers = (snapshot?.entries ?? []).filter((candidate) => !replacements.has(JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId])));
-      const context = typedContexts([...peers, ...related, entry], snapshot?.sitrep, clock)(entry);
+      // A current typed card with no context (unsupported or invalid) gets none from the fallback either: its input
+      // would be the same entries in another order, and the card itself still has no valid record.
+      if (!related.length && currentEntries.has(entry) && perCard.get(cardKey(entry)) === 1) { retained.set(key, undefined); return undefined; }
+      const replacements = new Set([entry, ...related].map(cardKey));
+      const peers = entries.filter((candidate) => !replacements.has(cardKey(candidate)));
+      // Only this card's group is projected (History revisions and related cards each need their own set of peers).
+      const context = typedContexts([...peers, ...related, entry], snapshot?.sitrep, clock, entry)(entry);
       retained.set(key, context); return context;
     };
   }, [snapshot, clock]);
