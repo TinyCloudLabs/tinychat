@@ -16,6 +16,12 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.13-beta.1
+
+### Patch Changes
+
+- a517dbb: Drive replaces Explorer in One Apps. explorer.tinycloud.xyz now serves Drive (TinyDrive): your TinyCloud as drives, folders and files. One frames it there and hands it one drive at a time, when you open it: the data your apps keep, the files in your own space (to read and add files), or what your agents keep. Drive gets no delete, no SQL, no secrets and not the list of your grants. The phone app does not frame Drive yet: its tile opens Drive's own page. The phone app's Explorer step-up ceiling is removed (OpenKey's pinned copy keeps it until OpenKey updates its pin).
+
 ## 0.23.13-beta.0
 
 ### Patch Changes
