@@ -406,10 +406,12 @@ export async function disconnectCalendarLink(input: { tcw: TinyCloudWeb; backend
 
   let upstream: "revoked" | "kept" | "failed" | "no-token" = "no-token";
   // The user asked for this, so a locked vault may be unlocked, and the grant asked for, to reach the token.
-  await ensureCalendarLinkGrant(tcw);
+  const granted = await ensureCalendarLinkGrant(tcw);
   const unlocked = isSecretsUnlocked(tcw) || (await unlockSecrets<SecretsErr>(tcw).catch(() => null))?.ok === true;
   const stored = unlocked ? await readStoredConnection(tcw) : null;
   if (stored) upstream = await releaseGrant(input, stored, await meetConnectorConnected(tcw));
+  // A declined grant leaves a token that could not be read or deleted: report that Google was not asked, never "no token left".
+  else if (!granted) upstream = "failed";
   // Whatever the guard answered, this device and this space keep no token.
   await deleteConnectorKey<SecretsErr>(tcw, CALENDAR_LINK_SECRET).catch(() => undefined);
   // A setting that was not saved is tried once more: another device would otherwise still read "connected".

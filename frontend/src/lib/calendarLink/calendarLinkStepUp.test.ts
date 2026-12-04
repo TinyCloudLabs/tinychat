@@ -74,7 +74,8 @@ describe("the sign-in grant leaves Calendar linking's entries to its own step-up
     const inSignIn = composeManifestRequest([webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS, true)], { includeAccountRegistryPermissions: true })
       .resources as unknown as Resource[];
     for (const entry of asked) {
-      expect(inSignIn).toContainEqual(expect.objectContaining({ service: entry.service, path: expect.stringContaining(entry.path.slice(-30)) }));
+      const actions = entry.actions.map((action) => (action.includes("/") ? action : `${entry.service}/${action}`));
+      expect(inSignIn).toContainEqual(expect.objectContaining({ service: entry.service, path: expect.stringContaining(entry.path.slice(-30)), actions }));
     }
   });
 });
