@@ -13,6 +13,7 @@ import { CALENDAR_LINK_EVENT_FIELDS, type GoogleCalendarEvent } from "@tinyboile
 
 import { captureEvents } from "@/capture/captureEvents";
 import { clearAllCalendarLinks } from "@/lib/calendarLink/calendarLinkRows";
+import { calendarLinkGrantMissing, ensureCalendarLinkGrant } from "@/lib/calendarLink/calendarLinkStepUp";
 import { scheduledSpace } from "@/lib/spaceQueue";
 import { getSetting } from "@/lib/threadStore";
 import { writeUserSetting } from "@/lib/voiceNotes/voiceNoteRows";
@@ -166,6 +167,8 @@ export async function saveCalendarLinkConnection(tcw: TinyCloudWeb,
   input: { refreshToken: string; desktop: boolean; scope: string | undefined; grant?: unknown }):
   Promise<{ ok: true } | { ok: false; reason: "locked" | "scope" | "storage"; message?: string }> {
   if (!(input.scope ?? "").split(/\s+/).includes(GOOGLE_CALENDAR_LINK_SCOPE)) return { ok: false, reason: "scope" };
+  // The sign-in does not carry linking's grant: the owner who has just linked approves it here, once per session.
+  if (!await ensureCalendarLinkGrant(tcw)) return { ok: false, reason: "locked" };
   if (!isSecretsUnlocked(tcw)) {
     const unlock = await unlockSecrets<SecretsErr>(tcw);
     if (!unlock.ok) return { ok: false, reason: "locked", ...(unlock.error?.message ? { message: unlock.error.message } : {}) };
@@ -240,8 +243,8 @@ async function accessToken(deps: CalendarLinkDeps, session: Session, reads: Abor
   if (status.state === "needs-reconnect") return unreadable("needs-reconnect");
   if (session.access?.token === rejected) session.access = null;
   if (session.access && session.access.expiresAt - ACCESS_TOKEN_MARGIN_MS > Date.now()) return { ok: true, data: session.access.token };
-  // A property read, never a prompt: linking in the background does not ask for an unlock.
-  if (!isSecretsUnlocked(deps.tcw)) return unreadable("locked");
+  // A property read, never a prompt: linking in the background does not ask for an unlock or for its grant.
+  if (!isSecretsUnlocked(deps.tcw) || calendarLinkGrantMissing(deps.tcw)) return unreadable("locked");
   const stored = await readStoredConnection(deps.tcw);
   if (reads.signal.aborted) return unreadable("off");
   if (!stored) return unreadable("unavailable");
@@ -402,7 +405,8 @@ export async function disconnectCalendarLink(input: { tcw: TinyCloudWeb; backend
   const marked = storeStatus(tcw, { state: "off" });
 
   let upstream: "revoked" | "kept" | "failed" | "no-token" = "no-token";
-  // The user asked for this, so a locked vault may be unlocked to reach the token.
+  // The user asked for this, so a locked vault may be unlocked, and the grant asked for, to reach the token.
+  await ensureCalendarLinkGrant(tcw);
   const unlocked = isSecretsUnlocked(tcw) || (await unlockSecrets<SecretsErr>(tcw).catch(() => null))?.ok === true;
   const stored = unlocked ? await readStoredConnection(tcw) : null;
   if (stored) upstream = await releaseGrant(input, stored, await meetConnectorConnected(tcw));
