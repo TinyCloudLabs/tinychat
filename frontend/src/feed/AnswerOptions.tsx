@@ -2,7 +2,7 @@
 // is sent. Plain cards (HomeFeedEntries.tsx) and typed asks (SitrepCard.tsx) share these rows and their words. The
 // wait itself is the caller's `usePendingSend` (cardKit.tsx): the caller calls `start(label, run)` from `onChoose`
 // and passes the countdown down as `pending`, so the view-change registry, pagehide and the stale-card guard apply.
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { PencilIcon } from "lucide-react";
 import { ComposerField } from "./ComposerField";
 import { StatefulSendButton, type SendState } from "./StatefulSendButton";
@@ -16,7 +16,11 @@ export const sendingLabel = (seconds: number | null, verb = "Sending", to?: stri
 /** The line a card keeps once its answer is sent: what was chosen, or else what was written. */
 export const answerSummary = (label?: string, text?: string) => label ? `You chose ${label}` : `You answered “${text}”`;
 
-export interface AnswerOption { id: string; label: string; detail?: string; cost?: string }
+export interface AnswerOption {
+  id: string; label: string; detail?: string; cost?: string;
+  /** "Request edits": a tap opens a text box in this option's slot (`editor`), prefilled with the agent's draft. */
+  editable?: boolean;
+}
 
 /** The last entry of every option list: it opens a box to write your own answer. Its id is the `choiceId` of a written answer's countdown. */
 export const OWN_OPTION: AnswerOption = { id: "own-answer", label: "Your own answer" };
@@ -29,7 +33,7 @@ export const OWN_OPTION: AnswerOption = { id: "own-answer", label: "Your own ans
  * reads as the wait, with Undo and a line that runs out, and the others dim. "Your own answer" is the last button:
  * tapping it turns that same slot into the text field (no extra element appears below), and Cancel turns it back.
  */
-export function AnswerOptions({ options: given, suggested: recommended, pending, saving, chosen, disabled = false, own, note, onChoose, onUndo, onSendNow }: {
+export function AnswerOptions({ options: given, suggested: recommended, pending, saving, chosen, disabled = false, own, editor, note, onChoose, onUndo, onSendNow }: {
   options: readonly AnswerOption[];
   /** The option the agent recommends. */
   suggested?: string;
@@ -43,6 +47,8 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
   disabled?: boolean;
   /** "Your own answer" as the last entry: while `open` its slot holds `box` (the text and Send) in place of the button; `onOpen(true)` opens it. */
   own?: { open: boolean; onOpen: (open: boolean) => void; box: ReactNode };
+  /** An editable option whose text box is open: its slot holds `box` in place of the button, as "Your own answer" does. */
+  editor?: { choiceId: string; box: ReactNode };
   /** Small text on its own line under the buttons, such as when the question expires. */
   note?: string;
   /** A tap on an option, with its label as the owner sees it (for `usePendingSend.start`). Never called for the own row. */
@@ -60,6 +66,20 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
   const waiting = waitingId !== undefined;
   const waitingLabel = options.find((option) => option.id === waitingId)?.label;
   function undo() { setUndone(true); onUndo(); }
+  // A text box that closes without starting a wait (Cancel, Escape) gives focus back to the button it replaced, so it
+  // never drops to the page. A send moves focus to Undo instead (its autoFocus), so this only acts on a lost focus.
+  const writingId = own?.open ? OWN_OPTION.id : editor?.choiceId;
+  const lastWriting = useRef(writingId);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  useEffect(() => {
+    const was = lastWriting.current;
+    lastWriting.current = writingId;
+    if (was === undefined || writingId !== undefined || waiting) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    buttons.current.get(was)?.focus();
+  }, [writingId, waiting]);
+  const buttonRef = (id: string) => (node: HTMLButtonElement | null) => { if (node) buttons.current.set(id, node); else buttons.current.delete(id); };
   function choose(option: AnswerOption) {
     // A tap during the wait would flush the waiting answer and start another: nothing changes until it is sent or undone.
     if (waiting || disabled) return;
@@ -82,20 +102,21 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
     {options.map((option) => {
       const held = waitingId === option.id;
       const isOwn = option === OWN_OPTION;
-      const writing = isOwn && !!own?.open;
+      const writing = (isOwn && !!own?.open) || editor?.choiceId === option.id;
       const pressed = held || (!waiting && chosen === option.id);
       const off = disabled || (waiting && !held);
       const shell = writing && !held ? "" : isOwn && !pressed ? "bg-muted" : `bg-background ring-inset ${pressed ? "bg-selected ring-[1.5px] ring-foreground" : "ring-1 ring-muted-foreground"}`;
       return <div key={option.id} className={`relative min-w-0 rounded-xl ${shell} ${off ? "opacity-50" : ""}`}>
         {writing
-          ? <div className={held ? "invisible" : ""}>{own?.box}</div>
+          ? <div className={held ? "invisible" : ""}>{isOwn ? own?.box : editor?.box}</div>
           : isOwn
-            ? <button type="button" aria-pressed={false} disabled={off} onClick={() => choose(option)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-sm font-medium hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring fine:min-h-9"><PencilIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />{option.label}</button>
-            : <button type="button" aria-pressed={pressed} disabled={off} onClick={() => choose(option)} className={`flex min-h-11 w-full flex-col justify-center gap-px rounded-xl px-3.5 py-[9px] text-left transition-[background-color,transform] hover:bg-muted active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent disabled:active:scale-100 ${held ? "invisible" : ""}`}>
+            ? <button ref={buttonRef(option.id)} type="button" aria-pressed={false} disabled={off} onClick={() => choose(option)} className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3.5 text-left text-sm font-medium hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring fine:min-h-9"><PencilIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />{option.label}</button>
+            : <button ref={buttonRef(option.id)} type="button" aria-pressed={pressed} disabled={off} onClick={() => choose(option)} className={`flex min-h-11 w-full flex-col justify-center gap-px rounded-xl px-3.5 py-[9px] text-left transition-[background-color,transform] hover:bg-muted active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent disabled:active:scale-100 ${held ? "invisible" : ""}`}>
               <span className="min-w-0 break-words text-[13.5px] font-semibold leading-[17px]">{option.label}</span>
               {suggested === option.id && <span className="block text-[11px] leading-[14px] text-muted-foreground">Suggested</span>}
               {option.detail && <span className="block break-words text-[12.5px] leading-[1.35] text-muted-foreground">{option.detail}</span>}
               {option.cost && <span className="block text-xs">Cost: {option.cost}</span>}
+              {option.editable && <span className="flex items-center gap-1 text-[11px] leading-[14px] text-muted-foreground"><PencilIcon aria-hidden className="size-3" />Edit before sending</span>}
             </button>}
         {/* The wait lies over the button, which keeps its size: nothing moves while Undo is on offer. The label never
             shortens; the countdown does. A screen reader hears the full status line below instead. */}
@@ -134,4 +155,31 @@ export function OwnAnswerBox({ text, disabled, onText, onSend, onCancel, state =
   useOriginMoveDeferral(holdsTypedWords(text));
   return <ComposerField autoFocus label={OWN_OPTION.label} placeholder={OWN_OPTION.label} value={text} onValue={onText} disabled={disabled} onCancel={disabled ? undefined : onCancel}
     send={!holding && <StatefulSendButton compact state={state} disabled={disabled || !text.trim()} onSend={state === "error" ? (onRetry ?? onSend) : onSend} />} />;
+}
+
+/**
+ * "Request edits": the agent's draft in a text box, with a count of characters left, Cancel and Send. Send starts the
+ * same countdown as a tap; the words go with the choice as the answer's `text`. The words are plain text throughout:
+ * never parsed as HTML or markdown here, and the limit holds here, in the store, and where the answer is saved.
+ */
+export function EditAnswerBox({ label, text, maxLength, placeholder, disabled, onText, onSend, onCancel, state = "idle", onRetry }: {
+  /** The option's label, for the field's accessible name. */
+  label: string;
+  text: string; maxLength: number; placeholder?: string; disabled: boolean;
+  onText: (text: string) => void; onSend: () => void; onCancel?: () => void;
+  state?: SendState; onRetry?: () => void;
+}) {
+  const holding = disabled && state === "idle";
+  useOriginMoveDeferral(holdsTypedWords(text));
+  const left = maxLength - text.length;
+  const over = left < 0;
+  // Said aloud only near the limit and past it, not on every key.
+  const near = left <= Math.max(20, Math.floor(maxLength * 0.1));
+  return <div className="space-y-1">
+    <ComposerField autoFocus label={`${label}: edit the draft`} placeholder={placeholder ?? "Edit the draft"} value={text} onValue={onText} disabled={disabled} onCancel={disabled ? undefined : onCancel}
+      send={!holding && <StatefulSendButton compact state={state} disabled={disabled || !text.trim() || over} onSend={state === "error" ? (onRetry ?? onSend) : onSend} />} />
+    <p className={`px-3 text-xs tabular-nums ${over ? "font-medium text-destructive" : "text-muted-foreground"}`} {...(near ? { "aria-live": "polite" as const } : {})}>
+      {over ? `${-left} over the ${maxLength}-character limit` : `${left} characters left`}
+    </p>
+  </div>;
 }

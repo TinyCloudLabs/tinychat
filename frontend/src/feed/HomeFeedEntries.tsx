@@ -17,7 +17,9 @@ import { CardConversation, plainConversation } from "./CardConversation";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
-import { AnswerOptions, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
+import { AnswerOptions, EditAnswerBox, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
+import type { BatchItem, BatchResult } from "./BatchApprove";
+import { batchApprovalOf, choiceEdit, editedTextProblem, RESOLUTION_WORD, resolutionOf, waitingOnOf } from "./cardLifecycle";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
 import { CompactCard, type Replies } from "./CompactCard";
@@ -48,7 +50,7 @@ import { BriefButton, LazyBriefSheet } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
 import { briefOf } from "./brief";
 import { shortTime } from "./ShortTime";
-import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAnnounce } from "./updatesStrings";
+import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAnnounce, APPROVE_SEVERAL, approveSeveralLabel } from "./updatesStrings";
 import { PostPreview } from "./PostPreview";
 import { lazyTab } from "@/shell/lazyTab";
 import { labPageOf, postStatus } from "./postAnswers";
@@ -66,6 +68,8 @@ const UNDO_AVAILABLE = "Undo is available until then.";
 
 const LazyAgentView = lazyTab("your agents", () => import("./AgentView").then((module) => module.AgentView));
 const LazyFilterPanel = lazyTab("Filter", () => import("./FilterPanel").then((module) => module.FilterPanel));
+/** Approve several, in a chunk of its own: only a tap on its button needs it. */
+const LazyBatchApprove = lazyTab("Approve several", () => import("./BatchApprove").then((module) => module.BatchApprove));
 /** A post's page, in a chunk of its own: boot never needs it (TC-2882). */
 const LazyPostPage = lazyTab("the post", () => import("./PostPage").then((module) => module.PostPage));
 
@@ -231,7 +235,7 @@ interface FootActions {
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, stale = false, expired = false, onRefused, onSaved, foot }: {
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, stale = false, expired = false, resolved = false, onRefused, onSaved, foot }: {
   entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number;
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
@@ -252,13 +256,20 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   stale?: boolean;
   /** The card has expired: details and conversation stay readable, but actions are disabled. */
   expired?: boolean;
+  /** Its agent resolved or superseded it (`payload.resolution`): readable, not actionable. */
+  resolved?: boolean;
   /** An answer whose countdown ended after the card was replaced: nothing was written. */
   onRefused: (label: string) => void;
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
   foot: FootActions;
 }) {
-  const locked = stale || expired;
+  const locked = stale || expired || resolved;
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? "");
+  // "Request edits": the editable option whose text box is open, and its words (kept with the drafts, by option).
+  const editDraftKey = (choiceId: string) => `${draftKey}\0edit\0${choiceId}`;
+  const [editing, setEditing] = useState<{ choiceId: string; label: string } | null>(null);
+  const [editText, setEditTextState] = useState("");
+  const setEditText = (choiceId: string, value: string) => { setEditTextState(value); drafts.set(editDraftKey(choiceId), value); };
   const setText = (value: string) => { setTextState(value); if (value) drafts.set(draftKey, value); else drafts.delete(draftKey); };
   const [choice, setChoice] = useState<string>();
   const [ownOpen, setOwnOpen] = useState(() => drafts.has(draftKey));
@@ -281,21 +292,24 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const target = answered ?? entry;
   const saved = target.state.response;
   // Read when a countdown commits, so an answer re-targets to a reply-only revision that arrived meanwhile.
-  const live = useRef({ target, saved, text });
-  live.current = { target, saved, text };
+  const live = useRef({ target, saved, text, editText });
+  live.current = { target, saved, text, editText };
   async function save(chosen: string) {
-    const { target, saved, text } = live.current;
+    const { target, saved, text, editText } = live.current;
     const own = chosen === OWN_OPTION.id;
+    const edit = own ? undefined : choiceEdit(target.state.card, chosen);
     if (saving || (own && !text.trim()) || (setupChoice && (saved || own || !isSetupChoiceIssuance(target)))) return;
+    // An editable option sends only words that fit; a malformed edit setting can't be answered with words at all.
+    if (edit === null || (edit && editedTextProblem(editText, edit))) return;
     setSaving(true); setError(null); setFailed(null);
     const card = target.state.card;
     // Retain the response identity across a failed/ambiguous write. A retry of the same answer to the same
     // issuance cannot create a second one.
-    const key = JSON.stringify([card.cardId, card.revision, card.issuanceId, own ? null : chosen, own ? text.trim() : ""]);
+    const key = JSON.stringify([card.cardId, card.revision, card.issuanceId, own ? null : chosen, own ? text.trim() : edit ? editText : ""]);
     const response = pendingResponse.current?.key === key ? pendingResponse.current.response : {
       responseId: crypto.randomUUID(), cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId,
       kind: saved ? "followup" as const : "answer" as const,
-      ...(own ? { text: text.trim() } : { choiceId: chosen }),
+      ...(own ? { text: text.trim() } : { choiceId: chosen, ...(edit ? { text: editText } : {}) }),
       ...(saved ? { supersedesResponseId: saved.responseId } : {}), createdAt: new Date().toISOString(),
     };
     pendingResponse.current = { key, response };
@@ -305,7 +319,8 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
       onSaved(target, result);
       if (!setupChoice) wait?.sent();
       pendingResponse.current = null;
-      setText(""); setChoice(undefined); setOwnOpen(false); setFollowup(false); setJustSaved(true);
+      if (edit) drafts.delete(editDraftKey(chosen));
+      setText(""); setChoice(undefined); setOwnOpen(false); setEditing(null); setEditTextState(""); setFollowup(false); setJustSaved(true);
     } catch {
       setFailed({ target, responseId: response.responseId });
     } finally { setSaving(false); }
@@ -328,6 +343,16 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const recommended = typeof card.payload?.recommend === "string" ? card.payload.recommend : undefined;
   function choose(id: string, label: string, immediate = false) {
     if (locked || saving || countdown.pending) return;
+    const edit = choiceEdit(card, id);
+    if (edit === null) return;
+    if (edit) {
+      // The text box opens in the option's place, with the draft (or what was typed before); nothing is sent yet.
+      setOwnOpen(false);
+      setEditing({ choiceId: id, label });
+      setEditTextState(drafts.get(editDraftKey(id)) ?? edit.prefill);
+      return;
+    }
+    setEditing(null);
     setChoice(id);
     if (immediate) {
       if (!setupChoice) wait?.begin();
@@ -340,6 +365,12 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     if (locked || saving || countdown.pending || !text.trim()) return;
     setChoice(OWN_OPTION.id);
     countdown.start(NOT_SENT_COPY.yourAnswer, () => void save(OWN_OPTION.id));
+  }
+  function sendEdit() {
+    const edit = editing ? choiceEdit(card, editing.choiceId) : undefined;
+    if (!editing || !edit || locked || saving || countdown.pending || editedTextProblem(editText, edit)) return;
+    setChoice(editing.choiceId);
+    countdown.start(editing.label, () => void save(editing.choiceId));
   }
   function undo() { countdown.undo(); setChoice(undefined); }
   const keyboardPickRef = useRef<(index: number, immediate: boolean) => boolean>(() => false);
@@ -366,9 +397,14 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     {timingLine && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
     {asking && followup && <p className="text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {entry.source.label} already did.</p>}
-    {asking && <AnswerOptions options={card.choices ?? []} suggested={recommended} pending={countdown.pending && choice ? { choiceId: choice, seconds: countdown.pending.seconds } : null}
+    {asking && <AnswerOptions options={(card.choices ?? []).map((option) => choiceEdit(card, option.id) ? { ...option, editable: true } : option)} suggested={recommended}
+      {...(editing && choiceEdit(card, editing.choiceId) ? { editor: { choiceId: editing.choiceId, box: <EditAnswerBox label={editing.label} text={editText} maxLength={choiceEdit(card, editing.choiceId)!.maxLength}
+        {...(choiceEdit(card, editing.choiceId)!.placeholder ? { placeholder: choiceEdit(card, editing.choiceId)!.placeholder } : {})}
+        disabled={locked || !!countdown.pending || saving} onText={(value) => { setEditText(editing.choiceId, value); pendingResponse.current = null; }} onSend={sendEdit}
+        onCancel={() => { drafts.delete(editDraftKey(editing.choiceId)); setEditing(null); setEditTextState(""); pendingResponse.current = null; }}
+        state={choice === editing.choiceId ? (saving ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void save(editing.choiceId)} /> } } : {})} pending={countdown.pending && choice ? { choiceId: choice, seconds: countdown.pending.seconds } : null}
       saving={saving ? choice : undefined} chosen={failed ? choice : undefined} disabled={locked} onChoose={(id, label) => choose(id, label)} onUndo={undo} onSendNow={countdown.flush}
-      own={setupChoice ? undefined : { open: ownOpen, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={locked || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
+      own={setupChoice ? undefined : { open: ownOpen, onOpen: (open) => { if (open) setEditing(null); setOwnOpen(open); }, box: <OwnAnswerBox text={text} disabled={locked || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
         state={choice === OWN_OPTION.id ? (saving ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void save(OWN_OPTION.id)} /> }} />}
     {thread}
     {failed ? <AnswerFailedLine held={!!source.holdsAnswer?.(failed.target, failed.responseId)} /> : error && <ErrorLine>{error}</ErrorLine>}
@@ -422,6 +458,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     if (!feedShown) return;
     LazyPostPage.preload().catch(() => {});
     LazyBriefSheet.preload().catch(() => {});
+    LazyBatchApprove.preload().catch(() => {});
   }, [feedShown]);
   // The Feed is one stream (Needs you, Updates, Pending, History); the island over it is its map. `section` is the one
   // under the pinned row: a tap on the island scrolls to a section, and scrolling moves it. Snoozed, priority and order
@@ -429,6 +466,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const [section, setSection] = useState<StreamSection>("needs");
   const [snoozedOnly, setSnoozedOnly] = useState(false);
   const [expiredOnly, setExpiredOnly] = useState(false);
+  // Approve several (BatchApprove.tsx): open under the Needs you heading.
+  const [batchOpen, setBatchOpen] = useState(false);
+  const batchButton = useRef<HTMLButtonElement>(null);
+  const needsHeading = useRef<HTMLHeadingElement>(null);
   const [priorityMax, setPriorityMax] = useState("");
   const [sortBy, setSortByState] = useState<FeedSortBy>(readFeedSort);
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
@@ -783,6 +824,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const expired = (entry: HomeFeedEntry) => {
     const at = timingOf(entry).expiresAt;
     if (at && Date.parse(at) <= clock) return true;
+    if (!isTypedPayload(entry) && resolutionOf(entry.state.card)?.state === "expired") return true;
     const context = contextFor(entry);
     if (context?.projection.attention === "expired") return true;
     const record = context?.record as { status?: unknown } | undefined;
@@ -794,6 +836,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
    */
   const closureOf = (entry: HomeFeedEntry) => ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
     ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" as const : undefined);
+  /** A plain card its agent resolved or superseded (`payload.resolution`, cardLifecycle.ts): over, with the agent's reason. */
+  const resolvedOf = (entry: HomeFeedEntry) => {
+    if (isTypedPayload(entry)) return undefined;
+    const resolution = resolutionOf(entry.state.card);
+    return resolution && resolution.state !== "expired" ? resolution : undefined;
+  };
   const all = useMemo(
     () => [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()],
     [snapshot],
@@ -812,6 +860,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const isExpired = (entry: HomeFeedEntry) => {
       const at = cardTiming(entry, contextFor(entry)).expiresAt;
       if (at && Date.parse(at) <= clock) return true;
+      if (!isTypedPayload(entry) && resolutionOf(entry.state.card)?.state === "expired") return true;
       const context = contextFor(entry);
       if (context?.projection.attention === "expired") return true;
       const record = context?.record as { status?: unknown } | undefined;
@@ -855,7 +904,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   }, [snapshot, clock, contextFor, active]);
   const matchesFilters = (entry: HomeFeedEntry) => (!agent || entry.source.sourceId === agent) && (!kind || kindOf(entry) === kind) && (!taskType || parseCardType(entry.state.card.payload?.type) === taskType) && (!project || projectOf(entry) === project)
     && (!priorityMax || (timingOf(entry).priority ?? 9) <= Number(priorityMax));
-  const attention = (entry: HomeFeedEntry) => needsAttention(entry, clock, contextFor(entry)?.projection) && !answeredIn(entry) && !closureOf(entry) && !expired(entry);
+  const attention = (entry: HomeFeedEntry) => needsAttention(entry, clock, contextFor(entry)?.projection) && !answeredIn(entry) && !closureOf(entry) && !expired(entry) && !resolvedOf(entry);
   const folded = (entry: HomeFeedEntry) => {
     const typed = contextFor(entry);
     if (!typed?.projection.foldedInto) return false;
@@ -869,7 +918,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const agentClosed = (entry: HomeFeedEntry) => {
     const record = contextFor(entry)?.record;
     const held = heldOutcomes.get(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]))?.outcome;
-    return !!record && isClosed(record) && held !== "closed" && held !== "refused";
+    // A plain card its agent resolved or superseded leaves the same way.
+    return ((!!record && isClosed(record)) || !!resolvedOf(entry)) && held !== "closed" && held !== "refused";
   };
   const inDone = (entry: HomeFeedEntry) => !!closureOf(entry) || agentClosed(entry) || entry.state.card.payload?.sitrepThread !== undefined || !!entry.responses?.length || !!entry.state.response || !!answeredIn(entry) || !!entry.viewEvents?.some((event) => event.kind === "snoozed") || !!entry.owner?.answers.length || !!entry.owner?.claimDecisions.length || !!entry.owner?.threads.length || !!entry.owner?.outboundNotes?.length || !!entry.owner?.heldNotes?.length || !!entry.historicalCommands?.length || !!entry.owner?.states.some((state) => state.notes?.length || state.snoozes?.length || state.doneAt || state.dismissedAt || Object.keys(state.steps).length) || snoozedNow(entry, clock);
   // A card the owner touched in this view keeps its place until its answer is saved, so an answer counting down stays
@@ -1018,6 +1068,42 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const focusing = single && shown.some((entry) => isOpen(entry) && !waits.has(lineageKey(entry)));
   /** An update the owner can acknowledge: nothing to answer, not closed yet, and drawn as a card (a post opens its own page). */
   const canAcknowledge = (entry: HomeFeedEntry, retained = false) => !retained && !entry.state.card.needsResponse && !closureOf(entry) && !labPageOf(entry) && !(isTypedPayload(entry) && !contextFor(entry));
+  // What Approve several can offer: cards in Needs you, shown as themselves (not kept for a newer version), waiting on
+  // nothing, and passing the risk rule (batchApprovalOf). The card's own opt-in is never enough on its own.
+  const batchable = (sections.find(([id]) => id === "needs")?.[2] ?? [])
+    .flatMap((row) => row.kind === "card" ? (row.retained || row.expiredRetained ? [] : [row.item]) : row.items)
+    .filter((entry) => attention(entry) && !answeredIn(entry) && !entry.state.response && !isSetupChoice(entry) && !waits.has(lineageKey(entry)) && !undoBar.hidden(lineageKey(entry)) && !!batchApprovalOf(entry.state.card, clock));
+  const batchItems: BatchItem[] = batchable.map((entry) => ({ key: keyOf(entry), title: shownTitle(entry.state.card.title) || entry.state.card.title, agent: cardAuthor(entry).name, choiceLabel: optionText(batchApprovalOf(entry.state.card, clock)!.label) }));
+  /**
+   * One ordinary answer per card, each the same write as its own tap (held in the outbox until it lands), never a bulk
+   * write. A card is checked again at send time: one that changed, was answered or left Needs you is not sent.
+   */
+  async function approveBatch(keys: readonly string[]): Promise<Record<string, BatchResult>> {
+    const now = Date.now();
+    const results = await Promise.allSettled(keys.map(async (key): Promise<BatchResult> => {
+      const entry = (snapshot?.entries ?? []).find((candidate) => keyOf(candidate) === key);
+      const approval = entry && attention(entry) && !entry.state.response && !answeredIn(entry) ? batchApprovalOf(entry.state.card, now) : undefined;
+      if (!entry || !approval) return { ok: false, reason: "It changed or was answered. Open it to answer it on its own." };
+      const card = entry.state.card;
+      const response: NewFeedResponse = { responseId: crypto.randomUUID(), cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, kind: "answer", choiceId: approval.choiceId, createdAt: new Date().toISOString() };
+      try {
+        onSaved(entry, await retryAfterHide(() => source.saveResponse(entry, response, undefined, { hold: true }), () => !!source.holdsAnswer?.(entry, response.responseId)));
+        return { ok: true };
+      } catch {
+        return { ok: false, reason: source.holdsAnswer?.(entry, response.responseId) ? "It's held and goes when the connection is back." : "The connection dropped. Try again." };
+      }
+    }));
+    return Object.fromEntries(keys.map((key, index) => { const result = results[index]; return [key, result?.status === "fulfilled" ? result.value : { ok: false, reason: "The connection dropped. Try again." }]; }));
+  }
+  // Focus goes back to Approve several, or when it is gone (fewer than two cards left) to the Needs you heading, or the
+  // first card: never to the page.
+  function closeBatch() {
+    setBatchOpen(false);
+    requestAnimationFrame(() => {
+      const target = batchButton.current ?? needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button");
+      target?.focus();
+    });
+  }
   // What "Acknowledge all" at the Updates heading takes: the cards in that section whose own Acknowledge is allowed.
   const acknowledgeable = (sections.find(([id]) => id === "updates")?.[2] ?? [])
     .flatMap((row) => row.kind === "card" ? (row.retained ? [] : [row.item]) : row.items).filter((entry) => canAcknowledge(entry));
@@ -1294,7 +1380,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   /** A card's status word, or how it left the feed: dropped, acknowledged or expired. */
   function statusOf(entry: HomeFeedEntry, author: string) {
     if (isTypedPayload(entry) && !contextFor(entry)) return undefined;
-    return closureOf(entry) ?? (expired(entry) ? "Expired" : cardStatus(answeredIn(entry) ?? entry, contextFor(entry)?.projection, clock, author));
+    const resolved = resolvedOf(entry);
+    return closureOf(entry) ?? (expired(entry) ? "Expired" : resolved ? RESOLUTION_WORD[resolved.state] : cardStatus(answeredIn(entry) ?? entry, contextFor(entry)?.projection, clock, author));
   }
   /** The agent's replies on a card, and how many came after the owner last opened it. */
   function repliesOf(entry: HomeFeedEntry): Replies | undefined {
@@ -1409,11 +1496,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const priority = timing.priority;
     const closed = !!closureOf(entry);
     const isExpired = expired(entry);
+    const resolution = isTypedPayload(entry) ? undefined : resolutionOf(entry.state.card);
+    const resolved = resolvedOf(entry);
+    const waitingOn = isTypedPayload(entry) ? undefined : waitingOnOf(entry.state.card);
     // Open in place: fold it back to a row from the top right, beside its status. In Expanded every card is open, so there is nothing to fold to. Lifted over the stream, the same place holds the X.
     const collapse = lifted ? <DesktopCardClose onClick={() => closeLifted(entry)} /> : viewMode === "expanded" ? undefined : <button type="button" data-card-fold aria-expanded aria-label="Show less" onClick={() => fold(entry)} className="-my-1 flex size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:my-0 fine:size-9"><ChevronRightIcon aria-hidden className="size-4 -rotate-90" /></button>;
     const wake = !isExpired && snoozedNow(entry, clock) ? <button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button> : undefined;
     const status = statusOf(entry, author.name);
-    const options = retained || isExpired || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
+    const options = retained || isExpired || resolved || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
     // Any touch or focus inside an open card engages it, in every view: a card being answered stays bound to its exact
     // issuance (retained in place when a changed revision arrives mid-countdown, so the countdown is refused, never
     // written to the old identity).
@@ -1427,7 +1517,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
       {!retained && isExpired && <p role="status" className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground">
         <span>This card expired.</span>
+        {resolution?.state === "expired" && resolution.reason !== RESOLUTION_WORD.expired && <span>{resolution.reason}</span>}
         {timing.expiresAt && <span>Expired · {shortTime(timing.expiresAt, clock)}</span>}
+      </p>}
+      {/* Resolved or superseded by its agent: the reason, as plain text, and the item it waited on. */}
+      {!retained && !isExpired && resolved && <p role="status" className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground">
+        <span><b className="font-semibold text-foreground">{RESOLUTION_WORD[resolved.state]}.</b> {resolved.reason !== RESOLUTION_WORD[resolved.state] ? resolved.reason : `${author.name} says this no longer needs you.`}</span>
+        {resolved.url && <FeedLink href={resolved.url} className="inline-flex min-h-11 items-center underline underline-offset-[3px]">{waitingOn && resolved.url === waitingOn.url ? waitingOn.label : "Details"}</FeedLink>}
+        {resolved.at && <span>· {shortTime(resolved.at, clock)}</span>}
+      </p>}
+      {!retained && !isExpired && !resolved && waitingOn && <p className="mt-3 flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted-foreground">
+        <span>Waiting on</span>
+        <FeedLink href={waitingOn.url} className="inline-flex min-h-11 items-center underline underline-offset-[3px]">{waitingOn.label}</FeedLink>
+        <span>· closes itself once it is {waitingOn.resolveOn.join(" or ")}</span>
       </p>}
       {!retained && held?.outcome === "sent" && <p role="status" className="mt-3 text-[13px] text-muted-foreground">{HELD_ANSWER_COPY.sent}</p>}
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
@@ -1446,7 +1548,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
               <CardFacts entry={entry} reference={reference} {...(priority !== undefined ? { priority } : {})} />
             </CardDetails></div></>
           : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
-            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} reference={reference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})}
+            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} reference={reference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
@@ -1755,7 +1857,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {id === "updates" && !!acknowledgeable.length && <div className="sticky top-[55px] z-[6] h-0">
         <button type="button" aria-label={acknowledgeAllLabel(acknowledgeable.length)} onClick={() => acknowledgeAll(acknowledgeable)} className="absolute -top-1.5 right-1 inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:top-0">{ACKNOWLEDGE_ALL}</button>
       </div>}
-      {heading && <h2 className={id === "updates" && acknowledgeable.length ? `${STREAM_HEADING_CLASS} !justify-start gap-2` : STREAM_HEADING_CLASS}><span>{heading}</span><span className="tabular-nums">{countOf(list)}</span></h2>}
+      {id === "needs" && batchItems.length >= 2 && !batchOpen && <div className="sticky top-[55px] z-[6] h-0">
+        <button ref={batchButton} type="button" aria-label={approveSeveralLabel(batchItems.length)} aria-expanded={false} onClick={() => setBatchOpen(true)} className="absolute -top-1.5 right-1 inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:top-0">{APPROVE_SEVERAL}</button>
+      </div>}
+      {heading && <h2 ref={id === "needs" ? needsHeading : undefined} tabIndex={id === "needs" ? -1 : undefined} className={(id === "updates" && acknowledgeable.length) || (id === "needs" && batchItems.length >= 2) ? `${STREAM_HEADING_CLASS} !justify-start gap-2 focus:outline-none` : `${STREAM_HEADING_CLASS} focus:outline-none`}><span>{heading}</span><span className="tabular-nums">{countOf(list)}</span></h2>}
+      {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
       {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
     </section>;
   };
