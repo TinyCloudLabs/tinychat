@@ -16,6 +16,28 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.13
+
+### Patch Changes
+
+- 549c96b: Recordings and imported meetings can show which Google Calendar event they belong to. Link Google Calendar is its own read-only connection, separate from Calendar autojoin and from the Google Meet connector: it never joins a meeting, sends a notetaker or changes your calendar, and its token stays in your space. A note links to one event when both share a meeting code, or when it clearly overlaps one event in time; otherwise the note asks "Which meeting was this?" and you pick, or choose None of these. Every link can be changed or removed from the note. The event's guests are kept on the note as invited people, apart from the names seen in the call and the names you gave: they can be offered as a suggestion ("Invited to this meeting") and as spelling help for suggested speaker names, and nothing is renamed until you choose Use. No guest's email address is read or stored.
+
+  Unlinking stops the calendar reads at once and deletes the token. Google access itself is removed only when no other TinyCloud One Google feature uses it; the same now holds when you disconnect Google Meet while your calendar is linked.
+
+  This is behind a build flag (`VITE_CALENDAR_LINKING`) that is off in production, so released builds do not change yet.
+
+- a517dbb: Drive replaces Explorer in One Apps. explorer.tinycloud.xyz now serves Drive (TinyDrive): your TinyCloud as drives, folders and files. One frames it there and hands it one drive at a time, when you open it: the data your apps keep, the files in your own space (to read and add files), or what your agents keep. Drive gets no delete, no SQL, no secrets and not the list of your grants. The phone app does not frame Drive yet: its tile opens Drive's own page. The phone app's Explorer step-up ceiling is removed (OpenKey's pinned copy keeps it until OpenKey updates its pin).
+- 1c89dbb: Fix iOS Record a Voice Note shortcut failing from the Action Button with an unknown error by broadening background-to-foreground retry, guarding optional audio session hints, ensuring Live Activity setup, and surfacing readable shortcut errors.
+- 549c96b: Voice notes can suggest who is speaking. Beside a speaker such as "Them 2" the note offers a name ("Alice Chen?") with the words of the transcript it rests on; Use makes it that speaker's name and can be undone, Dismiss removes the suggestion, and with several suggestions Use all takes them together. Nothing is renamed until you choose Use. Suggestions are made for notes transcribed by Private or Powerful, never for on-device or pasted transcripts, from the transcript and the names already in your meetings. A new setting, Suggest speaker names, turns the automatic suggestions off; a note's transcript menu then still has Suggest names.
+
+  This is behind a build flag (`VITE_SPEAKER_NAME_SUGGESTIONS`) that is off in production, so released builds do not change yet.
+
+- 549c96b: Powerful transcripts of Mac recordings tell apart the people on the other side of a call. A call with several remote speakers shows them as Them 1, Them 2 and so on in place of one "Them"; your own side stays "Me", and a call with one other person still reads "Me" and "Them". Recordings made with Identify speakers off are unchanged.
+
+  A recording on Powerful keeps Identify speakers when Private transcription is unreachable or cannot tell speakers apart; before, that switched it off for every engine.
+
+  When a note is transcribed again by another engine, or its new transcript has a different set of speakers, a name given to one of several speakers ("Them 2", or "Speaker 2" in a one-channel note) comes off, because that label may now be another person. Names for "Me" and "Them" stay, and the names taken off are kept with the note.
+
 ## 0.23.13-beta.2
 
 ### Patch Changes
