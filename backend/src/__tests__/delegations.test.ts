@@ -196,7 +196,7 @@ describe("signed transcript-writer delegation acceptance", () => {
     for (const { body, error } of [
       { body: {}, error: "invalid_body" },
       { body: { ...grant, serialized: "x".repeat(64 * 1024 + 1) }, error: "bundle_too_large" },
-      { body: { ...grant, siwe: "x".repeat(16 * 1024 + 1) }, error: "bundle_too_large" },
+      { body: { ...grant, siwe: "x".repeat(32 * 1024 + 1) }, error: "bundle_too_large" },
       { body: { ...grant, signature: "x".repeat(1025) }, error: "bundle_too_large" },
     ]) {
       const fixture = appFor(grant);
@@ -207,6 +207,17 @@ describe("signed transcript-writer delegation acceptance", () => {
       });
       expect(fixture.calls).toEqual({ cid: 0, activate: [], store: 0 });
     }
+  });
+
+  it("passes the size gate with a sign-in message of exactly 32 KiB and a bundle of that size is stopped only by verification", async () => {
+    const grant = await makeSignedTranscriptGrant();
+    const fixture = appFor(grant);
+    await withServer(fixture.app, async (base) => {
+      const response = await post(base, { ...grant, siwe: "x".repeat(32 * 1024) });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).not.toBe("bundle_too_large");
+    });
+    expect(fixture.calls.store).toBe(0);
   });
 
   for (const { scenario, eligibility } of [
