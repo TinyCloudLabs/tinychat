@@ -1,5 +1,17 @@
 # @tinychat/backend
 
+## 0.14.17
+
+### Patch Changes
+
+- 549c96b: The Google OAuth routes accept a third purpose, `calendar-link`: a browser-held, read-only Calendar grant (`calendar.events.owned.readonly` and `openid`) for linking recordings to calendar events. The server keeps no token for it and it never changes Calendar autojoin. Revoking a `calendar-link` token asks Google to revoke only when no other feature holds the same Google grant; disconnecting Google Meet or Calendar autojoin skips the upstream revoke while the browser reports that calendar linking is still connected.
+- 549c96b: The chat route accepts one more model, `moonshotai/kimi-k3.1-pro`, for background calls only: a request has to set both an output limit and a reasoning setting, and the model then runs at low reasoning effort. It is not offered for conversations, does not appear in the model list, and the agent chat route refuses it.
+- 549c96b: Powerful transcripts of Mac recordings tell apart the people on the other side of a call. A call with several remote speakers shows them as Them 1, Them 2 and so on in place of one "Them"; your own side stays "Me", and a call with one other person still reads "Me" and "Them". Recordings made with Identify speakers off are unchanged.
+
+  A recording on Powerful keeps Identify speakers when Private transcription is unreachable or cannot tell speakers apart; before, that switched it off for every engine.
+
+  When a note is transcribed again by another engine, or its new transcript has a different set of speakers, a name given to one of several speakers ("Them 2", or "Speaker 2" in a one-channel note) comes off, because that label may now be another person. Names for "Me" and "Them" stay, and the names taken off are kept with the note.
+
 ## 0.14.17-beta.0
 
 ### Patch Changes
