@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.14.18
+
+### Patch Changes
+
+- 63ff603: Upgrade Debian `openssl`, `libssl3t64`, and `openssl-provider-legacy` in `backend/Dockerfile` to resolve `CVE-2026-107494` and `CVE-2026-124709`.
+
 ## 0.14.18-beta.0
 
 ### Patch Changes
