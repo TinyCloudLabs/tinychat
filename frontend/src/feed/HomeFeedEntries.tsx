@@ -197,8 +197,19 @@ function ResponseStatus({ entry, focusOnMount }: { entry: HomeFeedEntry; focusOn
   </AnsweredPanel>;
 }
 
+function hasBlockingOverlay(): boolean {
+  for (const node of document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [data-recorder-sheet]')) {
+    if (node.hidden || node.hasAttribute("inert") || node.getAttribute("aria-hidden") === "true" || node.getAttribute("data-state") === "closed") continue;
+    if (node.closest('[inert], [hidden], [aria-hidden="true"]')) continue;
+    // DesktopCard's own dialog keeps 1-4/u/a active while it is the top layer; any layer above it blocks.
+    if (node.closest("[data-desktop-card-dim]")) continue;
+    return true;
+  }
+  return false;
+}
+
 /** The card's facts and history, in Details. */
-function CardFacts({ entry, reference, priority }: { entry: HomeFeedEntry; reference: ReactNode; priority?: number }) {
+function CardFacts({ entry, reference, cardId, priority }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number }) {
   const agent = entry.state.card.payload?.agent;
   const job = agent && typeof agent === "object" && typeof (agent as Record<string, unknown>).job === "string" ? (agent as Record<string, string>).job : undefined;
   const rows: [string, ReactNode][] = [
@@ -208,6 +219,7 @@ function CardFacts({ entry, reference, priority }: { entry: HomeFeedEntry; refer
     ...(job ? [["Working on", job] as [string, ReactNode]] : []),
     ...(projectOf(entry) ? [["Project", projectOf(entry)] as [string, ReactNode]] : []),
     ["Reference", reference],
+    ...(cardId ? [["Card ID", <code className="block truncate select-all text-xs">{cardId}</code>] as [string, ReactNode]] : []),
     // P0 and P1 show on the card itself; every level shows here.
     ...(priority !== undefined ? [["Priority", `P${priority}`] as [string, ReactNode]] : []),
   ];
@@ -1402,7 +1414,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const context = contextFor(entry);
     const unsupported = isTypedPayload(entry) && !context;
     const author = cardAuthor(entry, context?.record);
-    const reference = <Reference title={homeFeedKey(entry)}>{humanFeedReference(entry, entries)}</Reference>;
+    const refText = humanFeedReference(entry, entries);
+    const plainReference = <code aria-label="Card reference" title={homeFeedKey(entry)} className="block truncate select-all text-xs">{refText}</code>;
+    const typedReference = context && refText !== context.record.id ? <Reference title={homeFeedKey(entry)}>{refText}</Reference> : undefined;
     const brief = briefOf(entry.state.card.payload);
     const post = postOf(entry);
     const timing = timingOf(entry);
@@ -1418,10 +1432,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     // issuance (retained in place when a changed revision arrives mid-countdown, so the countdown is refused, never
     // written to the old identity).
     return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={cardView(entry, context)} sample={false} readBody={source.readBody} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
-      {...(unsupported ? {} : { onAuthor: () => { leaveView(); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
+      {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
       {...(post ? { post } : {})}
       {...(options > 0 ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
-      {...(status ? { status } : {})} collapse={collapse} inline>
+      {...(status ? { status } : {})} collapse={collapse} inline stickyHeader={lifted}>
       {retained && <div role={refusedLabel ? "alert" : "status"} className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{refusedLabel
         ? <SeenAfterUndo onSeen={seenUnsent}><NotSent label={refusedLabel} changed={refused.has(key) || unsent?.outcome !== "closed"} {...wordsOf(refusedLabel)} /></SeenAfterUndo>
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
@@ -1436,17 +1450,17 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {brief && <BriefButton brief={brief} className="mt-3" />}
       <ReportLink entry={entry} />
       {context
-        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={reference}
+        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
           onRefused={onRefused} onSaved={onSaved} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
           onNavigate={(next) => openCard(next)}
           {...(!isExpired && attention(entry) && !retained ? { close: { kind: "drop" as const, onTap: () => closeCard(entry, "drop") } } : !isExpired && canAcknowledge(entry, retained) ? { close: { kind: "acknowledge" as const, onTap: () => closeCard(entry, "acknowledge") } } : {})} {...(wake ? { extra: wake } : {})} />
         : unsupported
           ? <><p role="status" className="mt-3.5 text-sm text-muted-foreground">Open Details to see this card's content, exactly as {author.name} sent it.</p>
             <div className="mt-3 border-t border-border pt-2"><CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source}>
-              <CardFacts entry={entry} reference={reference} {...(priority !== undefined ? { priority } : {})} />
+              <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} />
             </CardDetails></div></>
           : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
-            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} reference={reference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})}
+            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} reference={plainReference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
@@ -1466,7 +1480,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     // "See N options" is a second opener of the same card (the mock's): it opens the card in place, as tapping the post does.
     const options = page || openHere || viewMode === "expanded" ? 0 : optionCountOf(entry);
     const kbFocused = focusedKey === keyOf(entry);
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-4${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxed ? ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}` : ""}`}>
+    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxed ? ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}` : ""}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -1590,7 +1604,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   ];
   const keyboardRef = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   keyboardRef.current = (event: globalThis.KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || hasDisallowedModifier(event) || isEditableTarget(event.target)) return;
+    if (event.defaultPrevented || event.isComposing || hasDisallowedModifier(event) || isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
+    if (!mainRef.current || mainRef.current.closest('[inert], [aria-hidden="true"], [hidden]')) return;
+    if (hasBlockingOverlay()) return;
     if (agentPage !== null || pageOpen || panel !== null) return;
 
     const latestFlushableWait = () => {
@@ -1675,7 +1691,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       setFocusedKey(nextRow.dataset.cardKey);
       const opener = nextRow.querySelector<HTMLElement>("button[data-card-row], button[aria-haspopup='dialog'], button:not([disabled])");
       opener?.focus({ preventScroll: true });
-      opener?.scrollIntoView?.({ block: "nearest" });
+      nextRow.scrollIntoView?.({ block: "nearest" });
+      if (root.clientHeight > 0) {
+        const offset = topInScroller(nextRow, root) - root.scrollTop;
+        if (offset < STREAM_COVER_PX) root.scrollTo({ top: Math.max(0, root.scrollTop + offset - STREAM_COVER_PX - 8) });
+      }
       return;
     }
 
@@ -1770,14 +1790,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="min-w-0 flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
             {!bare && pillAgents.length > 0 && <AgentsPill agents={pillAgents} unread={unreadReplies} open={agentPage !== null}
-              onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setAgentPage("list"); }} />}
+              onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setPanel(null); setAgentPage("list"); }} />}
           </div>
           <p className="mt-0.5 text-sm leading-[1.45] text-muted-foreground">{snapshot && !bare
             ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
             : "Updates and decisions from your agents."}</p>
         </header>
         {/* Sort and Filter open popovers over the cards, so the list never moves under them. */}
-        {!bare && <div ref={toolbarRef} data-float-keep data-float-pin className="relative mt-3.5 flex min-w-0 items-center gap-1.5" onKeyDown={(event) => {
+        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className="relative mt-3.5 flex min-w-0 items-center gap-1.5" onKeyDown={(event) => {
           if (event.key !== "Escape" || !panel) return;
           event.preventDefault();
           const activePanel = panel;

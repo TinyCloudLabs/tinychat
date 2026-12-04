@@ -88,3 +88,26 @@ test("a mailto link stays a plain link", async () => {
   expect((await click(link)).defaultPrevented).toBe(false);
   expect(sheet()).toBeNull();
 });
+
+test("marks the iframe container data-vaul-no-drag and shows a slow-frame hint after 8 seconds if load has not fired", async () => {
+  const link = await mount("https://example.org/slow-report");
+  const originalSetTimeout = window.setTimeout;
+  let slowCallback: (() => void) | undefined;
+  window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+    if (ms === 8_000 && typeof fn === "function") {
+      slowCallback = () => (fn as () => void)();
+    }
+    return originalSetTimeout(fn, ms, ...args);
+  }) as typeof window.setTimeout;
+  try {
+    await click(link);
+    const frameWrap = sheet()!.querySelector("iframe")!.parentElement!;
+    expect(frameWrap.hasAttribute("data-vaul-no-drag")).toBe(true);
+    expect(sheet()!.textContent).not.toContain("Taking longer than expected.");
+    expect(slowCallback).toBeDefined();
+    await act(async () => { slowCallback?.(); });
+    expect(sheet()!.textContent).toContain("Taking longer than expected.");
+  } finally {
+    window.setTimeout = originalSetTimeout;
+  }
+});

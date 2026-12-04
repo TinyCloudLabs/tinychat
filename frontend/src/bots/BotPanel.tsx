@@ -36,7 +36,7 @@ export interface BotPanelProps {
 export function BotPanel({ bot, activity, awake, onClose, onEdit, onDelete, mainSettings }: BotPanelProps) {
   const newestFirst = [...activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return (
-    <div data-bot-panel={bot.key} className="flex flex-col gap-6 px-5 pb-6 pt-4">
+    <div data-bot-panel={bot.key} className="flex min-w-0 flex-col gap-6 px-5 pb-6 pt-4">
       {onClose ? (
         <button
           type="button"

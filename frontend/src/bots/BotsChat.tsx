@@ -17,7 +17,7 @@ import { MAIN_BOT_OLD_NAME } from "./botsStrings";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import type { HistoryNotice } from "./historyNotice";
 import type { EarlierHistoryMove } from "./earlierHistory";
-import { mainBotBridgeStore, takePendingMainSend } from "./mainBotBridge";
+import { mainBotBridgeStore, takePendingMainDraft, takePendingMainSend } from "./mainBotBridge";
 import { newMainChat } from "./mainNewChat";
 import { listTelegramChats } from "./telegramChatReadAccess";
 import { ensureDefaultTrustBotReads, ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, setReadAreas, signReadGrant } from "./trustbotReadGrant";
@@ -119,6 +119,8 @@ function MainBridgeSync({ account, chats, asks, onTurnFinished }: { account: str
       working,
       asks,
       sendMain: (text: string) => void chats.send("main", text),
+      getDraft: () => chats.draft("main"),
+      setDraft: (text: string) => chats.setDraft("main", text),
     });
   }, [account, working, asks, chats]);
   useEffect(() => () => {
@@ -158,11 +160,16 @@ export function BotsChat<Bot extends ControllerBot>({
   useEffect(() => { onChats?.(chats); }, [chats, onChats]);
   useEffect(() => () => onChats?.(null), [onChats]);
 
-  // Flush any message submitted from Feed's AskBox while BotsSurface was loading.
+  // Flush any message or unsent draft from Feed's AskBox while BotsSurface was loading.
   useEffect(() => {
     if (!chats || !account) return;
+    const queuedDraft = takePendingMainDraft(account);
+    if (queuedDraft !== null && !chats.draft("main")) chats.setDraft("main", queuedDraft);
     const queued = takePendingMainSend(account);
-    if (queued) void chats.send("main", queued);
+    if (queued) {
+      chats.setDraft("main", "");
+      void chats.send("main", queued);
+    }
   }, [chats, account]);
 
   const bots = viewableBots(controller);
