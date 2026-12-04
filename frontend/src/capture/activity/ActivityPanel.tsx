@@ -83,7 +83,7 @@ export function ActivityPanel(props: { items: readonly LibraryItem[]; views: Rea
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[27.5rem] flex-col bg-background shadow-xl focus:outline-none" data-testid="activity-panel">
+        <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[27.5rem] flex-col bg-background pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] shadow-xl focus:outline-none sm:pl-0" data-testid="activity-panel">
           <header className="flex items-center justify-between border-b border-border px-4 py-3">
             <div><Dialog.Title className="text-headline">Activity</Dialog.Title><Dialog.Description className="text-callout text-muted-foreground">{running} running · {retrying} retrying · {waiting} waiting{attention > 0 ? ` · ${attention} need attention` : ""}</Dialog.Description></div>
             <Dialog.Close className="flex size-11 min-w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Close Activity"><XIcon aria-hidden="true" className="size-5" /></Dialog.Close>

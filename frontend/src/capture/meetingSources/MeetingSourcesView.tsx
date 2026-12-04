@@ -71,6 +71,23 @@ export function MeetingSourcesWindow({
   );
 }
 
+/** Inline Meeting sources body for the Connectors app screen (AppBar already supplies the heading). */
+export function MeetingSourcesPanel({ children }: { children: ReactNode }) {
+  const theme = useSoftTheme();
+  return (
+    <div
+      className={`soft-skin ${theme} ms-inline`}
+      data-layout="desktop"
+      data-testid="meeting-sources-inline"
+    >
+      <p className="ms-sub ms-inline-sub">
+        Bring meeting notes into your private space. <HowItWorks />
+      </p>
+      <div className="ms-inline-body">{children}</div>
+    </div>
+  );
+}
+
 export interface GmeetNoticesProps {
   /** One line of what the running sync is doing (any run, including one this window did not start). */
   liveLine: string | null;
@@ -377,17 +394,25 @@ export function Switch({
   onToggle: () => void;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      className="ms-switch"
-      aria-checked={checked}
-      aria-label={label}
-      aria-disabled={disabled}
-      onClick={() => {
-        if (!disabled) onToggle();
+    <span
+      className="ms-switch-hit"
+      data-hit-area=""
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !disabled) onToggle();
       }}
-    />
+    >
+      <button
+        type="button"
+        role="switch"
+        className="ms-switch"
+        aria-checked={checked}
+        aria-label={label}
+        aria-disabled={disabled}
+        onClick={() => {
+          if (!disabled) onToggle();
+        }}
+      />
+    </span>
   );
 }
 

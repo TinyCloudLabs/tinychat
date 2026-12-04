@@ -16,8 +16,8 @@ import { PinToast, usePinToast } from "./PinToast";
 import { openSeparately, pinApp, unpinApp } from "./strings";
 
 const BUTTON =
-  "tap-transparent grid h-10 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-const ICON_BUTTON = `${BUTTON} w-10`;
+  "tap-transparent inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-10 fine:min-w-10";
+const ICON_BUTTON = `${BUTTON} w-11 fine:w-10`;
 
 export interface AppBarProps {
   name: string;
@@ -51,7 +51,7 @@ export function AppBar({ name, glyph, accountDid, pin, url }: AppBarProps) {
             else addPin(pin);
             showMessage(pinned ? appUnpinnedToast(name) : appPinnedToast(name));
           }}
-          className={cn(BUTTON, "flex gap-1.5 px-2.5 text-label font-medium", pinned && "text-foreground")}
+          className={cn(BUTTON, "gap-1.5 px-2.5 text-label font-medium", pinned && "text-foreground")}
         >
           <PinIcon aria-hidden className={cn("size-[18px]", pinned && "fill-current")} />
           <span aria-hidden>{pinned ? APPS_UNPIN : APPS_PIN}</span>
