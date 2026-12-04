@@ -16,6 +16,16 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.14-beta.1
+
+### Patch Changes
+
+- 90cb30f: External links and unframed apps in the Mac desktop app now open directly in your default browser on both plain click and Cmd-click, including billing links, Feed links, and One Apps tiles. On the web, passkey and account links open in a browser tab rather than the Feed link sheet, and subdomain framing checks cover Tailscale (`ts.net`) and common workspace hosts.
+
+  Embedded One Apps screens now show a non-blocking loading state while an app starts, an offline notice when your connection drops, and an option to open the app in its own tab if loading takes longer than eight seconds.
+
+  Desktop update checks now read the repository's recent releases list rather than `/releases/latest`, so stable update checks still find the highest SemVer `exo-desktop@...` release when backend or frontend tags were published more recently.
+
 ## 0.23.14-beta.0
 
 ### Patch Changes
