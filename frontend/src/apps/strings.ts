@@ -164,10 +164,17 @@ export const unpinApp = (app: string) => `Unpin ${app}`;
 
 /**
  * An app One can't frame here: its screen's heading and button. `phone`: the iOS and Android apps, which open the page
- * in an in-app browser view (feed/inAppLink.ts), not a tab.
+ * in an in-app browser view (feed/inAppLink.ts), not a tab. `desktop`: the Mac app, which opens the system browser.
  */
-export const opensSeparatelyTitle = (app: string, phone: boolean) => (phone ? `${app} opens in a browser window` : `${app} opens in its own tab`);
-export const openSeparately = (app: string, phone: boolean) => (phone ? `Open ${app}` : "Open in new tab");
+export const opensSeparatelyTitle = (app: string, phone: boolean, desktop = false) =>
+  phone ? `${app} opens in a browser window` : desktop ? `${app} opens in your browser` : `${app} opens in its own tab`;
+export const openSeparately = (app: string, phone: boolean, desktop = false) =>
+  phone ? `Open ${app}` : desktop ? `Open ${app} in browser` : "Open in new tab";
+
+export const loadingApp = (app: string) => `Loading ${app}…`;
+export const frameOffline = (app: string) => `You're offline. ${app} needs an internet connection to load.`;
+export const frameSlowHint = (app: string) => `${app} is taking longer than usual to load.`;
+export const openAppInNewTab = (app: string) => `Open ${app} in new tab`;
 
 /** The first navigation item's name with One Apps on: the pill's spoken label and the sidebar and rail row. Tests import it, never the word. */
 export const MAIN_TAB_LABEL = "Home";
