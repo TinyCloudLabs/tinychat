@@ -26,6 +26,7 @@
 
 import { getAddress } from "viem";
 import type { Manifest } from "@tinycloud/web-sdk";
+import { calendarLinkingEnabled } from "../calendarLink/calendarLinkFeature";
 import { LEGACY_KEYS_APPROVAL_DESCRIPTION } from "../homeStrings";
 
 /** A permission entry this app asks the SDK for on the owner's encryption network. */
@@ -82,6 +83,11 @@ export const CONNECTOR_SECRET_KEYS: readonly { keyPath: string; description: str
   { keyPath: "secrets/scoped/google-meet/refresh_token", description: "Keep your Google sign-in for Google Meet encrypted." },
 ];
 
+const CALENDAR_LINK_SECRET_KEY = {
+  keyPath: "secrets/scoped/google-calendar-link/refresh_token",
+  description: "Keep your Google Calendar sign-in encrypted.",
+} as const;
+
 /** What the approval for a new account's first connector key says (TC-4243). */
 export const CONNECTOR_NETWORK_SETUP_DESCRIPTION = "Set up encryption for your connector keys. It can't read anything.";
 
@@ -113,9 +119,11 @@ export function connectorNetworkSetupPermission(
 export function connectorKeyDecryptGrants(
   address: string,
   chainId = 1,
+  includeCalendarLink = calendarLinkingEnabled(),
 ): { service: string; path: string; actions: string[]; skipPrefix: true; description: string }[] {
   const network = encryptionNetworkId(address, chainId);
-  return CONNECTOR_SECRET_KEYS.map(({ keyPath, description }) => ({
+  const keys = includeCalendarLink ? [...CONNECTOR_SECRET_KEYS, CALENDAR_LINK_SECRET_KEY] : CONNECTOR_SECRET_KEYS;
+  return keys.map(({ keyPath, description }) => ({
     service: "tinycloud.encryption",
     path: `${network}/${keyPath}`,
     actions: ["decrypt", "key.create"],
@@ -129,9 +137,14 @@ export function connectorKeyDecryptGrants(
  * the renewal lease. Older secrets still sealed to the whole network are opened through
  * {@link legacyNetworkDecryptRequest}, in a separate short approval.
  */
-export function withConnectorKeyGrants(manifest: Manifest, address: string, chainId = 1): Manifest {
+export function withConnectorKeyGrants(
+  manifest: Manifest,
+  address: string,
+  chainId = 1,
+  includeCalendarLink = calendarLinkingEnabled(),
+): Manifest {
   const existing = manifest.permissions ?? [];
-  const added = connectorKeyDecryptGrants(address, chainId).filter(
+  const added = connectorKeyDecryptGrants(address, chainId, includeCalendarLink).filter(
     (grant) => !existing.some((entry) => entry.service === grant.service && entry.path === grant.path),
   );
   return added.length === 0 ? manifest : ({ ...manifest, permissions: [...existing, ...added] } as Manifest);
