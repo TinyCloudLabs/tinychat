@@ -1,8 +1,0 @@
-{
-  "versions": {
-    "@tinychat/backend": "0.14.18"
-  },
-  "changesets": [
-    ".changeset/pre/backend-openssl-cve.md"
-  ]
-}
