@@ -31,15 +31,15 @@ function Pill({ item, onUndo }: { item: PillItem; onUndo: (item: PillItem) => vo
     if (event.key === "Escape") { event.preventDefault(); onUndo(item); return; }
     if (event.key === "Enter" && item.onSendNow && event.target !== undo.current) { event.preventDefault(); item.onSendNow(); }
   } : undefined}
-    className="pointer-events-auto flex h-11 min-w-[15rem] max-w-[calc(100%-1.5rem)] items-center justify-between gap-2 rounded-full bg-foreground py-1 pl-4 pr-2 text-[13.5px] font-semibold text-background shadow-[0_10px_24px_-8px_rgb(0_0_0/0.5)]">
+    className="pointer-events-auto flex min-h-11 min-w-[15rem] max-w-[calc(100%-1.5rem)] items-center justify-between gap-2 rounded-full bg-foreground py-1 pl-4 pr-2 text-[13.5px] font-semibold text-background shadow-[0_10px_24px_-8px_rgb(0_0_0/0.5)]">
     <span className="flex min-w-0 items-center gap-1.5 break-words">{item.done && <CheckIcon aria-hidden className="size-4 shrink-0" />}<span className="min-w-0 truncate">{item.text}</span></span>
     {counting && <>
       <span aria-hidden>·</span>
       {item.onSendNow && <>
-        <button type="button" data-send-now="" onClick={() => item.onSendNow?.()} className="min-h-9 shrink-0 rounded-full px-2.5 text-inherit hover:bg-background/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-foreground">Send now</button>
+        <button type="button" data-send-now="" onClick={() => item.onSendNow?.()} className="min-h-11 shrink-0 rounded-full px-2.5 text-inherit hover:bg-background/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-foreground fine:min-h-8">Send now</button>
         <span aria-hidden>·</span>
       </>}
-      <button ref={undo} type="button" onClick={() => onUndo(item)} className="min-h-9 shrink-0 rounded-full bg-background/20 px-3 text-inherit hover:bg-background/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-foreground">Undo</button>
+      <button ref={undo} type="button" onClick={() => onUndo(item)} className="min-h-11 shrink-0 rounded-full bg-background/20 px-3 text-inherit hover:bg-background/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-foreground fine:min-h-8">Undo</button>
       <span aria-hidden>·</span>
       <span aria-hidden className="relative mr-1 inline-flex size-6 shrink-0 items-center justify-center text-[12px] font-semibold tabular-nums">
         <svg viewBox="0 0 24 24" className="absolute inset-0 -rotate-90"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeOpacity=".25" strokeWidth="2" />

@@ -214,7 +214,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
             onCloseAutoFocus={(event) => { event.preventDefault(); if (opener?.isConnected) opener.focus(); }}>
             {/* Motion keeps corners right while it moves only when the radius is in `style`. */}
             <m.div {...surface} style={{ borderRadius: wide ? 16 : 0 }}
-              className="pointer-events-auto relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-background text-foreground outline-none sm:h-auto sm:max-h-full sm:max-w-2xl sm:border sm:border-border sm:shadow-float">
+              className="pointer-events-auto relative flex h-[var(--tc-app-height,100dvh)] min-h-[var(--tc-app-height,100dvh)] w-full min-w-0 flex-col overflow-hidden bg-background text-foreground outline-none sm:h-auto sm:min-h-0 sm:max-h-full sm:max-w-2xl sm:border sm:border-border sm:shadow-float">
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                 <div className="mx-auto w-full min-w-0 px-3 pb-6 pt-4 sm:px-5">
                   <Dialog.Close asChild>
@@ -232,7 +232,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
                 </div>
               </div>
               {/* One send for the whole page, at the bottom where the answers are. */}
-              <div className="shrink-0 border-t border-border bg-background px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 sm:pb-3">
+              <div className="shrink-0 border-t border-border bg-background px-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 sm:pb-3">
                 <div className="mx-auto flex w-full max-w-2xl items-center gap-3">
                   {/* Once sent, where the person is: Sent, then "{agent} received it", then Done (QA, 1f17120: the
                       status at the top of the page was off-screen after sending from the bottom). */}

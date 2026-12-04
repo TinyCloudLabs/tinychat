@@ -180,7 +180,7 @@ export function BuildInfoLine({ className }: { className?: string }) {
   };
 
   const containerClass = cn(
-    "tap-transparent flex min-h-[6em] w-full select-text items-center justify-center text-center text-meta leading-snug text-muted-foreground transition-colors",
+    "tap-transparent flex min-h-[max(2.75rem,6em)] w-full select-text items-center justify-center text-center text-meta leading-snug text-muted-foreground transition-colors",
     className,
   );
   const liveAnnouncement = (
@@ -203,7 +203,7 @@ export function BuildInfoLine({ className }: { className?: string }) {
           <button
             type="button"
             onClick={() => applyUpdate()}
-            className="rounded px-1.5 py-0.5 font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded px-1.5 py-0.5 font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-0 fine:min-w-0"
           >
             Reload
           </button>
@@ -217,7 +217,7 @@ export function BuildInfoLine({ className }: { className?: string }) {
                 scheduleReset(NOTICE_RESET_MS);
               });
             }}
-            className="rounded px-1.5 py-0.5 font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded px-1.5 py-0.5 font-medium text-foreground underline underline-offset-2 hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-0 fine:min-w-0"
           >
             View release
           </button>

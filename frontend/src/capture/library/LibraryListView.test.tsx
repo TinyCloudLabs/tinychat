@@ -80,6 +80,12 @@ describe("LibraryListView", () => {
   test("the open note is the selected row", () => {
     expect(render({ selectedId: "row-2" })).toContain('aria-current="page"');
   });
+
+  test("sticky day headers clear PageHeader when pushed and stick at top-0 in the two-pane column", () => {
+    expect(render({ pushed: true })).toContain("top-[calc(3.25rem+1px)]");
+    expect(render({ pushed: false })).toContain("top-0");
+    expect(render({ pushed: false })).not.toContain("top-[calc(3.25rem+1px)]");
+  });
 });
 
 describe("the Library keeps BOTH meeting data paths", () => {

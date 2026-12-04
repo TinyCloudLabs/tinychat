@@ -256,11 +256,20 @@ export function NoteDetail(props: {
     metadata: reads.metadata?.status === "ok" ? reads.metadata.metadata : null,
   });
   const onCopy = useCallback(async (withTimestamps = false) => {
-    const pasted = item?.metadata?.capture === "pasted" && reads.metadata?.status === "ok"
-      ? reads.metadata.metadata.transcript_text : null;
+    const rowTranscriptText = reads.metadata?.status === "ok" && typeof reads.metadata.metadata.transcript_text === "string"
+      ? reads.metadata.metadata.transcript_text
+      : null;
+    const pasted = item?.metadata?.capture === "pasted" ? rowTranscriptText : null;
     const named = sentences && names ? applySpeakerNames(sentences, names) : sentences;
-    const text = typeof pasted === "string" ? applyWordFixes(pasted) : named && (withTimestamps && hasSegmentTimes(named, isPrivateCloud)
-      ? transcriptWithTimestamps(named, isPrivateCloud) : transcriptCopyText(named));
+    const text = typeof pasted === "string"
+      ? applyWordFixes(pasted)
+      : named
+        ? (withTimestamps && hasSegmentTimes(named, isPrivateCloud)
+            ? transcriptWithTimestamps(named, isPrivateCloud)
+            : transcriptCopyText(named))
+        : rowTranscriptText !== null && rowTranscriptText.trim().length > 0
+          ? applyWordFixes(rowTranscriptText.trim())
+          : null;
     if (!text) return;
     const ok = await copyText(text);
     if (!mounted.current) return;

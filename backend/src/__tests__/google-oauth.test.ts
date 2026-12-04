@@ -14,6 +14,7 @@ import {
   GOOGLE_TOKEN_ENDPOINT,
   GoogleOAuthClient,
   GoogleOAuthError,
+  googleDesktopClientSecret,
   googleMeetOAuthEnabled,
   googleOAuthConfigFromEnv,
   validDesktopRedirectUri,
@@ -581,6 +582,84 @@ describe("desktop loopback OAuth", () => {
       expect(desktop.refreshCalls).toEqual(["desktop-refresh"]);
       expect(port.refreshCalls).toEqual([]);
     } finally { await new Promise<void>((resolve) => listener.close(() => resolve())); }
+  });
+
+  test("forwards desktopClientSecret (and not the web secret) on exchange and refresh, and redacts it on errors", async () => {
+    expect(googleDesktopClientSecret({})).toBe("");
+    expect(googleDesktopClientSecret({ GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET: "  desktop-secret-value  " })).toBe("desktop-secret-value");
+
+    const desktopId = "desktop-client.apps.googleusercontent.com";
+    const desktopSecret = "desktop-secret-987654321";
+    const seen: URLSearchParams[] = [];
+    let nextResponse: () => Response = () =>
+      new Response(JSON.stringify({ access_token: "desktop-access", refresh_token: "desktop-refresh", expires_in: 3600 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === TEST_CONFIG.tokenEndpoint) {
+        seen.push(new URLSearchParams(String(init?.body ?? "")));
+        return nextResponse();
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+
+    const app = express(); app.use(express.json());
+    app.use("/oauth", createGoogleOAuthRouter({
+      oauth: port,
+      config: TEST_CONFIG,
+      appOrigin: APP_ORIGIN,
+      desktopClientId: desktopId,
+      desktopClientSecret: desktopSecret,
+    }));
+    const listener = app.listen(0);
+    await new Promise<void>((resolve) => listener.once("listening", resolve));
+    const local = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/oauth`;
+    const redirectUri = "http://127.0.0.1:49152/oauth/google";
+    try {
+      const exchanged = await realFetch(`${local}/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: "fake-code", verifier: VERIFIER, desktopRedirectUri: redirectUri }),
+      });
+      expect(exchanged.status).toBe(200);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.get("client_id")).toBe(desktopId);
+      expect(seen[0]?.get("client_secret")).toBe(desktopSecret);
+      expect(seen[0]?.get("redirect_uri")).toBe(redirectUri);
+
+      const refreshed = await realFetch(`${local}/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: "desktop-refresh", client: "desktop" }),
+      });
+      expect(refreshed.status).toBe(200);
+      expect(seen).toHaveLength(2);
+      expect(seen[1]?.get("client_id")).toBe(desktopId);
+      expect(seen[1]?.get("client_secret")).toBe(desktopSecret);
+
+      nextResponse = () =>
+        new Response(JSON.stringify({ error: "invalid_client", error_description: `bad ${desktopSecret}` }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      const failed = await realFetch(`${local}/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: "desktop-refresh", client: "desktop" }),
+      });
+      expect(failed.status).toBe(400);
+      const body = await failed.json() as { error?: string; error_description?: string };
+      expect(body.error).toBe("invalid_client");
+      expect(body.error_description).not.toContain(desktopSecret);
+      expect(body.error_description).toContain("[redacted]");
+    } finally {
+      globalThis.fetch = realFetch;
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
   });
 });
 

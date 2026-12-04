@@ -44,6 +44,7 @@ import {
   DisconnectDataChoice,
   GmeetNotices,
   MeetingSourcesEntry,
+  MeetingSourcesPanel,
   MeetingSourcesWindow,
   SourceRow,
 } from "./MeetingSourcesView";
@@ -104,14 +105,19 @@ function rowButton(id: ConnectorId, selector: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-source="${id}"] ${selector}`);
 }
 
-export function MeetingSourcesDialog({
-  open,
-  onOpenChange,
+function MeetingSourcesController({
+  active,
   tcw,
   backendUrl,
   sessionStore,
-  returnFocus,
-}: MeetingSourcesDialogProps) {
+  renderContainer,
+}: {
+  active: boolean;
+  tcw: TinyCloudWeb;
+  backendUrl: string;
+  sessionStore: SessionStore;
+  renderContainer: (children: React.ReactNode) => React.ReactNode;
+}) {
   const [connections, setConnections] = useState<Connections>({});
   const [revision, setRevision] = useState(0);
   const [manageOpen, setManageOpen] = useState<Partial<Record<ConnectorId, boolean>>>({});
@@ -159,20 +165,20 @@ export function MeetingSourcesDialog({
   );
 
   useEffect(() => {
-    if (!open) return;
-    let active = true;
+    if (!active) return;
+    let live = true;
     void (async () => {
       for (const { id, status } of visibleSources) {
         if (status !== "available") continue;
         const next = await readConnection(id);
-        if (!active) return;
+        if (!live) return;
         setConnections((old) => ({ ...old, [id]: next }));
       }
     })();
     return () => {
-      active = false;
+      live = false;
     };
-  }, [readConnection, revision, open]);
+  }, [readConnection, revision, active]);
 
   const sourceSync = useSourceSync({ tcw, backendUrl, sessionStore, onSettled: refresh });
   // The background Notes reconcile settles after the press that started it (or with no press at all).
@@ -185,7 +191,7 @@ export function MeetingSourcesDialog({
     backendUrl,
     sessionStore,
     revision,
-    enabled: open,
+    enabled: active,
   });
 
   const autojoinInfo = autojoinDetail(autojoin.status, autojoin.error);
@@ -197,158 +203,156 @@ export function MeetingSourcesDialog({
 
   return (
     <>
-      <MeetingSourcesWindow
-        open={open}
-        onOpenChange={onOpenChange}
-        returnFocus={returnFocus ?? (() => null)}
-      >
-        {visibleSources.map((d) => {
-          const read = connections[d.id] ?? { status: "loading" };
-          const lookup = read.status;
-          const connection = read.status === "ready" ? read.connection : null;
-          const connected = connection?.status === "connected";
-          const dialogOpenForSource = connectDialog?.descriptor.id === d.id && connectDialog.purpose === "browser";
-          const connecting = dialogOpenForSource && (d.id !== "granola" || granolaConnecting);
-          const syncing = sourceSync.syncingId === d.id;
-          const reconnect = !syncing && granolaKeyExpired(connection);
-          const { state, status, error } = sourceRowDisplay({
-            comingSoon: d.status === "coming-soon",
-            connection,
-            syncing,
-            connecting,
-            syncFailureLabel: d.id === "granola" ? GRANOLA_LAST_SYNC_FAILED : undefined,
-            describePersistedSyncError: d.id === "granola" ? granolaSyncErrorMessage : undefined,
-            syncError: sourceSync.error?.id === d.id ? sourceSync.error.message : null,
-            rowNote: rowNotes[d.id] ?? null,
-            // Meet's count is the saved meetings the Library shows, not the figure cached when a sync last settled.
-            ...(d.id === "google-meet" ? { itemCount: gmeetStatus.count, lastRun: gmeetStatus.lastRun } : {}),
-          });
-          const busy = sourceSync.busy?.id === d.id ? sourceSync.busy : null;
-          return (
-            <SourceRow
-              key={d.id}
-              id={d.id}
-              name={d.name}
-              description={d.description}
-              Icon={d.icon ?? PlugIcon}
-              comingSoon={d.status === "coming-soon"}
-              status={status}
-              lookup={d.status === "coming-soon" ? "ready" : lookup}
-              connected={connected}
-              busy={meetingSourceActionBusy(state)}
-              syncing={syncing}
-              syncLabel={syncProgressLabel(sourceSync.progress)}
-              joined={syncing && sourceSync.joined}
-              manageOpen={manageOpen[d.id] === true}
-              error={error}
-              onConnect={() => setConnectDialog({ descriptor: d, purpose: "browser" })}
-              onRetryLookup={() => {
-                setConnections((old) => ({ ...old, [d.id]: { status: "loading" } }));
-                void refresh(d.id);
-              }}
-              onSync={() => void sourceSync.sync(d)}
-              onFullRescan={d.id === "google-meet" ? () => void sourceSync.sync(d, "snapshot") : undefined}
-              onStop={sourceSync.stop}
-              onToggleManage={() => setManageOpen((old) => ({ ...old, [d.id]: !old[d.id] }))}
-              notices={
-                d.id === "google-meet" && connected ? (
-                  <GmeetNotices
-                    liveLine={describeGmeetLive(gmeetStatus.live)}
-                    busy={busy && {
-                      label: gmeetPressLabel(busy.mode),
-                      queued: busy.queued,
-                      onWait: sourceSync.wait,
-                      onCancel: sourceSync.cancelWait,
-                    }}
-                    interrupted={syncing ? null : gmeetStatus.interrupted}
-                    getLog={gmeetStatus.hasLog ? () => {
-                      const log = gmeetStatus.getLog();
-                      return log === null ? null : JSON.stringify(log, null, 2);
-                    } : null}
-                  />
-                ) : granolaSummariesOnly(connection) ? <GranolaSummariesNotice className="ms-note" /> : undefined
-              }
-              manage={
-                d.id === "fireflies" ? (
-                  <FirefliesManagePanel
-                    backendUrl={backendUrl}
-                    sessionStore={sessionStore}
-                    tcw={tcw}
-                    descriptor={d}
-                    connection={connection ?? null}
-                    webhooks={webhooks}
-                    meetings={meetings}
-                    importGrants={importGrants}
-                    onIngested={() => void refresh(d.id)}
-                    onFeatureDark={setFeatureDark}
-                    syncing={syncing}
-                    onDisconnect={() => requestDisconnect(d.id)}
-                  />
-                ) : (
-                  <>
-                    {d.id === "granola" && syncing && connection?.lastSyncedAt && (
-                      <div className="ms-opt">
-                        <p className="ms-opt-text">
-                          Last synced {syncedAgo(connection.lastSyncedAt)} · {meetingCount(connection.itemCount)}.
-                        </p>
-                      </div>
-                    )}
-                    {reconnect && (
-                      <div className="ms-opt">
-                        <div className="ms-opt-copy">
-                          <GranolaReconnect tcw={tcw} className="ms-link" disabled={dialogOpenForSource}
-                            onReconnect={() => setConnectDialog({ descriptor: d, purpose: "browser", startWithKey: true })} />
-                          <p className="ms-opt-text">Paste a new key and sync again.</p>
+      {renderContainer(
+        <>
+          {visibleSources.map((d) => {
+            const read = connections[d.id] ?? { status: "loading" };
+            const lookup = read.status;
+            const connection = read.status === "ready" ? read.connection : null;
+            const connected = connection?.status === "connected";
+            const dialogOpenForSource = connectDialog?.descriptor.id === d.id && connectDialog.purpose === "browser";
+            const connecting = dialogOpenForSource && (d.id !== "granola" || granolaConnecting);
+            const syncing = sourceSync.syncingId === d.id;
+            const reconnect = !syncing && granolaKeyExpired(connection);
+            const { state, status, error } = sourceRowDisplay({
+              comingSoon: d.status === "coming-soon",
+              connection,
+              syncing,
+              connecting,
+              syncFailureLabel: d.id === "granola" ? GRANOLA_LAST_SYNC_FAILED : undefined,
+              describePersistedSyncError: d.id === "granola" ? granolaSyncErrorMessage : undefined,
+              syncError: sourceSync.error?.id === d.id ? sourceSync.error.message : null,
+              rowNote: rowNotes[d.id] ?? null,
+              // Meet's count is the saved meetings the Library shows, not the figure cached when a sync last settled.
+              ...(d.id === "google-meet" ? { itemCount: gmeetStatus.count, lastRun: gmeetStatus.lastRun } : {}),
+            });
+            const busy = sourceSync.busy?.id === d.id ? sourceSync.busy : null;
+            return (
+              <SourceRow
+                key={d.id}
+                id={d.id}
+                name={d.name}
+                description={d.description}
+                Icon={d.icon ?? PlugIcon}
+                comingSoon={d.status === "coming-soon"}
+                status={status}
+                lookup={d.status === "coming-soon" ? "ready" : lookup}
+                connected={connected}
+                busy={meetingSourceActionBusy(state)}
+                syncing={syncing}
+                syncLabel={syncProgressLabel(sourceSync.progress)}
+                joined={syncing && sourceSync.joined}
+                manageOpen={manageOpen[d.id] === true}
+                error={error}
+                onConnect={() => setConnectDialog({ descriptor: d, purpose: "browser" })}
+                onRetryLookup={() => {
+                  setConnections((old) => ({ ...old, [d.id]: { status: "loading" } }));
+                  void refresh(d.id);
+                }}
+                onSync={() => void sourceSync.sync(d)}
+                onFullRescan={d.id === "google-meet" ? () => void sourceSync.sync(d, "snapshot") : undefined}
+                onStop={sourceSync.stop}
+                onToggleManage={() => setManageOpen((old) => ({ ...old, [d.id]: !old[d.id] }))}
+                notices={
+                  d.id === "google-meet" && connected ? (
+                    <GmeetNotices
+                      liveLine={describeGmeetLive(gmeetStatus.live)}
+                      busy={busy && {
+                        label: gmeetPressLabel(busy.mode),
+                        queued: busy.queued,
+                        onWait: sourceSync.wait,
+                        onCancel: sourceSync.cancelWait,
+                      }}
+                      interrupted={syncing ? null : gmeetStatus.interrupted}
+                      getLog={gmeetStatus.hasLog ? () => {
+                        const log = gmeetStatus.getLog();
+                        return log === null ? null : JSON.stringify(log, null, 2);
+                      } : null}
+                    />
+                  ) : granolaSummariesOnly(connection) ? <GranolaSummariesNotice className="ms-note" /> : undefined
+                }
+                manage={
+                  d.id === "fireflies" ? (
+                    <FirefliesManagePanel
+                      backendUrl={backendUrl}
+                      sessionStore={sessionStore}
+                      tcw={tcw}
+                      descriptor={d}
+                      connection={connection ?? null}
+                      webhooks={webhooks}
+                      meetings={meetings}
+                      importGrants={importGrants}
+                      onIngested={() => void refresh(d.id)}
+                      onFeatureDark={setFeatureDark}
+                      syncing={syncing}
+                      onDisconnect={() => requestDisconnect(d.id)}
+                    />
+                  ) : (
+                    <>
+                      {d.id === "granola" && syncing && connection?.lastSyncedAt && (
+                        <div className="ms-opt">
+                          <p className="ms-opt-text">
+                            Last synced {syncedAgo(connection.lastSyncedAt)} · {meetingCount(connection.itemCount)}.
+                          </p>
                         </div>
-                      </div>
-                    )}
-                    {d.id === "granola" && (
-                      <div className="ms-opt">
-                        <div className="ms-opt-copy">
-                          <GranolaAllowBack buttonClassName="ms-btn2 ms-btn-wrap" note={GRANOLA_CSV_STRINGS.allowBackNote} noteClassName="ms-opt-text mt-2" tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+                      )}
+                      {reconnect && (
+                        <div className="ms-opt">
+                          <div className="ms-opt-copy">
+                            <GranolaReconnect tcw={tcw} className="ms-link" disabled={dialogOpenForSource}
+                              onReconnect={() => setConnectDialog({ descriptor: d, purpose: "browser", startWithKey: true })} />
+                            <p className="ms-opt-text">Paste a new key and sync again.</p>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                    {d.id === "google-meet" && (
-                      <div className="ms-opt">
-                        <div className="ms-opt-copy">
-                          <GranolaAllowBack source="google-meet" buttonClassName="ms-btn2 ms-btn-wrap" note="After this, Google Meet syncs can bring back meetings you deleted." noteClassName="ms-opt-text mt-2" tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+                      )}
+                      {d.id === "granola" && (
+                        <div className="ms-opt">
+                          <div className="ms-opt-copy">
+                            <GranolaAllowBack buttonClassName="ms-btn2 ms-btn-wrap" note={GRANOLA_CSV_STRINGS.allowBackNote} noteClassName="ms-opt-text mt-2" tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+                          </div>
                         </div>
-                      </div>
-                    )}
-                    <DisconnectRow name={d.name} syncing={syncing} onDisconnect={() => requestDisconnect(d.id)} />
-                  </>
-                )
-              }
-              extra={
-                d.id === "google-meet" ? (
-                  <CalendarAutojoinRow
-                    on={autojoin.status?.enabled ?? false}
-                    disabled={autojoin.busy || !autojoin.status}
-                    scan={autojoinInfo.scan}
-                    warning={autojoinInfo.warning}
-                    detail={autojoinInfo.detail}
-                    onToggle={() =>
-                      autojoin.status?.enabled
-                        ? autojoin.disable()
-                        : setConnectDialog({ descriptor: d, purpose: "autojoin" })
-                    }
-                  />
-                ) : undefined
-              }
+                      )}
+                      {d.id === "google-meet" && (
+                        <div className="ms-opt">
+                          <div className="ms-opt-copy">
+                            <GranolaAllowBack source="google-meet" buttonClassName="ms-btn2 ms-btn-wrap" note="After this, Google Meet syncs can bring back meetings you deleted." noteClassName="ms-opt-text mt-2" tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+                          </div>
+                        </div>
+                      )}
+                      <DisconnectRow name={d.name} syncing={syncing} onDisconnect={() => requestDisconnect(d.id)} />
+                    </>
+                  )
+                }
+                extra={
+                  d.id === "google-meet" ? (
+                    <CalendarAutojoinRow
+                      on={autojoin.status?.enabled ?? false}
+                      disabled={autojoin.busy || !autojoin.status}
+                      scan={autojoinInfo.scan}
+                      warning={autojoinInfo.warning}
+                      detail={autojoinInfo.detail}
+                      onToggle={() =>
+                        autojoin.status?.enabled
+                          ? autojoin.disable()
+                          : setConnectDialog({ descriptor: d, purpose: "autojoin" })
+                      }
+                    />
+                  ) : undefined
+                }
+              />
+            );
+          })}
+          {googleSource && calendarLinkingEnabled() && secretsAvailable() && (
+            <CalendarLinkSource
+              tcw={tcw}
+              backendUrl={backendUrl}
+              sessionStore={sessionStore}
+              enabled={active}
+              onLink={() => setConnectDialog({ descriptor: googleSource, purpose: "calendar-link" })}
             />
-          );
-        })}
-        {googleSource && calendarLinkingEnabled() && secretsAvailable() && (
-          <CalendarLinkSource
-            tcw={tcw}
-            backendUrl={backendUrl}
-            sessionStore={sessionStore}
-            enabled={open}
-            onLink={() => setConnectDialog({ descriptor: googleSource, purpose: "calendar-link" })}
-          />
-        )}
-      </MeetingSourcesWindow>
+          )}
+        </>,
+      )}
 
       {disconnectDescriptor && (
         <DisconnectConfirm
@@ -415,6 +419,48 @@ export function MeetingSourcesDialog({
         />
       )}
     </>
+  );
+}
+
+export function MeetingSourcesDialog({
+  open,
+  onOpenChange,
+  tcw,
+  backendUrl,
+  sessionStore,
+  returnFocus,
+}: MeetingSourcesDialogProps) {
+  return (
+    <MeetingSourcesController
+      active={open}
+      tcw={tcw}
+      backendUrl={backendUrl}
+      sessionStore={sessionStore}
+      renderContainer={(children) => (
+        <MeetingSourcesWindow
+          open={open}
+          onOpenChange={onOpenChange}
+          returnFocus={returnFocus ?? (() => null)}
+        >
+          {children}
+        </MeetingSourcesWindow>
+      )}
+    />
+  );
+}
+
+/** Inline Meeting sources surface on Connectors when AppBar already frames the screen (ONE_NAV_ENABLED). */
+export function MeetingSourcesInline(
+  props: Omit<MeetingSourcesDialogProps, "open" | "onOpenChange" | "returnFocus">,
+) {
+  return (
+    <MeetingSourcesController
+      active
+      tcw={props.tcw}
+      backendUrl={props.backendUrl}
+      sessionStore={props.sessionStore}
+      renderContainer={(children) => <MeetingSourcesPanel>{children}</MeetingSourcesPanel>}
+    />
   );
 }
 

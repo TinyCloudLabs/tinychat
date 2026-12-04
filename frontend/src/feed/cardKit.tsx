@@ -32,7 +32,10 @@ const KIND_WORDS: Record<string, string> = {
 };
 /** The owner's word for a card kind: "Question", not "ask". */
 export function kindWord(kind: string): string {
-  return KIND_WORDS[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);
+  const known = KIND_WORDS[kind];
+  if (known) return known;
+  const plain = kind.replace(/[-_]+/g, " ").trim();
+  return plain ? plain.charAt(0).toUpperCase() + plain.slice(1) : kind;
 }
 
 const WEEKDAY = new Intl.DateTimeFormat("en-GB", { weekday: "short" });

@@ -1,5 +1,29 @@
 # @tinychat/backend
 
+## 0.14.19
+
+### Patch Changes
+
+- 5edae1c: Pass `GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET` on Desktop Google OAuth token exchange and refresh requests.
+
+## 0.14.19-beta.0
+
+### Patch Changes
+
+- 5edae1c: Pass `GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET` on Desktop Google OAuth token exchange and refresh requests.
+
+## 0.14.18
+
+### Patch Changes
+
+- 63ff603: Upgrade Debian `openssl`, `libssl3t64`, and `openssl-provider-legacy` in `backend/Dockerfile` to resolve `CVE-2026-107494` and `CVE-2026-124709`.
+
+## 0.14.18-beta.0
+
+### Patch Changes
+
+- 63ff603: Upgrade Debian `openssl`, `libssl3t64`, and `openssl-provider-legacy` in `backend/Dockerfile` to resolve `CVE-2026-107494` and `CVE-2026-124709`.
+
 ## 0.14.17
 
 ### Patch Changes

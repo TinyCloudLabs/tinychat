@@ -78,7 +78,7 @@ export default function StandingReadsCard({ settings, revoke }: {
               ? active.validUntil === null
                 ? `Checking renewal for your ${covered}.`
                 : `Your bot can read your ${covered} through ${dateOf(active.validUntil)}. Access renews while your approval is active.`
-              : `Let your bot keep reading your ${covered} for up to 90 days, even with TinyChat closed.`}
+              : `Let your bot keep reading your ${covered} for up to 90 days, even with TinyCloud One closed.`}
           </p>
           {pending ? (
             <>

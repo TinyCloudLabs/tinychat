@@ -473,6 +473,10 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
   const pastedStored = item.metadata?.capture === "pasted" && metadata?.status === "ok"
     && typeof metadata.metadata.transcript_text === "string" ? metadata.metadata.transcript_text : null;
   const pastedText = pastedStored === null ? null : applyWordFixes(pastedStored);
+  const fallbackSavedText = sentences.length === 0 && pastedText === null && voiceNote && metadata?.status === "ok"
+    ? savedText(metadata)
+    : null;
+  const canCopyText = sentences.length > 0 || (pastedText !== null && pastedText.trim().length > 0) || fallbackSavedText !== null;
   const shownLocal = localSyncPending || remoteSentences.length === 0 ? local : null;
   const shownProvider = shownLocal ? shownLocal.engine
     : props.transcriptProvenance?.provider ?? (metadata?.status === "ok" ? metadata.metadata.transcript_provider : null);
@@ -522,13 +526,13 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
         <h2 id="note-transcript" className="flex-1 text-headline">
           Transcript
         </h2>
-        {sentences.length > 0 && (
+        {canCopyText && (
           <div className="flex items-center gap-1">
             <Button type="button" variant="ghost" onClick={props.onCopy} data-testid="note-copy">
               {props.copyState === "copied" ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
               {props.copyState === "copied" ? "Copied" : "Copy"}
             </Button>
-            {(timed || suggestNames !== null) && <details className="relative">
+            {sentences.length > 0 && (timed || suggestNames !== null) && <details className="relative">
               <summary className="flex min-h-11 cursor-pointer items-center rounded-md px-2 text-meta hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" aria-label="Transcript copy and export options">▾</summary>
               <div className="absolute right-0 z-10 min-w-48 rounded-md border bg-popover p-1 shadow-sm">
                 <button type="button" className="block min-h-11 w-full rounded-sm px-3 py-2 text-left text-meta hover:bg-accent" onClick={props.onCopy}>Copy text</button>
@@ -621,7 +625,7 @@ export function Transcript(props: NoteDetailViewProps & { item: LibraryItem }) {
           </p>
         ) : savedText(metadata) ? (
           // Marked transcribed, its transcript body missing: the text the row carries.
-          <p className="max-w-[68ch] whitespace-pre-wrap break-words text-body" data-testid="voice-note-transcript-text">
+          <p className="max-w-[68ch] whitespace-pre-wrap break-words text-body select-text" data-testid="voice-note-transcript-text">
             {applyWordFixes(savedText(metadata) ?? "")}
           </p>
         ) : metadata.status === "ok" && metadata.metadata.transcription_outcome === "transcribed" ? (

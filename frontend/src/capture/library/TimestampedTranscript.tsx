@@ -176,7 +176,7 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
         {rowElements}
       </div>
       {!hasAudio && <p className="mt-2 text-meta text-muted-foreground">Audio is not available for this note, so seeking is unavailable.</p>}
-      {!following && playback?.playing && <button type="button" className="sticky bottom-3 mt-3 rounded-full bg-background px-3 py-1.5 text-meta font-medium text-foreground shadow-sm ring-1 ring-border"
+      {!following && playback?.playing && <button type="button" className="sticky bottom-3 mt-3 inline-flex min-h-11 items-center rounded-full bg-background px-3 py-1.5 text-meta font-medium text-foreground shadow-sm ring-1 ring-border [html[data-pill]_&]:bottom-[calc(var(--tc-bottom-chrome)+0.75rem)] fine:min-h-0"
         onClick={() => setFollowing(true)}>Follow playback</button>}
     </div>
   );
