@@ -50,11 +50,20 @@ final class InputRouter {
     }
 
     private func configureForEnumeration() throws {
-        let options: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker, .bluetoothHighQualityRecording]
-        if session.category == .playAndRecord && session.mode == .default && session.categoryOptions == options {
+        let preferred: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker, .bluetoothHighQualityRecording]
+        if session.category == .playAndRecord && session.mode == .default && session.categoryOptions == preferred {
             return
         }
-        try session.setCategory(.playAndRecord, mode: .default, options: options)
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: preferred)
+        } catch {
+            // Fall back without high-quality Bluetooth recording if the current route or background state rejects it.
+            let fallback: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothHFP, .defaultToSpeaker]
+            if session.category == .playAndRecord && session.mode == .default && session.categoryOptions == fallback {
+                return
+            }
+            try session.setCategory(.playAndRecord, mode: .default, options: fallback)
+        }
     }
 
     private func object(_ port: AVAudioSessionPortDescription) -> [String: String] {

@@ -42,15 +42,16 @@ describe("registry", () => {
   });
 
   test("tiles: framed apps route inside One only on One's origin; Secrets always opens a new tab", () => {
-    const explorer = oneApp("xyz.tinycloud.explorer")!;
+    const drive = oneApp("xyz.tinycloud.tinydrive")!;
     const secrets = oneApp("xyz.tinycloud.secrets")!;
-    expect(appTarget(explorer, "https://tinycloud.one")).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.explorer" });
-    expect(appTarget(explorer, "https://home.tinycloud.xyz")).toEqual({ kind: "newTab", url: "https://explorer.tinycloud.xyz/" });
+    expect(appTarget(drive, "https://tinycloud.one")).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.tinydrive" });
+    expect(appTarget(drive, "https://home.tinycloud.xyz")).toEqual({ kind: "newTab", url: "https://explorer.tinycloud.xyz/" });
     expect(appTarget(secrets, "https://tinycloud.one")).toEqual({ kind: "newTab", url: "https://secrets.tinycloud.xyz/app" });
     expect(appTarget(oneApp("capture")!, "https://home.tinycloud.xyz")).toEqual({ kind: "route", path: "/chat/capture" });
     expect(framedApp("xyz.tinycloud.secrets")).toBeUndefined();
     expect(framedApp("capture")).toBeUndefined();
-    expect(framedApp("xyz.tinycloud.explorer")?.id).toBe("xyz.tinycloud.explorer");
+    expect(framedApp("xyz.tinycloud.tinydrive")?.id).toBe("xyz.tinycloud.tinydrive");
+    expect(oneApp("xyz.tinycloud.explorer")).toBeUndefined();
     // Credentials opens in a new tab; Courier is framed inside One.
     expect(appTarget(oneApp("xyz.tinycloud.opencredentials")!, "https://tinycloud.one")).toEqual({ kind: "newTab", url: "https://credentials.org/" });
     expect(appTarget(oneApp("xyz.tinycloud.courier")!, "https://tinycloud.one")).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.courier" });
@@ -60,7 +61,7 @@ describe("registry", () => {
 
   test("iOS leaves Account out; web and Android keep it", () => {
     expect(oneAppsFor("ios").some((app) => app.id === "xyz.tinycloud.account")).toBe(false);
-    expect(oneAppsFor("ios").map((app) => app.id)).toEqual(["capture", "xyz.tinycloud.secrets", "xyz.tinycloud.opencredentials", "xyz.tinycloud.explorer", "xyz.tinycloud.courier", "xyz.tinycloud.rocinante.ledger"]);
+    expect(oneAppsFor("ios").map((app) => app.id)).toEqual(["capture", "xyz.tinycloud.secrets", "xyz.tinycloud.opencredentials", "xyz.tinycloud.tinydrive", "xyz.tinycloud.courier", "xyz.tinycloud.rocinante.ledger"]);
     expect(oneAppsFor("web").some((app) => app.id === "xyz.tinycloud.account")).toBe(true);
     expect(oneAppsFor("android").some((app) => app.id === "xyz.tinycloud.account")).toBe(true);
   });
@@ -78,18 +79,17 @@ describe("registry", () => {
     ]);
   });
 
-  test("the phone app frames only Explorer and the Ship ledger, only on its exact origins; Account, Courier and the rest open outside", () => {
-    const explorer = oneApp("xyz.tinycloud.explorer")!;
+  test("the phone app frames only the Ship ledger, only on its exact origins; Drive, Account, Courier and the rest open outside", () => {
+    const ledger = oneApp("xyz.tinycloud.rocinante.ledger")!;
     for (const origin of ["capacitor://localhost", "https://localhost"]) {
-      expect(appTarget(explorer, origin)).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.explorer" });
-      expect(appTarget(oneApp("xyz.tinycloud.rocinante.ledger")!, origin)).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.rocinante.ledger" });
-      for (const id of ["xyz.tinycloud.account", "xyz.tinycloud.courier", "xyz.tinycloud.secrets", "xyz.tinycloud.opencredentials"] as const) {
+      expect(appTarget(ledger, origin)).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.rocinante.ledger" });
+      for (const id of ["xyz.tinycloud.tinydrive", "xyz.tinycloud.account", "xyz.tinycloud.courier", "xyz.tinycloud.secrets", "xyz.tinycloud.opencredentials"] as const) {
         expect(appTarget(oneApp(id)!, origin).kind).toBe("newTab");
       }
     }
     // A page elsewhere on a localhost-like origin is not the phone app.
     for (const origin of ["http://localhost", "https://localhost:8443", "https://evil.localhost", "capacitor://localhost:1", "capacitor://evil", "https://localhost.evil.example"]) {
-      expect(appTarget(explorer, origin)).toEqual({ kind: "newTab", url: "https://explorer.tinycloud.xyz/" });
+      expect(appTarget(ledger, origin)).toEqual({ kind: "newTab", url: "https://rocinante-ledger.pages.dev/" });
     }
   });
 });

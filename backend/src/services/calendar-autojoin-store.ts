@@ -4,7 +4,7 @@ import { assertKvResult, isKvMissingKeyResult, withSessionRefresh } from "@tinyb
 import {
   BackendStorageLane, BackendStorageLaneTimeout, REQUEST_LANE_WAIT_MS, type BackendStorageLaneRunOptions,
 } from "./backend-storage-lane.js";
-import { normalizeGoogleMeetUrl } from "./google-calendar.js";
+import { normalizeGoogleMeetUrl } from "@tinyboilerplate/core";
 import { calendarConnectionEvent, emitCalendarAutojoinEvent } from "./calendar-autojoin-log-events.js";
 import type { CreateMeetingInput, MeetingFailureCode } from "./transcription-api.js";
 import { CalendarAutojoinStatusCache, STATUS_CACHE_MAX_TENANTS, type CalendarAutojoinOffReason } from "./calendar-autojoin-status-cache.js";
