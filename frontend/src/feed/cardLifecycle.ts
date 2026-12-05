@@ -68,6 +68,32 @@ export function lifecycleOver(card: Pick<FeedCard, "payload">, now: number): "re
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Draft first
+
+export const DRAFT_KINDS = ["post", "email", "pr", "text"] as const;
+export type DraftKind = (typeof DRAFT_KINDS)[number];
+const DRAFT_TITLE_MAX = 200;
+export const DRAFT_KIND_WORD: Record<DraftKind, string> = { post: "post", email: "email", pr: "pull request", text: "text" };
+
+export interface CardDraft { kind: DraftKind; title?: string; markdown: string; maxLength: number }
+
+/**
+ * The thing a card asks about, drafted in full (`payload.draft`): shown first, with Approve / Edit / Skip right under it.
+ * A malformed draft is ignored (the card shows as it would without one).
+ */
+export function draftOf(card: Pick<FeedCard, "payload">): CardDraft | undefined {
+  const raw = record(card.payload?.draft);
+  if (!raw || !DRAFT_KINDS.includes(raw.kind as DraftKind)) return undefined;
+  const { markdown, title, maxLength } = raw;
+  if (typeof markdown !== "string" || !markdown.trim() || markdown.length > EDIT_TEXT_MAX) return undefined;
+  if (title !== undefined && (typeof title !== "string" || title.length > DRAFT_TITLE_MAX)) return undefined;
+  if (maxLength !== undefined && (typeof maxLength !== "number" || !Number.isInteger(maxLength) || maxLength < 1 || maxLength > EDIT_TEXT_MAX)) return undefined;
+  const limit = typeof maxLength === "number" ? maxLength : EDIT_TEXT_MAX;
+  if (markdown.length > limit) return undefined;
+  return { kind: raw.kind as DraftKind, ...(typeof title === "string" && title.trim() ? { title: title.trim() } : {}), markdown, maxLength: limit };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Editable choices
 
 export interface ChoiceEdit { prefill: string; maxLength: number; placeholder?: string }
@@ -90,13 +116,20 @@ function parseEdit(raw: Record<string, unknown>): ChoiceEdit | null {
 export function choiceEdit(card: Pick<FeedCard, "choices" | "payload">, choiceId: string): ChoiceEdit | null | undefined {
   const choice = card.choices?.find((candidate) => candidate.id === choiceId) as (FeedChoice & { edit?: unknown }) | undefined;
   if (!choice) return undefined;
-  if (choice.edit !== undefined) {
-    const own = record(choice.edit);
-    return own ? parseEdit(own) : null;
-  }
+  const raw = choice.edit !== undefined ? record(choice.edit) : undefined;
+  if (choice.edit !== undefined && !raw) return null;
   const fromPayload = record(card.payload?.edit);
-  if (!fromPayload || fromPayload.choiceId !== choiceId) return undefined;
-  return parseEdit(fromPayload);
+  const settings = raw ?? (fromPayload && fromPayload.choiceId === choiceId ? fromPayload : undefined);
+  if (!settings) return undefined;
+  const edit = parseEdit(settings);
+  // Draft first: Edit starts from the draft and keeps to its limit, unless the choice says otherwise.
+  const draft = draftOf(card);
+  if (!edit || !draft) return edit;
+  return {
+    ...edit,
+    ...(settings.prefill === undefined ? { prefill: draft.markdown } : {}),
+    ...(settings.maxLength === undefined ? { maxLength: draft.maxLength } : {}),
+  };
 }
 
 /**
@@ -149,6 +182,9 @@ export function batchApprovalOf(card: FeedCard, now: number): BatchApproval | un
   if (!batch || batch.eligible !== true || typeof batch.choiceId !== "string") return undefined;
   const choice = card.choices?.find((candidate) => candidate.id === batch.choiceId);
   if (!choice || choiceEdit(card, choice.id) !== undefined) return undefined;
+  // A drafted post, email or PR is read before it is approved: never in a batch. Any `draft` key counts, even one too
+  // malformed to show, so a broken draft can't slip a card into a batch.
+  if (payload.draft !== undefined) return undefined;
   if (typeof payload.type !== "string" || !BATCH_TYPES.has(payload.type)) return undefined;
   const priority = payload.priority;
   if (typeof priority !== "number" || !Number.isInteger(priority) || priority < BATCH_MIN_PRIORITY || priority > 5) return undefined;
