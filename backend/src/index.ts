@@ -118,7 +118,6 @@ import {
 } from "./services/private-cloud-transcription.js";
 import { createPrivateCloudPurger } from "./services/private-cloud-purge.js";
 import { createAccountEraseService, createEraseState } from "./services/erase-wiring.js";
-import { eligibleUnlessErasing } from "./services/erase-eligibility.js";
 import { createAccountEraseRouter } from "./routes/account-erase.js";
 import { BackendStorageLane } from "./services/backend-storage-lane.js";
 import { runInWriteLane } from "./services/write-lane.js";
@@ -657,7 +656,8 @@ async function main() {
         node,
         backendDid: did,
         configuredHost: TINYCLOUD_HOST,
-        eligibility: eligibleUnlessErasing(transcriptEligibility, eraseState.store),
+        // TC-4416: an address whose erase is unfinished is not eligible, so no delivery, wake or sweep records a missing grant for it.
+        eligibility: address => transcriptEligibility(address) && !eraseState.store.isPending(address),
         coordinator: transcriptCoordinator,
         limiter: new ExternalOperationLimiter(4),
         governor: new WriteGovernor(transcriptDeliveryConfig.maxWritesPerMin),
