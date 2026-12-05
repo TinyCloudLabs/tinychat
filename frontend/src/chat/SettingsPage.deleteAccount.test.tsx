@@ -10,7 +10,7 @@ import { appPlatform, PlatformContext, type AppPlatform } from "@/lib/platform";
 import { installDom } from "@/test/dom";
 import { __setVoiceNotesForTests } from "@/lib/voiceNotes/nativeVoiceNotes";
 
-// App Store 5.1.1(v): Settings → Account offers "Delete account", which opens
+// App Store 5.1.1(v): Settings → Account offers "Delete OpenKey account", which opens
 // OpenKey's deletion page outside the app.
 // App Store 5.1.1(i): it also links the privacy policy, on every platform.
 
@@ -61,11 +61,11 @@ function accountSection(page: HTMLElement): Element | undefined {
   return [...page.querySelectorAll("h2")].find((heading) => heading.textContent === "Account")?.closest("section, div[class*='rounded']") ?? undefined;
 }
 
-test("the Account section offers Delete account beside Sign out", async () => {
+test("the Account section offers Delete OpenKey account beside Sign out", async () => {
   expect(appPlatform()).toBe("web");
   const page = await renderSettings("web");
   const buttons = [...page.querySelectorAll("button")];
-  const del = buttons.find((button) => button.textContent === "Delete account");
+  const del = buttons.find((button) => button.textContent === "Delete OpenKey account");
   expect(del).toBeDefined();
   const section = accountSection(page);
   expect(section?.contains(del!)).toBe(true);
@@ -73,11 +73,11 @@ test("the Account section offers Delete account beside Sign out", async () => {
   expect(section?.textContent).toContain("You'll confirm on openkey.so.");
 });
 
-test("the Account section puts Delete my recordings first above Delete account (TC-3136)", async () => {
+test("the Account section puts Delete my recordings first above Delete OpenKey account (TC-3136)", async () => {
   const page = await renderSettings("web");
   const buttons = [...page.querySelectorAll("button")];
   const recordings = buttons.find((button) => button.textContent === "Delete my recordings first");
-  const del = buttons.find((button) => button.textContent === "Delete account");
+  const del = buttons.find((button) => button.textContent === "Delete OpenKey account");
   expect(recordings).toBeDefined();
   expect(recordings!.compareDocumentPosition(del!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
@@ -87,7 +87,7 @@ test("desktop, which has no fixed-URL opener for it, shows no deletion row", asy
   try {
     expect(appPlatform()).toBe("tauri");
     const page = await renderSettings("tauri");
-    expect(page.textContent).not.toContain("Delete account");
+    expect(page.textContent).not.toContain("Delete OpenKey account");
   } finally {
     Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
   }

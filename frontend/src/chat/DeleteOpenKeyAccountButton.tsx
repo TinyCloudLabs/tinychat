@@ -12,7 +12,7 @@ import { createFirefliesImportGrantsTeardown } from "@/lib/connectors/firefliesI
 import { createAccountEraseClient, type AccountEraseClient, type AccountEraseResult } from "@/lib/accountEraseApi";
 import { openOpenKeyAccountDeletion } from "@/lib/openOpenKeyAccountDeletion";
 
-export const ERASE_ROW = "Delete account";
+export const ERASE_ROW = "Delete OpenKey account";
 /** Under the row only while it is idle: the confirm, working and error states say their own piece. */
 export const ERASE_ROW_NOTE = "Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.";
 /** Shown before anything is sent. The erase does not wait for the OpenKey deletion. */
@@ -45,7 +45,7 @@ type State =
   | { phase: "done"; unconfirmed: string | null };
 
 /**
- * "Delete account". The owner confirms first. Then, in the owner's own session, the Fireflies import permissions
+ * "Delete OpenKey account". The owner confirms first. Then, in the owner's own session, the Fireflies import permissions
  * the server lists are revoked at the node. Then the server erases everything it holds for the account. When the server
  * answers that the erase is complete the card says so and offers OpenKey's deletion page, opened by the owner's tap; any
  * other answer offers a retry and nothing else.
