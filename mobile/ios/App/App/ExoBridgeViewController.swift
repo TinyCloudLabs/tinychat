@@ -58,9 +58,12 @@ class ExoBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(VoiceNotesPlugin())
         bridge?.registerPluginInstance(OnDeviceSttPlugin())
         bridge?.registerPluginInstance(AppLockPlugin())
+        bridge?.registerPluginInstance(ScreenshotReportPlugin())
         bridge?.registerPluginInstance(AudioDiagnosticsPlugin())
         // TC-2862 native replica storage (flagged off in the web app until the SDK adapter lands).
         bridge?.registerPluginInstance(ReplicaStorePlugin())
+        // Network path + Low Data Mode / Low Power Mode gate for background sync.
+        bridge?.registerPluginInstance(NetworkConditionsPlugin())
         #if EXO_HEALTH
         // Health spike (TC-525): Debug builds only (see HealthPlugin.swift).
         bridge?.registerPluginInstance(HealthPlugin())

@@ -19,6 +19,7 @@ import { COPY_FAILURES, type CopyFailure, hasSnapshot, STATE_INODES_PER_MB } fro
 import { readWebPolicy } from "./web-policy";
 import { syncAsks } from "./asks";
 import { readsPush } from "./reads";
+import { type AccessOffer, parseAccessOffers } from "./access-offers";
 import { syncActions } from "./actions";
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
@@ -28,6 +29,8 @@ const STOP_GRACE_MS = 15_000;
 /** How long teardown lets `runsc run` finish on its own (OMP closed its output) before killing the sandbox. */
 const EXIT_GRACE_MS = 5_000;
 const GATEWAY_DELETE_TIMEOUT_MS = 1_000;
+/** The gateway's erase waits for the Courier pass in flight, which can reach the network. */
+const ERASE_TIMEOUT_MS = 30_000;
 const GATEWAY_DELETE_DELAYS_MS = [0, 100, 300];
 const STDERR_TAIL_CHARS = 2000;
 const STATE_COPY = join(import.meta.dir, "state-copy-main.ts");
@@ -591,16 +594,30 @@ export class RunscHost implements SandboxLauncher {
   }
 
   /** One request on the gateway's control socket; the body is JSON. Throws unless the answer is 2xx. */
-  async #gateway(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown): Promise<Response> {
+  async #gateway(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, timeoutMs = 5000): Promise<Response> {
     const response = await fetch(`http://gateway${path}`, {
       unix: join(this.#cfg.egressRoot, "control.sock"),
       method,
       headers: { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) throw new Error(`gateway ${method} failed: ${response.status}`);
     return response;
+  }
+
+  async beginTurn(layout: BotLayout): Promise<void> {
+    await this.#gateway("POST", `/bots/${layout.botId}/turn`);
+  }
+
+  async endTurn(layout: BotLayout): Promise<void> {
+    await this.#gateway("DELETE", `/bots/${layout.botId}/turn`);
+  }
+
+  /** Account erase: the gateway removes everything it holds for the owner and answers `{ outcome: "gone" }`, or this throws. */
+  async eraseOwner(ownerDid: string, keys: readonly string[]): Promise<void> {
+    const answer: unknown = await (await this.#gateway("POST", `/owners/${encodeURIComponent(ownerDid)}/erase`, { keys }, ERASE_TIMEOUT_MS)).json();
+    if (!isRecord(answer) || answer.outcome !== "gone") throw new Error("gateway erase incomplete");
   }
 
   /** Gives the gateway the owner's saved web setting, before the bot's token is registered and on every message. */
@@ -614,7 +631,7 @@ export class RunscHost implements SandboxLauncher {
 
   /**
    * Gives the gateway the owner's read setting and the bot's conversation id, before the bot's token is registered
-   * and on every message, so the meeting tools are offered as the setting says and a fresh conversation is known.
+   * and on every message, so each read is checked against the current setting and a fresh conversation is known.
    */
   async pushReads(layout: BotLayout): Promise<void> {
     await this.#gateway("PUT", `/bots/${layout.botId}/reads`, readsPush(layout));
@@ -680,6 +697,21 @@ export class RunscHost implements SandboxLauncher {
     } catch {
       return false;
     }
+  }
+
+  /** Drains the current turn's gateway-derived permission offers (never from sandbox stdout or RPC frames). */
+  async drainOffers(layout: BotLayout): Promise<AccessOffer[]> {
+    const body: unknown = await (await this.#gateway("POST", `/bots/${layout.botId}/offers/drain`)).json();
+    return isRecord(body) ? parseAccessOffers(body.offers) : [];
+  }
+
+  /** Executes one owner-approved secret write template through the gateway after spending its binding. */
+  async executeSecretCall(layout: BotLayout, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+    const body: unknown = await (await this.#gateway("POST", `/bots/${layout.botId}/secrets/execute`, args)).json();
+    if (!isRecord(body) || typeof body.ok !== "boolean" || typeof body.text !== "string") {
+      return { ok: false, text: "The write request could not be completed." };
+    }
+    return { ok: body.ok, text: body.text };
   }
 
   async #registerEgress(botId: string, token: string, owner: string): Promise<void> {

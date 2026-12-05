@@ -17,11 +17,12 @@ the Pages SPA fallback in `frontend/public/_redirects`.
 ## 1. Frontend → Cloudflare Pages (`tinycloud.chat`)
 
 The build output is `frontend/dist`. `VITE_*` values are baked at **build
-time**: for manual `deploy:frontend` uploads from `frontend/.env.production`;
-for Pages **Git builds** from the dashboard Production build environment
-variables. (`wrangler.toml` `[vars]` are runtime Pages Functions bindings and do
-**not** feed `vite build` — don't rely on them for `VITE_*`.) Keep the
-`.env.production` values and the dashboard build env vars in sync.
+time**. The production web build reads `wrangler.toml` `[env.production.vars]`
+(every production value is listed there; `[vars]` is for previews), and those
+values win over `frontend/.env.production`. Pages dashboard variables are
+ignored at build time, so do not rely on them for `VITE_*`. Phone and desktop
+builds read `frontend/.env.production` only. Keep the values both files set in
+sync.
 
 ### Option A — Pages Git integration (production = the `production` branch)
 
@@ -393,13 +394,14 @@ Repository **variables** (all optional — defaults shown):
 | `ELIZA_TASKS_ENABLED` | `false` (repo variable; only literal `true` routes admitted agent turns through Eliza `/tasks`) |
 | `ELIZA_TASKS_TEST_ACCOUNTS` | _(empty — repo variable; comma-separated account addresses, trimmed and lowercased)_. **When tasks are enabled, an empty list admits all authenticated accounts.** Set an explicit canary list before enabling. |
 | `GRANOLA_PROXY_ENABLED` | `false` (the `production-api` variable enables the Granola API proxy when set to `true`). To disable it, unset the variable and redeploy. The web import is enabled by `VITE_GRANOLA_CONNECTOR_ENABLED = "true"` in `wrangler.toml` under `[env.production.vars]`; remove that line and rebuild to hide it. Preview builds are unchanged. |
+| `VITE_CONNECTOR_NAMED_KEY_WRITES` | `"true"` in `wrangler.toml` under `[env.production.vars]` (web) and in `frontend/.env.production` (phone and desktop builds, which run `vite build`: `desktop/src-tauri/tauri.conf.json` `beforeBuildCommand`, `bun run build:frontend` in the phone workflow). A build variable, not a backend variable. Builds with it save each connector key under its own encryption key; the production node must list `encryption-named-keys-v1` in its features. Preview builds leave it unset. To turn it off, remove both lines and rebuild; keys saved under their own key stay as they are. |
 | `RENEWAL_BACKEND_ORIGIN` / `RENEWAL_NODE_DID` / `RENEWAL_RENEWER_DID` | _(empty — `POST /api/auth/verify-renewal` answers 503)_. Set all three or none (a partial set refuses to boot). The backend's public origin (`https://api.tinycloud.chat`, bound into the holder proof) and the production node's DID and renewer DID exactly as `/.well-known/tinycloud/node-keys` advertises them: the same values as OpenKey's `OPENKEY_RENEWAL_NODE_DID` / `OPENKEY_RENEWAL_RENEWER_DID`. The route relays the session's status invocation to `TINYCLOUD_HOST` and issues a bearer for at most 24 hours, never past the lease or the node-verified renewed end. Each address may renew 5 times a minute, counted only after the request's holder proof passes; nothing is keyed on the IP. The shared `/api/auth` bucket also applies. |
 | `BOTS_ENABLED` | `false` (only literal `true` turns on tiny bots: the Home Main bot chat at `/api/bots`). Off unless `BOTS_SERVICE_URL`, `BOTS_SERVICE_SECRET` and a non-empty `BOTS_TEST_ACCOUNTS` are also set. |
 | `BOTS_TEST_ACCOUNTS` | _(empty — comma-separated account addresses, trimmed and lowercased; the single entry `*` admits every account; an empty list admits nobody)_ |
 | `BOTS_SERVICE_URL` | _(empty)_ — internal URL of the bots service; never exposed to browsers. |
 | `BOTS_SERVICE_SECRET` | _(empty — repo **secret**)_ — bearer the backend sends to the bots service; never returned to clients. |
 | `BOTS_BACKEND_CALL_SECRET` | _(empty — `production-api` environment **secret**; `POST /api/internal/bots/admit` is not mounted)_ — the key the bots gateway signs sibling-admission calls with; the same value as the `production-bots` environment secret of the same name, 32 random bytes (base64url) of its own, different from `BOTS_SERVICE_SECRET`. |
-| `BOTS_POST_TIMEOUT_MS` | `120000` — overall bound on one Main bot message turn; when it fires the backend aborts the bots service request and sends a `bot_unavailable` error event. |
+| `BOTS_POST_TIMEOUT_MS` | `360000` by default — overall proxy bound, clamped to at least `BOTS_TURN_TIMEOUT_MS` plus 60 seconds. An interrupted reply emits `reply_interrupted`; a service execution deadline emits `turn_timeout`. Set the same turn budget on the backend and bot deployments. |
 | `MEETING_CONTENT_RETRIEVAL_ENABLED` | `false` (optional; only literal `true` enables controller routing for admitted accounts) |
 | `MEETING_CONTENT_TEST_ACCOUNTS` | _(empty — optional comma-separated account allowlist; entries are trimmed and lowercased)_. For turns served by MCP chat (`MCP_CHAT_ENABLED`), a `*` entry admits every MCP account; the eliza-service path never honors `*`, and an empty list admits nobody on either path. |
 | `MEETING_CONTENT_MODELS` | _(empty — optional comma-separated evaluated-model allowlist; entries are trimmed and matched exactly)_. On the eliza-service path an empty list admits no model; for turns served by MCP chat an empty list admits every offered model. |
@@ -637,27 +639,31 @@ nothing below may be reported as done on its behalf.
 - **Home manifest (TC-2043):** deploy the backend that serves revision 3's
   manifest before the frontend revision gate. Existing web sessions re-sign
   once per device after the served bundle is available; native (mobile)
-  sessions keep their previous grant until their next explicit sign-in. Through revision 4 the broad `applications`
-  KV grant covered every app folder (revision 5, below, narrows it); SQL covers Home's six databases and the named
-  Health Log and Recipes databases. Notes has no runnable beta bundle.
+  sessions keep their previous grant until their next explicit sign-in. The `applications`
+  KV grant is narrowed (next bullet); SQL covers Home's six databases. The Health Log
+  and Recipes databases are no longer requested at sign-in: Home never opens
+  them, and Share signs in on its own. Sessions made before that change still
+  carry them. Notes has no runnable beta bundle.
   Adding a catalog database requires a manifest bump and another one-time
   sign-in. The `secrets` grants and backend delegation policy are unchanged.
-- **Home manifest revision 5 (narrowed KV):** the broad `applications` KV root
-  entry is gone. The manifest and the served bundle carry one read-only
-  folder (`xyz.tinycloud.rocinante/`: get, list, metadata, for the Ledger app
-  and its listing check) and the voice-note job folder
-  (`exo/voiceNotes/hostedJobs/`). Order: first the OpenKey Home native
-  ceiling must list both paths, because the phone request carries every
-  applications KV entry of the manifest and OpenKey refuses a path outside
-  the ceiling (the `native-ceiling` check stays red until it does). Then the
-  backend: it serves the revision 5 manifest and its native sign-in check
-  accepts the named folder while still accepting the old root, so sessions
-  signed under revision 4 keep verifying. Then the web app and the phone app.
-  Each device re-signs once; a phone keeps its previous grant until its next
-  explicit sign-in.
-  Explorer's all-apps KV read is no longer in the sign-in grant: on the web
-  it asks when first needed (step-up), and the phone app, which cannot step
-  up for it, no longer shows that one view.
+- **Home manifest, narrowed KV:** the broad `applications` KV root
+  entry is gone, with no revision bump. The manifest and the served bundle
+  carry One's own folders and the voice-note job folder
+  (`exo/voiceNotes/hostedJobs/`: get, put, del, list), and no other app's
+  folder. Order: first the OpenKey Home native ceiling must list the
+  voice-note job path, because the phone request carries every applications
+  KV entry of the manifest and OpenKey refuses a path outside the ceiling
+  (the `native-ceiling` check stays red until it does). Then the backend,
+  which serves the manifest and keeps accepting the old root in its native
+  sign-in check, so sessions signed on the earlier grant keep verifying. Then
+  the web app and the phone app. No device is asked to sign in a second time:
+  a session keeps the grant it was signed with until its next fresh sign-in
+  (renewal does not change it), and a new sign-in asks for the narrow grant.
+  The Ledger tile is listed only when Home can read the Ledger's listing key
+  (`xyz.tinycloud.rocinante/board/release-relay.json`), so it is hidden for new
+  sign-ins; the app opens by its URL and asks for its own read then. Drive's
+  all-apps KV read is no longer in the sign-in grant either: on the web it
+  asks when first needed (step-up), and Drive is not in the phone app.
 - **SIWE audience (TC-1201):** `/api/auth/verify` checks the signed domain
   and URI before consuming the nonce. The web SDK signs the page host,
   including any port, and a canonical `did:key` session verification-method
@@ -678,8 +684,10 @@ nothing below may be reported as done on its behalf.
   requires a strict signed ReCap confined to Home's explicit
   `applications` scope and carrying at least one `xyz.tinycloud.tinychat/`
   app-path grant, which is the proof that the sign-in is for TinyChat. The root
-  KV grant and the two named runnable catalog databases are tolerated next to
-  it but never count as that proof on their own; other grants are rejected.
+  KV grant and the two named catalog databases (Health Log and Recipes) are
+  tolerated next to it but never count as that proof on their own; other grants
+  are rejected. The sign-in manifest no longer asks for the two databases, and
+  the backend still accepts them from older sign-ins and renewals.
   Native sign-in requests every applications-space KV, SQL and hook entry of
   the served manifest except `tinycloud.space`; OpenKey's TinyCloud One native
   client ceiling matches it (TC-2720), and the `Native ceiling` CI job PARs that

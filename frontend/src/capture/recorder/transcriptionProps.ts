@@ -37,8 +37,14 @@ export interface VoiceNoteTranscriptionProps {
   onTranscribe: (sourceId: string) => void;
   /** Private cloud for a note committed to another mode (Local); see `VoiceNoteTranscriber.transcribePrivately`. */
   onTranscribePrivately: (sourceId: string, durationSecs: number | null, sizeBytes?: number | null) => PrivateStartRefusal | null | void;
+  /** Starts Powerful transcription for a pending note switched to Powerful. */
+  onTranscribePowerful?: (sourceId: string) => Promise<string | null> | string | null;
+  /** Cancels pending or active cloud transcription for a single note before switching methods. */
+  onCancelNote?: (sourceId: string) => Promise<string | null> | string | null;
   /** Starts one user-confirmed rerun. */
   onTranscribeAgain?: (sourceId: string, engine: VoiceNoteRerunEngine) => Promise<string | null> | string | null;
+  /** Stored-audio Retry checks the durable job and owner inventory. */
+  onRetryStoredNote?: (sourceId: string) => Promise<string | null>;
   onConsent: () => void;
   onTurnOff: () => void;
   /** Asks again; resolves once the check has answered. */
@@ -74,7 +80,10 @@ export function transcriptionProps(
     jobs: snapshot.jobs,
     onTranscribe: (sourceId) => transcriber.transcribe(sourceId),
     onTranscribePrivately: (sourceId, durationSecs, sizeBytes) => transcriber.transcribePrivately(sourceId, durationSecs, sizeBytes),
+    onTranscribePowerful: (sourceId) => transcriber.transcribePowerful?.(sourceId) ?? "Powerful transcription isn’t available here.",
+    onCancelNote: (sourceId) => transcriber.cancelNote?.(sourceId) ?? null,
     onTranscribeAgain: (sourceId, engine) => transcriber.transcribeAgain?.(sourceId, engine) ?? "Transcription isn’t available here.",
+    onRetryStoredNote: (sourceId) => transcriber.retryStoredNote?.(sourceId) ?? Promise.resolve("Stored-audio retry is unavailable."),
     onConsent: () => transcriber.consent(),
     onTurnOff: () => void transcriber.turnOff(),
     onRecheck: () => transcriber.check(),

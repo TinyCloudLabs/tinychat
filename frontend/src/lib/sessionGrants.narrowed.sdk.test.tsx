@@ -1,6 +1,7 @@
-// What One's web sign-in holds in the applications KV once the broad root is narrowed (manifest revision 5), on the
-// installed web SDK, and what that means for the two apps that used the root: the Ledger keeps its folder with no
-// prompt, Explorer's all-apps read now asks (step-up). The real SDK signs the session; the node is a stub.
+// What One's web sign-in holds in the applications KV once the broad root is narrowed, on the installed web SDK, and
+// what that means for the two apps that used the root: the Ledger tile is left out of the listing (its listing key is
+// another app's folder) and the Ledger asks for its own read when opened, and Drive's all-apps read asks (step-up).
+// The real SDK signs the session; the node is a stub.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { privateKeyToAccount } from "viem/accounts";
 import type { PermissionEntry } from "@tinycloud/web-sdk";
@@ -9,6 +10,10 @@ import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
 import { webSignInManifest } from "./homeFeatures";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { PlatformContext } from "./platform";
+import { OneAppScreen } from "../apps/FramedAppScreen";
 import { EmbedHost, spaceName, type EmbedHostDeps, type HostMessage, type SpaceGrant } from "../apps/embedHost";
 import { ONE_APPS, framedApp, type FramedOneApp } from "../apps/registry";
 import { listedApps, presentKeys } from "../apps/listedApps";
@@ -20,7 +25,7 @@ const config = { autoCreateSpace: false, includeAccountRegistryPermissions: fals
 const OWNER = { address: ADDRESS, chainId: 1 };
 const KEY = "z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
 const LEDGER_ID = "xyz.tinycloud.rocinante.ledger";
-const EXPLORER_ID = "xyz.tinycloud.explorer";
+const DRIVE_ID = "xyz.tinycloud.tinydrive";
 const realFetch = globalThis.fetch;
 let restoreDom: () => void;
 
@@ -82,11 +87,11 @@ function resources(siwe: string): string[] {
 const kv = (path: string, actions: string[]): PermissionEntry => ({ service: "tinycloud.kv", space: "applications", path, actions, skipPrefix: true });
 
 describe("One's web sign-in, with the applications KV root narrowed", () => {
-  test("the session holds no applications KV root and holds the Ledger folder and its own KV", async () => {
+  test("the session holds no applications KV root and no other app's folder, and holds its own KV", async () => {
     const { tcw, siwe } = await signIn();
     const held = resources(siwe).filter((resource) => resource.includes(":applications/kv"));
     expect(held.some((resource) => resource.endsWith(":applications/kv"))).toBe(false);
-    expect(held.some((resource) => resource.endsWith(":applications/kv/xyz.tinycloud.rocinante/"))).toBe(true);
+    expect(held.some((resource) => resource.includes("xyz.tinycloud.rocinante"))).toBe(false);
     // Every KV folder One's own screens read and write, including the one the old root used to cover silently.
     for (const path of ["threads/", "connectors/", "exo/v1/requests/", "exo/v1/jobs/", "exo/voiceNotes/hostedJobs/"]) {
       const actions = path === "exo/v1/requests/" ? ["get", "list", "del"] : ["get", "put", "del"];
@@ -95,23 +100,39 @@ describe("One's web sign-in, with the applications KV root narrowed", () => {
     expect(tcw.hasPermissions([kv("xyz.tinycloud.tinychat/exo/voiceNotes/hostedJobs/", ["list"])])).toBe(true);
   });
 
-  test("the Ledger folder is read only: neither a write there nor a read elsewhere is held", async () => {
+  test("nothing in another app's folder is held, read or write", async () => {
     const { tcw } = await signIn();
-    expect(tcw.hasPermissions([kv("xyz.tinycloud.rocinante/board/ask/", ["get", "list", "metadata"])])).toBe(true);
-    expect(tcw.hasPermissions([kv("xyz.tinycloud.rocinante/board/ask/", ["put"])])).toBe(false);
-    expect(tcw.hasPermissions([kv("xyz.tinycloud.rocinante/board/ask/", ["del"])])).toBe(false);
+    for (const actions of [["get", "list", "metadata"], ["put"], ["del"]]) {
+      expect(tcw.hasPermissions([kv("xyz.tinycloud.rocinante/board/ask/", actions)])).toBe(false);
+    }
     expect(tcw.hasPermissions([kv("xyz.tinycloud.courier/", ["get"])])).toBe(false);
     expect(tcw.hasPermissions([kv("", ["get", "list"])])).toBe(false);
   });
 
-  test("the Ledger's listing check reads its key on One's own session", async () => {
+  test("the Ledger tile is left out of the listing, because its listing key is not readable", async () => {
     const { tcw } = await signIn();
     const ledger = framedApp(LEDGER_ID)!;
     expect(ledger.listedIf).toBe("xyz.tinycloud.rocinante/board/release-relay.json");
-    expect(tcw.hasPermissions([kv(ledger.listedIf!, ["metadata"])])).toBe(true);
-    // The check itself, with a reader that answers as the node would for a held key.
+    expect(tcw.hasPermissions([kv(ledger.listedIf!, ["metadata"])])).toBe(false);
+    // The check itself, with a reader that answers as the node would: only a held key is found.
     const present = await presentKeys({ kv: { head: async (key) => ({ ok: tcw.hasPermissions([kv(key, ["metadata"])]) }) } }, ONE_APPS);
-    expect(listedApps(ONE_APPS, present).some((app) => app.id === LEDGER_ID)).toBe(true);
+    expect(listedApps(ONE_APPS, present).some((app) => app.id === LEDGER_ID)).toBe(false);
+  });
+
+  test("the Ledger still opens by its own route: the screen resolves it from the full list and frames it", async () => {
+    const { tcw } = await signIn();
+    const ledger = framedApp(LEDGER_ID)!;
+    atOrigin("https://tinycloud.one"); // where One frames apps
+    const markup = renderToStaticMarkup(
+      <MemoryRouter>
+        <PlatformContext.Provider value="web">
+          <OneAppScreen appId={LEDGER_ID} tcw={tcw} accountDid={`did:pkh:eip155:1:${ADDRESS}`} fallback={<p>fallback</p>} />
+        </PlatformContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(markup).not.toContain("fallback");
+    expect(markup).toContain("<iframe");
+    expect(markup).toContain(ledger.origin);
   });
 });
 
@@ -144,23 +165,28 @@ function host(app: FramedOneApp, tcw: { hasPermissions(entries: PermissionEntry[
 }
 
 describe("framed apps on the narrowed session", () => {
-  test("the Ledger frame is delegated its whole ceiling with no prompt", async () => {
+  test("the Ledger frame is delegated nothing at hello, and its first request asks (step-up)", async () => {
     const { tcw } = await signIn();
     const ledger = framedApp(LEDGER_ID)!;
     const run = host(ledger, tcw);
     await run.send(run.hello);
     expect(run.stepUps).toEqual([]);
-    expect(run.delegated.length).toBe(ledger.ceiling(OWNER).length);
+    expect(run.delegated).toEqual([]);
+    const asked = ledger.ceiling(OWNER)[0]!.permission;
+    await run.send({ v: 1, type: "tc-embed/request", nonce: "nonce-request-00002", permissions: [asked] });
+    expect(run.stepUps).toHaveLength(1);
+    expect(run.stepUps[0]!.map(({ service, path, actions }) => ({ service, path, actions }))).toEqual([{ service: asked.service, path: asked.path, actions: asked.actions }]);
+    expect(run.posted.some((message) => message.type === "tc-embed/denied")).toBe(true);
   });
 
-  test("Explorer's all-apps KV read is no longer held, so the frame's request asks (step-up)", async () => {
+  test("Drive's all-apps KV read is not held, so the frame's request asks (step-up)", async () => {
     const { tcw } = await signIn();
-    const explorer = framedApp(EXPLORER_ID)!;
-    const run = host(explorer, tcw);
+    const drive = framedApp(DRIVE_ID)!;
+    const run = host(drive, tcw);
     await run.send(run.hello);
-    await run.send({ v: 1, type: "tc-embed/request", nonce: "nonce-request-00001", permissions: [{ service: "tinycloud.kv", space: "applications", path: "", actions: ["get", "list"] }] });
+    await run.send({ v: 1, type: "tc-embed/request", nonce: "nonce-request-00001", permissions: [{ service: "tinycloud.kv", space: "applications", path: "", actions: ["get", "list", "metadata"] }] });
     expect(run.stepUps).toHaveLength(1);
-    expect(run.stepUps[0]!.map(({ service, path, actions }) => ({ service, path, actions }))).toEqual([{ service: "tinycloud.kv", path: "", actions: ["get", "list"] }]);
+    expect(run.stepUps[0]!.map(({ service, path, actions }) => ({ service, path, actions }))).toEqual([{ service: "tinycloud.kv", path: "", actions: ["get", "list", "metadata"] }]);
     // Refused at the prompt: the frame is told, and nothing wider than the ceiling was delegated.
     expect(run.posted.some((message) => message.type === "tc-embed/denied")).toBe(true);
   });

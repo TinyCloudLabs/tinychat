@@ -13,7 +13,7 @@ import { MAIN_TAB_LABEL, PILL_LABELS } from "./strings";
 
 const UPRIGHT: SizeClassState = { size: "compact", land: false };
 const APPS: readonly NavApp[] = [
-  { id: "xyz.tinycloud.explorer", name: "Explorer", target: { kind: "route", path: "/chat/apps/xyz.tinycloud.explorer" } },
+  { id: "xyz.tinycloud.tinydrive", name: "Drive", target: { kind: "route", path: "/chat/apps/xyz.tinycloud.tinydrive" } },
   { id: "xyz.tinycloud.share", name: "Share", target: { kind: "route", path: "/chat/apps/xyz.tinycloud.share" } },
   { id: "xyz.tinycloud.secrets", name: "Secrets", target: { kind: "route", path: "/chat/apps/xyz.tinycloud.secrets" } },
 ];
@@ -49,7 +49,7 @@ const labels = (tags: string[]) => tags.map((tag) => attr(tag, "aria-label")?.sp
 
 describe("the phone's pill with pins", () => {
   test("shows the first two pins, in pin order, between Apps and You", () => {
-    const tags = pill(PATHS.chat, ["app:xyz.tinycloud.share", "connectors", "app:xyz.tinycloud.explorer"]);
+    const tags = pill(PATHS.chat, ["app:xyz.tinycloud.share", "connectors", "app:xyz.tinycloud.tinydrive"]);
     expect(labels(tags)).toEqual([MAIN_TAB_LABEL, PILL_LABELS.chat, PILL_LABELS.apps, "Share", "Connectors", PILL_LABELS.you]);
     expect(tags.map((tag) => attr(tag, "href"))).toEqual([PATHS.feed, PATHS.chat, PATHS.apps, "/chat/apps/xyz.tinycloud.share", PATHS.connectors, PATHS.settings]);
   });
@@ -57,7 +57,7 @@ describe("the phone's pill with pins", () => {
   test("a pinned app is current on its own screen; an unpinned one marks Apps", () => {
     const current = (path: string) => labels(pill(path, ["app:xyz.tinycloud.share"]).filter((tag) => tag.includes('aria-current="page"')));
     expect(current("/chat/apps/xyz.tinycloud.share")).toEqual(["Share"]);
-    expect(current("/chat/apps/xyz.tinycloud.explorer")).toEqual([PILL_LABELS.apps]);
+    expect(current("/chat/apps/xyz.tinycloud.tinydrive")).toEqual([PILL_LABELS.apps]);
   });
 
   test("waiting meetings sit on Connectors when it is in the pill, else on Apps", () => {

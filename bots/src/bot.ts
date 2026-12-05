@@ -13,16 +13,18 @@ import { BOT_ID, botIdFor, MAIN_BOT_NAME, MAIN_KEY } from "./owner";
 import { type DeleteSkip, lastUsed, markUsed, removeWorkingState } from "./retention";
 import { type OwnerDate, ownerDateLine } from "./owner-date";
 import { type Frame, type HostToolHandler, type HostToolReply, RpcError } from "./rpc";
+import { type TurnStep, TurnSteps } from "./turn-step";
 import { addressesIn } from "./web";
 import { readWebPolicy, type WebPolicy, writeWebPolicy } from "./web-policy";
-import { type AnswerInput, type AnswerResult, type AppOrigin, AskStore, type AskReply, type AskRequest, cancelAsks, readAsksEnabled, type SecretLine, sweepAsks as sweepAskStores, writeAsksEnabled } from "./asks";
+import { type AnswerInput, type AnswerResult, type AppOrigin, AskStore, type AskReply, type AskRequest, asksFile, cancelAsks, readAsksEnabled, type SecretLine, sweepAsks as sweepAskStores, writeAsksEnabled } from "./asks";
 import { type ReadArea, type ReadsSetting, readReads, writeReads } from "./reads";
-import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding } from "./actions";
+import { type AccessOffer } from "./access-offers";
+import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type SecretCallPayload } from "./actions";
 
-/** Where a message the app sends Main comes from: a decided question or secret request, or a decided proposal. */
-export type AppSource = { app: AppOrigin["app"] | ActionReply["decision"]; secret?: SecretLine };
+/** Where a message the app sends Main comes from: a decided question or secret request, a decided proposal, or an access update. */
+export type AppSource = { app: AppOrigin["app"] | ActionReply["decision"] | "access_granted"; secret?: SecretLine };
 
-export type ErrorCode = "bot_unavailable" | "model_unavailable" | "busy" | "at_capacity" | "invalid";
+export type ErrorCode = "bot_unavailable" | "model_unavailable" | "turn_timeout" | "busy" | "at_capacity" | "invalid";
 
 export const MAX_TEXT = 8000;
 
@@ -30,6 +32,7 @@ export const MAX_TEXT = 8000;
 export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   bot_unavailable: `${MAIN_BOT_NAME} isn't available. Try again later.`,
   model_unavailable: `${MAIN_BOT_NAME}'s model isn't answering. Try again later.`,
+  turn_timeout: `${MAIN_BOT_NAME} reached the time limit for this task.`,
   busy: `${MAIN_BOT_NAME} is still working on your last message. Send this one when it replies.`,
   at_capacity: `${MAIN_BOT_NAME} can't start right now because TinyCloud is running as many bots as it can. Your message wasn't sent. Try again shortly.`,
   invalid: "Messages can be up to 8,000 characters.",
@@ -39,7 +42,9 @@ export interface TurnSink {
   status(state: "starting" | "working"): void;
   delta(text: string): void;
   activity?(record: ActivityRecord): void;
-  done(messageId: string): void;
+  /** What the bot is doing (turn-step.ts): a fixed id, and a page read's host. Not kept in the history. */
+  step?(step: TurnStep): void;
+  done(messageId: string, offers?: AccessOffer[]): void;
   error(code: ErrorCode): void;
 }
 
@@ -51,7 +56,7 @@ export interface ListedMessage {
   /** Set for a message the app wrote (the owner's decision on a request from Main), not typed by the owner. */
   origin?: "app";
   /** With `origin: "app"`: what the owner decided, so the app need not read the composed text. */
-  decision?: AskReply["decision"] | ActionReply["decision"];
+  decision?: AskReply["decision"] | ActionReply["decision"] | "access_granted";
   /** With a decision on a secret request: what the owner's chat line names. */
   secret?: SecretLine;
 }
@@ -83,6 +88,9 @@ export interface Sandbox {
   stop(): Promise<void | "gateway_cleanup_pending">;
 }
 
+/** Why an erase left something: a deletion's causes, a request that did not end in time, or something found after the delete. */
+export type EraseSkip = DeleteSkip | "in_use" | "residue" | "gateway_erase_failed" | "unsupported";
+
 export interface SandboxLauncher {
   /** Whether the bot has ever run, i.e. has a session to list. */
   hasState(layout: BotLayout): boolean;
@@ -90,8 +98,17 @@ export interface SandboxLauncher {
   leftover(layout: BotLayout, sandboxOnly?: boolean): boolean;
   /** `botName` is the name the owner sees, for the bot's prompt only; absent, the prompt uses MAIN_BOT_NAME. */
   launch(layout: BotLayout, botName?: string): Promise<Sandbox>;
+  /** Opens a gateway meter before the bot's model calls. Telemetry failures do not affect the turn. */
+  beginTurn?(layout: BotLayout): Promise<void>;
+  /** Closes the meter after the prompt. The gateway logs once in-flight model calls settle; the supervisor does not wait. */
+  endTurn?(layout: BotLayout): Promise<void>;
   /** Retries cleanup for a stopped bot, including after the supervisor has restarted. */
   cleanupEgress?(layout: BotLayout): Promise<boolean>;
+  /**
+   * Account erase: removes everything the model gateway holds for the owner's bots (its own files, in-memory counts and
+   * the Courier stores). Throws unless every part is gone. Absent, a launcher cannot erase an owner.
+   */
+  eraseOwner?(ownerDid: string, keys: readonly string[]): Promise<void>;
   /** Every mount point the supervisor sees (decoded from /proc/self/mountinfo). */
   mountPoints?(): string[];
   provenance?(layout: BotLayout): Promise<unknown>;
@@ -118,6 +135,10 @@ export interface SandboxLauncher {
   syncActions?(layout: BotLayout, keys?: readonly string[]): Promise<void>;
   /** Has the gateway spend an approval it issued: true once for that id and binding, else false. */
   spendAction?(layout: BotLayout, id: string, binding: string): Promise<boolean>;
+  /** Drains the current turn's gateway-derived permission offers (never from sandbox RPC frames). */
+  drainOffers?(layout: BotLayout): Promise<AccessOffer[]>;
+  /** Executes one owner-approved secret write call through the gateway after spending its binding. */
+  executeSecretCall?(layout: BotLayout, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
   /** Removes what the bot keeps off this host (a remote sandbox and its snapshot) before its directories go. */
   removeState?(layout: BotLayout): Promise<void>;
 }
@@ -134,7 +155,7 @@ export const HEARTBEAT_MS = 15_000;
 export interface BotOptions {
   /** Idle time after session_settled before the sandbox stops. */
   idleMs: number;
-  /** A turn with no prompt_result by then ends with bot_unavailable and its sandbox is killed. */
+  /** A turn with no prompt_result by then ends with turn_timeout and its sandbox is killed. */
   turnTimeoutMs: number;
   /** Assistant text bytes per turn; past it the agent's turn is aborted and the stream ends with an error. */
   maxTurnBytes: number;
@@ -179,6 +200,8 @@ const PAGE_LIMIT = 256;
 const MAX_PAGES = 64;
 const MAX_ACTIVITY_COUNT = 256;
 const HOST_TOOLS_TIMEOUT_MS = 5_000;
+/** How long an account erase waits for a request in flight to unwind after its sandbox is stopped. */
+const ERASE_QUIET_MS = 10_000;
 const MESSAGE_BOT = "message_bot";
 
 /**
@@ -192,6 +215,7 @@ export const ORIGIN_LINES = {
   bot: "[TinyCloud: this message is from another of the owner's bots, not from the owner.]",
   app: "[TinyCloud: the owner responded in the app to your question. Their response follows.]",
   action: "[TinyCloud: the app reports the outcome of your proposal. It follows.]",
+  access: "[TinyCloud: the owner updated access in the app. Continue answering their previous request.]",
 } as const;
 
 /** Where OMP reads `@<path>` as a file to load into the turn: at the start of the text or after a space or opening mark. */
@@ -214,6 +238,7 @@ export function promptText(text: string, from: TurnOrigin, date?: OwnerDate): st
   const written = text.replace(TINYCLOUD_MARK, "[\u2060");
   if (from === "owner") return date && !written.startsWith("/") ? `${ownerDateLine(date)}\n${written}` : written;
   const line = from === "bot" ? ORIGIN_LINES.bot
+    : from.app === "access_granted" ? ORIGIN_LINES.access
     : from.app === "action_approved" || from.app === "action_declined" ? ORIGIN_LINES.action : ORIGIN_LINES.app;
   return `${line}\n${written.replace(FILE_MENTION, "$1@\u2060")}`;
 }
@@ -379,6 +404,12 @@ export class Bot {
   #starting: Promise<Sandbox> | undefined;
   #stopping: Promise<StopFailure | undefined> | undefined;
   #deleting: Promise<DeleteSkip | undefined> | undefined;
+  /** An account erase of this bot, running or just finished with a cause; requests wait for it like a deletion. */
+  #erasing: Promise<EraseSkip | undefined> | undefined;
+  /** Gateway syncs in flight; an erase waits for them, or one could write the bot's files back. */
+  readonly #background = new Set<Promise<unknown>>();
+  /** Requests parked on a deletion; an erase does not wait for those, they wait for the erase. */
+  #blocked = 0;
   #webSaves: Promise<void> = Promise.resolve();
   #askSaves: Promise<void> = Promise.resolve();
   #readSaves: Promise<void> = Promise.resolve();
@@ -415,7 +446,33 @@ export class Bot {
   }
 
   #syncAsks(turn?: { outside: boolean }): Promise<void> {
-    return this.#launcher.syncAsks?.(this.layout, turn, this.#ownerDid) ?? Promise.resolve();
+    return this.#track(this.#launcher.syncAsks?.(this.layout, turn, this.#ownerDid) ?? Promise.resolve());
+  }
+
+  #syncActions(keys?: readonly string[]): Promise<void> {
+    return this.#track(this.#launcher.syncActions?.(this.layout, keys) ?? Promise.resolve());
+  }
+
+  #track<T>(work: Promise<T>): Promise<T> {
+    const tracked = work.then(() => {}, () => {});
+    this.#background.add(tracked);
+    void tracked.then(() => this.#background.delete(tracked));
+    return work;
+  }
+
+  /** Waits for a deletion or an erase of this bot to finish. */
+  async #wait(): Promise<void> {
+    this.#blocked++;
+    try {
+      await this.#deleting;
+      await this.#erasing;
+    } finally { this.#blocked--; }
+  }
+
+  /** Like #wait, for a request that writes: refused once the bot's state is gone, so it cannot bring a file back. */
+  async #afterDeletion(): Promise<void> {
+    await this.#wait();
+    if (this.#retired) throw new Error("bot_retired");
   }
 
   /**
@@ -439,7 +496,7 @@ export class Bot {
     let turnJournal: HistoryJournal | undefined;
     if (this.#options.history) {
       this.#busy = true;
-      await this.#deleting;
+      await this.#wait();
       if (this.#retired) { this.#busy = false; sink.error("bot_unavailable"); return; }
       try {
         // TC-3933: a bot that has never had an archive grant starts no journal. Journaling starts when a grant arrives; the
@@ -471,7 +528,8 @@ export class Bot {
       status: state => output.status(state),
       delta: text => { turnJournal?.delta(text); output.delta(text); },
       activity: record => { turnJournal?.append(record); output.activity?.(record); },
-      done: messageId => { turnJournal?.finishDraft({ type: "done", messageId }); output.done(messageId); },
+      step: step => output.step?.(step),
+      done: (messageId, offers) => { turnJournal?.finishDraft({ type: "done", messageId }); output.done(messageId, offers); },
       error: code => { turnJournal?.finishDraft({ type: "error", code }); output.error(code); },
     };
     this.#busy = true;
@@ -479,6 +537,7 @@ export class Bot {
     let state: "starting" | "working" = this.#sandbox ? "working" : "starting";
     sink.status(state);
     const heartbeat = setInterval(() => sink.status(state), HEARTBEAT_MS);
+    let metered = false;
     try {
       let sandbox: Sandbox;
       try {
@@ -505,6 +564,8 @@ export class Bot {
         state = "working";
         sink.status(state);
       }
+      metered = true;
+      await this.#launcher.beginTurn?.(this.layout).catch(() => {});
       if (!messenger || !sandbox.onHostToolCall) {
         await this.#turn(sandbox, promptText(text, from, date), sink);
         return;
@@ -526,11 +587,12 @@ export class Bot {
       clearInterval(heartbeat);
       // Questions Main asked during the turn are collected now, while the gateway still holds them.
       void this.#syncAsks().catch(() => {});
-      void this.#launcher.syncActions?.(this.layout, []).catch(() => {});
+      void this.#syncActions([]).catch(() => {});
       if (turnJournal) {
         try { turnJournal.append({ type: "provenance", receipts: await this.#launcher.provenance?.(this.layout) ?? [] }); }
         catch { turnJournal.append({ type: "provenance", verified: false }); }
       }
+      if (metered) await this.#launcher.endTurn?.(this.layout).catch(() => {});
       this.#busy = false;
       this.#armIdle();
     }
@@ -539,7 +601,7 @@ export class Bot {
   /** The newest messages of Main's session; empty for a bot that has never run (without starting one). */
   async list(): Promise<ListedMessage[]> {
     if (this.#options.history) {
-      await this.#deleting;
+      await this.#wait();
       if (this.#retired) throw new Error("bot_retired");
       this.#history ??= new HistoryJournal(this.layout, this.#options.history);
       // A bot that keeps no journal (TC-3933) shows what its own state holds, as a bot without history does.
@@ -553,7 +615,7 @@ export class Bot {
     this.#clearIdle();
     try {
       // A bot whose working state is being deleted lists nothing once that is done.
-      await this.#deleting;
+      await this.#wait();
       if (this.#retired) throw new Error("bot_retired");
       if (!this.#sandbox && !this.#launcher.hasState(this.layout)) return [];
       const sandbox = await this.#ensure();
@@ -567,7 +629,7 @@ export class Bot {
 
   /** The owner's web setting and today's counts. A gateway that cannot answer reads as unavailable, with zero counts. */
   async webSettings(): Promise<WebSettings> {
-    await this.#deleting;
+    await this.#afterDeletion();
     const policy = readWebPolicy(this.layout);
     const none = { available: false, today: { searches: 0, pages: 0, blocked: 0 } };
     let status: unknown;
@@ -589,7 +651,7 @@ export class Bot {
    */
   setWebPolicy(policy: WebPolicy): Promise<WebSettings> {
     const saved = this.#webSaves.then(async () => {
-      await this.#deleting;
+      await this.#afterDeletion();
       const previous = readWebPolicy(this.layout);
       mkdirSync(this.layout.dataDir, { recursive: true, mode: 0o700 });
       writeWebPolicy(this.layout, policy);
@@ -608,9 +670,9 @@ export class Bot {
     return saved.then(() => this.webSettings());
   }
 
-  /** Whether the owner lets Main ask questions. Off until turned on. */
+  /** Whether the owner lets Main ask questions. On until the owner turns it off. */
   async asksSettings(): Promise<AsksSettings> {
-    await this.#deleting;
+    await this.#afterDeletion();
     return { enabled: readAsksEnabled(this.layout) };
   }
 
@@ -623,7 +685,7 @@ export class Bot {
    */
   setAsksEnabled(enabled: boolean): Promise<AsksSettings> {
     const saved = this.#askSaves.then(async () => {
-      await this.#deleting;
+      await this.#afterDeletion();
       const previous = readAsksEnabled(this.layout);
       writeAsksEnabled(this.layout, enabled);
       if (!enabled) {
@@ -654,7 +716,7 @@ export class Bot {
   setReads(owner: string, areas: ReadArea[]): Promise<ReadsSetting> {
     const setting: ReadsSetting = areas.length > 0 ? { areas, owner } : { areas: [] };
     const saved = this.#readSaves.then(async () => {
-      await this.#deleting;
+      await this.#afterDeletion();
       writeReads(this.layout, setting);
       await this.#launcher.pushReads?.(this.layout).catch(() => log("reads_setting_push_failed", this.layout.botId));
       log("reads_setting", this.layout.botId, { areas: areas.length });
@@ -665,9 +727,9 @@ export class Bot {
 
   /** The owner's requests from Main: questions and proposals so far (collected from the gateway first), open first. */
   async requests(): Promise<(AskRequest | ActionRequest)[]> {
-    await this.#deleting;
+    await this.#afterDeletion();
     await this.#syncAsks().catch(() => {});
-    await this.#launcher.syncActions?.(this.layout).catch(() => {});
+    await this.#syncActions().catch(() => {});
     const asks = new AskStore(this.layout).list();
     const actions = new ActionStore(this.layout).list();
     const open = (request: AskRequest | ActionRequest) => request.state === "pending" || request.state === "sending";
@@ -676,14 +738,14 @@ export class Bot {
 
   /** Records the owner's decision on one request. Only a pending, unexpired request can be decided; a proposal only declined here. */
   async answerRequest(id: string, input: AnswerInput): Promise<AnswerResult | ActionResult> {
-    await this.#deleting;
+    await this.#afterDeletion();
     const actions = new ActionStore(this.layout);
     if (actions.has(id)) {
       if (input.decision !== "decline") return { ok: false, error: "invalid" };
       const result = actions.decline(id);
       if (result.ok) {
         log("action_resolved", this.layout.botId, { outcome: "declined" });
-        void this.#launcher.syncActions?.(this.layout).catch(() => {});
+        void this.#syncActions().catch(() => {});
       }
       return result;
     }
@@ -696,21 +758,65 @@ export class Bot {
   }
 
   /**
-   * The owner's Send on a proposal card, naming the binding the card showed. Checked and marked sending here, so a
-   * second Send is refused; the send itself runs after this returns: the gateway spends the approval (once, for
-   * that binding), then each recipient gets the message by the path `message_bot` takes, admitted for this owner.
-   * Recipients outside `messenger.keys` are not sent to. Main is told the outcome by an app message.
+   * The owner's Send / Allow once on a proposal card, naming the binding the card showed. Checked and marked sending
+   * here, so a second tap is refused; execution runs after this returns: the gateway spends the approval once for that
+   * binding, then delivers messages (for `message_bots`) or executes the exact stored secret call template once (for
+   * `secret_call`). Main is told the outcome by an app message.
    */
-  async approveRequest(id: string, binding: string, messenger: BotMessenger): Promise<ApproveResult> {
-    await this.#deleting;
-    // A chat that read the owner's meetings sends nothing to other bots: the proposal stays as it is and the card says why.
-    if (await this.holdsOwnerData()) return { ok: false, error: "held" };
+  async approveRequest(id: string, binding: string, messenger?: BotMessenger): Promise<ApproveResult> {
+    await this.#afterDeletion();
     const store = new ActionStore(this.layout);
+    const kind = store.kindOf(id);
+    if (kind === "message_bots" && !messenger) return { ok: false, error: "invalid" };
     const approved = store.approve(id, binding, this.layout.ownerId);
     if (!approved.ok) return approved;
+    if (approved.payload.kind === "secret_call") {
+      log("action_resolved", this.layout.botId, { outcome: "approved", action: "secret_call" });
+      void this.#executeApprovedSecret(id, binding, approved.payload).catch(() => log("action_send_failed", this.layout.botId));
+      return { ok: true, request: approved.request };
+    }
     log("action_resolved", this.layout.botId, { outcome: "approved", recipients: approved.payload.targets.length });
-    void this.#sendApproved(id, binding, approved.payload, messenger).catch(() => log("action_send_failed", this.layout.botId));
+    void this.#sendApproved(id, binding, approved.payload, messenger!).catch(() => log("action_send_failed", this.layout.botId));
     return { ok: true, request: approved.request };
+  }
+
+  async #executeApprovedSecret(id: string, binding: string, payload: SecretCallPayload): Promise<void> {
+    const store = new ActionStore(this.layout);
+    if (actionBinding(this.layout.ownerId, this.layout.botId, payload) !== binding) {
+      store.finishSecretCall(id, false);
+      return;
+    }
+    let spent: boolean;
+    try {
+      spent = await this.#launcher.spendAction?.(this.layout, id, binding) ?? false;
+    } catch {
+      spent = false;
+    }
+    if (!spent) {
+      log("action_sent", this.layout.botId, { outcome: "spend_refused", action: "secret_call" });
+      store.finishSecretCall(id, false);
+      return;
+    }
+    try {
+      const args: Record<string, unknown> = {
+        secretId: payload.secretId,
+        name: payload.secretName,
+        method: payload.method,
+        url: payload.url,
+        headers: Object.fromEntries(payload.headers),
+        ...(payload.body !== undefined ? { body: payload.body } : {}),
+      };
+      const outcome = await this.#launcher.executeSecretCall?.(this.layout, args);
+      if (!outcome) {
+        store.finishSecretCall(id, false);
+        return;
+      }
+      store.finishSecretCall(id, outcome.ok, outcome.ok ? outcome.text : undefined);
+      log("action_sent", this.layout.botId, { action: "secret_call", ok: outcome.ok });
+    } catch {
+      store.finishSecretCall(id, false);
+      log("action_sent", this.layout.botId, { action: "secret_call", ok: false });
+    }
   }
 
   async #sendApproved(id: string, binding: string, payload: { kind: "message_bots"; targets: readonly string[]; text: string }, messenger: BotMessenger): Promise<void> {
@@ -786,15 +892,19 @@ export class Bot {
    * The one way a bot's working state is deleted: stops its sandbox, then removes its data directory (state snapshot
    * and last-use marker) and its run directory. A failed teardown, a path that is not the bot's own directory, a
    * mount at or under either directory keeps everything and logs
-   * state_delete_skipped instead. A request that arrives meanwhile waits for this, then starts a fresh bot; with
+   * state_delete_skipped instead. An owner's off for questions and requests is written back once the directory is gone,
+   * since a missing setting reads as on. A request that arrives meanwhile waits for this, then starts a fresh bot; with
    * `retire` (the backend is deleting the bot) it is refused instead, and nothing is written for the bot again.
    * Resolves to why the state was kept, or to undefined once it is gone.
    */
   deleteWorkingState(reason: string, closing = () => false, retire = false): Promise<DeleteSkip | undefined> {
+    // An erase removes everything this would; what it left is left, and the sweep or the backend tries again.
+    if (this.#erasing) return this.#erasing.then(cause => cause === undefined ? undefined : "error");
     // Also when a deletion is already under way: that one retires the bot when it succeeds.
     if (retire) this.#retiring = true;
     this.#deleting ??= (async () => {
       let cause: DeleteSkip | undefined;
+      let asksOff = false;
       try {
         const stopFailure = await this.#stopSandbox();
         if (this.#launcher.leftover(this.layout)) cause = "teardown_failed";
@@ -811,14 +921,20 @@ export class Bot {
             // state of a bot that never had a grant, as before the journal stopped being kept for it. Only the owner's own
             // New chat or deletion does.
             if (this.#options.history && !this.#hasGrant() && reason !== "new_chat" && reason !== "deleted") cause = "ungranted_retained";
-            else cause = this.#options.history && this.#hasGrant() && (!covered || !this.#history?.covered) && !this.#history?.expiryDue()
-              ? "archive_pending" : await removeWorkingState(this.layout, this.#launcher);
+            else {
+              // Read before the directory goes: a missing setting reads as on, so an owner's off is written back below.
+              asksOff = !readAsksEnabled(this.layout);
+              cause = this.#options.history && this.#hasGrant() && (!covered || !this.#history?.covered) && !this.#history?.expiryDue()
+                ? "archive_pending" : await removeWorkingState(this.layout, this.#launcher);
+            }
           }
         }
         if (!cause && this.#retiring && this.layout.botKey !== undefined) removeHistoryRevocation(this.layout);
       } catch {
         cause = "error";
       }
+      // Also after a deletion that stopped part-way: the setting file may be gone while the rest is left.
+      if (asksOff && !this.#retiring) this.#keepAsksOff();
       if (cause) log("state_delete_skipped", this.layout.botId, { reason, cause });
       else {
         this.#history = undefined;
@@ -834,16 +950,82 @@ export class Bot {
   }
 
   /**
+   * Account erase (TC-4416): removes everything this bot holds on this host for a deleted account, and writes nothing for
+   * the owner anywhere. Unlike deleteWorkingState it does not wait for the history to be archived (that is a write to
+   * the owner's space), keeps no history, and puts no setting back. The bot is retired at once, so no request starts or
+   * writes; a running sandbox is stopped, which ends a turn in flight, and the erase waits for what is left to unwind.
+   * It stays retired when it could not finish, and the next call goes on. Resolves to why something was left, or to
+   * undefined once the bot's directories and its revocation marker are gone.
+   */
+  eraseWorkingState(closing: () => boolean = () => false): Promise<EraseSkip | undefined> {
+    this.#retiring = true;
+    this.#retired = true;
+    this.#erasing ??= (async (): Promise<EraseSkip | undefined> => {
+      let cause: EraseSkip | undefined;
+      try {
+        await this.#deleting;
+        const stopFailure = await this.#stopSandbox();
+        if (this.#launcher.leftover(this.layout)) cause = "teardown_failed";
+        else if (stopFailure) cause = stopFailure;
+        else if (await this.#launcher.cleanupEgress?.(this.layout) === false) cause = "gateway_cleanup_pending";
+        else if (!(await this.#quiet())) cause = "in_use";
+        else if (closing()) cause = "closing";
+        else cause = await removeWorkingState(this.layout, this.#launcher);
+        if (!cause) {
+          removeHistoryRevocation(this.layout);
+          const left = [this.layout.dataDir, this.layout.bundleDir, this.layout.dataDir + ".history-revocation.json"];
+          if (left.some(path => lstatSync(path, { throwIfNoEntry: false }))) cause = "residue";
+        }
+      } catch {
+        cause = "error";
+      }
+      if (cause) log("state_erase_skipped", this.layout.botId, { cause });
+      else {
+        this.#history = undefined;
+        this.#grantSeen = undefined;
+        log("state_erased", this.layout.botId);
+      }
+      return cause;
+    })().finally(() => {
+      this.#erasing = undefined;
+    });
+    return this.#erasing;
+  }
+
+  /**
+   * Waits until nothing of this bot is in flight but requests parked on the erase, and for the gateway syncs it
+   * started. False when something is still running after ERASE_QUIET_MS.
+   */
+  async #quiet(): Promise<boolean> {
+    const until = Date.now() + ERASE_QUIET_MS;
+    for (;;) {
+      await Promise.all([...this.#background]);
+      if (this.#blocked >= (this.#busy ? 1 : 0) + this.#listing) return true;
+      if (Date.now() >= until) return false;
+      await Bun.sleep(25);
+    }
+  }
+
+  /** Writes the owner's off for questions and requests back when the setting file is gone. Logged when it cannot be. */
+  #keepAsksOff(): void {
+    try {
+      if (!lstatSync(asksFile(this.layout), { throwIfNoEntry: false })) writeAsksEnabled(this.layout, false);
+    } catch {
+      log("asks_setting_keep_failed", this.layout.botId);
+    }
+  }
+
+  /**
    * The owner's "Start a new chat": deletes the working state (deleteWorkingState), so the conversation, its pending
-   * questions and the mark of owner data it read are gone, then saves the owner's settings again: web access, the
-   * questions setting and the read areas. Only their on/off fields come back; nothing about the old conversation does.
+   * questions and the mark of owner data it read are gone, then writes the owner's settings back: web access and the
+   * read areas (deleteWorkingState keeps the questions setting). Only their on/off fields come back; nothing about the
+   * old conversation does.
    * Refused while a request is in flight or a deletion is under way. The settings are saved again by a callback on the
    * deletion itself, registered before any request can wait on it, so a fresh sandbox always starts with them.
    */
   newChat(closing: () => boolean): Promise<DeleteSkip | "busy" | undefined> {
     if (this.inUse || this.#deleting) return Promise.resolve("busy");
     const web = readWebPolicy(this.layout);
-    const asks = readAsksEnabled(this.layout);
     const reads = readReads(this.layout);
     return this.deleteWorkingState("new_chat", closing).then(cause => {
       if (cause) return cause;
@@ -852,7 +1034,6 @@ export class Bot {
           mkdirSync(this.layout.dataDir, { recursive: true, mode: 0o700 });
           writeWebPolicy(this.layout, web);
         }
-        if (asks) writeAsksEnabled(this.layout, true);
         if (reads.areas.length > 0) writeReads(this.layout, reads);
       } catch {
         // A setting that is not saved reads as off.
@@ -870,7 +1051,7 @@ export class Bot {
   async #historyOperation<T>(run: (journal: HistoryJournal) => T | Promise<T>, existing = false): Promise<T | undefined> {
     this.#listing++;
     try {
-      await this.#deleting;
+      await this.#wait();
       if (this.#retired) throw new Error("bot_retired");
       if (existing && !existsSync(join(this.layout.dataDir, "history.json"))) return undefined;
       return await run(this.#journal());
@@ -951,6 +1132,7 @@ export class Bot {
     const id = sandbox.nextId();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const activity = new TurnActivity();
+    const steps = new TurnSteps(step => sink.step?.(step));
     const reaching = new Set<string>();
     // One recipient per turn: the first bot `message_bot` sends to. Sending to more takes the owner's tap (propose_action).
     let recipient: string | undefined;
@@ -991,20 +1173,22 @@ export class Bot {
       clearTimeout(deadline);
       off();
       offHost?.();
-      try {
+      const emit = async () => {
         for (const record of activity.records()) sink.activity?.(record);
-        if ("messageId" in outcome) sink.done(outcome.messageId);
-        else sink.error(outcome.code);
-        resolve();
-      } catch (error) {
-        reject(error);
-      }
+        if ("messageId" in outcome) {
+          const offers = await this.#launcher.drainOffers?.(this.layout).catch(() => []) ?? [];
+          sink.done(outcome.messageId, offers.length > 0 ? offers : undefined);
+        } else {
+          sink.error(outcome.code);
+        }
+      };
+      void emit().then(resolve, reject);
     };
     // A turn that never reports back (a wedged agent, or one that ignores its tools' limits) loses its sandbox.
     const deadline = setTimeout(() => {
       if (finished) return;
       log("turn_timeout", this.layout.botId);
-      finish({ code: "bot_unavailable" });
+      finish({ code: "turn_timeout" });
       void this.#stop(sandbox);
     }, this.#options.turnTimeoutMs);
     const off = sandbox.onFrame(frame => {
@@ -1023,13 +1207,16 @@ export class Bot {
         if (separate) sink.delta("\n\n");
         separate = false;
         wroteText = true;
+        steps.wrote();
         sink.delta(event.delta);
       } else if (frame.type === "message_end") {
         if (!isRecord(frame.message) || frame.message.role !== "assistant") return;
         firstReplyAt ??= timestamp(frame.message.timestamp);
         separate = wroteText;
+        steps.messageEnded();
       } else if (frame.type === "tool_execution_start" || frame.type === "tool_execution_end") {
         activity.frame(frame);
+        steps.tool(frame);
       } else if (frame.type === "prompt_result" && frame.id === id) {
         this.#settled = frame.sessionSettled === true;
         if (frame.status === "completed") finish({ messageId: `b-${firstReplyAt ?? Date.now()}` });
@@ -1053,10 +1240,12 @@ export class Bot {
 
   #ensure(): Promise<Sandbox> {
     if (this.#sandbox) return Promise.resolve(this.#sandbox);
+    // Erased: nothing starts, and no start is left parked on the erase that is stopping this bot.
+    if (this.#retired) return Promise.reject(new Error("bot_retired"));
     this.#starting ??= (async () => {
       // Never launch over a sandbox still being torn down (both would mount the same state filesystem), nor
       // before a deletion of the bot's working state has finished.
-      await this.#deleting;
+      await this.#wait();
       await this.#stopping;
       if (this.#retired) throw new Error("bot_retired");
       // At the cap a start is refused, never squeezed into memory the running bots may need. A leftover's place
@@ -1191,6 +1380,31 @@ export class BotManager {
   deleteBot(ownerDid: string, key: string): Promise<DeleteSkip | undefined> {
     const bot = this.forBot(ownerDid, key);
     return this.deleteWorkingState(bot.layout.botId, "deleted", true);
+  }
+
+  /**
+   * Account erase (TC-4416): Main and each sibling in `keys` (every key the owner's manifest names), then everything the
+   * gateway holds for the owner. Nothing is written for the owner. The bots are dropped once it succeeds, so an address
+   * that signs up again starts a new one. Resolves to the first thing left, or to undefined once all of it is gone.
+   */
+  eraseOwner(ownerDid: string, keys: readonly string[]): Promise<EraseSkip | undefined> {
+    if (this.#closing) return Promise.resolve("closing");
+    const bots = [this.forOwner(ownerDid), ...keys.filter(key => key !== MAIN_KEY).map(key => this.forBot(ownerDid, key))];
+    const erasure = (async (): Promise<EraseSkip | undefined> => {
+      const causes = await Promise.all(bots.map(bot => bot.eraseWorkingState(() => this.#closing)));
+      const left = causes.find(cause => cause !== undefined);
+      if (left) return left;
+      if (!this.#launcher.eraseOwner) return "unsupported";
+      try {
+        await this.#launcher.eraseOwner(ownerDid, keys);
+      } catch {
+        return "gateway_erase_failed";
+      }
+      for (const bot of bots) this.#bots.delete(bot.layout.botId);
+    })();
+    this.#deletions.add(erasure);
+    void erasure.finally(() => this.#deletions.delete(erasure));
+    return erasure;
   }
 
   /**

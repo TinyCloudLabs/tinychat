@@ -55,10 +55,12 @@ import { scheduledSpace } from "@/lib/spaceQueue";
 import { loadNote } from "@/lib/voiceNotes/recordingNotes";
 import { wasDiscarded, type PendingNote } from "@/lib/voiceNotes/recorderSaves";
 import { nativeVoiceNotesAvailable, VoiceNotes } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { captureEngineKind } from "@/lib/voiceNotes/captureEngine";
 import { loadVoiceNoteAudioBlob, voiceNoteAudioKvKey, VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 import { cachedSpaceAudio, cachedSpaceAudioOffline, hasVerifiedSpaceCopy, isMissingLocalAudio, isVerifiedSpaceReceipt, latestSpaceAudioIdentity, localPlaybackUrl,
   observeSpaceAudioIdentity } from "@/lib/voiceNotes/audioPlaybackCache";
-import { readTranscriptPreviews, voiceNoteTranscriptLocator, type TranscriptProvenance } from "@/lib/voiceNotes/voiceNoteCommits";
+import { readTranscriptPreviews, TranscriptPreviewsAbortedError, voiceNoteTranscriptLocator, type TranscriptProvenance } from "@/lib/voiceNotes/voiceNoteCommits";
+import { TRANSCRIPT_HASH_KEY } from "@/lib/speakerNaming/nameSuggestions";
 import { accountCacheKey, readLocal, writeLocal } from "@/lib/localFirst/localCache";
 import { captureEvents } from "../captureEvents";
 import type { LibraryFilter } from "./libraryKinds";
@@ -66,6 +68,9 @@ import type { LibraryStatus } from "./LibraryListView";
 import type { LibraryItem } from "./LibraryRow";
 import type { AudioLoad, NoteAudio } from "./NoteDetailView";
 import { noteSnippet, recordingIdOfOnPhoneId, withOnPhone } from "./onPhone";
+
+/** This device keeps recordings in files of its own: a phone's plugin, or the Mac app's desktop engine. */
+const deviceRecordingsAvailable = (): boolean => nativeVoiceNotesAvailable() || captureEngineKind() === "tauri";
 
 export interface SelectedTranscript {
   transcript: TranscriptRead;
@@ -339,7 +344,10 @@ export function useLibrary(
         try {
           previews = await readTranscriptPreviews(startedSpace);
         } catch (caught) {
-          console.error("Library: could not read transcript previews; voice notes without a moment keep the generic title", caught);
+          // Sign-out (or a replaced session) cuts the read off; the list keeps the previews it has.
+          if (!(caught instanceof TranscriptPreviewsAbortedError)) {
+            console.error("Library: could not read transcript previews; voice notes without a moment keep the generic title", caught);
+          }
         }
       }
       if (!stillCurrent()) return;
@@ -509,7 +517,7 @@ export function useLibrary(
   const openRecordingId = item?.source === VOICE_NOTE_SOURCE ? item.sourceId : null;
   useEffect(() => {
     if (!options.visible) return;
-    if (!nativeVoiceNotesAvailable()) {
+    if (!deviceRecordingsAvailable()) {
       setLocalAudioIds(new Set());
       setLocalAudioReadyIds(new Set());
       setPhoneOnlyAudio(new Map());
@@ -536,7 +544,7 @@ export function useLibrary(
   // but a readable file there is the audio whatever the list says.
   const [deviceFileId, setDeviceFileId] = useState<string | null>(null);
   useEffect(() => {
-    if (!options.visible || openRecordingId === null || !nativeVoiceNotesAvailable()) {
+    if (!options.visible || openRecordingId === null || !deviceRecordingsAvailable()) {
       setDeviceFileId(null);
       return;
     }
@@ -646,6 +654,8 @@ export function useLibrary(
                 transcript_provider: locator.provenance?.provider ?? null,
                 transcription_model: locator.provenance?.model ?? null,
               } : {}),
+              // Which revision of the transcript the note shows: a suggested name is of one revision only.
+              [TRANSCRIPT_HASH_KEY]: locator.hash,
               transcription_outcome: locator.outcome === "none"
                 ? metadata.metadata.transcription_outcome ?? "none" : locator.outcome,
               // The preview is bounded; only the body read may supply full transcript text.

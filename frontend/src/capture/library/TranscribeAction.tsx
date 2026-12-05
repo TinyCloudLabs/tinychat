@@ -75,6 +75,8 @@ export interface TranscribeActionProps {
   privateAudioSource?: PrivateAudioSource;
   /** "Transcribe" by default; "Try again" after a failure. */
   label?: string;
+  /** Stored-audio recovery must check the durable PTX job before creating any new work. */
+  recovery?: boolean;
   className?: string;
 }
 
@@ -88,7 +90,9 @@ export function TranscribeActionFor(props: TranscribeActionProps & { read: Phone
   const { noteId, transcription, durationSecs, privateAudioSource, read } = props;
   const selectId = useId();
   const phone = read.state === "read" ? read.phone : null;
-  const providers = transcribeProviders(noteId, transcription, phone, durationSecs, privateAudioSource, props.rerun);
+  const providers: TranscribeProvider[] = props.recovery
+    ? ["private-cloud"]
+    : transcribeProviders(noteId, transcription, phone, durationSecs, privateAudioSource, props.rerun);
   const offerRefusal = transcription === undefined ? null : privateRefusal(transcription, durationSecs, privateAudioSource?.sizeBytes ?? phone?.sizeBytes ?? null, privateAudioSource);
   const [chosen, setChosen] = useState<TranscribeProvider | null>(null);
   const [busy, setBusy] = useState(false);
@@ -172,7 +176,12 @@ export function TranscribeActionFor(props: TranscribeActionProps & { read: Phone
       setProblem(reason);
       setBusy(false);
     };
-    void transcribeWith(which, noteId, transcription, phone, durationSecs, privateAudioSource, props.rerun).then(
+    const request = props.recovery
+      ? which === "private-cloud" && transcription?.onRetryStoredNote
+        ? transcription.onRetryStoredNote(noteId)
+        : Promise.resolve("Stored-audio retry is unavailable.")
+      : transcribeWith(which, noteId, transcription, phone, durationSecs, privateAudioSource, props.rerun);
+    void Promise.resolve(request).then(
       (failure) => {
         if (failure !== null) failed(failure);
       },

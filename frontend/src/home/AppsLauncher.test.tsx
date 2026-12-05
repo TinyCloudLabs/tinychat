@@ -73,15 +73,15 @@ describe("the registry's tiles on One's own origin", () => {
   const tiles = launcherTiles(0, "https://tinycloud.one");
   const target = (pin: PinId) => tiles.find((tile) => tile.pin === pin)!.target;
 
-  test("Secrets opens its own page in a new tab; Explorer opens in One; Recording and Connectors are One's routes", () => {
+  test("Secrets opens its own page in a new tab; Drive opens in One; Recording and Connectors are One's routes", () => {
     expect(target("app:xyz.tinycloud.secrets")).toEqual({ kind: "newTab", url: "https://secrets.tinycloud.xyz/app" });
-    expect(target("app:xyz.tinycloud.explorer")).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.explorer" });
+    expect(target("app:xyz.tinycloud.tinydrive")).toEqual({ kind: "route", path: "/chat/apps/xyz.tinycloud.tinydrive" });
     expect(target("capture")).toEqual({ kind: "route", path: "/chat/capture" });
     expect(target("connectors")).toEqual({ kind: "route", path: "/chat/connectors" });
   });
 
   test("off One's origins every TinyCloud app opens in a new tab", () => {
     const elsewhere = launcherTiles(0, "https://example.com");
-    expect(elsewhere.find((tile) => tile.pin === "app:xyz.tinycloud.explorer")!.target.kind).toBe("newTab");
+    expect(elsewhere.find((tile) => tile.pin === "app:xyz.tinycloud.tinydrive")!.target.kind).toBe("newTab");
   });
 });

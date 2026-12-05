@@ -63,12 +63,28 @@
 }
 
 .ms-window *,
+.ms-inline *,
 .ms-confirm * {
   box-sizing: border-box;
 }
-.ms-window :where(h3, h4, p, ul, li, b) {
+.ms-window :where(h3, h4, p, ul, li, b),
+.ms-inline :where(h3, h4, p, ul, li, b) {
   margin: 0;
   padding: 0;
+}
+
+.ms-inline {
+  background: none;
+  color: var(--ink);
+}
+.ms-inline-sub {
+  margin: 0 0 10px;
+}
+.ms-inline-body {
+  border-radius: 22px;
+  background: var(--glass);
+  box-shadow: inset 0 0 0 1px var(--gedge);
+  padding: 2px 14px 6px;
 }
 
 .ms-head {
@@ -275,6 +291,16 @@
   cursor: default;
   transform: none;
 }
+/* A long label wraps inside the panel instead of running past its padding. */
+.ms-btn2.ms-btn-wrap {
+  box-sizing: border-box;
+  max-width: 100%;
+  height: auto;
+  min-height: 34px;
+  padding: 7px 15px;
+  white-space: normal;
+  text-align: left;
+}
 .ms-btn2 svg {
   width: 14px;
   height: 14px;
@@ -285,7 +311,7 @@
   transform: rotate(180deg);
 }
 .ms-soon {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -392,6 +418,11 @@
   font-size: 13px;
 }
 
+.ms-switch-hit {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
 .ms-switch {
   appearance: none;
   border: 0;
@@ -684,10 +715,49 @@
 }
 
 .ms-window :is(button, a):focus-visible,
+.ms-inline :is(button, a):focus-visible,
 .ms-confirm button:focus-visible,
 .ms-entry:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
+}
+
+/* Touch screens: every interactive control in the window and inline Connectors view meets 44x44px. */
+@media (pointer: coarse), (any-pointer: coarse) {
+  .ms-btn1,
+  .ms-btn2,
+  .ms-btn2.ms-btn-wrap {
+    height: auto;
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .ms-close,
+  .ms-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .ms-switch-hit {
+    min-width: 44px;
+    min-height: 44px;
+    margin: -11px -4px;
+    cursor: pointer;
+  }
+  .ms-link {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .ms-sub .ms-link {
+    margin: -12px 0;
+  }
+  .ms-opt-copy > .ms-link,
+  .ms-notices li > .ms-link {
+    margin-top: 0;
+  }
+  .ms-check,
+  .ms-confirm-choice {
+    min-height: 44px;
+    align-items: center;
+  }
 }
 
 /* Phone widths: the row's actions go under its text (the window is ~358px wide at 390, which left the text about 90px). */

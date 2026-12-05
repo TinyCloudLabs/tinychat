@@ -8,6 +8,7 @@ import type { ActionRequest, AskRequest, SecretLine } from "./botsApi";
 import { ACTION_STRINGS, joinNames } from "./actionStrings";
 import { ASK_STRINGS as COPY, SECRET_STRINGS, askedAgo, secretDate, secretWith } from "./askStrings";
 import { MAX_ANSWER, MAX_CHOICE, MAX_CHOICES, MAX_QUESTION, plainLines, plainText } from "./askText";
+import { ACCESS_OFFER_STRINGS } from "./botsStrings";
 import { actionNames, type Asks } from "./useAsks";
 
 /** The longest proposed message the service keeps; anything longer is cut where the card shows it. */
@@ -155,8 +156,80 @@ function ActionCard({ request, asks }: { request: ActionRequest; asks: Asks }) {
   );
 }
 
+/**
+ * One-tap confirmation card for a mutating secret-backed call after private/outside reads.
+ * Displays exact method, host, path, secretName, and bounded body preview (never obscured by model summary).
+ */
+function SecretCallActionCard({ request, asks }: { request: ActionRequest; asks: Asks }) {
+  const id = useId();
+  const [now, setNow] = useState(Date.now);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  const sc = request.secretCall;
+  if (!sc) return null;
+  const binding = request.binding;
+  const preview = sc.bodyPreview ? plainLines(sc.bodyPreview, 500) : "";
+
+  const submit = async (decision: Parameters<Asks["decide"]>[1]) => {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    const result = await asks.decide(request, decision);
+    setBusy(false);
+    if (result === "failed") setFailed(true);
+  };
+
+  return (
+    <section
+      aria-labelledby={`${id}-title`}
+      data-secret-call-card=""
+      data-ask-id={request.id}
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
+    >
+      <p id={`${id}-title`} className="text-headline">{ACTION_STRINGS.secretCallTitle(sc.method, sc.host)}</p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-callout">
+        <dt className="text-muted-foreground">{ACTION_STRINGS.secretCallPath}</dt>
+        <dd className="break-all font-mono text-foreground" data-secret-call-path="">{sc.path}</dd>
+        <dt className="text-muted-foreground">{ACTION_STRINGS.secretCallSecret}</dt>
+        <dd className="font-mono text-foreground" data-secret-call-name="">{sc.secretName}</dd>
+      </dl>
+      {preview ? (
+        <div className="flex flex-col gap-1">
+          <p className="text-callout text-muted-foreground">{ACTION_STRINGS.secretCallBody}</p>
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-border px-3 py-2 font-mono text-callout" data-secret-call-body="">{preview}</pre>
+        </div>
+      ) : null}
+      <p className="text-callout text-muted-foreground">{askedAgo(now - Date.parse(request.askedAt))}</p>
+      {request.outside ? <p className="text-callout" data-action-outside="">{ACTION_STRINGS.outside}</p> : null}
+      <p className="text-callout text-muted-foreground">{ACTION_STRINGS.secretCallFooter}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" disabled={busy || !binding} onClick={() => { if (binding) void submit({ decision: "approve", binding }); }}>
+          {ACTION_STRINGS.secretCallAllowOnce}
+        </Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => void submit({ decision: "decline" })}>
+          {ACTION_STRINGS.secretCallDecline}
+        </Button>
+      </div>
+      {failed ? <p role="alert" className="text-callout text-muted-foreground">{ACTION_STRINGS.sendFailed}</p> : null}
+    </section>
+  );
+}
+
 /** What a proposal card collapses to, from the latest read of its request. */
 function actionOutcomeText(request: ActionRequest): string | null {
+  if (request.action === "secret_call" && request.secretCall) {
+    const { method, host } = request.secretCall;
+    if (request.state === "sending") return ACTION_STRINGS.secretCallSending;
+    if (request.state === "declined") return ACTION_STRINGS.secretCallDeclined;
+    if (request.state === "expired") return ACTION_STRINGS.secretCallExpired;
+    if (request.state !== "done") return null;
+    return request.secretOk === false ? ACTION_STRINGS.secretCallFailed(method, host) : ACTION_STRINGS.secretCallDone(method, host);
+  }
   const nameOf = new Map(request.targets.map((target) => [target.key, plainText(target.name ?? "", 120) || ACTION_STRINGS.missing]));
   if (request.state === "sending") return ACTION_STRINGS.sending;
   if (request.state === "declined") return ACTION_STRINGS.declined;
@@ -192,8 +265,17 @@ function secretLineText(decision: AppLineDecision, secret: SecretLine): string |
  * ended, has no message to Main: its line is only for the owner, and only for a request the owner saw in this chat. A
  * proposal's line names its recipients when this page knows them.
  */
-export function AppLine({ decision, live, secret, names }: { decision: AppLineDecision | "action_approved" | "action_declined"; live: boolean; secret?: SecretLine; names?: readonly string[] }) {
+export function AppLine({ decision, live, secret, names, secretCall }: { decision: AppLineDecision | "action_approved" | "action_declined" | "access_granted"; live: boolean; secret?: SecretLine; names?: readonly string[]; secretCall?: { method: string; host: string } }) {
+  if (decision === "access_granted") {
+    return <p className="self-end text-callout text-muted-foreground" data-app-line="access_granted">{ACCESS_OFFER_STRINGS.continuingLine}</p>;
+  }
   if (decision === "action_approved" || decision === "action_declined") {
+    if (secretCall) {
+      const method = plainText(secretCall.method, 16) || "POST";
+      const host = plainText(secretCall.host, 200) || "the service";
+      const text = decision === "action_approved" ? ACTION_STRINGS.secretCallLineAllowed(method, host) : ACTION_STRINGS.secretCallLineDeclined(method, host);
+      return <p className="self-end text-callout text-muted-foreground" data-app-line={decision}>{text}</p>;
+    }
     const recipients = names?.length ? joinNames(names.map((name) => plainText(name, 120) || ACTION_STRINGS.missing)) : ACTION_STRINGS.otherBots;
     const text = decision === "action_approved" ? ACTION_STRINGS.lineSent(recipients) : ACTION_STRINGS.lineDeclined(recipients);
     return <p className="self-end text-callout text-muted-foreground" data-app-line={decision}>{text}</p>;
@@ -214,7 +296,9 @@ export function AskCards({ asks, outcomes = false }: { asks: Asks; outcomes?: bo
     <>
       {asks.stopped ? <p className="text-callout text-muted-foreground" data-ask-stopped="">{COPY.stopped}</p> : null}
       {asks.pending.map((request) => request.kind === "action"
-        ? <ActionCard key={request.id} request={request} asks={asks} />
+        ? request.action === "secret_call"
+          ? <SecretCallActionCard key={request.id} request={request} asks={asks} />
+          : <ActionCard key={request.id} request={request} asks={asks} />
         : <AskCard key={request.id} request={request} asks={asks} />)}
       {outcomes
         ? asks.outcomes.map((outcome) => {

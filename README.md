@@ -1,4 +1,4 @@
-# TinyChat
+# TinyCloud One
 
 Reusable TinyCloud app substrate with OpenKey browser identity, backend SIWE
 session verification, manifest-backed backend delegation, stale-policy
@@ -7,7 +7,7 @@ invalidation, and one delegated KV probe.
 This app was generated with:
 
 - App id: `xyz.tinycloud.tinychat`
-- App name: `TinyChat`
+- App name: `TinyCloud One`
 - Backend operational prefix: `ops.tinychat.backend`
 - Frontend package: `@tinychat/frontend`
 - Backend package: `@tinychat/backend`
@@ -288,6 +288,22 @@ stable PR refresh comes back with the next push to main, or now with
 `gh workflow run release.yml --ref main` (the tags exist, so it dispatches
 nothing).
 
+**Checks on the Release stable PR.** The `Release` workflow pushes `release/stable` and opens the
+PR with `github.token`, so the PR is bot-authored and GitHub holds its `pull_request` runs
+(`action_required`). The PR then shows no check runs and stays `blocked`, and the required checks never
+report. Never push to `release/stable` by hand. The 0.23.15 cut went in this order:
+
+1. Approve the held runs: list them with
+   `gh api "repos/TinyCloudLabs/tinychat/actions/runs?head_sha=<PR head>" --jq '.workflow_runs[] | select(.conclusion=="action_required") | .id'`
+   and approve each with `gh api -X POST repos/TinyCloudLabs/tinychat/actions/runs/<id>/approve`.
+   The runs execute as attempt 2 under the bot actor.
+2. Close the PR and reopen it from a maintainer account with a human identity. The `reopened` event starts a
+   fresh set of runs under that account with no approval gate, and a bot attempt that is still running is
+   cancelled. The fresh set is the one that attaches to the PR and reports the required checks; the 0.23.13 and
+   0.23.14 stable PRs got their checks through this step alone.
+
+Then wait for every job to settle (success or skipped) on the PR head before the merge.
+
 `desktop/package.json` is the single source of the desktop version:
 `tauri.conf.json` reads it (`"version": "../package.json"`), and the release
 workflow copies it into `desktop/src-tauri/Cargo.toml` and `Cargo.lock`.
@@ -370,10 +386,10 @@ build code; the job graph is in
 in the `desktop-release` GitHub environment, which must allow deployments from
 **`main` only** (set that up and check it before adding any secret:
 [desktop/README.md](desktop/README.md#before-adding-any-signing-secret-restrict-desktop-release-to-main))
-and has a required reviewer (Sam; self-review allowed), so only `Desktop
-release (TinyCloud One)` dispatched on main reaches it, and each signed release
-waits for approval twice: the preflight right after the plan, the sign job once
-the app is built. Approve from the run page or with
+and has no required reviewer, so only `Desktop
+release (TinyCloud One)` dispatched on main reaches it, and a signed release
+runs unattended: the preflight right after the plan, the sign job once
+the app is built. If a reviewer is added, approve from the run page or with
 `gh api -X POST repos/TinyCloudLabs/tinychat/actions/runs/<run id>/pending_deployments -F 'environment_ids[]=<id>' -f state=approved -f comment=...`. Only two jobs use it, and both
 check out nothing but `scripts/release` at the workflow commit: a preflight
 re-checks provenance (`github.workflow_ref` is main's `desktop-release.yml`, the

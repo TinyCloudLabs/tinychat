@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { PrivacyPolicyLink } from "@/components/ui/privacy-policy-link";
 import { SectionCard } from "@/components/ui/section-card";
 import { PageHeader } from "@/shell/PageHeader";
+import { ONE_NAV_ENABLED } from "@/shell/navPins";
 import { PATHS, type Screen } from "@/shell/routes";
 import { useSizeClass } from "@/lib/sizeClass";
 import { PlatformContext, deviceName } from "@/lib/platform";
@@ -99,7 +100,7 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
       notes: { state: "idle" },
     };
     const pipeline = notePipeline(input);
-    return [note.id, { input, pipeline, provider: route === "on-device" ? "local" : note.options?.transcriber === "assemblyai" ? "powerful" : "private",
+    return [note.id, { input, pipeline, route, provider: route === "on-device" ? "local" : route === "off" ? "off" : note.options?.transcriber === "assemblyai" ? "powerful" : "private",
       onAction: (kind) => { if (kind === "sign-in") onSignIn(); else if (kind === "get-model") void downloadOnDeviceModel(); else if (kind === "retry") { if (pipeline.current === "transcript") void retryOnDeviceNote(note.id); else if (sessionReadFailed) onRetry(); else void recorder.retryPending(); } else if (kind === "check-again") void recorder.transcription?.onRecheck(); else if (kind === "review-consent") recorder.reviewPrivateConsent?.(); },
       onRetryStep: (key) => { if (key === "transcript") void retryOnDeviceNote(note.id); else if (sessionReadFailed) onRetry(); else void recorder.retryPending(); }, actionError: null }];
   })), [notes, recorder, status, platform, offline, onSignIn, onRetry, did, error]);
@@ -120,7 +121,7 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
   </div>;
   return <SoftHomeProvider enabled={soft} issues={recorder.captureIssues} onDismissIssue={recorder.dismissCaptureIssue}>
     <div className={`h-full min-h-0 ${soft ? "soft-skin soft-home" : ""}`} data-testid="capture-surface">
-      {detail ? <DeviceNoteDetail id={selected?.id ?? null} item={noteItem} activityView={selected ? activityViews.get(selected.id) : undefined} platform={platform} activity={activity} onBack={() => navigate(PATHS.library)} /> : library ?
+      {detail ? <DeviceNoteDetail id={selected?.id ?? null} item={noteItem} activityView={selected ? activityViews.get(selected.id) : undefined} platform={platform} activity={activity} transcription={did !== null ? recorder.transcription : undefined} onTranscriptionMethodChanged={() => void refresh()} onBack={() => navigate(PATHS.library)} /> : library ?
         <div className="h-full overflow-y-auto" data-scroll-root>
           <PageHeader title="Library" back={() => navigate(PATHS.capture)} className="mx-auto w-full max-w-2xl px-4" trailing={activity} />
           <div className="mx-auto w-full max-w-2xl space-y-4 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2">
@@ -128,9 +129,20 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
             <LibraryListView status="ready" items={items} filter={filter} onFilterChange={setFilter} onRetry={() => void refresh()} now={new Date()} activityViews={activityViews} platform={platform} />
           </div>
         </div> : <div className="flex h-full flex-col">
-          <div className="min-h-0 flex-1 overflow-y-auto" data-scroll-root>
-            <PageHeader title="Capture" className="mx-auto w-full max-w-2xl px-4" trailing={<div className="flex flex-wrap items-center gap-2">{activity}<Link to={PATHS.library} className="soft-header-link">Library</Link></div>} />
+          <div className="min-h-0 flex-1 overflow-y-auto [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1rem)]" data-scroll-root>
+            {ONE_NAV_ENABLED ? (
+              <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-end gap-2 px-4 pt-2 empty:hidden">
+                {activity}
+                <Link to={PATHS.library} className="soft-header-link">Library</Link>
+              </div>
+            ) : (
+              <PageHeader title="Capture" className="mx-auto w-full max-w-2xl px-4" trailing={<div className="flex flex-wrap items-center gap-2">{activity}<Link to={PATHS.library} className="soft-header-link">Library</Link></div>} />
+            )}
             <div className="mx-auto w-full max-w-2xl space-y-6 px-4 pb-6 pt-2">
+              {ONE_NAV_ENABLED && (
+                <SystemAudioStart renderTrigger={(start, disabled, ref) =>
+                  <button ref={ref} type="button" className="soft-act soft-act-main w-full" onClick={start} disabled={disabled || !recorder.available}>Record</button>} />
+              )}
               {notice}
               {notesError && <p role="alert" className="text-callout text-destructive">{notesError}</p>}
               <section aria-labelledby="device-recent-title" className="soft-recent">
@@ -143,16 +155,18 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
               <EarlierVersionNotes notes={earlierNotes} did={did} onChange={refresh} onDelete={remove} />
             </div>
           </div>
-          <div className="bg-background px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
-            <div className="mx-auto max-w-2xl"><SystemAudioStart renderTrigger={(start, disabled, ref) =>
-              <button ref={ref} type="button" className="soft-act soft-act-main w-full" onClick={start} disabled={disabled || !recorder.available}>Record</button>} /></div>
-          </div>
+          {!ONE_NAV_ENABLED && (
+            <div className="bg-background px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2">
+              <div className="mx-auto max-w-2xl"><SystemAudioStart renderTrigger={(start, disabled, ref) =>
+                <button ref={ref} type="button" className="soft-act soft-act-main w-full" onClick={start} disabled={disabled || !recorder.available}>Record</button>} /></div>
+            </div>
+          )}
         </div>}
     </div>
   </SoftHomeProvider>;
 }
 
-function DeviceNoteDetail({ id, item, onBack, activityView, platform, activity }: { id: string | null; item: ReturnType<typeof onPhoneItem> | null; onBack: () => void; activityView?: NotePipelineView; platform: "ios" | "android" | "tauri" | "web"; activity: React.ReactNode }) {
+function DeviceNoteDetail({ id, item, onBack, activityView, platform, activity, transcription, onTranscriptionMethodChanged }: { id: string | null; item: ReturnType<typeof onPhoneItem> | null; onBack: () => void; activityView?: NotePipelineView; platform: "ios" | "android" | "tauri" | "web"; activity: React.ReactNode; transcription?: ReturnType<typeof useRecorder>["transcription"]; onTranscriptionMethodChanged?: () => void }) {
   const [transcript, setTranscript] = useState<LocalTranscript | null | undefined>(undefined);
   useEffect(() => {
     if (!id) return;
@@ -175,6 +189,7 @@ function DeviceNoteDetail({ id, item, onBack, activityView, platform, activity }
       onCopyWithTimestamps={() => { if (sentences) void navigator.clipboard.writeText(transcriptWithTimestamps(applyWordFixesToSentences(sentences, applyWordFixes))); }}
       onRetry={() => { if (id) void VoiceNotes.getTranscript({ id }).then((result) => setTranscript(result.transcript)); }}
       activityView={activityView} platform={platform} activityControl={activity}
+      transcription={transcription} onTranscriptionMethodChanged={onTranscriptionMethodChanged}
       pushed onBack={onBack} />
   </div>;
 }

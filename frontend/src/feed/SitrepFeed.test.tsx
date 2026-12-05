@@ -226,8 +226,12 @@ test("an expired go cannot be submitted and the earlier issuance is not treated 
   const fixture = typedFixture(record);
   fixture.owner.answers.push({ sourceKey: "legacy-stale-go", card: { kind: "approval", id: record.id }, value: { askId: record.id, action: "done", issuedAt: SITREP_CREATED, text: "", at: SITREP_CREATED } });
   const view = await mount(fixture.source);
-  // Past its expiry the card shows only in History.
-  // Past its expiry the card shows only in History, the island's third tab.
+  // Past its expiry the card is hidden from default views and lives under the Expired filter.
+  const filterButton = view.host.querySelector<HTMLButtonElement>('button[aria-controls="home-feed-filters"]')!;
+  await act(async () => filterButton.click());
+  const expiredToggle = [...view.host.querySelectorAll<HTMLButtonElement>("#home-feed-filters button")]
+    .find((node) => node.textContent?.startsWith("Expired"))!;
+  await act(async () => expiredToggle.click());
   await openAll(view.host);
   expect(button(card(view.host, String(record.title)), "Give the go").disabled).toBe(true);
   expect(answeredPanel(view.host)).toBeNull();
