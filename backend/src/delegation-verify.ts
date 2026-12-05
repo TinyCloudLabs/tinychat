@@ -40,6 +40,12 @@ export interface GrantDependencies {
 }
 const failure = (code: string): GrantResult => ({ ok: false, code });
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+export function isSessionRenewal(value: unknown): value is SessionRenewal {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.sessionDid === "string" && v.sessionDid.startsWith("did:key:")
+    && typeof v.end === "number" && Number.isSafeInteger(v.end) && v.end > 0;
+}
 const stripFragment = (value: string) => value.split("#", 1)[0];
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -147,6 +153,9 @@ export async function parseStoredGrant(address: string, envelope: string, option
   let parsed: unknown;
   try { parsed = JSON.parse(envelope); } catch { return failure("unsupported_bundle_shape"); }
   if (!isRecord(parsed) || parsed.format !== policies[options.policy ?? "transcript-writer"].envelopeFormat || parsed.v !== 1 || typeof parsed.delegation !== "string" || typeof parsed.siwe !== "string" || typeof parsed.signature !== "string") return failure("unsupported_bundle_shape");
+  // The renewal stored beside the grant is the verify-renewal bearer's at accept time (routes/delegations.ts), never a client's.
+  const renewal = parsed.renewal === undefined ? undefined : isSessionRenewal(parsed.renewal) ? parsed.renewal : null;
+  if (renewal === null) return failure("unsupported_bundle_shape");
   const key = verificationCacheKey(address, envelope, options.backendDid, options.configuredHost, options.policy);
   const now = options.now ?? Date.now();
   const cached = verificationCache.get(key);
@@ -159,7 +168,7 @@ export async function parseStoredGrant(address: string, envelope: string, option
     if (verified.expiresAt.getTime() > now) return { ok: true, verified };
     verificationCache.delete(key);
   }
-  const result = await verifyTranscriptWriterGrant({ serialized: parsed.delegation, siwe: parsed.siwe, signature: parsed.signature, address, backendDid: options.backendDid, configuredHost: options.configuredHost, now, policy: options.policy }, deps);
+  const result = await verifyTranscriptWriterGrant({ serialized: parsed.delegation, siwe: parsed.siwe, signature: parsed.signature, address, backendDid: options.backendDid, configuredHost: options.configuredHost, now, policy: options.policy, ...(renewal ? { renewal } : {}) }, deps);
   if (result.ok) verificationCache.set(key, { verified: result.verified, until: Math.min(result.verified.expiresAt.getTime(), now + 600_000) });
   return result;
 }
