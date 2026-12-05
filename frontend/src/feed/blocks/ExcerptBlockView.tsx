@@ -147,11 +147,13 @@ function SculptureWell() {
 export function ExcerptBlockView({
   block,
   metaLabel,
+  frameless = false,
   trusted = false,
   onDiscussWithMain,
 }: {
   block: ExcerptBlock;
   metaLabel?: string;
+  frameless?: boolean;
   /** Only trusted owner agents expose the "Discuss with Main" handoff action. */
   trusted?: boolean;
   onDiscussWithMain?: (prompt: string) => void;
@@ -177,7 +179,11 @@ export function ExcerptBlockView({
     <section
       data-adaptive-block="excerpt"
       aria-label={block.heading}
-      className="rounded-[24px] bg-[var(--af-bg-reflection)] px-5 py-7 text-center sm:rounded-[28px] sm:px-9 sm:py-9"
+      className={
+        frameless
+          ? "py-2 text-center"
+          : "rounded-[24px] bg-[var(--af-bg-reflection)] px-5 py-7 text-center sm:rounded-[28px] sm:px-9 sm:py-9"
+      }
     >
       {hasImageWell ? (
         <div className="mx-auto h-[210px] w-full max-w-[520px] overflow-hidden rounded-[20px] bg-[var(--af-bg-art-well)] sm:h-[260px]">

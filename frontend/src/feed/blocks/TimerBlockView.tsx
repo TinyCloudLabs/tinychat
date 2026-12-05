@@ -82,12 +82,14 @@ export function TimerBlockView({
   block,
   cardKey,
   metaLabel,
+  frameless = false,
   trusted = false,
   onLogSession,
 }: {
   block: TimerBlock;
   cardKey: string;
   metaLabel?: string;
+  frameless?: boolean;
   /** Only trusted owner agents can persist `feed.block_event` log responses back to the feed. */
   trusted?: boolean;
   onLogSession?: (event: TimerLogEvent) => Promise<void> | void;
@@ -184,10 +186,14 @@ export function TimerBlockView({
     <section
       data-adaptive-block="timer"
       aria-label={block.label}
-      className="af-block-surface text-center"
+      className={frameless ? "py-1 text-center" : "af-block-surface text-center"}
     >
       {block.image && (
-        <div className="relative mb-6 h-[180px] w-full overflow-hidden rounded-[20px] bg-[var(--af-bg-art-well)] sm:h-[216px]">
+        <div
+          className={`relative mb-6 h-[192px] overflow-hidden bg-[var(--af-bg-art-well)] sm:h-[224px] ${
+            frameless ? "-mx-5 cq:-mx-7" : "w-full rounded-[20px]"
+          }`}
+        >
           <AdaptiveImageEl image={block.image} className="size-full" />
           <div
             aria-hidden="true"

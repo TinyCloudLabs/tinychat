@@ -12,10 +12,12 @@ function statusMeta(status?: DigestItem["status"]): { label: string; className: 
 export function DigestBlockView({
   block,
   metaLabel,
+  frameless = false,
   onOpenCardRef,
 }: {
   block: DigestBlock;
   metaLabel?: string;
+  frameless?: boolean;
   onOpenCardRef?: (ref: { sourceId: string; cardId: string }) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -35,7 +37,7 @@ export function DigestBlockView({
     <section
       data-adaptive-block="digest"
       aria-label={block.title ?? "Agent digest"}
-      className="af-block-surface"
+      className={frameless ? "py-1" : "af-block-surface"}
     >
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">

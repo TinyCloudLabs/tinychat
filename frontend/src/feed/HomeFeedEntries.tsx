@@ -5,7 +5,7 @@ import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import type { FeedResponse, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
-import { HomeCardView } from "./FeedView";
+import { HomeCardView, type CardSurface } from "./FeedView";
 import { CARD_TYPES, courierMessage, parseCardType, safeUrl, type FeedCard } from "./feedData";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 import type { FeedCardLink } from "./feedCardLink";
@@ -1502,7 +1502,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const wake = !isExpired && snoozedNow(entry, clock) ? <button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button> : undefined;
     const status = statusOf(entry, author.name);
     const options = retained || isExpired || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
-    const hasSelfTitledBlock = adaptiveOn && !entry.state.card.body.trim() && parseAdaptiveBlocks(entry.state.card.payload).some((b) =>
+    const adaptiveBlocksList = adaptiveOn ? parseAdaptiveBlocks(entry.state.card.payload) : [];
+    const cardSurface: CardSurface = !adaptiveBlocksList.length
+      ? "default"
+      : adaptiveBlocksList[0]!.type === "excerpt" && adaptiveBlocksList.length === 1
+        ? "reflection"
+        : adaptiveBlocksList[0]!.type === "carousel" || (adaptiveBlocksList[0]!.type === "metrics" && !!adaptiveBlocksList[0]!.image)
+          ? "bleed"
+          : "surface";
+    const hasSelfTitledBlock = adaptiveBlocksList.length > 0 && !entry.state.card.body.trim() && adaptiveBlocksList.some((b) =>
       b.type === "carousel" || (b.type === "timer" && !!b.label) || (b.type === "excerpt" && !!b.heading) || ((b.type === "metrics" || b.type === "schedule" || b.type === "digest") && !!b.title),
     );
     const renderedCard = cardView(entry, context);
@@ -1514,7 +1522,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
       {...(post ? { post } : {})}
       {...(options > 0 ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
-      {...(status ? { status } : {})} collapse={collapse} inline stickyHeader={lifted}>
+      {...(status ? { status } : {})} collapse={collapse} inline stickyHeader={lifted} surface={cardSurface}>
       {retained && <div role={refusedLabel ? "alert" : "status"} className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{refusedLabel
         ? <SeenAfterUndo onSeen={seenUnsent}><NotSent label={refusedLabel} changed={refused.has(key) || unsent?.outcome !== "closed"} {...wordsOf(refusedLabel)} /></SeenAfterUndo>
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
@@ -1533,6 +1541,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           payload={entry.state.card.payload}
           cardKey={key}
           nowMs={clock}
+          frameless
           trusted={!courierMessage(entry.source, entry.state.card.payload)}
           onLogSession={source.sendMessage ? async (event: TimerLogEvent) => {
             const card = entry.state.card;
@@ -1589,7 +1598,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     // "See N options" is a second opener of the same card (the mock's): it opens the card in place, as tapping the post does.
     const options = page || openHere || viewMode === "expanded" ? 0 : optionCountOf(entry);
     const kbFocused = focusedKey === keyOf(entry);
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxed ? ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}` : ""}`}>
+    const itemAdaptiveBlocks = adaptiveOn && openHere && !page ? parseAdaptiveBlocks(entry.state.card.payload) : [];
+    const itemSurface: CardSurface = !itemAdaptiveBlocks.length
+      ? "default"
+      : itemAdaptiveBlocks[0]!.type === "excerpt" && itemAdaptiveBlocks.length === 1
+        ? "reflection"
+        : itemAdaptiveBlocks[0]!.type === "carousel" || (itemAdaptiveBlocks[0]!.type === "metrics" && !!itemAdaptiveBlocks[0]!.image)
+          ? "bleed"
+          : "surface";
+    const boxedClass = boxed
+      ? itemSurface !== "default"
+        ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
+        : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
+      : "";
+    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -1608,7 +1630,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     let run: ReactNode[] = [];
     const flush = () => {
       if (!run.length) return;
-      out.push(<li key={`rows-${out.length}`} className="min-w-0"><ul className={viewMode === "cards" ? "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2" : viewMode === "expanded" ? "space-y-3" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8"}>{run}</ul></li>);
+      out.push(<li key={`rows-${out.length}`} className="min-w-0"><ul className={viewMode === "cards" ? "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2" : viewMode === "expanded" ? (adaptiveOn ? "space-y-5" : "space-y-3") : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8"}>{run}</ul></li>);
       run = [];
     };
     for (const row of list) {
