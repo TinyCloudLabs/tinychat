@@ -1,0 +1,206 @@
+import { describe, expect, test } from "bun:test";
+import {
+  activeTimeWindow,
+  adaptiveFeedEnabled,
+  createDefaultFeedPolicy,
+  evaluateAdaptiveFeed,
+  MAX_ADAPTIVE_BLOCKS,
+  parseAdaptiveBlocks,
+  parseCardDisplay,
+  parseFeedPolicy,
+  type AdaptiveCardInput,
+  type FeedPolicyV1,
+} from "./index";
+
+function sampleDailyPolicy(): FeedPolicyV1 {
+  const base = createDefaultFeedPolicy("Sam's Daily Rhythm");
+  base.timezone = "UTC";
+  base.windowRules.morning = [
+    {
+      id: "morning-brief",
+      label: "Morning brief",
+      match: { topics: ["meetings", "health", "overnight"] },
+      boost: 60,
+      hideOutsideWindow: true,
+    },
+    {
+      id: "gene-keys-daily",
+      label: "Gene Keys",
+      match: { topics: ["gene-keys"] },
+      boost: 40,
+      maxVisible: 1,
+    },
+  ];
+  base.windowRules.evening = [
+    {
+      id: "evening-wellness",
+      label: "Wind down",
+      match: { topics: ["wellness", "meditation"] },
+      boost: 70,
+      hideOutsideWindow: true,
+    },
+  ];
+  base.sourceWeights = { curator: 15, noisy: -20 };
+  base.mutedTopics = ["crypto-noise"];
+  return base;
+}
+
+function card(overrides: Partial<AdaptiveCardInput<string>> & { key: string }): AdaptiveCardInput<string> {
+  return {
+    sourceId: "curator",
+    kind: "update",
+    createdAt: "2026-12-06T07:00:00.000Z",
+    urgency: 1,
+    needsResponse: false,
+    seen: false,
+    item: overrides.key,
+    ...overrides,
+  };
+}
+
+describe("adaptiveFeedEnabled", () => {
+  test("off by default, on only for exact 'true'", () => {
+    expect(adaptiveFeedEnabled({})).toBe(false);
+    expect(adaptiveFeedEnabled({ VITE_ADAPTIVE_FEED: "false" })).toBe(false);
+    expect(adaptiveFeedEnabled({ VITE_ADAPTIVE_FEED: "true" })).toBe(true);
+  });
+});
+
+describe("time window resolution", () => {
+  const policy = sampleDailyPolicy();
+
+  test("resolves morning, workday, evening, and midnight-wrapping night deterministically in policy timezone", () => {
+    expect(activeTimeWindow(policy, Date.parse("2026-12-06T07:15:00Z")).id).toBe("morning");
+    expect(activeTimeWindow(policy, Date.parse("2026-12-06T14:00:00Z")).id).toBe("workday");
+    expect(activeTimeWindow(policy, Date.parse("2026-12-06T20:45:00Z")).id).toBe("evening");
+    expect(activeTimeWindow(policy, Date.parse("2026-12-06T23:45:00Z")).id).toBe("night");
+    expect(activeTimeWindow(policy, Date.parse("2026-12-07T03:00:00Z")).id).toBe("night");
+  });
+});
+
+describe("evaluateAdaptiveFeed", () => {
+  const policy = sampleDailyPolicy();
+
+  test("routes morning cards to active in the morning and evening meditation to Later today", () => {
+    const now = Date.parse("2026-12-06T08:00:00Z");
+    const res = evaluateAdaptiveFeed(
+      [
+        card({ key: "sleep", display: { windows: ["morning"], topic: "health" } }),
+        card({ key: "meditate", display: { windows: ["evening"], topic: "meditation" } }),
+        card({ key: "gk-1", display: { topic: "gene-keys" }, createdAt: "2026-12-06T06:00:00Z" }),
+      ],
+      policy,
+      now,
+    );
+    expect(res.activeWindow.id).toBe("morning");
+    expect(res.active.map((x) => x.key)).toEqual(["sleep", "gk-1"]);
+    expect(res.active[0]!.reason).toBe("Morning · Morning brief");
+    expect(res.laterToday.map((x) => x.key)).toEqual(["meditate"]);
+    expect(res.laterToday[0]!.reason).toBe("Scheduled for Evening");
+  });
+
+  test("enforces P0-only override in Evening: P0 and sev1 break through, P1 holds for Morning", () => {
+    const now = Date.parse("2026-12-06T21:00:00Z");
+    const res = evaluateAdaptiveFeed(
+      [
+        card({ key: "meditate", display: { windows: ["evening"], topic: "meditation" } }),
+        card({ key: "p1-work", priority: 1, urgency: 3, display: { windows: ["morning", "workday"], topic: "meetings" } }),
+        card({ key: "p0-outage", priority: 0, urgency: 4, display: { windows: ["workday"], topic: "overnight" } }),
+        card({ key: "sev1-inc", kind: "incident", severity: "sev1", display: { windows: ["workday"] } }),
+      ],
+      policy,
+      now,
+    );
+    expect(res.activeWindow.id).toBe("evening");
+    expect(res.active.map((x) => x.key)).toEqual(["p0-outage", "sev1-inc", "meditate"]);
+    expect(res.active[0]!.urgent).toBe(true);
+    expect(res.active[0]!.reason).toBe("Urgent · P0");
+    expect(res.active[1]!.urgent).toBe(true);
+    expect(res.active[1]!.reason).toBe("Urgent · sev1 incident");
+    expect(res.laterToday.map((x) => x.key)).toEqual(["p1-work"]);
+  });
+
+  test("schedules future notBefore cards, collapses dedupeKey to newest, caps slot maxVisible, and hides muted topics", () => {
+    const now = Date.parse("2026-12-06T08:00:00Z");
+    const res = evaluateAdaptiveFeed(
+      [
+        card({ key: "future", display: { notBefore: "2026-12-06T12:00:00Z" } }),
+        card({ key: "brief-old", createdAt: "2026-12-06T06:00:00Z", display: { topic: "overnight", dedupeKey: "overnight:2026-12-06" } }),
+        card({ key: "brief-new", createdAt: "2026-12-06T07:30:00Z", display: { topic: "overnight", dedupeKey: "overnight:2026-12-06" } }),
+        card({ key: "gk-old", createdAt: "2026-12-06T06:00:00Z", display: { topic: "gene-keys" } }),
+        card({ key: "gk-new", createdAt: "2026-12-06T07:45:00Z", display: { topic: "gene-keys" } }),
+        card({ key: "muted", display: { topic: "crypto-noise" } }),
+      ],
+      policy,
+      now,
+    );
+    expect(res.scheduled.map((x) => x.key)).toEqual(["future"]);
+    expect(res.active.map((x) => x.key)).toEqual(["brief-new", "gk-new"]);
+    expect(res.laterToday.map((x) => x.key)).toEqual(["gk-old", "muted"]);
+  });
+});
+
+describe("parseFeedPolicy & parseCardDisplay", () => {
+  test("fills missing windows from defaults and enforces P0-only override default", () => {
+    const parsed = parseFeedPolicy({ version: 1, name: "Minimal" });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.windows).toHaveLength(4);
+    expect(parsed!.urgentOverride).toEqual({ enabled: true, maxPriority: 0, minUrgency: 5, includeSev1: true });
+    expect(parseFeedPolicy({ version: 2, name: "Future" })).toBeNull();
+  });
+
+  test("sanitizes card display metadata", () => {
+    expect(parseCardDisplay({ display: { windows: ["morning", "bogus"], topic: "Gene-Keys", tags: ["Sleep", "bad tag!"], dedupeKey: "k1" } })).toEqual({
+      windows: ["morning"],
+      topic: "gene-keys",
+      tags: ["sleep"],
+      dedupeKey: "k1",
+    });
+  });
+});
+
+describe("parseAdaptiveBlocks", () => {
+  test("parses all 5 v1 blocks, defaults timer logCompletion=true, strips unknown/unsafe fields, enforces count cap", () => {
+    const blocks = parseAdaptiveBlocks({
+      blocks: [
+        { type: "timer", id: "med", label: "Evening breathwork", durationSec: 600, presetsSec: [300, 600], style: "meditation" },
+        { type: "metrics", title: "Sleep", items: [{ label: "Sleep", value: "7h 42m", delta: "+30m", tone: "good", sparkline: [6.8, 7.1, 7.7] }] },
+        {
+          type: "schedule",
+          title: "Today",
+          items: [
+            { start: "09:30", title: "Standup", joinUrl: "https://meet.google.com/abc-defg-hij" },
+            { start: "11:00", title: "Bad link", joinUrl: "javascript:alert(1)" },
+          ],
+        },
+        {
+          type: "excerpt",
+          source: "Gene Keys · Key 22",
+          spectrum: { shadow: "Dishonour", gift: "Graciousness", siddhi: "Grace" },
+          heading: "Listening without armor",
+          quote: "Graciousness turns friction into openness.",
+          relevance: "Matches your Life's Work sphere ahead of today's review.",
+        },
+        { type: "digest", title: "Overnight", items: [{ agent: "Holden", summary: "Merged PR #1225.", status: "ok" }] },
+        { type: "unknown-future-widget", html: "<script>alert(1)</script>" },
+        { type: "timer", id: "extra-1", label: "Extra 1", durationSec: 120 },
+        { type: "timer", id: "extra-2", label: "Extra 2 (over cap)", durationSec: 120 },
+      ],
+    });
+    expect(blocks).toHaveLength(MAX_ADAPTIVE_BLOCKS);
+    expect(blocks[0]).toMatchObject({ type: "timer", id: "med", durationSec: 600, chime: true, logCompletion: true });
+    expect(blocks[2]).toMatchObject({
+      type: "schedule",
+      items: [
+        { start: "09:30", title: "Standup", joinUrl: "https://meet.google.com/abc-defg-hij" },
+        { start: "11:00", title: "Bad link" },
+      ],
+    });
+    expect((blocks[2] as { items: { joinUrl?: string }[] }).items[1]!.joinUrl).toBeUndefined();
+  });
+
+  test("rejects oversized blocks payload cleanly", () => {
+    const huge = "x".repeat(40_000);
+    expect(parseAdaptiveBlocks({ blocks: [{ type: "excerpt", source: "Book", heading: "H", quote: huge }] })).toEqual([]);
+  });
+});

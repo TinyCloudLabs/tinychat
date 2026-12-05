@@ -1,0 +1,458 @@
+import { findSecrets } from "@tinyboilerplate/core/feed/sitrep";
+import { safeUrl } from "../feedData";
+import {
+  ADAPTIVE_BLOCK_TYPES,
+  TIME_WINDOW_IDS,
+  type AdaptiveBlock,
+  type AdaptiveBlockType,
+  type CardDisplayMeta,
+  type CardMatchRule,
+  type CuratorRecipe,
+  type DigestBlock,
+  type DigestItem,
+  type ExcerptBlock,
+  type FeedPolicyV1,
+  type MetricItem,
+  type MetricsBlock,
+  type ScheduleBlock,
+  type ScheduleItem,
+  type TimeWindowDef,
+  type TimeWindowId,
+  type TimerBlock,
+  type UrgentOverrideConfig,
+  type WindowSlotRule,
+} from "./types";
+
+export const MAX_ADAPTIVE_BLOCKS = 6;
+export const MAX_ADAPTIVE_BLOCKS_BYTES = 32_768;
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const SLUG_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+const TIMER_STYLES = new Set(["meditation", "focus", "breath"]);
+const METRIC_TONES = new Set(["good", "warn", "neutral"]);
+const SCHEDULE_STATUSES = new Set(["past", "now", "next", "upcoming"]);
+const DIGEST_STATUSES = new Set(["ok", "needs_you", "warn"]);
+const CADENCES = new Set(["daily", "morning", "evening", "on_event"]);
+
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec => v !== null && typeof v === "object" && !Array.isArray(v);
+const nonEmpty = (v: unknown, max: number): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const trimmed = v.trim();
+  return trimmed.length > 0 && trimmed.length <= max ? trimmed : undefined;
+};
+const clampInt = (v: unknown, min: number, max: number): number | undefined => {
+  if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
+  return Math.max(min, Math.min(max, Math.round(v)));
+};
+const isTimeWindowId = (v: unknown): v is TimeWindowId =>
+  typeof v === "string" && (TIME_WINDOW_IDS as readonly string[]).includes(v);
+const isBlockType = (v: unknown): v is AdaptiveBlockType =>
+  typeof v === "string" && (ADAPTIVE_BLOCK_TYPES as readonly string[]).includes(v);
+const validIso = (v: unknown): string | undefined => {
+  if (typeof v !== "string" || !v.trim()) return undefined;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? v : undefined;
+};
+const cleanUrl = (v: unknown): string | undefined =>
+  safeUrl(v) && findSecrets(v).length === 0 ? v : undefined;
+
+const slugList = (v: unknown, maxItems: number): string[] | undefined => {
+  if (!Array.isArray(v)) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of v) {
+    if (typeof raw !== "string") continue;
+    const s = raw.trim().toLowerCase();
+    if (!s || !SLUG_RE.test(s) || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out.length ? out : undefined;
+};
+
+export const DEFAULT_FEED_WINDOWS: readonly TimeWindowDef[] = [
+  { id: "morning", label: "Morning", start: "05:30", end: "11:30" },
+  { id: "workday", label: "Workday", start: "11:30", end: "17:30" },
+  { id: "evening", label: "Evening", start: "17:30", end: "23:30" },
+  { id: "night", label: "Night", start: "23:30", end: "05:30" },
+];
+
+/** Default P0-only quiet-window override: only P0 / sev1 / urgency-5 cards break into quiet windows. */
+export const DEFAULT_URGENT_OVERRIDE: UrgentOverrideConfig = {
+  enabled: true,
+  maxPriority: 0,
+  minUrgency: 5,
+  includeSev1: true,
+};
+
+export function createDefaultFeedPolicy(name = "My Feed"): FeedPolicyV1 {
+  return {
+    version: 1,
+    name,
+    windows: DEFAULT_FEED_WINDOWS.map((w) => ({ ...w })),
+    windowRules: { morning: [], workday: [], evening: [], night: [] },
+    urgentOverride: { ...DEFAULT_URGENT_OVERRIDE },
+    sourceWeights: {},
+    mutedTopics: [],
+    recipes: [],
+  };
+}
+
+function parseMatchRule(raw: unknown): CardMatchRule | null {
+  if (!isRec(raw)) return null;
+  const topics = slugList(raw.topics, 16);
+  const sourceIds = slugList(raw.sourceIds, 16);
+  const kinds = slugList(raw.kinds, 16);
+  const slots = slugList(raw.slots, 16);
+  if (!topics && !sourceIds && !kinds && !slots) return null;
+  return {
+    ...(topics ? { topics } : {}),
+    ...(sourceIds ? { sourceIds } : {}),
+    ...(kinds ? { kinds } : {}),
+    ...(slots ? { slots } : {}),
+  };
+}
+
+function parseWindowSlotRule(raw: unknown): WindowSlotRule | null {
+  if (!isRec(raw)) return null;
+  const id = nonEmpty(raw.id, 64);
+  const label = nonEmpty(raw.label, 80);
+  const match = parseMatchRule(raw.match);
+  const boost = clampInt(raw.boost, -100, 100);
+  if (!id || !label || !match || boost === undefined) return null;
+  const maxVisible = clampInt(raw.maxVisible, 1, 50);
+  return {
+    id,
+    label,
+    match,
+    boost,
+    ...(maxVisible !== undefined ? { maxVisible } : {}),
+    ...(raw.hideOutsideWindow === true ? { hideOutsideWindow: true } : {}),
+  };
+}
+
+function parseRecipe(raw: unknown): CuratorRecipe | null {
+  if (!isRec(raw)) return null;
+  const id = nonEmpty(raw.id, 64);
+  const title = nonEmpty(raw.title, 100);
+  const instructions = nonEmpty(raw.instructions, 2000);
+  if (!id || !title || !instructions) return null;
+  const win = raw.window === "anytime" || isTimeWindowId(raw.window) ? raw.window : "anytime";
+  const cadence = typeof raw.cadence === "string" && CADENCES.has(raw.cadence)
+    ? (raw.cadence as CuratorRecipe["cadence"])
+    : "daily";
+  const sources = slugList(raw.sources, 16) ?? [];
+  const preferredBlocks = Array.isArray(raw.preferredBlocks)
+    ? raw.preferredBlocks.filter(isBlockType).slice(0, 6)
+    : [];
+  return {
+    id,
+    title,
+    enabled: raw.enabled !== false,
+    window: win,
+    cadence,
+    sources,
+    instructions,
+    preferredBlocks,
+  };
+}
+
+/** Validates an untrusted object or JSON string into a `FeedPolicyV1`, returning `null` if invalid. */
+export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
+  let raw = input;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRec(raw) || raw.version !== 1) return null;
+  const name = nonEmpty(raw.name, 80);
+  if (!name) return null;
+
+  const timezone = nonEmpty(raw.timezone, 64);
+  const windows: TimeWindowDef[] = [];
+  const seenWin = new Set<TimeWindowId>();
+  if (Array.isArray(raw.windows)) {
+    for (const w of raw.windows) {
+      if (!isRec(w) || !isTimeWindowId(w.id) || seenWin.has(w.id)) continue;
+      const label = nonEmpty(w.label, 40);
+      const start = typeof w.start === "string" && HHMM_RE.test(w.start) ? w.start : undefined;
+      const end = typeof w.end === "string" && HHMM_RE.test(w.end) ? w.end : undefined;
+      if (!label || !start || !end) continue;
+      seenWin.add(w.id);
+      windows.push({ id: w.id, label, start, end });
+    }
+  }
+  // Ensure all four standard windows exist, filling omitted ones from defaults.
+  for (const fallback of DEFAULT_FEED_WINDOWS) {
+    if (!seenWin.has(fallback.id)) windows.push({ ...fallback });
+  }
+
+  const windowRules: Record<TimeWindowId, WindowSlotRule[]> = {
+    morning: [],
+    workday: [],
+    evening: [],
+    night: [],
+  };
+  if (isRec(raw.windowRules)) {
+    for (const id of TIME_WINDOW_IDS) {
+      const list = raw.windowRules[id];
+      if (!Array.isArray(list)) continue;
+      for (const item of list.slice(0, 24)) {
+        const parsed = parseWindowSlotRule(item);
+        if (parsed) windowRules[id].push(parsed);
+      }
+    }
+  }
+
+  const uo = isRec(raw.urgentOverride) ? raw.urgentOverride : {};
+  const urgentOverride: UrgentOverrideConfig = {
+    enabled: uo.enabled !== false,
+    maxPriority: clampInt(uo.maxPriority, 0, 5) ?? DEFAULT_URGENT_OVERRIDE.maxPriority,
+    minUrgency: clampInt(uo.minUrgency, 0, 5) ?? DEFAULT_URGENT_OVERRIDE.minUrgency,
+    includeSev1: uo.includeSev1 !== false,
+  };
+
+  const sourceWeights: Record<string, number> = {};
+  if (isRec(raw.sourceWeights)) {
+    let count = 0;
+    for (const [k, v] of Object.entries(raw.sourceWeights)) {
+      if (count >= 64) break;
+      const key = k.trim().toLowerCase();
+      const weight = clampInt(v, -50, 50);
+      if (key && SLUG_RE.test(key) && weight !== undefined) {
+        sourceWeights[key] = weight;
+        count++;
+      }
+    }
+  }
+
+  const mutedTopics = slugList(raw.mutedTopics, 32) ?? [];
+  const recipes: CuratorRecipe[] = [];
+  if (Array.isArray(raw.recipes)) {
+    for (const item of raw.recipes.slice(0, 24)) {
+      const parsed = parseRecipe(item);
+      if (parsed) recipes.push(parsed);
+    }
+  }
+
+  return {
+    version: 1,
+    name,
+    ...(timezone ? { timezone } : {}),
+    windows,
+    windowRules,
+    urgentOverride,
+    sourceWeights,
+    mutedTopics,
+    recipes,
+  };
+}
+
+/** Extracts validated `payload.display` hints from an untrusted card payload. */
+export function parseCardDisplay(payload: unknown): CardDisplayMeta | undefined {
+  if (!isRec(payload) || !isRec(payload.display)) return undefined;
+  const d = payload.display;
+  const windows = Array.isArray(d.windows)
+    ? [...new Set(d.windows.filter(isTimeWindowId))]
+    : undefined;
+  const notBefore = validIso(d.notBefore);
+  const topicRaw = typeof d.topic === "string" ? d.topic.trim().toLowerCase() : undefined;
+  const topic = topicRaw && SLUG_RE.test(topicRaw) ? topicRaw : undefined;
+  const tags = slugList(d.tags, 8);
+  const slotRaw = typeof d.slot === "string" ? d.slot.trim().toLowerCase() : undefined;
+  const slot = slotRaw && SLUG_RE.test(slotRaw) ? slotRaw : undefined;
+  const dedupeKey = nonEmpty(d.dedupeKey, 120);
+
+  if (!windows?.length && !notBefore && !topic && !tags && !slot && !dedupeKey) return undefined;
+  return {
+    ...(windows?.length ? { windows } : {}),
+    ...(notBefore ? { notBefore } : {}),
+    ...(topic ? { topic } : {}),
+    ...(tags ? { tags } : {}),
+    ...(slot ? { slot } : {}),
+    ...(dedupeKey ? { dedupeKey } : {}),
+  };
+}
+
+function parseTimerBlock(raw: Rec): TimerBlock | null {
+  const id = nonEmpty(raw.id, 64);
+  const label = nonEmpty(raw.label, 80);
+  const durationSec = clampInt(raw.durationSec, 15, 7200);
+  if (!id || !label || durationSec === undefined) return null;
+  const presetsSec = Array.isArray(raw.presetsSec)
+    ? [...new Set(raw.presetsSec.map((n) => clampInt(n, 15, 7200)).filter((n): n is number => n !== undefined))].slice(0, 5)
+    : undefined;
+  const style = typeof raw.style === "string" && TIMER_STYLES.has(raw.style)
+    ? (raw.style as TimerBlock["style"])
+    : undefined;
+  return {
+    type: "timer",
+    id,
+    label,
+    durationSec,
+    ...(presetsSec?.length ? { presetsSec } : {}),
+    ...(style ? { style } : {}),
+    chime: raw.chime !== false,
+    logCompletion: raw.logCompletion !== false,
+  };
+}
+
+function parseMetricsBlock(raw: Rec): MetricsBlock | null {
+  if (!Array.isArray(raw.items)) return null;
+  const items: MetricItem[] = [];
+  for (const entry of raw.items.slice(0, 6)) {
+    if (!isRec(entry)) continue;
+    const label = nonEmpty(entry.label, 40);
+    const value = nonEmpty(entry.value, 32);
+    if (!label || !value) continue;
+    const delta = nonEmpty(entry.delta, 40);
+    const tone = typeof entry.tone === "string" && METRIC_TONES.has(entry.tone)
+      ? (entry.tone as MetricItem["tone"])
+      : undefined;
+    const sparkline = Array.isArray(entry.sparkline)
+      ? entry.sparkline.filter((n): n is number => typeof n === "number" && Number.isFinite(n)).slice(0, 14)
+      : undefined;
+    items.push({
+      label,
+      value,
+      ...(delta ? { delta } : {}),
+      ...(tone ? { tone } : {}),
+      ...(sparkline && sparkline.length >= 3 ? { sparkline } : {}),
+    });
+  }
+  if (!items.length) return null;
+  const title = nonEmpty(raw.title, 80);
+  return { type: "metrics", ...(title ? { title } : {}), items };
+}
+
+function parseScheduleBlock(raw: Rec): ScheduleBlock | null {
+  if (!Array.isArray(raw.items)) return null;
+  const items: ScheduleItem[] = [];
+  for (const entry of raw.items.slice(0, 12)) {
+    if (!isRec(entry)) continue;
+    const startRaw = nonEmpty(entry.start, 40);
+    const start = startRaw && (HHMM_RE.test(startRaw) || validIso(startRaw)) ? startRaw : undefined;
+    const title = nonEmpty(entry.title, 120);
+    if (!start || !title) continue;
+    const endRaw = nonEmpty(entry.end, 40);
+    const end = endRaw && (HHMM_RE.test(endRaw) || validIso(endRaw)) ? endRaw : undefined;
+    const meta = nonEmpty(entry.meta, 140);
+    const joinUrl = cleanUrl(entry.joinUrl);
+    const status = typeof entry.status === "string" && SCHEDULE_STATUSES.has(entry.status)
+      ? (entry.status as ScheduleItem["status"])
+      : undefined;
+    items.push({
+      start,
+      ...(end ? { end } : {}),
+      title,
+      ...(meta ? { meta } : {}),
+      ...(joinUrl ? { joinUrl } : {}),
+      ...(status ? { status } : {}),
+    });
+  }
+  if (!items.length) return null;
+  const title = nonEmpty(raw.title, 80);
+  return { type: "schedule", ...(title ? { title } : {}), items };
+}
+
+function parseExcerptBlock(raw: Rec): ExcerptBlock | null {
+  const source = nonEmpty(raw.source, 100);
+  const heading = nonEmpty(raw.heading, 140);
+  const quote = nonEmpty(raw.quote, 1200);
+  if (!source || !heading || !quote) return null;
+  let spectrum: ExcerptBlock["spectrum"];
+  if (isRec(raw.spectrum)) {
+    const shadow = nonEmpty(raw.spectrum.shadow, 40);
+    const gift = nonEmpty(raw.spectrum.gift, 40);
+    const siddhi = nonEmpty(raw.spectrum.siddhi, 40);
+    if (shadow && gift && siddhi) spectrum = { shadow, gift, siddhi };
+  }
+  const relevance = nonEmpty(raw.relevance, 500);
+  const expandableBody = nonEmpty(raw.expandableBody, 6000);
+  const chatPrompt = nonEmpty(raw.chatPrompt, 300);
+  return {
+    type: "excerpt",
+    source,
+    ...(spectrum ? { spectrum } : {}),
+    heading,
+    quote,
+    ...(relevance ? { relevance } : {}),
+    ...(expandableBody ? { expandableBody } : {}),
+    ...(chatPrompt ? { chatPrompt } : {}),
+  };
+}
+
+function parseDigestBlock(raw: Rec): DigestBlock | null {
+  if (!Array.isArray(raw.items)) return null;
+  const items: DigestItem[] = [];
+  for (const entry of raw.items.slice(0, 10)) {
+    if (!isRec(entry)) continue;
+    const agent = nonEmpty(entry.agent, 60);
+    const summary = nonEmpty(entry.summary, 280);
+    if (!agent || !summary) continue;
+    const status = typeof entry.status === "string" && DIGEST_STATUSES.has(entry.status)
+      ? (entry.status as DigestItem["status"])
+      : undefined;
+    const detail = nonEmpty(entry.detail, 1000);
+    let cardRef: DigestItem["cardRef"];
+    if (isRec(entry.cardRef)) {
+      const sourceId = nonEmpty(entry.cardRef.sourceId, 64);
+      const cardId = nonEmpty(entry.cardRef.cardId, 120);
+      if (sourceId && cardId) cardRef = { sourceId, cardId };
+    }
+    items.push({
+      agent,
+      summary,
+      ...(status ? { status } : {}),
+      ...(detail ? { detail } : {}),
+      ...(cardRef ? { cardRef } : {}),
+    });
+  }
+  if (!items.length) return null;
+  const title = nonEmpty(raw.title, 80);
+  return { type: "digest", ...(title ? { title } : {}), items };
+}
+
+/**
+ * Parses and sanitizes `payload.blocks` from an untrusted card payload.
+ * Enforces size and count caps; invalid or unknown blocks are silently stripped so cards never crash.
+ */
+export function parseAdaptiveBlocks(payload: unknown): AdaptiveBlock[] {
+  if (!isRec(payload) || !Array.isArray(payload.blocks) || payload.blocks.length === 0) return [];
+  try {
+    if (JSON.stringify(payload.blocks).length > MAX_ADAPTIVE_BLOCKS_BYTES) return [];
+  } catch {
+    return [];
+  }
+  const out: AdaptiveBlock[] = [];
+  for (const entry of payload.blocks) {
+    if (out.length >= MAX_ADAPTIVE_BLOCKS) break;
+    if (!isRec(entry) || typeof entry.type !== "string") continue;
+    let parsed: AdaptiveBlock | null = null;
+    switch (entry.type) {
+      case "timer":
+        parsed = parseTimerBlock(entry);
+        break;
+      case "metrics":
+        parsed = parseMetricsBlock(entry);
+        break;
+      case "schedule":
+        parsed = parseScheduleBlock(entry);
+        break;
+      case "excerpt":
+        parsed = parseExcerptBlock(entry);
+        break;
+      case "digest":
+        parsed = parseDigestBlock(entry);
+        break;
+      default:
+        parsed = null;
+    }
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
