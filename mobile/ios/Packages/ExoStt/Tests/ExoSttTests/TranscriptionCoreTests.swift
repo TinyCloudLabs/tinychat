@@ -185,7 +185,8 @@ final class TranscriptionCoreTests: XCTestCase {
             library.seed(id, state: state)
             try? library.updateStt(id, patch: ["rerunRev": 2, "rerunBaseRev": 1, "rerunBaseHash": "old-hash"])
         }
-        core.recoverInterruptedReruns()
+        library.seed("unfinished", state: "queued")
+        core.reconcile(atLaunch: true)
         settle()
         for state in ["queued", "running", "waiting_for_model"] {
             let sidecar = library.sidecar("rerun-\(state)")
@@ -194,7 +195,7 @@ final class TranscriptionCoreTests: XCTestCase {
             XCTAssertTrue(sidecar["rerunBaseRev"] is NSNull)
             XCTAssertTrue(sidecar["rerunBaseHash"] is NSNull)
         }
-        XCTAssertTrue(session.startedIds.isEmpty)
+        XCTAssertEqual(session.startedIds, ["unfinished"])
     }
 
 

@@ -1,5 +1,5 @@
 // Used by vite.config.ts (`tinycloud-sdk-wasm-asset`, TC-2882). The published @tinycloud/web-sdk bundle
-// (dist/index.mjs) carries its 1.4 MB WASM as a ~1.9 MB base64 string that the entry chunk decodes at
+// (dist/index.mjs) carries its 1.4 MB WASM as a ~1.9 MB base64 string that the module decodes at
 // module evaluation. The build moves those bytes into a separately fetched asset and hands wasm-bindgen
 // its URL instead, the same way franken-markdown loads its WASM.
 
@@ -35,4 +35,27 @@ export function extractInlinedSdkWasm(code: string, urlFor: (base64: string) => 
     throw new Error("@tinycloud/web-sdk inlines more than one WASM binary: update extractInlinedSdkWasm (src/lib/sdkWasmAsset.ts)");
   }
   return { base64: literal[1], code: extracted };
+}
+
+/** Memoizes the wasm-bindgen initializer on first access by the SDK's ensureInitialized(). */
+export function deferSdkWasmInitialization(code: string): string {
+  const exported = /([\w$]+)\.initialized=([\w$]+)(?=})/.exec(code);
+  if (exported) {
+    const [, exportsObject, binding] = exported;
+    const declaration = `,${binding}=async function(`;
+    const start = code.lastIndexOf(declaration, exported.index);
+    const panicHook = /}\(\{module_or_path:[^}]+}\)\.then\(function\(\)\{[\w$]+\.initPanicHook\(\)\}\)/g;
+    if (start >= 0) {
+      panicHook.lastIndex = start;
+      const end = panicHook.exec(code);
+      if (end && panicHook.lastIndex < exported.index) {
+        const initializer = start + declaration.indexOf("=") + 1;
+        return code.slice(0, initializer) + `()=>(${code.slice(initializer, panicHook.lastIndex)})` +
+          code.slice(panicHook.lastIndex, exported.index) +
+          `Object.defineProperty(${exportsObject},"initialized",{get:(start=>{let pending;return()=>pending??=start()})(${binding})})` +
+          code.slice(exported.index + exported[0].length);
+      }
+    }
+  }
+  throw new Error("@tinycloud/web-sdk changed its WASM initializer: update deferSdkWasmInitialization (src/lib/sdkWasmAsset.ts)");
 }

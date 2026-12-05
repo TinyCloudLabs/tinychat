@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { extractInlinedSdkWasm } from "./sdkWasmAsset";
+import { deferSdkWasmInitialization, extractInlinedSdkWasm } from "./sdkWasmAsset";
 
 const URL_EXPRESSION = 'new URL("sdk.wasm",import.meta.url)';
 const urlFor = () => URL_EXPRESSION;
@@ -38,5 +38,22 @@ describe("extractInlinedSdkWasm", () => {
     expect(WebAssembly.validate(bytes)).toBe(true);
     expect(result.code).toContain(`module_or_path:${URL_EXPRESSION}}`);
     expect(result.code).not.toContain("AGFzbQ");
+    expect(deferSdkWasmInitialization(result.code)).toContain('"initialized",{get:');
   });
+});
+
+test("WASM starts on first use and concurrent SDK consumers share initialization", async () => {
+  const code = `function bind(e) {
+    var S={initPanicHook:ready},J=async function(A){load(A.module_or_path)}({module_or_path:"sdk.wasm"}).then(function(){S.initPanicHook()});
+    e.initialized=J}; bind(exports)`;
+  const exports: { initialized?: Promise<void> } = {};
+  const calls: string[] = [];
+  new Function("exports", "load", "ready", deferSdkWasmInitialization(code))(
+    exports, (url: string) => calls.push(url), () => calls.push("ready"),
+  );
+  expect(calls).toEqual([]);
+  const first = exports.initialized;
+  expect(exports.initialized).toBe(first);
+  await first;
+  expect(calls).toEqual(["sdk.wasm", "ready"]);
 });
