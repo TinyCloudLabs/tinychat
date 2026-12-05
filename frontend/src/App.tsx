@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -32,12 +34,12 @@ import {
   offeredChatModelContextTokens,
 } from "@tinyboilerplate/core";
 import { desktopSignInWithRenewal, renewalRestoreFor, webSignInRenewal } from "./lib/renewalReceipt";
-import { withConnectorDecryptGrants } from "./lib/connectors/encryptionGrant";
-import { homeFeaturesToRequest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
+import { baseSignInManifest, homeFeaturesToRequest, webRestoreManifest, webSignInManifest, readHomeFeatures, type HomeFeature } from "./lib/homeFeatures";
 import { rememberExistingWebConnectors } from "./lib/rememberWebConnectors";
 import { reauthorizeHome } from "./lib/homeReauthorize";
 import { homeWorkBusyNow, useInFlightWork, type InFlightWork } from "./lib/inFlightWork";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState, type FeatureAccessOutcome, type RequestFeatureAccess } from "./shell/homeFeatureAccess";
+import { LegacyConnectorKeys } from "./shell/LegacyConnectorKeys";
 import { deferOriginMove } from "./lib/originMove";
 import { enableWebCaptureEngine } from "./lib/voiceNotes/web/registerWebEngine";
 import { replicationConfigPatch, startReplicationFill, stopReplicationFill } from "./lib/replication/replicationClient";
@@ -82,7 +84,6 @@ import {
 } from "./lib/storageStatus";
 import { billingLinksAllowed, openManageStorage } from "./lib/openManageStorage";
 import { useStorageFreePlan } from "./lib/useStorageFreePlan";
-import { RatesDialog } from "./chat/RatesDialog";
 import {
   readMemoryCache,
   useLocalThreadStorage,
@@ -95,6 +96,7 @@ import { bindNativeShares } from "./lib/nativeShares/receivedShares";
 import { isShareLinkPath } from "./lib/nativeShares/link";
 import { ShareLinkSurface } from "./capture/share/ShareLinkSurface";
 import { historyPrefetch } from "./lib/historyPrefetch";
+import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
 import { noteScreen } from "./lib/localFirst/requestLanes";
 import {
   createBillingClient,
@@ -108,6 +110,7 @@ import {
   onPaywallError,
 } from "./lib/chatApi";
 import { isPaywallActionable } from "./lib/paywall";
+import type { CreditLimitContext } from "./lib/creditLimit";
 import {
   fetchConfigWithRetry,
   shouldRefetch,
@@ -117,16 +120,17 @@ import { Button } from "@/components/ui/button";
 import { FeedView } from "./feed/FeedView";
 import { ChatSlot } from "./bots/ChatSlot";
 import { useBotHistoryDescriptorRenewal } from "./bots/historyAuthorization";
+import { resetEarlierHistory } from "./bots/earlierHistory";
 import { homeFeedSourceFor, settleHeldAnswersForSignOut, SIGN_OUT_FLUSH_MS } from "./feed/feedStore";
 import { HomeEntryGate } from "./home/HomeEntryGate";
 import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore";
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
-import { RecorderProvider } from "./capture/recorder/RecorderProvider";
+import { RecorderProvider, recorderActive, useOptionalRecorder } from "./capture/recorder/RecorderProvider";
 import { MicDeniedRecovery } from "./capture/recorder/MicDeniedRecovery";
 import { RecorderShell } from "./capture/recorder/RecorderShell";
 import { UploadResumer } from "./capture/upload/UploadResumer";
 import { TinyCloudButtonSync } from "./chat/TinyCloudButtonSync";
-import { useOpenSavedNote } from "./capture/library/useOpenSavedNote";
+import { useOpenSavedNote, useShowRecordingNote } from "./capture/library/useOpenSavedNote";
 import { resetNavigationMemory } from "./shell/navigation";
 import { ONE_ADD_APP_ENABLED, ONE_NAV_ENABLED } from "./shell/navPins";
 import {
@@ -158,6 +162,7 @@ import { deletePendingRecordings, savePendingRecordings } from "./lib/voiceNotes
 import { clearPlaybackCacheForSignOut, hasVerifiedSpaceCopy } from "./lib/voiceNotes/audioPlaybackCache";
 import { PendingVoiceNoteSignOutDialog } from "./chat/PendingVoiceNoteSignOutDialog";
 import { RecordingOverlay } from "./capture/recorder/RecordingOverlay";
+import { importPhoneRecorder } from "./capture/recorder/final/LazyPhoneRecorder";
 import { AppLockGate } from "./components/AppLockGate";
 import { shouldMountRecordingOverlay } from "./capture/recorder/recordingOverlayVisibility";
 import { handoffBeforeCredentialClear, withCaptureDeadline } from "./lib/voiceNotes/accountHandoff";
@@ -174,9 +179,7 @@ import { clearVaultSecretCache } from "./lib/connectors/connectorSecrets";
 import { isSignInCancelled, UserFacingError } from "./lib/authErrors";
 import { signOutOpenKeySession } from "./lib/openkeySignOut";
 import { registryPublishConfig } from "./lib/registryConsent/config";
-import { startSignOutClosingRegistryConsent, cancelPendingRegistryConsent } from "./lib/registryConsent/broker";
-import { runFinishSetupIntent, runSignInRegistryPublish } from "./lib/registryConsent/intent";
-import { RegistryConsentDialog } from "./shell/RegistryConsentDialog";
+import { FinishSetupLinkHost } from "./shell/FinishSetupNotice";
 import { clearSessionAfterHandoff, registerSessionSignedOutHook } from "./lib/sessionSignedOut";
 import {
   describeAuthFailure, isNativeOpenKeySession, isNativeOpenKeySignIn, isNativeStorageError, logNativeOpenKeyError,
@@ -202,6 +205,7 @@ import { setSignedIn } from "./lib/signedIn";
 import { NativeSignIn } from "./shell/NativeSignIn";
 import { useNativeSignIn } from "./shell/useNativeSignIn";
 import { lazyTab } from "./shell/lazyTab";
+import { isSensitiveScreen, REPORT_BUG_ENABLED } from "./lib/reportBug/config";
 import { setTinyCloudWebMcpFeedLoader, tinyCloudWebMcpFeedEnabled } from "./lib/webMcp";
 import { closeAllEmbeds } from "./apps/liveEmbeds";
 
@@ -223,10 +227,16 @@ const OneAppScreen = lazyTab("Apps", () => import("./apps/FramedAppScreen").then
 const AddAppPage = lazyTab("Apps", () => import("./apps/AddAppPage").then((m) => m.AddAppPage));
 const SettingsPage = lazyTab("Settings", () => import("./chat/SettingsPage").then((m) => m.SettingsPage));
 const AboutPage = lazyTab("How it works", () => import("./chat/AboutPage").then((m) => m.AboutPage));
+// TC-3716 Report a bug: off unless VITE_REPORT_BUG is "true"; its chunk loads only then.
+const ReportBugHost = REPORT_BUG_ENABLED ? lazy(() => import("./shell/ReportBugHost")) : null;
 const LAZY_SCREENS = [ChatWorkspace, CaptureSurface, MeetingsSection, ConnectorsPage, AppsPage, SettingsPage, AboutPage];
 // The signed-out recorder's screens: only the phone and desktop apps show them, so the web never fetches them.
 const DeviceCaptureSurface = lazyTab("Recording", () => import("./capture/DeviceCaptureSurface").then((m) => m.DeviceCaptureSurface));
 const DeviceCaptureSettings = lazyTab("Settings", () => import("./capture/DeviceCaptureSurface").then((m) => m.DeviceCaptureSettings));
+const ActiveRecordingSignOutDialog = lazy(() =>
+  import("./capture/recorder/ActiveRecordingSignOutDialog").then((m) => ({ default: m.ActiveRecordingSignOutDialog })),
+);
+const RatesDialog = lazy(() => import("./chat/RatesDialog").then((m) => ({ default: m.RatesDialog })));
 
 // AppState and stateLabel live in lib/appState; re-exported for imports from App.
 export { stateLabel, type AppState } from "./lib/appState";
@@ -462,6 +472,7 @@ export function App() {
     const accountDid = tcw?.did ?? did ?? (storedAddress ? `did:pkh:eip155:1:${storedAddress}` : null);
     if (tcw && clientHasReplication(tcw)) stopReplicationFill(tcw);
     historyPrefetch.clear();
+    resetEarlierHistory();
     clearBackgroundDrainRecord();
     uploadRunner.reset();
     voiceNotePipeline?.cancelAll();
@@ -483,8 +494,7 @@ export function App() {
     // The Home features flag stays: it holds no secrets and lets the next sign-in ask for those sets.
     if (tcw) {
       const cleanup = () => { try { tcw.cleanup(); } catch { /* Continue local cleanup. */ } };
-      // The SDK's sign-out starts first, then the registry consent closes (answered false): see broker.ts.
-      const localSignOut = startSignOutClosingRegistryConsent(() => signOutReplicaAware(tcw));
+      const localSignOut = signOutReplicaAware(tcw);
       // Binding paused: this client never bound the saved copy, so its signOut cannot erase it. Erase it
       // now instead of at the next page load (replicationOffPurge.ts); a failure warns like a bound
       // sign-out's and leaves the retry markers for the next load.
@@ -504,8 +514,6 @@ export function App() {
           setError(WEB_SIGN_OUT_RECOVERY_WARNING);
         })
         .finally(cleanup);
-    } else {
-      cancelPendingRegistryConsent();
     }
     selectionControllerRef.current = null;
     memoryRef.current = null;
@@ -555,6 +563,12 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [pendingVoiceNoteSignOut, setPendingVoiceNoteSignOut] = useState<{ count: number; error: string | null } | null>(null);
+  const [activeRecordingSignOutOpen, setActiveRecordingSignOutOpen] = useState(false);
+  const recorderSignOutRef = useRef<{ active: boolean; openSheet: () => void; discard: () => void }>({
+    active: false,
+    openSheet: () => {},
+    discard: () => {},
+  });
 
   // ── Billing / paywall state ──────────────────────────────────────
   // config is fetched once on load (public, cached); status is fetched after
@@ -565,6 +579,8 @@ export function App() {
   const billingRef = useRef<BillingClient>(
     createBillingClient(BACKEND_URL, sessionStoreRef.current),
   );
+  // TC-4461: Home's notice for a failed calendar recording reads the same status as Settings.
+  const calendarRef = useRef(createCalendarAutojoinClient(BACKEND_URL, sessionStoreRef.current));
   const [billingConfig, setBillingConfig] = useState<BillingConfig | null>(null);
   const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
   // A1 — refs mirror the config-fetch policy inputs so the trigger callbacks
@@ -579,6 +595,7 @@ export function App() {
   const storageReadOnly = useSyncExternalStore(subscribeStorageReadOnly, isStorageReadOnly, () => false);
   useEffect(() => subscribeStorageScopeRetired(() => setStorageDialogOpen(false)), []);
   const [ratesOpen, setRatesOpen] = useState(false);
+  const [ratesMounted, setRatesMounted] = useState(false);
   const [billingNotice, setBillingNotice] = useState<string | null>(null);
   const [shareToken, setShareToken] = useState<string | null>(initialShareToken);
   const paywallEnabled = billingConfig?.paywallEnabled === true;
@@ -590,7 +607,10 @@ export function App() {
   )?.name ?? (billingStatus
     ? billingStatus.tier.charAt(0).toUpperCase() + billingStatus.tier.slice(1)
     : null);
-  const openRates = useCallback(() => setRatesOpen(true), []);
+  const openRates = useCallback(() => {
+    setRatesMounted(true);
+    setRatesOpen(true);
+  }, []);
 
   const refreshBillingStatus = useCallback(async () => {
     try {
@@ -848,8 +868,8 @@ export function App() {
             includeAccountRegistryPermissions: false,
             tinycloudHosts: TINYCLOUD_HOSTS,
             uiPlatform: sdkUiPlatform(),
-            // Restore the base request. Any previously signed connector grants remain in the saved session.
-            manifest: appPlatform() === "web" ? webSignInManifest(manifest, [], storedAddress) : manifest,
+            // Restore with the minimal web base request so older persisted sessions without newer grants still restore.
+            manifest: appPlatform() === "web" ? webRestoreManifest(manifest) : manifest,
             // A restored session needs a signer for `tcw.session()` to exist (Main's history and the transcript
             // writer read it); this one answers the stored account and never signs. Details: TC-3019
             provider: readOnlyAccountProvider(storedAddress),
@@ -1006,6 +1026,17 @@ export function App() {
     billingConfigRef.current = billingConfig;
   }, [billingConfig]);
 
+  // What a turn that got no reply for lack of credits says about the plan and
+  // the reset time. Read at turn end, so it holds the latest billing status.
+  const creditLimitContextRef = useRef<CreditLimitContext>({ tierName: null, resetsAt: null });
+  useEffect(() => {
+    creditLimitContextRef.current = {
+      tierName: billingTierName,
+      resetsAt: billingStatus?.usage.resetsAt ?? null,
+    };
+  }, [billingTierName, billingStatus]);
+  const getCreditLimitContext = useCallback(() => creditLimitContextRef.current, []);
+
   // Re-request the config for a trigger, but ONLY while it is still null
   // (shouldRefetch). A held config is never re-fetched — no polling, no focus
   // storms. Each trigger refetch is a single attempt (the trigger IS the
@@ -1112,10 +1143,16 @@ export function App() {
       // ST3 — branch on the error so we only open the pricing dialog when an
       // upgrade can actually resolve the 402. `credit_budget_exceeded` and a
       // `model_not_allowed` carrying a higher `requiredTier` are upgrade-fixable.
-      const actionable = isPaywallActionable(payload);
+      const actionable = isPaywallActionable(payload, billingConfigRef.current);
       if (actionable) {
         void refreshBillingStatus();
         setPricingOpen(true);
+        return;
+      }
+      // Out of credits on the top tier: no upgrade exists, so the in-chat
+      // message stands alone and the dialog stays closed.
+      if (payload.error === "credit_budget_exceeded") {
+        void refreshBillingStatus();
         return;
       }
       // A `model_not_allowed` with no actionable requiredTier cannot be fixed by
@@ -1137,10 +1174,16 @@ export function App() {
     return onAgentPaywallError((payload) => {
       // A1 trigger (b): recover a config-null session on a 402 (see above).
       refetchConfigOnTrigger("paywall-402");
-      const actionable = isPaywallActionable(payload);
+      const actionable = isPaywallActionable(payload, billingConfigRef.current);
       if (actionable) {
         void refreshBillingStatus();
         setPricingOpen(true);
+        return;
+      }
+      // Out of credits on the top tier: no upgrade exists, so the in-chat
+      // message stands alone and the dialog stays closed.
+      if (payload.error === "credit_budget_exceeded") {
+        void refreshBillingStatus();
         return;
       }
       remediateUnavailableModel();
@@ -1252,11 +1295,11 @@ export function App() {
         ...registryPublishConfig(),
         tinycloudHosts: TINYCLOUD_HOSTS,
         uiPlatform: sdkUiPlatform(),
-        // The web asks for connector secrets and the decrypt grant only once this device has used Connectors (opening
-        // it asks in place otherwise). The desktop app signs in with them; the phone app signs in above, natively.
+        // Web and desktop sign in with one consolidated approval covering Connectors' exact keys, Bot History's single
+        // named key, encryption network creation, and Canvas SQL (no whole-network decrypt).
         manifest: platform === "web"
           ? webSignInManifest(manifest, readHomeFeatures(browserRevisionStore(), connectedAddress), connectedAddress)
-          : withConnectorDecryptGrants(manifest, connectedAddress),
+          : baseSignInManifest(manifest, connectedAddress),
         // The dev WebView runs at localhost:5186, whose port the SDK signs into
         // SIWE's domain. Production accepts the fixed Tauri hostname instead.
         ...(import.meta.env.DEV && "__TAURI_INTERNALS__" in globalThis ? { domain: "localhost" } : {}),
@@ -1314,8 +1357,6 @@ export function App() {
       setSpaceId(signedTcw.spaceId ?? null);
       void ensureTranscriptWriterDelegation({ tcw: signedTcw, backendUrl: BACKEND_URL, sessionStore: sessionStoreRef.current });
       setState("ready");
-      // TinyChat signs in with autoBootstrapAccount off, so the SDK does not publish at sign-in on its own: ask it here.
-      void runSignInRegistryPublish(signedTcw, { location: window.location, history: window.history });
     } catch (caught) {
       if (isSignInCancelled(caught)) {
         setError(null);
@@ -1332,8 +1373,12 @@ export function App() {
     }
   }, []);
 
-  const signOut = useCallback(async (options: { terminal?: string; pendingChoice?: "keep" | "save" | "delete" } = {}) => {
+  const signOut = useCallback(async (options: { terminal?: string; pendingChoice?: "keep" | "save" | "delete"; confirmActiveRecording?: boolean } = {}) => {
     if (signOutInFlightRef.current) return;
+    if (!options.terminal && !options.confirmActiveRecording && recorderSignOutRef.current.active) {
+      setActiveRecordingSignOutOpen(true);
+      return;
+    }
     signOutInFlightRef.current = true;
     setSigningOut(true);
     setError(null);
@@ -1505,14 +1550,11 @@ export function App() {
 
   const navigate = useNavigate();
   const location = useLocation();
-  // A signed-in page opened (or navigated, by the Home card) to ?finish-setup=registry removes the query, then asks to
-  // publish. Inert while the consent is off.
-  useEffect(() => {
-    if (state !== "ready" || !tcw) return;
-    void runFinishSetupIntent(tcw, { location: window.location, history: window.history });
-  }, [state, tcw, location.search]);
+  // A signed-in page opened (or navigated, by the Home card) to ?finish-setup=registry is handled by FinishSetupLinkHost,
+  // mounted below. TinyChat signs in with autoBootstrapAccount off, so nothing else asks.
   // The recorder's Open: the Library, then the note just saved.
   const openSavedNote = useOpenSavedNote(tcw);
+  const showRecordingNote = useShowRecordingNote();
   const loadFirstScreen = useCallback(() => readFirstScreen(tcw!, did), [tcw, did]);
   const cachedFirstScreen = useCallback(() => readCachedFirstScreen(did), [did]);
   const { size } = useSizeClass();
@@ -1541,6 +1583,11 @@ export function App() {
   useEffect(() => {
     if (deviceCapture) for (const screen of [DeviceCaptureSurface, DeviceCaptureSettings]) screen.preload().catch(() => {});
   }, [deviceCapture]);
+  useEffect(() => {
+    if (voiceNotesInApp && (isReady || deviceCapture)) {
+      importPhoneRecorder().catch(() => {});
+    }
+  }, [voiceNotesInApp, isReady, deviceCapture]);
   const settleSignedOut = useCallback(() => {
     setError(null);
     setState("unauthenticated");
@@ -1619,6 +1666,15 @@ export function App() {
     }
   }, [navigate]);
 
+  const onSelectionAuthFailure = useCallback(() => {
+    void (async () => {
+      try { await clearSessionAfterHandoff(sessionStoreRef.current); }
+      catch { return; }
+      setError("Your session expired. Sign in again to continue.");
+      setState("recoverableError");
+    })();
+  }, []);
+
   // The composer's toolbar: the model chip (a sheet on phones) and, with the
   // paywall on, the usage chip. App owns both, so they survive ChatWorkspace's
   // import-refresh remount.
@@ -1656,7 +1712,9 @@ export function App() {
       onSignedOut={captureHandoff}
       onSignIn={authAction}
       minimiseOnSignIn={nativeSignIn}
+      onShowNote={showRecordingNote}
     >
+    <ActiveRecordingSignOutBridge onState={(next) => { recorderSignOutRef.current = next; }} />
     <div
       className="flex flex-col bg-background text-foreground"
       style={{ height: "var(--tc-app-height, 100dvh)" }}
@@ -1710,12 +1768,7 @@ export function App() {
                   selectionView={selectionView}
                   memoryRef={memoryRef}
                   onSelectionView={setSelectionView}
-                  onSelectionAuthFailure={() => { void (async () => {
-                    try { await clearSessionAfterHandoff(sessionStoreRef.current); }
-                    catch { return; }
-                    setError("Your session expired. Sign in again to continue.");
-                    setState("recoverableError");
-                  })(); }}
+                  onSelectionAuthFailure={onSelectionAuthFailure}
                   onMemoryUpdated={onMemoryUpdated}
                   contextTokensFor={contextTokensFor}
                   onBackgroundUsageSettled={refreshBillingStatus}
@@ -1724,6 +1777,7 @@ export function App() {
                   headerRecorder={<HeaderLiveChip />}
                   settings={!LOCAL_VALIDATION}
                   billingStatus={billingStatus}
+                  getCreditLimitContext={getCreditLimitContext}
                 />
                 } />
               }
@@ -1741,12 +1795,19 @@ export function App() {
                   />
                 }
               />}
-              connectors={LOCAL_VALIDATION ? null : <HomeFeatureGate feature="connectors"><ConnectorsPage
-                tcw={tcw}
-                backendUrl={BACKEND_URL}
-                sessionStore={sessionStoreRef.current}
-              /></HomeFeatureGate>}
-              feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} onReconnect={authAction} />}
+              connectors={LOCAL_VALIDATION ? null : <HomeFeatureGate feature="connectors">
+                <div className="flex h-full min-h-0 flex-col">
+                  {tcw && address ? <LegacyConnectorKeys tcw={tcw} address={address} /> : null}
+                  <div className="min-h-0 flex-1">
+                    <ConnectorsPage
+                      tcw={tcw}
+                      backendUrl={BACKEND_URL}
+                      sessionStore={sessionStoreRef.current}
+                    />
+                  </div>
+                </div>
+              </HomeFeatureGate>}
+              feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} onReconnect={authAction} calendar={calendarRef.current} />}
               apps={LOCAL_VALIDATION ? null : ONE_ADD_APP_ENABLED && screen.id === "addApp"
                 ? <AddAppPage />
                 : ONE_NAV_ENABLED && screen.appId
@@ -1809,10 +1870,14 @@ export function App() {
         nativeSignInScreenShown: nativeSignInFlow.screenShown, shareTokenPresent: !!shareToken }) && <RecordingOverlay />}
       {/* Face ID / passcode over everything in the phone app (TC-2738); the app keeps loading underneath. */}
       <AppLockGate />
-      <RegistryConsentDialog />
-      {captureFailClosed && <div role="alert" className="fixed inset-x-4 bottom-4 z-[60] rounded-xl border bg-card p-4 shadow-lg">
+      {ReportBugHost && !LOCAL_VALIDATION && (
+        <Suspense fallback={null}>
+          <ReportBugHost tcw={isReady ? tcw : null} screenId={screen.id} sensitive={isSensitiveScreen(screen, location.pathname, shareToken)} />
+        </Suspense>
+      )}
+      {captureFailClosed && <div role="alert" className="fixed inset-x-4 bottom-[calc(var(--tc-bottom-chrome)+1rem)] z-[60] rounded-xl border bg-card p-4 shadow-lg">
         Recordings are being kept unassigned until TinyCloud One can update this phone.
-        <button type="button" className="ml-3 underline" onClick={() => void signOut()}>Retry</button>
+        <button type="button" className="ml-3 inline-flex min-h-11 items-center underline fine:min-h-0" onClick={() => void signOut()}>Retry</button>
       </div>}
       <MicDeniedRecovery enabled={platform === "android" && voiceNotesInApp && capabilities.micDeniedPresentation && !LOCAL_VALIDATION && (authSettledSignedOut || state === "offline")} onContinue={nativeSignInFlow.micRecoveryContinue} />
       {storageReadOnly && screen.id !== "settings" && (
@@ -1821,11 +1886,11 @@ export function App() {
           {STORAGE_READ_ONLY_NOTICE}{" "}
           {billingLinks ? (
             <>
-              <button type="button" className="font-medium underline underline-offset-2" onClick={() => void openManageStorage()}>
+              <button type="button" className="inline-flex min-h-11 items-center font-medium underline underline-offset-2 fine:min-h-0" onClick={() => void openManageStorage()}>
                 Manage storage
               </button>
               {canUpgrade && (
-                <button type="button" className="ml-3 font-medium underline underline-offset-2" onClick={() => void openManageStorage()}>
+                <button type="button" className="ml-3 inline-flex min-h-11 items-center font-medium underline underline-offset-2 fine:min-h-0" onClick={() => void openManageStorage()}>
                   Upgrade
                 </button>
               )}
@@ -1844,6 +1909,7 @@ export function App() {
         />
       )}
       <StorageFullDialog open={storageDialogOpen} onOpenChange={setStorageDialogOpen} paywallEnabled={paywallEnabled} />
+      <FinishSetupLinkHost tcw={tcw} ready={state === "ready"} searchKey={location.search} />
       <PendingVoiceNoteSignOutDialog
         open={pendingVoiceNoteSignOut !== null}
         count={pendingVoiceNoteSignOut?.count ?? 0}
@@ -1854,13 +1920,33 @@ export function App() {
         onDelete={() => { void signOut({ pendingChoice: "delete" }); }}
         onCancel={() => setPendingVoiceNoteSignOut(null)}
       />
-
-
-      <RatesDialog
-        open={ratesOpen}
-        onOpenChange={setRatesOpen}
-        billing={billingRef.current}
-      />
+      {activeRecordingSignOutOpen && (
+        <Suspense fallback={null}>
+          <ActiveRecordingSignOutDialog
+            open={activeRecordingSignOutOpen}
+            busy={signingOut}
+            onOpenRecorder={() => {
+              setActiveRecordingSignOutOpen(false);
+              recorderSignOutRef.current.openSheet();
+            }}
+            onDiscardAndSignOut={() => {
+              setActiveRecordingSignOutOpen(false);
+              recorderSignOutRef.current.discard();
+              void signOut({ confirmActiveRecording: true });
+            }}
+            onCancel={() => setActiveRecordingSignOutOpen(false)}
+          />
+        </Suspense>
+      )}
+      {ratesMounted && (
+        <Suspense fallback={null}>
+          <RatesDialog
+            open={ratesOpen}
+            onOpenChange={setRatesOpen}
+            billing={billingRef.current}
+          />
+        </Suspense>
+      )}
 
       {/* The once-per-session headless webhook-queue drain (Option C's "next
           visit"). Same gate as the authenticated surfaces; renders nothing in
@@ -1932,7 +2018,7 @@ export function App() {
           role="status"
           aria-live="polite"
           aria-atomic="true"
-          className="fixed bottom-[calc(var(--tc-bottom-chrome)+1rem)] left-1/2 z-[60] -translate-x-1/2"
+          className="fixed bottom-[calc(var(--tc-bottom-chrome)+1rem)] left-1/2 z-[60] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2"
         >
           <div className="flex items-center gap-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg">
             <span className="size-1.5 rounded-full bg-green-500" />
@@ -1944,6 +2030,27 @@ export function App() {
     </RecorderProvider>
     </HomeFeatureAccessContext.Provider>
   );
+}
+
+function ActiveRecordingSignOutBridge({
+  onState,
+}: {
+  onState: (state: { active: boolean; openSheet: () => void; discard: () => void }) => void;
+}) {
+  const recorder = useOptionalRecorder();
+  const active = recorder !== null && recorderActive(recorder) && recorder.outcome === null;
+  const openSheet = recorder?.openSheet;
+  const discard = recorder?.discard;
+  const latest = useRef(onState);
+  latest.current = onState;
+  useEffect(() => {
+    latest.current({
+      active,
+      openSheet: openSheet ?? (() => {}),
+      discard: discard ?? (() => {}),
+    });
+  }, [active, openSheet, discard]);
+  return null;
 }
 
 function SharedThreadSurface(props: { token: string; onClose: () => void }) {

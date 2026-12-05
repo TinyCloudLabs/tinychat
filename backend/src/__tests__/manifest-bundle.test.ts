@@ -22,7 +22,6 @@ describe("TinyChat manifest sign-in bundle", () => {
       ]);
     }
     expect(grant("tinycloud.kv", "")).toEqual([]);
-    expect(grant("tinycloud.kv", "xyz.tinycloud.rocinante/").map((resource) => resource.actions)).toEqual([["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/metadata"]]);
     expect(grant("tinycloud.kv", `${APP_ID}/exo/voiceNotes/hostedJobs/`).map((resource) => resource.actions)).toEqual([["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/del", "tinycloud.kv/list"]]);
     expect(grant("tinycloud.kv", `${APP_ID}/exo/v1/requests/`).map((resource) => resource.actions)).toEqual([
       ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/del"],
@@ -32,9 +31,7 @@ describe("TinyChat manifest sign-in bundle", () => {
     ]);
     expect(grant("tinycloud.space", "").map((resource) => resource.actions)).toEqual([["tinycloud.space/info"]]);
     for (const name of ["xyz.tinycloud.sample.healthlog/healthlog", "xyz.tinycloud.sample.recipes/recipes"]) {
-      expect(grant("tinycloud.sql", name).map((resource) => resource.actions)).toEqual([
-        ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/schema"],
-      ]);
+      expect(grant("tinycloud.sql", name).map((resource) => resource.actions)).toEqual([]);
     }
   });
 

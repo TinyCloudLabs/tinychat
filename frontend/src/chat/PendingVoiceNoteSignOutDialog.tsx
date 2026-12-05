@@ -28,10 +28,10 @@ export function PendingVoiceNoteSignOutDialog({
   onCancel: () => void;
 }) {
   const d = deviceName();
-  const title = !allowKeep ? (count === 1 ? "A voice note isn't saved yet" : "Some voice notes aren't saved yet") : count === 1 ? `A voice note is still on ${d}` : `Voice notes are still on ${d}`;
+  const title = !allowKeep ? (count === 1 ? "A voice note isn't saved yet" : "Some voice notes aren't saved yet") : count === 1 ? `A voice recording is only on ${d}` : `${count} voice recordings are only on ${d}`;
   const message = !allowKeep ? `${count === 1 ? "1 voice note is" : `${count} voice notes are`} only on this device. Save ${count === 1 ? "it" : "them"} to your TinyCloud space before you sign out, or ${count === 1 ? "it’ll" : "they’ll"} be deleted from this device.` : count === 1
-    ? `1 voice note hasn't been saved to your TinyCloud yet. It stays on ${d} for this account, and it'll be here when you sign back in. Or delete it now.`
-    : `${count} voice notes haven't been saved to your TinyCloud yet. They stay on ${d} for this account, and they'll be here when you sign back in. Or delete them now.`;
+    ? `The recording for 1 voice note is only on ${d}, not in your TinyCloud. It stays here for this account, so it'll be here when you sign back in. If you delete it, the recording is lost.`
+    : `The recordings for ${count} voice notes are only on ${d}, not in your TinyCloud. They stay here for this account, so they'll be here when you sign back in. If you delete them, the recordings are lost.`;
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>

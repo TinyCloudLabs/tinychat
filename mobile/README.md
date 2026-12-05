@@ -477,9 +477,9 @@ the iOS 1024 px size. A vector or 2048 px export avoids that.
 
 ## iOS
 
-No Mac is needed to edit the project, but building requires Xcode. There is
-no Mac in the loop: everything iOS runs in GitHub Actions on `macos-26` with
-Xcode 26.6.
+Building requires Xcode. GitHub Actions runs the simulator checks on
+`macos-26` with Xcode 26.6 and builds and signs TestFlight releases on
+`xcode-27`.
 
 - App-local plugins register in `ExoBridgeViewController.capacitorDidLoad`.
   `SceneDelegate` makes that class the window's root. Capacitor 8's template
@@ -570,6 +570,7 @@ Xcode 26.6.
   (`.github/workflows/ios-build.yml`) without signing. Its archive job produces
   a Release archive of the production frontend and checks:
   - versions and the bundle id;
+  - that the app and widget were built with the iOS 27 SDK or later;
   - `PrivacyInfo.xcprivacy`, the microphone string and the `audio` background
     mode;
   - that `capacitor.config.json` has no dev-server `server.url`;
@@ -689,12 +690,11 @@ scheme is unchanged on both phones.
      `xyz.tinycloud.home.widgets` (the embedded `ExoWidgets` WidgetKit
      extension; the App Store export needs a profile for it too).
 
-   Enable no capabilities for now:
-   - microphone and background audio come from Info.plist (`UIBackgroundModes:
-     audio`), not from capabilities;
-   - **Associated Domains** comes later with the passkey work
-     (`webcredentials:openkey.so`, plus an `apple-app-site-association` on
-     openkey.so).
+   Enable one capability on `xyz.tinycloud.home`: **Associated Domains**
+   (`App/App.Release.entitlements`: `applinks:tinycloud.one` for share links,
+   `webcredentials:openkey.so` for OpenKey passkeys, TC-520). Microphone and
+   background audio come from Info.plist (`UIBackgroundModes: audio`), not
+   from capabilities.
 
    Leave certificates and profiles alone: the export creates them.
 3. **App record**: App Store Connect → Apps → **+** → New App. Platform iOS,

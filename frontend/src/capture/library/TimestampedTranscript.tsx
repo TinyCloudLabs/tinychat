@@ -3,6 +3,7 @@ import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { NotePlaybackContext } from "@/lib/audio/notePlayback";
 import { formatClockDuration } from "./formatters";
 import { SpeakerLabel, SpeakerNamesContext } from "./SpeakerLabel";
+import { NO_SPEAKER_NAMES, speakerDisplayName } from "./speakerNames";
 import { sentenceTime } from "./transcriptSegments";
 
 export interface TranscriptGap { start: number; end: number; speaker_name: string | null }
@@ -64,8 +65,8 @@ function activeRowsAt(index: ReturnType<typeof timedIndex>, elapsed: number) {
   return { active, followRow };
 }
 
-const TranscriptRow = memo(function TranscriptRow({ sentence, index, speaker, start, hasAudio, store, onSeek, registerRow, onRowRender }: {
-  sentence: FirefliesSentence; index: number; speaker: string | null; start: number | null; hasAudio: boolean;
+const TranscriptRow = memo(function TranscriptRow({ sentence, index, speaker, firstOfSpeaker, start, hasAudio, store, onSeek, registerRow, onRowRender }: {
+  sentence: FirefliesSentence; index: number; speaker: string | null; firstOfSpeaker: boolean; start: number | null; hasAudio: boolean;
   store: ActiveRowStore; onSeek: (seconds: number) => void; registerRow: (index: number, element: HTMLDivElement | null) => void;
   onRowRender?: (index: number) => void;
 }) {
@@ -75,7 +76,7 @@ const TranscriptRow = memo(function TranscriptRow({ sentence, index, speaker, st
   return <div ref={(element) => registerRow(index, element)}
     data-testid="transcript-segment" data-active={selected || undefined} aria-current={selected ? "true" : undefined}
     className={`rounded-md px-2 py-1 ${selected ? "bg-accent/40" : ""}`}>
-    {speaker && <SpeakerLabel original={speaker} className="mb-1 text-meta font-semibold text-muted-foreground" />}
+    {speaker && <SpeakerLabel original={speaker} firstOfSpeaker={firstOfSpeaker} className="mb-1 text-meta font-semibold text-muted-foreground" />}
     <div className="flex items-start gap-3">
       <div className="tnum w-[7ch] shrink-0 text-meta text-muted-foreground">
         {start !== null && (hasAudio ? (
@@ -103,16 +104,32 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
   const { active, followRow } = playback?.playing ? activeRowsAt(index, playback.elapsed) : { active: new Set<number>(), followRow: -1 };
   const onSeek = useCallback((seconds: number) => { setFollowing(true); playFrom.current?.(seconds); }, []);
   const registerRow = useCallback((rowIndex: number, element: HTMLDivElement | null) => { rows.current[rowIndex] = element; }, []);
-  const renamable = useContext(SpeakerNamesContext) !== undefined;
+  const speakerNames = useContext(SpeakerNamesContext);
+  const renamable = speakerNames !== undefined;
+  const names = speakerNames?.names ?? NO_SPEAKER_NAMES;
   const rowElements = useMemo(() => {
-    const speakers = new Set(sentences.map((sentence) => sentence.speaker_name).filter(Boolean));
-    const sentenceRows = sentences.map((sentence, rowIndex) => {
+    // Speakers are told apart by the name shown for them: two labels given the same name read as one speaker.
+    const shown = (sentence: FirefliesSentence | undefined) => sentence === undefined ? undefined : speakerDisplayName(names, sentence.speaker_name ?? null);
+    const speakers = new Set(sentences.map(shown).filter(Boolean));
+    const labels = sentences.map((sentence, rowIndex) => {
       // A lone speaker is labelled only where the label can be tapped to rename them, on their first line.
       const onlySpeaker = renamable && speakers.size === 1 && sentence.speaker_name !== null && sentences.findIndex((other) => other.speaker_name !== null) === rowIndex;
-      const speaker = onlySpeaker || (speakers.size > 1 && sentence.speaker_name !== sentences[rowIndex - 1]?.speaker_name) ? sentence.speaker_name : null;
-      return <TranscriptRow key={`${sentence.index}-${rowIndex}`} sentence={sentence} index={rowIndex} speaker={speaker}
-        start={sentenceTime(sentence, isPrivateCloud)} hasAudio={hasAudio} store={store} onSeek={onSeek} registerRow={registerRow} onRowRender={onRowRender} />;
+      return onlySpeaker || (speakers.size > 1 && shown(sentence) !== shown(sentences[rowIndex - 1])) ? sentence.speaker_name : null;
     });
+    // Each speaker's first label as the page is read: the rows are in start order once gaps are woven in (below).
+    const reading = sentences.map((_, rowIndex) => rowIndex);
+    if (gaps.length > 0) reading.sort((a, b) => sentences[a]!.start_time - sentences[b]!.start_time);
+    const firstLabels = new Set<number>();
+    const labelled = new Set<string>();
+    for (const rowIndex of reading) {
+      const label = labels[rowIndex];
+      if (!label || labelled.has(label)) continue;
+      labelled.add(label);
+      firstLabels.add(rowIndex);
+    }
+    const sentenceRows = sentences.map((sentence, rowIndex) =>
+      <TranscriptRow key={`${sentence.index}-${rowIndex}`} sentence={sentence} index={rowIndex} speaker={labels[rowIndex] ?? null} firstOfSpeaker={firstLabels.has(rowIndex)}
+        start={sentenceTime(sentence, isPrivateCloud)} hasAudio={hasAudio} store={store} onSeek={onSeek} registerRow={registerRow} onRowRender={onRowRender} />);
     if (gaps.length === 0) return sentenceRows;
     return [
       ...sentenceRows.map((element, rowIndex) => ({ start: sentences[rowIndex]!.start_time, element })),
@@ -120,7 +137,7 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
         {formatClockDuration(Math.floor(gap.start))}–{formatClockDuration(Math.floor(gap.end))} could not be transcribed{gap.speaker_name ? ` — ${gap.speaker_name}` : ""}
       </p> })),
     ].sort((a, b) => a.start - b.start).map(({ element }) => element);
-  }, [sentences, gaps, hasAudio, isPrivateCloud, renamable, store, onSeek, registerRow, onRowRender]);
+  }, [sentences, gaps, hasAudio, isPrivateCloud, renamable, names, store, onSeek, registerRow, onRowRender]);
 
   useEffect(() => { store.setActive(active); }, [store, active]);
 
@@ -159,7 +176,7 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
         {rowElements}
       </div>
       {!hasAudio && <p className="mt-2 text-meta text-muted-foreground">Audio is not available for this note, so seeking is unavailable.</p>}
-      {!following && playback?.playing && <button type="button" className="sticky bottom-3 mt-3 rounded-full bg-background px-3 py-1.5 text-meta font-medium text-foreground shadow-sm ring-1 ring-border"
+      {!following && playback?.playing && <button type="button" className="sticky bottom-3 mt-3 inline-flex min-h-11 items-center rounded-full bg-background px-3 py-1.5 text-meta font-medium text-foreground shadow-sm ring-1 ring-border [html[data-pill]_&]:bottom-[calc(var(--tc-bottom-chrome)+0.75rem)] fine:min-h-0"
         onClick={() => setFollowing(true)}>Follow playback</button>}
     </div>
   );

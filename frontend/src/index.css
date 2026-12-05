@@ -204,9 +204,13 @@
   :where(svg.lucide) {
     stroke-width: 1.75;
   }
-  /* No long-press callout on controls. Never on transcripts or other text. */
+  /* No long-press callout on controls. Never on transcripts or other text.
+     touch-action: manipulation removes iOS double-tap-to-zoom delay on taps. */
   :where(button, [role="button"], [role="radio"], [role="tab"], nav a) {
     -webkit-touch-callout: none;
+  }
+  :where(button, a, [role="button"], [role="radio"], [role="tab"], [role="switch"], [role="menuitem"], [role="option"], input, select, textarea, label, summary) {
+    touch-action: manipulation;
   }
 }
 
@@ -394,6 +398,7 @@ html [data-vaul-overlay][data-state="closed"] {
   /* 24px: in Chrome at 2x a 36px backdrop blur didn't render and the page showed sharp under the pill; 24px does at 1x-3x. */
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   backdrop-filter: blur(24px) saturate(180%);
+  transform: translateZ(0);
   border: 1px solid hsl(var(--foreground) / 0.08);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.35),
@@ -425,4 +430,14 @@ html [data-vaul-overlay][data-state="closed"] {
    Chat's thread pads its sticky composer instead (data-bottom-chrome="self"). */
 html[data-pill] main [data-scroll-root]:not([data-bottom-chrome="self"]) {
   padding-bottom: var(--tc-bottom-chrome);
+}
+
+/* Home's empty-feed actions meet the 44x44px touch target on coarse pointers. */
+@media (pointer: coarse), (any-pointer: coarse) {
+  section[aria-labelledby="home-empty-title"] a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+  }
 }

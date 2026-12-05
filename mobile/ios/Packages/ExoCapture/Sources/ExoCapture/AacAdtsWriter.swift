@@ -25,6 +25,8 @@ final class AacAdtsWriter {
     private var segmentStartFrames: Int64 = 0
     private var heartbeat: HeartbeatSchedule
     private var lastFullSync = Date()
+    private var lastLevelReport = Date.distantPast
+    private var lastPeakWasZero: Bool?
     private var stopped = false
     var onLevel: ((Double, Double) -> Void)?
     var onFailure: ((Error) -> Void)?
@@ -63,7 +65,7 @@ final class AacAdtsWriter {
         queueLock.lock(); activeGeneration = generation; accepting = true; queueLock.unlock()
     }
 
-    func enqueue(_ input: AVAudioPCMBuffer, generation: Int) {
+    func enqueue(_ input: AVAudioPCMBuffer, generation: Int, firstAudioAt: Int64? = nil) {
         let frames = Int(input.frameLength)
         queueLock.lock()
         guard accepting && generation == activeGeneration else {
@@ -98,18 +100,6 @@ final class AacAdtsWriter {
                 memcpy(dst, src, Int(srcBuffers[index].mDataByteSize))
             }
         }
-        if let channels = input.floatChannelData, frames > 0 {
-            var sum = 0.0, peak = 0.0
-            for channel in 0..<Int(input.format.channelCount) {
-                let samples = channels[channel]
-                for index in 0..<frames {
-                    let value = Double(samples[index])
-                    sum += value * value
-                    peak = max(peak, abs(value))
-                }
-            }
-            onLevel?(min(1, sqrt(sum / Double(frames * Int(input.format.channelCount)))), min(1, peak))
-        }
         queue.async { [weak self] in
             guard let self else { return }
             defer {
@@ -121,7 +111,31 @@ final class AacAdtsWriter {
                 self.queueLock.unlock()
                 if recovered { self.onStall?(false, dropped) }
             }
-            do { try self.encode(copy, generation: generation) }
+            if let channels = copy.floatChannelData, frames > 0 {
+                let channelCount = Int(copy.format.channelCount)
+                var sum = 0.0, peak = 0.0
+                for channel in 0..<channelCount {
+                    let samples = channels[channel]
+                    for index in 0..<frames {
+                        let value = Double(samples[index])
+                        sum += value * value
+                        peak = max(peak, abs(value))
+                    }
+                }
+                let now = Date()
+                let isZero = peak == 0
+                if self.lastPeakWasZero != isZero || now.timeIntervalSince(self.lastLevelReport) >= 0.05 {
+                    self.lastPeakWasZero = isZero
+                    self.lastLevelReport = now
+                    self.onLevel?(min(1, sqrt(sum / Double(frames * channelCount))), min(1, peak))
+                }
+            }
+            do {
+                if let firstAudioAt {
+                    try self.library.appendJournal(self.id, ["e": "first_audio", "t": firstAudioAt, "a": Int64(0)])
+                }
+                try self.encode(copy, generation: generation)
+            }
             catch { self.onFailure?(error) }
         }
     }

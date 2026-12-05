@@ -102,7 +102,7 @@ describe("Ship ledger inside One (TC-3768)", () => {
     }
   });
 
-  test("with Explorer's, Courier's and the Ledger's access all held, the Ledger's frame gets only its own", async () => {
+  test("with Drive's, Courier's and the Ledger's access all held, the Ledger's frame gets only its own", async () => {
     const ledger = framedApp(ID)!;
     const run = host(ledger, () => true);
     await run.send(run.hello);

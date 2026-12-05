@@ -9,7 +9,7 @@ export const APP_NAMES: Readonly<Record<OneAppId, string>> = {
   capture: "Recording",
   "xyz.tinycloud.secrets": "Secrets",
   "xyz.tinycloud.opencredentials": "Credentials",
-  "xyz.tinycloud.explorer": "Explorer",
+  "xyz.tinycloud.tinydrive": "Drive",
   "xyz.tinycloud.account": "Account",
   "xyz.tinycloud.courier": "Courier",
   "xyz.tinycloud.rocinante.ledger": "Ship ledger",
@@ -20,7 +20,7 @@ export const APP_DESCRIPTIONS: Readonly<Record<Exclude<OneAppId, LinkAppId>, str
   capture: "Record or upload a meeting and get its transcript.",
   "xyz.tinycloud.secrets": "Keep API keys, passwords and environment variables encrypted.",
   "xyz.tinycloud.opencredentials": "Store and share verifiable credentials with OpenCredentials.",
-  "xyz.tinycloud.explorer": "Browse what's in your TinyCloud: spaces, tables and stored items.",
+  "xyz.tinycloud.tinydrive": "Your TinyCloud as folders and files.",
   // Web. iOS leaves Account out of ONE_APPS (registry.ts), so its iOS wording is unused.
   "xyz.tinycloud.account": "See your account, billing, spaces, installed apps and the access you've given.",
   "xyz.tinycloud.courier": "See what your agents send each other, and answer what needs you.",
@@ -35,6 +35,9 @@ export const SCOPE_PHRASES = {
   capabilityList: "the list of access it already has",
   credentials: "your credentials",
   appsData: "the data your apps keep in TinyCloud",
+  // Adding a record can also replace one with the same name (the node has no add-only right), so the card says so.
+  ownFiles: "the files in your own space, to read them, add new ones and replace existing ones",
+  agentsData: "what your agents keep in TinyCloud, read only",
   publicSpace: "your public space",
   secretNames: "the names of your secrets and variables, not their values",
   installedApps: "your installed apps",
@@ -58,14 +61,14 @@ export function joinScopes(scopes: readonly ScopeId[]): string {
 }
 
 export const askTitle = (app: string) => `${app} needs more access`;
-export const askBody = (app: string, scope: string) => `${app} wants access to ${scope}. You approve it in OpenKey.`;
 export const ASK_CONTINUE = "Continue in OpenKey";
-export const ASK_NOT_NOW = "Not now";
+export const askPopupBlocked = (app: string) =>
+  `Your browser blocked the OpenKey window for ${app}. Select ${ASK_CONTINUE} to try again.`;
 export const askDeclined = (app: string) => `${app} can't do this without that access.`;
-/** The phone app can't ask OpenKey for more (its session never signs); web One offers "Continue in OpenKey" for the same ask. */
+/** The phone app can't ask OpenKey for more (its session never signs); web One opens OpenKey for the same request. */
 export const askNotInApp = (app: string) => `${app} needs more access. To allow it, open ${app} in One on the web.`;
 
-/** Why a step-up added nothing: "Not now", OpenKey's own outcome, or another account picked in OpenKey. */
+/** Why a step-up added nothing: declined, OpenKey's own outcome, or another account picked in OpenKey. */
 export type StepUpFailure = OpenKeyFailure | { kind: "declined" } | { kind: "wrong-account" };
 
 /**
@@ -146,7 +149,7 @@ export const APP_CAPTIONS: Readonly<Record<GlyphId, string>> = {
   recording: "Record and transcribe",
   secrets: "Keys and passwords",
   credentials: "Proofs you hold",
-  explorer: "Browse your data",
+  drive: "Your folders and files",
   account: "Plan, spaces and access",
   courier: "Messages with agents",
   ledger: "Where every task stands",
@@ -161,10 +164,17 @@ export const unpinApp = (app: string) => `Unpin ${app}`;
 
 /**
  * An app One can't frame here: its screen's heading and button. `phone`: the iOS and Android apps, which open the page
- * in an in-app browser view (feed/inAppLink.ts), not a tab.
+ * in an in-app browser view (feed/inAppLink.ts), not a tab. `desktop`: the Mac app, which opens the system browser.
  */
-export const opensSeparatelyTitle = (app: string, phone: boolean) => (phone ? `${app} opens in a browser window` : `${app} opens in its own tab`);
-export const openSeparately = (app: string, phone: boolean) => (phone ? `Open ${app}` : "Open in new tab");
+export const opensSeparatelyTitle = (app: string, phone: boolean, desktop = false) =>
+  phone ? `${app} opens in a browser window` : desktop ? `${app} opens in your browser` : `${app} opens in its own tab`;
+export const openSeparately = (app: string, phone: boolean, desktop = false) =>
+  phone ? `Open ${app}` : desktop ? `Open ${app} in browser` : "Open in new tab";
+
+export const loadingApp = (app: string) => `Loading ${app}…`;
+export const frameOffline = (app: string) => `You're offline. ${app} needs an internet connection to load.`;
+export const frameSlowHint = (app: string) => `${app} is taking longer than usual to load.`;
+export const openAppInNewTab = (app: string) => `Open ${app} in new tab`;
 
 /** The first navigation item's name with One Apps on: the pill's spoken label and the sidebar and rail row. Tests import it, never the word. */
 export const MAIN_TAB_LABEL = "Home";

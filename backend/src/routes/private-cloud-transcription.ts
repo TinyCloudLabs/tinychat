@@ -40,6 +40,7 @@ import {
  *                                          channel_labels?, diarize? } + Idempotency-Key (UUID)
  *                                         → { id, status, byte_size, upload?: { path, capability, expires_at } }
  *   GET    /transcriptions?limit=        the caller's jobs (resume after relaunch)
+ *   GET    /transcriptions/by-idempotency-key  status for the caller's Idempotency-Key
  *   GET    /transcriptions/:id           status
  *   GET    /transcriptions/:id/result    202 { id, status } | 200 result
  *   POST   /transcriptions/:id/cancel
@@ -94,12 +95,13 @@ type CreateBody = {
   channel_mode?: string;
   channel_labels?: string[];
   diarize?: true;
+  diarize_channel?: 0 | 1;
 };
 
 /** Build the forwarded body field by field, so nothing but these reaches PTX. */
 function parseCreateBody(raw: unknown): CreateBody | PublicError["code"] {
   if (!isObject(raw)) return "invalid_request";
-  const { content_type, byte_size, sha256, language, channel_mode, channel_labels, diarize } = raw;
+  const { content_type, byte_size, sha256, language, channel_mode, channel_labels, diarize, diarize_channel } = raw;
   if (typeof content_type !== "string" || !CONTENT_TYPES.includes(content_type)) return "invalid_request";
   if (typeof byte_size !== "number" || !Number.isSafeInteger(byte_size) || byte_size < 1) return "invalid_request";
   if (typeof sha256 !== "string" || !SHA256_RE.test(sha256)) return "invalid_request";
@@ -131,6 +133,13 @@ function parseCreateBody(raw: unknown): CreateBody | PublicError["code"] {
     // `false` is PTX's default: forwarding only `true` keeps a plain create valid on a PTX that
     // predates the option (it rejects unknown fields).
     if (diarize) body.diarize = true;
+  }
+  if (diarize_channel !== undefined) {
+    // Stereo single-channel diarization requires separate channels and cannot combine with mono `diarize: true`.
+    if ((diarize_channel !== 0 && diarize_channel !== 1) || channel_mode !== "separate" || body.diarize) {
+      return "invalid_request";
+    }
+    body.diarize_channel = diarize_channel;
   }
   return body;
 }
@@ -274,6 +283,21 @@ export function createPrivateCloudTranscriptionRouter(options: PrivateCloudTrans
       const response = await call({ method: "GET", path: `/v1/transcriptions?limit=${limit}` });
       if (response.status !== 200) return upstreamError("list", response);
       return rebuilt(200, parseJobList(response.body, limit), response);
+    }),
+  );
+
+  router.get(
+    "/transcriptions/by-idempotency-key",
+    handle("get_by_idempotency_key", async (req, call) => {
+      const idempotencyKey = req.get("idempotency-key");
+      if (idempotencyKey === undefined || !UUID_RE.test(idempotencyKey)) return fail("invalid_idempotency_key");
+      const response = await call({
+        method: "GET",
+        path: "/v1/transcriptions/by-idempotency-key",
+        idempotencyKey: `tc:${idempotencyKey.toLowerCase()}`,
+      });
+      if (response.status !== 200) return upstreamError("get_by_idempotency_key", response);
+      return rebuilt(200, parseJob(response.body), response);
     }),
   );
 

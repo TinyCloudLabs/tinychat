@@ -29,9 +29,11 @@ import { useSizeClass } from "@/lib/sizeClass";
 import { cn } from "@/lib/utils";
 import { activeMeetings, useMeetingBot } from "@/chat/TranscriberSection";
 import { useNavKind } from "@/shell/navItems";
+import { ONE_NAV_ENABLED } from "@/shell/navPins";
 import { goUp } from "@/shell/navigation";
 import { PAGE_COLUMN, PageHeader } from "@/shell/PageHeader";
 import { PATHS, type Screen } from "@/shell/routes";
+import { captureEvents } from "./captureEvents";
 import { FirstUse } from "./FirstUse";
 import { HOME_COPY } from "./home/homeCopy";
 import { SoftActions } from "./home/SoftActions";
@@ -50,8 +52,14 @@ import { RecentNotePendingSheet } from "./library/RecentNotePendingSheet";
 import { VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 import { useLibrary } from "./library/useLibrary";
 import { chatComplete } from "@/lib/meetingSummary/summaryChat";
+import { calendarLinkRunner, MEET_RETENTION_MS } from "@/lib/calendarLink/linkRunner";
+import { getGmeetLastRun, onGmeetLastRun } from "@/lib/connectors/gmeetLastRun";
 import { createSummaryRunner } from "@/lib/meetingSummary/summaryRunner";
 import type { GenerateDeps } from "@/lib/meetingSummary/generateSummary";
+import { chatReadings } from "@/lib/speakerNaming/namingChat";
+import { speakerNameSuggestionsEnabled } from "@/lib/speakerNaming/namingFeature";
+import { createNamingRunner } from "@/lib/speakerNaming/namingRunner";
+import { readSuggestSpeakerNames } from "@/lib/speakerNaming/suggestSpeakerNames";
 import { scheduledSpace } from "@/lib/spaceQueue";
 import { combinedModel, useNotePipelines, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
 import { listPipelineEntries } from "./listPipelineEntries";
@@ -64,6 +72,7 @@ import { UploadSheet } from "./upload/UploadSheet";
 import { useUploadDeps } from "./upload/useUploadDeps";
 import { ActivityPanel } from "./activity/ActivityPanel";
 import { FailureNotificationHost } from "./activity/FailureNotificationHost";
+import { PinToast, usePinToast } from "@/apps/PinToast";
 import { sidebarActivityStore } from "./activity/sidebarActivityStore";
 import type { NotePipelineSource } from "@/lib/voiceNotes/useNotePipeline";
 import { RecordingRenameProvider } from "./library/rename/RecordingRename";
@@ -80,7 +89,7 @@ export interface CaptureSurfaceProps {
   meetingsSlot?: React.ReactNode;
   /** The model call a combined meeting's summary uses; the chat route unless a harness or test replaces it. */
   summaryComplete?: GenerateDeps["complete"];
-  /** Runs after a summary run ends, so the parent can re-read billing (a run spends credits). */
+  /** Runs after a summary run ends, or a naming run's model calls return, so the parent can re-read billing (both spend credits). */
   onSummarySettled?: () => void;
 }
 
@@ -127,6 +136,46 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
     [tcw, backendUrl, sessionStore, summaryComplete],
   );
   useEffect(() => () => summaries.cancelAll(), [summaries]);
+  // One naming runner per signed-in space, beside the summary runner and stopped with it; none in a build without
+  // suggested speaker names. It is asked about a voice note whenever one changes (a transcript landed) and, by the
+  // note's page, when one is opened.
+  const naming = useMemo(
+    () => speakerNameSuggestionsEnabled()
+      ? createNamingRunner({ tcw, read: chatReadings(backendUrl, sessionStore), automatic: () => readSuggestSpeakerNames(tcw), onSpent: () => settledRef.current?.() })
+      : undefined,
+    [tcw, backendUrl, sessionStore],
+  );
+  useEffect(() => {
+    if (naming === undefined) return;
+    const stop = captureEvents.on("library-changed", (detail) => {
+      if (detail?.source === VOICE_NOTE_SOURCE) naming.consider(detail.sourceId);
+    });
+    return () => { stop(); naming.cancelAll(); };
+  }, [naming]);
+  // The space's calendar link runner, shared with Settings (none in a build without calendar linking). It is asked
+  // about a note of any source whenever one changes and, by the note's page, when one is opened. Leaving this
+  // surface stops the asking and nothing else: a backfill Settings started goes on.
+  const calendarLinks = useMemo(() => calendarLinkRunner({ tcw, backendUrl, sessionStore }), [tcw, backendUrl, sessionStore]);
+  useEffect(() => {
+    if (calendarLinks === undefined) return;
+    return captureEvents.on("library-changed", (detail) => {
+      if (detail) calendarLinks.consider(detail.source, detail.sourceId);
+    });
+  }, [calendarLinks]);
+  // A Google Meet sync brings meetings in without a change per row. Each time a run of this account has saved
+  // its meetings, and again when its Notes have settled, the notes of the sync's window are linked: one backfill
+  // per publication, which costs one settings read while linking is not connected.
+  useEffect(() => {
+    if (calendarLinks === undefined) return;
+    let seen = getGmeetLastRun(tcw);
+    return onGmeetLastRun(() => {
+      const run = getGmeetLastRun(tcw);
+      // Another account's run, or this one's connection cleared: nothing was brought in here.
+      if (run === seen) return;
+      seen = run;
+      if (run !== null) void calendarLinks.backfill({ since: Date.now() - MEET_RETENTION_MS - 24 * 60 * 60_000 });
+    });
+  }, [calendarLinks, tcw]);
   const openActivityNote = useCallback((id: string) => navigate(PATHS.library + "/" + id), [navigate]);
   const location = useLocation();
   const nav = useNavKind();
@@ -148,6 +197,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
   const storageFull = useSyncExternalStore(subscribeStorageReadOnly, isStorageReadOnly, () => false);
   const { deps: uploadDeps } = useUploadDeps(tcw, backendUrl, sessionStore);
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [notice, showNotice] = usePinToast();
   const [recentNoteId, setRecentNoteId] = useState<string | null>(null);
   useEffect(() => {
     const fromHistory = (location.state as { recentNoteSheet?: unknown } | null)?.recentNoteSheet;
@@ -273,6 +323,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
       data-layout={wide ? "panes" : "stack"}
     >
       <PipelineBridge entries={pipelineEntries} onViews={setActivityViews} />
+      <PinToast message={notice} />
       <FailureNotificationHost accountDid={tcw.did} items={library.items} views={activityViews} platform={platform}
         visibleNoteId={visibleNoteId} onOpenPath={openNotificationPath} />
       <div
@@ -285,7 +336,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
         data-scroll-root={wide ? "" : undefined}
       >
         <div
-          className={homeOnly ? "h-full" : desktopHome ? "hidden" : wide ? "flex flex-col" : libraryScreen || noteScreen || pastedOpenNote !== null ? "hidden" : `${SCROLLER} flex flex-col`}
+          className={homeOnly ? "h-full" : desktopHome ? "hidden" : wide ? "flex flex-col" : libraryScreen || noteScreen || pastedOpenNote !== null ? "hidden" : `${SCROLLER} flex flex-col [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1rem)]`}
           data-scroll-root={wide || desktopHome ? undefined : ""}
           data-testid="capture-home"
         >
@@ -304,6 +355,34 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
               now={now}
               activityControl={sidebarActivity ? undefined : activityControl}
             />
+          ) : ONE_NAV_ENABLED ? (
+            <>
+              {!sidebarActivity && (
+                <div className={cn(column, "flex items-center justify-end pt-2 empty:hidden")}>
+                  {activityControl}
+                </div>
+              )}
+              <div className={cn(column, "flex flex-1 flex-col gap-6 pt-3 pb-4")}>
+                <SoftActions
+                  onUpload={() => setSheet("upload")}
+                  {...(bot.listStatus === "dark" ? {} : { onMeeting: () => setSheet("meeting") })}
+                />
+                <SoftCaptureHome
+                  inProgress={inProgress}
+                  recent={{ status: library.status, items: library.items }}
+                  scanFailure={recorder.recoveryScanFailure}
+                  onRetryRecent={library.retry}
+                  onOpenRecentNote={openRecentNote}
+                  pipelines={pipelines}
+                  pipelineNotes={library.items}
+                  modelProgress={modelProgress}
+                  pipelineActionError={actionTarget?.view.actionError}
+                  onPipelineAction={(kind: PipelineActionKind, id: string) => activityViews.get(id)?.onAction(kind)}
+                  onOpenLibrary={() => navigate(PATHS.library)}
+                  now={now}
+                />
+              </div>
+            </>
           ) : (
             <>
           <PageHeader
@@ -381,6 +460,8 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             key={screen.noteId ?? recentNoteId}
             library={library}
             tcw={tcw}
+            backendUrl={backendUrl}
+            sessionStore={sessionStore}
             pushed={!wide}
             onBack={() => {
               if (recentNoteId !== null) closeRecentNote();
@@ -392,6 +473,9 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             activityControl={!sidebarActivity && noteScreen ? activityControl : undefined}
             savedNote={notePage || noteSheet ? { tcw, layout: notePage ? "page" : "sheet" } : undefined}
             summaries={summaries}
+            naming={naming}
+            calendarLinks={calendarLinks}
+            onGranolaDeleted={() => showNotice("Meeting deleted")}
           />
         ) : wide ? (
           empty ? (

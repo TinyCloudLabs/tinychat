@@ -1,4 +1,4 @@
-import { expect, test, spyOn } from "bun:test";
+import { afterAll, beforeAll, expect, test, spyOn } from "bun:test";
 import { createTinyCloudWeb, loadRenewalReceipt, saveRenewalReceipt } from "@tinyboilerplate/client";
 import { extractRecapAttenuations, parseCanonicalRecapResource } from "@tinycloud/sdk-core";
 import { BrowserSessionStorage, type ISessionStorage, type TinyCloudWeb } from "@tinycloud/web-sdk";
@@ -6,7 +6,7 @@ import { Window } from "happy-dom";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
 import { encryptionDecryptGrant } from "./connectors/encryptionGrant";
-import { webSignInManifest } from "./homeFeatures";
+import { webRestoreManifest, webSignInManifest } from "./homeFeatures";
 import { reauthorizeHome, type HomeReauthorizeDeps } from "./homeReauthorize";
 import { fixture } from "./renewalReceipt.fixture";
 import { webSignInGrantWindow, webSignInRenewal } from "./renewalReceipt";
@@ -15,6 +15,11 @@ import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 const DAY_MS = 86_400_000;
 const HOST = "http://127.0.0.1:9";
 const NONCE = "connectorRenewal1";
+
+// Connectors opens its secrets with their own keys here: the grant under test is the exact-key, leased one.
+const buildEnv = import.meta.env as Record<string, unknown>;
+beforeAll(() => { buildEnv.VITE_CONNECTOR_NAMED_KEY_WRITES = "true"; });
+afterAll(() => { delete buildEnv.VITE_CONNECTOR_NAMED_KEY_WRITES; });
 
 function deps(owner: Awaited<ReturnType<typeof fixture>>["owner"], authorizeTinyCloud: (request: { siwe: string }) => Promise<unknown>): HomeReauthorizeDeps {
   return {
@@ -51,18 +56,20 @@ function input(address: string): Parameters<typeof reauthorizeHome>[1] {
   };
 }
 
-test("the web grant window is seven days for network decrypt or secrets and thirty days for the base grant", async () => {
+test("the web grant window is seven days for network decrypt or secrets and thirty days for a secrets-free restore manifest", async () => {
   const { owner } = await fixture();
-  const base = webSignInManifest(WEB_APP_MANIFEST, [], owner.address);
+  const restoreBase = webRestoreManifest(WEB_APP_MANIFEST);
+  const signInBase = webSignInManifest(WEB_APP_MANIFEST, [], owner.address);
   const connectors = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], owner.address);
   const decrypt = encryptionDecryptGrant(owner.address);
-  expect(webSignInGrantWindow(base)).toBe(30 * DAY_MS);
+  expect(webSignInGrantWindow(restoreBase)).toBe(30 * DAY_MS);
+  expect(webSignInGrantWindow(signInBase)).toBe(7 * DAY_MS);
   expect(webSignInGrantWindow(connectors)).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...base, secrets: WEB_APP_MANIFEST.secrets })).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...base, permissions: [decrypt] })).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...base, permissions: [{ ...decrypt, path: `${decrypt.path}/secrets/shared`, actions: ["key.create"] }] })).toBe(7 * DAY_MS);
+  expect(webSignInGrantWindow({ ...restoreBase, secrets: WEB_APP_MANIFEST.secrets })).toBe(7 * DAY_MS);
+  expect(webSignInGrantWindow({ ...restoreBase, permissions: [decrypt] })).toBe(7 * DAY_MS);
+  expect(webSignInGrantWindow({ ...restoreBase, permissions: [{ ...decrypt, path: `${decrypt.path}/secrets/shared`, actions: ["key.create"] }] })).toBe(7 * DAY_MS);
   expect(webSignInGrantWindow({
-    ...base,
+    ...restoreBase,
     permissions: [{ service: "tinycloud.kv", space: "secrets", path: "vault/secrets/EXAMPLE", skipPrefix: true, actions: ["get"] }],
   })).toBe(7 * DAY_MS);
 });

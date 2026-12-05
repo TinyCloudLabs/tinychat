@@ -547,6 +547,13 @@ export function assemblyAiSentences(t: AssemblyAiTranscript, sentences: Assembly
     const row = index.rows[lo];
     return row && row.start <= sentence.start ? row : undefined;
   };
+  const normalizeChannel = (value: unknown): 0 | 1 | undefined => {
+    if (value === 0 || value === 1) return value;
+    // Direct AssemblyAI API responses number channels as 1-based strings ("1", "2"); hosted backend maps them to 0/1.
+    if (value === "1") return 0;
+    if (value === "2") return 1;
+    return undefined;
+  };
   const channelOf = (label: string | null | undefined): 0 | 1 | undefined => {
     if (!stereo || !label) return undefined;
     const match = /^([12])(?:[A-Z])?$/.exec(label);
@@ -554,9 +561,9 @@ export function assemblyAiSentences(t: AssemblyAiTranscript, sentences: Assembly
   };
   const rows: AssemblyAiSentence[] = sentences?.length ? sentences.map((s) => ({ ...s,
     speaker: s.speaker ?? null,
-    channel: s.channel ?? (stereo ? containingUtterance(s)?.channel : undefined) ?? channelOf(s.speaker) }))
+    channel: normalizeChannel(s.channel) ?? (stereo ? normalizeChannel(containingUtterance(s)?.channel) : undefined) ?? channelOf(s.speaker) }))
     : utterances.map((u) => ({ text: u.text, start: u.start, end: u.end,
-      speaker: u.speaker, channel: u.channel ?? channelOf(u.speaker) }));
+      speaker: u.speaker, channel: normalizeChannel(u.channel) ?? channelOf(u.speaker) }));
   const out: FirefliesSentence[] = rows
     .map((r) => ({ ...r, text: r.text.trim() }))
     .filter((r) => r.text.length > 0 && Number.isFinite(r.start) && Number.isFinite(r.end))

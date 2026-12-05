@@ -21,8 +21,9 @@ import { MAX_GRANT_MS, MAX_WHY_CHARS, type SecretPush } from "./asks";
 import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
 import { MAIN_BOT_NAME, OWNER_DID } from "./owner";
-import { type ApprovedSecret, DAILY_CALLS_PER_SECRET, DAILY_REPLY_BYTES_PER_SECRET, prepareCall, refusal, secretName, sendCall } from "./secret-call";
+import { type ApprovedSecret, DAILY_CALLS_PER_SECRET, DAILY_REPLY_BYTES_PER_SECRET, PLACEHOLDER, prepareCall, type PreparedCall, refusal, secretName, sendCall } from "./secret-call";
 import { allowedMethods, knownSecret, type Method, READ_METHODS, SECRET_NAME, secretSites, writeMethods } from "./secret-catalog";
+import { redactor, type Redactor } from "./secret-redact";
 import type { GrantStore } from "./secret-store";
 import { REQUEST_ID } from "./secret-store";
 import { toolText } from "./web";
@@ -71,6 +72,13 @@ export interface GrantSession {
   expiresAt: string;
 }
 
+/**
+ * The approval request body. `requesterDid` is share-envelope 1.7.0's field for a link signed by a key other than the
+ * grant's own: present, it equals `issuer` (the signer of the link) and `targetDid` stays the grant's fresh key. It is
+ * left out when the signer is the grant's own key, which keeps those requests as they were.
+ */
+export type ApprovalRequest = OpenKeyApprovalRequestV1 & { requesterDid?: string };
+
 /** One request's sealed record. Key material is dropped as soon as the request can no longer be used. */
 interface GrantRecord {
   botId: string;
@@ -90,11 +98,13 @@ interface GrantRecord {
   keys?: {
     jwk: Ed25519PrivateJwk;
     relayPrivateKey: string;
-    request: OpenKeyApprovalRequestV1;
+    request: ApprovalRequest;
     requestId: string;
     bodyCid: string;
     record: ApprovalRequesterState["record"];
     ackId: string;
+    /** OpenKey refused the stable requester's proof for this request, so it is loaded: its polls use the grant key. */
+    grantKeyProof?: boolean;
     session?: GrantSession;
   };
 }
@@ -130,10 +140,17 @@ export interface SecretGrantDeps {
   links?: ApprovalLinks;
   now?: () => number;
   /**
-   * Who signs the approval request. share-envelope 1.6.0 requires the signer to be the grant's own key, so today it
-   * is; TC-3772 lets a stable TinyCloud One key sign instead, and only this changes (Naomi's ruling, 22 Nov).
+   * Who signs the approval request. The default is the grant's own fresh key. The gateway injects one stable
+   * TinyCloud One key (secret-start.ts, TC-3772), so OpenKey can say who asks. The grant's audience stays the fresh
+   * key either way, so stopping a request deletes only that key.
    */
   requester?: (target: LinkSigner) => LinkSigner;
+  /**
+   * The private key of the stable requester, for the polls made up to the moment the owner opens the link: OpenKey checks those
+   * against the link's issuer, which is the stable key. Once the request is loaded it checks them against the grant's
+   * key, and every later call (fetch, acknowledge) is signed with that key too. Without it every call uses the grant's key.
+   */
+  requesterJwk?: Ed25519PrivateJwk;
 }
 
 export type AskResult = { approveUrl: string; expiresAt: string } | { refused: "invalid" | "conflict" | "unavailable" };
@@ -142,6 +159,13 @@ export type AskResult = { approveUrl: string; expiresAt: string } | { refused: "
 export interface SecretCallOutcome {
   result: { content: Array<{ type: string; text: string }>; isError?: boolean };
   outcome: string;
+}
+
+export interface PreparedSecretCall {
+  id: string;
+  record: GrantRecord;
+  prepared: PreparedCall;
+  today: { day: string; count: number; bytes: number };
 }
 
 /**
@@ -253,8 +277,12 @@ export class SecretGrants {
   readonly #links: ApprovalLinks;
   readonly #now: () => number;
   readonly #requester: (target: LinkSigner) => LinkSigner;
+  readonly #requesterJwk: Ed25519PrivateJwk | undefined;
+  readonly #requesterDid: string | undefined;
   /** Bots with a call_with_secret call running: one at a time each. */
   readonly #calling = new Set<string>();
+  /** In-memory redactors for secrets already read during this process; never triggers a vault fetch/decrypt. */
+  readonly #redactors = new Map<string, Map<string, Redactor>>();
   #polling = false;
 
   constructor(deps: SecretGrantDeps) {
@@ -264,6 +292,8 @@ export class SecretGrants {
     this.#links = deps.links ?? approvalLinks;
     this.#now = deps.now ?? Date.now;
     this.#requester = deps.requester ?? (target => target);
+    this.#requesterJwk = deps.requesterJwk;
+    this.#requesterDid = deps.requesterJwk ? this.#links.signerFromJwk(deps.requesterJwk).did : undefined;
     for (const entry of this.#store.load()) {
       const record = entry.record as GrantRecord | undefined;
       // A record that no longer opens (the app id, and so the key, changed) can't be used: it ends as failed.
@@ -295,8 +325,9 @@ export class SecretGrants {
     const methods = [...allowedMethods(ask.name)];
     // Monica's words, the same as the secret card's, so the owner sees writes in both places they decide.
     const writes = service && writeMethods(ask.name).length > 0 ? ` ${MAIN_BOT_NAME} can also send data to ${service} with it, which may cost money or change things there.` : "";
-    const request: OpenKeyApprovalRequestV1 = {
+    const request: ApprovalRequest = {
       issuer: requester.did,
+      ...(requester.did === target.did ? {} : { requesterDid: requester.did }),
       requestVersion: 1,
       targetDid: target.did,
       targetPublicJwk: { kty: "OKP", crv: "Ed25519", x: jwk.x },
@@ -366,52 +397,112 @@ export class SecretGrants {
     this.#store.remove(id);
     this.#records.delete(id);
     this.#reader.forget(id);
+    this.#forgetRedactor(botId, id);
     return true;
   }
 
+  /** Account erase: every request of the bot goes, keys and sealed file with it. Throws if a file cannot be removed. */
+  removeBot(botId: string): void {
+    for (const [id, record] of [...this.#records]) if (record.botId === botId) this.remove(botId, id);
+  }
+
+  #rememberRedactor(botId: string, id: string, value: string): void {
+    let byGrant = this.#redactors.get(botId);
+    if (!byGrant) this.#redactors.set(botId, (byGrant = new Map()));
+    byGrant.set(id, redactor(value));
+  }
+
+  #forgetRedactor(botId: string, id: string): void {
+    const byGrant = this.#redactors.get(botId);
+    if (!byGrant) return;
+    byGrant.delete(id);
+    if (byGrant.size === 0) this.#redactors.delete(botId);
+  }
+
   /**
-   * One call_with_secret call. `pushed` is the supervisor's list for the bot, which knows of requests the gateway
-   * hasn't been sent yet. Returns the tool result and a one-word outcome to log; neither ever holds the value, the
-   * call's address, headers or body.
+   * Checks whether `text` contains `{{secret}}` or matches any in-memory redactor already populated for `botId`
+   * during this gateway process. Never fetches or decrypts any secret from the vault.
    */
-  async call(botId: string, args: Record<string, unknown>, net: GuardDeps, pushed: readonly SecretPush[] = []): Promise<SecretCallOutcome> {
+  hasSecretInText(botId: string, text: string): boolean {
+    if (text.includes(PLACEHOLDER)) return true;
+    const byGrant = this.#redactors.get(botId);
+    if (!byGrant) return false;
+    for (const active of byGrant.values()) {
+      if (active.redact(text) !== text) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Validates one call_with_secret call without reading any secret or touching the network.
+   * When `expectedSecretId` is given, binds strictly to that grant id rather than any newer grant with the same name.
+   * Returns either a refusal outcome or a prepared call ready to execute or hold for owner confirmation.
+   */
+  prepareForBot(
+    botId: string,
+    args: Record<string, unknown>,
+    pushed: readonly SecretPush[] = [],
+    expectedSecretId?: string,
+  ): { ok: true; ready: PreparedSecretCall } | { ok: false; refused: SecretCallOutcome } {
     const name = secretName(args);
-    if (!name) return { result: refusal("invalid"), outcome: "invalid" };
-    const found = this.#forName(botId, name);
+    if (!name) return { ok: false, refused: { result: refusal("invalid"), outcome: "invalid" } };
+    let found: [string, GrantRecord] | undefined;
+    if (expectedSecretId !== undefined) {
+      const exact = this.#records.get(expectedSecretId);
+      if (!exact || exact.botId !== botId || exact.ask.name !== name) {
+        return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "grant_mismatch" } };
+      }
+      found = [expectedSecretId, exact];
+    } else {
+      found = this.#forName(botId, name);
+    }
     const now = this.#now();
     if (!found) {
       const listed = pushed.find(secret => secret.name === name);
-      if (listed?.state === "pending") return { result: refusal("pending", { name }), outcome: "pending" };
-      if (listed?.state === "ended" && listed.until !== undefined) return { result: refusal("ended", { name, until: listed.until }), outcome: "ended" };
-      return { result: refusal("notAsked", { name }), outcome: "not_asked" };
+      if (listed?.state === "pending") return { ok: false, refused: { result: refusal("pending", { name }), outcome: "pending" } };
+      if (listed?.state === "ended" && listed.until !== undefined) return { ok: false, refused: { result: refusal("ended", { name, until: listed.until }), outcome: "ended" } };
+      return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "not_asked" } };
     }
     const [id, record] = found;
     // The supervisor's word is final once it has one: Stop now holds even before its DELETE reaches this gateway.
     const told = pushed.find(secret => secret.id === id)?.state;
-    if (told === "ended") return { result: refusal("ended", { name, until: record.until }), outcome: "ended" };
-    if (told !== undefined && told !== "pending" && told !== "approved") return { result: refusal("notAsked", { name }), outcome: "not_asked" };
-    if (record.state === "pending") return { result: refusal("pending", { name }), outcome: "pending" };
+    if (told === "ended") return { ok: false, refused: { result: refusal("ended", { name, until: record.until }), outcome: "ended" } };
+    if (told !== undefined && told !== "pending" && told !== "approved") return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "not_asked" } };
+    if (record.state === "pending") return { ok: false, refused: { result: refusal("pending", { name }), outcome: "pending" } };
     if (record.state === "ended" || (record.state === "approved" && (record.until ?? 0) <= now)) {
-      return { result: refusal("ended", { name, until: record.until }), outcome: "ended" };
+      return { ok: false, refused: { result: refusal("ended", { name, until: record.until }), outcome: "ended" } };
     }
-    if (record.state !== "approved" || !record.keys?.session) return { result: refusal("notAsked", { name }), outcome: "not_asked" };
+    if (record.state !== "approved" || !record.keys?.session) return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "not_asked" } };
     // What the owner approved, less anything the catalog has since taken away.
     const current = allowedMethods(name);
     const methods = (record.methods ?? READ_METHODS).filter(method => current.includes(method));
     const secret: ApprovedSecret = { name, sites: record.ask.sites, header: record.ask.header, methods, until: record.until! };
     const prepared = prepareCall(args, secret);
     if ("refused" in prepared) {
-      return { result: refusal(prepared.refused, { name, sites: secret.sites, header: secret.header, methods: secret.methods }), outcome: `refused_${prepared.refused}` };
+      return { ok: false, refused: { result: refusal(prepared.refused, { name, sites: secret.sites, header: secret.header, methods: secret.methods }), outcome: `refused_${prepared.refused}` } };
     }
     const day = utcDay(now);
     const today = record.calls.day === day ? record.calls : { day, count: 0, bytes: 0 };
-    if (today.count >= DAILY_CALLS_PER_SECRET || today.bytes >= DAILY_REPLY_BYTES_PER_SECRET) return { result: refusal("daily", { name }), outcome: "daily" };
+    if (today.count >= DAILY_CALLS_PER_SECRET || today.bytes >= DAILY_REPLY_BYTES_PER_SECRET) {
+      return { ok: false, refused: { result: refusal("daily", { name }), outcome: "daily" } };
+    }
+    return { ok: true, ready: { id, record, prepared, today } };
+  }
+
+  /** Executes a validated PreparedSecretCall once. */
+  async executePrepared(botId: string, ready: PreparedSecretCall, net: GuardDeps): Promise<SecretCallOutcome> {
+    const { id, record, prepared, today } = ready;
+    const name = prepared.secret.name;
+    if (!record.keys?.session) return { result: refusal("notAsked", { name }), outcome: "not_asked" };
     if (this.#calling.has(botId)) return { result: refusal("busy"), outcome: "busy" };
     this.#calling.add(botId);
     try {
       const read = await this.#reader.read(id, record.keys.session, name);
       if (read === "missing") return { result: refusal("missing", { name }), outcome: "missing" };
       if (read === "unavailable") return { result: refusal("unavailable", { name }), outcome: "unavailable" };
+      // A request removed while its value was being read (an account erase) makes no call and keeps nothing in memory.
+      if (this.#records.get(id) !== record) return { result: refusal("notAsked", { name }), outcome: "not_asked" };
+      this.#rememberRedactor(botId, id, read.value);
       // Counted before the call: a call that fails or times out was still made with the value.
       record.calls = { ...today, count: today.count + 1 };
       if (!this.#save(id, record)) return { result: refusal("unavailable", { name }), outcome: "store" };
@@ -430,6 +521,23 @@ export class SecretGrants {
     }
   }
 
+  /**
+   * One call_with_secret call. `pushed` is the supervisor's list for the bot, which knows of requests the gateway
+   * hasn't been sent yet. Returns the tool result and a one-word outcome to log; neither ever holds the value, the
+   * call's address, headers or body.
+   */
+  async call(
+    botId: string,
+    args: Record<string, unknown>,
+    net: GuardDeps,
+    pushed: readonly SecretPush[] = [],
+    expectedSecretId?: string,
+  ): Promise<SecretCallOutcome> {
+    const check = this.prepareForBot(botId, args, pushed, expectedSecretId);
+    if (!check.ok) return check.refused;
+    return this.executePrepared(botId, check.ready, net);
+  }
+
   /** The request that answers for this name: one that is approved first, then one waiting, then the latest other. */
   #forName(botId: string, name: string): [string, GrantRecord] | undefined {
     const rank: Record<GrantState, number> = { approved: 5, pending: 4, ended: 3, expired: 2, declined: 2, failed: 1 };
@@ -442,7 +550,9 @@ export class SecretGrants {
     return best;
   }
 
+  /** Saves a request this object still holds: one removed meanwhile (an account erase) is never written back. */
   #save(id: string, record: GrantRecord): boolean {
+    if (this.#records.get(id) !== record) return false;
     try {
       this.#store.save(id, record.botId, record);
       return true;
@@ -456,7 +566,28 @@ export class SecretGrants {
     record.state = state;
     record.keys = undefined;
     this.#reader.forget(id);
+    this.#forgetRedactor(record.botId, id);
     this.#save(id, record);
+  }
+
+  /**
+   * One poll. Until the owner opens the link OpenKey checks the proof against the link's issuer (the stable
+   * requester); after, against the grant's key. The gateway can't see which it is, so it signs with the stable key
+   * first, and when OpenKey refuses that proof it asks once more with the grant's key and keeps using that key for the
+   * request. A refusal of both ends the request as any refused poll does. Only this call uses the stable key.
+   */
+  async #discover(id: string, record: GrantRecord, keys: NonNullable<GrantRecord["keys"]>, state: ApprovalRequesterState): ReturnType<typeof approvalLinks.discoverApprovalResult> {
+    const stable = this.#requesterJwk && keys.request.requesterDid === this.#requesterDid && !keys.grantKeyProof ? this.#requesterJwk : undefined;
+    if (!stable) return this.#links.discoverApprovalResult(state);
+    try {
+      return await this.#links.discoverApprovalResult({ ...state, signingKey: stable });
+    } catch (error) {
+      if (!this.#links.isApprovalClientError(error) || error.code !== "request_binding") throw error;
+    }
+    const found = await this.#links.discoverApprovalResult(state);
+    keys.grantKeyProof = true;
+    this.#save(id, record); // lost only costs one more refused poll after a restart
+    return found;
   }
 
   async #collect(id: string, record: GrantRecord): Promise<void> {
@@ -469,7 +600,7 @@ export class SecretGrants {
     let resultRef: string;
     let session: GrantSession;
     try {
-      const found = await this.#links.discoverApprovalResult(state);
+      const found = await this.#discover(id, record, keys, state);
       if (found.status === "pending") return;
       resultRef = found.resultRef;
       const envelope = await this.#links.fetchApprovalResult(state, found);

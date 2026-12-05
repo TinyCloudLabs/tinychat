@@ -108,6 +108,11 @@ pub(crate) fn open_sealed(root: &Path, id: &str) -> Result<File, String> {
     open_read(root, id)
 }
 
+pub(crate) fn sealed_audio_path(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let _ = open_sealed(root, id)?;
+    audio_path(root, id)
+}
+
 fn append(root: &Path, id: &str, bytes: &[u8]) -> Result<u64, String> {
     if bytes.len() > MAX_CHUNK {
         return Err("audio_chunk_too_large".into());
@@ -643,6 +648,8 @@ pub async fn delete_audio_file(app: tauri::AppHandle, id: String) -> Result<(), 
     tauri::async_runtime::spawn_blocking(move || {
         super::ensure(&app);
         super::with_import_lock(|| {
+            // The names read from the call window during this recording go with it.
+            crate::call_names::forget(&app, &id);
             let root = root(&app)?;
             let sessions = sessions_root(&app)?;
             let note_cleanup = delete_note_at(&root, &sessions, &id);

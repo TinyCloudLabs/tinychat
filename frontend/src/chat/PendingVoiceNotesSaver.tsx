@@ -17,12 +17,14 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { VoiceNotes } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { captureCapabilities, captureEngineAvailable } from "@/lib/voiceNotes/captureEngine";
 import { OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
-import { syncOnDeviceTranscript } from "@/lib/voiceNotes/onDeviceTranscriber";
+import { installTranscriptSyncRetries, syncOnDeviceTranscript } from "@/lib/voiceNotes/onDeviceTranscriber";
 import { getDesktopWhisperQueue } from "@/lib/voiceNotes/desktop/desktopWhisper";
 import { isTinyCloudNetworkFailure, logVoiceNoteError, pendingSaveMessage, pendingStore, whenVoiceNoteSavesIdle } from "@/lib/voiceNotes/recorderSaves";
 import { advanceAccountGeneration, captureAccountContext, currentAccountGeneration, isAccountContextCurrent, mountVoiceNoteAccount } from "@/lib/voiceNotes/accountContext";
 import { saveDeferredForAccountTransition, type VoiceNotePipeline } from "@/lib/voiceNotes/voiceNotePipeline";
 import { recheckVoiceNoteAvailabilityAutomatically, transcribeSavedNote, voiceNoteTranscriberFor } from "@/lib/voiceNotes/voiceNoteTranscription";
+import { recoverStaleVoiceNotes } from "@/lib/voiceNotes/voiceNoteRecovery";
+import { createVoiceNoteRecoverySession } from "@/lib/voiceNotes/voiceNoteRecoverySession";
 import { runStorageRecoveryPass, runStorageRecoveryWork, storageScopeFor, subscribeStorageRecoveryWake } from "@/lib/storageStatus";
 
 let recovery: (() => Promise<void>) | null = null;
@@ -129,6 +131,8 @@ export function PendingVoiceNotesSaver({
     const accountGeneration = currentAccountGeneration();
     const isAccountCurrent = () => accountGeneration === currentAccountGeneration();
     pipeline.resume();
+    // A transcript write the space did not take (the node was down) is tried again by itself while this account is signed in.
+    const stopTranscriptRetries = installTranscriptSyncRetries();
     const transcriber = voiceNoteTranscriberFor(tcw, backendUrl, sessionStore);
     let runInFlight: Promise<void> | null = null;
     let dirty = false;
@@ -186,7 +190,15 @@ export function PendingVoiceNotesSaver({
     const unsubscribeWake = subscribeStorageRecoveryWake(() => {
       if (!runInFlight) void run();
     }, storageScope);
-    if (transcriber) void recheckVoiceNoteAvailabilityAutomatically(transcriber, isAccountCurrent);
+    if (transcriber) {
+      void recheckVoiceNoteAvailabilityAutomatically(transcriber, isAccountCurrent);
+      void transcriber.check({ current: isAccountCurrent, automatic: true }).then(async () => {
+        if (disposed || !isAccountCurrent()) return;
+        await recoverStaleVoiceNotes(tcw,
+          createVoiceNoteRecoverySession(tcw, backendUrl, sessionStore, transcriber),
+          Date.now(), () => !disposed && isAccountCurrent() && (pipeline.isAccepting?.() ?? true));
+      }).catch((error: unknown) => logVoiceNoteError("Checking stored voice notes failed", error));
+    }
     void foreground();
     const onOnline = () => {
       pendingStore.setOnline(true);
@@ -225,6 +237,7 @@ export function PendingVoiceNotesSaver({
       windowTarget?.removeEventListener("focus", onFocus);
       if (appStateHandle) void appStateHandle.remove();
       unsubscribeWake();
+      stopTranscriptRetries();
       unregister(); unmountAccount(); pipeline.cancelAll(); pendingStore.setAccount(null);
     };
   }, [backendUrl, pipeline, sessionStore, tcw]);

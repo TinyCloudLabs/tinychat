@@ -204,11 +204,57 @@ provider refusal can be read without public Phala logs. Same pattern as tinyclou
   the two retention-sweep events (`retention_sweep_stalled`, `alert:true`, with `indexes_unreadable`, `errors`, `overdue_rows` and
   `consecutive_passes` counts only: the content sweep has failed for about 30 minutes or a row is over an hour past its 14-day
   deadline, repeated at most every 30 minutes; `retention_sweep_recovered` once it clears; event names stay under 32 characters
-  or the redaction transform rewrites them), and the per-request `tinychat_request` record (TC-2537).
+  or the redaction transform rewrites them), the per-request `tinychat_request` record (TC-2537) and the
+  `trustbot_read_settled` record for each owner-read attempt (TC-4423, below).
   Everything else is dropped, not redacted: free text, stack frames, lines over 2048 characters.
   A redaction transform (DIDs, `0x` addresses, JWTs, bearer tokens, URLs, emails, long base64) runs first as a second
   barrier, except on `tinychat_request` lines, whose 64-hex `account_hash` it would erase; the allowlist checks each
   of their fields against a strict pattern instead.
+- **Calendar auto-join events (TC-4406).** `calendar_autojoin_tick` carries `tenants`, `rows`, `scans`,
+  `timers_due` (armed due-time timers), `scan_complete` and `duration_ms`. The worker emits on the first
+  tick, when counts or scan health change, every five minutes and on every incomplete scan. A failed
+  tenant reconciliation also marks its tick incomplete. `calendar_autojoin_decision` carries a closed
+  `reason`, ISO `start` and optional 12-hex `tenant_hash` when `REQUEST_LOG_HMAC_KEY` is configured. The two
+  outsider-influenced reasons, `not_accepted` and `event_ineligible`, carry neither: an outsider picks an
+  invitation's start time, and the account pseudonym would tie that time to the tenant's other lines. They carry
+  `invite_hash`: the 12-hex prefix of HMAC-SHA256 over the same key with the label `calendar-invite`, the
+  UTC month and the lowercase address. It differs from `tenant_hash` and links only to other invitation decisions
+  of the same month. They keep their own 20/minute lane.
+  `tenant_hash` is the prefix of the existing keyed monthly request pseudonym. A `sent` decision includes
+  an ownership transition that goes straight to `stop_pending`; terminal outcomes are separate events.
+  A changed occurrence identity is a new decision even if an older row has the same disposition.
+  A `failed` decision carries `code` (TC-4461), the transcription service's error code from the closed list in
+  `MEETING_FAILURE_CODES` (any other value is `other`). The service's message text is never stored or shipped. The same
+  code is kept on the occurrence and served as the status outcome's `failureCode`.
+  `calendar_autojoin_connection` carries closed `state`, optional closed `code` and optional hash;
+  it records committed state or error-code transitions. Unknown stored states, codes and dispositions
+  map to `unknown`. No calendar title, email, URL, token or provider text ships.
+  Vector caps sent/terminal decisions at 120/minute, outsider-influenced classifications at
+  20/minute and each of the scan and tick/connection lanes at 30/minute. Calendar failures keep
+  their 10/minute lane. These typed calendar events do not inflate `backend_diagnostic_summary.other_count`.
+  The source and allowlist are in `backend/src/services/calendar-autojoin-log-events.ts` and
+  `log-shipper/vector.yaml`.
+  `calendar_autojoin_scan` adds tick-wide totals for `listed`, `eligible`, `skipped_not_confirmed`,
+  `skipped_not_timed`, `skipped_no_meet_link`, `skipped_not_accepted`, `skipped_other`
+  and `scan_complete` across tenants scanned. It includes events with no occurrence row,
+  such as an untimed or non-Meet invitation. The classifier uses the worker's eligibility
+  and Meet results; an unknown event shape falls into `skipped_other`. Aggregate counts
+  ship on change, after five minutes or on every incomplete scan. The scan lane is
+  capped at 30/minute separately from tick/connection. Scan records have no tenant
+  identity or individual event title, ID, link, attendee or start time.
+- **TrustBot read attempts (TC-4423).** Each owner-read attempt that settles ships one `trustbot_read_settled` record,
+  and so does an attempt whose first audit write fails (the read is refused as `unavailable`). A settlement that is
+  repeated for an attempt that has settled ships nothing. Fields: `read_area` (`meetings` or `feed_chats`),
+  `read_tool` (the four meeting tools or `list_feed_cards`, `read_card`, `list_chats`, `read_chat`), `read_outcome`
+  (`ok` for an approved read; `off`, `no_grant`, `not_owner`, `expired`, `revoked`, `budget`, `busy`, `not_found`,
+  `unavailable` or `error` for a refused or failed one) and optional 12-hex `tenant_hash`, the same prefix of the
+  keyed monthly account pseudonym the calendar events carry. Each value is chosen from a closed list in
+  `backend/src/trustbot-reads/audit.ts` and any other value is `other`; the allowlist drops a record whose value is
+  outside its list. The `read_` prefix keeps these fields apart from `outcome`, which is a closed list on
+  another event. The owner DID, tool arguments, content, timing and error text are never fields. This record does not alter the stored audit rows
+  or the owner's summary. Telegram reads are not audited and do not ship. Vector caps the lane at
+  120/minute, and these records do not count toward `backend_diagnostic_summary.other_count`. The record is
+  best effort: a failed log write never changes how a read ends.
 - **Request records (TC-2537).** The allowlist rebuilds each `tinychat_request` from these fields only:
   `request_id`, `method`, `route_template` (the record's `route`), `status`, `duration_ms` (0.1 ms), `stream`, `code`,
   `failure_cause` (`model` or `ours`), `credits`, `account_hash`, plus `svc`, `event`, `level` (`error` for a 5xx, else `info`) and `ts`.

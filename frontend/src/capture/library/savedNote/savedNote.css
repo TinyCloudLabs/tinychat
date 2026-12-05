@@ -145,6 +145,10 @@
   max-height: 60vh;
   overflow-y: auto;
 }
+.soft-skin .sn-read {
+  user-select: text;
+  -webkit-user-select: text;
+}
 .soft-skin .sn-read .fmd {
   font-size: 15px;
 }

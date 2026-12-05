@@ -14,7 +14,7 @@ import type { FeedResponse, NewFeedResponse } from "@tinycloud/sdk-services/feed
 
 import { Button } from "@/components/ui/button";
 import { NAV_LABEL_HOME } from "@/lib/homeStrings";
-import { ANSWER_FAILED_COPY, ANSWER_HELD_COPY, NOT_SENT_COPY, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { ANSWER_FAILED_COPY, ANSWER_HELD_COPY, InlineText, NOT_SENT_COPY, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { FeedLink } from "./FeedLink";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
@@ -32,7 +32,7 @@ function Media({ media }: { media: LabPageMedia }) {
         <video src={media.src} poster={media.poster} controls playsInline preload="metadata" className="block aspect-video w-full rounded-xl border border-border bg-black object-contain focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background" />
       </div>
       : <FeedLink href={media.src}><img src={media.src} alt={media.caption ?? ""} loading="lazy" className="block w-full rounded-xl border border-border bg-muted" /></FeedLink>}
-    {media.caption && <figcaption className="mt-1 text-xs text-muted-foreground">{media.caption}</figcaption>}
+    {media.caption && <figcaption className="mt-1 text-xs text-muted-foreground"><InlineText text={media.caption} /></figcaption>}
   </figure>;
 }
 
@@ -47,7 +47,7 @@ function PageQuestionView({ question, index, count, answer, disabled, onChange }
   }
   return <section aria-label={question.header ?? question.question} className="space-y-3 border-t border-border pt-4">
     <p className="text-xs font-medium text-muted-foreground">{index + 1} of {count}{question.header ? ` · ${question.header}` : ""}</p>
-    <p className="whitespace-pre-line break-words font-medium leading-snug">{question.question}</p>
+    <p className="whitespace-pre-line break-words font-medium leading-snug"><InlineText text={question.question} /></p>
     {!!question.media?.length && <div className={`grid gap-3 ${question.media.length === 2 ? "sm:grid-cols-2" : ""}`}>{question.media.map((media) => <Media key={media.src} media={media} />)}</div>}
     {!!options.length && <fieldset className="space-y-2 text-sm"><legend className="mb-2 text-xs font-medium text-muted-foreground">{question.multi ? "Choose any that fit" : "Choose an option"}</legend>
       {options.map((option) => {
@@ -214,7 +214,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
             onCloseAutoFocus={(event) => { event.preventDefault(); if (opener?.isConnected) opener.focus(); }}>
             {/* Motion keeps corners right while it moves only when the radius is in `style`. */}
             <m.div {...surface} style={{ borderRadius: wide ? 16 : 0 }}
-              className="pointer-events-auto relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-background text-foreground outline-none sm:h-auto sm:max-h-full sm:max-w-2xl sm:border sm:border-border sm:shadow-float">
+              className="pointer-events-auto relative flex h-[var(--tc-app-height,100dvh)] min-h-[var(--tc-app-height,100dvh)] w-full min-w-0 flex-col overflow-hidden bg-background text-foreground outline-none sm:h-auto sm:min-h-0 sm:max-h-full sm:max-w-2xl sm:border sm:border-border sm:shadow-float">
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                 <div className="mx-auto w-full min-w-0 px-3 pb-6 pt-4 sm:px-5">
                   <Dialog.Close asChild>
@@ -232,7 +232,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
                 </div>
               </div>
               {/* One send for the whole page, at the bottom where the answers are. */}
-              <div className="shrink-0 border-t border-border bg-background px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 sm:pb-3">
+              <div className="shrink-0 border-t border-border bg-background px-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 sm:pb-3">
                 <div className="mx-auto flex w-full max-w-2xl items-center gap-3">
                   {/* Once sent, where the person is: Sent, then "{agent} received it", then Done (QA, 1f17120: the
                       status at the top of the page was off-screen after sending from the bottom). */}

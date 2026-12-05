@@ -87,14 +87,6 @@
       "actions": ["read", "write", "schema"]
     },
     {
-      "service": "tinycloud.kv",
-      "space": "applications",
-      "path": "xyz.tinycloud.rocinante/",
-      "actions": ["get", "list", "metadata"],
-      "skipPrefix": true,
-      "description": "Read the release ledger folder that the Ledger app opens."
-    },
-    {
       "service": "tinycloud.space",
       "path": "",
       "actions": ["info"],
@@ -114,20 +106,6 @@
       "service": "tinycloud.kv",
       "path": "exo/voiceNotes/hostedJobs/",
       "actions": ["get", "put", "del", "list"]
-    },
-    {
-      "service": "tinycloud.sql",
-      "space": "applications",
-      "path": "xyz.tinycloud.sample.healthlog/healthlog",
-      "actions": ["read", "write", "schema"],
-      "skipPrefix": true
-    },
-    {
-      "service": "tinycloud.sql",
-      "space": "applications",
-      "path": "xyz.tinycloud.sample.recipes/recipes",
-      "actions": ["read", "write", "schema"],
-      "skipPrefix": true
     }
   ],
   "secrets": {
