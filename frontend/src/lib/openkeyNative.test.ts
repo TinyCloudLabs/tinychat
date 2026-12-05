@@ -6,6 +6,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { OpenKeyNativeError } from "@openkey/sdk-capacitor";
 import { OpenKeyNative as SdkOpenKeyNative } from "@openkey/sdk-capacitor";
 import { UserFacingError } from "./authErrors";
+import { nativeProjectionStoreFor, type TinyCloudReplicaStorePlugin } from "./replication/nativeReplicaStore";
 import type {
   NativeSession,
   OpenKeyNative,
@@ -143,6 +144,7 @@ function makeFlow(): Flow {
     restoreSession: async (address, config) => {
       flow.order.push("restore");
       flow.restore.push({ address, config: config as Record<string, unknown> });
+      expect((await config.sessionStorage?.load(address))?.address).toBe(address);
       return { tcw: { fake: true }, status: "restored" } as never;
     },
     verifySession: async (backendUrl, siwe, signature) => {
@@ -387,7 +389,7 @@ describe("signInNative", () => {
 
     expect(flow.restore).toHaveLength(1);
     expect(flow.restore[0].address).toBe(ADDRESS);
-    expect(flow.restore[0].config.sessionStorage).toBe(flow.storage);
+    expect(flow.restore[0].config.sessionStorage).toBeDefined();
     // The provider answers account/chain queries and refuses to sign.
     const provider = flow.restore[0].config.provider as {
       request: (args: { method: string }) => Promise<unknown>;
@@ -401,6 +403,27 @@ describe("signInNative", () => {
     ]);
     expect(result.address).toBe(ADDRESS);
     expect(result.verified.token).toBe("jwt");
+  });
+
+  test("manifest and SDK discovery are reused until their five-minute window expires", async () => {
+    const flow = makeFlow();
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const manifest = spyOn(flow.deps, "loadManifest");
+    const client = spyOn(flow.deps, "createOpenKeyNative");
+    try {
+      await signInNative(config, undefined, flow.deps);
+      now += 4 * 60_000;
+      await signInNative(config, undefined, flow.deps);
+      expect(manifest).toHaveBeenCalledTimes(1);
+      expect(client).toHaveBeenCalledTimes(1);
+      now += 60_001;
+      await signInNative(config, undefined, flow.deps);
+      expect(manifest).toHaveBeenCalledTimes(2);
+      expect(client).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("hints reach OpenKeyNative.signIn: the email path sends the address with its method", async () => {
@@ -458,9 +481,9 @@ describe("signInNative", () => {
   });
 
   test("never writes the session key or JWK to localStorage", async () => {
-    const writes: string[] = [];
+    const writes: [string, string][] = [];
     const spy = {
-      setItem: (key: string, _v: string) => void writes.push(key),
+      setItem: (key: string, value: string) => void writes.push([key, value]),
       getItem: () => null,
       removeItem: () => {},
       clear: () => {},
@@ -476,7 +499,7 @@ describe("signInNative", () => {
       if (had) (globalThis as { localStorage?: unknown }).localStorage = prev;
       else delete (globalThis as { localStorage?: unknown }).localStorage;
     }
-    expect(writes).toEqual([]);
+    expect(writes).toEqual([["xyz.tinycloud.tinychat:native-activated", `${HOST} ${delegation.delegationCid}`]]);
   });
 
   test("USER_CANCELLED reports a cancellation and never reaches verify", async () => {
@@ -557,7 +580,7 @@ describe("signInNative", () => {
 });
 
 describe("native boot", () => {
-  test("restores a valid native session through adapter, activate, then restore", async () => {
+  test("restores a valid native session and defers unconfirmed activation", async () => {
     const flow = makeFlow();
     let constructed = 0;
     flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey });
@@ -567,7 +590,11 @@ describe("native boot", () => {
     });
     expect(boot.kind).toBe("restored");
     expect(constructed).toBe(1);
-    expect(flow.order).toEqual(["load", "save", "activate", "restore"]);
+    expect(flow.order).toEqual(["load", "save", "restore"]);
+    if (boot.kind === "restored") {
+      await boot.activate?.(() => true);
+      expect(flow.order.at(-1)).toBe("activate");
+    }
   });
 
   test("constructs the client even without a current session so pending revokes retry", async () => {
@@ -591,39 +618,43 @@ describe("native boot", () => {
     expect(flow.order.at(-1)).toBe("signOut");
   });
 
-  test("renews near expiry and replaces an expired backend JWT", async () => {
+  test("near expiry restores without waiting for renewal or backend verification", async () => {
     const flow = makeFlow();
     const old = { ...delegation, issuedAt: new Date(Date.now() - 270_000).toISOString(), expiresAt: new Date(Date.now() + 30_000).toISOString() };
     flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation: old, sessionKey });
-    flow.openkey.renew = async () => {
-      flow.order.push("renew");
-      return { tokens: { accessToken: "a", refreshToken: "r2" }, delegation: { ...delegation, delegationCid: "new-cid" }, sessionKey };
-    };
-    const near = await restoreNativeAtBoot(config, true, flow.deps);
-    expect(near.kind).toBe("restored");
-    expect(flow.order.indexOf("renew")).toBeLessThan(flow.order.indexOf("activate"));
-    expect(flow.storage.saved.at(-1)?.record.tinycloudSession?.delegationCid).toBe("new-cid");
-    resetNativeOpenKeyClientForTests();
-    flow.order.length = 0;
-    const expiredJwt = await restoreNativeAtBoot(config, false, flow.deps);
-    expect(expiredJwt.kind).toBe("restored");
-    if (expiredJwt.kind === "restored") expect(expiredJwt.verified?.token).toBeDefined();
-    expect(flow.order).toContain("verify");
+    flow.openkey.renew = () => new Promise<NativeSession>(() => {});
+    const boot = await restoreNativeAtBoot(config, true, flow.deps);
+    expect(boot.kind).toBe("restored");
+    expect(flow.order).toEqual(["save", "restore"]);
+    expect(flow.verify).toHaveLength(0);
   });
 
-  test("a valid delegation renews to replace only an expired backend JWT", async () => {
+  test("a live delegation schedules backend renewal when the JWT is missing or belongs to another account", async () => {
     const flow = makeFlow();
-    const live = { ...delegation, issuedAt: new Date(Date.now() - 300_000).toISOString(), expiresAt: new Date(Date.now() + 3_300_000).toISOString() };
-    flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation: live, sessionKey });
-    flow.openkey.renew = async () => {
-      flow.order.push("renew");
-      return { tokens: { accessToken: "a", refreshToken: "r2" }, delegation: { ...delegation, delegationCid: "jwt-renewed" }, sessionKey };
-    };
-    const boot = await restoreNativeAtBoot(config, false, flow.deps);
+    flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey });
+    const boot = await restoreNativeAtBoot(config, (address) => {
+      expect(address).toBe(ADDRESS);
+      return false;
+    }, flow.deps);
     expect(boot.kind).toBe("restored");
-    if (boot.kind === "restored") expect(boot.verified?.token).toBe("jwt");
-    expect(flow.order.indexOf("renew")).toBeLessThan(flow.order.indexOf("activate"));
-    expect(flow.order).toContain("verify");
+    if (boot.kind === "restored") expect(boot.renewAt).toBeLessThanOrEqual(Date.now());
+    expect(flow.order).toEqual(["save", "restore"]);
+  });
+
+  test("restoring waits on the local unlock before loading the SDK session", async () => {
+    const flow = makeFlow();
+    flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey });
+    const asked = Promise.withResolvers<void>();
+    const unlock = Promise.withResolvers<boolean>();
+    const boot = restoreNativeAtBoot(config, true, flow.deps, () => {
+      asked.resolve();
+      return unlock.promise;
+    });
+    await asked.promise;
+    expect(flow.order).toEqual([]);
+    unlock.resolve(false);
+    expect((await boot).kind).toBe("signOutPending");
+    expect(flow.restore).toHaveLength(0);
   });
 
   test("a renewal inside the minimum restores immediately and schedules background renewal", async () => {
@@ -650,7 +681,7 @@ describe("native boot", () => {
       expiresAt: delegation.expiresAt, createdAt: new Date().toISOString(), version: "1", tinycloudHosts: [HOST],
     });
     expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("restored");
-    expect(flow.order.slice(0, 3)).toEqual(["save", "activate", "restore"]);
+    expect(flow.order).toEqual(["save", "restore"]);
     expect(flow.storage.saved.at(-1)?.record.tinycloudSession?.delegationCid).toBe(delegation.delegationCid);
   });
 
@@ -676,13 +707,14 @@ describe("native boot", () => {
     const boot = await restoreNativeAtBoot(config, true, flow.deps);
     expect(boot.kind).toBe("restored");
     expect(flow.order).not.toContain("renew");
+    if (boot.kind === "restored") await boot.activate?.(() => true);
     expect(flow.activation[0]?.host).toBe(HOST);
     expect(flow.restore[0]?.config.tinycloudHosts).toEqual([HOST]);
   });
 
-  test("renews an expiring delegation on the same host", async () => {
+  test("renews an already expired delegation before restoring", async () => {
     const flow = makeFlow();
-    flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey });
+    flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation: { ...delegation, expiresAt: "2000-01-01T00:00:00.000Z" }, sessionKey });
     flow.openkey.renew = async () => ({ tokens: { accessToken: "a", refreshToken: "new" }, delegation, sessionKey });
     const boot = await restoreNativeAtBoot(config, false, flow.deps);
     expect(boot.kind).toBe("restored");
@@ -692,7 +724,7 @@ describe("native boot", () => {
 
   test("classifies terminal and storage errors separately", async () => {
     const flow = makeFlow();
-    flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey });
+    flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation: { ...delegation, expiresAt: "2000-01-01T00:00:00.000Z" }, sessionKey });
     flow.openkey.renew = async () => { throw new OpenKeyNativeError("CONSENT_REQUIRED", "withdrawn"); };
     const terminal = await restoreNativeAtBoot(config, false, flow.deps);
     expect(terminal.kind).toBe("terminal");
@@ -751,74 +783,75 @@ describe("activation on restore (TC-2865)", () => {
     flow.storage.load = async () => { flow.order.push("load"); return storedRecord(storedCid); };
     return { flow, marker };
   }
-  test("restore does not await activation when this device saw the node accept the delegation", async () => {
+  test("a confirmed grant reads secure storage once and skips activation", async () => {
     const { flow, marker } = restoreFlow(KEY);
-    const pending = Promise.withResolvers<never>();
-    flow.deps.activateSession = (host, header) => {
-      flow.order.push("activate");
-      flow.activation.push({ host, header });
-      return pending.promise;
-    };
+    flow.deps.activateSession = () => { throw new Error("confirmed grant must not be re-sent"); };
     const boot = await restoreNativeAtBoot(config, true, flow.deps);
     expect(boot.kind).toBe("restored");
-    // Still re-sent, so a node that lost the delegation gets it back, but not waited for.
-    expect(flow.order).toEqual(["load", "activate", "restore"]);
-    expect(flow.activation[0]?.header.Authorization).toBe("Bearer delegation");
-    expect(marker.value).toBe(KEY);
+    if (boot.kind === "restored") expect(boot.activate).toBeUndefined();
+    expect(flow.order).toEqual(["load", "restore"]);
+    expect(marker.writes).toEqual([]);
+    const storage = flow.restore[0].config.sessionStorage as ISessionStorage;
+    await storage.load(ADDRESS);
+    expect(flow.order).toEqual(["load", "restore", "load"]);
   });
 
-  test("a failed background activation clears the marker, so the next launch waits and reports it", async () => {
-    const { flow, marker } = restoreFlow(KEY);
-    const cleared = Promise.withResolvers<void>();
-    const write = flow.deps.activationMarker!.write;
-    flow.deps.activationMarker!.write = (value) => { write(value); if (value === null) cleared.resolve(); };
-    flow.deps.activateSession = async () => ({ success: false, status: 401, error: "unknown delegation" });
-    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("restored");
-    await cleared.promise;
-    expect(marker.value).toBeNull();
-    resetNativeOpenKeyClientForTests();
-    flow.order.length = 0;
-    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("failed");
-    expect(flow.order).toEqual(["load"]);
-  });
-
-  test("an unmarked restore (first launch after this change, or a failed activation) waits, then marks", async () => {
-    const { flow, marker } = restoreFlow(null);
-    let released = false;
-    flow.deps.activateSession = async () => {
-      flow.order.push("activate");
-      await Promise.resolve();
-      released = true;
-      return { success: true, status: 200, activated: [], skipped: [] };
+  test("a native restore binds the projection store to the secure grant's account and space", async () => {
+    const { flow } = restoreFlow(KEY);
+    const open = async ({ account }: { account: string }) => {
+      calls.push(account);
+      return { schemaVersion: 1, created: false };
     };
-    flow.deps.restoreSession = async () => {
-      expect(released).toBe(true);
-      flow.order.push("restore");
-      return { tcw: { fake: true }, status: "restored" } as never;
-    };
-    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("restored");
-    expect(flow.order).toEqual(["load", "activate", "restore"]);
-    expect(marker.writes).toEqual([KEY]);
+    const calls: string[] = [];
+    flow.deps.replicaPlugin = () => ({
+      open,
+      async get({ key }) {
+        expect(JSON.parse(key)).toEqual([SPACE_ID, "home-feed"]);
+        return { value: btoa(JSON.stringify({ savedAt: 123, value: ["cached card"] })) };
+      },
+    }) as TinyCloudReplicaStorePlugin;
+    const boot = await restoreNativeAtBoot(config, true, flow.deps);
+    expect(boot.kind).toBe("restored");
+    if (boot.kind !== "restored") return;
+    expect(await nativeProjectionStoreFor(boot.tcw)?.read("home-feed"))
+      .toEqual({ savedAt: 123, value: ["cached card"] });
+    expect(calls).toEqual([`did:pkh:eip155:1:${ADDRESS}`]);
   });
 
-  test("a marker for another delegation or host does not skip the wait", async () => {
-    for (const stale of [`${HOST} bafyold`, `https://other.node.example ${delegation.delegationCid}`]) {
+  test("unmarked and stale markers defer activation and record only successful confirmation", async () => {
+    for (const [markerValue, storedCid] of [[null, undefined], [`${HOST} bafyold`, undefined], [KEY, "bafystale"]] as const) {
       resetNativeOpenKeyClientForTests();
-      const { flow, marker } = restoreFlow(stale);
-      flow.deps.activateSession = async () => ({ success: false, status: 401, error: "unknown delegation" });
-      expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("failed");
-      expect(marker.value).toBeNull();
+      const { flow, marker } = restoreFlow(markerValue, storedCid);
+      const pending = Promise.withResolvers<Awaited<ReturnType<NativeSignInDeps["activateSession"]>>>();
+      flow.deps.activateSession = () => pending.promise;
+      const boot = await restoreNativeAtBoot(config, true, flow.deps);
+      expect(boot.kind).toBe("restored");
+      if (boot.kind !== "restored") continue;
+      expect(flow.order).toEqual(storedCid ? ["load", "save", "restore"] : ["load", "restore"]);
+      const activation = boot.activate?.(() => true);
+      expect(activation).toBeDefined();
+      expect(marker.writes).toEqual([]);
+      pending.resolve({ success: true, status: 200, activated: [], skipped: [] });
+      await activation;
+      expect(marker.writes).toEqual([KEY]);
     }
   });
 
-  test("a stored record from an interrupted renewal (CID mismatch) waits even with a marker", async () => {
-    const { flow } = restoreFlow(KEY, "bafystale");
-    flow.deps.activateSession = async () => { flow.order.push("activate"); return { success: false, status: 503, error: "node unreachable" }; };
-    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("failed");
-    expect(flow.order).toEqual(["load", "save", "activate"]);
+  test("activation completing after sign-out cannot write a marker", async () => {
+    const { flow, marker } = restoreFlow(null);
+    const pending = Promise.withResolvers<Awaited<ReturnType<NativeSignInDeps["activateSession"]>>>();
+    flow.deps.activateSession = () => pending.promise;
+    const boot = await restoreNativeAtBoot(config, true, flow.deps);
+    if (boot.kind !== "restored") throw new Error("Expected local restore");
+    let active = true;
+    const activation = boot.activate?.(() => active);
+    active = false;
+    pending.resolve({ success: true, status: 200, activated: [] });
+    await activation;
+    expect(marker.writes).toEqual([]);
   });
 
-  test("sign-in always waits for activation, fails without it, and never touches the marker", async () => {
+  test("sign-in requires activation and marks its successful grant", async () => {
     const failed = makeFlow();
     const failedMarker: (string | null)[] = [];
     failed.deps.activationMarker = { read: () => KEY, write: (value) => { failedMarker.push(value); } };
@@ -833,7 +866,7 @@ describe("activation on restore (TC-2865)", () => {
     ok.deps.activationMarker = { read: () => KEY, write: (value) => { okMarker.push(value); } };
     await signInNative(config, undefined, ok.deps);
     expect(ok.order.indexOf("activate")).toBeLessThan(ok.order.indexOf("restore"));
-    expect(okMarker).toEqual([]);
+    expect(okMarker).toEqual([KEY]);
   });
 
   test("a renewed delegation on the live client always waits for activation, even when marked", async () => {
@@ -864,7 +897,9 @@ test("a delegation on the node's previous name keeps working under the node.tiny
   const flow = makeFlow();
   const recent = { ...tee, issuedAt: new Date(Date.now() - 5_000).toISOString(), expiresAt: new Date(Date.now() + 295_000).toISOString() };
   flow.openkey.current = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation: recent, sessionKey });
-  expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("restored");
+  const boot = await restoreNativeAtBoot(config, true, flow.deps);
+  expect(boot.kind).toBe("restored");
+  if (boot.kind === "restored") await boot.activate?.(() => true);
   expect(flow.activation[0]?.host).toBe(TEE_HOST);
   expect(flow.restore[0]?.config.tinycloudHosts).toEqual([TEE_HOST, HOST]);
 
@@ -1242,7 +1277,7 @@ describe("an app update that moves the WebView to a new origin (TC-3045)", () =>
     const flow = signedInDevice();
     const boot = await restoreNativeAtBoot(config, false, flow.deps);
     expect(boot.kind).toBe("restored");
-    if (boot.kind === "restored") expect(boot.verified?.token).toBe("jwt");
+    if (boot.kind === "restored") expect(boot.renewAt).toBeLessThanOrEqual(Date.now());
     expect(flow.order).not.toContain("signIn");
     expect(flow.order).not.toContain("signOut");
   });

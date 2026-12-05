@@ -50,7 +50,7 @@ import { replicationRestorePatch } from "./lib/replication/replicationRestore";
 import { readOnlyAccountProvider } from "./lib/replication/readOnlyAccountProvider";
 import { replicationPrincipalFor } from "./lib/replication/replicationOptIn";
 import { clientHasReplication, REPLICA_PURGE_FAILED_WARNING, signOutReplicaAware } from "./lib/replication/replicationSignOut";
-import { wipeNativeReplicaOnSignOut } from "./lib/replication/nativeReplicaStore";
+import { bindNativeProjectionStore, nativeProjectionStoreFor, wipeNativeReplicaOnSignOut } from "./lib/replication/nativeReplicaStore";
 import { removeLocalCopyNow } from "./lib/replication/replicationSwitch";
 import { clearSignedOutAccountStorage, clearSignedOutHeldResults, type SignOutScope } from "./lib/signOutLocalData";
 import { uploadRunner } from "./lib/audioUpload";
@@ -164,6 +164,7 @@ import { PendingVoiceNoteSignOutDialog } from "./chat/PendingVoiceNoteSignOutDia
 import { RecordingOverlay } from "./capture/recorder/RecordingOverlay";
 import { importPhoneRecorder } from "./capture/recorder/final/LazyPhoneRecorder";
 import { AppLockGate } from "./components/AppLockGate";
+import { appLock } from "./lib/appLock";
 import { shouldMountRecordingOverlay } from "./capture/recorder/recordingOverlayVisibility";
 import { handoffBeforeCredentialClear, withCaptureDeadline } from "./lib/voiceNotes/accountHandoff";
 import { createVoiceNotePipeline } from "./lib/voiceNotes/voiceNotePipeline";
@@ -183,7 +184,7 @@ import { FinishSetupLinkHost } from "./shell/FinishSetupNotice";
 import { clearSessionAfterHandoff, registerSessionSignedOutHook } from "./lib/sessionSignedOut";
 import {
   describeAuthFailure, isNativeOpenKeySession, isNativeOpenKeySignIn, isNativeStorageError, logNativeOpenKeyError,
-  restoreNativeAtBoot, nativeRenewalServices, secretsAvailable, nativeSignOutPending, loadOpenKeySocialProviders,
+  restoreNativeAtBoot, nativeRenewalServices, type NativeActivation, secretsAvailable, nativeSignOutPending, loadOpenKeySocialProviders,
   setNativeSessionActive, setNativeSignOutPending, signInNative, signOutNative, type NativeSignInHints, type OpenKeySocialProvider,
   type NativeSignInConfig,
   NATIVE_SIGN_OUT_WARNING,
@@ -273,7 +274,7 @@ export function App() {
   const restoreRetryAfterRef = useRef(0);
   const restoreRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativeRenewalRef = useRef<NativeRenewal | null>(null);
-  const signOutRef = useRef<(options?: { terminal?: string }) => Promise<void>>(undefined);
+  const signOutRef = useRef<(options?: { terminal?: string; revokeNative?: boolean }) => Promise<void>>(undefined);
   const selectionControllerRef = useRef<ModelSelectionController | null>(null);
   // Live ref the runtime reads at model-context request time. Initialized to
   // null and reconciled by useChatRuntime + MemoryPanel from the per-space
@@ -668,19 +669,24 @@ export function App() {
     tinycloudHosts: TINYCLOUD_HOSTS,
   };
 
-  const startNativeRenewal = async (rawTcw: TinyCloudWeb, session: NativeSession, openkey: OpenKeyNative, renewAt?: number): Promise<TinyCloudWeb> => {
+  const startNativeRenewal = (
+    rawTcw: TinyCloudWeb, session: NativeSession, openkey: OpenKeyNative, renewAt?: number, activate?: NativeActivation,
+  ): TinyCloudWeb => {
     nativeRenewalRef.current?.stop();
-    const services = await nativeRenewalServices(nativeConfig, openkey);
+    const services = nativeRenewalServices(nativeConfig, openkey);
     const renewal = new NativeRenewal({
       openkey, tcw: rawTcw, session, sessionStore: sessionStoreRef.current,
-      ...services,
-      onTerminal: (message) => { void signOutRef.current?.({ terminal: message }); },
+      ...services, activate,
+      onTerminal: (message, revokeNative) => { void signOutRef.current?.({ terminal: message, revokeNative }); },
       onStorage: () => { setError(NATIVE_STORAGE_MESSAGE); setBillingNotice(NATIVE_STORAGE_MESSAGE); },
       onUnavailable: (message) => { setError(message); setBillingNotice(message); },
     });
     nativeRenewalRef.current = renewal;
     renewal.start(renewAt);
-    return guardNativeTinyCloudCalls(rawTcw, renewal);
+    const client = guardNativeTinyCloudCalls(rawTcw, renewal);
+    const snapshots = nativeProjectionStoreFor(rawTcw);
+    if (snapshots) bindNativeProjectionStore(client, snapshots);
+    return client;
   };
 
   // Dev-only probe seam. The browser-e2e lane (test/connectors/browser-lane.ts)
@@ -737,8 +743,17 @@ export function App() {
         // iOS/Android take only the native restore path. There is no widget
         // fallback here: a persisted widget session from a pre-native-only
         // build is a one-time cleanup below, not something to restore.
+        const store = sessionStoreRef.current;
         const boot = await restoreNativeAtBoot(nativeConfig,
-          sessionStoreRef.current.hasSession() && !sessionStoreRef.current.isExpired());
+          (owner) => store.getAddress()?.toLowerCase() === owner.toLowerCase() && store.hasSession() && !store.isExpired(),
+          undefined, async () => {
+            if (!mayCommitRestore()) return false;
+            const lock = appLock();
+            setNativeSessionActive(true, true);
+            await lock.start();
+            await lock.unlocked();
+            return mayCommitRestore() && nativeSignOutPending() === false;
+          });
         if (!mayCommitRestore()) {
           if (boot.kind === "restored") boot.tcw.cleanup();
           return;
@@ -746,17 +761,10 @@ export function App() {
         if (boot.kind === "restored") {
           logSession("restore", "done");
           restoreRetryAfterRef.current = 0;
-          if (boot.verified) sessionStoreRef.current.setSession(boot.verified.token, boot.verified.expiresIn, boot.verified.address);
-          // Restored, not signed in: the app lock applies as on any cold launch.
-          setNativeSessionActive(true, true);
-          const nativeTcw = await startNativeRenewal(boot.tcw, boot.session, boot.openkey, boot.renewAt);
-          if (!mayCommitRestore()) {
-            nativeRenewalRef.current?.stop();
-            nativeRenewalRef.current = null;
-            nativeTcw.cleanup();
-            return;
-          }
-          const accountDid = boot.tcw.did ?? `did:pkh:eip155:1:${boot.address}`;
+          if (store.getAddress()?.toLowerCase() !== boot.address.toLowerCase()) store.clear();
+          if (boot.verified) store.setSession(boot.verified.token, boot.verified.expiresIn, boot.verified.address);
+          const nativeTcw = startNativeRenewal(boot.tcw, boot.session, boot.openkey, boot.renewAt, boot.activate);
+          const accountDid = boot.tcw.did ?? `did:pkh:eip155:${boot.session.delegation.chainId}:${boot.address.toLowerCase()}`;
           beginStorageAccountSession(nativeTcw, accountDid, nativeTcw.spaceId ?? null);
           associateStorageAccountClient(boot.tcw, storageScopeFor(nativeTcw)!);
           setTcw(nativeTcw);
@@ -816,6 +824,9 @@ export function App() {
             }
           }
         }
+        const wiped = await wipeNativeReplicaOnSignOut(null);
+        if (!wiped.ok) console.warn("[Replica] Could not delete the native local copy at sign-out", wiped.code);
+        if (!mayCommitRestore()) return;
         sessionStoreRef.current.clear();
         endStorageAccountSession();
         setNativeSessionActive(false);
@@ -1260,7 +1271,7 @@ export function App() {
         );
         setNativeSessionActive(true);
         const nativeTcw = native.tcw as TinyCloudWeb;
-        const readyTcw = await startNativeRenewal(nativeTcw, native.session, native.openkey);
+        const readyTcw = startNativeRenewal(nativeTcw, native.session, native.openkey);
         const accountDid = nativeTcw.did ?? `did:pkh:eip155:1:${native.verified.address}`;
         beginStorageAccountSession(readyTcw, accountDid, readyTcw.spaceId ?? null);
         associateStorageAccountClient(nativeTcw, storageScopeFor(readyTcw)!);
@@ -1373,7 +1384,12 @@ export function App() {
     }
   }, []);
 
-  const signOut = useCallback(async (options: { terminal?: string; pendingChoice?: "keep" | "save" | "delete"; confirmActiveRecording?: boolean } = {}) => {
+  const signOut = useCallback(async (options: {
+    terminal?: string;
+    revokeNative?: boolean;
+    pendingChoice?: "keep" | "save" | "delete";
+    confirmActiveRecording?: boolean;
+  } = {}) => {
     if (signOutInFlightRef.current) return;
     if (!options.terminal && !options.confirmActiveRecording && recorderSignOutRef.current.active) {
       setActiveRecordingSignOutOpen(true);
@@ -1384,13 +1400,14 @@ export function App() {
     setError(null);
     try {
       const nativeSession = isNativeOpenKeySession();
+      const revokeNative = nativeSession && (!options.terminal || options.revokeNative);
       const signOutAddress = sessionStoreRef.current.getAddress() ?? address;
       let webFenceToken: string | undefined;
       let nativeFenceStored = true;
       let fenceInstalled = false;
       const installSignOutFence = () => {
         if (fenceInstalled) return true;
-        if (nativeSession && !options.terminal) {
+        if (revokeNative) {
           nativeFenceStored = setNativeSignOutPending(true);
           if (!nativeFenceStored) return false;
         } else if (!nativeSession && signOutAddress) {
@@ -1402,7 +1419,7 @@ export function App() {
         return true;
       };
       const releaseSignOutFence = () => {
-        if (nativeSession && !options.terminal) return setNativeSignOutPending(false);
+        if (revokeNative) return setNativeSignOutPending(false);
         return !webFenceToken || !signOutAddress || clearWebSignOutPending(signOutAddress, webFenceToken);
       };
       const stopForFenceFailure = () => {
@@ -1496,7 +1513,7 @@ export function App() {
         Boolean(options.terminal), webFenceToken);
       setPendingVoiceNoteSignOut(null);
       const epoch = sessionEpochRef.current;
-      if (nativeSession && !options.terminal) {
+      if (revokeNative) {
         void withCaptureDeadline(signOutNative()).then(() => {
           if (sessionEpochRef.current === epoch && !sessionStoreRef.current.hasSession()
             && !setNativeSignOutPending(false)) setError(NATIVE_SIGN_OUT_WARNING);
@@ -1868,7 +1885,7 @@ export function App() {
       </div>
       {shouldMountRecordingOverlay({ voiceNotesInApp, isReady, deviceCapture,
         nativeSignInScreenShown: nativeSignInFlow.screenShown, shareTokenPresent: !!shareToken }) && <RecordingOverlay />}
-      {/* Face ID / passcode over everything in the phone app (TC-2738); the app keeps loading underneath. */}
+      {/* Face ID / passcode covers the phone app on cold launch and when it re-locks. */}
       <AppLockGate />
       {ReportBugHost && !LOCAL_VALIDATION && (
         <Suspense fallback={null}>
