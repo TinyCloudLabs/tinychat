@@ -28,7 +28,7 @@ function useDetailsModule(): DetailsModule | undefined {
 /** The class of a small action on a card: 44px on touch (QA cb784d4), 40px with a mouse. */
 export const actionClass = "min-h-11 rounded-lg border border-border px-3 text-sm disabled:opacity-50 fine:min-h-10";
 /** The class of a quiet action in the card's foot (Ask me later): text that lights up when touched. */
-export const footActionClass = "inline-flex min-h-11 items-center whitespace-nowrap rounded-lg px-1.5 text-sm text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50 fine:min-h-9";
+export const footActionClass = "inline-flex min-h-11 max-w-full items-center rounded-lg px-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground disabled:opacity-50 fine:min-h-9";
 
 /** A card's closing action: which one, and what a tap does (the page takes the card away and shows the undo bar). */
 export interface CardClose { kind: "drop" | "acknowledge"; onTap: () => void }
@@ -54,7 +54,7 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
   const count = unshown.filter((field) => !field.quiet).length;
   const details = <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
     {...(count ? { "aria-label": `Details, ${count} ${count === 1 ? "field" : "fields"} not shown on the card` } : {})}
-    className={`ml-auto inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded-[10px] pl-2 pr-1 text-sm transition-colors fine:min-h-9 ${open ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>
+    className={`ml-auto inline-flex min-h-11 max-w-full flex-wrap items-center gap-1 rounded-[10px] pl-2 pr-1 text-left text-sm transition-colors fine:min-h-9 ${open ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>
     Details
     {count > 0 && <span aria-hidden className="inline-flex h-5 items-center rounded-full border border-muted-foreground/50 px-[7px] text-[11px] font-semibold tabular-nums text-foreground">+{count}</span>}
     {/* On phones the "+N", the pressed state and aria-expanded carry the disclosure, so the foot keeps one line at 375. */}
@@ -63,18 +63,18 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
   // An update's Acknowledge is quiet and outlined (the dark pill is the page's undo pill). It stands alone on its row;
   // under it, one line: the card's later action, its comment, and Details.
   const acknowledge = close?.kind === "acknowledge"
-    ? <button type="button" onClick={close.onTap} className="ml-1.5 mr-1 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border pl-3 pr-3.5 text-sm font-medium text-foreground transition-colors hover:bg-surface-2 active:scale-[.97] motion-reduce:transform-none fine:min-h-9"><CheckIcon aria-hidden className="size-4" />Acknowledge</button>
+    ? <button type="button" onClick={close.onTap} className="ml-1.5 mr-1 inline-flex min-h-11 max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border pl-3 pr-3.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-surface-2 active:scale-[.97] motion-reduce:transform-none fine:min-h-9"><CheckIcon aria-hidden className="size-4 shrink-0" />Acknowledge</button>
     : undefined;
   const leading = <>
     {actions}
     {close?.kind === "drop" && <button type="button" onClick={close.onTap} className={`${footActionClass} hover:text-destructive`}>Drop this card</button>}
   </>;
-  return <div className="text-sm">
-    <div aria-label="Card actions" className="-mx-1.5">
+  return <div className="min-w-0 text-sm [container-type:inline-size]">
+    <div aria-label="Card actions" className="-mx-1.5 min-w-0">
       {acknowledge
-        ? <><div className="flex">{acknowledge}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{details}</div></>
+        ? <><div className="flex flex-wrap">{acknowledge}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{details}</div></>
         : secondary
-          ? <><div className="flex flex-wrap items-center gap-0.5">{leading}</div><div className="mt-1 flex items-center gap-0.5">{secondary}{details}</div></>
+          ? <><div className="flex flex-wrap items-center gap-0.5">{leading}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{secondary}{details}</div></>
           : <div className="flex flex-wrap items-center gap-0.5">{leading}{details}</div>}
     </div>
     {/* Not shown on the card (only when there is any), then This card with its history, then the feed's folded

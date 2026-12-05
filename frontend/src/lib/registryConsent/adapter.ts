@@ -1,10 +1,11 @@
 // TC-3547: the typed seam between TinyChat and the SDK's registry publish. The SDK's own signature prompt (wallet or
 // OpenKey) is the owner's consent; this file only calls it and reads the verdict.
-import type { RegistryPublishOutcome } from "@tinycloud/web-sdk";
+import type { OwnerRegistryRecordState, RegistryPublishOutcome, RegistryRepairOutcome } from "@tinycloud/web-sdk";
 import { DEFAULT_TINYCLOUD_LOCATION_REGISTRY_URL, lookupOwnerRegistryVerdict } from "@tinycloud/sdk-core";
 import { logSession } from "../debugLog";
+import { finishSetupRegistryPublishEnabled } from "./publishFlag";
 
-export type { RegistryPublishOutcome };
+export type { OwnerRegistryRecordState, RegistryPublishOutcome, RegistryRepairOutcome };
 
 /** The slice of the SDK client this adapter touches. */
 export interface RegistryPublishClient {
@@ -20,9 +21,14 @@ export function reportRegistryPublishError(error: unknown): void {
 
 /**
  * Ask the SDK to publish the record. Called as a method (the SDK reads `this`). Never throws: the SDK promises not to,
- * and a throw from anywhere else is logged and reported as "unavailable".
+ * and a throw from anywhere else is logged and reported as "unavailable". With the kill switch off (publishFlag.ts) the
+ * SDK is not asked and the answer is "unavailable", which writes nothing.
  */
-export async function ensureRegistryRecord(tcw: RegistryPublishClient): Promise<RegistryPublishOutcome> {
+export async function ensureRegistryRecord(
+  tcw: RegistryPublishClient,
+  enabled: () => boolean = finishSetupRegistryPublishEnabled,
+): Promise<RegistryPublishOutcome> {
+  if (!enabled()) return "unavailable";
   try {
     return await tcw.ensureOwnerRegistryRecord();
   } catch (error) {
@@ -48,5 +54,56 @@ export async function readRegistryUnregistered(
     return verdict.status === "unregistered" && verdict.offline !== true;
   } catch {
     return false;
+  }
+}
+
+// Repair of an incomplete record (incident 2026-11-30, publishFlag.ts): the old finish-setup publish wrote a record that
+// lists only the `applications` space and no encryption node, so the account's other spaces cannot be reached. The SDK
+// reads the record and, only when something is missing, asks the owner to sign the full one in OpenKey (web-sdk 3.19.0).
+
+/** The slice of the SDK client the repair touches. Both methods are absent from an SDK older than 3.19.0. */
+export interface RegistryRepairClient {
+  inspectOwnerRegistryRecord?(): Promise<OwnerRegistryRecordState>;
+  repairOwnerRegistryRecord?(): Promise<RegistryRepairOutcome>;
+  /** The owner's did:pkh. */
+  readonly did?: string;
+}
+
+/** Whether this SDK can read and repair the record. Without both methods the repair card never shows. */
+export function registryRepairSupported(tcw: RegistryRepairClient | null | undefined): boolean {
+  return typeof tcw?.inspectOwnerRegistryRecord === "function" && typeof tcw.repairOwnerRegistryRecord === "function";
+}
+
+/** The repair's errors, and any throw around it, go to the session log. */
+export function reportRegistryRepairError(error: unknown): void {
+  logSession("registry_repair", "error", error);
+}
+
+/**
+ * Read the owner's record (nothing is signed or written). An SDK without the method, or a throw, answers "unavailable",
+ * which shows nothing.
+ */
+export async function inspectRegistryRecord(tcw: RegistryRepairClient | null | undefined): Promise<OwnerRegistryRecordState> {
+  if (!tcw || !registryRepairSupported(tcw)) return "unavailable";
+  try {
+    return await tcw.inspectOwnerRegistryRecord!();
+  } catch (error) {
+    reportRegistryRepairError(error);
+    return "unavailable";
+  }
+}
+
+/**
+ * Ask the SDK to repair the record. Called as a method (the SDK reads `this`). Not tied to the finish-setup kill switch:
+ * the repair writes the full record, which is what the switch waits for. A refused signature or any other throw is logged
+ * and answers "unavailable".
+ */
+export async function repairRegistryRecord(tcw: RegistryRepairClient): Promise<RegistryRepairOutcome> {
+  if (!registryRepairSupported(tcw)) return "unavailable";
+  try {
+    return await tcw.repairOwnerRegistryRecord!();
+  } catch (error) {
+    reportRegistryRepairError(error);
+    return "unavailable";
   }
 }

@@ -9,8 +9,11 @@ import { installDom } from "@/test/dom";
 import { FINISH_SETUP_CARD_STATE, FINISH_SETUP_INTENT_SEARCH, type RegistryPublishEnv } from "@/lib/registryConsent/intent";
 import { createDismissedStore } from "@/lib/registryConsent/dismissed";
 import { createNudgedStore } from "@/lib/registryConsent/nudged";
-import { fakeSdk, memoryStorage } from "@/lib/registryConsent/testClient.fixture";
+import { fakeSdk, enableRegistryPublishForTests, memoryStorage } from "@/lib/registryConsent/testClient.fixture";
 import { RoutedFinishSetupLinkHost } from "./FinishSetupNotice";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 let restore: (() => void) | undefined;
 let root: Root | undefined;

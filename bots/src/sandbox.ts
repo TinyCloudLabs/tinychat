@@ -19,6 +19,7 @@ import { COPY_FAILURES, type CopyFailure, hasSnapshot, STATE_INODES_PER_MB } fro
 import { readWebPolicy } from "./web-policy";
 import { syncAsks } from "./asks";
 import { readsPush } from "./reads";
+import { type AccessOffer, parseAccessOffers } from "./access-offers";
 import { syncActions } from "./actions";
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
@@ -688,6 +689,21 @@ export class RunscHost implements SandboxLauncher {
     } catch {
       return false;
     }
+  }
+
+  /** Drains the current turn's gateway-derived permission offers (never from sandbox stdout or RPC frames). */
+  async drainOffers(layout: BotLayout): Promise<AccessOffer[]> {
+    const body: unknown = await (await this.#gateway("POST", `/bots/${layout.botId}/offers/drain`)).json();
+    return isRecord(body) ? parseAccessOffers(body.offers) : [];
+  }
+
+  /** Executes one owner-approved secret write template through the gateway after spending its binding. */
+  async executeSecretCall(layout: BotLayout, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+    const body: unknown = await (await this.#gateway("POST", `/bots/${layout.botId}/secrets/execute`, args)).json();
+    if (!isRecord(body) || typeof body.ok !== "boolean" || typeof body.text !== "string") {
+      return { ok: false, text: "The write request could not be completed." };
+    }
+    return { ok: body.ok, text: body.text };
   }
 
   async #registerEgress(botId: string, token: string, owner: string): Promise<void> {

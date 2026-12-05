@@ -267,7 +267,14 @@ export interface VoiceNoteAudioChunk {
 
 export interface VoiceNotesPlugin {
   /** `maxDurationMs`: stop by itself after this much recorded time (clamped to [1 s, 8 h]; 3 h when omitted). */
-  start(options?: { maxDurationMs?: number } & Partial<CaptureOptions>): Promise<{ id: string; startedAt: number; maxDurationMs?: number }>;
+  start(options?: { maxDurationMs?: number } & Partial<CaptureOptions>): Promise<{
+    id: string;
+    startedAt: number;
+    maxDurationMs?: number;
+    options?: CaptureOptions;
+    input?: AudioInput | null;
+    owner?: string | null;
+  }>;
   /**
    * Change the running recording's limit (clamped to [1 s, 8 h]; resolves with the limit now in force). Absent on engines
    * that fix the limit at start (native mobile): callers then keep the limit they started with. Rejects `no_recording` when idle.
@@ -297,10 +304,12 @@ export interface VoiceNotesPlugin {
   evictCachedAudio(options: { id: string }): Promise<void>;
   /** Stopped recordings still on the device, i.e. not yet confirmed saved. */
   listPending(): Promise<{ recordings: VoiceNoteRecording[] }>;
-  pause(): Promise<void>;
-  resume(): Promise<void>;
+  pause(): Promise<CaptureStatus | void>;
+  resume(): Promise<CaptureStatus | void>;
   discard(): Promise<{ id: string | null }>;
   setRecordingOptions(options: Partial<CaptureOptions>): Promise<void>;
+  /** Update capture/transcription options on a committed (pending) recording sidecar. */
+  setNoteOptions?(options: { id: string } & Partial<CaptureOptions>): Promise<{ options: CaptureOptions }>;
   getCaptureDefaults(): Promise<CaptureDefaults & { status: AccountStatus }>;
   setCaptureDefaults(options: CaptureDefaults): Promise<{ claimed: string[] }>;
   setAccountState(options: { status: AccountStatus; accountDid: string | null; transitionGen: number }): Promise<void>;

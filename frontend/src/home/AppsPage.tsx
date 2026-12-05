@@ -46,7 +46,7 @@ export function launcherTiles(pendingMeetings: number, origin: string, apps: rea
 
 /**
  * One's new navigation: the grid's tiles, every TinyCloud app then Connectors (One's own page), each opening its screen
- * in One. On the web (`origin`, the page's), an app One doesn't frame here opens its own page in a new tab straight from
+ * in One. On the web and desktop (`origin`, the page's), an app One doesn't frame here opens its own page straight from
  * the tile instead; the phone app (null) has no tabs, so every tile opens its screen.
  */
 export function gridTiles(pendingMeetings: number, apps: readonly OneApp[] = ONE_APPS, origin: string | null = null): GridTile[] {
@@ -78,7 +78,7 @@ function OneAppsPage({ accountDid, pendingMeetings, tcw }: { accountDid: string 
   const apps = useListedApps(tcw);
   const tiles = useMemo(() => launcherTiles(pendingMeetings, window.location.origin, apps), [pendingMeetings, apps]);
   if (ONE_NAV_ENABLED) {
-    const grid = gridTiles(pendingMeetings, apps, platform === "web" ? window.location.origin : null);
+    const grid = gridTiles(pendingMeetings, apps, platform === "web" || platform === "tauri" ? window.location.origin : null);
     return (
       <AppsGrid
         tiles={phone ? pinnedFirst(grid, pins) : grid}

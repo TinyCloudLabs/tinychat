@@ -2,6 +2,7 @@
 // One and Home (an exact origin match) and signs nothing elsewhere, so the host asks every time and acts on the verdict.
 import { ensureRegistryRecord, type RegistryPublishClient, type RegistryPublishOutcome } from "./adapter";
 import { registryDismissedStore, type DismissedStore } from "./dismissed";
+import { finishSetupRegistryPublishEnabled } from "./publishFlag";
 import { openRegistrySetupLink } from "./setupLink";
 
 /** The SDK's `FINISH_SETUP_REGISTRY_INTENT` ("finish-setup=registry"), matched as a name and a fixed value. */
@@ -27,8 +28,11 @@ export function withoutFinishSetupIntent(location: Pick<Location, "pathname" | "
   return location.pathname + (query ? `?${query}` : "") + location.hash;
 }
 
-/** "notice": the link was opened without the card (a pasted or shared link), so the SDK was not asked: show the notice. */
-export type FinishSetupOutcome = RegistryPublishOutcome | "no-intent" | "notice";
+/**
+ * "notice": the link was opened without the card (a pasted or shared link), so the SDK was not asked: show the notice.
+ * "disabled": the publish kill switch is off (publishFlag.ts): the link was removed and nothing else happened.
+ */
+export type FinishSetupOutcome = RegistryPublishOutcome | "no-intent" | "notice" | "disabled";
 
 /**
  * The router state the Home card navigates with: the owner just read the card's words. It lives in the history entry
@@ -64,16 +68,19 @@ export async function publishRegistryRecord(
  * A signed-in page opened with `?finish-setup=registry`: remove the query FIRST (so a reload or a shared link cannot
  * reopen the signature prompt or the notice). When the owner just tapped the card the SDK is asked at once. Otherwise the
  * SDK is not asked and "notice" comes back, so the page can show the public-record notice first. The caller passes only
- * a signed-in client.
+ * a signed-in client. With the publish kill switch off (publishFlag.ts) the link is removed and "disabled" comes back:
+ * no notice, no SDK call.
  */
 export async function runFinishSetupIntent(
   tcw: RegistryPublishClient,
   env: RegistryPublishEnv,
   openSetupLink: (currentOrigin: string) => Promise<void> = openRegistrySetupLink,
   dismissed: DismissedStore = registryDismissedStore,
+  enabled: () => boolean = finishSetupRegistryPublishEnabled,
 ): Promise<FinishSetupOutcome> {
   if (!hasFinishSetupRegistryIntent(env.location.search)) return "no-intent";
   env.history.replaceState(env.history.state, "", withoutFinishSetupIntent(env.location));
+  if (!enabled()) return "disabled";
   if (!arrivedFromFinishSetupCard(env.history.state)) return "notice";
   return publishRegistryRecord(tcw, env.location.origin, openSetupLink, dismissed);
 }

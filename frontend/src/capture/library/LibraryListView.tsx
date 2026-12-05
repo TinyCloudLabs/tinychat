@@ -34,6 +34,8 @@ export interface LibraryListViewProps {
   now: Date;
   /** The note open beside the list (wide screens). */
   selectedId?: string | null;
+  /** Whether a sticky PageHeader sits above the list (true on its own screen; false in the wide two-pane column). */
+  pushed?: boolean;
   pipelines?: ReadonlyMap<string, NotePipeline>;
   activityViews?: ReadonlyMap<string, NotePipelineView>;
   platform?: AppPlatform;
@@ -168,7 +170,7 @@ export function LibraryListView(props: LibraryListViewProps) {
           )}
           {groupByDay(shown, now).map((group) => (
             <section key={group.label} aria-label={group.label}>
-              <h3 className="sticky top-13 z-[5] bg-background py-1.5 text-meta font-semibold text-muted-foreground">{group.label}</h3>
+              <h3 className={cn("sticky z-[5] bg-background py-1.5 text-meta font-semibold text-muted-foreground", (props.pushed ?? true) ? "top-[calc(3.25rem+1px)]" : "top-0")}>{group.label}</h3>
               <ul className="flex flex-col">
                 {group.items.map((item) => (
                   <LibraryRow key={item.id} item={item} now={now} grouped selected={props.selectedId === item.id} pipeline={props.pipelines?.get(item.sourceId)} activityView={props.activityViews?.get(item.sourceId)} platform={props.platform} />

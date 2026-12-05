@@ -7,8 +7,11 @@ import { FINISH_SETUP_NOTICE_COPY } from "@/lib/registryConsent/copy";
 import { FINISH_SETUP_CARD_STATE, type RegistryPublishEnv } from "@/lib/registryConsent/intent";
 import { createDismissedStore } from "@/lib/registryConsent/dismissed";
 import { createNudgedStore } from "@/lib/registryConsent/nudged";
-import { fakeSdk, memoryStorage, OWNER_DID } from "@/lib/registryConsent/testClient.fixture";
+import { fakeSdk, enableRegistryPublishForTests, memoryStorage, OWNER_DID } from "@/lib/registryConsent/testClient.fixture";
 import { appDialogOpen } from "./modalOpen";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 // Same inline dialog stand-in as FinishSetupLinkHost.test.tsx (Radix portals do not attach in happy-dom).
 const actualDialog = { ...(await import("../components/ui/dialog")) };

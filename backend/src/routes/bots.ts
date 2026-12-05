@@ -11,6 +11,7 @@ import { botCaps, CAP_MODE, type CapMode, type PlanName } from "../bot-caps";
 import { isBotActivityRecord } from "../bot-history.js";
 import { BOT_KEY, MAIN_BOT_KEY, MAIN_BOT_NAME, orderedBots, publicBot, publicDeleted, type Bot, type BotsRegistry } from "../bots-registry";
 import { clientContextFrom } from "../client-context";
+import { sanitizeSseBlock } from "../web-host";
 
 export interface BotsConfig {
   serviceUrl: string;
@@ -212,12 +213,22 @@ function toAskRequest(value: unknown): AskRequestView | null {
 const ACTION_STATES = ["pending", "sending", "done", "declined", "expired", "stopped"] as const;
 const MAX_ACTION_TARGETS = 8;
 const MAX_ACTION_TEXT = 2000;
+const SECRET_WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
+type SecretWriteMethod = (typeof SECRET_WRITE_METHODS)[number];
+
+interface SecretCallView {
+  secretName: string;
+  method: SecretWriteMethod;
+  host: string;
+  path: string;
+  bodyPreview?: string;
+}
 
 /** A proposal from Main for the owner's card. `targets` carries each recipient's current name, null when it is gone. */
 interface ActionRequestView {
   id: string;
   kind: "action";
-  action: "message_bots";
+  action: "message_bots" | "secret_call";
   state: (typeof ACTION_STATES)[number];
   askedAt: string;
   expiresAt: string;
@@ -225,6 +236,8 @@ interface ActionRequestView {
   resolvedAt?: string;
   targets: { key: string; name: string | null }[];
   text?: string;
+  secretCall?: SecretCallView;
+  secretOk?: boolean;
   binding?: string;
   outcomes?: { key: string; delivered: boolean }[];
   undelivered?: true;
@@ -232,14 +245,39 @@ interface ActionRequestView {
 
 /** Rebuilds one proposal from the contract fields, with recipients' names from `names`; null when the shape is wrong. */
 function toActionRequest(value: Record<string, unknown>, names: ReadonlyMap<string, string>): ActionRequestView | null {
-  const { id, action, state, askedAt, expiresAt, outside, resolvedAt, targets, text, binding, outcomes, undelivered } = value;
-  if (typeof id !== "string" || !ASK_REQUEST_ID.test(id) || action !== "message_bots" || !ACTION_STATES.some(known => known === state)) return null;
+  const { id, action, state, askedAt, expiresAt, outside, resolvedAt, targets, text, binding, outcomes, undelivered, secretCall, secretOk } = value;
+  if (typeof id !== "string" || !ASK_REQUEST_ID.test(id) || (action !== "message_bots" && action !== "secret_call") || !ACTION_STATES.some(known => known === state)) return null;
   if (!shortText(askedAt, 40) || !shortText(expiresAt, 40) || typeof outside !== "boolean") return null;
   if (resolvedAt !== undefined && !shortText(resolvedAt, 40)) return null;
-  if (!Array.isArray(targets) || targets.length > MAX_ACTION_TARGETS || !targets.every(key => typeof key === "string" && BOT_KEY.test(key))) return null;
-  if (text !== undefined && !shortText(text, MAX_ACTION_TEXT * 2)) return null;
   if (binding !== undefined && (typeof binding !== "string" || !ACTION_BINDING.test(binding))) return null;
   if (undelivered !== undefined && undelivered !== true) return null;
+  if (action === "secret_call") {
+    if (!isPlainObject(secretCall)) return null;
+    const { secretName, method, host, path, bodyPreview } = secretCall;
+    if (typeof secretName !== "string" || !SECRET_NAME.test(secretName)) return null;
+    if (typeof method !== "string" || !SECRET_WRITE_METHODS.some(m => m === method)) return null;
+    if (!isSiteName(host)) return null;
+    if (typeof path !== "string" || !path.startsWith("/") || path.length > 2048) return null;
+    if (bodyPreview !== undefined && !shortText(bodyPreview, 1000)) return null;
+    if (secretOk !== undefined && typeof secretOk !== "boolean") return null;
+    return {
+      id, kind: "action", action: "secret_call", state: state as ActionRequestView["state"], askedAt, expiresAt, outside,
+      ...(resolvedAt !== undefined ? { resolvedAt } : {}),
+      targets: [],
+      secretCall: {
+        secretName,
+        method: method as SecretWriteMethod,
+        host,
+        path,
+        ...(bodyPreview !== undefined ? { bodyPreview } : {}),
+      },
+      ...(typeof secretOk === "boolean" ? { secretOk } : {}),
+      ...(binding !== undefined ? { binding } : {}),
+      ...(undelivered ? { undelivered: true as const } : {}),
+    };
+  }
+  if (!Array.isArray(targets) || targets.length > MAX_ACTION_TARGETS || !targets.every(key => typeof key === "string" && BOT_KEY.test(key))) return null;
+  if (text !== undefined && !shortText(text, MAX_ACTION_TEXT * 2)) return null;
   if (outcomes !== undefined && (!Array.isArray(outcomes) || outcomes.length > MAX_ACTION_TARGETS
     || !outcomes.every(outcome => isPlainObject(outcome) && typeof outcome.key === "string" && BOT_KEY.test(outcome.key) && typeof outcome.delivered === "boolean"))) return null;
   return {
@@ -270,9 +308,11 @@ function toAskRequests(payload: unknown, names: ReadonlyMap<string, string>): { 
  * browser's local date and time zone go along only when they are well formed; anything else is dropped and the turn
  * still runs. The bot's name goes along as `botName`, which only words its prompt.
  */
-export async function botTurnBody(config: BotsConfig, address: string, sourceKey: string, text: string, appReply?: AppReply, clientContext?: unknown) {
-  const context = appReply ? undefined : clientContextFrom(clientContext);
-  const content = appReply ? { appReply } : { text, ...(context ? { clientContext: context } : {}) };
+export async function botTurnBody(
+  config: BotsConfig, address: string, sourceKey: string, text: string, appReply?: AppReply, clientContext?: unknown, continuation = false,
+) {
+  const context = appReply || continuation ? undefined : clientContextFrom(clientContext);
+  const content = appReply ? { appReply } : continuation ? { continuation: true } : { text, ...(context ? { clientContext: context } : {}) };
   const ownerDid = botOwnerDid(address);
   // A registry read failure leaves the turn without messaging, and the bot's prompt with its default name.
   const [messageableBotKeys, botName] = await Promise.all([
@@ -654,8 +694,13 @@ export function createBotsRouter(opts: {
       return;
     }
     const appReply = checkedReply;
+    const continuation = req.body?.continuation === true;
+    if (req.body?.continuation !== undefined && (!continuation || key !== MAIN_BOT_KEY || appReply !== undefined)) {
+      res.status(400).json({ error: "invalid", message: "That reply can't be sent." });
+      return;
+    }
     const text: unknown = req.body?.text;
-    if (!appReply && (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT)) {
+    if (!appReply && !continuation && (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT)) {
       res.status(400).json({ error: "invalid", message: "Messages can be up to 8,000 characters." });
       return;
     }
@@ -680,7 +725,7 @@ export function createBotsRouter(opts: {
 
     try {
       const url = `${config!.serviceUrl}/v1/bots/${key}/messages`;
-      const body = JSON.stringify(await botTurnBody(config!, address, key, typeof text === "string" ? text : "", appReply, req.body?.clientContext));
+      const body = JSON.stringify(await botTurnBody(config!, address, key, typeof text === "string" ? text : "", appReply, req.body?.clientContext, continuation));
       const upstream = await callBot(address, key, seq, () => (config!.fetchImpl ?? fetch)(url, {
         method: "POST",
         headers: botsServiceHeaders(config!, botOwnerDid(address), "POST", url, body),
@@ -700,14 +745,8 @@ export function createBotsRouter(opts: {
         throw new Error("aborted");
       }
       open();
-      const reader = upstream.body.getReader();
-      // Release a pending read even if the upstream body ignores the abort signal.
-      controller.signal.addEventListener("abort", () => { reader.cancel().catch(() => {}); }, { once: true });
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (controller.signal.aborted) throw new Error("aborted");
-        if (done) break;
-        if (!res.write(value)) {
+      const writeChunk = async (chunk: string): Promise<void> => {
+        if (!res.write(chunk)) {
           // Backpressure: read the next upstream chunk only once the client has taken this one (or the turn ended).
           let resolve!: () => void;
           const drained = new Promise<void>(done => { resolve = done; }); // backend lib predates Promise.withResolvers
@@ -717,6 +756,35 @@ export function createBotsRouter(opts: {
           res.off("drain", resolve);
           controller.signal.removeEventListener("abort", resolve);
         }
+      };
+      const reader = upstream.body.getReader();
+      const decoder = new TextDecoder();
+      let sseBuffer = "";
+      // Release a pending read even if the upstream body ignores the abort signal.
+      controller.signal.addEventListener("abort", () => { reader.cancel().catch(() => {}); }, { once: true });
+      const flushBlocks = async (): Promise<void> => {
+        for (;;) {
+          const match = /\r?\n\r?\n/.exec(sseBuffer);
+          if (!match) break;
+          const block = sseBuffer.slice(0, match.index);
+          sseBuffer = sseBuffer.slice(match.index + match[0].length);
+          if (block.length === 0) continue;
+          await writeChunk(sanitizeSseBlock(block));
+          if (controller.signal.aborted) throw new Error("aborted");
+        }
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (controller.signal.aborted) throw new Error("aborted");
+        if (done) {
+          sseBuffer += decoder.decode();
+          await flushBlocks();
+          // Any remaining trailing fragment lacked a blank-line terminator and is discarded rather than forwarded raw.
+          sseBuffer = "";
+          break;
+        }
+        sseBuffer += decoder.decode(value, { stream: true });
+        await flushBlocks();
       }
     } catch {
       open();

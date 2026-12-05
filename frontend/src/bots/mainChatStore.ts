@@ -16,6 +16,7 @@ export interface MainChatCallbacks {
 
 export interface MainChatStore {
   state: MainChatState;
+  draft: string;
   subscribe: (listener: () => void) => () => void;
   listeners: Set<() => void>;
   consumers: Set<{ current: MainChatCallbacks }>;
@@ -38,10 +39,17 @@ export function createMainChatStore(): MainChatStore {
   const listeners = new Set<() => void>();
   return {
     state: EMPTY,
+    draft: "",
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     listeners, consumers: new Set(), lifetime: new AbortController(), turnController: null,
     history: null, historyPending: false, localId: 0, queued: [], cleared: 0, newChat: false, disposed: false,
   };
+}
+
+export function setMainChatDraft(store: MainChatStore, draft: string): void {
+  if (store.disposed || store.draft === draft) return;
+  store.draft = draft;
+  for (const listener of store.listeners) listener();
 }
 
 /** A dropped chat takes no more changes: a turn or read that ends after sign-out writes nothing. */
@@ -81,6 +89,7 @@ function disposeMainChat(store: MainChatStore, notify: boolean): void {
   stopMainChat(store);
   store.consumers.clear();
   store.state = EMPTY;
+  store.draft = "";
   store.disposed = true;
   if (notify) for (const listener of store.listeners) listener();
 }
