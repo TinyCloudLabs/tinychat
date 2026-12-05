@@ -18,9 +18,9 @@ page.happyDOM.setURL("https://tinycloud.one/chat/apps");
 // Dynamic imports: the registry must be read before it is replaced, and FramedAppScreen loaded after.
 const registry = await import("@/apps/registry");
 const { framedApp, framesAppHere, oneAppsFor } = registry;
-const explorer = framedApp("xyz.tinycloud.explorer")!;
+const drive = framedApp("xyz.tinycloud.tinydrive")!;
 const GHOST = "xyz.tinycloud.ghost";
-const ghost = { ...explorer, id: GHOST, name: "Ghost" };
+const ghost = { ...drive, id: GHOST, name: "Ghost" };
 mock.module("@/apps/registry", () => ({
   ...registry,
   oneAppsFor: (platform: string, oneNav?: boolean) => [...oneAppsFor(platform, oneNav), ghost],
@@ -39,8 +39,8 @@ const render = (appId: string) =>
 
 describe("the frame allowlist decides what One frames", () => {
   test("an app the allowlist frames is framed here (the check below can see a frame)", () => {
-    expect(framesAppHere(explorer, window.location.origin)).toBe(true);
-    expect(render(explorer.id)).toContain('data-testid="one-app-frame"');
+    expect(framesAppHere(drive, window.location.origin)).toBe(true);
+    expect(render(drive.id)).toContain('data-testid="one-app-frame"');
   });
 
   test("an app only the new navigation lists, unknown to framedApp, is not framed: it opens on its own", () => {

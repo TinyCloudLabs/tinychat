@@ -6,7 +6,7 @@ import type { BotAdmission } from "./bot-admission";
 import { type AppSource, type AsksSettings, type BotMessenger, type ErrorCode, ERROR_MESSAGES, type ListedMessage, MAX_TEXT, type TurnSink, type WebSettings } from "./bot";
 import { type OwnerDate, ownerDateFrom } from "./owner-date";
 import { INVALID_HOSTS, parseWebPolicy, type WebPolicy } from "./web-policy";
-import { type AnswerInput, type AnswerResult, type AppOrigin, type AskReply, type AskRequest, parseAnswerInput } from "./asks";
+import { type AnswerInput, type AnswerResult, type AskReply, type AskRequest, parseAnswerInput } from "./asks";
 import { type ActionReply, type ActionRequest, type ActionResult, type ApproveResult, parseApproveInput } from "./actions";
 import { parseAreas, type ReadArea, type ReadsSetting } from "./reads";
 import { isRecord } from "./guards";
@@ -72,8 +72,8 @@ export interface BotApi {
   holdsOwnerData?(): Promise<boolean>;
   requests?(): Promise<(AskRequest | ActionRequest)[]>;
   answerRequest?(id: string, input: AnswerInput): Promise<AnswerResult | ActionResult>;
-  /** The owner's Send on a proposal card. The send runs after it returns; Main is told the outcome by an app message. */
-  approveRequest?(id: string, binding: string, messenger: BotMessenger): Promise<ApproveResult>;
+  /** The owner's Send / Allow once on a proposal card. Execution runs after it returns; Main is told the outcome by an app message. */
+  approveRequest?(id: string, binding: string, messenger?: BotMessenger): Promise<ApproveResult>;
   /** The message for Main that tells it what the owner decided; undefined unless decided and not yet delivered. */
   appReply?(requestId: string): AskReply | ActionReply | undefined;
   appReplyDelivered?(requestId: string): void;
@@ -169,7 +169,7 @@ function eventStream(run: (sink: TurnSink) => Promise<void>): Response {
   const stream = new ReadableStream<Uint8Array>(
     {
       start(controller) {
-        const send = (event: string, data: Record<string, string | number>) => {
+        const send = (event: string, data: Record<string, unknown>) => {
           if (!open) return;
           try {
             controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
@@ -190,7 +190,7 @@ function eventStream(run: (sink: TurnSink) => Promise<void>): Response {
             send("activity", { type, id, verb, count, at, ...(verb === "messaged_bot" ? { targetKey: record.targetKey } : {}) });
           },
           step: ({ step, host }) => send("step", host ? { step, host } : { step }),
-          done: messageId => send("done", { messageId }),
+          done: (messageId, offers) => send("done", offers?.length ? { messageId, offers } : { messageId }),
           error: (code: ErrorCode) => send("error", { code, message: ERROR_MESSAGES[code] }),
         };
         // The turn keeps running if the caller goes away; its reply still lands in the session.
@@ -354,12 +354,11 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
           const requestId = ANSWER_PATH.exec(rest)![1]!;
           const approve = parseApproveInput(input);
           if (approve) {
-            // Sending reaches only the bots the backend admits for Main now, by the path message_bot takes.
+            // Sending to sibling bots reaches only those the backend admits; secret_call approvals need no messenger.
             const messenger = signed ? turnMessenger(options, owner, key, approve.keys) : undefined;
-            if (!messenger || !bot.approveRequest) return Response.json({ error: "invalid" }, { status: 400 });
+            if (!bot.approveRequest) return Response.json({ error: "invalid" }, { status: 400 });
             const result = await bot.approveRequest(requestId, approve.binding, messenger);
             if (result.ok) return Response.json(result.request);
-            if (result.error === "held") return Response.json({ error: "held" }, { status: 409 });
             return result.error === "invalid" ? Response.json({ error: "invalid" }, { status: 400 }) : Response.json({ error: "not_pending" }, { status: 409 });
           }
           const decision = parseAnswerInput(input);
@@ -441,8 +440,12 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
         const secret = "secret" in reply ? reply.secret : undefined;
         return eventStream(sink => bot.send(replyText, {
           ...sink,
-          done: messageId => { try { bot.appReplyDelivered?.(requestId); } finally { sink.done(messageId); } },
+          done: (messageId, offers) => { try { bot.appReplyDelivered?.(requestId); } finally { sink.done(messageId, offers); } },
         }, owner, messenger, { app: decision, ...(secret ? { secret } : {}) }));
+      }
+      if (isRecord(body) && body.continuation === true && key === MAIN_KEY) {
+        const continuationText = "The owner allowed the access you asked for. Continue answering their previous request.";
+        return eventStream(sink => bot.send(continuationText, sink, owner, messenger, { app: "access_granted" }));
       }
       const text = isRecord(body) ? body.text : undefined;
       if (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT) {

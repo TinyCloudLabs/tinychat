@@ -37,6 +37,8 @@ public final class CaptureEngine {
     public let library: RecordingLibrary
     private let log = Logger(subsystem: "xyz.tinycloud.exo", category: "capture")
     private let stopSignposter = OSSignposter(subsystem: "xyz.tinycloud.exo", category: "capture.stop")
+    private let engineQueue = DispatchQueue(label: "xyz.tinycloud.exo.capture.engine", qos: .userInitiated)
+    private let engineQueueKey = DispatchSpecificKey<UInt8>()
     private let defaultsKey = "exo.capture.defaults.v2"
     private let recovery = DispatchGroup()
     private var startedRecovery = false
@@ -57,6 +59,9 @@ public final class CaptureEngine {
     private var firstAudioAt: Int64?
     private var captureStoppedAt: Int64?
     private var lowBatteryReported = false
+    private let batteryLock = NSLock()
+    private var batteryUnplugged = false
+    private var batteryLevel: Float = -1
     private var observedTapDeliveryCount: UInt64 = 0
     private var consecutiveStalls = 0
     private var stallBackoffActive = false
@@ -70,7 +75,7 @@ public final class CaptureEngine {
     private var attempts = CaptureAttemptGate()
     private var generation: Int { attempts.generation }
     private let inputRouter = InputRouter()
-    private var retryTimer: Timer?
+    private var retryTimer: DispatchSourceTimer?
     private var backoff = CaptureBackoffSchedule()
     private var notificationPending = false
     private var graphActive = false
@@ -88,7 +93,7 @@ public final class CaptureEngine {
     private var currentInput: [String: Any]?
     private var currentInputRate: Double?
     private var transitions: CaptureTransitionMachine?
-    private var limitTimer: Timer?
+    private var limitTimer: DispatchSourceTimer?
     private var lastDiskCheck = Date.distantPast
     private var observers: [UUID: (String, [String: Any], Bool) -> Void] = [:]
     private var retainedEvents: [(String, [String: Any])] = []
@@ -147,7 +152,9 @@ public final class CaptureEngine {
         #if DEBUG
         if let debugForeground { return debugForeground }
         #endif
-        return appActive || UIApplication.shared.applicationState == .active
+        if appActive { return true }
+        if Thread.isMainThread { return MainActor.assumeIsolated { UIApplication.shared.applicationState == .active } }
+        return false
     }
     private var retryNow: TimeInterval {
         #if DEBUG
@@ -156,7 +163,30 @@ public final class CaptureEngine {
         return ProcessInfo.processInfo.systemUptime
     }
 
+    private func onEngineQueue<T>(_ body: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: engineQueueKey) == 1 { return try body() }
+        return try engineQueue.sync(execute: body)
+    }
+
+    fileprivate func updateBatterySnapshot(unplugged: Bool, level: Float) {
+        batteryLock.lock()
+        batteryUnplugged = unplugged
+        batteryLevel = level
+        batteryLock.unlock()
+    }
+
+    private func refreshBatteryFromMain() {
+        DispatchQueue.main.async { [weak self] in
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            self?.updateBatterySnapshot(
+                unplugged: UIDevice.current.batteryState == .unplugged,
+                level: UIDevice.current.batteryLevel
+            )
+        }
+    }
+
     private init() {
+        engineQueue.setSpecific(key: engineQueueKey, value: 1)
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("voice-notes", isDirectory: true)
         // This directory is required before a plugin or a scene exists. Initialization failure
@@ -172,30 +202,31 @@ public final class CaptureEngine {
 
     #if DEBUG
     init(testRoot: URL, clock: CaptureClock = SystemCaptureClock()) throws {
+        engineQueue.setSpecific(key: engineQueueKey, value: 1)
         library = try RecordingLibrary(root: testRoot)
         try library.migrateLegacyAccount(nil)
         wallClock = clock
         debugTesting = true
     }
-    var debugGraphActive: Bool { graphActive || inputRunning }
+    var debugGraphActive: Bool { onEngineQueue { graphActive || inputRunning } }
     /// Stop finalizations (mux + commit) still running in the background. Tests drain this before
     /// deleting their root so a late completion cannot fail a different test.
-    var debugPendingStopFinalizations: Int { pendingStopFinalizations }
+    var debugPendingStopFinalizations: Int { onEngineQueue { pendingStopFinalizations } }
     #if targetEnvironment(simulator)
-    var debugSilentInputRunning: Bool { silentInput?.isRunning == true }
-    func debugDeliverSilentTaps(_ buffers: Int = 1) { silentInput?.deliver(buffers: buffers) }
+    var debugSilentInputRunning: Bool { onEngineQueue { silentInput?.isRunning == true } }
+    func debugDeliverSilentTaps(_ buffers: Int = 1) { onEngineQueue { silentInput?.deliver(buffers: buffers) } }
     #endif
-    var debugLimitTimerArmed: Bool { limitTimer?.isValid == true }
-    var debugRetryPending: Bool { retryTimer != nil }
-    var debugEpoch: Int { attempts.epoch }
-    func debugRetryTick() { retryTimer?.invalidate(); retryTimer = nil; try? attemptResume(automatic: true) }
-    func debugStopEngineWithoutTransition() { stopInputWithoutBookkeeping() }
-    func debugWriterFailure(_ error: Error) { writerFailed(error) }
+    var debugLimitTimerArmed: Bool { onEngineQueue { limitTimer != nil } }
+    var debugRetryPending: Bool { onEngineQueue { retryTimer != nil } }
+    var debugEpoch: Int { onEngineQueue { attempts.epoch } }
+    func debugRetryTick() { onEngineQueue { retryTimer?.cancel(); retryTimer = nil; try? attemptResumeUnlocked(automatic: true) } }
+    func debugStopEngineWithoutTransition() { onEngineQueue { stopInputWithoutBookkeeping() } }
+    func debugWriterFailure(_ error: Error) { onEngineQueue { writerFailed(error) } }
     func debugAgeLastTap(by seconds: TimeInterval) {
         tapTimeLock.lock(); lastTapAt = retryNow - seconds; tapTimeLock.unlock()
     }
-    func debugWatchdogTick() { checkDurationLimit() }
-    func debugDisableWatchdog() { limitTimer?.invalidate(); limitTimer = nil }
+    func debugWatchdogTick() { onEngineQueue { checkDurationLimit() } }
+    func debugDisableWatchdog() { onEngineQueue { limitTimer?.cancel(); limitTimer = nil } }
     func debugSuppressTaps() {
         tapTimeLock.lock(); debugSuppressTapDelivery = true; tapTimeLock.unlock()
     }
@@ -206,16 +237,20 @@ public final class CaptureEngine {
         tapTimeLock.unlock()
     }
     func debugFirstAudio() throws {
-        guard let id = info?.id else { throw CaptureError.notRecording }
-        tapTimeLock.lock(); defer { tapTimeLock.unlock() }
-        guard firstAudioAt == nil else { return }
-        let at = wallClock.nowMilliseconds()
-        try library.appendJournal(id, ["e": "first_audio", "t": at, "a": Int64(0)])
-        firstAudioAt = at
+        try onEngineQueue {
+            guard let id = info?.id else { throw CaptureError.notRecording }
+            tapTimeLock.lock(); defer { tapTimeLock.unlock() }
+            guard firstAudioAt == nil else { return }
+            let at = wallClock.nowMilliseconds()
+            try library.appendJournal(id, ["e": "first_audio", "t": at, "a": Int64(0)])
+            firstAudioAt = at
+        }
     }
     func debugEnqueue(_ buffer: AVAudioPCMBuffer) throws {
-        guard let writer, intent == "recording" else { throw CaptureError.notRecording }
-        writer.enqueue(buffer, generation: generation)
+        try onEngineQueue {
+            guard let writer, intent == "recording" else { throw CaptureError.notRecording }
+            writer.enqueue(buffer, generation: generation)
+        }
     }
     #endif
 
@@ -254,17 +289,30 @@ public final class CaptureEngine {
     }
 
     public func observe(_ body: @escaping (String, [String: Any], Bool) -> Void) -> UUID {
-        let token = UUID(); observers[token] = body
-        for (name, data) in retainedEvents { body(name, data, true) }
-        retainedEvents.removeAll()
-        return token
+        onEngineQueue {
+            let token = UUID(); observers[token] = body
+            for (name, data) in retainedEvents { body(name, data, true) }
+            retainedEvents.removeAll()
+            return token
+        }
     }
-    public func removeObserver(_ token: UUID) { observers.removeValue(forKey: token) }
+    public func removeObserver(_ token: UUID) { onEngineQueue { observers.removeValue(forKey: token) } }
     public func setAppActive(_ active: Bool) {
-        let becameActive = active && !appActive
-        appActive = active
-        if becameActive, info != nil, intent == "recording", availability != "available" {
-            try? attemptResume(automatic: true, retryOnFailure: availability != "blocked")
+        onEngineQueue {
+            let becameActive = active && !appActive
+            appActive = active
+            if becameActive, info != nil, intent == "recording", availability != "available" {
+                try? attemptResumeUnlocked(automatic: true, retryOnFailure: availability != "blocked")
+            }
+        }
+    }
+    public func setAppActiveAsync(_ active: Bool) {
+        engineQueue.async { [self] in
+            let becameActive = active && !appActive
+            appActive = active
+            if becameActive, info != nil, intent == "recording", availability != "available" {
+                try? attemptResumeUnlocked(automatic: true, retryOnFailure: availability != "blocked")
+            }
         }
     }
     /// Set by `ExoSttBootstrap` to `TranscriptionQueue.shared.captureStarted` / `.captureEnded`
@@ -286,6 +334,9 @@ public final class CaptureEngine {
         }
     }
     public func presentRecorder() {
+        onEngineQueue { presentRecorderUnlocked() }
+    }
+    private func presentRecorderUnlocked() {
         if let id = info?.id {
             log.notice("presentRecorder id=\(id, privacy: .public)")
             emit("presentRecorder", ["id": id], retained: true)
@@ -297,9 +348,13 @@ public final class CaptureEngine {
     }
 
     public func recoverOnce() {
-        guard !startedRecovery else { return }
-        startedRecovery = true
-        recovery.enter()
+        let shouldStart = onEngineQueue { () -> Bool in
+            guard !startedRecovery else { return false }
+            startedRecovery = true
+            recovery.enter()
+            return true
+        }
+        guard shouldStart else { return }
         DispatchQueue.global(qos: .utility).async { [self] in
             defer { recovery.leave() }
             do {
@@ -313,7 +368,7 @@ public final class CaptureEngine {
                           let id = failure["id"] as? String,
                           !alreadyQuarantined.contains(id) else { continue }
                     let message = failure["reason"] as? String ?? "recovery interrupted"
-                    DispatchQueue.main.async {
+                    engineQueue.async {
                         self.emit("recoveryFailed", ["id": id, "reason": message], retained: true)
                     }
                 }
@@ -330,12 +385,12 @@ public final class CaptureEngine {
                 }, failed: { id, error in
                         try? library.noteRecoveryFailure(id, reason: String(describing: error))
                         log.error("Recovery failed for \(id, privacy: .public): \(String(describing: error), privacy: .public)")
-                        DispatchQueue.main.async { self.emit("recoveryFailed", ["id": id, "reason": String(describing: error)], retained: true) }
+                        self.engineQueue.async { self.emit("recoveryFailed", ["id": id, "reason": String(describing: error)], retained: true) }
                 })
                 try importLegacyOrphans()
             } catch {
                 log.error("Recovery scan failed: \(String(describing: error), privacy: .public)")
-                DispatchQueue.main.async { self.emit("recoveryFailed", ["reason": String(describing: error)], retained: true) }
+                self.engineQueue.async { self.emit("recoveryFailed", ["reason": String(describing: error)], retained: true) }
             }
         }
     }
@@ -348,6 +403,18 @@ public final class CaptureEngine {
     public func defaults() -> CaptureDefaults { (try? accountState().defaults) ?? CaptureDefaults() }
 
     @discardableResult public func setDefaults(_ value: CaptureDefaults) throws -> [String] {
+        try onEngineQueue { try setDefaultsUnlocked(value) }
+    }
+
+    public func setDefaultsAsync(_ make: @escaping (CaptureDefaults) -> CaptureDefaults,
+                                 completion: @escaping (Result<[String], Error>) -> Void) {
+        engineQueue.async { [self] in
+            let current = defaults()
+            completion(Result { try setDefaultsUnlocked(make(current)) })
+        }
+    }
+
+    private func setDefaultsUnlocked(_ value: CaptureDefaults) throws -> [String] {
         let current = try accountState()
         let old = current.defaults
         try value.validateTransition(from: old)
@@ -401,6 +468,23 @@ public final class CaptureEngine {
 
     public func start(source: String = "in_app", requestedLimitMs: Int64? = nil,
                       override: CaptureOptions? = nil) throws -> [String: Any] {
+        try onEngineQueue { try startUnlocked(source: source, requestedLimitMs: requestedLimitMs, override: override) }
+    }
+
+    /// Runs capture startup on the engine's serial queue so CoreAudio session activation,
+    /// `AVAudioEngine.start()`, and durable session/segment fsyncs never block the main UI thread.
+    public func startAsync(source: String = "in_app", requestedLimitMs: Int64? = nil,
+                           makeOverride: @escaping (CaptureOptions) -> CaptureOptions?,
+                           completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        engineQueue.async { [self] in
+            let current = defaults().options
+            let override = makeOverride(current)
+            completion(Result { try startUnlocked(source: source, requestedLimitMs: requestedLimitMs, override: override) })
+        }
+    }
+
+    private func startUnlocked(source: String = "in_app", requestedLimitMs: Int64? = nil,
+                               override: CaptureOptions? = nil) throws -> [String: Any] {
         recoverOnce()
         guard info == nil && !stopInProgress else { throw CaptureError.alreadyRecording }
         guard let free = try library.root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity else {
@@ -431,14 +515,11 @@ public final class CaptureEngine {
         consecutiveStalls = 0; stallBackoffActive = false
         tapTimeLock.lock(); observedTapDeliveryCount = tapDeliveryCount; tapTimeLock.unlock()
         firstAudioAt = nil; captureStoppedAt = nil; lowBatteryReported = false
-        UIDevice.current.isBatteryMonitoringEnabled = true
+        refreshBatteryFromMain()
         noSignalMs = 0; zeroSince = nil
         lastDiskCheck = Date()
         let ticket = attempts.startSession(session.id)
-        limitTimer?.invalidate()
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.checkDurationLimit() }
-        RunLoop.main.add(timer, forMode: .common)
-        limitTimer = timer
+        scheduleLimitTimer()
         #if DEBUG
         if !debugTesting { CaptureNotifications.requestOnFirstRecording() }
         #else
@@ -447,7 +528,7 @@ public final class CaptureEngine {
         do { try activateGraph(ticket: ticket) }
         catch {
             if info?.id == session.id && intent == "recording" {
-                limitTimer?.invalidate(); limitTimer = nil
+                cancelLimitTimer()
                 try? library.delete(session.id)
                 info = nil; intent = "stopped"; attempts.stop()
                 resumeSttIfIdle()
@@ -455,8 +536,26 @@ public final class CaptureEngine {
             throw error
         }
         emitState()
-        if source != "in_app" { presentRecorder() }
-        return ["id": session.id, "startedAt": now, "maxDurationMs": limit]
+        if source != "in_app" { presentRecorderUnlocked() }
+        return ["id": session.id, "startedAt": now, "maxDurationMs": limit,
+                "options": ["transcriber": options.transcriber, "identifySpeakers": options.identifySpeakers,
+                            "uploadAudio": options.uploadAudio ?? false],
+                "input": currentInput as Any? ?? NSNull(),
+                "owner": session.owner as Any? ?? NSNull()]
+    }
+
+    private func scheduleLimitTimer() {
+        limitTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: engineQueue)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.5, leeway: .milliseconds(50))
+        timer.setEventHandler { [weak self] in self?.checkDurationLimit() }
+        timer.resume()
+        limitTimer = timer
+    }
+
+    private func cancelLimitTimer() {
+        limitTimer?.cancel()
+        limitTimer = nil
     }
 
     private func activateGraph(ticket: CaptureAttemptGate.Ticket) throws {
@@ -491,11 +590,17 @@ public final class CaptureEngine {
             try debugHardwareAcquisition?()
             #endif
             _ = try inputRouter.list()
-            try audioSession.setPrefersNoInterruptionsFromSystemAlerts(true)
-            try audioSession.setPrefersInterruptionOnRouteDisconnect(false)
+            do { try audioSession.setPrefersNoInterruptionsFromSystemAlerts(true) }
+            catch { log.error("Audio session prefersNoInterruptionsFromSystemAlerts failed: \(String(describing: error), privacy: .public)") }
+            do { try audioSession.setPrefersInterruptionOnRouteDisconnect(false) }
+            catch { log.error("Audio session prefersInterruptionOnRouteDisconnect failed: \(String(describing: error), privacy: .public)") }
             try audioSession.setActive(true)
             graphActive = true
-            try inputRouter.apply()
+            do { try inputRouter.apply() }
+            catch {
+                log.error("Audio session preferred input apply failed, using automatic route: \(String(describing: error), privacy: .public)")
+                try? audioSession.setPreferredInput(nil)
+            }
         }
         let engine: AVAudioEngine?
         let format: AVAudioFormat
@@ -567,19 +672,19 @@ public final class CaptureEngine {
         debugSegmentOpenCount += 1
         #endif
         writer.onLevel = { [weak self] level, peak in
-            DispatchQueue.main.async { self?.receiveLevel(level, peak: peak) }
+            self?.engineQueue.async { self?.receiveLevel(level, peak: peak) }
         }
         writer.onFrames = { [weak self] audioMs in
-            DispatchQueue.main.async { self?.receiveFrames(audioMs) }
+            self?.engineQueue.async { self?.receiveFrames(audioMs) }
         }
         writer.onFailure = { [weak self] error in
-            DispatchQueue.main.async { self?.writerFailed(error) }
+            self?.engineQueue.async { self?.writerFailed(error) }
         }
         writer.onStall = { [weak self] active, dropped in
-            DispatchQueue.main.async { self?.writerStallChanged(active, droppedFrames: dropped) }
+            self?.engineQueue.async { self?.writerStallChanged(active, droppedFrames: dropped) }
         }
         writer.onStale = { [weak self] frames in
-            DispatchQueue.main.async { self?.log.error("Stale tap frames rejected: \(frames)") }
+            self?.engineQueue.async { self?.log.error("Stale tap frames rejected: \(frames)") }
         }
         writer.setGeneration(generation)
         tapTimeLock.lock(); lastTapEndSample = nil; lastTapAt = retryNow; tapTimeLock.unlock()
@@ -588,6 +693,7 @@ public final class CaptureEngine {
             self?.tapCallbacks.enter()
             defer { self?.tapCallbacks.leave() }
             var delivered = true
+            var firstAt: Int64?
             self?.tapTimeLock.lock()
             #if DEBUG
             if self?.debugSuppressTapDelivery == true { delivered = false }
@@ -596,12 +702,8 @@ public final class CaptureEngine {
                 if delivered {
                     if self.firstAudioAt == nil, buffer.frameLength > 0 {
                         let at = self.wallClock.nowMilliseconds()
-                        do {
-                            try self.library.appendJournal(session.id, ["e": "first_audio", "t": at, "a": Int64(0)])
-                            self.firstAudioAt = at
-                        } catch {
-                            DispatchQueue.main.async { self.writerFailed(error) }
-                        }
+                        self.firstAudioAt = at
+                        firstAt = at
                     }
                     self.lastTapAt = self.retryNow
                     self.tapDeliveryCount &+= 1
@@ -611,7 +713,7 @@ public final class CaptureEngine {
                 }
             }
             self?.tapTimeLock.unlock()
-            if delivered { writer.enqueue(buffer, generation: attemptGeneration) }
+            if delivered { writer.enqueue(buffer, generation: attemptGeneration, firstAudioAt: firstAt) }
         }
         if let engine {
             engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: tapHandler)
@@ -701,7 +803,7 @@ public final class CaptureEngine {
             do { try library.appendJournal(id, ["e": "capture_stopped", "t": stoppedAt, "a": audioMs]) }
             catch {
                 log.error("Capture-stop journal failed: \(String(describing: error), privacy: .public)")
-                DispatchQueue.main.async { [self] in
+                self.engineQueue.async { [self] in
                     emit("writeFailure", ["id": id, "error": String(describing: error)], retained: true)
                 }
             }
@@ -743,10 +845,12 @@ public final class CaptureEngine {
 
     private func checkDurationLimit() {
         guard !stopInProgress else { return }
-        if let session = info, intent == "recording", !lowBatteryReported,
-           UIDevice.current.batteryState == .unplugged {
-            let level = UIDevice.current.batteryLevel
-            if level >= 0, level <= 0.05 {
+        if let session = info, intent == "recording", !lowBatteryReported {
+            batteryLock.lock()
+            let unplugged = batteryUnplugged
+            let level = batteryLevel
+            batteryLock.unlock()
+            if unplugged, level >= 0, level <= 0.05 {
                 let percent = Int((level * 100).rounded())
                 do {
                     try library.appendJournal(session.id, ["e": "low_battery", "t": wallClock.nowMilliseconds(),
@@ -758,13 +862,20 @@ public final class CaptureEngine {
                 }
             }
         }
-        if let session = info, intent == "recording",
-           (status()["elapsedMs"] as? Int64 ?? 0) >= session.maxDurationMs {
-            stop(reason: "max_duration") { [weak self] result in
-                self?.emitAutoStopped(id: session.id, reason: "max_duration", result: result,
-                                      maxDurationMs: session.maxDurationMs)
+        if let session = info, intent == "recording" {
+            let elapsed = CaptureTiming.elapsedMilliseconds(startedAt: session.startedAt,
+                                                            closedPaused: pausedMs,
+                                                            pausedSince: pausedSince,
+                                                            now: wallClock.nowMilliseconds())
+            if elapsed >= session.maxDurationMs {
+                stopUnlocked(reason: "max_duration") { [weak self] result in
+                    self?.engineQueue.async {
+                        self?.emitAutoStopped(id: session.id, reason: "max_duration", result: result,
+                                              maxDurationMs: session.maxDurationMs)
+                    }
+                }
+                return
             }
-            return
         }
         if info != nil, intent == "recording", availability == "available" {
             tapTimeLock.lock()
@@ -796,8 +907,10 @@ public final class CaptureEngine {
                     throw CaptureError.io("read available storage")
                 }
                 if free < 100 * 1024 * 1024, let id = info?.id {
-                    stop(reason: "disk_full") { [weak self] result in
-                        self?.emitAutoStopped(id: id, reason: "disk_full", result: result)
+                    stopUnlocked(reason: "disk_full") { [weak self] result in
+                        self?.engineQueue.async {
+                            self?.emitAutoStopped(id: id, reason: "disk_full", result: result)
+                        }
                     }
                 }
             } catch { log.error("Disk capacity check failed: \(String(describing: error), privacy: .public)") }
@@ -808,8 +921,10 @@ public final class CaptureEngine {
         guard !stopInProgress, let id = info?.id, intent == "recording" else { return }
         log.error("Writer failed: \(String(describing: error), privacy: .public)")
         emit("writeFailure", ["id": id, "error": String(describing: error)], retained: true)
-        stop(reason: "write_failed") { [weak self] result in
-            self?.emitAutoStopped(id: id, reason: "write_failed", result: result)
+        stopUnlocked(reason: "write_failed") { [weak self] result in
+            self?.engineQueue.async {
+                self?.emitAutoStopped(id: id, reason: "write_failed", result: result)
+            }
         }
     }
 
@@ -821,6 +936,19 @@ public final class CaptureEngine {
     }
 
     public func pause() throws {
+        try onEngineQueue { try pauseUnlocked() }
+    }
+
+    public func pauseAsync(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        engineQueue.async { [self] in
+            completion(Result {
+                try pauseUnlocked()
+                return statusUnlocked()
+            })
+        }
+    }
+
+    private func pauseUnlocked() throws {
         guard !stopInProgress else { throw CaptureError.notRecording }
         guard let session = info else { throw CaptureError.notRecording }
         if intent == "paused" { return }
@@ -860,12 +988,25 @@ public final class CaptureEngine {
     }
 
     public func resume() throws {
-        guard !stopInProgress else { throw CaptureError.notRecording }
-        try attemptResume(automatic: false)
+        try onEngineQueue { try resumeUnlocked() }
     }
 
-    private func attemptResume(automatic: Bool, allowedBackgroundIntent: Bool = false,
-                               retryOnFailure: Bool = true) throws {
+    public func resumeAsync(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        engineQueue.async { [self] in
+            completion(Result {
+                try resumeUnlocked()
+                return statusUnlocked()
+            })
+        }
+    }
+
+    private func resumeUnlocked() throws {
+        guard !stopInProgress else { throw CaptureError.notRecording }
+        try attemptResumeUnlocked(automatic: false)
+    }
+
+    private func attemptResumeUnlocked(automatic: Bool, allowedBackgroundIntent: Bool = false,
+                                       retryOnFailure: Bool = true) throws {
         guard !stopInProgress else { throw CaptureError.notRecording }
         guard let session = info else { throw CaptureError.notRecording }
         guard intent == "paused" || availability != "available" else { return }
@@ -923,13 +1064,31 @@ public final class CaptureEngine {
     }
 
     public func interruptionBegan() {
-        guard !stopInProgress else { return }
-        suspendForInterruption("interruption", notify: true)
+        onEngineQueue {
+            guard !stopInProgress else { return }
+            suspendForInterruption("interruption", notify: true)
+        }
+    }
+
+    public func interruptionBeganAsync() {
+        engineQueue.async { [self] in
+            guard !stopInProgress else { return }
+            suspendForInterruption("interruption", notify: true)
+        }
     }
 
     public func appWasSuspended() {
-        guard !stopInProgress else { return }
-        suspendForInterruption("app_suspended", notify: false)
+        onEngineQueue {
+            guard !stopInProgress else { return }
+            suspendForInterruption("app_suspended", notify: false)
+        }
+    }
+
+    public func appWasSuspendedAsync() {
+        engineQueue.async { [self] in
+            guard !stopInProgress else { return }
+            suspendForInterruption("app_suspended", notify: false)
+        }
     }
 
     private static func failureReason(_ error: Error) -> String {
@@ -982,9 +1141,17 @@ public final class CaptureEngine {
     }
 
     public func interruptionEnded() {
+        onEngineQueue { interruptionEndedUnlocked() }
+    }
+
+    public func interruptionEndedAsync() {
+        engineQueue.async { [self] in interruptionEndedUnlocked() }
+    }
+
+    private func interruptionEndedUnlocked() {
         guard !stopInProgress else { return }
         guard info != nil, intent == "recording", availability == "interrupted" else { return }
-        do { try attemptResume(automatic: true) }
+        do { try attemptResumeUnlocked(automatic: true) }
         catch { log.error("Interruption restart failed: \(String(describing: error), privacy: .public)") }
     }
 
@@ -994,17 +1161,21 @@ public final class CaptureEngine {
             let reason = stallBackoffActive ? "stalled" : "resume_blocked"
             cancelRetry(); markBlocked(reason); return
         }
-        retryTimer?.invalidate()
-        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
-            try? self?.attemptResume(automatic: true)
+        retryTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: engineQueue)
+        timer.schedule(deadline: .now() + delay, leeway: .milliseconds(50))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.retryTimer?.cancel(); self.retryTimer = nil
+            try? self.attemptResumeUnlocked(automatic: true)
         }
-        RunLoop.main.add(timer, forMode: .common)
+        timer.resume()
         retryTimer = timer
         emitState()
     }
 
     private func cancelRetry(resetBackoff: Bool = true) {
-        retryTimer?.invalidate(); retryTimer = nil
+        retryTimer?.cancel(); retryTimer = nil
         if resetBackoff { backoff.reset() }
     }
 
@@ -1054,11 +1225,13 @@ public final class CaptureEngine {
     }
 
     public func resumeFromNotification(id: String, epoch: Int) {
-        guard !stopInProgress else { return }
-        guard attempts.accepts(.init(id: id, epoch: epoch)) else { return }
-        presentRecorder()
-        // Notification taps open the app; input acquisition waits for foreground delivery.
-        if isForeground { try? attemptResume(automatic: false) }
+        onEngineQueue {
+            guard !stopInProgress else { return }
+            guard attempts.accepts(.init(id: id, epoch: epoch)) else { return }
+            presentRecorderUnlocked()
+            // Notification taps open the app; input acquisition waits for foreground delivery.
+            if isForeground { try? attemptResumeUnlocked(automatic: false) }
+        }
     }
 
     private func openOmittedSpan(_ why: String) {
@@ -1093,6 +1266,14 @@ public final class CaptureEngine {
     }
 
     public func inputMuteChanged(_ muted: Bool) {
+        onEngineQueue { inputMuteChangedUnlocked(muted) }
+    }
+
+    public func inputMuteChangedAsync(_ muted: Bool) {
+        engineQueue.async { [self] in inputMuteChangedUnlocked(muted) }
+    }
+
+    private func inputMuteChangedUnlocked(_ muted: Bool) {
         guard !stopInProgress else { return }
         guard let session = info, intent == "recording" else { return }
         if muted {
@@ -1115,22 +1296,34 @@ public final class CaptureEngine {
 
     public func stop(reason stopReason: String = "user",
                      completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        onEngineQueue { stopUnlocked(reason: stopReason, completion: completion) }
+    }
+
+    public func stopAsync(reason stopReason: String = "user",
+                          completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        engineQueue.async { [self] in
+            stopUnlocked(reason: stopReason, completion: completion)
+        }
+    }
+
+    private func stopUnlocked(reason stopReason: String = "user",
+                              completion: @escaping (Result<[String: Any], Error>) -> Void) {
         let signpost = stopSignposter.beginInterval("Stop Main Handoff")
         defer { stopSignposter.endInterval("Stop Main Handoff", signpost) }
-        guard !stopInProgress else { completion(.failure(CaptureError.notRecording)); return }
-        guard let session = info else { completion(.failure(CaptureError.notRecording)); return }
+        guard !stopInProgress else { DispatchQueue.main.async { completion(.failure(CaptureError.notRecording)) }; return }
+        guard let session = info else { DispatchQueue.main.async { completion(.failure(CaptureError.notRecording)) }; return }
         stopInProgress = true
         guard stopInput() else {
             // The input may still be running. Keep the tap and live session intact for Retry Stop.
             stopInProgress = false
-            completion(.failure(CaptureError.io("stop capture input")))
+            DispatchQueue.main.async { completion(.failure(CaptureError.io("stop capture input"))) }
             return
         }
         let stoppedAt = wallClock.nowMilliseconds()
         let releaseSession = usesHardwareSession
         deactivateGraph(tapRemoved: true, deactivateSession: false)
         clearResumeNotification(); attempts.stop(); cancelRetry()
-        limitTimer?.invalidate(); limitTimer = nil
+        cancelLimitTimer()
         let backgroundTask = FinishBackgroundTask()
         backgroundTask.begin()
         let finishingWriter = writer
@@ -1152,7 +1345,7 @@ public final class CaptureEngine {
                     deactivated = false
                 }
             } else { deactivated = false }
-            DispatchQueue.main.async {
+            self.engineQueue.async {
                 if deactivated { self.graphActive = false }
                 switch result {
                 case .success(let final):
@@ -1186,12 +1379,12 @@ public final class CaptureEngine {
             do { try recoverSession(id) }
             catch {
                 log.error("Write-failure recovery failed: \(String(describing: error), privacy: .public)")
-                DispatchQueue.main.async {
+                self.engineQueue.async {
                     self.emit("recoveryFailed", ["id": id, "reason": String(describing: error)], retained: true)
                 }
             }
         }
-        completion(.failure(error))
+        DispatchQueue.main.async { completion(.failure(error)) }
     }
 
     private func finishStop(session: SessionInfo, stopReason: String, stoppedAt: Int64,
@@ -1255,25 +1448,25 @@ public final class CaptureEngine {
                         log.notice("\(kind, privacy: .public) count=\(metric.count) meanMs=\(metric.meanMs) maxMs=\(metric.maxMs)")
                     }
                 }
-                DispatchQueue.main.async {
+                self.engineQueue.async {
                     self.emit("committed", committed, retained: true)
                     self.pendingStopFinalizations -= 1
                     self.resumeSttIfIdle()
                     self.emitFinalized(session.id)
-                    completion(.success(committed))
+                    DispatchQueue.main.async { completion(.success(committed)) }
                 }
             } catch {
                 library.endLiveCapture(session.id)
                 log.error("finalize stage=failed id=\(session.id, privacy: .public) error=\(String(describing: error), privacy: .public)")
-                DispatchQueue.main.async {
+                self.engineQueue.async {
                     self.pendingStopFinalizations -= 1
                     self.resumeSttIfIdle()
                     self.emitFinalized(session.id)
-                    completion(.failure(error))
                     if let captureError = error as? CaptureError,
                        case .finalizationTimedOut = captureError {
                         self.retryTimedOutSession(session.id)
                     }
+                    DispatchQueue.main.async { completion(.failure(error)) }
                 }
             }
         }
@@ -1327,13 +1520,23 @@ public final class CaptureEngine {
                 retryTimedOutSession(id, afterFailures: failures + 1)
                 return
             }
-            DispatchQueue.main.async {
+            self.engineQueue.async {
                 self.emit("recoveryFailed", ["id": id, "reason": String(describing: error)], retained: true)
             }
         }
     }
 
     public func discard() throws -> String? {
+        try onEngineQueue { try discardUnlocked() }
+    }
+
+    public func discardAsync(completion: @escaping (Result<String?, Error>) -> Void) {
+        engineQueue.async { [self] in
+            completion(Result { try discardUnlocked() })
+        }
+    }
+
+    private func discardUnlocked() throws -> String? {
         guard !stopInProgress else { throw CaptureError.notRecording }
         guard let session = info else { return nil }
         clearResumeNotification(); attempts.stop(); cancelRetry()
@@ -1343,12 +1546,24 @@ public final class CaptureEngine {
         _ = try? writer?.finish(at: wallClock.nowMilliseconds())
         writer = nil; info = nil; intent = "stopped"; reason = "user"
         resumeSttIfIdle()
-        limitTimer?.invalidate(); limitTimer = nil
+        cancelLimitTimer()
         emitState()
         return session.id
     }
 
     public func setRecordingOptions(_ changed: CaptureOptions) throws {
+        try onEngineQueue { try setRecordingOptionsUnlocked(changed) }
+    }
+
+    public func setRecordingOptionsAsync(_ make: @escaping ([String: Any]) -> CaptureOptions,
+                                         completion: @escaping (Result<Void, Error>) -> Void) {
+        engineQueue.async { [self] in
+            let current = statusUnlocked()["options"] as? [String: Any] ?? [:]
+            completion(Result { try setRecordingOptionsUnlocked(make(current)) })
+        }
+    }
+
+    private func setRecordingOptionsUnlocked(_ changed: CaptureOptions) throws {
         guard !stopInProgress else { throw CaptureError.notRecording }
         guard let session = info else { throw CaptureError.notRecording }
         var actual = changed
@@ -1362,6 +1577,16 @@ public final class CaptureEngine {
     }
 
     public func status() -> [String: Any] {
+        onEngineQueue { statusUnlocked() }
+    }
+
+    public func statusAsync(completion: @escaping ([String: Any]) -> Void) {
+        engineQueue.async { [self] in
+            completion(statusUnlocked())
+        }
+    }
+
+    private func statusUnlocked() -> [String: Any] {
         let state: String = intent == "stopped" ? "idle" : intent == "paused" ? "paused" :
             availability == "interrupted" ? "interrupted" : availability == "blocked" ? "needs_user" :
             openSpan?.kind == "silenced" ? "silenced" : "recording"
@@ -1384,6 +1609,16 @@ public final class CaptureEngine {
     }
 
     public func listInputs() throws -> [String: Any] {
+        try onEngineQueue { try listInputsUnlocked() }
+    }
+
+    public func listInputsAsync(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        engineQueue.async { [self] in
+            completion(Result { try listInputsUnlocked() })
+        }
+    }
+
+    private func listInputsUnlocked() throws -> [String: Any] {
         #if DEBUG && targetEnvironment(simulator)
         // The synthetic source is the only input, so the menu checks the one actually in use.
         let mode = try simulatorInputMode()
@@ -1397,6 +1632,16 @@ public final class CaptureEngine {
     }
 
     public func selectInput(_ id: String?) throws {
+        try onEngineQueue { try selectInputUnlocked(id) }
+    }
+
+    public func selectInputAsync(_ id: String?, completion: @escaping (Result<Void, Error>) -> Void) {
+        engineQueue.async { [self] in
+            completion(Result { try selectInputUnlocked(id) })
+        }
+    }
+
+    private func selectInputUnlocked(_ id: String?) throws {
         guard !stopInProgress else { throw CaptureError.notRecording }
         #if DEBUG && targetEnvironment(simulator)
         let mode = try simulatorInputMode()
@@ -1414,9 +1659,17 @@ public final class CaptureEngine {
     }
 
     public func routeChanged() {
+        onEngineQueue { routeChangedUnlocked() }
+    }
+
+    public func routeChangedAsync() {
+        engineQueue.async { [self] in routeChangedUnlocked() }
+    }
+
+    private func routeChangedUnlocked() {
         guard !stopInProgress else { return }
         defer {
-            do { emit("inputs", try listInputs()) }
+            do { emit("inputs", try listInputsUnlocked()) }
             catch { log.error("Could not publish inputs after route change (inputs_unavailable): \(String(describing: error), privacy: .public)") }
         }
         guard info != nil else { return }
@@ -1438,6 +1691,14 @@ public final class CaptureEngine {
     }
 
     public func engineConfigurationChanged(_ engine: AVAudioEngine?) {
+        onEngineQueue { engineConfigurationChangedUnlocked(engine) }
+    }
+
+    public func engineConfigurationChangedAsync(_ engine: AVAudioEngine?) {
+        engineQueue.async { [self] in engineConfigurationChangedUnlocked(engine) }
+    }
+
+    private func engineConfigurationChangedUnlocked(_ engine: AVAudioEngine?) {
         guard !stopInProgress else { return }
         guard engine != nil, engine === audioEngine else { return }
         if intent == "recording", availability == "available" { rebuildForRoute("route_change") }
@@ -1445,12 +1706,22 @@ public final class CaptureEngine {
 
     #if DEBUG
     func debugConfigurationRebuild() {
-        guard !stopInProgress else { return }
-        if intent == "recording", availability == "available" { rebuildForRoute("route_change") }
+        onEngineQueue {
+            guard !stopInProgress else { return }
+            if intent == "recording", availability == "available" { rebuildForRoute("route_change") }
+        }
     }
     #endif
 
     public func mediaServicesReset() {
+        onEngineQueue { mediaServicesResetUnlocked() }
+    }
+
+    public func mediaServicesResetAsync() {
+        engineQueue.async { [self] in mediaServicesResetUnlocked() }
+    }
+
+    private func mediaServicesResetUnlocked() {
         guard !stopInProgress else { return }
         guard info != nil else { return }
         if intent == "paused" { return }
@@ -1464,13 +1735,17 @@ public final class CaptureEngine {
     @discardableResult private func rebuildForRoute(_ cause: String) -> Bool {
         suspendForInterruption(cause, notify: false)
         guard availability == "interrupted" else { return false }
-        do { try attemptResume(automatic: true) }
+        do { try attemptResumeUnlocked(automatic: true) }
         catch { log.error("Route restart failed: \(String(describing: error), privacy: .public)") }
         return availability == "available"
     }
 
     /// Deterministic simulator probe of the same generation/epoch gate used at attach and on tap.
     public func simulate(_ scenario: String) -> [String: Any] {
+        onEngineQueue { simulateUnlocked(scenario) }
+    }
+
+    private func simulateUnlocked(_ scenario: String) -> [String: Any] {
         guard scenario == "transitions" else { return ["error": "unknown_scenario"] }
         var gate = CaptureAttemptGate()
         let id = UUID().uuidString
@@ -1565,7 +1840,7 @@ public final class CaptureEngine {
     }
 
     private func emitState() {
-        let state = status().merging(["at": wallClock.nowMilliseconds()]) { _, newer in newer }
+        let state = statusUnlocked().merging(["at": wallClock.nowMilliseconds()]) { _, newer in newer }
         emit("micState", state, retained: true)
         micStateChanged?(state)
     }
@@ -1651,7 +1926,7 @@ public final class CaptureEngine {
                                        config: muxConfig)
         }
         try library.clearRecoveryFailure(id)
-        DispatchQueue.main.async { [weak self] in
+        engineQueue.async { [weak self] in
             guard let self else { return }
             #if DEBUG
             if !self.debugTesting {
@@ -1685,7 +1960,7 @@ public final class CaptureEngine {
                                                           uploadAudio: choice["uploadAudio"] as? Bool),
                                   startedAt: startedAt)
         let lastSegment = events.compactMap { $0["e"] as? String == "segment" ? $0["index"] as? Int : nil }.last ?? 0
-        try DispatchQueue.main.sync {
+        try onEngineQueue {
             guard info == nil else {
                 // A cold quick action may start a new capture before the launch sweep arrives.
                 // Surface the parked recording in this pass so it is not silently skipped.
@@ -1705,7 +1980,7 @@ public final class CaptureEngine {
             transitions = next
             _ = attempts.startSession(id); attempts.pause()
             captureSessionStarted?()
-            emitState(); presentRecorder()
+            emitState(); presentRecorderUnlocked()
         }
     }
 
@@ -1754,7 +2029,7 @@ public final class CaptureEngine {
                 }
             } catch {
                 log.error("Legacy import failed for \(id, privacy: .public): \(String(describing: error), privacy: .public)")
-                DispatchQueue.main.async { [weak self] in
+                self.engineQueue.async { [weak self] in
                     self?.emit("recoveryFailed", ["id": id, "reason": String(describing: error)], retained: true)
                 }
             }
@@ -1765,38 +2040,50 @@ public final class CaptureEngine {
 public enum ExoCaptureBootstrap {
     public static func start() {
         CaptureEngine.shared.recoverOnce()
+        if Thread.isMainThread {
+            let active = MainActor.assumeIsolated { UIApplication.shared.applicationState == .active }
+            CaptureEngine.shared.setAppActiveAsync(active)
+        }
         let center = NotificationCenter.default
-        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             if kind == .began {
                 let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
                 if reason == AVAudioSession.InterruptionReason.appWasSuspended.rawValue {
-                    CaptureEngine.shared.appWasSuspended()
-                } else { CaptureEngine.shared.interruptionBegan() }
+                    CaptureEngine.shared.appWasSuspendedAsync()
+                } else { CaptureEngine.shared.interruptionBeganAsync() }
             }
-            else { CaptureEngine.shared.interruptionEnded() }
+            else { CaptureEngine.shared.interruptionEndedAsync() }
         }
-        center.addObserver(forName: AVAudioApplication.inputMuteStateChangeNotification, object: nil, queue: .main) { _ in
-            CaptureEngine.shared.inputMuteChanged(AVAudioApplication.shared.isInputMuted)
+        center.addObserver(forName: AVAudioApplication.inputMuteStateChangeNotification, object: nil, queue: nil) { _ in
+            CaptureEngine.shared.inputMuteChangedAsync(AVAudioApplication.shared.isInputMuted)
         }
-        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { note in
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { note in
             guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
                   reason != .categoryChange else { return }
-            CaptureEngine.shared.routeChanged()
+            CaptureEngine.shared.routeChangedAsync()
         }
-        center.addObserver(forName: Notification.Name("AVAudioEngineConfigurationChangeNotification"), object: nil, queue: .main) { note in
-            CaptureEngine.shared.engineConfigurationChanged(note.object as? AVAudioEngine)
+        center.addObserver(forName: Notification.Name("AVAudioEngineConfigurationChangeNotification"), object: nil, queue: nil) { note in
+            CaptureEngine.shared.engineConfigurationChangedAsync(note.object as? AVAudioEngine)
         }
-        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
-            CaptureEngine.shared.mediaServicesReset()
+        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil) { _ in
+            CaptureEngine.shared.mediaServicesResetAsync()
         }
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            CaptureEngine.shared.setAppActive(true)
+            CaptureEngine.shared.setAppActiveAsync(true)
         }
         center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
-            CaptureEngine.shared.setAppActive(false)
+            CaptureEngine.shared.setAppActiveAsync(false)
         }
+        let syncBattery: (Notification) -> Void = { _ in
+            CaptureEngine.shared.updateBatterySnapshot(
+                unplugged: UIDevice.current.batteryState == .unplugged,
+                level: UIDevice.current.batteryLevel
+            )
+        }
+        center.addObserver(forName: UIDevice.batteryLevelDidChangeNotification, object: nil, queue: .main, using: syncBattery)
+        center.addObserver(forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main, using: syncBattery)
     }
 }

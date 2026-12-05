@@ -122,6 +122,7 @@ type WakeKind = "completed" | "observed";
  * (a full queue, a stopping worker): a webhook must answer retryably so ptx delivers it again.
  */
 export type WakeResult = "queued" | "ignored" | "dropped";
+interface Grant { envelope: string; verified: VerifiedTranscriptWriter }
 // Origin attribution lives only on the volatile wake queue, never in delivery/recovery state.
 type Item = { address: string; id: string; kind?: WakeKind; requestId?: string };
 type SweepAction = Item | { kind: "intent" };
@@ -396,6 +397,24 @@ export class TranscriptDeliveryWorker {
     this.changed(address, state);
     if (code === "schema_missing") console.info(`[transcript-delivery] op=deliver result=schema_missing id=${id}`);
   }
+  /**
+   * No usable grant: the meetings stay undelivered and say why (`grant_missing`). The browser re-mints the grant on its next
+   * load or focus, and the next sweep or wake delivers; `nextAt` 0 keeps the marker from holding a meeting back once a grant
+   * is back. A real retry still waiting out its backoff keeps its own code.
+   */
+  private markGrantMissing(address: string, state: DeliveryState, ids: Iterable<string>): void {
+    const now = Date.now();
+    let marked = 0;
+    for (const id of ids) {
+      const entry = state.retry[id];
+      if (state.done[id] || entry?.code === "grant_missing" || (entry && entry.nextAt > now)) continue;
+      state.retry[id] = { attempts: entry?.attempts ?? 0, code: "grant_missing", nextAt: 0 };
+      marked++;
+    }
+    if (!marked) return;
+    this.changed(address, state);
+    console.info(`[transcript-delivery] op=deliver result=grant_missing count=${marked}`);
+  }
   private errorCode(error: unknown): string {
     const status = this.status(error);
     if (status === 402) return "storage_quota";
@@ -428,7 +447,8 @@ export class TranscriptDeliveryWorker {
     return ids.filter((id) => !Object.hasOwn(shared, id));
   }
 
-  private async grant(address: string): Promise<{ envelope: string; verified: VerifiedTranscriptWriter } | null> {
+  /** The grant, or whether its absence is a lapse (none held, or it expired) that a renewed browser session repairs. */
+  private async lookupGrant(address: string): Promise<{ grant: Grant } | { lapsed: boolean }> {
     const cached = this.grants.get(address);
     let envelope = cached && cached.until > Date.now() ? cached.envelope : undefined;
     if (envelope === undefined) {
@@ -437,16 +457,17 @@ export class TranscriptDeliveryWorker {
       this.grants.set(address, { envelope, until: Date.now() + 60_000 });
       if (this.grants.size > 10_000) this.grants.delete(this.grants.keys().next().value!);
     }
-    if (!envelope) return null;
+    if (!envelope) return { lapsed: true };
     const result = await parseStoredGrant(address, envelope, {
       backendDid: this.options.backendDid, configuredHost: this.options.configuredHost,
     }, { computeDelegationCid: this.options.node.computeDelegationCid.bind(this.options.node) });
     if (!result.ok || result.verified.ownerAddress !== address ||
       result.verified.spaceId !== makePkhSpaceId(address, result.verified.chainId, "applications")) {
       await this.removeGrant(address, envelope);
-      return null;
+      // An ended session or grant is the user's to renew (`grant_missing`); a grant that is not theirs or not valid is not.
+      return { lapsed: !result.ok && (result.code === "expired" || result.code === "session_expired") };
     }
-    return { envelope, verified: result.verified };
+    return { grant: { envelope, verified: result.verified } };
   }
   /**
    * Delivery was turned off for this address (flag off, or narrowed out of the cohort): its stored
@@ -511,8 +532,13 @@ export class TranscriptDeliveryWorker {
       if (kind !== "completed" && (state.retry[id]?.nextAt ?? 0) > now) return false;
       if (!kind && ((state.watch[id]?.nextAt ?? 0) > now || (this.nextCheckAt.get(throttleKey) ?? 0) > now)) return false;
     }
-    const grant = await this.grant(address);
-    if (!grant) return false;
+    const found = await this.lookupGrant(address);
+    if (!("grant" in found)) {
+      if (found.lapsed) this.markGrantMissing(address, state, [id]);
+      return false;
+    }
+    const grant = found.grant;
+    if (state.retry[id]?.code === "grant_missing") { delete state.retry[id]; this.changed(address, state); }
     if (throttledUntil > now) return false;
     this.lastUpstream.delete(throttleKey);
     this.lastUpstream.set(throttleKey, now);
@@ -695,10 +721,14 @@ export class TranscriptDeliveryWorker {
         (this.nextCheckAt.get(`${address}:${id}`) ?? 0) > now)) continue;
       if ((this.lastUpstream.get(`${address}:${id}`) ?? -Infinity) + 60_000 > now) continue;
       // An address with no verified grant is skipped without contacting ptx.
-      let granted: boolean;
-      try { granted = !!await this.coordinator.run(address, () => this.grant(address)); }
+      let found: { grant: Grant } | { lapsed: boolean };
+      try { found = await this.coordinator.run(address, () => this.lookupGrant(address)); }
       catch { this.skipUnreadable(cursor); continue; }
-      if (!granted) { this.advanceAddress(cursor); continue; }
+      if (!("grant" in found)) {
+        if (found.lapsed) this.markGrantMissing(address, state, ids);
+        this.advanceAddress(cursor);
+        continue;
+      }
       cursor.calls++;
       return { address, id };
     }

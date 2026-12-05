@@ -1,3 +1,4 @@
+import AVFoundation
 import CaptureCore
 import Foundation
 
@@ -17,6 +18,44 @@ public enum ShortcutStartOutcome: Equatable, Sendable {
     case started(id: String)
     /// A recording was already live (or stopping); the recorder is shown for it instead of starting another.
     case presentedExisting(id: String?)
+}
+
+/// Classifies shortcut start failures so background starts retry in the foreground for any recoverable
+/// audio/hardware refusal (including `.playAndRecord`'s `cannotStartPlaying` / `561015905`, `isBusy`,
+/// `AVAudioEngine` OSStatus errors, or zero-rate input formats) instead of failing with an opaque error.
+public enum ShortcutStartFailurePolicy {
+    public static let backgroundAudioRefusalCodes: Set<Int> = [
+        AVAudioSession.ErrorCode.cannotStartRecording.rawValue,
+        AVAudioSession.ErrorCode.cannotStartPlaying.rawValue,
+        AVAudioSession.ErrorCode.insufficientPriority.rawValue,
+        AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue,
+        AVAudioSession.ErrorCode.isBusy.rawValue,
+        AVAudioSession.ErrorCode.siriIsRecording.rawValue,
+    ]
+
+    public static func shouldRetryInForeground(_ error: Error) -> Bool {
+        if let captureError = error as? CaptureError {
+            switch captureError {
+            case .insufficientStorage, .alreadyRecording, .cancelled:
+                return false
+            default:
+                return true
+            }
+        }
+        return true
+    }
+
+    public static func isBackgroundAudioRefusal(_ error: Error) -> Bool {
+        backgroundAudioRefusalCodes.contains((error as NSError).code)
+    }
+
+    public static func shortDetail(for error: Error) -> String {
+        if let captureError = error as? CaptureError {
+            return captureError.code
+        }
+        let nsError = error as NSError
+        return "\(nsError.domain) \(nsError.code)"
+    }
 }
 
 extension CaptureEngine {

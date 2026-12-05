@@ -1,0 +1,226 @@
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { act } from "react";
+import { MotionGlobalConfig } from "motion/react";
+import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { linkify } from "@tinyboilerplate/core/feed/sitrep";
+import { installDom } from "@/test/dom";
+import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
+import { BriefMarkdown } from "./BriefMarkdown";
+import { CardConversation } from "./CardConversation";
+import { shownTitle } from "./cardTitle";
+import { HomeCardView } from "./FeedView";
+import { HomeFeedEntries } from "./HomeFeedEntries";
+import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
+import { PostPage } from "./PostPage";
+
+const ONE_TAP = `https://openkey.so/a/${"a".repeat(26)}`;
+
+let restore: (() => void) | undefined;
+let clock: FakeClock | undefined;
+const roots = new Set<Root>();
+const originalFetch = globalThis.fetch;
+
+class QuietObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() { return []; }
+}
+
+afterEach(async () => {
+  for (const root of roots) await act(async () => root.unmount());
+  roots.clear();
+  globalThis.fetch = originalFetch;
+  delete (globalThis as { matchMedia?: unknown }).matchMedia;
+  delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
+  MotionGlobalConfig.skipAnimations = false;
+  clock?.restore();
+  clock = undefined;
+  restore?.();
+  restore = undefined;
+  setSystemTime();
+});
+
+test("HomeCardView renders bullet lists, Markdown links, bare URLs and TinyCloud/tailnet hosts as clickable links while refusing unsafe or secret targets", () => {
+  const body = [
+    "- Do: Calls with Sam today. Briefs: [Veer](https://reports.synthetic-example.ts.net/brief-veer.html) · [cyber.Fund](https://reports.synthetic-example.ts.net/brief-cyberfund.html)",
+    "- Do: Put Drive at explorer.tinycloud.xyz and check https://en.wikipedia.org/wiki/Rust_(programming_language).",
+    `- Unsafe: [Run](javascript:alert(1)) and [Secret](${ONE_TAP}) stay unlinked.`,
+  ].join("\n");
+
+  const html = renderToStaticMarkup(
+    <HomeCardView
+      sample={false}
+      card={{
+        key: "brief-card",
+        at: "2026-12-03T06:56:00Z",
+        author: { name: "Nimbus" },
+        render: "thread",
+        title: "Brief, Thu 03 Dec",
+        lead: { text: body },
+        replies: [{ text: "Follow-up at [Drive](https://explorer.tinycloud.xyz/files) and protocol.tinycloud.xyz." }],
+      }}
+    />,
+  );
+
+  expect(html).toContain("<ul");
+  expect(html).toContain('href="https://reports.synthetic-example.ts.net/brief-veer.html"');
+  expect(html).toContain(">Veer</a>");
+  expect(html).toContain('href="https://reports.synthetic-example.ts.net/brief-cyberfund.html"');
+  expect(html).toContain(">cyber.Fund</a>");
+  expect(html).toContain('href="https://explorer.tinycloud.xyz"');
+  expect(html).toContain(">explorer.tinycloud.xyz</a>");
+  expect(html).toContain('href="https://en.wikipedia.org/wiki/Rust_(programming_language)"');
+  expect(html).toContain('href="https://explorer.tinycloud.xyz/files"');
+  expect(html).toContain('href="https://protocol.tinycloud.xyz"');
+  expect(html).not.toContain("javascript:");
+  expect(html).not.toContain(ONE_TAP);
+});
+
+test("sitrep linkify parses Markdown [label](url), balanced parens and TinyCloud/tailnet hosts without linking secrets", () => {
+  const parts = linkify(
+    `Read [Veer](https://reports.synthetic-example.ts.net/brief.html), [Docs](<https://protocol.tinycloud.xyz/spec(v2)>), explorer.tinycloud.xyz, and [Approve](${ONE_TAP}).`,
+  );
+  const links = parts.filter((part): part is Extract<typeof part, { href: string }> => "href" in part);
+  expect(links).toEqual([
+    { href: "https://reports.synthetic-example.ts.net/brief.html", label: "Veer", kind: "url" },
+    { href: "https://protocol.tinycloud.xyz/spec(v2)", label: "Docs", kind: "url" },
+    { href: "https://explorer.tinycloud.xyz/", label: "explorer.tinycloud.xyz", kind: "url" },
+  ]);
+  expect(linkify("Edited card.md and BriefSheet.tsx in v0.23.10.").some((part) => "href" in part)).toBe(false);
+});
+
+test("shownTitle unwraps Markdown [label](url) to its label while still scrubbing links or secrets inside the label", () => {
+  expect(shownTitle("Briefs: [Veer](https://example.com/veer) · [cyber.Fund](https://example.com/cf)")).toBe("Briefs: Veer · cyber.Fund");
+  expect(shownTitle(`Tap [https://example.com/secret](${ONE_TAP})`)).toBe("Tap [link]");
+});
+
+test("agent reply bubbles in CardConversation and BriefMarkdown turn inline links into clickable anchors", () => {
+  const chatHtml = renderToStaticMarkup(
+    <CardConversation
+      lines={[
+        { key: "agent:0", mine: false, who: "Nimbus", at: "2026-12-03T07:00:00Z", text: "Deployed at [Explorer](https://explorer.tinycloud.xyz) and tinycloud.one/chat." },
+      ]}
+      onSend={async () => true}
+    />,
+  );
+  expect(chatHtml).toContain('href="https://explorer.tinycloud.xyz"');
+  expect(chatHtml).toContain(">Explorer</a>");
+  expect(chatHtml).toContain('href="https://tinycloud.one/chat"');
+
+  const briefHtml = renderToStaticMarkup(
+    <BriefMarkdown markdown={"## Background\n\nReview [Teleport preview](https://explorer.tinycloud.xyz/review) before shipping."} />,
+  );
+  expect(briefHtml).toContain("<h3");
+  expect(briefHtml).toContain('href="https://explorer.tinycloud.xyz/review"');
+  expect(briefHtml).toContain(">Teleport preview</a>");
+  expect(PostPage).toBeDefined();
+});
+
+test("BriefSheet avoids WebKit sm:h-fit collapse, LinkSheet layers above z-50 dialogs, and DesktopCard yields Escape and focus when a top dialog is open", async () => {
+  const briefSource = readFileSync(new URL("./BriefSheet.tsx", import.meta.url), "utf8");
+  expect(briefSource).not.toContain("sm:h-fit");
+  expect(briefSource).toContain("sm:h-[min(88vh,calc(var(--tc-app-height,100dvh)-2rem))]");
+  expect(briefSource).toContain("sm:max-w-3xl");
+
+  const linkSheetSource = readFileSync(new URL("./LinkSheet.tsx", import.meta.url), "utf8");
+  expect(linkSheetSource).toContain('overlayClassName="z-[60]"');
+  expect(linkSheetSource).toContain("z-[60]");
+
+  restore = installDom();
+  clock = installFakeClock();
+  window.innerWidth = 1280;
+  globalThis.fetch = (async () => new Response(null, { status: 404 })) as typeof fetch;
+  globalThis.matchMedia = window.matchMedia.bind(window);
+  (globalThis as { history?: History }).history ??= window.history;
+  (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = QuietObserver;
+  MotionGlobalConfig.skipAnimations = true;
+
+  const card: HomeFeedEntry = {
+    source: {
+      sourceId: "agent-one",
+      agentDid: "did:key:isolated-test-agent",
+      label: "Nimbus",
+      output: { spaceId: "test-space", database: "xyz.tinycloud.tinychat/feed_output_testone" },
+      responses: { spaceId: "test-space", database: "xyz.tinycloud.tinychat/feed_responses_testone" },
+    },
+    state: {
+      card: {
+        cardId: "teleport-review",
+        revision: 1,
+        issuanceId: "issuance-teleport-1",
+        kind: "ask",
+        needsResponse: true,
+        title: "Ready to answer the Teleport review round?",
+        body: "Review [Teleport preview](https://explorer.tinycloud.xyz/review).",
+        urgency: 2,
+        createdAt: "2026-12-03T09:00:00Z",
+        choices: [{ id: "ship", label: "Ship it for review" }, { id: "wait", label: "Wait for now" }],
+        payload: {
+          summary: "Ready to answer the Teleport review round?",
+          brief: { title: "Ready to answer the Teleport review round?", markdown: "## Background\n\nFull details." },
+        },
+      },
+      response: null,
+      acknowledgement: null,
+      outcome: null,
+    },
+    view: { sourceId: "agent-one", cardId: "teleport-review", revision: 1, issuanceId: "issuance-teleport-1" },
+  };
+
+  const source: HomeFeedSource = {
+    load: async () => structuredClone({ entries: [card], historicalEntries: [], settings: { defaultSelector: "needs-action" as const } }),
+    async saveResponse(_target, response) { return { ...response, sequence: 1 }; },
+    async markSeen() {},
+    async snooze() {},
+    async setDefaultSelector() {},
+    subscribe() { return () => {}; },
+  };
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.add(root);
+  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={source} /></MemoryRouter>));
+  await act(async () => {});
+  await act(async () => {});
+
+  const rowBtn = host.querySelector<HTMLButtonElement>("li[data-card-key] button[aria-expanded]")!;
+  await act(async () => rowBtn.click());
+  await clock.advance(50);
+
+  const desktopDialog = document.querySelector<HTMLElement>("[role=dialog]")!;
+  expect(desktopDialog.getAttribute("aria-label")).toBe("Ready to answer the Teleport review round?");
+  expect(desktopDialog.querySelector('a[href="https://explorer.tinycloud.xyz/review"]')).not.toBeNull();
+
+  // Mount a top-level sheet dialog (representing BriefSheet / LinkSheet) outside DesktopCard and verify DesktopCard yields Escape and focus.
+  const topDialog = document.createElement("div");
+  topDialog.setAttribute("role", "dialog");
+  const topClose = document.createElement("button");
+  topClose.textContent = "Close brief";
+  topDialog.append(topClose);
+  document.body.append(topDialog);
+  topClose.focus();
+  expect(document.activeElement).toBe(topClose);
+
+  await act(async () => {
+    topClose.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await clock.advance(50);
+
+  // DesktopCard stays open while the top dialog was present.
+  expect(document.querySelectorAll("[role=dialog]")).toHaveLength(2);
+
+  // Once the top dialog closes, Escape closes DesktopCard as usual.
+  topDialog.remove();
+  const cardClose = document.querySelector<HTMLButtonElement>("[data-desktop-close]")!;
+  cardClose.focus();
+  await act(async () => {
+    cardClose.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await clock.advance(100);
+  expect(document.querySelectorAll("[role=dialog]")).toHaveLength(0);
+});

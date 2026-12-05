@@ -648,6 +648,17 @@ describe("voice-note recorder controller", () => {
     detach();
   });
 
+  test("Powerful keeps speaker detection on when PTX reports no diarization", async () => {
+    await fake.plugin.setCaptureDefaults({ accountDid: tcw.did, transitionGen: 1,
+      transcriber: "assemblyai", identifySpeakers: true });
+    const recorder = controller({ consented: true, diarization: false });
+    const detach = recorder.attach();
+    await tick();
+    await recorder.record();
+    expect((await fake.plugin.status()).options).toMatchObject({ transcriber: "assemblyai", identifySpeakers: true });
+    detach();
+  });
+
   test("signed-out capture locks other modes and Off does not revoke private-cloud consent", async () => {
     const signedOut = controller({ tcw: {} as TinyCloudWeb, consented: true });
     const detach = signedOut.attach();
@@ -3839,6 +3850,50 @@ describe("a recording stopped outside the app", () => {
     app.foreground();
     await settled(() => recorder.getState().outcome === "saved", "the note to land on coming forward");
     expect(saves).toEqual([recording.id]);
+    detach();
+  });
+
+  test("skips redundant status() bridge round-trips when native start, pause, and resume return options/status inline", async () => {
+    let statusCalls = 0;
+    const baseStart = plugin.start.bind(plugin);
+    const basePause = plugin.pause.bind(plugin);
+    const baseResume = plugin.resume.bind(plugin);
+    const baseStatus = plugin.status.bind(plugin);
+    plugin.status = async () => {
+      statusCalls += 1;
+      return baseStatus();
+    };
+    plugin.start = async (opts) => {
+      const started = await baseStart(opts);
+      const current = await baseStatus();
+      return { ...started, options: current.options, owner: current.owner ?? null, input: current.input ?? null };
+    };
+    plugin.pause = async () => {
+      await basePause();
+      return baseStatus();
+    };
+    plugin.resume = async () => {
+      await baseResume();
+      return baseStatus();
+    };
+
+    const recorder = controller();
+    const detach = recorder.attach();
+    await tick();
+    const afterAttach = statusCalls;
+
+    await recorder.record();
+    expect(recorder.getState().phase).toBe("recording");
+    expect(statusCalls).toBe(afterAttach);
+
+    await recorder.pause();
+    expect(recorder.getState().mic.state).toBe("paused");
+    expect(statusCalls).toBe(afterAttach);
+
+    await recorder.resume();
+    expect(recorder.getState().mic.state).toBe("recording");
+    expect(statusCalls).toBe(afterAttach);
+
     detach();
   });
 });

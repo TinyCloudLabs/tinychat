@@ -53,7 +53,7 @@ function memoryStorage(): Storage {
 
 const ACCOUNT = "did:pkh:eip155:1:0x00000000000000000000000000000000000000a1";
 const UPRIGHT: SizeClassState = { size: "compact", land: false };
-const WEB_ORDER = ["capture", "xyz.tinycloud.secrets", "xyz.tinycloud.opencredentials", "xyz.tinycloud.explorer", "xyz.tinycloud.account", "xyz.tinycloud.courier", "xyz.tinycloud.rocinante.ledger", "xyz.tinycloud.share"] as const;
+const WEB_ORDER = ["capture", "xyz.tinycloud.secrets", "xyz.tinycloud.opencredentials", "xyz.tinycloud.tinydrive", "xyz.tinycloud.account", "xyz.tinycloud.courier", "xyz.tinycloud.rocinante.ledger", "xyz.tinycloud.share"] as const;
 
 const ssr = (node: ReactNode, path: string, platform: AppPlatform = "web") =>
   renderToStaticMarkup(
@@ -105,14 +105,14 @@ describe("the Apps grid", () => {
 
   test("with Add an app on, ends with it, which no one can pin; each app tile has its own Pin, and in the phone app no tile leaves One", () => {
     const tiles = gridTiles(0, oneAppsFor("web", true));
-    const markup = ssr(<AppsGrid tiles={tiles} pins={["app:xyz.tinycloud.explorer"]} canPin onPin={noop} onUnpin={noop} addApp />, PATHS.apps);
+    const markup = ssr(<AppsGrid tiles={tiles} pins={["app:xyz.tinycloud.tinydrive"]} canPin onPin={noop} onUnpin={noop} addApp />, PATHS.apps);
     const anchors = links(markup, "<ul", "</ul>");
     expect(anchors).toHaveLength(tiles.length + 1);
     expect(anchors.map((tag) => attr(tag, "href"))).toEqual([...tiles.map((tile) => tile.path), PATHS.addApp]);
     expect(markup).toContain(ADD_APP_TITLE);
     for (const tag of anchors) expect(tag).not.toContain("target=");
     const pinButtons = [...markup.matchAll(/<button [^>]*aria-label="([^"]*)"/g)].map((match) => match[1]);
-    expect(pinButtons).toEqual(tiles.map((tile) => (tile.pin === "app:xyz.tinycloud.explorer" ? unpinApp(tile.name) : pinApp(tile.name))));
+    expect(pinButtons).toEqual(tiles.map((tile) => (tile.pin === "app:xyz.tinycloud.tinydrive" ? unpinApp(tile.name) : pinApp(tile.name))));
     expect(ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp />, PATHS.apps)).not.toContain("<button");
   });
 
@@ -127,7 +127,7 @@ describe("the Apps grid", () => {
     const apps = oneAppsFor("web", true);
     const tiles = gridTiles(0, apps, "https://tinycloud.one");
     const anchors = links(ssr(<AppsGrid tiles={tiles} pins={[]} canPin onPin={noop} onUnpin={noop} addApp={false} />, PATHS.apps), "<ul", "</ul>");
-    const framedHere: readonly string[] = ["xyz.tinycloud.explorer", "xyz.tinycloud.account", "xyz.tinycloud.courier", "xyz.tinycloud.rocinante.ledger"];
+    const framedHere: readonly string[] = ["xyz.tinycloud.tinydrive", "xyz.tinycloud.account", "xyz.tinycloud.courier", "xyz.tinycloud.rocinante.ledger"];
     apps.forEach((app, index) => {
       const tag = anchors[index]!;
       if (app.kind === "native" || framedHere.includes(app.id)) {
@@ -150,13 +150,19 @@ describe("the Apps grid", () => {
     expect(markup.split("lucide-arrow-up-right")).toHaveLength(4);
     // The phone app has no tabs: every tile opens its screen in One.
     expect(gridTiles(0, oneAppsFor("ios", true), null).every((tile) => tile.newTab === undefined)).toBe(true);
+    // On Mac desktop (tauri://localhost), every app not framed there opens directly from its tile, while Recording and Connectors stay inside One.
+    const tauriTiles = gridTiles(0, oneAppsFor("tauri", true), "tauri://localhost");
+    expect(tauriTiles.filter((tile) => tile.newTab === undefined).map((tile) => tile.pin)).toEqual(["capture", "connectors"]);
+    expect(tauriTiles.filter((tile) => tile.newTab !== undefined).map((tile) => tile.name)).toEqual(
+      oneAppsFor("tauri", true).filter((app) => app.kind !== "native").map((app) => app.name),
+    );
   });
 
   test("on a phone, pinned apps come first in grid order, then the rest in theirs", () => {
     const tiles = gridTiles(0, oneAppsFor("web", true));
-    const order = pinnedFirst(tiles, ["connectors", "app:xyz.tinycloud.explorer"]).map((tile) => tile.pin);
-    expect(order.slice(0, 2)).toEqual(["app:xyz.tinycloud.explorer", "connectors"]);
-    expect(order.slice(2)).toEqual(tiles.map((tile) => tile.pin).filter((pin) => pin !== "connectors" && pin !== "app:xyz.tinycloud.explorer"));
+    const order = pinnedFirst(tiles, ["connectors", "app:xyz.tinycloud.tinydrive"]).map((tile) => tile.pin);
+    expect(order.slice(0, 2)).toEqual(["app:xyz.tinycloud.tinydrive", "connectors"]);
+    expect(order.slice(2)).toEqual(tiles.map((tile) => tile.pin).filter((pin) => pin !== "connectors" && pin !== "app:xyz.tinycloud.tinydrive"));
     expect(pinnedFirst(tiles, []).map((tile) => tile.pin)).toEqual(tiles.map((tile) => tile.pin));
   });
 
@@ -264,6 +270,14 @@ describe("the open app's bar", () => {
     expect(markup).toContain(opensSeparatelyTitle(share.name, true));
     expect(markup).toContain(openSeparately(share.name, true));
   });
+
+  test("on Mac desktop it says opens in your browser / Open <Name> in browser instead of new tab", () => {
+    const share = oneAppsFor("tauri", true).find((app) => app.id === "xyz.tinycloud.share")!;
+    const markup = ssr(<OneAppScreen appId={share.id} tcw={null} accountDid={ACCOUNT} fallback={null} />, appRoute(share), "tauri");
+    expect(markup).toContain(opensSeparatelyTitle(share.name, false, true));
+    expect(markup).toContain(openSeparately(share.name, false, true));
+    expect(markup).not.toContain("in its own tab");
+  });
 });
 
 describe("mounted", () => {
@@ -287,9 +301,9 @@ describe("mounted", () => {
   };
 
   test("Pin in the bar, labelled Pin or Unpin, pins and unpins the app, says so, and survives a remount", async () => {
-    const bar = <AppBar name={APP_NAMES["xyz.tinycloud.explorer"]} glyph="explorer" accountDid={ACCOUNT} pin="app:xyz.tinycloud.explorer" url="https://explorer.tinycloud.xyz/" />;
+    const bar = <AppBar name={APP_NAMES["xyz.tinycloud.tinydrive"]} glyph="drive" accountDid={ACCOUNT} pin="app:xyz.tinycloud.tinydrive" url="https://explorer.tinycloud.xyz/" />;
     mount(bar);
-    const name = APP_NAMES["xyz.tinycloud.explorer"];
+    const name = APP_NAMES["xyz.tinycloud.tinydrive"];
     const toggle = () => host.querySelector("button[aria-pressed]")!;
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(toggle().getAttribute("aria-label")).toBe(pinApp(name));
@@ -309,7 +323,7 @@ describe("mounted", () => {
   });
 
   describe("pinning from the grid", () => {
-    const explorer = APP_NAMES["xyz.tinycloud.explorer"];
+    const drive = APP_NAMES["xyz.tinycloud.tinydrive"];
     const calls: string[] = [];
     function Grid() {
       const [pins, setPins] = useState<PinId[]>([]);
@@ -331,8 +345,8 @@ describe("mounted", () => {
       return <output data-testid="where">{useLocation().pathname}</output>;
     }
     const where = () => host.querySelector('[data-testid="where"]')!.textContent;
-    const explorerRoute = appRoute(oneAppsFor("web", true).find((app) => app.id === "xyz.tinycloud.explorer")!);
-    const tile = () => [...host.querySelectorAll("ul a")].find((anchor) => anchor.textContent?.startsWith(explorer))!;
+    const driveRoute = appRoute(oneAppsFor("web", true).find((app) => app.id === "xyz.tinycloud.tinydrive")!);
+    const tile = () => [...host.querySelectorAll("ul a")].find((anchor) => anchor.textContent?.startsWith(drive))!;
     /** A press of `holdMs` then the tap that ends it; returns where One is afterwards. */
     const press = async (pointerType: string, holdMs: number) => {
       await act(async () => {
@@ -352,34 +366,34 @@ describe("mounted", () => {
     test("a long press on a phone pins the app, says so, and the press opens nothing; again unpins it", async () => {
       mount(<Grid />);
       expect(await press("touch", LONG_PRESS_MS + 80)).toBe("/");
-      expect(calls).toEqual(["pin app:xyz.tinycloud.explorer"]);
-      expect(host.querySelector('[role="status"]')!.textContent).toBe(appPinnedToast(explorer));
+      expect(calls).toEqual(["pin app:xyz.tinycloud.tinydrive"]);
+      expect(host.querySelector('[role="status"]')!.textContent).toBe(appPinnedToast(drive));
       expect(tile().hasAttribute("data-pinned")).toBe(true);
       expect(await press("touch", LONG_PRESS_MS + 80)).toBe("/");
-      expect(calls).toEqual(["pin app:xyz.tinycloud.explorer", "unpin app:xyz.tinycloud.explorer"]);
-      expect(host.querySelector('[role="status"]')!.textContent).toBe(appUnpinnedToast(explorer));
+      expect(calls).toEqual(["pin app:xyz.tinycloud.tinydrive", "unpin app:xyz.tinycloud.tinydrive"]);
+      expect(host.querySelector('[role="status"]')!.textContent).toBe(appUnpinnedToast(drive));
     });
 
     test("a short tap opens the app and pins nothing", async () => {
       mount(<Grid />);
-      expect(await press("touch", 60)).toBe(explorerRoute);
+      expect(await press("touch", 60)).toBe(driveRoute);
       expect(calls).toEqual([]);
     });
 
     test("a mouse held down never pins; its click opens the app", async () => {
       mount(<Grid />);
-      expect(await press("mouse", LONG_PRESS_MS + 80)).toBe(explorerRoute);
+      expect(await press("mouse", LONG_PRESS_MS + 80)).toBe(driveRoute);
       expect(calls).toEqual([]);
     });
 
     test("the tile's Pin button (under a pointer) pins and unpins, and says so", async () => {
       mount(<Grid />);
-      const button = () => host.querySelector(`button[aria-label="${pinApp(explorer)}"], button[aria-label="${unpinApp(explorer)}"]`)!;
+      const button = () => host.querySelector(`button[aria-label="${pinApp(drive)}"], button[aria-label="${unpinApp(drive)}"]`)!;
       await click(button());
       expect(button().getAttribute("aria-pressed")).toBe("true");
-      expect(host.querySelector('[role="status"]')!.textContent).toBe(appPinnedToast(explorer));
+      expect(host.querySelector('[role="status"]')!.textContent).toBe(appPinnedToast(drive));
       await click(button());
-      expect(calls).toEqual(["pin app:xyz.tinycloud.explorer", "unpin app:xyz.tinycloud.explorer"]);
+      expect(calls).toEqual(["pin app:xyz.tinycloud.tinydrive", "unpin app:xyz.tinycloud.tinydrive"]);
     });
   });
 
@@ -410,5 +424,31 @@ describe("mounted", () => {
       expect(host.querySelector('[role="status"]')!.textContent).toBe(COPY_FAILED);
       expect(copyButton().textContent).toBe(COPY_PROMPT);
     });
+  });
+
+  test("clicking an external app tile in AppsGrid on Tauri invokes the system browser opener", async () => {
+    const invoked: Array<[string, Record<string, unknown> | undefined]> = [];
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: (cmd: string, args?: Record<string, unknown>) => {
+        invoked.push([cmd, args]);
+        return Promise.resolve();
+      },
+    };
+    try {
+      const tiles = gridTiles(0, oneAppsFor("tauri", true), "tauri://localhost");
+      mount(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={() => {}} onUnpin={() => {}} addApp={false} />);
+      const secrets = oneAppsFor("tauri", true).find((app) => app.id === "xyz.tinycloud.secrets")!;
+      const anchor = [...host.querySelectorAll("ul a")].find((node) => node.textContent?.startsWith(secrets.name))!;
+      let prevented = false;
+      await act(async () => {
+        const event = new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+        anchor.dispatchEvent(event as unknown as Event);
+        prevented = event.defaultPrevented;
+      });
+      expect(prevented).toBe(true);
+      expect(invoked).toEqual([["plugin:opener|open_url", { url: appUrl(secrets) }]]);
+    } finally {
+      delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
   });
 });

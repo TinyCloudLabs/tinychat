@@ -19,6 +19,8 @@ import { Link } from "react-router-dom";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { PlatformContext } from "@/lib/platform";
+import { cn } from "@/lib/utils";
+import { ONE_NAV_ENABLED } from "@/shell/navPins";
 import { PATHS, notePath } from "@/shell/routes";
 import { PAGE_COLUMN, PageHeader } from "@/shell/PageHeader";
 import {
@@ -706,6 +708,24 @@ export function DesktopCaptureHome(props: DesktopCaptureHomeProps) {
     recorder.captureIssues,
     recorder.dismissCaptureIssue,
   );
+  const headActions = (
+    <div className="dch-head-actions">
+      {props.activityControl}
+      <Link
+        to={PATHS.library}
+        className="soft-header-link"
+        data-testid="capture-library-link"
+      >
+        {COPY.library}
+      </Link>
+      {caps.settings !== null && (
+        <CaptureSettings
+          variant={caps.settings}
+          inputs={shellAudioInputs()}
+        />
+      )}
+    </div>
+  );
   return (
     <div
       className={`soft-skin soft-home ${softTheme} dch`}
@@ -714,28 +734,17 @@ export function DesktopCaptureHome(props: DesktopCaptureHomeProps) {
     >
       {!recorder.sheetOpen && <Toasts />}
       <div className="dch-scroll" data-scroll-root="">
-        <PageHeader
-          title={COPY.heading}
-          className={PAGE_COLUMN}
-          trailing={(
-            <div className="dch-head-actions">
-              {props.activityControl}
-              <Link
-                to={PATHS.library}
-                className="soft-header-link"
-                data-testid="capture-library-link"
-              >
-                {COPY.library}
-              </Link>
-              {caps.settings !== null && (
-                <CaptureSettings
-                  variant={caps.settings}
-                  inputs={shellAudioInputs()}
-                />
-              )}
-            </div>
-          )}
-        />
+        {ONE_NAV_ENABLED ? (
+          <div className={cn(PAGE_COLUMN, "flex items-center justify-end pt-3")}>
+            {headActions}
+          </div>
+        ) : (
+          <PageHeader
+            title={COPY.heading}
+            className={PAGE_COLUMN}
+            trailing={headActions}
+          />
+        )}
         <div className="dch-col">
           <Hero theme={theme} />
           <div className="dch-actions" data-testid="capture-actions">

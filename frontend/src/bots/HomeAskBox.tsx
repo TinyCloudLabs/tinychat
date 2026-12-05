@@ -2,6 +2,7 @@
 // status says the account has bots, and a read of Main's messages comes back (Sam, 11-13: "hide this bar until chat
 // is working"). Until then, and for everyone else, Home shows no box at all. A failed read is tried again each minute.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
@@ -10,16 +11,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
 import { AskBox } from "./AskBox";
+import { botPath } from "./botPath";
 import { botsApi, BotsError, type BotsApi } from "./botsApi";
 import { botsErrorText } from "./botsStrings";
 import { botRosterApi } from "./botChatApi";
 import type { BotRosterApi } from "./botRosterApi";
 import { useBotsNav } from "./botsNav";
 import type { WorkingBot } from "./BotWorking";
+import { useSavedChatView } from "./chatViewSetting";
+import { enqueueMainSend, readPendingMainDraft, setPendingMainDraft, useMainBotBridge } from "./mainBotBridge";
 import { MainChat } from "./MainChat";
 import { isWorking, useMainChat } from "./useMainChat";
 import { AskCards } from "./AskCards";
-import { ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, signReadGrant } from "./trustbotReadGrant";
+import { ensureDefaultTrustBotReads, ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, setReadAreas, signReadGrant } from "./trustbotReadGrant";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import { listTelegramChats } from "./telegramChatReadAccess";
 import { newMainChat } from "./mainNewChat";
@@ -49,10 +53,50 @@ function useMainFace(roster: RosterRead | null): WorkingBot | undefined {
   return listed ?? read;
 }
 
+/**
+ * Unified Feed entry point (Option A): keeps the quick AskBox and pending approval/question cards on Feed,
+ * and hands off straight into /chat/bot/main (backed by the single BotChats store owned by BotsSurface).
+ */
+function MainAskHandoff({ account }: { account: string }) {
+  const navigate = useNavigate();
+  const bridge = useMainBotBridge(account);
+  const [draft, setDraftState] = useState(() => bridge?.getDraft?.() ?? readPendingMainDraft(account));
+  const setDraft = useCallback((text: string) => {
+    setDraftState(text);
+    if (bridge?.setDraft) bridge.setDraft(text);
+    else setPendingMainDraft(account, text);
+  }, [account, bridge]);
+  const openChat = useCallback(() => {
+    void navigate(botPath("main"));
+  }, [navigate]);
+  const send = useCallback((text: string) => {
+    setPendingMainDraft(account, "");
+    bridge?.setDraft?.("");
+    if (bridge) bridge.sendMain(text);
+    else enqueueMainSend(account, text);
+    void navigate(botPath("main"));
+  }, [account, bridge, navigate]);
+  const asks = bridge?.asks;
+  return (
+    <>
+      <AskBox working={bridge?.working ?? false} draft={draft} onDraftChange={setDraft} onSend={send} onOpenMain={openChat} />
+      {asks && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
+        <div className="mb-6 flex flex-col gap-3" data-home-asks="">
+          <AskCards asks={asks} />
+          <SecretCards asks={asks} onMessage={openChat} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 /** `roster` reads the main bot's icon. Without it only the real client reads one, so a stand-in `api` makes no other call. */
 export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
   const [working, setWorking] = useState(false);
   const [erasing, setErasing] = useState(false);
+  const inRouter = useInRouterContext();
+  const account = tcw?.did ?? null;
+  const [savedView] = useSavedChatView(account);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -70,8 +114,9 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
-  if (working) return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;
-  return erasing ? <p role="status" className="text-sm text-muted-foreground">{botsErrorText("account_erasing")}</p> : null;
+  if (!working) return erasing ? <p role="status" className="text-sm text-muted-foreground">{botsErrorText("account_erasing")}</p> : null;
+  if (inRouter && account !== null && savedView !== "classic") return <MainAskHandoff account={account} />;
+  return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;
 }
 
 function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
@@ -85,7 +130,8 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
     return [...new Map([...archived, ...local].map(message => [message.id, message])).values()];
   } }, [api, tcw]);
   const refreshRequests = useRef<() => void>(() => {});
-  const chat = useMainChat(client, undefined, () => refreshRequests.current(), true);
+  // The chat is the signed-in account's for this page session, so leaving the Feed keeps its lines and its running turn.
+  const chat = useMainChat(client, undefined, () => refreshRequests.current(), true, { owner: api, account: tcw ? `${tcw.did}:${tcw.spaceId}` : "" });
   const [open, setOpen] = useState(false);
   const asks = useAsks(client, { open, onDecided: chat.sendAppReply, owner: tcw?.did });
   const refreshAsks = asks.refresh;
@@ -108,6 +154,7 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
   const meetings = useMemo(() => tcw ? {
     readSettings,
     setReadArea,
+    setReadAreas,
     signReadGrant: (serviceDid: string, areas: Parameters<typeof signReadGrant>[2]) => signReadGrant(tcw, serviceDid, areas),
     revokeReadGrant: revokeOwnerRead,
     stopStandingArea: async (area: Parameters<typeof setReadArea>[0]) => {
@@ -138,7 +185,10 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
     let current = true;
     const renew = () => {
       void ensureBotHistoryGrant(tcw).then(() => readHistoryNotice()).then(setNotice, () => {});
-      void ensureTrustBotReadGrant(tcw).then(renewed => {
+      void ensureDefaultTrustBotReads(tcw).then((provisioned) => {
+        if (current && provisioned) setReadRevision(revision => revision + 1);
+        return ensureTrustBotReadGrant(tcw);
+      }).then(renewed => {
         if (current && renewed) setReadRevision(revision => revision + 1);
       });
     };
@@ -164,7 +214,7 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
   };
   return (
     <>
-      <AskBox working={isWorking(chat.state.turn)} onSend={send} onOpenMain={openChat} />
+      <AskBox working={isWorking(chat.state.turn)} draft={chat.draft} onDraftChange={chat.setDraft} onSend={send} onOpenMain={openChat} />
       {/* The same requests as in Main's chat: they are shown here only while the chat is closed. */}
       {!open && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
         <div className="mb-6 flex flex-col gap-3" data-home-asks="">
@@ -176,6 +226,8 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
         open={open}
         onOpenChange={setOpen}
         state={chat.state}
+        draft={chat.draft}
+        onDraftChange={chat.setDraft}
         onSend={send}
         onRetry={chat.retry}
         onRetryHistory={() => void chat.loadHistory()}
@@ -189,6 +241,9 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
         newChat={newChat}
         earlierHistory={earlierHistory}
         face={face}
+        onNotNow={chat.notNow}
+        onDismissOffer={chat.dismissOffer}
+        onAskAgain={chat.askAgain}
       />
     </>
   );

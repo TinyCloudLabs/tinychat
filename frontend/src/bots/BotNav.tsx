@@ -11,17 +11,16 @@ import { botPath } from "./botPath";
 import { BOT_VIEW_STRINGS as text } from "./botsStrings";
 import { useBotsNav, type BotsNavState, type NavBot } from "./botsNav";
 import { useBotChat, type BotChats } from "./useBotChat";
-import { isWorking } from "./useMainChat";
 
 function LiveFace({ chats, bot, size }: { chats: BotChats; bot: NavBot; size: number }) {
-  const { turn, unseen } = useBotChat(chats, bot.key);
-  return <Face bot={bot} size={size} working={isWorking(turn)} unseen={unseen} />;
+  const { unseen } = useBotChat(chats, bot.key);
+  return <Face bot={bot} size={size} unseen={unseen} />;
 }
 
-function Face({ bot, size, working = false, unseen = false }: { bot: NavBot; size: number; working?: boolean; unseen?: boolean }) {
+function Face({ bot, size, unseen = false }: { bot: NavBot; size: number; unseen?: boolean }) {
   return (
     <span className="relative inline-flex shrink-0" data-bot-unseen={unseen || undefined}>
-      <BotAvatar bot={bot.face} size={size} working={working} decorative />
+      <BotAvatar bot={bot.face} size={size} decorative />
       {unseen ? <span aria-hidden className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-primary ring-2 ring-chrome" /> : null}
     </span>
   );

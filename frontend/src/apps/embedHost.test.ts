@@ -2,10 +2,36 @@ import { describe, expect, test } from "bun:test";
 import type { PermissionEntry } from "@tinycloud/web-sdk";
 import { EmbedHost, SpaceNotHostedError, type EmbedHostDeps, type HostMessage, type SpaceGrant } from "./embedHost";
 import { closeAllEmbeds, trackEmbed } from "./liveEmbeds";
-import { framedApp, oneApp } from "./registry";
+import { framedApp, oneApp, type FramedOneApp } from "./registry";
 import { courierMissing, missingSpacesLine } from "./strings";
 
-const app = framedApp("xyz.tinycloud.explorer")!;
+/**
+ * The app these tests frame: the Explorer's last registry entry, kept as a fixture. The Explorer left One (Drive took its
+ * address); EmbedHost is the same for every app, and this shape covers the cases (read-only over several spaces, SQL,
+ * a public space, entries in a space the app doesn't own).
+ */
+const kv = (scope: string, space: string, path: string, actions: string[]) =>
+  ({ scope, permission: { service: "tinycloud.kv", space, path, actions, skipPrefix: true } });
+const app = {
+  id: "xyz.tinycloud.explorer",
+  kind: "framed",
+  framed: true,
+  inNativeApp: true,
+  name: "Explorer",
+  description: "Browse what's in your TinyCloud: spaces, tables and stored items.",
+  glyph: "drive",
+  origin: "https://explorer.tinycloud.xyz",
+  path: "/",
+  ceiling: () => [
+    { scope: "appsData", permission: { service: "tinycloud.kv", space: "applications", path: "", actions: ["get", "list"] } },
+    { scope: "appsData", permission: { service: "tinycloud.sql", space: "applications", path: "default", actions: ["read", "schema"] } },
+    { scope: "publicSpace", permission: { service: "tinycloud.kv", space: "public", path: "", actions: ["get", "list", "metadata"] } },
+    { scope: "secretNames", permission: { service: "tinycloud.sql", space: "secrets", path: "default", actions: ["read"], skipPrefix: true } },
+    kv("secretNames", "secrets", "", ["list"]),
+    kv("secretNames", "secrets", "vault/secrets", ["get", "list", "metadata"]),
+    kv("secretNames", "secrets", "variables", ["get", "list", "metadata"]),
+  ],
+} as unknown as FramedOneApp;
 const owner = { address: "0x1111111111111111111111111111111111111111", chainId: 1 };
 const space = (name: string) => `tinycloud:pkh:eip155:1:${owner.address}:${name}`;
 const KEY = "z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";

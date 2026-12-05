@@ -1,9 +1,8 @@
 // Main's read access to the owner's data: the settings API and the delegation the owner's browser signs for it.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
-import { CID } from "multiformats/cid";
 import { serializePortableDelegation, toPortableDelegation } from "../lib/agentDelegation";
-import { BOT_GRANT_MAX_LIFETIME_MS, botGrantLifetime } from "./botGrantLifetime";
+import { PRIMARY_READ_GRANT_MAX_MS, primaryReadGrantLifetime } from "./botGrantLifetime";
 
 import { BotsError, BotsRouteMissing } from "./botsApi";
 import { READ_AREAS, readAreaPermissions, type ReadArea } from "./trustbotReadAreas";
@@ -21,6 +20,8 @@ export interface ReadSettings {
   telegramGrantCid?: string | null;
   telegramExpiresAt?: number | null;
   areas: Record<Exclude<ReadArea, "telegram">, ReadAreaState> & Partial<Record<"telegram", ReadAreaState>>;
+  /** Primary areas the owner explicitly turned off; default auto-provisioning never re-enables them. */
+  disabledAreas?: Exclude<ReadArea, "telegram">[];
   standingAvailable?: true;
 }
 
@@ -28,6 +29,7 @@ export interface ReadSettings {
 export interface ReadAreaApi {
   readSettings(): Promise<ReadSettings>;
   setReadArea(area: ReadArea, enabled: boolean, grant?: ReadGrant): Promise<ReadSettings>;
+  setReadAreas?(areas: Exclude<ReadArea, "telegram">[], grant: ReadGrant): Promise<ReadSettings>;
   signReadGrant(serviceDid: string, areas: ReadArea[]): Promise<ReadGrant>;
   /** Revokes a grant the owner signed, at the node; throws when the node does not confirm it. */
   revokeReadGrant(cid: string): Promise<void>;
@@ -42,18 +44,22 @@ export interface ReadGrant {
   signature: string;
 }
 
-const RENEWAL_MAX_LIFETIME_MS = BOT_GRANT_MAX_LIFETIME_MS - 60_000;
+const PRIMARY_READ_AREAS = ["meetings", "feed_chats"] as const;
+const RENEWAL_MAX_LIFETIME_MS = PRIMARY_READ_GRANT_MAX_MS - 60_000;
 const STATES: readonly ReadAreaState[] = ["off", "on", "ended"];
 
 const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
 const currentSession = () => new SessionStore("xyz.tinycloud.tinychat:session");
 
-function renewalLifetime(siwe: string, now = Date.now()): number {
-  return Math.min(RENEWAL_MAX_LIFETIME_MS, botGrantLifetime(siwe, now));
+function renewalLifetime(siwe: string, bearer: string | null, now = Date.now()): number {
+  return Math.min(RENEWAL_MAX_LIFETIME_MS, primaryReadGrantLifetime(siwe, bearer, now));
 }
 
 function toReadSettings(payload: unknown): ReadSettings {
-  const value = (payload ?? {}) as { serviceDid?: unknown; expiresAt?: unknown; grantCid?: unknown; standingAvailable?: unknown; areas?: Record<string, unknown>; telegramGrantCid?: unknown; telegramExpiresAt?: unknown };
+  const value = (payload ?? {}) as {
+    serviceDid?: unknown; expiresAt?: unknown; grantCid?: unknown; standingAvailable?: unknown;
+    areas?: Record<string, unknown>; disabledAreas?: unknown; telegramGrantCid?: unknown; telegramExpiresAt?: unknown;
+  };
   if (typeof value.serviceDid !== "string" || (value.expiresAt !== null && typeof value.expiresAt !== "number")) throw new BotsError("failed");
   const areas = {} as ReadSettings["areas"];
   for (const area of Object.keys(READ_AREAS) as ReadArea[]) {
@@ -62,8 +68,12 @@ function toReadSettings(payload: unknown): ReadSettings {
     if (area === "telegram" && state === undefined) continue;
     areas[area] = STATES.includes(state as ReadAreaState) ? state as ReadAreaState : "off";
   }
+  const disabledAreas = Array.isArray(value.disabledAreas)
+    ? value.disabledAreas.filter((area): area is Exclude<ReadArea, "telegram"> => area === "meetings" || area === "feed_chats")
+    : undefined;
   const settings: ReadSettings = {
     serviceDid: value.serviceDid, expiresAt: value.expiresAt, grantCid: typeof value.grantCid === "string" ? value.grantCid : null, areas,
+    ...(disabledAreas !== undefined ? { disabledAreas } : {}),
     ...(value.standingAvailable === true ? { standingAvailable: true } : {}),
   };
   if (areas.telegram === undefined) return settings;
@@ -109,9 +119,15 @@ export async function setReadArea(area: ReadArea, enabled: boolean, grant?: Read
   return request("PUT", `/api/bots/main/reads/${area}`, enabled ? { enabled: true, grant } : { enabled: false }).then(toReadSettings);
 }
 
+/** Turns one or more primary areas (meetings, feed_chats) on in a single round-trip with one combined grant. */
+export async function setReadAreas(areas: Exclude<ReadArea, "telegram">[], grant: ReadGrant): Promise<ReadSettings> {
+  if (areas.length === 0) throw new Error("read_areas_missing");
+  return request("PUT", "/api/bots/main/reads/bulk", { enabled: true, areas, grant }).then(toReadSettings);
+}
+
 const revokedReadGrant = new WeakMap<TinyCloudWeb, string>();
 
-/** Revokes a read grant at the node, as the owner who signed it: the node takes a revocation only from them. */
+/** Revokes a read grant at the node, as the owner who signed it: the node takes a revocation only from them. Opens the owner's sign window, so only the owner's click may call it. */
 export async function revokeReadGrant(tcw: TinyCloudWeb, cid: string): Promise<void> {
   if (revokedReadGrant.get(tcw) !== cid) {
     const revoked = await tcw.revokeDelegation(cid);
@@ -125,7 +141,7 @@ async function clearReplacedReadGrant(cid: string): Promise<void> {
   await request("PUT", "/api/bots/main/reads/renewal/revoked", { cid });
 }
 
-/** A revoke that fails leaves the grant to its end date (7 days at most); the change the owner asked for still happens. */
+/** A revoke that fails leaves the grant to its end date; the change the owner asked for still happens. */
 async function revokeQuietly(api: Pick<ReadAreaApi, "revokeReadGrant">, cid: string): Promise<boolean> {
   try {
     await api.revokeReadGrant(cid);
@@ -134,6 +150,13 @@ async function revokeQuietly(api: Pick<ReadAreaApi, "revokeReadGrant">, cid: str
     return false;
   }
 }
+
+function canRevoke(api: Partial<Pick<ReadAreaApi, "revokeReadGrant">>): api is Pick<ReadAreaApi, "revokeReadGrant"> {
+  return typeof api.revokeReadGrant === "function";
+}
+
+/** A change to the settings; `revokePending` is set when the grant's revoke at the node did not finish: nothing asks again in the background. */
+export type ReadChange = ReadSettings & { revokePending?: true };
 
 function signedGrantCid(grant: ReadGrant): string | undefined {
   try {
@@ -144,8 +167,9 @@ function signedGrantCid(grant: ReadGrant): string | undefined {
   }
 }
 
+/** Signs a replacement, stores it, and ends the grant it replaced only when the caller supplies `revokeReadGrant`: the owner's click does, the background tick does not. */
 async function replaceReadGrant(
-  api: Pick<ReadAreaApi, "signReadGrant" | "revokeReadGrant">,
+  api: Pick<ReadAreaApi, "signReadGrant"> & Partial<Pick<ReadAreaApi, "revokeReadGrant">>,
   saved: ReadSettings,
   areas: ReadArea[],
   store: (grant: ReadGrant) => Promise<ReadSettings>,
@@ -156,11 +180,11 @@ async function replaceReadGrant(
   try {
     const stored = await store(grant);
     const storedCid = scope === "telegram" ? stored.telegramGrantCid : stored.grantCid;
-    if (previousCid && previousCid !== storedCid) await revokeQuietly(api, previousCid);
+    if (canRevoke(api) && previousCid && previousCid !== storedCid) await revokeQuietly(api, previousCid);
     return stored;
   } catch (error) {
     // An explicit refusal means the replacement is safe to revoke. A lost response may follow a committed save.
-    if (error instanceof BotsError && (error.code === "invalid" || error.code === "signed_out" || error instanceof BotsRouteMissing)) {
+    if (canRevoke(api) && error instanceof BotsError && (error.code === "invalid" || error.code === "signed_out" || error instanceof BotsRouteMissing)) {
       const cid = signedGrantCid(grant);
       if (cid && cid !== previousCid) await revokeQuietly(api, cid);
     }
@@ -169,45 +193,104 @@ async function replaceReadGrant(
 }
 
 export function readAreasDueForRenewal(
-  saved: ReadSettings, renewAfter: number, siwe: string, now = Date.now(),
+  saved: ReadSettings, renewAfter: number, siwe: string, now = Date.now(), bearer?: string | null,
 ): ReadArea[] {
   if (!saved.grantCid || saved.expiresAt === null) return [];
-  const lifetime = renewalLifetime(siwe, now);
+  const lifetime = renewalLifetime(siwe, bearer === undefined ? currentSession().getToken() : bearer, now);
   if (!Number.isFinite(lifetime) || lifetime < 60_000 ||
       Math.floor((now + lifetime) / 1000) * 1000 <= saved.expiresAt) return [];
   const areas = Object.keys(saved.areas) as ReadArea[];
   return areas.filter(area => area !== "telegram" && (saved.areas[area] === "ended" || (saved.areas[area] === "on" && now > renewAfter)));
 }
 
+const defaultProvisioning = new WeakMap<TinyCloudWeb, Promise<boolean>>();
+
+/**
+ * Idempotent default-ON bootstrap for primary TrustBot read scopes (`meetings` and `feed_chats`).
+ * Fails closed if `readSettings()` errors or times out, never touches any area in `disabledAreas`,
+ * never touches `telegram`, and silently mints one combined delegation only when the session already holds authority.
+ */
+export function ensureDefaultTrustBotReads(
+  tcw: TinyCloudWeb,
+  api: {
+    readSettings: () => Promise<ReadSettings>;
+    setReadAreas: (areas: Exclude<ReadArea, "telegram">[], grant: ReadGrant) => Promise<ReadSettings>;
+    signReadGrant: (serviceDid: string, areas: ReadArea[]) => Promise<ReadGrant>;
+  } = {
+    readSettings,
+    setReadAreas,
+    signReadGrant: (did, areas) => signReadGrant(tcw, did, areas),
+  },
+): Promise<boolean> {
+  const inflight = defaultProvisioning.get(tcw);
+  if (inflight) return inflight;
+  const run = (async () => {
+    try {
+      const settings = await api.readSettings();
+      const disabled = new Set(settings.disabledAreas ?? []);
+      const wanted = PRIMARY_READ_AREAS.filter((area) => !disabled.has(area));
+      if (wanted.length === 0) return false;
+      if (wanted.every((area) => settings.areas[area] === "on")) return false;
+      const permissions = readAreaPermissions(wanted);
+      if (!tcw.hasPermissions(permissions)) {
+        warnDefaultReadsSkipped("read_authority_missing");
+        return false;
+      }
+      await replaceReadGrant(
+        { signReadGrant: api.signReadGrant },
+        settings,
+        [...wanted],
+        (grant) => api.setReadAreas([...wanted], grant),
+      );
+      return true;
+    } catch (error) {
+      warnDefaultReadsSkipped(defaultReadsFailureCode(error));
+      return false;
+    }
+  })().finally(() => {
+    if (defaultProvisioning.get(tcw) === run) defaultProvisioning.delete(tcw);
+  });
+  defaultProvisioning.set(tcw, run);
+  return run;
+}
+
+/** The one console line a skipped default provision leaves: a reason code only, never a value, token or account. */
+function warnDefaultReadsSkipped(code: string): void {
+  console.warn(`[trustbot-reads] default reads skipped: ${code}`);
+}
+
+/** A closed code for a failed provision: a known read_* code, a Bots error code, or "failed". Never the error's own text. */
+function defaultReadsFailureCode(error: unknown): string {
+  if (error instanceof BotsError) return `bots_${error.code}`;
+  if (error instanceof Error && /^read_[a-z_]+$/.test(error.message)) return error.message;
+  return "failed";
+}
+
 let renewing = false;
 
-/** The Home renewal tick silently replaces a grant only when the current session can extend it. */
+/**
+ * The Home renewal tick silently replaces a grant only when the current session can extend it. It never asks the owner
+ * to sign: ending the grant it replaced would open a sign window with no click behind it, and the backend keeps no copy
+ * of a replaced grant, so that grant only runs to its date.
+ */
 export async function ensureTrustBotReadGrant(tcw: TinyCloudWeb): Promise<boolean> {
   if (renewing) return false;
   renewing = true;
   try {
     const token = currentSession().getToken();
     if (!token) return false;
+    const api = { signReadGrant: (did: string, areas: ReadArea[]) => signReadGrant(tcw, did, areas, true) };
     const payload = await request("GET", "/api/bots/main/reads/renewal");
     const saved = toReadSettings(payload);
     const { renewAfter, replacedGrantCid } = payload as { renewAfter?: unknown; replacedGrantCid?: unknown };
     if (currentSession().getToken() !== token) return false;
-    const api = {
-      signReadGrant: (did: string, areas: ReadArea[]) => signReadGrant(tcw, did, areas, true),
-      revokeReadGrant: (cid: string) => revokeReadGrant(tcw, cid),
-    };
-    let recovered = false;
-    if (typeof replacedGrantCid === "string") {
-      let valid = true;
-      try { CID.parse(replacedGrantCid); } catch { valid = false; }
-      if (!valid || replacedGrantCid === saved.grantCid) await clearReplacedReadGrant(replacedGrantCid);
-      else recovered = await revokeQuietly(api, replacedGrantCid);
-    }
+    // A replaced grant the owner has not ended is only noted: the note is cleared here, with no signature.
+    if (typeof replacedGrantCid === "string") await clearReplacedReadGrant(replacedGrantCid);
     const session = tcw.session();
     if (typeof renewAfter !== "number" || !session?.siwe || !session.signature ||
-        currentSession().getToken() !== token) return recovered;
-    const areas = readAreasDueForRenewal(saved, renewAfter, session.siwe);
-    if (areas.length === 0) return recovered;
+        currentSession().getToken() !== token) return false;
+    const areas = readAreasDueForRenewal(saved, renewAfter, session.siwe, Date.now(), token);
+    if (areas.length === 0) return false;
     await replaceReadGrant(api, saved, areas, grant => {
       if (currentSession().getToken() !== token) throw new Error("read_session_changed");
       return request("PUT", "/api/bots/main/reads/renewal", {
@@ -224,13 +307,18 @@ export async function ensureTrustBotReadGrant(tcw: TinyCloudWeb): Promise<boolea
 
 /**
  * Turns `area` on or off from the settings last read. On: signs one grant for every area that will be on, stores it,
- * then revokes the grant it replaced. Off: when no other area stays on, revokes the grant, then turns the area off.
+ * then revokes the grant it replaced. Off: when no other area stays on, revokes the grant, then turns the area off. A
+ * revoke the node did not confirm does not stop the change; the grant ends at its date, and the result says
+ * `revokePending` so the owner is told. Only the owner's click calls this: the background tick never asks for a signature.
  */
-export async function changeReadArea(api: ReadAreaApi, saved: ReadSettings, area: ReadArea, enabled: boolean): Promise<ReadSettings> {
+export async function changeReadArea(api: ReadAreaApi, saved: ReadSettings, area: ReadArea, enabled: boolean): Promise<ReadChange> {
   if (area === "telegram") {
     if (enabled) return replaceReadGrant(api, saved, ["telegram"], grant => api.setReadArea(area, true, grant), "telegram");
-    if (saved.telegramGrantCid) await revokeQuietly(api, saved.telegramGrantCid);
-    return api.setReadArea(area, false);
+    const cid = saved.telegramGrantCid;
+    const revoked = cid ? await revokeQuietly(api, cid) : true;
+    const result = await api.setReadArea(area, false);
+    if (revoked || !cid) return result;
+    return { ...result, revokePending: true };
   }
   const names = (Object.keys(saved.areas) as ReadArea[]).filter(name => name !== "telegram");
   const others = names.filter((name) => name !== area && saved.areas[name] === "on");
@@ -239,8 +327,11 @@ export async function changeReadArea(api: ReadAreaApi, saved: ReadSettings, area
     return replaceReadGrant(api, saved, areas, grant => api.setReadArea(area, true, grant));
   }
   if (saved.standingAvailable) await api.stopStandingArea?.(area);
-  if (others.length === 0 && saved.grantCid) await revokeQuietly(api, saved.grantCid);
-  return api.setReadArea(area, false);
+  const cid = others.length === 0 ? saved.grantCid : null;
+  const revoked = cid ? await revokeQuietly(api, cid) : true;
+  const result = await api.setReadArea(area, false);
+  if (revoked || !cid) return result;
+  return { ...result, revokePending: true };
 }
 
 /**
@@ -262,7 +353,7 @@ export async function signReadGrant(tcw: TinyCloudWeb, serviceDid: string, areas
     if (latest.getToken() !== token || latest.getAddress()?.toLowerCase() !== address) throw new Error("read_session_changed");
     return grant;
   }
-  const lifetime = renewal ? renewalLifetime(session.siwe) : botGrantLifetime(session.siwe);
+  const lifetime = renewal ? renewalLifetime(session.siwe, token) : primaryReadGrantLifetime(session.siwe, token);
   if (!Number.isFinite(lifetime) || lifetime < 60_000) throw new Error("read_session_expired");
   const permissions = readAreaPermissions(areas);
   if (permissions.length === 0) throw new Error("read_areas_missing");

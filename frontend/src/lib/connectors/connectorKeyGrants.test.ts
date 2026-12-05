@@ -8,7 +8,7 @@ import {
   CONNECTOR_SECRET_KEYS,
   connectorKeyDecryptGrants,
   encryptionNetworkId,
-  withConnectorDecryptGrants,
+  withConnectorKeyGrants,
 } from "./encryptionGrant";
 import { CONNECTORS } from "./registry";
 
@@ -44,23 +44,23 @@ describe("connector secret keys", () => {
   });
 });
 
-describe("withConnectorDecryptGrants", () => {
-  test("keeps the whole-network grant for older secrets and adds the exact keys", () => {
-    const paths = (withConnectorDecryptGrants(baseManifest(), LOWER).permissions ?? [])
+describe("withConnectorKeyGrants", () => {
+  test("adds the exact keys and no grant on the whole network", () => {
+    const paths = (withConnectorKeyGrants(baseManifest(), LOWER).permissions ?? [])
       .filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path);
-    expect(paths).toEqual([NETWORK, ...connectorKeyDecryptGrants(LOWER).map((grant) => grant.path)]);
+    expect(paths).toEqual([...connectorKeyDecryptGrants(LOWER).map((grant) => grant.path)]);
   });
 
   test("is idempotent", () => {
-    const once = withConnectorDecryptGrants(baseManifest(), LOWER);
-    expect(withConnectorDecryptGrants(once, LOWER)).toEqual(once);
+    const once = withConnectorKeyGrants(baseManifest(), LOWER);
+    expect(withConnectorKeyGrants(once, LOWER)).toEqual(once);
   });
 });
 
 describe("web sign-in", () => {
-  test("asks for the exact keys only once Connectors has been used on this device", () => {
+  test("includes the three exact connector keys and the Bot History key on fresh sign-in", () => {
     const exact = (manifest: Manifest) => (manifest.permissions ?? []).filter((entry) => String(entry.path).includes("/secrets/"));
-    expect(exact(webSignInManifest(baseManifest(), [], LOWER))).toEqual([]);
-    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER))).toHaveLength(3);
+    expect(exact(webSignInManifest(baseManifest(), [], LOWER))).toHaveLength(4);
+    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER))).toHaveLength(4);
   });
 });

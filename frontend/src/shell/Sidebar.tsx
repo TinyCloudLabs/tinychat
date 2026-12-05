@@ -62,7 +62,7 @@ export function Sidebar({
   you?: boolean;
 }) {
   const { pathname } = useLocation();
-  const onSettings = current === null;
+  const onSettings = pathname === PATHS.settings || pathname.startsWith(`${PATHS.settings}/`);
   const storageFull = useStorageReadOnly();
   return (
     <nav
@@ -108,7 +108,7 @@ export function Sidebar({
           >
             {you ? (
               <>
-                <YouAvatar active={false} className="-mx-0.5 size-6" />
+                <YouAvatar active={onSettings} className="-mx-0.5 size-6" />
                 <span className="min-w-0 flex-1 truncate">{PILL_LABELS.you}</span>
               </>
             ) : (

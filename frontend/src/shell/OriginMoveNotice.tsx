@@ -95,13 +95,13 @@ export function originMoveNoticeText(work: LocalRecordingWork): string {
 export function OriginMoveNotice({ work }: { work: LocalRecordingWork }) {
   if (!holdsOriginMove(work)) return null;
   return (
-    <p role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50 flex flex-col gap-1.5 border-b border-border bg-muted/95 px-4 pb-2 pt-[calc(env(safe-area-inset-top)+0.5rem)] text-center text-xs text-muted-foreground">
+    <p role="status" className="pointer-events-none fixed inset-x-0 top-0 z-50 flex flex-col gap-1.5 border-b border-border bg-muted/95 pb-2 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+0.5rem)] text-center text-xs text-muted-foreground">
       {originMoveNoticeLines(work).map((line, i) => (
         <Fragment key={i}>
           {i > 0 && " "}
           <span className="block">
             {line.map((part, j) => (typeof part === "string" ? part : (
-              <Link key={j} to={part.to} className="pointer-events-auto font-medium text-foreground underline underline-offset-2">{part.text}</Link>
+              <Link key={j} to={part.to} data-inline-link="" className="pointer-events-auto font-medium text-foreground underline underline-offset-2">{part.text}</Link>
             )))}
           </span>
         </Fragment>

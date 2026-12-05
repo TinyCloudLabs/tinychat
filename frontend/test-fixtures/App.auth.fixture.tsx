@@ -533,8 +533,8 @@ test("TC-2785 sign-out offers keep, delete and cancel and retains local-only not
 
   await click("Test sign out");
   await settle();
-  expect(document.body.textContent).toContain("A voice note is still on this browser");
-  expect(document.body.textContent).toContain("It stays on this browser for this account");
+  expect(document.body.textContent).toContain("A voice recording is only on this browser");
+  expect(document.body.textContent).toContain("It stays here for this account");
   expect(document.body.textContent).toContain("Keep & sign out");
   expect(document.body.textContent).toContain("Delete from this browser & sign out");
   expect(document.body.textContent).toContain("Stay signed in");
@@ -576,7 +576,7 @@ test("the pending-note dialog uses plural copy for multiple voice notes", async 
   await click("Test sign out");
   await settle();
   expect(document.body.querySelector('[data-testid="pending-voice-note-signout"]')?.textContent)
-    .toContain("2 voice notes haven't been saved to your TinyCloud yet.");
+    .toContain("The recordings for 2 voice notes are only on");
   expect(document.body.querySelector('[data-testid="pending-voice-note-signout"]')?.textContent)
     .toContain("Delete from this browser & sign out");
 });

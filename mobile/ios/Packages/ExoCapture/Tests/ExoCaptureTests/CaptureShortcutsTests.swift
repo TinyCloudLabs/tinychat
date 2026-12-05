@@ -1,3 +1,4 @@
+import AVFoundation
 import CaptureCore
 import XCTest
 @testable import ExoCapture
@@ -87,5 +88,43 @@ import XCTest
         XCTAssertEqual(hookStates.map(\.state), ["recording", "idle"])
         XCTAssertEqual(hookStates.first?.id, id)
         XCTAssertNil(hookStates.last?.id)
+    }
+
+    func testBackgroundActivationFailureCleansUpSoForegroundRetryStarts() throws {
+        let refusal = NSError(domain: NSOSStatusErrorDomain,
+                              code: AVAudioSession.ErrorCode.cannotStartPlaying.rawValue)
+        engine.debugActivationError = refusal
+        XCTAssertThrowsError(try engine.startFromShortcut(.intent)) { error in
+            XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(error))
+            XCTAssertTrue(ShortcutStartFailurePolicy.isBackgroundAudioRefusal(error))
+        }
+        XCTAssertEqual(engine.status()["state"] as? String, "idle")
+
+        engine.debugActivationError = nil
+        guard case .started(let id) = try engine.startFromShortcut(.intent) else {
+            return XCTFail("foreground retry did not start")
+        }
+        XCTAssertEqual(engine.status()["id"] as? String, id)
+        XCTAssertEqual(engine.status()["state"] as? String, "recording")
+        XCTAssertEqual(engine.status()["source"] as? String, "intent")
+    }
+
+    func testShortcutFailurePolicyClassifiesRecoverableAndFatalErrors() {
+        let cannotStartPlaying = NSError(domain: NSOSStatusErrorDomain,
+                                         code: AVAudioSession.ErrorCode.cannotStartPlaying.rawValue)
+        let cannotStartRecording = NSError(domain: NSOSStatusErrorDomain,
+                                           code: AVAudioSession.ErrorCode.cannotStartRecording.rawValue)
+        let audioUnitInitFailed = NSError(domain: NSOSStatusErrorDomain, code: -10875)
+
+        XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(cannotStartPlaying))
+        XCTAssertTrue(ShortcutStartFailurePolicy.isBackgroundAudioRefusal(cannotStartPlaying))
+        XCTAssertTrue(ShortcutStartFailurePolicy.isBackgroundAudioRefusal(cannotStartRecording))
+        XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(audioUnitInitFailed))
+        XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(CaptureError.io("microphone input has no format")))
+
+        XCTAssertFalse(ShortcutStartFailurePolicy.shouldRetryInForeground(CaptureError.insufficientStorage))
+        XCTAssertFalse(ShortcutStartFailurePolicy.shouldRetryInForeground(CaptureError.cancelled))
+        XCTAssertEqual(ShortcutStartFailurePolicy.shortDetail(for: CaptureError.io("bad format")), "io_failed")
+        XCTAssertEqual(ShortcutStartFailurePolicy.shortDetail(for: audioUnitInitFailed), "NSOSStatusErrorDomain -10875")
     }
 }
