@@ -22,6 +22,7 @@ import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage"
 import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
 import { PlatformContext } from "@/lib/platform";
 import { DeleteOpenKeyAccountButton } from "./DeleteOpenKeyAccountButton";
+import { EraseAccountButton } from "./EraseAccountButton";
 import { DeleteRecordingsStep } from "./DeleteRecordingsStep";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
 import { useStorageFreePlan } from "@/lib/useStorageFreePlan";
@@ -78,6 +79,8 @@ interface SettingsPageProps {
   onSignOut: () => void;
   signingOut: boolean;
   paywallEnabled: boolean;
+  /** The server runs the account erase (`GET /api/billing/config`). Off or unknown keeps the earlier delete flow. */
+  accountEraseEnabled?: boolean;
   onBack: () => void;
   tcw: TinyCloudWeb;
   memoryRef: React.MutableRefObject<string | null>;
@@ -102,6 +105,7 @@ export function SettingsPage({
   onSignOut,
   signingOut,
   paywallEnabled,
+  accountEraseEnabled = false,
   onBack,
   tcw,
   memoryRef,
@@ -215,7 +219,16 @@ export function SettingsPage({
                 <div className="mb-4">
                   <DeleteRecordingsStep backendUrl={backendUrl} sessionStore={sessionStore} />
                 </div>
-                <DeleteOpenKeyAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
+                {accountEraseEnabled ? (
+                  <EraseAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
+                ) : (
+                  <>
+                    <DeleteOpenKeyAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.
+                    </p>
+                  </>
+                )}
               </div>
             )}
             <div className="mt-4 border-t border-border pt-3 fine:pt-4">

@@ -475,21 +475,23 @@ async function main() {
   // queue, credential store, exo job mirror). TinyCloud drops concurrent responses on one space,
   // so cross-component writes MUST funnel through the same lane; two lanes are no lane.
   const backendStorageLane = new BackendStorageLane();
-  // TC-4416: the erase's own rows (tombstone, pending, receipts) in the backend space. Every tombstone is loaded before the server
-  // listens, and the server does not start without them: an erased address's earlier sessions must be refused from the first request.
+  // TC-4416: the account erase ships dark. Only the exact value "true" turns it on; unset, empty or anything else leaves it off:
+  // no erase route (404), no erase service, no boot read of the erase rows and no timer. Same shape as the connector webhook switch.
+  const accountEraseOn = process.env.ACCOUNT_ERASE_ENABLED === "true";
+  // The erase's own rows (tombstone, pending, receipts) in the backend space. With the switch on, every tombstone is loaded before the
+  // server listens, and the server does not start without them: an erased address's earlier sessions must be refused from the first
+  // request. With it off nothing is read, the set stays empty and every check that consults it answers "not erased".
   const eraseState = createEraseState(node, backendStorageLane);
-  try {
-    await eraseState.store.loadTombstones();
-    await eraseState.store.listPending();
-  } catch (error) {
-    console.error(`[erase] boot_refused reason=tombstones_unreadable kind=${error instanceof Error ? error.name : "unknown"}`);
-    throw new Error("erase_tombstones_unreadable", { cause: error });
+  if (accountEraseOn) {
+    try {
+      await eraseState.store.loadTombstones();
+      await eraseState.store.listPending();
+    } catch (error) {
+      console.error(`[erase] boot_refused reason=tombstones_unreadable kind=${error instanceof Error ? error.name : "unknown"}`);
+      throw new Error("erase_tombstones_unreadable", { cause: error });
+    }
   }
   const authMiddleware = createAuthMiddleware(backendPrivateKey, { erased: eraseState.store });
-  // The erase route's own session check: a session the erase tombstoned may retry it only while the erase is unfinished.
-  const eraseAuthMiddleware = createAuthMiddleware(backendPrivateKey, {
-    erased: { sessionRefused: (address, issuedAt) => eraseState.store.sessionRefusedOnceFinished(address, issuedAt) },
-  });
   // No `createDelegationMiddleware(...)` here. Under Option B no route reaches user-space KV
   // through a delegated accessor, so nothing consumes `req.delegatedAccess`; the drain worker
   // runs outside the Express chain and re-validates the stored record itself (§2.2, §3.6). The
@@ -1165,7 +1167,7 @@ async function main() {
       did,
     }),
   );
-  app.use("/api/billing", createBillingRouter({ authMiddleware, rehydrator: ledgerRehydrator }));
+  app.use("/api/billing", createBillingRouter({ authMiddleware, rehydrator: ledgerRehydrator, accountEraseEnabled: accountEraseOn }));
 
   // One PTX client serves the private cloud relay below and the account-deletion purge (TC-3166).
   const privateCloudPtxClient = privateCloudTranscription.enabled
@@ -1213,10 +1215,11 @@ async function main() {
     }
   }
 
-  // TC-4416: the account erase. Mounted behind its own session check ON PURPOSE: the retry after a first attempt uses the same
+  // TC-4416: the account erase, behind ACCOUNT_ERASE_ENABLED. With the switch off none of this is built: the path is unrouted (404)
+  // and no erase service exists to start. Mounted behind its own session check ON PURPOSE: the retry after a first attempt uses the same
   // session, which the tombstone it wrote refuses everywhere else, so it passes while the erase is unfinished and not after. It is
   // authenticated, CSRF-checked and rate-limited, and it acts on the session's address only.
-  const eraseService = createAccountEraseService({
+  const eraseService = !accountEraseOn ? null : createAccountEraseService({
     node,
     lane: transcriberStorageLane,
     state: eraseState,
@@ -1254,7 +1257,13 @@ async function main() {
     // TrustBot's sealed read-grant records, when TrustBot reads run in this process; the stores name and remove their own records.
     trustbotGrants: trustbotReads ? [trustbotReads, trustbotReads.telegram] : [],
   });
-  app.use("/api/account/erase", createAccountEraseRouter({ authMiddleware: eraseAuthMiddleware, erase: eraseService }));
+  if (eraseService) {
+    // The erase route's own session check: a session the erase tombstoned may retry it only while the erase is unfinished.
+    const eraseAuthMiddleware = createAuthMiddleware(backendPrivateKey, {
+      erased: { sessionRefused: (address, issuedAt) => eraseState.store.sessionRefusedOnceFinished(address, issuedAt) },
+    });
+    app.use("/api/account/erase", createAccountEraseRouter({ authMiddleware: eraseAuthMiddleware, erase: eraseService }));
+  }
 
   // Hosted AssemblyAI (routes/assemblyai-hosted.ts): the same mount, always, so the frontend can
   // tell "off" (capabilities `hosted: false`) from "dark". Uploads live in this process only: the
@@ -1347,7 +1356,7 @@ async function main() {
   calendarAutojoinWorker?.start();
   transcriptWorker?.start();
   transcriberPurgeSweeper?.start();
-  eraseService.start();
+  eraseService?.start();
   // TC-1964: optional one-time, log-only count of stored credential rows. Unset = nothing runs.
   // Fired after boot, never awaited, and it cannot throw; it lists through the shared KV lane.
   if (process.env[CREDENTIAL_ROW_COUNT_ENV]?.trim()) {
@@ -1371,7 +1380,7 @@ async function main() {
     ledgerFlusher?.stop();
     connectorWebhooks?.drain.stop();
     connectorQueueMaintenance?.stop();
-    eraseService.stop();
+    eraseService?.stop();
     // Stop accepting HTTP writes, then drain BOTH HTTP and scheduling before replacement.
     // Deployment must wait for this process to exit.
     const httpDrained = new Promise<void>(resolve => server.close(() => resolve()));

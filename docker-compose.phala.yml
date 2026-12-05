@@ -50,6 +50,8 @@ services:
       # TrustBot reads (TC-3792): off unless 'true'; the read identity is derived inside the CVM, never from env.
       TRUSTBOT_READS_ENABLED: ${TRUSTBOT_READS_ENABLED:-false}
       TRUSTBOT_STANDING_READS_ENABLED: ${TRUSTBOT_STANDING_READS_ENABLED:-false}
+      # Account erase (TC-4416): off unless 'true'; unset leaves the erase route unmounted and the erase service unstarted.
+      ACCOUNT_ERASE_ENABLED: ${ACCOUNT_ERASE_ENABLED:-false}
       BOTS_POST_TIMEOUT_MS: ${BOTS_POST_TIMEOUT_MS:-}
       BOTS_TURN_TIMEOUT_MS: ${BOTS_TURN_TIMEOUT_MS:-300000}
       # Owner history stays off; enabling requires the receipt signer and node-origin pins.

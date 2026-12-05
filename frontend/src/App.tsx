@@ -191,7 +191,8 @@ import {
 import { NativeRenewal, guardNativeTinyCloudCalls, NATIVE_SESSION_ENDED_MESSAGE, NATIVE_STORAGE_MESSAGE } from "./lib/openkeyNativeRenewal";
 import { isAuthSettledSignedOut } from "./lib/authRouting";
 import { clearSendIntentsForOwner } from "./chat/notetakerSendIntents";
-import { browserIsOffline, restorePersistedSession, SESSION_ENDED_NOTICE } from "./lib/sessionRestore";
+import { browserIsOffline, restorePersistedSession } from "./lib/sessionRestore";
+import { useSessionEndedNotice } from "./lib/useSessionEndedNotice";
 import { applyManifestRevisionGate, browserRevisionStore, createResignPromptGuard, MANIFEST_RESIGN_NOTICE, recordManifestRevisionIfSigned } from "./lib/manifestRevision";
 import { clearTranscriptDelegationSchedule, ensureTranscriptWriterDelegation } from "./lib/transcriptDelegation";
 import { onAgentPaywallError, onAgentModelSelectionError } from "./lib/agentChatApi";
@@ -599,6 +600,9 @@ export function App() {
   const [billingNotice, setBillingNotice] = useState<string | null>(null);
   const [shareToken, setShareToken] = useState<string | null>(initialShareToken);
   const paywallEnabled = billingConfig?.paywallEnabled === true;
+  // TC-4416: the server runs the account erase. Unknown (config not loaded) reads as off.
+  const accountEraseEnabled = billingConfig?.accountEraseEnabled === true;
+  const markSessionEnded = useSessionEndedNotice({ signedOut: state === "unauthenticated", enabled: accountEraseEnabled, show: setError });
   const canUpgrade = useStorageFreePlan() && paywallEnabled;
   // The iOS and Android apps open no purchase page: no pricing dialog, Manage storage or Upgrade (App Store 3.1.1, Play Payments).
   const billingLinks = billingLinksAllowed(platform);
@@ -940,7 +944,7 @@ export function App() {
           if (!await captureHandoff()) { setState("recoverableError"); return; }
           endStorageAccountSession();
           // A first visit has no session to explain; a refused or lapsed one is told so.
-          if (hadSession) setError(SESSION_ENDED_NOTICE);
+          if (hadSession) markSessionEnded();
           setState("unauthenticated");
           logSession("restore", "signed_out");
           return;
@@ -1827,6 +1831,7 @@ export function App() {
                 onSignOut={signOut}
                 signingOut={signingOut}
                 paywallEnabled={paywallEnabled}
+                accountEraseEnabled={accountEraseEnabled}
                 onBack={onBack}
                 tcw={tcw}
                 memoryRef={memoryRef}

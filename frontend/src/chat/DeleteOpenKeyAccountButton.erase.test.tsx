@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 async function mount(options: { withNode?: boolean; revokeResults?: Record<string, boolean> } = {}) {
-  const { DeleteOpenKeyAccountButton } = await import("./DeleteOpenKeyAccountButton");
+  const { EraseAccountButton } = await import("./EraseAccountButton");
   const sessionStore = { getToken: () => SENTINEL, isExpired: () => false, getAddress: () => OWNER } as unknown as SessionStore;
   const revoked: string[] = [];
   const tcw = {
@@ -68,7 +68,7 @@ async function mount(options: { withNode?: boolean; revokeResults?: Record<strin
   const root = createRoot(host);
   await act(async () => {
     root.render(
-      <DeleteOpenKeyAccountButton
+      <EraseAccountButton
         backendUrl={BASE}
         sessionStore={sessionStore}
         {...(options.withNode ? { tcw: tcw as never } : {})}
