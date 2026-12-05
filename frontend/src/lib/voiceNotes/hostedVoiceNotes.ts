@@ -28,6 +28,12 @@ import { reportStorageError, storageScopeFor } from "../storageStatus";
 const CONSENT = "exo.voiceNotes.powerfulConsent";
 const PENDING = "exo.voiceNotes.powerfulJobs";
 const CLAIM_TAKEOVER_MS = 5 * 60_000;
+class HostedCancelledError extends Error {
+  constructor() {
+    super("Powerful transcription was cancelled.");
+    this.name = "HostedCancelledError";
+  }
+}
 type Stored = { uploadId?: string; handle?: string; saved?: boolean; explicitRerun?: boolean; cleanupOnly?: boolean; recording?: VoiceNoteRecording };
 type Claim = { version: 1; status: "active" | "failed" | "submitted"; token: string; claimedAt?: number; uploadId?: string; handle?: string };
 const claimKey = (id: string) => `exo/voiceNotes/hostedJobs/${encodeURIComponent(id)}`;
@@ -88,6 +94,7 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
   const jobs = new Map<string, NoteTranscriptionState>();
   const listeners = new Set<() => void>();
   const active = new Set<string>();
+  const cancelled = new Set<string>();
   const reconciliationChecks = new Map<string, ReturnType<typeof setTimeout>>();
   const notify = () => { for (const listener of listeners) listener(); };
   const watchReconciliation = (id: string, generation: number) => {
@@ -159,18 +166,20 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
     }
   };
   const run = async (recording: Pick<VoiceNoteRecording, "id" | "owner" | "source" | "options" | "startedAt" | "sizeBytes" | "mimeType" | "durationMs" | "channels">
-    & { ledger?: VoiceNoteRecording["ledger"] }, explicitRerun = false) => {
+    & { ledger?: VoiceNoteRecording["ledger"] }, explicitRerun = false, explicitSwitch = false) => {
     rejectPowerfulRerun(explicitRerun);
     const id = recording.id;
     if (active.has(id) || (!explicitRerun && jobs.get(id)?.kind === "done") || !consented()
-      || (recording.owner && recording.owner !== did) || recording.source !== "in_app"
-      || (!explicitRerun && recording.options?.transcriber !== "assemblyai")) return;
+      || (recording.owner && recording.owner !== did) || (!explicitSwitch && recording.source !== "in_app")
+      || (!explicitRerun && !explicitSwitch && recording.options?.transcriber !== "assemblyai")) return;
+    cancelled.delete(id);
     const pendingCheck = reconciliationChecks.get(id);
     if (pendingCheck) { clearTimeout(pendingCheck); reconciliationChecks.delete(id); }
     active.add(id);
     logPipeline("transcription", id, "start", { engine: "assemblyai" });
     const generation = currentAccountGeneration();
     const guard = () => {
+      if (cancelled.has(id)) throw new HostedCancelledError();
       const account = tcw();
       if (currentAccountGeneration() !== generation || account.did !== did || !isAccountWorkAllowed(account))
         throw new Error("The recording account changed. Retry after signing in.");
@@ -342,7 +351,7 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
                 const opId = crypto.randomUUID();
                 await native.beginRemoteOp({ id, did, opId, provider: "assemblyai", mode: "hosted", kind: "hosted_submit",
                   fingerprint: `${source.size}:${source.mimeType}`, startedAt: Date.now() });
-                const submitted = await client.createTranscript(uploadId, { speakerLabels: channels === 2 || recording.options?.identifySpeakers !== false,
+                const submitted = await client.createTranscript(uploadId, { speakerLabels: recording.options?.identifySpeakers !== false,
                   multichannel: channels === 2, sourceId: id,
                   // AssemblyAI is refusing the submission and the server keeps retrying it: a calm in-progress note, not a failure.
                   onDelayed: (delayed) => state(id, delayed ? { kind: "delayed" } : { kind: "queued", position: null }) });
@@ -383,9 +392,9 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
       });
       guard();
       const stereo = channels === 2;
-      const sentences = assemblyAiSentences(transcript, await client.getSentences(handle), { stereo })
-        .map((sentence) => stereo && sentence.channel !== undefined ? { ...sentence,
-          speaker_name: sentence.channel === 0 ? "Me" : "Them" } : sentence);
+      const engineSentences = assemblyAiSentences(transcript, await client.getSentences(handle), { stereo });
+      // The namer loads with a stereo result, not with the entry chunk the web app boots from (TC-2882).
+      const sentences = stereo ? (await import("./channelSpeakers")).nameChannelSpeakers(engineSentences) : engineSentences;
       const local = recording.sizeBytes > 0 ? await native.getTranscript({ id }) : { transcript: null };
       const rev = explicitRerun ? prior!.rev + 1 : Math.max(local.transcript?.rev ?? 0, prior?.rev ?? 0) + 1;
       const at = new Date().toISOString();
@@ -430,6 +439,12 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
       logPipeline("transcription", id, "done", { engine: "assemblyai" });
       notify();
     } catch (error) {
+      if (error instanceof HostedCancelledError || cancelled.has(id)) {
+        persist(id, null);
+        jobs.delete(id);
+        notify();
+        return;
+      }
       logPipelineError("transcription", error, id);
       if (explicitRerun) {
         const cleanupHandle = remoteHandle ?? readJobs(did)[id]?.handle;
@@ -466,6 +481,22 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
     check, run, jobs, consented,
     consent() { storage()?.setItem(`${CONSENT}:${did}`, "1"); notify(); },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    async cancel(id: string): Promise<string | null> {
+      const current = jobs.get(id);
+      if (current?.kind === "active" && current.status.kind === "saving") {
+        return "This note is already saving its transcript. Wait a moment.";
+      }
+      cancelled.add(id);
+      const pendingCheck = reconciliationChecks.get(id);
+      if (pendingCheck) {
+        clearTimeout(pendingCheck);
+        reconciliationChecks.delete(id);
+      }
+      persist(id, null);
+      jobs.delete(id);
+      notify();
+      return null;
+    },
     async resume() {
       for (const [id, stored] of Object.entries(readJobs(did))) {
         if (stored.explicitRerun) {
@@ -489,14 +520,23 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
         if (recording ?? stored.recording) void run(recording ?? stored.recording!);
       }
     },
-    async runSpaceOnly(id: string, explicitRerun = false) {
+    async runSpaceOnly(id: string, explicitRerun = false, explicitSwitch = false) {
       rejectPowerfulRerun(explicitRerun);
       const note = await readNote(tcw(), id);
-      if (!note.ok || !note.data || (!explicitRerun && note.data.captureTranscriber !== "assemblyai")) return false;
+      if (!note.ok || !note.data || (!explicitRerun && !explicitSwitch && note.data.captureTranscriber !== "assemblyai")) return false;
       const recording = { id, owner: did, source: "in_app", startedAt: Date.now(), sizeBytes: 0,
         mimeType: "audio/mp4", durationMs: Math.round((note.data.durationSeconds ?? 0) * 1000),
         channels: note.data.channels, options: { transcriber: "assemblyai", identifySpeakers: true } } as VoiceNoteRecording;
-      await run(recording, explicitRerun);
+      await run(recording, explicitRerun, explicitSwitch);
+      return true;
+    },
+    async startSpaceOnly(id: string): Promise<boolean> {
+      const note = await readNote(tcw(), id);
+      if (!note.ok || !note.data) return false;
+      const recording = { id, owner: did, source: "in_app", startedAt: Date.now(), sizeBytes: 0,
+        mimeType: "audio/mp4", durationMs: Math.round((note.data.durationSeconds ?? 0) * 1000),
+        channels: note.data.channels, options: { transcriber: "assemblyai", identifySpeakers: true } } as VoiceNoteRecording;
+      void run(recording, false, true);
       return true;
     },
   };

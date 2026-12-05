@@ -1306,4 +1306,56 @@ import XCTest
             XCTAssertEqual(engine.debugSegmentOpenCount, before)
         }
     }
+
+    func testAsyncStartPauseResumeDiscardRunOffMainAndReturnStatus() throws {
+        try withEngine { engine in
+            let startedExp = expectation(description: "startAsync")
+            var startedPayload: [String: Any]?
+            var startRanOffMain = false
+            engine.startAsync(makeOverride: { _ in nil }) { result in
+                startRanOffMain = !Thread.isMainThread
+                startedPayload = try? result.get()
+                startedExp.fulfill()
+            }
+            wait(for: [startedExp], timeout: eventTimeout)
+            XCTAssertTrue(startRanOffMain, "startAsync must execute off the main thread")
+            XCTAssertNotNil(startedPayload?["id"] as? String)
+            XCTAssertNotNil(startedPayload?["options"] as? [String: Any])
+            XCTAssertTrue(startedPayload?.keys.contains("owner") == true)
+
+            let pausedExp = expectation(description: "pauseAsync")
+            var pausedStatus: [String: Any]?
+            var pauseRanOffMain = false
+            engine.pauseAsync { result in
+                pauseRanOffMain = !Thread.isMainThread
+                pausedStatus = try? result.get()
+                pausedExp.fulfill()
+            }
+            wait(for: [pausedExp], timeout: eventTimeout)
+            XCTAssertTrue(pauseRanOffMain, "pauseAsync must execute off the main thread")
+            XCTAssertEqual(pausedStatus?["state"] as? String, "paused")
+
+            let resumedExp = expectation(description: "resumeAsync")
+            var resumedStatus: [String: Any]?
+            var resumeRanOffMain = false
+            engine.resumeAsync { result in
+                resumeRanOffMain = !Thread.isMainThread
+                resumedStatus = try? result.get()
+                resumedExp.fulfill()
+            }
+            wait(for: [resumedExp], timeout: eventTimeout)
+            XCTAssertTrue(resumeRanOffMain, "resumeAsync must execute off the main thread")
+            XCTAssertEqual(resumedStatus?["state"] as? String, "recording")
+
+            let discardedExp = expectation(description: "discardAsync")
+            var discardRanOffMain = false
+            engine.discardAsync { _ in
+                discardRanOffMain = !Thread.isMainThread
+                discardedExp.fulfill()
+            }
+            wait(for: [discardedExp], timeout: eventTimeout)
+            XCTAssertTrue(discardRanOffMain, "discardAsync must execute off the main thread")
+            XCTAssertEqual(engine.status()["state"] as? String, "idle")
+        }
+    }
 }

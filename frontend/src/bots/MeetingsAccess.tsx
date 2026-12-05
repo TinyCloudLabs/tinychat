@@ -1,11 +1,12 @@
-// Main's read settings (each off by default), shown in Main's chat sheet next to Web access: Meetings, and Feed and
-// chats. Turning one on signs one read delegation covering every area that will then be on; the service keeps it for
-// 7 days at most.
+// Main's read settings, shown in Main's chat sheet next to Web access: Meetings, Feed and chats, and Telegram.
+// Primary areas (Meetings, Feed and chats) are 1-tap toggles backed by a 90-day renewable delegation; Telegram goes
+// directly to OpenKey's consent screen for a separate 7-day grant.
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { ASK_STRINGS } from "./askStrings";
 import { BotsRouteMissing } from "./botsApi";
-import { FEED_CHATS_ACCESS_STRINGS, MEETINGS_ACCESS_STRINGS, TELEGRAM_ACCESS_STRINGS } from "./botsStrings";
+import { FEED_CHATS_ACCESS_STRINGS, MEETINGS_ACCESS_STRINGS, READ_REVOKE_PENDING, TELEGRAM_ACCESS_STRINGS } from "./botsStrings";
 import { ChatReadAccess } from "./ChatReadAccess";
 import type { ReadArea } from "./trustbotReadAreas";
 import { changeReadArea, type ReadAreaApi, type ReadSettings } from "./trustbotReadGrant";
@@ -15,52 +16,42 @@ export type MeetingsAccessApi = ReadAreaApi;
 type AccessCopy = Record<Exclude<keyof typeof MEETINGS_ACCESS_STRINGS, "on">, string> & { on(date: string): string };
 const dateOf = (at: number) => new Date(at).toLocaleDateString(undefined, { dateStyle: "medium" });
 
-function Confirm({ copy: COPY, onConfirm, onCancel, busy }: { copy: AccessCopy; onConfirm: () => void; onCancel: () => void; busy: boolean }) {
-  const id = useId();
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => { box.current?.focus(); }, []);
-  return (
-    <div
-      ref={box}
-      tabIndex={-1}
-      role="alertdialog"
-      aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-body`}
-      className="flex flex-col gap-3 rounded-xl border border-border bg-muted p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <p id={`${id}-title`} className="text-headline">{COPY.confirmTitle}</p>
-      <p id={`${id}-body`} className="text-callout text-muted-foreground">{COPY.confirmBody}</p>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={busy} onClick={onConfirm}>{COPY.confirm}</Button>
-        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>{COPY.cancel}</Button>
-      </div>
-    </div>
-  );
+/**
+ * `onChanged` hears of a change the owner made here, with the stored settings. In a card in the conversation the section
+ * offers `onNotNow` beside its button and leaves out the list of chats (`chatList={false}`).
+ */
+interface AccessProps {
+  api: MeetingsAccessApi;
+  onSettings?: (settings: ReadSettings) => void;
+  onChanged?: (settings: ReadSettings) => void;
+  onNotNow?: () => void;
+  chatList?: boolean;
 }
 
-export function MeetingsAccess({ api, onSettings }: { api: MeetingsAccessApi; onSettings?: (settings: ReadSettings) => void }) {
-  return <ReadAreaAccess api={api} onSettings={onSettings} area="meetings" copy={MEETINGS_ACCESS_STRINGS} />;
+export function MeetingsAccess(props: AccessProps) {
+  return <ReadAreaAccess {...props} area="meetings" copy={MEETINGS_ACCESS_STRINGS} />;
 }
 
-export function FeedChatsAccess({ api, onSettings }: { api: MeetingsAccessApi; onSettings?: (settings: ReadSettings) => void }) {
-  return <ReadAreaAccess api={api} onSettings={onSettings} area="feed_chats" copy={FEED_CHATS_ACCESS_STRINGS} />;
+export function FeedChatsAccess(props: AccessProps) {
+  return <ReadAreaAccess {...props} area="feed_chats" copy={FEED_CHATS_ACCESS_STRINGS} />;
 }
 
-export function TelegramAccess({ api }: { api: MeetingsAccessApi }) {
-  return <ReadAreaAccess api={api} area="telegram" copy={TELEGRAM_ACCESS_STRINGS} />;
+export function TelegramAccess(props: Omit<AccessProps, "onSettings">) {
+  return <ReadAreaAccess {...props} area="telegram" copy={TELEGRAM_ACCESS_STRINGS} />;
 }
 
 /** Renders nothing while loading and when the service answers 404 (the feature is not on for this account). */
-function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings }: {
-  api: MeetingsAccessApi; area: ReadArea; copy: AccessCopy; onSettings?: (settings: ReadSettings) => void;
+function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, onNotNow, chatList = true }: AccessProps & {
+  area: ReadArea; copy: AccessCopy;
 }) {
   const id = useId();
   const [saved, setSaved] = useState<ReadSettings | null>(null);
   const [loadedApi, setLoadedApi] = useState<MeetingsAccessApi | null>(null);
   const [missing, setMissing] = useState(false);
-  const [confirming, setConfirming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  // Set after an Off the node did not confirm: when the grant ends by itself, in ms (null when not known), and whether it is kept for a retry.
+  const [revokePending, setRevokePending] = useState<{ endsAt: number | null } | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -96,17 +87,18 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings }: {
 
   const change = async (enabled: boolean) => {
     setFailed(false);
+    setRevokePending(null);
     setSaving(true);
     try {
       // Read again: another area's section may have changed which areas are on, and the stored grant, since this one loaded.
-      const stored = await changeReadArea(api, await api.readSettings(), AREA, enabled);
+      const { revokePending: unfinished, ...stored } = await changeReadArea(api, await api.readSettings(), AREA, enabled);
       if (!alive.current) return;
       setSaved(stored);
+      if (unfinished) setRevokePending({ endsAt: (AREA === "telegram" ? saved.telegramExpiresAt : saved.expiresAt) ?? null });
       onSettings?.(stored);
-      setConfirming(false);
+      onChanged?.(stored);
     } catch {
       if (!alive.current) return;
-      setConfirming(false);
       setFailed(true);
     } finally {
       if (alive.current) setSaving(false);
@@ -123,20 +115,18 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings }: {
       <div className="flex flex-col gap-1">
         <h2 id={`${id}-title`} className="text-headline">{COPY.title}</h2>
         {line ? <p className="text-callout text-muted-foreground">{line}</p> : null}
+        {revokePending ? <p role="status" className="text-callout text-muted-foreground">{READ_REVOKE_PENDING(revokePending.endsAt === null ? undefined : dateOf(revokePending.endsAt))}</p> : null}
       </div>
-      {confirming ? (
-        <Confirm copy={COPY} busy={saving} onConfirm={() => void change(true)} onCancel={() => setConfirming(false)} />
-      ) : (
-        <div>
-          {state === "on" ? (
-            <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void change(false)}>{COPY.turnOff}</Button>
-          ) : (
-            <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => { setFailed(false); setConfirming(true); }}>{COPY.allow}</Button>
-          )}
-        </div>
-      )}
+      <div className="flex flex-wrap gap-2">
+        {state === "on" ? (
+          <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void change(false)}>{COPY.turnOff}</Button>
+        ) : (
+          <Button type="button" variant="outline" size="sm" disabled={saving} onClick={() => void change(true)}>{COPY.allow}</Button>
+        )}
+        {onNotNow ? <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onNotNow}>{ASK_STRINGS.notNow}</Button> : null}
+      </div>
       {failed ? <p role="alert" className="text-callout text-muted-foreground">{COPY.failed}</p> : null}
-      {AREA === "feed_chats" && loadedApi === api && api.chatReadAccess ? <ChatReadAccess api={api.chatReadAccess} /> : null}
+      {AREA === "feed_chats" && chatList && loadedApi === api && api.chatReadAccess ? <ChatReadAccess api={api.chatReadAccess} /> : null}
     </section>
   );
 }

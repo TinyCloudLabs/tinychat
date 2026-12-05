@@ -154,11 +154,14 @@ describe("the other live controls", () => {
     expect(html).toContain(">12:48</span>");
   });
 
-  test("sidebar: the time and Open", () => {
+  test("sidebar: the time and Open, with visible · Paused text when paused", () => {
     const html = renderToStaticMarkup(<SidebarLiveCardView recorder={value()} />);
     expect(html).toContain('data-testid="sidebar-live"');
     expect(html).toContain(">12:48</span>");
     expect(html).toContain(">Open</button>");
+    expect(html).not.toContain("· Paused");
+    const paused = renderToStaticMarkup(<SidebarLiveCardView recorder={value({ mic: { state: "paused", reason: null } })} />);
+    expect(paused).toContain(">· Paused</span>");
   });
 
   test("header chip: only shown by CSS while the keyboard is open", () => {

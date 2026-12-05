@@ -149,6 +149,10 @@ export function useRecorder(): RecorderValue {
   return value;
 }
 
+export function useOptionalRecorder(): RecorderValue | null {
+  return useContext(RecorderContext);
+}
+
 /**
  * A recording is under way or has just ended: the views that follow it show.
  * One being discarded is already gone as far as they go; the sheet that

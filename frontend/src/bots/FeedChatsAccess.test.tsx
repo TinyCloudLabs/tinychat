@@ -67,37 +67,30 @@ const click = async (scope: HTMLElement, label: string) => {
   await flush();
 };
 
-test("off by default: the section shows its own words with the bot's name and the confirmation", async () => {
+test("off shows its own words with the bot's name and one-tap button without a confirmation dialog", async () => {
   const { api, puts } = service({ meetings: "off", feed_chats: "off" });
   const host = await render(<FeedChatsAccess api={api} />);
   expect(host.textContent).toContain("Feed and chats");
   expect(host.textContent).toContain(`${BOT} can't read your feed or your chats.`);
-  await click(host, `Let ${BOT} read them`);
-  const sheet = host.querySelector('[role="alertdialog"]')!;
-  expect(sheet.textContent).toContain(`Let ${BOT} read your feed and chats?`);
-  expect(sheet.textContent).toContain(`Once ${BOT} reads a card or a chat, it can't use the web or your secrets, or send messages to other bots, in this chat until you start a new chat`);
-  await click(host, "Not now");
+  expect(host.querySelector('[role="alertdialog"]')).toBeNull();
   expect(puts).toHaveLength(0);
 });
 
-test("Allow signs over feed_chats plus the areas on now, even when another section turned one on after this one loaded", async () => {
+test("Allow signs over feed_chats plus the areas on now in one tap, even when another section turned one on after this one loaded", async () => {
   const { api, signed, puts } = service({ meetings: "off", feed_chats: "off" });
   const host = await render(<><MeetingsAccess api={api} /><FeedChatsAccess api={api} /></>);
   await click(section(host, "meetings"), `Let ${BOT} read them`);
-  await click(section(host, "meetings"), "Allow for 7 days");
   await click(section(host, "feed_chats"), `Let ${BOT} read them`);
-  await click(section(host, "feed_chats"), "Allow for 7 days");
   expect(signed).toEqual([["meetings"], ["meetings", "feed_chats"]]);
   expect(puts).toEqual([{ area: "meetings", enabled: true }, { area: "feed_chats", enabled: true }]);
   const date = new Date(UNTIL).toLocaleDateString(undefined, { dateStyle: "medium" });
-  expect(section(host, "feed_chats").textContent).toContain(`${BOT} can read your feed and chats until ${date}.`);
+  expect(section(host, "feed_chats").textContent).toContain(`${BOT} can read your feed and chats until ${date} (renews automatically).`);
 });
 
 test("turning feed and chats off keeps the shared grant while meetings, turned on in the other section after load, stays on", async () => {
   const { api, puts, revoked } = service({ meetings: "off", feed_chats: "on" }, "cid-0");
   const host = await render(<><MeetingsAccess api={api} /><FeedChatsAccess api={api} /></>);
   await click(section(host, "meetings"), `Let ${BOT} read them`);
-  await click(section(host, "meetings"), "Allow for 7 days");
   expect(revoked).toEqual(["cid-0"]);
   await click(section(host, "feed_chats"), "Turn off");
   expect(puts.at(-1)).toEqual({ area: "feed_chats", enabled: false });

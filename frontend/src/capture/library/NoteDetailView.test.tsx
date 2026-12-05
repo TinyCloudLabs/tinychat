@@ -758,3 +758,23 @@ test("a failed Mac Whisper job shows its Retry in the Transcript slot, from the 
   expect(html).toContain("Couldn&#x27;t transcribe on ");
   expect(html).toMatch(/data-testid="transcription-status-action"[^>]*>Try again</);
 });
+
+test("pasted and row-text transcripts keep Copy visible and allow text selection", () => {
+  const pasted = render({
+    item: { ...VOICE, metadata: { capture: "pasted" } },
+    metadata: { status: "ok", metadata: { capture: "pasted", transcript_text: "Pasted meeting notes." } },
+    transcript: { status: "ok", sentences: [] },
+  });
+  expect(pasted).toContain('data-testid="note-copy"');
+  expect(pasted).toContain("select-text");
+  expect(pasted).toContain("Pasted meeting notes.");
+
+  const rowFallback = render({
+    item: VOICE,
+    metadata: { status: "ok", metadata: { transcription_outcome: "transcribed", transcript_text: "Fallback row text." } },
+    transcript: { status: "absent" },
+  });
+  expect(rowFallback).toContain('data-testid="note-copy"');
+  expect(rowFallback).toContain('data-testid="voice-note-transcript-text"');
+  expect(rowFallback).toContain("select-text");
+});

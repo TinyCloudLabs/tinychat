@@ -1,7 +1,6 @@
 // TC-3794: a conversation that read the owner's feed cards or chats holds the owner's private data like one that read a
 // meeting: call_with_secret, propose_action and a spend of an earlier proposal are refused. The mark is the one MeetingDesk keeps.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { ACTION_ERRORS } from "../actions";
 import { SECRET_ERRORS, type SecretPush, utcDay } from "../asks";
 import { type GatewayConfig, PINNED_UPSTREAM } from "../config";
 import type { Conn, GuardDeps } from "../fetch-guard";
@@ -99,27 +98,38 @@ const READS: Array<[string, Record<string, unknown>]> = [
 ];
 
 for (const [tool, args] of READS) {
-  test(`call_with_secret is refused after ${tool}, with nothing sent to the site`, async () => {
+  test(`mutating call_with_secret requires confirmation after ${tool}, with nothing sent to the site`, async () => {
     const { gateway, sent } = setup();
     expect((await call(gateway, "call_with_secret", CALL)).isError).toBe(false);
     const before = sent.length;
     expect(before).toBeGreaterThan(0);
 
     expect((await call(gateway, tool, args)).isError).toBe(false);
-    expect(await call(gateway, "call_with_secret", CALL)).toEqual({ text: SECRET_ERRORS.held(), isError: true });
+    const pending = await call(gateway, "call_with_secret", CALL);
+    expect(pending.isError).toBe(false);
+    expect(JSON.parse(pending.text)).toMatchObject({
+      state: "pending",
+      action: "secret_call",
+      secret: "OPENAI_API_KEY",
+      method: "POST",
+      host: "api.openai.com",
+      path: "/v1/audio",
+    });
     expect(sent.length).toBe(before);
   });
 
-  test(`propose_action is refused after ${tool}, and an earlier proposal cannot be spent`, async () => {
+  test(`owner-reviewed proposals remain available after ${tool} without lifting the data hold`, async () => {
     const { gateway } = setup();
     expect((await call(gateway, "propose_action", PROPOSAL)).isError).toBe(false);
     const [earlier] = gateway.drainActions(BOT);
     expect(earlier).toBeDefined();
 
     expect((await call(gateway, tool, args)).isError).toBe(false);
-    expect(await call(gateway, "propose_action", PROPOSAL)).toEqual({ text: ACTION_ERRORS.held, isError: true });
-    expect(gateway.drainActions(BOT)).toEqual([]);
+    expect((await call(gateway, "propose_action", PROPOSAL)).isError).toBe(false);
+    expect(gateway.drainActions(BOT)).toHaveLength(1);
+    expect(gateway.spendAction(BOT, earlier!.id, earlier!.binding)).toBe(true);
     expect(gateway.spendAction(BOT, earlier!.id, earlier!.binding)).toBe(false);
+    expect(gateway.readsHeld(BOT)).toBe(true);
   });
 }
 

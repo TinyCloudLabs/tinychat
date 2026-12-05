@@ -118,7 +118,7 @@ export function ReportBugSheet(props: ReportBugSheetProps) {
                     <div className="flex items-center gap-3">
                       <img src={thumbnail} alt="" className="h-16 w-auto max-w-24 rounded-md border border-border object-cover" />
                       <span className="flex-1 text-sm">{S.screenshotAttached}</span>
-                      <Button type="button" variant="ghost" size="sm" disabled={sending} onClick={() => setAttached(false)}>{S.remove}</Button>
+                      <Button type="button" variant="ghost" size="sm" className="min-w-11 fine:min-w-0" disabled={sending} onClick={() => setAttached(false)}>{S.remove}</Button>
                     </div>
                     <p className="text-xs text-muted-foreground">{S.screenshotWarning}</p>
                   </>
@@ -127,7 +127,7 @@ export function ReportBugSheet(props: ReportBugSheetProps) {
                     <span className="flex-1 text-sm text-muted-foreground">
                       {sensitiveHold ? S.sensitive : S.noScreenshot}
                     </span>
-                    <Button type="button" variant="ghost" size="sm" disabled={sending} onClick={() => { setAttached(true); setSensitiveHold(false); }}>
+                    <Button type="button" variant="ghost" size="sm" className="min-w-11 fine:min-w-0" disabled={sending} onClick={() => { setAttached(true); setSensitiveHold(false); }}>
                       {sensitiveHold ? S.addIt : S.addBack}
                     </Button>
                   </div>
@@ -144,7 +144,7 @@ export function ReportBugSheet(props: ReportBugSheetProps) {
             <div className="space-y-1 text-xs text-muted-foreground">
               <p>{S.whatWeSend}</p>
               <details>
-                <summary className="cursor-pointer font-medium text-foreground">{S.whatWeSendLink}</summary>
+                <summary className="inline-flex min-h-11 min-w-11 cursor-pointer items-center font-medium text-foreground fine:min-h-0 fine:min-w-0">{S.whatWeSendLink}</summary>
                 <pre className="mt-2 whitespace-pre-wrap break-words rounded-md bg-muted p-2 font-mono text-xs">
                   {whatWeSend(context, recentErrors, note, signer !== null)}
                 </pre>

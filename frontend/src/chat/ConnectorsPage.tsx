@@ -2,10 +2,13 @@ import { lazy, Suspense } from "react";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
+import { cn } from "@/lib/utils";
 import { useNavKind } from "@/shell/navItems";
+import { ONE_NAV_ENABLED } from "@/shell/navPins";
 import { PAGE_COLUMN, PageHeader, SettingsGear } from "@/shell/PageHeader";
 
 const MeetingSourcesFeature = lazy(() => import("@/capture/meetingSources/MeetingSourcesDialog").then((m) => ({ default: m.MeetingSourcesFeature })));
+const MeetingSourcesInline = lazy(() => import("@/capture/meetingSources/MeetingSourcesDialog").then((m) => ({ default: m.MeetingSourcesInline })));
 
 // Health spike (TC-525): development-only, and only in builds with VITE_EXO_HEALTH_SPIKE=true (the rule of
 // healthSpikeEnabled, written out so Vite can inline it: a normal build drops the card's chunk entirely).
@@ -41,9 +44,11 @@ export function ConnectorsPage({ tcw, backendUrl, sessionStore }: ConnectorsPage
     // resolve against the initial containing block, escape the scroller and
     // stretch the document, so the whole app shell scrolls.
     <div className="relative h-full overflow-y-auto" data-scroll-root>
-      <PageHeader title="Connectors" trailing={nav === "tabbar" ? <SettingsGear /> : undefined} className={PAGE_COLUMN} />
-      <div className={`${PAGE_COLUMN} pb-[max(1.5rem,env(safe-area-inset-bottom))]`}>
-        <div className="mt-1 flex flex-col gap-4">
+      {!ONE_NAV_ENABLED && (
+        <PageHeader title="Connectors" trailing={nav === "tabbar" ? <SettingsGear /> : undefined} className={PAGE_COLUMN} />
+      )}
+      <div className={cn(PAGE_COLUMN, "pb-[max(1.5rem,env(safe-area-inset-bottom))] [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1rem)]", ONE_NAV_ENABLED && "pt-4")}>
+        <div className={cn("flex flex-col gap-4", !ONE_NAV_ENABLED && "mt-1")}>
           {HealthSpikeSection && (
             <Suspense fallback={null}>
               <HealthSpikeSection tcw={tcw} />
@@ -55,7 +60,11 @@ export function ConnectorsPage({ tcw, backendUrl, sessionStore }: ConnectorsPage
             </Suspense>
           )}
           <Suspense fallback={null}>
-            <MeetingSourcesFeature tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+            {ONE_NAV_ENABLED ? (
+              <MeetingSourcesInline tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+            ) : (
+              <MeetingSourcesFeature tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
+            )}
           </Suspense>
         </div>
       </div>

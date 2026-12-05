@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { HaloRing, LevelSourceAdapter, QUIET } from "./halo";
 import { RingGlyph } from "./softIcons";
 import type { RecorderView } from "./recorderView";
@@ -18,7 +18,7 @@ export interface RecorderRingProps {
 /** The ring is sized by CSS from its stage (.pr-ring in phone.css); this is only its size before the first measurement. */
 const FIRST_SIZE = 172;
 
-export function RecorderRing({
+export const RecorderRing = memo(function RecorderRing({
   ring,
   flat,
   theme,
@@ -83,4 +83,4 @@ export function RecorderRing({
       {body}
     </button>
   );
-}
+});

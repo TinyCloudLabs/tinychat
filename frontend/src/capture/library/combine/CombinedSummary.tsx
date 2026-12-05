@@ -23,7 +23,7 @@ export function CombinedSummary(props: { summary: SummaryView; onRetry?: () => v
         </p>
       )}
       {summary.status === "ready" && (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3 select-text">
           {summary.overview.split("\n\n").map((paragraph, index) => (
             <p key={index} className="text-body [overflow-wrap:anywhere]" data-testid="combined-summary-overview">{paragraph}</p>
           ))}

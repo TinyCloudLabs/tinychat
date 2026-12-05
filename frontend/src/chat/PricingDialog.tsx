@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { openExternalInTauri } from "@/feed/inAppLink";
 import { cn } from "@/lib/utils";
 import {
   formatCreditBudgetWithWindow,
@@ -55,11 +56,14 @@ export function PricingDialog({
   const hasActiveSubscription = Boolean(status?.subscription);
 
   // Checkout + subscription management both live in the account app now. Open it
-  // in a NEW TAB so the chat session stays intact; the Stripe success bounce
-  // returns to the account app, never back to TinyChat.
+  // in the system browser on desktop or a NEW TAB on web so the chat session
+  // stays intact; the Stripe success bounce returns to the account app, never
+  // back to TinyChat.
   const openAccountBilling = useCallback(() => {
     const base = config.accountAppUrl || ACCOUNT_APP_URL_FALLBACK;
-    window.open(`${base}/billing`, "_blank", "noopener,noreferrer");
+    const url = `${base}/billing`;
+    if (openExternalInTauri(url)) return;
+    window.open(url, "_blank", "noopener,noreferrer");
   }, [config.accountAppUrl]);
 
   return (

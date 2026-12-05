@@ -23,9 +23,14 @@ function outcomeWord(entry: HomeFeedEntry): string | undefined {
  */
 export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undefined, now: number, agent: string): string {
   const snoozed = Date.parse(entry.view.snoozedUntil ?? "") > now;
+  const payloadExpiresAt = typeof entry.state.card.payload?.expiresAt === "string"
+    ? Date.parse(entry.state.card.payload.expiresAt)
+    : Number.NaN;
+  const payloadExpired = Number.isFinite(payloadExpiresAt) && payloadExpiresAt <= now;
   if (typed) {
+    const recordStatus = typed.record && "status" in typed.record ? typed.record.status : undefined;
+    if (typed.attention === "expired" || recordStatus === "expired" || payloadExpired) return "Expired";
     switch (typed.attention) {
-      case "expired": return "Expired";
       case "closed": {
         // The board's own outcome, not only this revision's answer: closing an ask publishes a new revision, and Sam's
         // answer stays with the revision he answered.
@@ -39,6 +44,7 @@ export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undef
       default: return "Information";
     }
   }
+  if (payloadExpired) return "Expired";
   if (snoozed) return "Snoozed";
   if (!entry.state.card.needsResponse) return "Information";
   if (!entry.state.response) return "Needs you";

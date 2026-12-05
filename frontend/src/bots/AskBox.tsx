@@ -1,6 +1,6 @@
 // Home's "What do you want done?" box (layout C on the mockups branch): it shows Main's chip, which opens
 // Main's chat.
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUpIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -35,8 +35,18 @@ export function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>, send: () 
 }
 
 /** A draft and its send: trimmed, never empty, and not while `blocked`. */
-export function useDraft(onSend: (text: string) => void, blocked: boolean) {
-  const [draft, setDraft] = useState("");
+export function useDraft(
+  onSend: (text: string) => void,
+  blocked: boolean,
+  controlled?: { draft?: string; onDraftChange?: (text: string) => void },
+) {
+  const [localDraft, setLocalDraft] = useState("");
+  const draft = controlled?.draft !== undefined ? controlled.draft : localDraft;
+  const onDraftChange = controlled?.onDraftChange;
+  const setDraft = useCallback((next: string) => {
+    if (onDraftChange) onDraftChange(next);
+    else setLocalDraft(next);
+  }, [onDraftChange]);
   // Typed words live only in this page: a held tinycloud.chat page does not move under them (originMove.ts).
   useOriginMoveDeferral(draft.trim() !== "");
   const ready = !blocked && draft.trim().length > 0;
@@ -53,14 +63,16 @@ export function useDraft(onSend: (text: string) => void, blocked: boolean) {
 }
 
 interface AskBoxProps {
-  /** Main is answering: the chip's ring turns and sending waits. */
+  /** Main is answering: sending waits until the turn finishes. */
   working: boolean;
   onSend: (text: string) => void;
   onOpenMain: () => void;
+  draft?: string;
+  onDraftChange?: (text: string) => void;
 }
 
-export function AskBox({ working, onSend, onOpenMain }: AskBoxProps) {
-  const { draft, setDraft, ready, send, submit } = useDraft(onSend, working);
+export function AskBox({ working, onSend, onOpenMain, draft: controlledDraft, onDraftChange }: AskBoxProps) {
+  const { draft, setDraft, ready, send, submit } = useDraft(onSend, working, { draft: controlledDraft, onDraftChange });
   return (
     <form
       onSubmit={submit}
@@ -86,7 +98,7 @@ export function AskBox({ working, onSend, onOpenMain }: AskBoxProps) {
           aria-label={BOTS_STRINGS.openMain}
           className="tap-transparent flex h-[var(--tc-control-height)] shrink-0 items-center gap-1.5 rounded-full bg-surface-2 pl-1.5 pr-3 text-meta font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <BotAvatar bot={MAIN_BOT} working={working} size={26} decorative />
+          <BotAvatar bot={MAIN_BOT} size={26} decorative />
           <span>{BOTS_STRINGS.mainHandle}</span>
         </button>
         <span className="ml-auto" />
