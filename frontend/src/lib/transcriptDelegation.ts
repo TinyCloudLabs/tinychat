@@ -7,9 +7,10 @@ import { toPortableDelegation, serializePortableDelegation } from "./agentDelega
 import { webConnectorPort } from "./connectors/connectorPort";
 import { fetchServerInfoDid } from "./backendAttestation";
 import { localValidationEnabled } from "./localValidation";
+import { sessionAuthorityEnd } from "../bots/botGrantLifetime";
 import {
   beginTranscriptConsentStatus, clearTranscriptConsentStatus, resolveTranscriptConsentStatus,
-  serverDeliveryActive, setServerDeliveryActive, transcriptDeliveryEnabled,
+  serverDeliveryActive, setServerDeliveryActive, setTranscriptDeliveryStalled, transcriptDeliveryEnabled,
 } from "./transcriptDeliveryState";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -25,13 +26,6 @@ export type EnsureResult = "active" | "disabled" | "busy" | "unavailable";
 interface Options { tcw: TinyCloudWeb; backendUrl: string; sessionStore: SessionStore }
 /** `rejections`: how many of the latest failures, in a row, were definite rejections. */
 interface Backoff { failures: number; lastFailureAt: number; jitter: number; rejections?: number }
-
-function sessionExpiration(siwe: string): number {
-  const value = /^Expiration Time:\s*(\S+)/im.exec(siwe)?.[1];
-  const time = Date.parse(value ?? "");
-  if (!Number.isFinite(time)) throw new Error("TinyCloud session has no valid expiration time");
-  return time;
-}
 
 function need(status: DelegationResponse, sessionExpiry: number, now = Date.now()): { needed: boolean; urgent: boolean } {
   const expiry = status.expiresAt ? Date.parse(status.expiresAt) : NaN;
@@ -146,6 +140,7 @@ async function withAttemptTimeout<T>(run: (alive: () => void, signal: AbortSigna
 async function underLock(options: Options, address: string, key: string, sessionExpiry: number): Promise<EnsureResult> {
   let urgent = true;
   let observed = false;
+  let missing = false;
   try {
     return await withAttemptTimeout(async (alive, signal) => {
       const token = options.sessionStore.getToken();
@@ -161,9 +156,10 @@ async function underLock(options: Options, address: string, key: string, session
       observed = true;
       setServerDeliveryActive(transcriptDeliveryEnabled(status));
       if (!serverDeliveryActive()) { cancel(key); return "disabled"; }
+      missing = status.status !== "active" || status.verified !== true;
       const current = need(status, sessionExpiry);
       const repair = status.delivery === "schema_missing";
-      if (!current.needed && !repair) { cancel(key); return "active"; }
+      if (!current.needed && !repair) { cancel(key); setTranscriptDeliveryStalled(false); return "active"; }
       urgent = current.urgent || repair;
       const allowedAt = nextTranscriptAttempt(readBackoff(key), urgent);
       if (allowedAt > Date.now()) { schedule(key, allowedAt, options); return "busy"; }
@@ -178,7 +174,7 @@ async function underLock(options: Options, address: string, key: string, session
         const session = options.tcw.session();
         if (!session?.siwe || !session.signature) throw new Error("TinyCloud session unavailable");
         const lifetime = Math.min(GRANT_LIFETIME, sessionExpiry - Date.now());
-        if (lifetime <= 60_000) throw new Error("TinyCloud session expires too soon for delegation");
+        if (lifetime <= 60_000) throw Object.assign(new Error("TinyCloud session expires too soon for delegation"), { code: "SESSION_ENDED" });
         const result = await options.tcw.delegateTo(backendDid, TRANSCRIPT_WRITER_PERMISSIONS, { expiry: lifetime });
         alive();
         if (result.prompted) throw new Error("Transcript delegation unexpectedly requested wallet approval");
@@ -196,10 +192,13 @@ async function underLock(options: Options, address: string, key: string, session
       }
       storage().removeItem(key);
       cancel(key);
+      setTranscriptDeliveryStalled(false);
       return "active";
     });
   } catch (error) {
     if (!observed) resolveTranscriptConsentStatus(address, null);
+    // No grant and no way to mint one: tell the user, not only the console (the Meetings list shows it).
+    if (missing && (definiteRejection(error) || (error as { code?: unknown } | null)?.code === "SESSION_ENDED")) setTranscriptDeliveryStalled(true);
     // A definite rejection (4xx other than 408/429) will not change in five minutes: long cap.
     recordFailure(key, options, urgent, definiteRejection(error));
     console.warn("[transcript-delegation] silent renewal unavailable", warningCode(error));
@@ -270,7 +269,8 @@ export async function ensureTranscriptWriterDelegation(options: Options): Promis
       if (!session || !token || options.sessionStore.isExpired() || options.sessionStore.getAddress()?.toLowerCase() !== address) {
         throw new Error("No active matching session");
       }
-      const sessionExpiry = sessionExpiration(session.siwe);
+      const sessionExpiry = sessionAuthorityEnd(session.siwe, token);
+      if (!Number.isFinite(sessionExpiry)) throw new Error("TinyCloud session has no valid expiration time");
       const status = await withAttemptTimeout(async (alive, signal) => {
         const result = await checkDelegationStatus(options.backendUrl, token, signal);
         alive();
@@ -285,7 +285,7 @@ export async function ensureTranscriptWriterDelegation(options: Options): Promis
       if (!serverDeliveryActive()) { cancel(key); return "disabled"; }
       const current = need(status, sessionExpiry);
       const repair = status.delivery === "schema_missing";
-      if (!current.needed && !repair) { cancel(key); return "active"; }
+      if (!current.needed && !repair) { cancel(key); setTranscriptDeliveryStalled(false); return "active"; }
       const allowedAt = nextTranscriptAttempt(readBackoff(key), current.urgent || repair);
       if (allowedAt > Date.now()) { schedule(key, allowedAt, options); return "busy"; }
       return attempt(options, address, key, sessionExpiry);
