@@ -385,6 +385,7 @@ Repository **variables** (all optional — defaults shown):
 | `REDPILL_BASE_URL` | `https://tee.redpill.ai/v1` |
 | `REDPILL_DEFAULT_MODEL` | `z-ai/glm-5.2` (must stay an offered model — a non-offered value warns and falls back at runtime; `backend/src/routes/chat.ts` ST11) |
 | `CONNECTOR_WEBHOOKS_ENABLED` | `false` (ships dark: route unmounted, maintenance timer off, section hidden) |
+| `ACCOUNT_ERASE_ENABLED` | `false` (ships dark: `POST /api/account/erase` is unrouted and answers 404, the erase service never starts and nothing is read for it at boot; the app keeps the earlier delete flow. Only the exact value `true` turns it on. `GET /api/billing/config` reports it as `accountEraseEnabled`, which is how the app picks its flow.) |
 | `CONNECTOR_WEBHOOK_PUBLIC_ORIGIN` | _(empty — the minted callback host falls back to the request's `Host` header, with the scheme forced to `https`)_. Set it to `https://api.tinycloud.chat` before enabling the flag: this is the origin of the URL users paste into their provider dashboard, and a wrong host mints a webhook that silently never delivers. Origin only — `https`, no path, no trailing slash — or the companion router refuses to build. |
 | `CONNECTOR_DRAIN_INTERVAL_MS` | `300000` (paces the queue-maintenance TTL/dead-letter sweep — under Option C nothing drains in the background) |
 | `CONNECTOR_A_FETCH_CEILING_PER_HOUR` | `20` (per address, rolling hour) |
