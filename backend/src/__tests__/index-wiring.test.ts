@@ -85,6 +85,7 @@ async function runIsolatedStartup(env: Record<string, string | undefined>) {
     "./exo/grant-holders.js": { GrantHolderIndex: class GrantHolderIndex { async refresh() {} }, createTrackedGrantStore: (store: unknown) => store },
     "./services/google-oauth.js": { googleMeetOAuthEnabled: () => false },
     "./services/erase-wiring.js": { createEraseState: () => ({ kv: {}, store: { async loadTombstones() {}, async listPending() {}, erasedSince: () => false, isPending: () => false } }), createAccountEraseService: () => ({ start() {}, stop() {} }) },
+    "./services/account-deletion-feed-wiring.js": { createAccountDeletionFeedReader: () => null },
     // TC-641: the real default-off parser, so `transcriptDeliveryConfig` is a config, not undefined.
     "./services/transcription-api.js": {
       transcriptDeliveryConfigFromEnv: (e: NodeJS.ProcessEnv) => transcription.transcriptDeliveryConfigFromEnv(e),
@@ -858,6 +859,7 @@ async function bootIndex(patch: Record<string, string | undefined> = {}, options
     },
     // Account erase wiring: inert here (the erase has its own tests).
     "./services/erase-wiring.js": { createEraseState: () => ({ kv: {}, store: { async loadTombstones() {}, async listPending() {}, erasedSince: () => false, isPending: () => false } }), createAccountEraseService: () => ({ start() {}, stop() {} }) },
+    "./services/account-deletion-feed-wiring.js": { createAccountDeletionFeedReader: () => null },
     "./routes/account-erase.js": { createAccountEraseRouter: () => (_req: express.Request, _res: express.Response, next: express.NextFunction) => next() },
     // The REAL flag parser reads the harness env (the same contract google-oauth uses), and the
     // fallback's class-per-property stub would otherwise call a class for `granolaProxyEnabled`.
