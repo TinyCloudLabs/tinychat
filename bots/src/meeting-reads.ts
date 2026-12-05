@@ -132,6 +132,8 @@ export class MeetingDesk {
   readonly #today = new Map<string, { day: string; count: number }>();
   readonly #auditToday = new Map<string, { day: string; count: number; capped: boolean }>();
   readonly #courierToday = new Map<string, { day: string; count: number }>();
+  /** Bots erased with their account: a read still in flight for one leaves no mark behind (a push clears it). */
+  readonly #erased = new Set<string>();
   #onRefusal: ((botId: string, area: PrimaryReadArea, reason: "off" | "ended") => void) | undefined;
 
   constructor(options: MeetingDeskOptions) {
@@ -149,6 +151,7 @@ export class MeetingDesk {
   /** The supervisor's push. Refused (false) unless the owner it names is this Main's owner. */
   push(botId: string, push: ReadsPush): boolean {
     if (push.owner !== undefined && botIdFor(push.owner) !== botId) return false;
+    this.#erased.delete(botId);
     this.#settings.set(botId, push);
     return true;
   }
@@ -163,6 +166,7 @@ export class MeetingDesk {
    */
   erase(botIds: ReadonlySet<string>): boolean {
     for (const botId of botIds) {
+      this.#erased.add(botId);
       this.#settings.delete(botId);
       this.#marks.delete(botId);
       this.#today.delete(botId);
@@ -249,6 +253,8 @@ export class MeetingDesk {
     if (courier) this.#courierToday.set(botId, { day, count: courierUsed + 1 });
     try {
       const answer = await this.#ask(setting.owner, name, args);
+      // The account was erased while the read ran: its answer reaches no one and leaves no mark.
+      if (this.#erased.has(botId)) return refuseLocally("unavailable");
       if (!answer.ok) return answer.unanswered ? refuseLocally("unavailable") : refuse(answer.error);
       // Main's conversation is marked before the result reaches it; a mark that cannot be kept withholds the result.
       // A Courier turn has no action, ask or secret tool, so nothing consults a mark for it: it adds none.
