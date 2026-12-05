@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import type { StoredDelegation } from "@tinyboilerplate/core";
 import { BackendStorageLane } from "../services/backend-storage-lane.js";
-import { eligibleUnlessErasing } from "../services/erase-eligibility.js";
 import { EraseStore } from "../services/erase-store.js";
 import { MemoryTranscriberIndexStore, type JsonKv } from "../services/transcriber-index.js";
 import { KvTranscriptDeliveryStore, TranscriptDeliveryWorker, type WriteGovernor } from "../services/transcript-delivery.js";
@@ -52,7 +51,8 @@ async function setup(options: { erasing: boolean }) {
   const worker = new TranscriptDeliveryWorker({
     api, index, node: { computeDelegationCid: grant.computeDelegationCid } as unknown as TinyCloudNode,
     backendDid: grant.backendDid, configuredHost: grant.configuredHost, storageLane: lane, sweepMs: 60_000,
-    eligibility: eligibleUnlessErasing(() => true, eraseStore),
+    // The worker's eligibility as index.ts wires it: an address with an unfinished erase is not eligible.
+    eligibility: (candidate) => !eraseStore.isPending(candidate),
     delegationStore: { async load(owner) { return records.get(owner) ?? null; }, async remove(owner) { records.delete(owner); } },
     deliveryStore: new KvTranscriptDeliveryStore(backend, lane),
     governor: { take: async () => {} } as unknown as WriteGovernor,
