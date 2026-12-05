@@ -99,15 +99,15 @@ async function mount(options: { withNode?: boolean; revokeResults?: Record<strin
 }
 
 async function confirmed(page: Awaited<ReturnType<typeof mount>>) {
-  await page.click("Delete account");
+  await page.click("Delete OpenKey account");
   await page.acknowledge();
   await page.click("Erase and continue to OpenKey");
 }
 
 test("nothing is sent until the owner reads the line and ticks the box, and Cancel sends nothing", async () => {
   const page = await mount();
-  expect(page.buttons()).toEqual(["Delete account"]);
-  await page.click("Delete account");
+  expect(page.buttons()).toEqual(["Delete OpenKey account"]);
+  await page.click("Delete OpenKey account");
   expect(page.text()).toContain("This erases your TinyCloud One data now. Then OpenKey opens so you can delete your OpenKey account.");
   expect(page.confirmDisabled()).toBe(true);
   await page.click("Erase and continue to OpenKey");
@@ -115,7 +115,7 @@ test("nothing is sent until the owner reads the line and ticks the box, and Canc
   await page.acknowledge();
   expect(page.confirmDisabled()).toBe(false);
   await page.click("Cancel");
-  expect(page.buttons()).toEqual(["Delete account"]);
+  expect(page.buttons()).toEqual(["Delete OpenKey account"]);
   expect(calls).toEqual([]);
   expect(page.opened()).toBe(0);
   await page.unmount();
@@ -144,7 +144,7 @@ test("the line under the row shows only while the row is idle", async () => {
   answers = { [`POST ${ERASE}`]: [{ status: 503, body: {} }] };
   const page = await mount();
   expect(page.text()).toContain(note);
-  await page.click("Delete account");
+  await page.click("Delete OpenKey account");
   expect(page.text()).not.toContain(note);
   await page.acknowledge();
   await page.click("Erase and continue to OpenKey");
