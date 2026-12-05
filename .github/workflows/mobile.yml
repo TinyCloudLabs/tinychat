@@ -94,7 +94,7 @@ jobs:
     name: iOS (simulator build and smoke test)
     needs: ios-paths
     if: needs.ios-paths.outputs.native == 'true'
-    # Same pin as the iOS release build (ios-build.yml) and desktop: macos-26 runner, Xcode 26.6.
+    # Simulator smoke coverage for iOS 26, the app's minimum supported version.
     runs-on: macos-26
     timeout-minutes: 45
     env:
