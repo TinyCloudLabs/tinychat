@@ -26,19 +26,25 @@ function deltaToneClass(tone?: MetricItem["tone"]): string {
 export function MetricsBlockView({
   block,
   metaLabel,
+  frameless = false,
 }: {
   block: MetricsBlock;
   metaLabel?: string;
+  frameless?: boolean;
 }) {
   const hasBanner = !!block.image;
   return (
     <section
       data-adaptive-block="metrics"
       aria-label={block.title ?? "Metrics"}
-      className={hasBanner ? "af-block-surface overflow-hidden !p-0" : "af-block-surface"}
+      className={frameless ? "" : hasBanner ? "af-block-surface overflow-hidden !p-0" : "af-block-surface"}
     >
       {block.image && (
-        <div className="relative h-[184px] w-full overflow-hidden bg-[var(--af-bg-surface-hover)] sm:h-[224px]">
+        <div
+          className={`relative h-[196px] overflow-hidden bg-[var(--af-bg-surface-hover)] sm:h-[236px] ${
+            frameless ? "-mx-5 mb-6 cq:-mx-7" : "w-full"
+          }`}
+        >
           <AdaptiveImageEl image={block.image} className="size-full" />
           <div
             aria-hidden="true"
@@ -46,7 +52,7 @@ export function MetricsBlockView({
             style={{ background: "linear-gradient(180deg, rgba(29,29,31,0.04) 0%, rgba(29,29,31,0.34) 100%)" }}
           />
           {block.image.caption && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between px-6 pb-4 sm:px-8 sm:pb-5">
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between px-5 pb-4 cq:px-7 sm:pb-5">
               <span className="inline-flex items-center rounded-full bg-[#1d1d1f]/40 px-3 py-1 text-[12px] font-medium leading-[16px] text-white backdrop-blur-md">
                 {block.image.caption}
               </span>
@@ -55,7 +61,7 @@ export function MetricsBlockView({
         </div>
       )}
 
-      <div className={hasBanner ? "p-6 sm:p-8" : ""}>
+      <div className={!frameless && hasBanner ? "p-6 sm:p-8" : ""}>
         {block.title && <h3 className="af-block-heading">{block.title}</h3>}
         {metaLabel && <p className="af-block-meta">{metaLabel}</p>}
         {block.summary && (

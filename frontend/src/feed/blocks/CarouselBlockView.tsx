@@ -20,10 +20,12 @@ function aspectClass(aspect?: CarouselBlock["aspect"]): string {
  */
 export function CarouselBlockView({
   block,
+  frameless = false,
   trusted = false,
   onDiscussWithMain,
 }: {
   block: CarouselBlock;
+  frameless?: boolean;
   trusted?: boolean;
   onDiscussWithMain?: (prompt: string) => void;
 }) {
@@ -70,7 +72,7 @@ export function CarouselBlockView({
     <section
       data-adaptive-block="carousel"
       aria-label={block.topic}
-      className="af-block-surface !p-4 sm:!p-6"
+      className={frameless ? "-mx-5 cq:-mx-7" : "af-block-surface !p-4 sm:!p-6"}
     >
       <div
         role="region"
@@ -80,7 +82,11 @@ export function CarouselBlockView({
         onKeyDown={onKeyDown}
         onTouchStart={onTouchStart}
         onTouchEnd={onTouchEnd}
-        className={`relative mx-auto flex w-full max-w-[460px] select-none flex-col overflow-hidden rounded-[22px] ${aspectClass(block.aspect)} ${
+        className={`relative flex w-full select-none flex-col overflow-hidden ${
+          frameless
+            ? `${block.aspect === "16:9" ? "aspect-video" : block.aspect === "1:1" ? "aspect-square max-h-[620px]" : "aspect-[4/5] max-h-[620px]"}`
+            : `mx-auto max-w-[460px] rounded-[22px] ${aspectClass(block.aspect)}`
+        } ${
           light ? "bg-white text-[var(--af-ink-primary)] dark:bg-[#191920]" : "bg-[var(--af-bg-reflection)] text-[var(--af-ink-reflection-title)]"
         } ${focusRing}`}
       >

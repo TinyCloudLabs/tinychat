@@ -191,7 +191,9 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
  * body, then `children` (options, conversation, the foot) inside the same surface. `FeedCardView` above stays for the
  * sample feed and the demo card.
  */
-export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, children }: {
+export type CardSurface = "default" | "surface" | "reflection" | "bleed";
+
+export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
   card: FeedCard;
   sample?: boolean;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
@@ -213,16 +215,26 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   inline?: boolean;
   /** Pins the header row (and its close control) inside a scrolling dialog card. */
   stickyHeader?: boolean;
+  /** Flexible outer surface when adaptive blocks own the full card canvas (eliminates nested card-in-card chrome). */
+  surface?: CardSurface;
   /** The rest of an open card (its options, reply and actions), inside the same surface. */
   children?: ReactNode;
 }): JSX.Element {
   const [about, setAbout] = useState(false);
   const avatar = sample && card.author.avatar ? sampleAssets[card.author.avatar] : undefined;
   const platform = agent?.profile?.platform;
+  const adaptiveSurface = surface !== "default";
+  const articleClass = plain
+    ? "min-w-0 text-foreground [overflow-wrap:anywhere]"
+    : inline
+      ? adaptiveSurface
+        ? (stickyHeader ? "min-w-0 px-5 pb-5 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-6" : "min-w-0 px-5 py-5 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:py-6")
+        : (stickyHeader ? "min-w-0 px-4 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5")
+      : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`;
   // Long unbroken tokens (commit hashes, file paths, URLs) wrap instead of running past the card's edge: overflow-wrap is
   // inherited, and `anywhere` breaks a token only where it cannot fit on a line of its own.
   return (
-    <article className={plain ? "min-w-0 text-foreground [overflow-wrap:anywhere]" : inline ? (stickyHeader ? "min-w-0 px-4 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5") : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`} aria-label={`${card.render} by ${card.author.name}`}>
+    <article {...(adaptiveSurface ? { "data-card-surface": surface } : {})} className={articleClass} aria-label={`${card.render} by ${card.author.name}`}>
       {/* One meta line, the compact card's (design round 7), so a card keeps its header row when it opens: the agent's
           mark, its name, its platform's mark, the time, and at the right the status and "Show less". */}
       <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3${stickyHeader ? " sticky top-0 z-10 -mx-4 bg-card/95 px-4 pb-2 pt-4 backdrop-blur cq:-mx-5 cq:px-5" : ""}`}>

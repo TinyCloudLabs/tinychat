@@ -82,6 +82,32 @@
   }
 }
 
+/* Outer flexible feed card surfaces — one cohesive card container, zero card-inside-a-card nesting. */
+[data-card-surface="surface"],
+[data-card-surface="bleed"] {
+  background: var(--af-bg-surface);
+  color: var(--af-ink-primary);
+  --border: 240 10% 90%;
+}
+
+.dark [data-card-surface="surface"],
+.dark [data-card-surface="bleed"] {
+  --border: 240 10% 18%;
+}
+
+[data-card-surface="reflection"] {
+  background: var(--af-bg-reflection);
+  color: var(--af-ink-reflection-title);
+  --card: 242 41% 28%;
+  --card-foreground: 240 100% 98%;
+  --foreground: 240 100% 98%;
+  --muted: 242 36% 24%;
+  --muted-foreground: 245 22% 72%;
+  --surface-2: 242 36% 34%;
+  --border: 245 30% 38%;
+  --ring: 240 100% 95%;
+}
+
 .af-block-heading {
   font-size: 24px;
   line-height: 30px;

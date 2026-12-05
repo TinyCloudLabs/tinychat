@@ -87,10 +87,12 @@ export function ScheduleBlockView({
   block,
   nowMs,
   metaLabel,
+  frameless = false,
 }: {
   block: ScheduleBlock;
   nowMs: number;
   metaLabel?: string;
+  frameless?: boolean;
 }) {
   const statuses = resolveScheduleStatuses(block.items, nowMs);
 
@@ -98,7 +100,7 @@ export function ScheduleBlockView({
     <section
       data-adaptive-block="schedule"
       aria-label={block.title ?? "Schedule"}
-      className="af-block-surface"
+      className={frameless ? "py-1" : "af-block-surface"}
     >
       {block.title && <h3 className="af-block-heading">{block.title}</h3>}
       {metaLabel && <p className="af-block-meta">{metaLabel}</p>}
