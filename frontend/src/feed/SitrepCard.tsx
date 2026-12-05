@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, isClosed, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
-import { AnsweredPanel, ANSWER_FAILED_COPY, AnswerFailedLine, ErrorLine, fieldClass as inputClass, NOT_SENT_COPY, PendingAnswer, UNDO_SECONDS, usePendingSend, fineClass, focusRing, kindWord, optionText, pillClass as buttonClass, quietClass } from "./cardKit";
+import { AnsweredPanel, ANSWER_FAILED_COPY, AnswerFailedLine, displayOptions, ErrorLine, fieldClass as inputClass, NOT_SENT_COPY, PendingAnswer, UNDO_SECONDS, usePendingSend, fineClass, focusRing, kindWord, optionText, pillClass as buttonClass, quietClass } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { CardWaitContext, useAnnounceWait } from "./cardWait";
 import { AnswerOptions, OWN_OPTION, OwnAnswerBox, type AnswerOption } from "./AnswerOptions";
@@ -108,6 +108,8 @@ interface Props {
   expanded?: boolean;
   /** A newer issuance replaced this card: drafts stay, but nothing more is sent for it. */
   stale?: boolean;
+  /** The card has expired: details and conversation stay readable, but actions are disabled. */
+  expired?: boolean;
   /** An answer whose countdown ended after the card was replaced: nothing was written. */
   onRefused: (label: string) => void;
   /** The card reference, shown under Details. */
@@ -177,19 +179,21 @@ function TypedAnswerStatus({ entry, owner, answer, record, focusOnMount = false 
 
 /** Owns its draft for one complete canonical identity, not a changing list index. */
 export function SitrepCard(props: Props) {
-  const { entry, record, records, entries, owner, projection, source, now, expanded = false, stale = false, reference, onRefused, onSaved, onOwnerSaved, onSnoozed } = props;
+  const { entry, record, records, entries, owner, projection, source, now, expanded = false, stale = false, expired = false, reference, onRefused, onSaved, onOwnerSaved, onSnoozed } = props;
+  const isExpired = Boolean(expired || projection.attention === "expired" || ("status" in record && record.status === "expired"));
+  const locked = stale || isExpired;
   const state = projection.state;
   const [text, setText] = useState("");
   const [ownOpen, setOwnOpen] = useState(false);
   // The option (or OWN_OPTION.id for a written answer) whose countdown or save is running, or whose save failed.
   const [chosen, setChosen] = useState<string>();
   const [justSaved, setJustSaved] = useState(false);
-  const countdown = usePendingSend({ stale, onRefused });
+  const countdown = usePendingSend({ stale: locked, onRefused });
   // Once the undo window ends the card stays out of sight until the write settles; an answer then says it was sent.
   const wait = useContext(CardWaitContext);
   const [sending, setSending] = useState(false);
   const ran = (work: Promise<boolean>, announce: boolean) => { setSending(true); void work.then((ok) => { setSending(false); if (ok && announce) wait?.sent(); }); };
-  useAnnounceWait(countdown.pending, () => { countdown.undo(); setChosen(undefined); }, sending);
+  useAnnounceWait(countdown.pending, () => { countdown.undo(); setChosen(undefined); }, sending, countdown.flush);
   const [reason, setReason] = useState("");
   const [claimNote, setClaimNote] = useState("");
   const [followup, setFollowup] = useState(false);
@@ -219,8 +223,8 @@ export function SitrepCard(props: Props) {
     finally { busyRef.current = false; setBusy(false); }
   }
   async function send(type: string, data: unknown, operationKey: string, message = false, responseId?: string, hold = false) {
-    // A replaced issuance is never answered: the owner answers the newer card instead.
-    if (stale) throw new Error("This card was replaced by a newer one.");
+    // A replaced or expired issuance is never answered.
+    if (locked) throw new Error(isExpired ? "This card expired." : "This card was replaced by a newer one.");
     const action = validateSitrepAction(record, type, data, new Date().toISOString());
     let draft = pending.current?.key === operationKey ? pending.current : undefined;
     if (!draft) {
@@ -268,13 +272,25 @@ export function SitrepCard(props: Props) {
     await send("sitrep.answer", { askId: record.id, action, ...(selected ? { choice: selected } : {}), text, at: new Date().toISOString() }, `ask:${action}:${selected ?? ""}:${text}`, false, undefined, hold);
     setText(""); setOwnOpen(false); setChosen(undefined); setFollowup(false); setJustSaved(true);
   }
-  /** One tap (or Send under "Your own answer") chooses: the answer waits out the undo window in its row, then is held and sent. */
-  function choose(choice: string, label: string) {
-    if (stale || busyRef.current || countdown.pending) return;
+  /** One tap (or Send under "Your own answer") chooses: the answer waits out the undo window, or flushes immediately when requested. */
+  function choose(choice: string, label: string, immediate = false) {
+    if (locked || busyRef.current || countdown.pending) return;
     setChosen(choice);
     const own = choice === OWN_OPTION.id;
-    countdown.start(own ? NOT_SENT_COPY.yourAnswer : label, () => ran(perform(() => askAnswer("answer", own ? undefined : choice, true), ANSWER_FAILED_COPY, true), true));
+    const run = () => ran(perform(() => askAnswer("answer", own ? undefined : choice, true), ANSWER_FAILED_COPY, true), true);
+    if (immediate) {
+      wait?.begin();
+      run();
+      return;
+    }
+    countdown.start(own ? NOT_SENT_COPY.yourAnswer : label, run);
   }
+  const keyboardPickRef = useRef<(index: number, immediate: boolean) => boolean>(() => false);
+  useEffect(() => {
+    if (!wait?.registerOptions) return;
+    wait.registerOptions((index, immediate) => keyboardPickRef.current(index, immediate));
+    return () => wait.registerOptions?.(null);
+  }, [wait]);
   async function command(patch: Partial<SamState>, key: string) {
     const matching = owner.commands?.filter((event) => patch.doneAt ? !!event.state.doneAt : patch.lift ? !!event.state.lift : patch.clears?.some((request) => event.state.clears?.some((prior) => prior.ref === request.ref))).at(-1);
     const event = matching ?? await savePrivate(patch, key);
@@ -291,7 +307,7 @@ export function SitrepCard(props: Props) {
    * whose failure says whether it is still held.
    */
   function afterUndo(label: string, run: () => Promise<unknown>, answer = false) {
-    if (stale || busyRef.current || countdown.pending) return;
+    if (locked || busyRef.current || countdown.pending) return;
     setChosen(undefined);
     countdown.start(label, () => ran(perform(run, answer ? ANSWER_FAILED_COPY : undefined, answer), answer && label !== DROP_LABEL));
   }
@@ -356,6 +372,14 @@ export function SitrepCard(props: Props) {
   const sourceRecord = sourcePayload && typeof sourcePayload === "object" ? sourcePayload as Record<string, unknown> : undefined;
   const sourceLine = sourceRecord && typeof sourceRecord.label === "string" ? `${sourceRecord.label}${typeof sourceRecord.ref === "string" && sourceRecord.ref ? ` · ${sourceRecord.ref}` : ""}` : undefined;
   const options: AnswerOption[] = record.kind === "ask" ? record.options.map((option) => ({ id: option.id, label: option.label, ...(option.detail ? { detail: option.detail } : {}), ...(option.cost ? { cost: option.cost } : {}) })) : [];
+  keyboardPickRef.current = (index: number, immediate: boolean) => {
+    if (record.kind !== "ask" || !asking || locked || busyRef.current || countdown.pending) return false;
+    const shown = displayOptions(options, record.recommend).options;
+    const target = shown[index];
+    if (!target) return false;
+    choose(target.id, target.label, immediate);
+    return true;
+  };
   const steer = record.kind === "ask" && record.mode === "proceeding" ? steerState(record, now, answers) : undefined;
   const optionLabel = (optionId?: string) => { const option = record.kind === "ask" ? record.options.find((candidate) => candidate.id === optionId) : undefined; return option && optionText(option.label); };
   // The card's history under Details, oldest first: posted, then each answer and snooze; the latest is current.
@@ -379,7 +403,7 @@ export function SitrepCard(props: Props) {
   // officer who posted the card (the connection's name only when the card names none).
   // The conversation keeps its own closed box ("Leave a comment for …") above the foot, as on the lab's cards.
   const commentTo = closed ? undefined : destinations.length ? names(destinations.map((recipient) => recipient.legacyName)) : route ? names(unresolved.length ? unresolved : [ownerLabel]) : record.from || agent;
-  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed} now={now} open={expanded} stale={stale} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
+  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
     onSend={(value) => perform(() => messageAgent(value))} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
   // A non-option action counting down, with "Undo · N"; it stands where the card's controls were. An option's own
   // countdown (`chosen`) shows in its row instead.
@@ -417,17 +441,17 @@ export function SitrepCard(props: Props) {
       {pendingLine}
       {!countdown.pending && !asking && <TypedAnswerStatus entry={entry} owner={owner} answer={projection.answer} record={record} focusOnMount={justSaved} />}
       {!countdown.pending && asking && followup && <p className="mt-3.5 text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {agent} already did.</p>}
-      {asking && <div className="mt-4"><AnswerOptions options={options} suggested={record.recommend} disabled={stale} note={timing}
+      {asking && <div className="mt-4"><AnswerOptions options={options} suggested={record.recommend} disabled={locked} note={timing}
         pending={countdown.pending && chosen ? { choiceId: chosen, seconds: countdown.pending.seconds } : null}
         saving={busy ? chosen : undefined} chosen={failed ? chosen : undefined}
-        onChoose={choose} onUndo={() => { countdown.undo(); setChosen(undefined); }}
-        own={{ open: ownOpen || !options.length, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={waiting || busy} onText={setText} onSend={() => { if (text.trim()) choose(OWN_OPTION.id, OWN_OPTION.label); }} onCancel={() => { setText(""); setOwnOpen(false); }}
+        onChoose={(id, label) => choose(id, label)} onUndo={() => { countdown.undo(); setChosen(undefined); }} onSendNow={countdown.flush}
+        own={{ open: ownOpen || !options.length, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={locked || waiting || busy} onText={setText} onSend={() => { if (text.trim()) choose(OWN_OPTION.id, OWN_OPTION.label); }} onCancel={() => { setText(""); setOwnOpen(false); }}
           state={chosen === OWN_OPTION.id ? (busy ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void perform(() => askAnswer("answer", undefined, true), ANSWER_FAILED_COPY, true)} /> }} /></div>}
       {!waiting && asking && steer === "open" && record.default && <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" className={actionClass} disabled={busy || stale} onClick={() => afterUndo(optionLabel(record.default) ?? "its plan", () => askAnswer("accept-default", record.default, true), true)}>Fine, go ahead</button>
+        <button type="button" className={actionClass} disabled={busy || locked} onClick={() => afterUndo(optionLabel(record.default) ?? "its plan", () => askAnswer("accept-default", record.default, true), true)}>Fine, go ahead</button>
       </div>}
       {!waiting && asking && steer === "open" && record.default && <p className={`mt-2 ${fineClass}`}>{agent} goes ahead with {optionLabel(record.default) ?? "its plan"}{record.decideBy && ` at ${stamp(record.decideBy)}`} unless you choose.</p>}
-      {!waiting && responds && (!asking || followup) && <div className="mt-1 flex flex-wrap gap-x-[26px]">
+      {!waiting && responds && !locked && (!asking || followup) && <div className="mt-1 flex flex-wrap gap-x-[26px]">
         {!asking && projection.answer?.action !== "drop" && <button type="button" className={quietClass} onClick={() => { setFollowup(true); setJustSaved(false); }}>Change answer</button>}
         {followup && <button type="button" className={quietClass} disabled={busy} onClick={() => { setFollowup(false); setText(""); setOwnOpen(false); setChosen(undefined); }}>Keep my answer</button>}
       </div>}
@@ -435,21 +459,21 @@ export function SitrepCard(props: Props) {
         const matches = entries.filter((candidate) => { const typed = parseSitrepCardPayload(candidate.state.card.payload?.sitrep); return typed?.record.kind === "approval" && typed.record.id === step.approval.id; });
         const target = matches.length === 1 ? matches[0] : undefined;
         return <div key={step.approval.id} className="space-y-1"><p className="font-semibold">{step.approval.title}</p><p className={fineClass}>{STEP_WORDS[stepState(part, step)]}{part.notNeeded && ` · ${part.notNeeded}`}</p>
-          {target ? <ApprovalActions entry={target} approval={step.approval} source={source} owner={owner} stale={stale} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} showStatus inactive={stepState(part, step) !== "pending"} /> : stepState(part, step) === "pending" && <OpenFoldedApproval approval={step.approval} source={source} sourceId={entry.source.sourceId} onNavigate={props.onNavigate} />}
+          {target ? <ApprovalActions entry={target} approval={step.approval} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} showStatus inactive={stepState(part, step) !== "pending"} /> : stepState(part, step) === "pending" && <OpenFoldedApproval approval={step.approval} source={source} sourceId={entry.source.sourceId} onNavigate={props.onNavigate} />}
         </div>;
       })}</section>)}
     </>}
 
-    {record.kind === "approval" && <><TypedAnswerStatus entry={entry} owner={owner} answer={projection.answer} record={record} /><ApprovalActions entry={entry} approval={record} source={source} owner={owner} stale={stale} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} inactive={projection.attention === "not-needed"} /></>}
+    {record.kind === "approval" && <><TypedAnswerStatus entry={entry} owner={owner} answer={projection.answer} record={record} /><ApprovalActions entry={entry} approval={record} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} inactive={projection.attention === "not-needed"} /></>}
     {record.kind === "task" && <div className="mt-3.5 space-y-2">
-      <fieldset disabled={busy || closed || !entry.state.card.needsResponse}><legend className="sr-only">{entry.state.card.needsResponse ? "Your steps (private)" : "Steps"}</legend>
+      <fieldset disabled={busy || closed || locked || !entry.state.card.needsResponse}><legend className="sr-only">{entry.state.card.needsResponse ? "Your steps (private)" : "Steps"}</legend>
         {record.steps.map((step) => <label key={step.id} className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5 accent-foreground" checked={!!state?.steps[step.id]} onChange={(event) => { const checked = event.currentTarget.checked; void perform(() => savePrivate({ steps: { [step.id]: checked ? new Date().toISOString() : null } }, `tick:${step.id}:${checked}`)); }} /><span className={state?.steps[step.id] ? "text-muted-foreground line-through" : ""}>{step.text}</span></label>)}
       </fieldset>
       {record.chatLink && safeUrl(record.chatLink) && <FeedLink href={record.chatLink} className={`inline-flex min-h-11 items-center text-sm underline underline-offset-[3px] ${focusRing}`}>Open task context</FeedLink>}
-      {entry.state.card.needsResponse && !waiting && <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><button type="button" className={buttonClass} disabled={busy || closed || stale} onClick={() => afterUndo(state?.doneAt ? "Send “done” again" : "Mark done", () => { const at = new Date().toISOString(); return command({ doneAt: at, dismissedAt: at }, "task-done"); })}>{state?.doneAt ? "Send “done” again" : "Mark done"}</button><span className={fineClass}>Goes to {agent}.</span></div>}
+      {entry.state.card.needsResponse && !waiting && <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><button type="button" className={buttonClass} disabled={busy || closed || locked} onClick={() => afterUndo(state?.doneAt ? "Send “done” again" : "Mark done", () => { const at = new Date().toISOString(); return command({ doneAt: at, dismissedAt: at }, "task-done"); })}>{state?.doneAt ? "Send “done” again" : "Mark done"}</button><span className={fineClass}>Goes to {agent}.</span></div>}
       {pendingLine}
     </div>}
-    {record.kind === "incident" && !state?.dismissedAt && <button type="button" className={`mt-3.5 ${buttonClass}`} disabled={busy} onClick={() => void perform(() => savePrivate({ dismissedAt: new Date().toISOString() }, "incident-read"))}>Mark as read</button>}
+    {record.kind === "incident" && !state?.dismissedAt && <button type="button" className={`mt-3.5 ${buttonClass}`} disabled={busy || locked} onClick={() => void perform(() => savePrivate({ dismissedAt: new Date().toISOString() }, "incident-read"))}>Mark as read</button>}
     {record.kind === "progress" && !!record.steps.length && <>
       <div role="img" aria-label={`Step ${Math.min(record.currentStep + 1, record.steps.length)} of ${record.steps.length}`} className="mt-3.5 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-foreground" style={{ width: `${Math.min(100, ((record.currentStep + 1) / record.steps.length) * 100)}%` }} /></div>
       <p className={`mt-2 ${fineClass}`}>Step {Math.min(record.currentStep + 1, record.steps.length)} of {record.steps.length}{record.steps[record.currentStep] && ` · ${record.steps[record.currentStep]!.name}`}</p>
@@ -457,8 +481,8 @@ export function SitrepCard(props: Props) {
     {record.kind === "claim" && <div className="mt-3.5 space-y-3">
       <p aria-live="polite" className="text-sm">{claims.length ? <>You chose to <b className="font-semibold">{claims.at(-1)!.value.choice}</b> this claim.</> : "Not decided yet."}</p>
       {entry.state.card.needsResponse && <>
-        <label className="block text-[13px] font-semibold">Note (optional)<textarea aria-label="Claim decision note" maxLength={4000} value={claimNote} onInput={(event) => setClaimNote(event.currentTarget.value)} className={inputClass} /></label>
-        {!waiting && <div className="flex flex-wrap gap-2">{(["keep", "remove", "ignore"] as const).map((value) => { const label = value === "keep" ? "Keep claim" : value === "remove" ? "Remove claim" : "Ignore claim"; return <button key={value} type="button" className={`${buttonClass} aria-pressed:bg-muted aria-pressed:shadow-[inset_0_0_0_2px_hsl(var(--foreground))]`} aria-pressed={claims.at(-1)?.value.choice === value} disabled={busy || stale} onClick={() => afterUndo(label, async () => {
+        <label className="block text-[13px] font-semibold">Note (optional)<textarea aria-label="Claim decision note" maxLength={4000} disabled={busy || locked} value={claimNote} onInput={(event) => setClaimNote(event.currentTarget.value)} className={inputClass} /></label>
+        {!waiting && <div className="flex flex-wrap gap-2">{(["keep", "remove", "ignore"] as const).map((value) => { const label = value === "keep" ? "Keep claim" : value === "remove" ? "Remove claim" : "Ignore claim"; return <button key={value} type="button" className={`${buttonClass} aria-pressed:bg-muted aria-pressed:shadow-[inset_0_0_0_2px_hsl(var(--foreground))]`} aria-pressed={claims.at(-1)?.value.choice === value} disabled={busy || locked} onClick={() => afterUndo(label, async () => {
           const at = nextClaimDecisionAt(owner, record.id, Date.now());
           await send("sitrep.claim", { choice: value, ...(claimNote.trim() ? { note: claimNote.trim() } : {}), at }, `claim:${value}:${claimNote}`, false, undefined, true);
           setClaimNote("");
@@ -468,12 +492,12 @@ export function SitrepCard(props: Props) {
       </>}
     </div>}
     {record.kind === "hold" && entry.state.card.needsResponse && <div className="mt-3.5 space-y-2">
-      <label className="block text-[13px] font-semibold">Reason (optional)<input aria-label="Hold request reason" value={reason} onInput={(event) => setReason(event.currentTarget.value)} className={inputClass} /></label>
+      <label className="block text-[13px] font-semibold">Reason (optional)<input aria-label="Hold request reason" disabled={busy || locked} value={reason} onInput={(event) => setReason(event.currentTarget.value)} className={inputClass} /></label>
       {record.unblockedBy.map((ref) => <div key={ref} className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-sm">{ref}{record.clearedRefs?.some((cleared) => cleared.ref === ref) && " · Cleared"}{state?.clears?.some((clear) => clear.ref === ref) && " · Clear requested"}</span>
-        <button type="button" className={buttonClass} disabled={busy || waiting || stale || closed || !!record.clearedRefs?.some((cleared) => cleared.ref === ref)} onClick={() => afterUndo("Mark blocker cleared", () => command({ clears: [{ id: id(), ref, at: new Date().toISOString(), ...(reason.trim() ? { reason: reason.trim() } : {}) }] }, `clear:${ref}:${reason}`))}>Mark blocker cleared</button>
+        <button type="button" className={buttonClass} disabled={busy || waiting || locked || closed || !!record.clearedRefs?.some((cleared) => cleared.ref === ref)} onClick={() => afterUndo("Mark blocker cleared", () => command({ clears: [{ id: id(), ref, at: new Date().toISOString(), ...(reason.trim() ? { reason: reason.trim() } : {}) }] }, `clear:${ref}:${reason}`))}>Mark blocker cleared</button>
       </div>)}
-      <button type="button" className={buttonClass} disabled={busy || waiting || stale || closed} onClick={() => afterUndo("Ask to lift the hold", () => command({ lift: { at: new Date().toISOString(), ...(reason.trim() ? { reason: reason.trim() } : {}) } }, `lift:${reason}`))}>Ask to lift the hold</button>
+      <button type="button" className={buttonClass} disabled={busy || waiting || locked || closed} onClick={() => afterUndo("Ask to lift the hold", () => command({ lift: { at: new Date().toISOString(), ...(reason.trim() ? { reason: reason.trim() } : {}) } }, `lift:${reason}`))}>Ask to lift the hold</button>
       {pendingLine}
     </div>}
 
@@ -525,11 +549,11 @@ export function SitrepCard(props: Props) {
     {!waiting && (projection.request || expanded) && <div className="mt-3 border-t border-border pt-1">
       {/* On an ask, "Drop this card" is an answer: it waits out the undo, then tells the agent to drop the question, so
           the agent hears it (a plain close would only hide the card here). */}
-      <CardDetails card={entry.state.card} typed={{ record }} agent={agent} publisher={entry.source} close={record.kind === "ask" && props.close?.kind === "drop" ? { kind: "drop", onTap: () => afterUndo(DROP_LABEL, () => askAnswer("drop", undefined, true), true) } : props.close}
-        actions={props.extra ?? (update
+      <CardDetails card={entry.state.card} typed={{ record }} agent={agent} publisher={entry.source} close={locked ? undefined : record.kind === "ask" && props.close?.kind === "drop" ? { kind: "drop", onTap: () => afterUndo(DROP_LABEL, () => askAnswer("drop", undefined, true), true) } : props.close}
+        actions={locked ? undefined : (props.extra ?? (update
           ? !snoozed && props.close?.kind === "acknowledge" && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>{SHOW_ME_LATER}</button>
-          : projection.needsAction && !snoozed && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>Ask me later</button>)}
-        secondary={update && commentTo ? <button type="button" className={footActionClass} aria-expanded={commenting} onClick={() => setCommenting(!commenting)}>Comment</button> : undefined}>
+          : projection.needsAction && !snoozed && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>Ask me later</button>))}
+        secondary={!locked && update && commentTo ? <button type="button" className={footActionClass} aria-expanded={commenting} onClick={() => setCommenting(!commenting)}>Comment</button> : undefined}>
         <dl>{([
           ...(sourceLine ? [["Source", sourceLine] as [string, ReactNode]] : []),
           ["Agent", record.from !== agent ? `${record.from} (through ${agent})` : agent],
@@ -549,7 +573,7 @@ export function SitrepCard(props: Props) {
         {(error || notice) && <p role={error ? "alert" : "status"}>{error ?? notice}</p>}
       </CardDetails>
     </div>}
-    {later && <section aria-label={update ? SHOW_ME_LATER : "Ask me later"} className="mt-2 space-y-2 pb-2">
+    {!locked && later && <section aria-label={update ? SHOW_ME_LATER : "Ask me later"} className="mt-2 space-y-2 pb-2">
       <p className="text-[13px] font-semibold">{update ? SHOW_ME_AGAIN : "Ask me again"}</p>
       <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" className={buttonClass} disabled={busy} onClick={() => void perform(async () => { await source.snooze(entry, preset.until); setLater(false); onOwnerSaved(); onSnoozed?.(preset.until); })}>{preset.label}</button>)}</div>
     </section>}
@@ -561,19 +585,22 @@ export function SitrepCard(props: Props) {
 const APPROVAL_EXPIRED = "This approval expired before it was sent. Nothing was sent.";
 const APPROVAL_CLOSED = "This approval closed before it was sent. Nothing was sent.";
 
-function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, source, owner: contextOwner, stale = false, onSaved, onOwnerSaved, onNavigate, showStatus = false, inactive = false }: { entry: HomeFeedEntry; approval: Approval; source: HomeFeedSource; owner: SitrepOwnerData; stale?: boolean; onSaved: Props["onSaved"]; onOwnerSaved: Props["onOwnerSaved"]; onNavigate: Props["onNavigate"]; showStatus?: boolean; inactive?: boolean }) {
+function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, source, owner: contextOwner, now, stale = false, expired: expiredProp = false, onSaved, onOwnerSaved, onNavigate, showStatus = false, inactive = false }: { entry: HomeFeedEntry; approval: Approval; source: HomeFeedSource; owner: SitrepOwnerData; now: number; stale?: boolean; expired?: boolean; onSaved: Props["onSaved"]; onOwnerSaved: Props["onOwnerSaved"]; onNavigate: Props["onNavigate"]; showStatus?: boolean; inactive?: boolean }) {
   const [binding, setBinding] = useState(() => ({ entry: incomingEntry, approval: incomingApproval }));
   const { entry, approval } = binding;
   const [code, setCode] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
   const [codeOpen, setCodeOpen] = useState(false);
   // The go, a code or a done step waits out the undo window like any answer. A card replaced meanwhile writes nothing.
   const [notSent, setNotSent] = useState<string>();
-  const countdown = usePendingSend({ stale, onRefused: () => setNotSent(APPROVAL_CLOSED) });
+  // Read on render (against `now`) and again when the undo window ends: the approval can expire while it waits.
+  const expiredAt = (at: number) => expiredProp || approval.status === "expired" || Boolean(approval.expiresAt && Date.parse(approval.expiresAt) <= at);
+  const expired = expiredAt(now);
+  const countdown = usePendingSend({ stale: stale || expired, onRefused: () => setNotSent(expiredAt(Date.now()) ? APPROVAL_EXPIRED : APPROVAL_CLOSED) });
   const waiting = !!countdown.pending;
   // The card stays out of sight while the go waits and while it is written (the feed's pill shows both).
   const wait = useContext(CardWaitContext);
   const [sending, setSending] = useState(false);
-  useAnnounceWait(countdown.pending, () => countdown.undo(), sending);
+  useAnnounceWait(countdown.pending, () => countdown.undo(), sending, countdown.flush);
   // The response whose write failed: whether it is still held is read when the line renders.
   const [failedId, setFailedId] = useState<string>();
   const pending = useRef<{ key: string; header: NewFeedResponse; payload: FeedResponsePayload } | undefined>(undefined);
@@ -582,10 +609,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   const engaged = engagedOnce.current || busy || waiting || pending.current !== undefined;
   const superseded = key !== incomingKey || entry.currentIssuance === false;
   const own = entry.owner ?? contextOwner;
-  const answer = projectSitrepCard(approval, [approval], own, Date.now()).answer;
-  // Read on render and again when the undo window ends: the approval can expire while it waits.
-  const expiredAt = (at: number) => approval.status === "expired" || Boolean(approval.expiresAt && Date.parse(approval.expiresAt) <= at);
-  const expired = expiredAt(Date.now());
+  const answer = projectSitrepCard(approval, [approval], own, now).answer;
   const disabled = busy || waiting || stale || inactive || superseded || expired || approval.status !== "open";
   const visibleForm = entry.state.card.needsResponse && ((!inactive && !answer) || busy || waiting || code.length > 0);
 

@@ -23,7 +23,7 @@ const { CourierPeers } = await import("./CourierPeers");
 
 const PEER: CourierPeer = {
   handle: "agent.example", peerDid: "did:key:peer", status: "paired",
-  pairedAt: Date.UTC(2026, 10, 23), delegationExpiresAt: Date.UTC(2026, 10, 30),
+  pairedAt: Date.now() - 7 * 86_400_000, delegationExpiresAt: Date.now() + 7 * 86_400_000,
 };
 const PENDING = { acceptArtifact: "accept-code", pending: true as const, handle: PEER.handle, pendingExpiresAt: Date.now() + 900_000 };
 let restore: (() => void) | undefined;

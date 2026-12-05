@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { installDom } from "@/test/dom";
-import { inAppTarget, nativeBrowser, openLinkInApp, refusesFraming, useLinkSheet, useLinkSheetHost, type LinkClick } from "./inAppLink";
+import { inAppTarget, nativeBrowser, openExternalInTauri, openLinkInApp, refusesFraming, useLinkSheet, useLinkSheetHost, type LinkClick } from "./inAppLink";
 
 type TauriWindow = { __TAURI_INTERNALS__?: unknown };
 const saved = Capacitor.isNativePlatform;
@@ -49,13 +49,47 @@ describe("inAppTarget", () => {
 });
 
 describe("refusesFraming", () => {
-  test("known refusers by host, with or without www, and nothing broader", () => {
+  test("matches known refuser domains and subdomains, with or without www, and nothing broader", () => {
     expect(refusesFraming("https://github.com/acme/site/pull/1")).toBe(true);
+    expect(refusesFraming("https://gist.github.com/acme/1")).toBe(true);
     expect(refusesFraming("https://www.youtube.com/watch?v=1")).toBe(true);
     expect(refusesFraming("https://linear.app/acme/issue/TC-1")).toBe(true);
+    expect(refusesFraming("https://docs.google.com/document/d/1")).toBe(true);
+    expect(refusesFraming("https://dash.cloudflare.com/")).toBe(true);
+    expect(refusesFraming("https://blog.cloudflare.com/post")).toBe(true);
+    expect(refusesFraming("https://devbox.tailnet-abc.ts.net/status")).toBe(true);
+    expect(refusesFraming("https://acme.notion.site/roadmap")).toBe(true);
+    expect(refusesFraming("https://acme.atlassian.net/browse/TC-2")).toBe(true);
+    expect(refusesFraming("https://www.figma.com/file/abc")).toBe(true);
     expect(refusesFraming("https://example.com/")).toBe(false);
-    expect(refusesFraming("https://blog.cloudflare.com/post")).toBe(false);
+    expect(refusesFraming("https://notgithub.com/acme/repo")).toBe(false);
+    expect(refusesFraming("https://evil-ts.net/")).toBe(false);
     expect(refusesFraming("https://constructor/")).toBe(false);
+    expect(refusesFraming("not a url")).toBe(false);
+  });
+});
+
+describe("openExternalInTauri", () => {
+  test("invokes plugin:opener|open_url only in Tauri and only for http(s) URLs", async () => {
+    expect(openExternalInTauri("https://account.tinycloud.xyz/billing")).toBe(false);
+
+    const invoke = mock((_cmd: string, _args?: Record<string, unknown>): unknown => Promise.resolve());
+    (window as TauriWindow).__TAURI_INTERNALS__ = { invoke };
+
+    expect(openExternalInTauri("https://account.tinycloud.xyz/billing")).toBe(true);
+    expect(openExternalInTauri("http://example.com/plain")).toBe(true);
+    for (const bad of ["mailto:sam@example.com", "javascript:alert(1)", "file:///etc/passwd", "not a url"]) {
+      expect(openExternalInTauri(bad)).toBe(false);
+    }
+    expect(invoke.mock.calls).toEqual([
+      ["plugin:opener|open_url", { url: "https://account.tinycloud.xyz/billing" }],
+      ["plugin:opener|open_url", { url: "http://example.com/plain" }],
+    ]);
+
+    // A rejected opener invoke is swallowed rather than becoming an unhandled rejection.
+    invoke.mockImplementationOnce(() => Promise.reject(new Error("denied")));
+    expect(openExternalInTauri("https://example.com/retry")).toBe(true);
+    await Promise.resolve();
   });
 });
 
@@ -92,12 +126,16 @@ describe("openLinkInApp", () => {
     }
   });
 
-  test("with no sheet on the screen, or a link kept out of it, the web keeps the new tab", async () => {
+  test("with no sheet on the screen, a link kept out of it, or a passkey/account host, the web keeps the new tab", async () => {
     const event = click();
     expect(openLinkInApp("https://example.com/", event)).toBe("browser");
     await mountSheet();
     expect(openLinkInApp("https://example.com/", event, { sheet: false })).toBe("browser");
+    for (const href of ["https://openkey.so/delegate", "https://app.openkey.so/login", "https://account.tinycloud.xyz/billing"]) {
+      expect(openLinkInApp(href, event)).toBe("browser");
+    }
     expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(shown.open).toBe(false);
   });
 
   test("in the phone app it opens the system's in-app browser, approvals included, and never the sheet", async () => {
@@ -115,11 +153,36 @@ describe("openLinkInApp", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  test("the desktop app keeps its own link handling", async () => {
+  test("in the desktop app plain click and Cmd+click open the system browser via Tauri opener and never the sheet", async () => {
     await mountSheet();
-    (window as TauriWindow).__TAURI_INTERNALS__ = {};
-    const event = click();
-    expect(openLinkInApp("https://example.com/", event)).toBe("browser");
-    expect(event.preventDefault).not.toHaveBeenCalled();
+    const invoke = mock((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve());
+    (window as TauriWindow).__TAURI_INTERNALS__ = { invoke };
+
+    const plain = click();
+    expect(openLinkInApp("https://example.com/docs", plain)).toBe("native");
+    expect(plain.preventDefault).toHaveBeenCalledTimes(1);
+
+    const cmdClick = click({ metaKey: true });
+    expect(openLinkInApp("https://account.tinycloud.xyz/billing", cmdClick, { sheet: false })).toBe("native");
+    expect(cmdClick.preventDefault).toHaveBeenCalledTimes(1);
+
+    expect(invoke.mock.calls).toEqual([
+      ["plugin:opener|open_url", { url: "https://example.com/docs" }],
+      ["plugin:opener|open_url", { url: "https://account.tinycloud.xyz/billing" }],
+    ]);
+    expect(shown.open).toBe(false);
+
+    // Other modifiers, middle clicks, already-handled clicks, non-http(s) and same-origin links are left alone.
+    for (const init of [{ ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { defaultPrevented: true }]) {
+      const ignored = click(init);
+      expect(openLinkInApp("https://example.com/docs", ignored)).toBe("browser");
+      expect(ignored.preventDefault).not.toHaveBeenCalled();
+    }
+    for (const href of ["mailto:sam@example.com", `${window.location.origin}/chat/feed`]) {
+      const local = click();
+      expect(openLinkInApp(href, local)).toBe("browser");
+      expect(local.preventDefault).not.toHaveBeenCalled();
+    }
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 });

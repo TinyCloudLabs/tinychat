@@ -32,8 +32,6 @@ import { GranolaClient } from "@/lib/connectors/granolaClient";
 import { granolaConnectorEnabled } from "@/lib/connectors/granolaFeature";
 import {
   GRANOLA_LAST_SYNC_FAILED,
-  GRANOLA_MISSING_KEY_CODE,
-  GRANOLA_RECONNECT_REQUIRED,
   GRANOLA_SYNC_FAILED,
   granolaKeyExpired,
   granolaSummariesOnly,
@@ -72,6 +70,7 @@ import {
   unlockSecrets,
   type SecretsErr,
 } from "@/lib/connectors/connectorSecrets";
+import { readWithOlderKeysApproval, syncKeyReadMessage } from "@/lib/connectors/olderKeyRead";
 import {
   createConnectorWebhooksClient,
   type ConnectorWebhooksClient,
@@ -88,6 +87,8 @@ import { BackgroundSyncSection } from "./BackgroundSyncSection";
 import { supportsBackgroundNotifications } from "./backgroundSyncState";
 import { GMEET_CONNECTOR_ID, mintGmeetAccessToken } from "./useGmeetSessionSync";
 import { CalendarAutojoinSection } from "./CalendarAutojoinSection";
+import { CalendarLinkSection } from "./CalendarLinkSection";
+import { calendarLinkingEnabled } from "@/lib/calendarLink/calendarLinkFeature";
 import { SectionCard } from "@/components/ui/section-card";
 import { StatusDot, type StatusTone } from "@/components/ui/status-dot";
 import { secretsAvailable, SECRETS_UNAVAILABLE_IN_APP_MESSAGE } from "@/lib/openkeyNative";
@@ -172,6 +173,8 @@ const GMEET_STORE: GmeetSyncStore = {
   getConnection: connectorStore.getConnection,
   putTranscriptBody: connectorStore.putTranscriptBody,
   upsertMeeting: connectorStore.upsertMeeting,
+  isMeetingDeleted: connectorStore.isMeetingDeleted,
+  deleteSourceMeeting: connectorStore.deleteSourceMeeting,
   updateSyncState: connectorStore.updateSyncState,
   countMeetings: connectorStore.countMeetings,
   getDriveCursor: connectorStore.getDriveCursor,
@@ -407,7 +410,7 @@ export function ConnectorsCard({
   // Which connector (if any) currently owns a modal. Only one can be open at
   // a time — the card is a source list, not a multi-dialog dashboard.
   const [dialog, setDialog] = useState<
-    { kind: "connect" | "disconnect" | "autojoin"; id: ConnectorId } | null
+    { kind: "connect" | "disconnect" | "autojoin" | "calendar-link"; id: ConnectorId } | null
   >(() => {
     const returned = pendingSameTabReturn();
     return returned ? { kind: returned.purpose, id: GMEET_CONNECTOR_ID } : null;
@@ -546,16 +549,10 @@ export function ConnectorsCard({
       // The registry row names the secret — API key for Fireflies, refresh
       // token for Google Meet. This file spells neither, which is what lets the
       // flip commit change what is read without touching here.
-      const keyRes = await getConnectorKey<SecretsErr>(tcw, d);
+      // Pressing Sync now is the user's action: an older key asks the older-keys approval once, then reads once more.
+      const keyRes = await readWithOlderKeysApproval(tcw, () => getConnectorKey<SecretsErr>(tcw, d));
       if (!keyRes.ok) {
-        patchRow(d.id, {
-          syncing: false,
-          actionError:
-            engine === "granola" && keyRes.error?.code === GRANOLA_MISSING_KEY_CODE
-              ? GRANOLA_RECONNECT_REQUIRED
-              : keyRes.error?.message ??
-                (engine === "gmeet" ? "Could not read the saved Google connection" : "Could not read API key"),
-        });
+        patchRow(d.id, { syncing: false, actionError: syncKeyReadMessage(keyRes, engine) });
         return;
       }
       if (engine === "gmeet" && gmeetPressRefused(driveMode)) {
@@ -746,6 +743,13 @@ export function ConnectorsCard({
               </ConnectorRow>
             </li>
           ))}
+          {calendarLinkingEnabled() && secretsAvailable() && (
+            // Its own row: Calendar linking needs neither Google Meet connected nor Calendar autojoin on.
+            <li className="px-4 py-3">
+              <CalendarLinkSection tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore}
+                onLink={() => setDialog({ kind: "calendar-link", id: GMEET_CONNECTOR_ID })} />
+            </li>
+          )}
         </ul>
         {import.meta.env.DEV && gmeetDiagnostics && (
           <pre
@@ -756,11 +760,11 @@ export function ConnectorsCard({
           </pre>
         )}
       </div>
-      {dialogDescriptor && (dialog?.kind === "connect" || dialog?.kind === "autojoin") && (
+      {dialogDescriptor && (dialog?.kind === "connect" || dialog?.kind === "autojoin" || dialog?.kind === "calendar-link") && (
         <ConnectorConnectDialog
           tcw={tcw}
           descriptor={dialogDescriptor}
-          purpose={dialog?.kind === "autojoin" ? "autojoin" : "browser"}
+          purpose={dialog.kind === "connect" ? "browser" : dialog.kind}
           backendUrl={backendUrl}
           sessionStore={sessionStore}
           open

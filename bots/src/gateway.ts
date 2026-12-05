@@ -6,10 +6,11 @@
 
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
+import { type AccessOffer, accessOfferKey, MAX_ACCESS_OFFERS } from "./access-offers";
 import { ActionDesk, type ActionLedgerStore, PROPOSE_TOOL } from "./actions-desk";
-import { ACTION_ERRORS, type ActionsPush, type NewAction } from "./actions";
+import { ACTION_ERRORS, type ActionsPush, type NewAction, type SecretCallPayload } from "./actions";
 import { AskDesk, APP_TOOLS } from "./asks-desk";
-import { type AsksPush, type NewRequest, SECRET_ERRORS, utcMinute } from "./asks";
+import { type AsksPush, type NewRequest, utcMinute } from "./asks";
 import { MeetingDesk } from "./meeting-reads";
 import type { ReadsPush } from "./reads";
 import type { GatewayConfig } from "./config";
@@ -17,13 +18,15 @@ import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
 import { courierBotId } from "./courier/bot-id";
 import { bearerMatches, OWNER_DID } from "./owner";
-import { SECRET_TOOLS } from "./secret-call";
+import { PLACEHOLDER, SECRET_TOOLS } from "./secret-call";
+import type { WriteMethod } from "./secret-catalog";
 import type { SecretGrants } from "./secret-grants";
+import { REQUEST_ID } from "./secret-store";
 import {
   addressKey, MAX_QUERY_CHARS, MAX_RESULTS, MCP_PROTOCOLS, type PageService, readableAddress, readPage, rpcFailure, rpcResult, search, TOOLS,
   toolText, type WebError, type WebProvider, WEB_ERRORS,
 } from "./web";
-import { hostListed, OFF, type WebPolicy } from "./web-policy";
+import { hostListed, listedHost, OFF, type WebPolicy } from "./web-policy";
 import { servedTools, toolAllowed } from "./tool-policy";
 
 const CHAT_PATH = "/v1/chat/completions";
@@ -298,7 +301,7 @@ export interface GatewayDeps {
   now?: () => number;
   store?: BudgetStore;
   ownerStore?: OwnerStore;
-  /** TrustBot's meeting reads (meeting-reads.ts). Left out, the tools are never offered and every read is refused. */
+  /** TrustBot's reads (meeting-reads.ts). Left out, every read is refused and the read tools follow the setting. */
   meetings?: MeetingDesk;
   /** The approvals `propose_action` issued; in memory only without it. */
   actionStore?: ActionLedgerStore;
@@ -380,6 +383,9 @@ export class Gateway {
   readonly #webUsed = new Map<string, WebUse>();
   readonly #asks = new AskDesk(() => this.#now(), botId => this.#owners.get(botId) ?? botId);
   readonly #meetings: MeetingDesk;
+  /** Whether deps.meetings was given. Without it (tests, local runs) no read can succeed even once the owner turns it
+   *  on, so Main's read tools follow the setting as for any other bot, instead of being listed while off. */
+  readonly #readsGiven: boolean;
   readonly #actions: ActionDesk;
   #webTotal = { searches: 0, pages: 0 };
   readonly #mcpOpen = new Map<string, number>();
@@ -398,6 +404,8 @@ export class Gateway {
   readonly #secretNet: GuardDeps | undefined;
   /** Bots erased with their account: a call still in flight for one must not count its use again (cleared by setToken). */
   readonly #erased = new Set<string>();
+  /** Per-turn permission offers derived strictly from gateway refusals (max MAX_ACCESS_OFFERS unique per turn). */
+  readonly #offers = new Map<string, AccessOffer[]>();
 
   constructor(cfg: GatewayConfig, deps: GatewayDeps = {}) {
     this.#cfg = cfg;
@@ -417,8 +425,12 @@ export class Gateway {
     }
     this.#ownerStore = deps.ownerStore;
     this.#meetings = deps.meetings ?? new MeetingDesk({ backendOrigin: "", backendCallSecret: undefined });
+    this.#readsGiven = deps.meetings !== undefined;
+    this.#meetings.setRefusalListener((botId, area, reason) => {
+      this.#recordOffer(botId, { kind: "read_area", area, reason });
+    });
     for (const [botId, ownerId] of Object.entries(this.#ownerStore?.load() ?? {})) this.#owners.set(botId, ownerId);
-    this.#actions = new ActionDesk(() => this.#now(), botId => this.#owners.get(botId) ?? botId, botId => this.#asks.outside(botId), deps.actionStore, botId => this.#meetings.held(botId));
+    this.#actions = new ActionDesk(() => this.#now(), botId => this.#owners.get(botId) ?? botId, botId => this.#asks.outside(botId), deps.actionStore);
     this.#secrets = deps.secretNet ? deps.secrets : undefined;
     this.#sealed = deps.secrets;
     this.#secretNet = deps.secretNet;
@@ -452,6 +464,41 @@ export class Gateway {
     this.#meetings.drop(botId);
     this.#actions.drop(botId);
     this.#known.delete(botId);
+    this.#offers.delete(botId);
+  }
+
+  /** Drains the current turn's gateway-derived permission offers for this bot. */
+  drainOffers(botId: string): AccessOffer[] {
+    const offers = this.#offers.get(botId) ?? [];
+    this.#offers.delete(botId);
+    return offers;
+  }
+
+  #recordOffer(botId: string, offer: AccessOffer): void {
+    let list = this.#offers.get(botId);
+    if (!list) this.#offers.set(botId, (list = []));
+    if (list.length >= MAX_ACCESS_OFFERS) return;
+    const key = accessOfferKey(offer);
+    if (list.some(existing => accessOfferKey(existing) === key)) return;
+    const outside = this.#asks.outside(botId) || this.#meetings.held(botId);
+    list.push(outside ? { ...offer, outside: true } : offer);
+  }
+
+  /**
+   * Executes one owner-approved secret write call over the gateway control channel.
+   * Only called by the supervisor after spending the matching one-time action binding.
+   */
+  async executeApprovedSecretCall(botId: string, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+    if (!this.#secrets || !this.#secretNet) return { ok: false, text: "Secret calls aren't available right now." };
+    const { secretId, ...callArgs } = args;
+    if (typeof secretId !== "string" || !REQUEST_ID.test(secretId)) {
+      console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret_approved", outcome: "invalid_secret_id" }));
+      return { ok: false, text: "The approved request couldn't be matched to a secret grant." };
+    }
+    this.#asks.markOutside(botId);
+    const { result, outcome } = await this.#secrets.call(botId, callArgs, this.#secretNet, this.#asks.secrets(botId), secretId);
+    console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret_approved", outcome }));
+    return { ok: outcome === "ok", text: result.content[0]?.text ?? "" };
   }
 
   /** These bots and every bot the owner map names one of them as its owner: what an erase of them must cover. */
@@ -595,6 +642,7 @@ export class Gateway {
     return { bot: this.#used.get(botId) ?? 0, total: this.#usedTotal };
   }
   beginTurn(botId: string): void {
+    this.#offers.delete(botId);
     const { promise, resolve } = Promise.withResolvers<void>();
     this.#turns.set(botId, { started: this.#now(), tokens: 0, calls: 0, pending: 0, ended: false, done: resolve, finished: promise, warned: false });
   }
@@ -735,10 +783,11 @@ export class Gateway {
   /**
    * Main's tools over MCP (Streamable HTTP, JSON replies, no session): `initialize`, `tools/list` and `tools/call`.
    * Two servers share this: `web` (search, fetch), always listed with the owner's setting applied on each call, and
-   * `app` (ask_owner, request_secret, propose_action, the meeting tools, and with approved secrets call_with_secret and
-   * list_secrets), listed only while the owner's setting for it is on (the secret tools also while a secret is approved,
-   * which runs to its date) and checked again on each call. A setting change takes effect at the bot's next call,
-   * without restarting its sandbox. Both serve only the tools on their allow-list (tool-policy.ts): tools/list drops any
+   * `app` (ask_owner, request_secret, propose_action, and with approved secrets call_with_secret and list_secrets),
+   * listed only while the owner's setting for it is on (the secret tools also while a secret is approved, which runs to
+   * its date) and checked again on each call. Main's meeting and feed/chat read tools are listed even while their area
+   * is off (meeting-reads.ts mainTools): the app offers the owner that access when the bot tries a read, and the call
+   * is refused until it is on. A setting change takes effect at the bot's next call, without restarting its sandbox. Both serve only the tools on their allow-list (tool-policy.ts): tools/list drops any
    * other, and tools/call refuses any other name before dispatch.
    */
   async #mcp(botId: string, req: Request, server: "web" | "app"): Promise<Response> {
@@ -776,9 +825,11 @@ export class Gateway {
         );
       }
       if (method === "ping") return Response.json(rpcResult(id, {}));
-      // The app tools are offered only while the owner's setting is on; the call is checked again on every call.
+      // The app tools follow the owner's setting, except Main's meeting and feed/chat reads, listed while off so the
+      // bot's attempt can prompt the app to offer access; every call is checked against the setting again.
       if (method === "tools/list") {
-        const tools = server === "app" ? [...this.#appTools(botId), ...this.#meetings.tools(botId)] : TOOLS;
+        const reads = this.#readsGiven && this.ownerOf(botId) === botId ? this.#meetings.mainTools(botId) : this.#meetings.tools(botId);
+        const tools = server === "app" ? [...this.#appTools(botId), ...reads] : TOOLS;
         return Response.json(rpcResult(id, { tools: servedTools<{ name: string }>(server, tools) }));
       }
       if (method === "tools/call") {
@@ -826,17 +877,49 @@ export class Gateway {
   }
 
   /**
-   * One call_with_secret call. The log line holds the tool and its outcome only: no name, address, header or body.
-   * A conversation that holds the owner's data gets no call: the call sends a request body to a site, as the web tools do.
+   * One call_with_secret call. Read-only GET/HEAD calls to approved sites run directly even after private reads.
+   * Mutating calls (POST/PUT/PATCH/DELETE) after private reads or outside content validate first and queue a
+   * payload-bound one-tap approval card (storing only the `{{secret}}` template, never the secret value).
    */
   async #secretCall(botId: string, secrets: SecretGrants, args: Record<string, unknown>) {
-    if (this.#meetings.held(botId)) {
-      console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: "held" }));
-      return toolText(SECRET_ERRORS.held(), true);
+    const postReadOrOutside = this.#meetings.held(botId) || this.#asks.outside(botId);
+    const check = secrets.prepareForBot(botId, args, this.#asks.secrets(botId));
+    if (!check.ok) {
+      console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: check.refused.outcome }));
+      return check.refused.result;
+    }
+    const { prepared } = check.ready;
+    if (prepared.method !== "GET" && prepared.method !== "HEAD" && postReadOrOutside) {
+      const payload: SecretCallPayload = {
+        kind: "secret_call",
+        secretId: check.ready.id,
+        secretName: prepared.secret.name,
+        method: prepared.method as WriteMethod,
+        url: prepared.url.href,
+        host: prepared.url.hostname.toLowerCase(),
+        path: `${prepared.url.pathname}${prepared.url.search}`,
+        headers: prepared.headers.map(([k, v]) => [k, v] as const),
+        ...(prepared.body !== undefined ? { body: prepared.body } : {}),
+      };
+      const proposed = this.#actions.proposeSecretCall(botId, payload, true, check.ready.record.until);
+      if (!proposed.ok) {
+        console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: `confirm_${proposed.error}` }));
+        return toolText(ACTION_ERRORS[proposed.error], true);
+      }
+      console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret", outcome: "pending_confirm" }));
+      return toolText(JSON.stringify({
+        id: proposed.id,
+        state: "pending",
+        action: "secret_call",
+        secret: payload.secretName,
+        method: payload.method,
+        host: payload.host,
+        path: payload.path,
+      }));
     }
     // A site's reply is outside text, like a page: a question Main asks later in this turn says so.
     this.#asks.markOutside(botId);
-    const { result, outcome } = await secrets.call(botId, args, this.#secretNet!, this.#asks.secrets(botId));
+    const { result, outcome } = await secrets.executePrepared(botId, check.ready, this.#secretNet!);
     console.log(JSON.stringify({ gateway: "secret", bot: botId.slice(0, 12), tool: "call_with_secret", outcome }));
     return result;
   }
@@ -847,8 +930,6 @@ export class Gateway {
    * the day's budget.
    */
   async #webCall(botId: string, tool: "search" | "fetch", args: Record<string, unknown>) {
-    // Any web call, refused or not, may bring outside text to Main: a question it asks later in this turn says so.
-    this.#asks.markOutside(botId);
     const web = this.#cfg.web;
     const policy = this.#policy.get(botId) ?? OFF;
     const logCall = (outcome: string, bytes = 0) =>
@@ -867,27 +948,54 @@ export class Gateway {
       return toolText(WEB_ERRORS[error], true);
     };
 
-    // A conversation that holds the owner's data gets no web access until it is cleared (meeting-reads.ts).
-    if (this.#meetings.held(botId)) return refuse("held", "held", true);
-
     // A page needs only our own fetch process; a search needs the provider's key.
-    if (!web || (tool === "search" && !web.key)) return refuse("unavailable", "unavailable");
-    if (policy.mode === "off") return refuse("off", "off", true);
+    if (!web || (tool === "search" && !web.key)) {
+      this.#asks.markOutside(botId);
+      return refuse("unavailable", "unavailable");
+    }
+    if (policy.mode === "off") {
+      if (tool === "fetch") {
+        const addr = readableAddress(args.url);
+        const key = addr ? addressKey(addr.href) : undefined;
+        const known = Boolean(key && this.#known.get(botId)?.has(key));
+        const host = known && addr ? listedHost(addr.hostname) : undefined;
+        this.#recordOffer(botId, host ? { kind: "web_off", host } : { kind: "web_off" });
+      } else {
+        this.#recordOffer(botId, { kind: "web_off" });
+      }
+      this.#asks.markOutside(botId);
+      return refuse("off", "off", true);
+    }
 
     let query = "";
     let count: number = MAX_RESULTS;
     let url: URL | undefined;
     if (tool === "search") {
+      this.#asks.markOutside(botId);
       query = typeof args.query === "string" ? args.query.trim() : "";
       if (query.length === 0 || [...query].length > MAX_QUERY_CHARS) return refuse("query", "blocked_by_rule", true);
+      if (query.includes(PLACEHOLDER) || this.#secrets?.hasSecretInText(botId, query)) return refuse("secret", "blocked_secret", true);
       const asked = args.max_results;
       if (typeof asked === "number" && Number.isInteger(asked) && asked >= 1) count = Math.min(asked, MAX_RESULTS);
     } else {
       url = readableAddress(args.url);
-      if (!url) return refuse("address", "blocked_url", true);
-      if (policy.mode === "listed" && !hostListed(policy, url.hostname)) return refuse("site", "blocked_by_rule", true);
+      if (!url) {
+        this.#asks.markOutside(botId);
+        return refuse("address", "blocked_url", true);
+      }
+      // Check known URL provenance before host allowlist so unseen URLs never trigger an Allow <host> offer.
       const key = addressKey(url.href);
-      if (key === undefined || !this.#known.get(botId)?.has(key)) return refuse("unseen", "blocked_by_rule", true);
+      if (key === undefined || !this.#known.get(botId)?.has(key)) {
+        this.#asks.markOutside(botId);
+        return refuse("unseen", "blocked_by_rule", true);
+      }
+      if (policy.mode === "listed" && !hostListed(policy, url.hostname)) {
+        const host = listedHost(url.hostname);
+        if (host) this.#recordOffer(botId, { kind: "web_site", host });
+        this.#asks.markOutside(botId);
+        return refuse("site", "blocked_by_rule", true);
+      }
+      this.#asks.markOutside(botId);
     }
 
     if (this.#unsaved && !this.#persist()) return refuse("unavailable", "budget_store");

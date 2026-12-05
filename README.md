@@ -288,6 +288,22 @@ stable PR refresh comes back with the next push to main, or now with
 `gh workflow run release.yml --ref main` (the tags exist, so it dispatches
 nothing).
 
+**Checks on the Release stable PR.** The `Release` workflow pushes `release/stable` and opens the
+PR with `github.token`, so the PR is bot-authored and GitHub holds its `pull_request` runs
+(`action_required`). The PR then shows no check runs and stays `blocked`, and the required checks never
+report. Never push to `release/stable` by hand. The 0.23.15 cut went in this order:
+
+1. Approve the held runs: list them with
+   `gh api "repos/TinyCloudLabs/tinychat/actions/runs?head_sha=<PR head>" --jq '.workflow_runs[] | select(.conclusion=="action_required") | .id'`
+   and approve each with `gh api -X POST repos/TinyCloudLabs/tinychat/actions/runs/<id>/approve`.
+   The runs execute as attempt 2 under the bot actor.
+2. Close the PR and reopen it from a maintainer account with a human identity. The `reopened` event starts a
+   fresh set of runs under that account with no approval gate, and a bot attempt that is still running is
+   cancelled. The fresh set is the one that attaches to the PR and reports the required checks; the 0.23.13 and
+   0.23.14 stable PRs got their checks through this step alone.
+
+Then wait for every job to settle (success or skipped) on the PR head before the merge.
+
 `desktop/package.json` is the single source of the desktop version:
 `tauri.conf.json` reads it (`"version": "../package.json"`), and the release
 workflow copies it into `desktop/src-tauri/Cargo.toml` and `Cargo.lock`.

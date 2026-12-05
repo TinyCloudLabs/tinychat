@@ -1,5 +1,201 @@
 # @tinychat/backend
 
+## 0.14.20
+
+### Patch Changes
+
+- 668261e: The Notetaker transcript grant follows a session restored through its renewal lease: it is accepted up to the renewed end, stored with that renewal and re-issued by the browser when the end moves out. A meeting that cannot be delivered for lack of a grant is marked undelivered with the reason, and the Meetings list asks the user to sign in when the session cannot issue a new grant.
+
+## 0.14.20-beta.0
+
+### Patch Changes
+
+- 668261e: The Notetaker transcript grant follows a session restored through its renewal lease: it is accepted up to the renewed end, stored with that renewal and re-issued by the browser when the end moves out. A meeting that cannot be delivered for lack of a grant is marked undelivered with the reason, and the Meetings list asks the user to sign in when the session cannot issue a new grant.
+
+## 0.14.19
+
+### Patch Changes
+
+- 5edae1c: Pass `GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET` on Desktop Google OAuth token exchange and refresh requests.
+
+## 0.14.19-beta.0
+
+### Patch Changes
+
+- 5edae1c: Pass `GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET` on Desktop Google OAuth token exchange and refresh requests.
+
+## 0.14.18
+
+### Patch Changes
+
+- 63ff603: Upgrade Debian `openssl`, `libssl3t64`, and `openssl-provider-legacy` in `backend/Dockerfile` to resolve `CVE-2026-107494` and `CVE-2026-124709`.
+
+## 0.14.18-beta.0
+
+### Patch Changes
+
+- 63ff603: Upgrade Debian `openssl`, `libssl3t64`, and `openssl-provider-legacy` in `backend/Dockerfile` to resolve `CVE-2026-107494` and `CVE-2026-124709`.
+
+## 0.14.17
+
+### Patch Changes
+
+- 549c96b: The Google OAuth routes accept a third purpose, `calendar-link`: a browser-held, read-only Calendar grant (`calendar.events.owned.readonly` and `openid`) for linking recordings to calendar events. The server keeps no token for it and it never changes Calendar autojoin. Revoking a `calendar-link` token asks Google to revoke only when no other feature holds the same Google grant; disconnecting Google Meet or Calendar autojoin skips the upstream revoke while the browser reports that calendar linking is still connected.
+- 549c96b: The chat route accepts one more model, `moonshotai/kimi-k3.1-pro`, for background calls only: a request has to set both an output limit and a reasoning setting, and the model then runs at low reasoning effort. It is not offered for conversations, does not appear in the model list, and the agent chat route refuses it.
+- 549c96b: Powerful transcripts of Mac recordings tell apart the people on the other side of a call. A call with several remote speakers shows them as Them 1, Them 2 and so on in place of one "Them"; your own side stays "Me", and a call with one other person still reads "Me" and "Them". Recordings made with Identify speakers off are unchanged.
+
+  A recording on Powerful keeps Identify speakers when Private transcription is unreachable or cannot tell speakers apart; before, that switched it off for every engine.
+
+  When a note is transcribed again by another engine, or its new transcript has a different set of speakers, a name given to one of several speakers ("Them 2", or "Speaker 2" in a one-channel note) comes off, because that label may now be another person. Names for "Me" and "Them" stay, and the names taken off are kept with the note.
+
+## 0.14.17-beta.0
+
+### Patch Changes
+
+- 549c96b: The Google OAuth routes accept a third purpose, `calendar-link`: a browser-held, read-only Calendar grant (`calendar.events.owned.readonly` and `openid`) for linking recordings to calendar events. The server keeps no token for it and it never changes Calendar autojoin. Revoking a `calendar-link` token asks Google to revoke only when no other feature holds the same Google grant; disconnecting Google Meet or Calendar autojoin skips the upstream revoke while the browser reports that calendar linking is still connected.
+- 549c96b: The chat route accepts one more model, `moonshotai/kimi-k3.1-pro`, for background calls only: a request has to set both an output limit and a reasoning setting, and the model then runs at low reasoning effort. It is not offered for conversations, does not appear in the model list, and the agent chat route refuses it.
+- 549c96b: Powerful transcripts of Mac recordings tell apart the people on the other side of a call. A call with several remote speakers shows them as Them 1, Them 2 and so on in place of one "Them"; your own side stays "Me", and a call with one other person still reads "Me" and "Them". Recordings made with Identify speakers off are unchanged.
+
+  A recording on Powerful keeps Identify speakers when Private transcription is unreachable or cannot tell speakers apart; before, that switched it off for every engine.
+
+  When a note is transcribed again by another engine, or its new transcript has a different set of speakers, a name given to one of several speakers ("Them 2", or "Speaker 2" in a one-channel note) comes off, because that label may now be another person. Names for "Me" and "Them" stay, and the names taken off are kept with the note.
+
+## 0.14.16
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.14.16-beta.0
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.14.15
+
+### Patch Changes
+
+- 1da5679: Bump `ws` override from `8.20.1` to `8.23.0` to resolve `CVE-2026-140009`.
+
+## 0.14.15-beta.0
+
+### Patch Changes
+
+- 1da5679: Bump `ws` override from `8.20.1` to `8.23.0` to resolve `CVE-2026-140009`.
+
+## 0.14.14
+
+### Patch Changes
+
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.14.14-beta.0
+
+### Patch Changes
+
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.14.13
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.14.13-beta.0
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.14.12
+
+### Patch Changes
+
+- 51871da: Enable default-on TrustBot read scopes for Meetings and Feed/chats with persistent opt-out in Settings, 90-day renewable primary read grants (keeping Telegram at 7 days), in-chat one-tap permission offers with single-shot continuation, and per-call confirmation cards for mutating secret-backed requests after private or outside reads.
+
+## 0.14.12-beta.0
+
+### Patch Changes
+
+- 51871da: Enable default-on TrustBot read scopes for Meetings and Feed/chats with persistent opt-out in Settings, 90-day renewable primary read grants (keeping Telegram at 7 days), in-chat one-tap permission offers with single-shot continuation, and per-call confirmation cards for mutating secret-backed requests after private or outside reads.
+
+## 0.14.11
+
+### Patch Changes
+
+- 4d1bea2: Each TrustBot read attempt that settles ships one log line with its area, tool, outcome and the account pseudonym, and so does an attempt whose audit write fails and is refused. Every value comes from a closed list. The owner id, arguments, content and error text are never shipped.
+
+  Details: TC-4423
+
+## 0.14.11-beta.0
+
+### Patch Changes
+
+- 4d1bea2: Each TrustBot read attempt that settles ships one log line with its area, tool, outcome and the account pseudonym, and so does an attempt whose audit write fails and is refused. Every value comes from a closed list. The owner id, arguments, content and error text are never shipped.
+
+  Details: TC-4423
+
+## 0.14.10
+
+### Patch Changes
+
+- 948ed01: A calendar auto-join recording that ends failed keeps the transcription service's error code on its record as one of a closed list of values; any other value is recorded as other and the service's message text is never kept. The decision log line for a failed recording carries that code. The Settings notetaker section shows the specific reason in plain words, such as the notetaker not being admitted from the waiting room in time or being removed from the meeting.
+
+  Details: TC-4461
+
+## 0.14.10-beta.0
+
+### Patch Changes
+
+- 948ed01: A calendar auto-join recording that ends failed keeps the transcription service's error code on its record as one of a closed list of values; any other value is recorded as other and the service's message text is never kept. The decision log line for a failed recording carries that code. The Settings notetaker section shows the specific reason in plain words, such as the notetaker not being admitted from the waiting room in time or being removed from the meeting.
+
+  Details: TC-4461
+
+## 0.14.9
+
+### Patch Changes
+
+- cf12c92: TinyChat uses the published TinyCloud SDK release 3.16.0 (web-sdk 3.16.0, node-sdk 3.16.0, web-sdk-wasm 1.8.0). Publishing an account's registry record follows the SDK: the wallet or OpenKey signature prompt is the consent, and the SDK publishes only from TinyCloud One and Home. Anywhere else the owner is sent to TinyCloud One to finish setup. The Home card for this step reads "Let your apps find your space" and has a Publish button. It stays hidden for that account on that device once the record is published, and a refused signature or an unavailable service leaves it showing. The desktop app does not show it. Sign-in does not publish the record on its own.
+
+## 0.14.9-beta.0
+
+### Patch Changes
+
+- cf12c92: TinyChat uses the published TinyCloud SDK release 3.16.0 (web-sdk 3.16.0, node-sdk 3.16.0, web-sdk-wasm 1.8.0). Publishing an account's registry record follows the SDK: the wallet or OpenKey signature prompt is the consent, and the SDK publishes only from TinyCloud One and Home. Anywhere else the owner is sent to TinyCloud One to finish setup. The Home card for this step reads "Let your apps find your space" and has a Publish button. It stays hidden for that account on that device once the record is published, and a refused signature or an unavailable service leaves it showing. The desktop app does not show it. Sign-in does not publish the record on its own.
+
+## 0.14.8
+
+### Patch Changes
+
+- 5355ad3: Allow TrustBot to propose and deliver an exact owner-approved message to one or more admitted bots after reading private data. Approval remains bound to the owner, recipients and message and can be used only once; unapproved exports remain held.
+
+  Keep the backend's reply deadline longer than the bot's configured turn budget. Distinguish an interrupted connection from an execution timeout so an already-running task is not described as unable to start.
+
+## 0.14.8-beta.0
+
+### Patch Changes
+
+- 5355ad3: Allow TrustBot to propose and deliver an exact owner-approved message to one or more admitted bots after reading private data. Approval remains bound to the owner, recipients and message and can be used only once; unapproved exports remain held.
+
+  Keep the backend's reply deadline longer than the bot's configured turn budget. Distinguish an interrupted connection from an execution timeout so an already-running task is not described as unable to start.
+
+## 0.14.7
+
+### Patch Changes
+
+- ed7ff22: Keep a deleted Fireflies meeting out of the server-side import. The server holds a one-way code of the meeting ID and the delete time until the user allows those meetings back or deletes the account.
+
+  Details: TC-4414
+
+## 0.14.7-beta.0
+
+### Patch Changes
+
+- ed7ff22: Keep a deleted Fireflies meeting out of the server-side import. The server holds a one-way code of the meeting ID and the delete time until the user allows those meetings back or deletes the account.
+
+  Details: TC-4414
+
 ## 0.14.6
 
 ### Patch Changes

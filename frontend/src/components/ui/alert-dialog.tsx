@@ -36,7 +36,7 @@ const AlertDialogContent = React.forwardRef<
     <AlertDialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid w-full max-w-md -translate-x-1/2 -translate-y-1/2 gap-4 bg-popover p-6 text-popover-foreground shadow-float outline-none rounded-lg",
+        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-md max-h-[calc(var(--tc-app-height,100dvh)-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto bg-popover p-6 text-popover-foreground shadow-float outline-none rounded-lg",
         // Fade + zoom only, centered in place. The slide-*-1/2 utilities pin the
         // enter/exit translate to -50%/-50% so it matches the -translate-1/2
         // centering — without them, animate-in resets translate to 0 and the

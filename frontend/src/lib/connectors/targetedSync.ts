@@ -41,6 +41,7 @@ import {
 } from "./firefliesClient";
 import {
   normalizeFirefliesTranscript,
+  isMeetingDeleted as readMeetingDeleted,
   updateSyncState as storeUpdateSyncState,
   countMeetings as storeCountMeetings,
   upsertMeeting as storeUpsertMeeting,
@@ -52,6 +53,7 @@ import {
 } from "./connectorStore";
 import { fromFireflies, isTerminal, type SyncError } from "./firefliesSync";
 import { getConnectorKey, isSecretsUnlocked } from "./connectorSecrets";
+import { needsOlderKeysApproval } from "./olderKeyRead";
 import type {
   ConnectorAckItem,
   ConnectorAckRequest,
@@ -80,6 +82,7 @@ export interface TargetedSyncClient {
 /** Structural surface of `connectorStore`. `upsertMeeting` writes SQL and the
  *  KV body together and preserves the row id / creation time on an update. */
 export interface TargetedIngestStore {
+  isMeetingDeleted(tcw: TinyCloudWeb, source: "fireflies", sourceId: string): Promise<StoreResult<boolean>>;
   upsertMeeting(
     tcw: TinyCloudWeb,
     meeting: NormalizedMeeting,
@@ -108,11 +111,11 @@ export interface TargetedAckClient {
 }
 
 /**
- * Why nothing was processed. Both values are DEFINED product states the card
- * renders as an actionable "Sync queued meetings" affordance — neither is an
- * error, and neither triggers a prompt from here.
+ * Why nothing was processed. Every value is a DEFINED product state the card
+ * renders (an actionable "Sync queued meetings" affordance, or a pointer to the
+ * older-keys approval) — none is an error, and none triggers a prompt from here.
  */
-export type TargetedIngestBlockedReason = "secrets-locked" | "key-missing";
+export type TargetedIngestBlockedReason = "secrets-locked" | "key-missing" | "older-keys";
 
 export interface TargetedIngestFailure {
   meetingId: string;
@@ -127,6 +130,8 @@ export interface TargetedIngestOutcome {
   stored: number;
   inserted: number;
   updated: number;
+  /** Meetings intentionally skipped because their source id has a deletion marker. */
+  skipped?: number;
   /** Queue identities the backend removed because of THIS run. */
   acknowledged: number;
   /** Already gone when we acknowledged — the lost-response retry, a success. */
@@ -169,6 +174,7 @@ export interface IngestQueuedMeetingsOptions {
 }
 
 const defaultStore: TargetedIngestStore = {
+  isMeetingDeleted: readMeetingDeleted,
   upsertMeeting: storeUpsertMeeting,
   updateSyncState: storeUpdateSyncState,
   countMeetings: storeCountMeetings,
@@ -195,8 +201,10 @@ function fromStore(err: StoreError, context: string): SyncError {
 /**
  * Classify a `tcw.secrets.get` failure.
  *
- * Only two shapes are a no-op: the vault is locked, or this connector has no
- * stored key (disconnected on another device, or never connected). Anything
+ * Only three shapes are a no-op: the vault is locked, this connector has no
+ * stored key (disconnected on another device, or never connected), or the key
+ * is an older one that needs the older-keys approval (this engine never asks
+ * for it; Sync now on the connector does). Anything
  * else is a real failure and must surface — a secrets-service outage read as
  * "no key" would quietly stop ingesting forever.
  */
@@ -205,6 +213,7 @@ function classifySecretsError(err: unknown): TargetedIngestBlockedReason | null 
   const e = err as { code?: unknown; message?: unknown };
   const code = typeof e.code === "string" ? e.code : "";
   const message = typeof e.message === "string" ? e.message : "";
+  if (needsOlderKeysApproval(err)) return "older-keys";
   if (/VAULT_LOCKED/i.test(code)) return "secrets-locked";
   if (/NOT_FOUND/i.test(code)) return "key-missing";
   if (/not found|404/i.test(message)) return "key-missing";
@@ -238,6 +247,7 @@ function emptyOutcome(
     stored: 0,
     inserted: 0,
     updated: 0,
+    skipped: 0,
     acknowledged: 0,
     alreadySettled: 0,
     tombstoned: 0,
@@ -303,6 +313,7 @@ export async function ingestQueuedMeetings(
   const settled: ConnectorAckItem[] = [];
   let stored = 0;
   let inserted = 0;
+  let skipped = 0;
   let updated = 0;
   let terminal: SyncError | null = null;
 
@@ -338,16 +349,27 @@ export async function ingestQueuedMeetings(
         if (await webhooks.checkPurge?.(meeting.sourceId, meeting.startedAt)) {
           blockedByPurge += kinds.length;
         } else {
-          const upsertRes = await store.upsertMeeting(tcw, meeting, sentences);
-          if (!upsertRes.ok) {
-            // Only a durable write can be acknowledged. Failures stay queued.
-            recordFailure(kinds, meetingId, "storage", upsertRes.error.message);
-          } else {
-            stored += 1;
-            if (upsertRes.data.inserted) inserted += 1;
-            else updated += 1;
+          const deleted = await store.isMeetingDeleted(tcw, "fireflies", meeting.sourceId);
+          if (!deleted.ok) {
+            recordFailure(kinds, meetingId, "storage", deleted.error.message);
+          } else if (deleted.data) {
+            skipped++;
             for (const kind of kinds) settled.push({ meetingId, kind, status: "done" });
-            onProgress?.({ phase: "storing", done: i + 1, total: groups.length });
+          } else {
+            const upsertRes = await store.upsertMeeting(tcw, meeting, sentences);
+            if (!upsertRes.ok && upsertRes.error.code === "SOURCE_MEETING_DELETED") {
+              skipped++;
+              for (const kind of kinds) settled.push({ meetingId, kind, status: "done" });
+            } else if (!upsertRes.ok) {
+              // Only a durable write or a deletion marker can be acknowledged.
+              recordFailure(kinds, meetingId, "storage", upsertRes.error.message);
+            } else {
+              stored += 1;
+              if (upsertRes.data.inserted) inserted += 1;
+              else updated += 1;
+              for (const kind of kinds) settled.push({ meetingId, kind, status: "done" });
+              onProgress?.({ phase: "storing", done: i + 1, total: groups.length });
+            }
           }
         }
       } catch (err) {
@@ -395,6 +417,7 @@ export async function ingestQueuedMeetings(
     stored,
     inserted,
     updated,
+    skipped,
     acknowledged: ack.acknowledged,
     alreadySettled: ack.alreadySettled,
     tombstoned: ack.tombstoned + blockedByPurge,

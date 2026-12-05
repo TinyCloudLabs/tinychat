@@ -11,11 +11,14 @@ mod recorder;
 mod call_names;
 #[cfg(feature = "transcription")]
 mod call_prompt;
+#[cfg(feature = "transcription")]
+mod channel_diarizer;
 #[cfg(debug_assertions)]
 mod dev_log;
 mod google_oauth;
 mod manage_storage;
 mod privacy_policy;
+mod update_check;
 // Release-profile library tests validate probe names without putting the
 // self-test in the ordinary shipped binary.
 #[cfg(all(
@@ -73,6 +76,8 @@ pub fn run() {
         google_oauth::google_oauth_open_browser,
         manage_storage::open_manage_storage,
         privacy_policy::open_privacy_policy,
+        update_check::check_desktop_update,
+        update_check::open_desktop_release,
     ]);
 
     // anarlog (MIT) transcription stack: local capture + on-device Whisper.
@@ -124,6 +129,8 @@ pub fn run() {
             google_oauth::google_oauth_open_browser,
             manage_storage::open_manage_storage,
             privacy_policy::open_privacy_policy,
+            update_check::check_desktop_update,
+            update_check::open_desktop_release,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -136,6 +143,7 @@ pub fn run() {
             recorder::files::recorder_whisper_cleanup_stages,
             local::recorder_whisper_start,
             local::recorder_local_stt_start,
+            channel_diarizer::recorder_diarize_channel,
             recorder::files::delete_audio_file,
             recorder::engine::recorder_start,
             recorder::engine::recorder_pause,
@@ -189,6 +197,8 @@ pub fn run() {
             google_oauth::google_oauth_open_browser,
             manage_storage::open_manage_storage,
             privacy_policy::open_privacy_policy,
+            update_check::check_desktop_update,
+            update_check::open_desktop_release,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -201,6 +211,7 @@ pub fn run() {
             recorder::files::recorder_whisper_cleanup_stages,
             local::recorder_whisper_start,
             local::recorder_local_stt_start,
+            channel_diarizer::recorder_diarize_channel,
             recorder::files::delete_audio_file,
             recorder::engine::recorder_start,
             recorder::engine::recorder_pause,
