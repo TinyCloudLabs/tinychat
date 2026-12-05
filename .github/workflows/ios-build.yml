@@ -71,12 +71,10 @@ permissions:
 jobs:
   archive:
     name: iOS release archive (unsigned, no secrets)
-    # Pinned like the desktop build: macos-26 runner, Xcode 26.6 (App Store uploads need a current SDK).
-    runs-on: macos-26
+    # Pin the Xcode major version while allowing GitHub's image to pick up stable updates.
+    runs-on: xcode-27
     # No environment: this job runs bun install, the Vite build, cap sync and xcodebuild with every build phase and
     # Swift package, and no secret is in reach of any of them.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     timeout-minutes: 60
     outputs:
       version: ${{ steps.versions.outputs.version }}
@@ -95,10 +93,10 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-      - name: Require pinned Xcode
+      - name: Show Xcode and prepare archive paths
         run: |
-          test -d "$DEVELOPER_DIR"
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           mkdir -p "$RUNNER_TEMP/ios-logs"
           echo "ARCHIVE=$RUNNER_TEMP/Exo.xcarchive" >> "$GITHUB_ENV"
           echo "LOGS=$RUNNER_TEMP/ios-logs" >> "$GITHUB_ENV"
@@ -176,6 +174,15 @@ jobs:
           appex="$app/PlugIns/ExoWidgets.appex"
           [ -d "$appex" ] || fail "ExoWidgets.appex is missing"
           widget_plist="$appex/Info.plist"
+          # App Store Connect requires the iOS 27 SDK or later starting April 2027 (ITMS-90725).
+          for bundle in "$app" "$appex"; do
+            sdk=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$bundle/Info.plist" 2>/dev/null) ||
+              fail "${bundle##*/} is missing DTSDKName"
+            if ! [[ "$sdk" =~ ^iphoneos([0-9]+)\. ]] || (( BASH_REMATCH[1] < 27 )); then
+              fail "${bundle##*/} was built with $sdk; the iOS 27 SDK or later is required"
+            fi
+            echo "${bundle##*/} SDK: $sdk"
+          done
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$widget_plist")" = xyz.tinycloud.home.widgets ] || fail "ExoWidgets has the wrong bundle ID"
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$widget_plist")" = "$BUILD_NUMBER" ] || fail "ExoWidgets has the wrong build number"
           [ "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$widget_plist")" = com.apple.widgetkit-extension ] || fail "ExoWidgets is not a WidgetKit extension"
@@ -246,13 +253,12 @@ jobs:
   sign:
     name: ${{ inputs.sign && format('Sign and {0} (ios-release)', inputs.mode) || 'Sign (dry run, no secrets)' }}
     needs: archive
-    runs-on: macos-26
+    runs-on: xcode-27
     # Signing secrets live only in this environment (deployment branches: main; add a required reviewer, it holds an
     # App Store Connect Admin key: mobile/README.md, "iOS release"). This job checks out nothing but scripts/release
     # at the workflow commit and runs no project code: no bun, no Capacitor, no xcodebuild build.
     environment: ${{ inputs.sign && 'ios-release' || '' }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       MODE: ${{ inputs.mode }}
     timeout-minutes: 30
     outputs:
@@ -295,9 +301,8 @@ jobs:
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: scripts/release/ios-signing.sh check
 
-      - name: Require pinned Xcode
+      - name: Show Xcode and set the archive path
         run: |
-          test -d "$DEVELOPER_DIR"
           xcodebuild -version
           echo "ARCHIVE=$RUNNER_TEMP/Exo.xcarchive" >> "$GITHUB_ENV"
 
