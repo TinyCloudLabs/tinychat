@@ -783,6 +783,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const retained = new Map<string, ReturnType<typeof current>>();
     return (entry: HomeFeedEntry) => {
       const existing = current(entry); if (existing) return existing;
+      // typedContexts only builds contexts for typed (sitrep) payloads, so a plain card never gets one. Without this
+      // guard every plain card re-ran typedContexts over the whole feed: O(n²) payload parses per render.
+      if (!isTypedPayload(entry)) return undefined;
       const key = keyOf(entry); if (retained.has(key)) return retained.get(key);
       const related = (snapshot?.relatedEntries ?? []).filter((candidate) => entry.modelScope !== undefined && candidate.modelScope === entry.modelScope);
       const replacements = new Set([entry, ...related].map((candidate) => JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId])));
