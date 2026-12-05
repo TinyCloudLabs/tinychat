@@ -32,6 +32,9 @@
   --af-tune-bg: #1d1d1f;
   --af-tune-bg-hover: #333333;
   --af-tune-ink: #ffffff;
+  --af-seen-ink: #54ab82;
+  --af-seen-bg: rgba(84, 171, 130, 0.14);
+  --af-seen-unseen: #96969b;
 }
 
 .dark {
@@ -66,6 +69,9 @@
   --af-tune-bg: #f5f5f7;
   --af-tune-bg-hover: #e2e2e7;
   --af-tune-ink: #1d1d1f;
+  --af-seen-ink: #64c496;
+  --af-seen-bg: rgba(100, 196, 150, 0.18);
+  --af-seen-unseen: #9898a3;
 }
 
 .af-block-surface {
@@ -106,6 +112,9 @@
   --surface-2: 242 36% 34%;
   --border: 245 30% 38%;
   --ring: 240 100% 95%;
+  --af-seen-ink: #a8e8c8;
+  --af-seen-bg: rgba(168, 232, 200, 0.16);
+  --af-seen-unseen: rgba(245, 245, 255, 0.52);
 }
 
 .af-block-heading {
@@ -218,9 +227,134 @@
   color: var(--af-ink-primary);
 }
 
+/* Seen aperture/iris indicator & calm threshold-crossing bloom animation */
+.af-seen-btn {
+  color: var(--af-seen-unseen);
+}
+
+.af-seen-btn:hover {
+  background: var(--af-bg-surface-hover);
+}
+
+[data-card-surface="reflection"] .af-seen-btn:hover {
+  background: rgba(245, 245, 255, 0.1);
+}
+
+.af-seen-unseen-ring {
+  stroke: var(--af-seen-unseen);
+  opacity: 0.58;
+  transition: opacity 180ms ease, stroke 180ms ease;
+}
+
+.af-seen-unseen-dot {
+  fill: var(--af-seen-unseen);
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(0.5);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.af-seen-btn:hover .af-seen-unseen-ring,
+.af-seen-btn:focus-visible .af-seen-unseen-ring {
+  opacity: 0.95;
+}
+
+.af-seen-btn:hover .af-seen-unseen-dot,
+.af-seen-btn:focus-visible .af-seen-unseen-dot {
+  opacity: 0.55;
+  transform: scale(1);
+}
+
+.af-seen-fill {
+  fill: var(--af-seen-bg);
+}
+
+.af-seen-ring {
+  stroke: var(--af-seen-ink);
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: rotate(-90deg);
+}
+
+.af-seen-ring--animate {
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+  animation: af-seen-ring-draw 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.af-seen-iris {
+  fill: var(--af-seen-ink);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.af-seen-iris--animate {
+  transform: scale(0);
+  animation: af-seen-iris-bloom 420ms cubic-bezier(0.34, 1.56, 0.64, 1) 80ms forwards;
+}
+
+.af-seen-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--af-seen-ink);
+  opacity: 0;
+  pointer-events: none;
+  animation: af-seen-ripple-out 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes af-seen-ring-draw {
+  from {
+    stroke-dashoffset: 40;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes af-seen-iris-bloom {
+  0% {
+    transform: scale(0);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.22);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes af-seen-ripple-out {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .af-no-motion {
+  .af-no-motion,
+  .af-seen-ring--animate,
+  .af-seen-iris--animate,
+  .af-seen-ripple {
     animation: none !important;
     transition: none !important;
+  }
+  .af-seen-ring--animate {
+    stroke-dashoffset: 0;
+  }
+  .af-seen-iris--animate {
+    transform: scale(1);
+    opacity: 1;
+  }
+  .af-seen-ripple {
+    display: none;
   }
 }

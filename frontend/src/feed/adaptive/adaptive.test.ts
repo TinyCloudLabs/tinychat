@@ -204,3 +204,65 @@ describe("parseAdaptiveBlocks", () => {
     expect(parseAdaptiveBlocks({ blocks: [{ type: "excerpt", source: "Book", heading: "H", quote: huge }] })).toEqual([]);
   });
 });
+
+describe("algorithm-aware seen filtering", () => {
+  const MORNING_UTC = Date.parse("2026-06-15T08:00:00Z");
+
+  function sampleSeenPolicy(seenBehavior: "hide_on_return" | "demote" | "keep" = "hide_on_return"): FeedPolicyV1 {
+    const policy = createDefaultFeedPolicy("Seen test");
+    policy.timezone = "UTC";
+    policy.seenBehavior = seenBehavior;
+    policy.windowRules.morning = [
+      { id: "meetings", label: "Today's meetings", match: { topics: ["meetings"] }, boost: 45, keepWhenSeen: true },
+      { id: "overnight", label: "Overnight digest", match: { topics: ["overnight"] }, boost: 40 },
+    ];
+    return policy;
+  }
+
+  test("hides previously seen routine cards into seenEarlier while keeping algo-pinned, session-seen, urgent, and needsResponse cards active", () => {
+    const policy = sampleSeenPolicy("hide_on_return");
+    const cards: AdaptiveCardInput<string>[] = [
+      { key: "seen-routine", sourceId: "bot", kind: "update", createdAt: "2026-06-15T07:00:00Z", urgency: 1, needsResponse: false, seen: true, display: { topic: "overnight" }, item: "seen-routine" },
+      { key: "seen-this-session", sourceId: "bot", kind: "update", createdAt: "2026-06-15T07:10:00Z", urgency: 1, needsResponse: false, seen: true, seenThisSession: true, display: { topic: "overnight" }, item: "seen-this-session" },
+      { key: "seen-kept-by-algo", sourceId: "cal", kind: "update", createdAt: "2026-06-15T07:05:00Z", urgency: 1, needsResponse: false, seen: true, display: { topic: "meetings" }, item: "seen-kept-by-algo" },
+      { key: "seen-needs-reply", sourceId: "holden", kind: "ask", createdAt: "2026-06-15T06:30:00Z", urgency: 2, needsResponse: true, seen: true, item: "seen-needs-reply" },
+      { key: "seen-urgent", sourceId: "ops", kind: "incident", createdAt: "2026-06-15T07:50:00Z", urgency: 5, priority: 0, needsResponse: false, seen: true, item: "seen-urgent" },
+    ];
+
+    const res = evaluateAdaptiveFeed(cards, policy, MORNING_UTC);
+    expect(res.seenEarlier.map((r) => r.key)).toEqual(["seen-routine"]);
+    expect(res.seenEarlier[0]!.reason).toBe("Seen · Overnight digest");
+    expect(res.active.map((r) => r.key)).toEqual([
+      "seen-urgent",
+      "seen-kept-by-algo",
+      "seen-this-session",
+      "seen-needs-reply",
+    ]);
+    expect(res.active.find((r) => r.key === "seen-kept-by-algo")?.keptByAlgo).toBe(true);
+    expect(res.active.find((r) => r.key === "seen-this-session")?.keptByAlgo).toBeUndefined();
+  });
+
+  test("respects seenBehavior='keep' and seenBehavior='demote'", () => {
+    const cards: AdaptiveCardInput<string>[] = [
+      { key: "unseen", sourceId: "bot", kind: "update", createdAt: "2026-06-15T07:00:00Z", urgency: 1, needsResponse: false, seen: false, item: "unseen" },
+      { key: "seen", sourceId: "bot", kind: "update", createdAt: "2026-06-15T07:30:00Z", urgency: 1, needsResponse: false, seen: true, item: "seen" },
+    ];
+
+    const keepRes = evaluateAdaptiveFeed(cards, sampleSeenPolicy("keep"), MORNING_UTC);
+    expect(keepRes.seenEarlier).toHaveLength(0);
+    expect(keepRes.active.map((r) => r.key)).toEqual(["seen", "unseen"]);
+    expect(keepRes.active[0]!.keptByAlgo).toBe(true);
+
+    const demoteRes = evaluateAdaptiveFeed(cards, sampleSeenPolicy("demote"), MORNING_UTC);
+    expect(demoteRes.seenEarlier).toHaveLength(0);
+    expect(demoteRes.active.map((r) => r.key)).toEqual(["unseen", "seen"]);
+  });
+
+  test("parseFeedPolicy preserves keepWhenSeen and seenBehavior", () => {
+    const raw = sampleSeenPolicy("demote");
+    const parsed = parseFeedPolicy(raw);
+    expect(parsed?.seenBehavior).toBe("demote");
+    expect(parsed?.windowRules.morning[0]?.keepWhenSeen).toBe(true);
+    expect(parsed?.windowRules.morning[1]?.keepWhenSeen).toBeUndefined();
+  });
+});

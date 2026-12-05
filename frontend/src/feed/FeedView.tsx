@@ -193,7 +193,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
  */
 export type CardSurface = "default" | "surface" | "reflection" | "bleed";
 
-export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
+export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
   card: FeedCard;
   sample?: boolean;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
@@ -203,6 +203,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   onAuthor?: () => void;
   /** The acting agent: its mark and, when it reported one, its platform. Tapping its name shows what it is. */
   agent?: { key: string; profile?: AgentProfile };
+  /** Optional toggleable seen indicator control shown in the card header meta cluster. */
+  seenControl?: ReactNode;
   /** A card opened in place from a list: its "Show less" control, at the top right beside the status. */
   collapse?: ReactNode;
   /** The card's post, the line its row showed: first in the open card, before its title. */
@@ -266,10 +268,11 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
           <p className="flex shrink-0 items-center gap-1.5 before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
             </>}
-          <span className="ml-auto flex shrink-0 items-center gap-2">
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {sample && <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{FEED_STRINGS.provenance}</span>}
             {/* The same status mark as the compact card, so a card keeps its status look when it opens. */}
             {status && status !== "Information" && <span data-status className="flex shrink-0 items-center"><StatusMark status={status} /></span>}
+            {seenControl}
             {collapse && <span className="-my-1.5 -mr-1.5 shrink-0">{collapse}</span>}
           </span>
         </div>

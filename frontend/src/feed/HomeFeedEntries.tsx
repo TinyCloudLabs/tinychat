@@ -30,7 +30,7 @@ import { FeedMap } from "./FeedMap";
 import { STREAM_COVER_PX, STREAM_HEADING_CLASS, STREAM_ROOM_CLASS, STREAM_STICKY_TOP, type StreamSection } from "./feedStream";
 import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
-import { activeTimeWindow, adaptiveFeedEnabled, evaluateAdaptiveFeed, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, TuneFeedSheet, type FeedCompilerComplete, type FeedPolicyV1, type LaterTodayItem } from "./adaptive";
+import { activeTimeWindow, adaptiveFeedEnabled, evaluateAdaptiveFeed, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, readUnmarkedSeen, saveUnmarkedSeen, SeenIndicator, TuneFeedSheet, type FeedCompilerComplete, type FeedPolicyV1, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -466,6 +466,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const activePrompt = adaptive?.promptText !== undefined ? adaptive.promptText : localAdaptivePrompt;
   const [tuneOpen, setTuneOpen] = useState(false);
   const [revealedLater, setRevealedLater] = useState<ReadonlySet<string>>(() => new Set());
+  const [unmarkedSeen, setUnmarkedSeen] = useState<ReadonlySet<string>>(() => (adaptiveOn ? readUnmarkedSeen() : new Set()));
+  const [manualSeen, setManualSeen] = useState<ReadonlySet<string>>(() => new Set());
+  const [seenThisSession, setSeenThisSession] = useState<ReadonlySet<string>>(() => new Set());
+  const [justSeen, setJustSeen] = useState<ReadonlySet<string>>(() => new Set());
   const [sortBy, setSortByState] = useState<FeedSortBy>(() => adaptive?.defaultSort ?? readFeedSort());
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
   const sortOptions = useMemo(() => feedSortOptions(adaptiveOn && !!activePolicy), [adaptiveOn, activePolicy]);
@@ -960,13 +964,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     // Dropped, acknowledged, expired, or closed by its agent: out of the default live stream (unless carrying an unsent held answer).
     return !(snoozedNow(entry, clock) || (expired(entry) && !heldUnsent(entry)) || closureOf(entry) || agentClosed(entry));
   });
+  const isCardSeen = useCallback((entry: HomeFeedEntry) => {
+    const k = keyOf(entry);
+    return (Boolean(entry.view.seenAt) || manualSeen.has(k)) && !unmarkedSeen.has(k);
+  }, [manualSeen, unmarkedSeen]);
   const adaptiveEvaluation = useMemo(() => {
     if (!adaptiveOn || !activePolicy || sortBy !== "adaptive" || snoozedOnly || expiredOnly) return null;
     const inputs = rawMatching.map((entry) => {
+      const k = keyOf(entry);
       const timing = timingOf(entry);
       const record = contextFor(entry)?.record as { severity?: "sev1" | "sev2" | "sev3" } | undefined;
       return {
-        key: keyOf(entry),
+        key: k,
         sourceId: entry.source.sourceId,
         kind: entry.state.card.kind,
         createdAt: entry.state.card.createdAt,
@@ -974,7 +983,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         ...(timing.priority !== undefined ? { priority: timing.priority } : {}),
         ...(record?.severity ? { severity: record.severity } : {}),
         needsResponse: attention(entry),
-        seen: !!entry.view.seenAt,
+        seen: isCardSeen(entry),
+        seenThisSession: seenThisSession.has(k),
         display: parseCardDisplay(entry.state.card.payload),
         item: entry,
       };
@@ -988,11 +998,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       active: [...result.active, ...promoted],
       laterToday: result.laterToday.filter((r) => !revealedLater.has(r.key)),
     };
-  }, [adaptiveOn, activePolicy, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater]);
+  }, [adaptiveOn, activePolicy, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater, isCardSeen, seenThisSession]);
   const adaptiveRankByKey = useMemo(() => {
-    const map = new Map<string, { index: number; reason: string }>();
+    const map = new Map<string, { index: number; reason: string; keptByAlgo: boolean }>();
     if (!adaptiveEvaluation) return map;
-    adaptiveEvaluation.active.forEach((ranked, index) => map.set(ranked.key, { index, reason: ranked.reason }));
+    adaptiveEvaluation.active.forEach((ranked, index) => map.set(ranked.key, { index, reason: ranked.reason, keptByAlgo: !!ranked.keptByAlgo }));
     return map;
   }, [adaptiveEvaluation]);
   const matching = adaptiveEvaluation
@@ -1143,17 +1153,57 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }, [expandedKeys]);
   // A card counts as seen once it shows open (or, in Expanded, once enough of it has stayed on screen for a moment).
   const seenAsked = useRef(new Set<string>());
-  const seenNow = shown.filter((entry) => (isOpen(entry) || lineageKey(entry) === pageKey || (viewMode === "expanded" && !labPageOf(entry) && inView.has(keyOf(entry)))) && !entry.view.seenAt && !seenAsked.current.has(keyOf(entry)));
+  const seenNow = shown.filter((entry) => {
+    const k = keyOf(entry);
+    if (unmarkedSeen.has(k)) return false;
+    return (isOpen(entry) || lineageKey(entry) === pageKey || (viewMode === "expanded" && !labPageOf(entry) && inView.has(k))) && !entry.view.seenAt && !seenAsked.current.has(k);
+  });
   useEffect(() => {
     for (const entry of seenNow) {
       const key = keyOf(entry);
       seenAsked.current.add(key);
+      if (adaptiveOn) {
+        setSeenThisSession((current) => current.has(key) ? current : new Set(current).add(key));
+        setJustSeen((current) => current.has(key) ? current : new Set(current).add(key));
+      }
       void source.markSeen(entry).then(() => {
         const seenAt = new Date().toISOString();
         setSnapshot((current) => updateSnapshotEntry(current, key, (candidate) => ({ ...candidate, view: { ...candidate.view, seenAt } })));
       }).catch(() => { seenAsked.current.delete(key); });
     }
-  }, [source, seenNow.map(keyOf).join("|")]);
+  }, [source, adaptiveOn, seenNow.map(keyOf).join("|")]);
+  const toggleSeen = useCallback((entry: HomeFeedEntry) => {
+    const key = keyOf(entry);
+    const currentlySeen = isCardSeen(entry);
+    if (currentlySeen) {
+      setUnmarkedSeen((current) => {
+        const next = new Set(current).add(key);
+        saveUnmarkedSeen(next);
+        return next;
+      });
+      setManualSeen((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
+      setSeenThisSession((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
+      setJustSeen((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
+    } else {
+      setUnmarkedSeen((current) => {
+        if (!current.has(key)) return current;
+        const next = new Set(current);
+        next.delete(key);
+        saveUnmarkedSeen(next);
+        return next;
+      });
+      setManualSeen((current) => current.has(key) ? current : new Set(current).add(key));
+      setSeenThisSession((current) => current.has(key) ? current : new Set(current).add(key));
+      setJustSeen((current) => current.has(key) ? current : new Set(current).add(key));
+      if (!entry.view.seenAt && !seenAsked.current.has(key)) {
+        seenAsked.current.add(key);
+        void source.markSeen(entry).then(() => {
+          const seenAt = new Date().toISOString();
+          setSnapshot((current) => updateSnapshotEntry(current, key, (candidate) => ({ ...candidate, view: { ...candidate.view, seenAt } })));
+        }).catch(() => { seenAsked.current.delete(key); });
+      }
+    }
+  }, [isCardSeen, source]);
   // Only the feed scrolls, never the page around it. An opened card comes to just under the sticky heading (on a phone,
   // always; elsewhere only when its top is out of view); a card folded from its foot comes back into view if its row is not.
   useEffect(() => {
@@ -1515,6 +1565,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     );
     const renderedCard = cardView(entry, context);
     const displayCard = hasSelfTitledBlock ? { ...renderedCard, title: undefined } : renderedCard;
+    const entryKey = keyOf(entry);
+    const seenControl = adaptiveOn ? (
+      <SeenIndicator
+        seen={isCardSeen(entry)}
+        justSeen={justSeen.has(entryKey)}
+        keptByAlgo={adaptiveRankByKey.get(entryKey)?.keptByAlgo ?? false}
+        onToggle={() => toggleSeen(entry)}
+      />
+    ) : undefined;
     // Any touch or focus inside an open card engages it, in every view: a card being answered stays bound to its exact
     // issuance (retained in place when a changed revision arrives mid-countdown, so the countdown is refused, never
     // written to the old identity).
@@ -1522,7 +1581,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
       {...(post ? { post } : {})}
       {...(options > 0 ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
-      {...(status ? { status } : {})} collapse={collapse} inline stickyHeader={lifted} surface={cardSurface}>
+      {...(status ? { status } : {})} seenControl={seenControl} collapse={collapse} inline stickyHeader={lifted} surface={cardSurface}>
       {retained && <div role={refusedLabel ? "alert" : "status"} className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{refusedLabel
         ? <SeenAfterUndo onSeen={seenUnsent}><NotSent label={refusedLabel} changed={refused.has(key) || unsent?.outcome !== "closed"} {...wordsOf(refusedLabel)} /></SeenAfterUndo>
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
@@ -2023,7 +2082,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : "Nothing needs you."}</p>
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
         </div>)}
-      {agentPage === null && (!!listed.length || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length) && <div className="mb-4 space-y-6">
+      {agentPage === null && (!!listed.length || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length || !!adaptiveEvaluation?.seenEarlier.length) && <div className="mb-4 space-y-6">
         {sections.filter(([id]) => id !== "history").map(sectionNode)}
         {adaptiveEvaluation && adaptiveEvaluation.laterToday.length > 0 && (
           <LaterTodayDrawer
@@ -2037,6 +2096,29 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                 setRevealedLater((current) => new Set(current).add(ranked.key));
                 openCard(ranked.item);
               },
+            }))}
+          />
+        )}
+        {adaptiveEvaluation && adaptiveEvaluation.seenEarlier.length > 0 && (
+          <LaterTodayDrawer
+            variant="seen-earlier"
+            title="Seen earlier"
+            subtitle="Hidden from your active feed once seen · Click the seen mark to bring any card back"
+            items={adaptiveEvaluation.seenEarlier.map((ranked): LaterTodayItem => ({
+              key: ranked.key,
+              title: postOf(ranked.item) ?? ranked.item.state.card.title,
+              author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
+              reason: ranked.reason,
+              onOpen: () => {
+                toggleSeen(ranked.item);
+                openCard(ranked.item);
+              },
+              trailingControl: (
+                <SeenIndicator
+                  seen
+                  onToggle={() => toggleSeen(ranked.item)}
+                />
+              ),
             }))}
           />
         )}

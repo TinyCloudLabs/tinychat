@@ -31,7 +31,11 @@ export interface WindowSlotRule {
   maxVisible?: number;
   /** When true, cards matching this rule are tucked into Later today outside windows that list it. */
   hideOutsideWindow?: boolean;
+  /** When true, cards matching this rule stay in the active stream during this window even after being seen. */
+  keepWhenSeen?: boolean;
 }
+
+export type SeenBehavior = "hide_on_return" | "demote" | "keep";
 
 export const ADAPTIVE_BLOCK_TYPES = ["carousel", "timer", "metrics", "schedule", "excerpt", "digest"] as const;
 export type AdaptiveBlockType = (typeof ADAPTIVE_BLOCK_TYPES)[number];
@@ -71,6 +75,8 @@ export interface FeedPolicyV1 {
   sourceWeights: Record<string, number>;
   /** Topics tucked out of the active stream unless urgent override triggers. */
   mutedTopics: string[];
+  /** How cards marked seen on a prior visit behave (default: "hide_on_return" unless a rule sets keepWhenSeen). */
+  seenBehavior?: SeenBehavior;
   /** Declarative synthesis jobs for the Curator agent. */
   recipes: CuratorRecipe[];
 }
@@ -266,6 +272,8 @@ export interface AdaptiveCardInput<T = unknown> {
   severity?: "sev1" | "sev2" | "sev3";
   needsResponse: boolean;
   seen: boolean;
+  /** True when the card crossed the seen threshold during this open session (stays in place until next visit). */
+  seenThisSession?: boolean;
   display?: CardDisplayMeta;
   item: T;
 }
@@ -277,11 +285,14 @@ export interface RankedAdaptiveItem<T = unknown> {
   urgent: boolean;
   reason: string;
   slotId?: string;
+  /** True when the matched window rule or policy keeps this card visible even after being seen. */
+  keptByAlgo?: boolean;
 }
 
 export interface RankedFeedResult<T = unknown> {
   activeWindow: TimeWindowDef;
   active: RankedAdaptiveItem<T>[];
   laterToday: RankedAdaptiveItem<T>[];
+  seenEarlier: RankedAdaptiveItem<T>[];
   scheduled: RankedAdaptiveItem<T>[];
 }
