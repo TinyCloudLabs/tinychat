@@ -18,7 +18,7 @@
 // client and the effects. When the feature is dark for this address the section
 // renders NOTHING — a non-cohort user must not learn it exists.
 
-import { useCallback, useEffect, useRef, useState, type FC } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FC } from "react";
 import { useWordFixApplier } from "@/lib/wordFixes/wordFixesStore";
 import type { SessionStore } from "@tinyboilerplate/client";
 import { CalendarClockIcon, Loader2Icon, RefreshCwIcon } from "lucide-react";
@@ -38,6 +38,7 @@ import {
   type MergedMeeting,
   type MeetingsViewState,
 } from "@/lib/connectors/meetingsView";
+import { subscribeTranscriptDeliveryStalled, transcriptDeliveryStalled } from "@/lib/transcriptDeliveryState";
 
 /** One opened meeting. `missing` is its own state: retention or a purge took it. */
 export interface OpenMeetingState {
@@ -50,6 +51,8 @@ export interface MeetingsViewProps {
   state: MeetingsViewState;
   connectorName: string;
   open: OpenMeetingState | null;
+  /** The server holds no transcript grant and this session cannot mint one (transcriptDeliveryState.ts). */
+  deliveryStalled?: boolean;
   onRefresh: () => void;
   onLoadMore: () => void;
   onOpen: (meeting: MergedMeeting) => void;
@@ -81,6 +84,7 @@ export const MeetingsView: FC<MeetingsViewProps> = ({
   onLoadMore,
   onOpen,
   onClose,
+  deliveryStalled = false,
 }) => {
   // Dark = the flag is off or this address is not in the cohort. Render nothing:
   // the surface must be invisible, not merely empty.
@@ -144,6 +148,12 @@ export const MeetingsView: FC<MeetingsViewProps> = ({
           <Notice
             tone="warn"
             text="Your session expired. Sign in again to see your meetings."
+          />
+        )}
+        {deliveryStalled && (
+          <Notice
+            tone="warn"
+            text="Your session expired. Sign in again to save new Notetaker transcripts."
           />
         )}
 
@@ -376,11 +386,16 @@ export const MeetingsSection: FC<MeetingsSectionProps> = ({
 
   const onClose = useCallback(() => setOpen(null), []);
 
+  const deliveryStalled = useSyncExternalStore(
+    subscribeTranscriptDeliveryStalled, transcriptDeliveryStalled, transcriptDeliveryStalled,
+  );
+
   return (
     <MeetingsView
       state={state}
       connectorName={connectorName}
       open={open}
+      deliveryStalled={deliveryStalled}
       onRefresh={onRefresh}
       onLoadMore={onLoadMore}
       onOpen={onOpen}
