@@ -241,7 +241,6 @@ export function SettingsPage({
             </div>
           </SectionCard>
           <RegistrySection did={did} openkey={openkey} openkeyHost={openkeyHost} />
-          <CardMdSettings tcw={tcw} />
           <SectionCard
             id="agent-access"
             icon={ShieldCheckIcon}
@@ -254,6 +253,7 @@ export function SettingsPage({
           >
             <AgentAccessControls {...agentAccess} />
           </SectionCard>
+          <CardMdSettings tcw={tcw} />
           <AgentSetupCard />
           <SectionCard icon={BrainIcon} title="Memory">
             <MemoryPanel
