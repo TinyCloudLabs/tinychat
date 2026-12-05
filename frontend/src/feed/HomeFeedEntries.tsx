@@ -1503,7 +1503,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const status = statusOf(entry, author.name);
     const options = retained || isExpired || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
     const hasSelfTitledBlock = adaptiveOn && !entry.state.card.body.trim() && parseAdaptiveBlocks(entry.state.card.payload).some((b) =>
-      (b.type === "timer" && !!b.label) || (b.type === "excerpt" && !!b.heading) || ((b.type === "metrics" || b.type === "schedule" || b.type === "digest") && !!b.title),
+      b.type === "carousel" || (b.type === "timer" && !!b.label) || (b.type === "excerpt" && !!b.heading) || ((b.type === "metrics" || b.type === "schedule" || b.type === "digest") && !!b.title),
     );
     const renderedCard = cardView(entry, context);
     const displayCard = hasSelfTitledBlock ? { ...renderedCard, title: undefined } : renderedCard;

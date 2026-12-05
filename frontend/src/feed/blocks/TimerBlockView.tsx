@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TimerBlock } from "../adaptive/types";
 import { focusRing } from "../cardKit";
+import { AdaptiveImageEl } from "./AdaptiveImageEl";
 
 const LOGGED_KEY_PREFIX = "tinychat:adaptive-timer-logged:v1:";
 
@@ -185,6 +186,16 @@ export function TimerBlockView({
       aria-label={block.label}
       className="af-block-surface text-center"
     >
+      {block.image && (
+        <div className="relative mb-6 h-[180px] w-full overflow-hidden rounded-[20px] bg-[var(--af-bg-art-well)] sm:h-[216px]">
+          <AdaptiveImageEl image={block.image} className="size-full" />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{ background: "linear-gradient(180deg, rgba(37,35,85,0.1) 0%, rgba(37,35,85,0.38) 100%)" }}
+          />
+        </div>
+      )}
       <h3 className="af-block-heading">{block.label}</h3>
       {metaLabel && <p className="af-block-meta">{metaLabel}</p>}
 

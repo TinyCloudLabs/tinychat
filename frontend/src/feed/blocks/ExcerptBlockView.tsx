@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ExcerptBlock } from "../adaptive/types";
 import { CardBody, focusRing, InlineText } from "../cardKit";
+import { AdaptiveImageEl } from "./AdaptiveImageEl";
 
 /** Serene floating lilac & periwinkle pebble sculpture from the Juice reflection card. */
 function SculptureWell() {
@@ -157,6 +158,7 @@ export function ExcerptBlockView({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [openingChat, setOpeningChat] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
   const passageId = useId();
 
   const handleDiscuss = () => {
@@ -168,6 +170,8 @@ export function ExcerptBlockView({
   const norm = (s: string) => s.replace(/[\u2018\u2019]/g, "'").trim().toLowerCase();
   const showSource = norm(block.source) !== norm(block.heading);
   const subline = [showSource ? block.source : undefined, metaLabel].filter(Boolean).join(" · ");
+  const hasImageWell = !!block.image && !imageFailed;
+  const hasVisualHeader = hasImageWell || !!block.spectrum;
 
   return (
     <section
@@ -175,9 +179,15 @@ export function ExcerptBlockView({
       aria-label={block.heading}
       className="rounded-[24px] bg-[var(--af-bg-reflection)] px-5 py-7 text-center sm:rounded-[28px] sm:px-9 sm:py-9"
     >
-      {block.spectrum && <SculptureWell />}
+      {hasImageWell ? (
+        <div className="mx-auto h-[210px] w-full max-w-[520px] overflow-hidden rounded-[20px] bg-[var(--af-bg-art-well)] sm:h-[260px]">
+          <AdaptiveImageEl image={block.image!} className="size-full" onFailed={() => setImageFailed(true)} />
+        </div>
+      ) : (
+        block.spectrum && <SculptureWell />
+      )}
 
-      <h3 className={`${block.spectrum ? "mt-6" : ""} text-[24px] font-medium leading-[30px] tracking-[-0.7px] text-[var(--af-ink-reflection-title)] sm:text-[32px] sm:leading-[38px] sm:tracking-[-1px]`}>
+      <h3 className={`${hasVisualHeader ? "mt-6" : ""} text-[24px] font-medium leading-[30px] tracking-[-0.7px] text-[var(--af-ink-reflection-title)] sm:text-[32px] sm:leading-[38px] sm:tracking-[-1px]`}>
         {block.heading}
       </h3>
 

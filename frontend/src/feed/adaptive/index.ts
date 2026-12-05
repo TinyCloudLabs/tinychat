@@ -5,8 +5,16 @@ export {
   type AdaptiveBlock,
   type AdaptiveBlockType,
   type AdaptiveCardInput,
+  type AdaptiveImage,
   type CardDisplayMeta,
   type CardMatchRule,
+  type CarouselBlock,
+  type CarouselCoverSlide,
+  type CarouselFigureSlide,
+  type CarouselPointItem,
+  type CarouselPointsSlide,
+  type CarouselQuoteSlide,
+  type CarouselSlide,
   type CuratorRecipe,
   type DigestBlock,
   type DigestItem,
@@ -26,15 +34,33 @@ export {
   type WindowSlotRule,
 } from "./types";
 export {
+  cleanImageUrl,
   createDefaultFeedPolicy,
   DEFAULT_FEED_WINDOWS,
   DEFAULT_URGENT_OVERRIDE,
   MAX_ADAPTIVE_BLOCKS,
   MAX_ADAPTIVE_BLOCKS_BYTES,
+  MAX_CAROUSEL_SLIDES,
   parseAdaptiveBlocks,
+  parseAdaptiveImage,
   parseCardDisplay,
   parseFeedPolicy,
 } from "./parse";
+export {
+  adaptiveCardBuilder,
+  compileCardDsl,
+  type CardDslDiagnostic,
+  type CompiledCardDsl,
+} from "./dsl";
+export {
+  ADAPTIVE_BLOCK_CATALOG,
+  renderAgentBlockGuide,
+  validateAdaptivePayload,
+  type AdaptiveValidationResult,
+  type BlockCapabilityTier,
+  type BlockCatalogEntry,
+  type PayloadDiagnostic,
+} from "./catalog";
 export { activeTimeWindow, evaluateAdaptiveFeed, isUrgentOverride, localMinutesOfDay } from "./engine";
 export {
   clearFeedPolicy,

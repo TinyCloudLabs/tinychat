@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { parseAdaptiveBlocks, parseCardDisplay } from "../adaptive/parse";
+import { CarouselBlockView } from "./CarouselBlockView";
 import { DigestBlockView } from "./DigestBlockView";
 import { ExcerptBlockView } from "./ExcerptBlockView";
 import { MetricsBlockView } from "./MetricsBlockView";
@@ -56,6 +57,15 @@ export function AdaptiveBlocks({
     <div data-adaptive-blocks="" className="mt-4 flex flex-col gap-4">
       {blocks.map((block, index) => {
         switch (block.type) {
+          case "carousel":
+            return (
+              <CarouselBlockView
+                key={`carousel-${index}`}
+                block={block}
+                trusted={trusted}
+                onDiscussWithMain={onDiscussWithMain}
+              />
+            );
           case "timer":
             return (
               <TimerBlockView

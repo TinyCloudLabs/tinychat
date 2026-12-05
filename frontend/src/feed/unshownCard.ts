@@ -33,6 +33,7 @@ function plainPayload(payload: Record<string, unknown>, publisher?: Publisher): 
   const pageDrawn = typeof page?.image === "string" && Array.isArray(page.questions);
   const hasDisplay = !!parseCardDisplay(payload);
   const hasBlocks = parseAdaptiveBlocks(payload).length > 0;
+  const hasDsl = typeof payload.dsl === "string" && hasBlocks;
   return {
     summary: true, priority: true, render: true, deadline: true, expiresAt: true, url: true, image: true, body: true, project: true,
     agent: { kind: true, model: true, runsOn: true, job: true },
@@ -44,6 +45,7 @@ function plainPayload(payload: Record<string, unknown>, publisher?: Publisher): 
     ...(pageDrawn ? { page: PAGE } : {}),
     ...(hasDisplay ? { display: true } : {}),
     ...(hasBlocks ? { blocks: true } : {}),
+    ...(hasDsl ? { dsl: true } : {}),
     replies: { "[]": { text: true, at: true, replyTo: true } },
     ...drawnMarks(payload, publisher),
   };
