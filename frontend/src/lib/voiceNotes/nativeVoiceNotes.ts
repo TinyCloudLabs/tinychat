@@ -347,13 +347,77 @@ export interface VoiceNotesPlugin {
   addListener(event: "inputs", listener: (event: { inputs: AudioInput[]; selectedId: string | null; activeId: string | null }) => void): Promise<PluginListenerHandle>;
 }
 
-// `let`, so the browser harnesses can swap in a fake (below): every caller
-// imports this binding, and an ES module binding is live.
-export let VoiceNotes = registerPlugin<VoiceNotesPlugin>("VoiceNotes");
+const inventoryMutations = new Set<PropertyKey>([
+  "start", "stop", "awaitAudioReady", "discard", "deleteAudio", "evictCachedAudio",
+  "setNoteOptions", "setCaptureDefaults", "setAccountState", "retryRecovery", "discardFailedRecording",
+  "beginRemoteOp", "recordRemoteResult", "claim", "updateLedger", "putTranscript",
+]);
+const inventoryListeners = new Set<() => void>();
+let inventoryRead: ReturnType<VoiceNotesPlugin["listPending"]> | undefined;
+let nativeInventoryListeners: Promise<PluginListenerHandle>[] | undefined;
+
+export function invalidateRecordingInventory() {
+  inventoryRead = undefined;
+  for (const listener of inventoryListeners) listener();
+}
+
+const wrappedEngines = new WeakSet<VoiceNotesPlugin>();
+function inventoryAware(plugin: VoiceNotesPlugin): VoiceNotesPlugin {
+  if (wrappedEngines.has(plugin)) return plugin;
+  const wrapped = new Proxy(plugin, {
+    get(target, key) {
+      const method = Reflect.get(target, key, target);
+      if (typeof method !== "function") return method;
+      if (!inventoryMutations.has(key)) return method.bind(target);
+      return async (...args: unknown[]) => {
+        try { return await Reflect.apply(method, target, args); }
+        finally { invalidateRecordingInventory(); }
+      };
+    },
+  });
+  wrappedEngines.add(wrapped);
+  return wrapped;
+}
+
+// The Library uses a shared inventory for display. Operations that need a just-read ledger
+// (playback, saving and recovery) still call the native listPending method directly.
+export async function readRecordingInventory(): ReturnType<VoiceNotesPlugin["listPending"]> {
+  const plugin = VoiceNotes;
+  if (!nativeInventoryListeners) {
+    nativeInventoryListeners = [
+      Promise.resolve().then(() => plugin.addListener("committed", invalidateRecordingInventory)),
+      Promise.resolve().then(() => plugin.addListener("recovered", invalidateRecordingInventory)),
+      Promise.resolve().then(() => plugin.addListener("autoStopped", invalidateRecordingInventory)),
+      Promise.resolve().then(() => plugin.addListener("captureFinalized", invalidateRecordingInventory)),
+    ];
+    for (const listener of nativeInventoryListeners) void listener.catch(() => {});
+  }
+  const read = inventoryRead ??= Promise.resolve().then(() => plugin.listPending());
+  try {
+    const inventory = await read;
+    if (plugin !== VoiceNotes) throw new DOMException("Recording engine changed", "AbortError");
+    return read === inventoryRead ? inventory : readRecordingInventory();
+  } catch (error) {
+    if (read === inventoryRead) inventoryRead = undefined;
+    throw error;
+  }
+}
+
+export function subscribeRecordingInventory(listener: () => void): () => void {
+  inventoryListeners.add(listener);
+  return () => { inventoryListeners.delete(listener); };
+}
+
+// Harnesses can swap the engine. Every caller imports this live binding.
+const nativeVoiceNotes = inventoryAware(registerPlugin<VoiceNotesPlugin>("VoiceNotes"));
+export let VoiceNotes = nativeVoiceNotes;
 
 /** Boot only (captureEngine.installCaptureEngine): every caller of `VoiceNotes` now talks to `plugin`. */
 export function installVoiceNotesEngine(plugin: VoiceNotesPlugin): void {
   VoiceNotes = plugin;
+  for (const listener of nativeInventoryListeners ?? []) void listener.then((handle) => handle?.remove()).catch(() => {});
+  nativeInventoryListeners = undefined;
+  invalidateRecordingInventory();
 }
 
 let availableForTests: boolean | null = null;
@@ -368,9 +432,9 @@ export function nativeVoiceNotesAvailable(): boolean {
  * and `nativeVoiceNotesAvailable()` answers `available` (null: ask Capacitor
  * again, to undo a swap). No call site changes.
  */
-export function __setVoiceNotesForTests(plugin: VoiceNotesPlugin, options: { available: boolean | null }): void {
-  VoiceNotes = plugin;
+export function __setVoiceNotesForTests(plugin: VoiceNotesPlugin | null, options: { available: boolean | null }): void {
   availableForTests = options.available;
+  installVoiceNotesEngine(plugin ? inventoryAware(plugin) : nativeVoiceNotes);
 }
 
 export function nativePlatform(): string {
