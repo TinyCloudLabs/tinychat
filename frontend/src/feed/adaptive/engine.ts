@@ -179,6 +179,7 @@ export function evaluateAdaptiveFeed<T>(
 
   const scheduled: RankedAdaptiveItem<T>[] = [];
   const laterToday: RankedAdaptiveItem<T>[] = [];
+  const seenEarlier: RankedAdaptiveItem<T>[] = [];
   const scoredActive: { ranked: RankedAdaptiveItem<T>; matchedRule?: WindowSlotRule }[] = [];
 
   for (const card of candidates) {
@@ -239,7 +240,7 @@ export function evaluateAdaptiveFeed<T>(
       }
     }
 
-    // Step 4: Deterministic score inside the active stream.
+    // Step 4: Match active window rule and apply algorithm-aware seen filtering.
     let bestRule: WindowSlotRule | undefined;
     for (const rule of activeRules) {
       if (matchesRule(card, rule.match) && (!bestRule || rule.boost > bestRule.boost)) {
@@ -247,12 +248,28 @@ export function evaluateAdaptiveFeed<T>(
       }
     }
 
+    const seenBehavior = policy.seenBehavior ?? "hide_on_return";
+    const keptByAlgo = bestRule?.keepWhenSeen === true;
+    // Cards seen on a prior visit leave the active stream unless the algorithm keeps them in this window,
+    // they need a response, or they trigger the urgent override. Cards seen *during this session* stay in place.
+    if (card.seen && !card.seenThisSession && !urgent && !card.needsResponse && seenBehavior === "hide_on_return" && !keptByAlgo) {
+      seenEarlier.push({
+        key: card.key,
+        item: card.item,
+        score: -50,
+        urgent: false,
+        reason: bestRule ? `Seen · ${bestRule.label}` : "Seen earlier",
+        ...(bestRule ? { slotId: bestRule.id } : {}),
+      });
+      continue;
+    }
+
     const slotBoost = bestRule?.boost ?? 0;
     const sourceWeight = policy.sourceWeights[card.sourceId.toLowerCase()] ?? 0;
     const needsBonus = card.needsResponse ? 18 : 0;
     const priorityBonus = card.priority !== undefined ? Math.max(0, (5 - card.priority) * 5) : 0;
     const recency = recencyScore(card.createdAt, nowMs);
-    const seenPenalty = card.seen ? -12 : 0;
+    const seenPenalty = card.seen && !keptByAlgo && seenBehavior !== "keep" ? -12 : 0;
     const urgentBand = urgent ? 1000 : 0;
 
     const score = Math.round((urgentBand + slotBoost + sourceWeight + needsBonus + priorityBonus + recency + seenPenalty) * 10) / 10;
@@ -277,6 +294,7 @@ export function evaluateAdaptiveFeed<T>(
         urgent,
         reason,
         ...(bestRule ? { slotId: bestRule.id } : {}),
+        ...(keptByAlgo || seenBehavior === "keep" ? { keptByAlgo: true } : {}),
       },
       matchedRule: bestRule,
     });
@@ -303,7 +321,8 @@ export function evaluateAdaptiveFeed<T>(
   }
 
   laterToday.sort((a, b) => compareRanked(a, b, createdMap));
+  seenEarlier.sort((a, b) => compareRanked(a, b, createdMap));
   scheduled.sort((a, b) => compareRanked(a, b, createdMap));
 
-  return { activeWindow, active, laterToday, scheduled };
+  return { activeWindow, active, laterToday, seenEarlier, scheduled };
 }

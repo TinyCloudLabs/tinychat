@@ -27,6 +27,7 @@ export {
   type RankedFeedResult,
   type ScheduleBlock,
   type ScheduleItem,
+  type SeenBehavior,
   type TimeWindowDef,
   type TimeWindowId,
   type TimerBlock,
@@ -87,6 +88,8 @@ export {
   type WindowSummaryLine,
 } from "./compiler";
 export { LaterTodayDrawer, type LaterTodayItem } from "./LaterTodayDrawer";
+export { SeenIndicator, type SeenIndicatorProps } from "./SeenIndicator";
+export { readUnmarkedSeen, saveUnmarkedSeen } from "./seenOverride";
 export { TuneFeedSheet, type TuneFeedSheetProps } from "./TuneFeedSheet";
 export { FeedPolicySettings } from "./FeedPolicySettings";
 export { useFeedPolicy, type UseFeedPolicyResult } from "./useFeedPolicy";

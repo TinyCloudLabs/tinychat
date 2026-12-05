@@ -101,6 +101,15 @@ export function compileFeedPromptLocal(
   base.windows = (existing?.windows?.length ? existing.windows : DEFAULT_FEED_WINDOWS).map((w) => ({ ...w }));
   if (existing?.timezone) base.timezone = existing.timezone;
 
+  // Seen behavior: hide seen cards on return by default (except rules with keepWhenSeen: true).
+  if (/\b(keep|always\s+show)\s+seen\b/.test(lower)) {
+    base.seenBehavior = "keep";
+  } else if (/\b(demote|push\s+down|lower)\s+seen\b/.test(lower)) {
+    base.seenBehavior = "demote";
+  } else {
+    base.seenBehavior = "hide_on_return";
+  }
+
   // Urgent override: default P0-only unless user explicitly asks for P1 as well.
   const allowP1 = /\bp1\b/.test(lower) && !/\b(only\s+p0|p0\s+only|hold\s+p1)\b/.test(lower);
   const disableOverride = /\b(no\s+interrupt|never\s+interrupt|strict\s+dnd)\b/.test(lower);
@@ -124,6 +133,7 @@ export function compileFeedPromptLocal(
       boost: 45,
       maxVisible: 2,
       hideOutsideWindow: true,
+      keepWhenSeen: true,
     });
     recipes.push({
       id: "morning-meetings",
@@ -167,6 +177,7 @@ export function compileFeedPromptLocal(
       match: { topics: ["health", "sleep", "wellness"], slots: ["health"] },
       boost: 38,
       maxVisible: 2,
+      keepWhenSeen: true,
     });
     recipes.push({
       id: "morning-health",
@@ -186,6 +197,7 @@ export function compileFeedPromptLocal(
         boost: 36,
         maxVisible: 2,
         hideOutsideWindow: true,
+        keepWhenSeen: true,
       });
     }
   }
@@ -200,6 +212,7 @@ export function compileFeedPromptLocal(
       match: { topics: isGeneKeys ? ["gene-keys", "books"] : ["books", "reading"], slots: ["reflection"] },
       boost: 35,
       maxVisible: 1,
+      keepWhenSeen: true,
     });
     addRuleUnique(base.windowRules.evening, {
       id: "book-reflection-eve",
@@ -207,6 +220,7 @@ export function compileFeedPromptLocal(
       match: { topics: isGeneKeys ? ["gene-keys", "books"] : ["books", "reading"], slots: ["reflection"] },
       boost: 28,
       maxVisible: 1,
+      keepWhenSeen: true,
     });
     recipes.push({
       id: isGeneKeys ? "daily-gene-key" : "daily-book-excerpt",
@@ -233,6 +247,7 @@ export function compileFeedPromptLocal(
       boost: 45,
       maxVisible: 1,
       hideOutsideWindow: true,
+      keepWhenSeen: true,
     });
     addRuleUnique(base.windowRules.night, {
       id: "night-meditation",
@@ -241,6 +256,7 @@ export function compileFeedPromptLocal(
       boost: 45,
       maxVisible: 1,
       hideOutsideWindow: true,
+      keepWhenSeen: true,
     });
     recipes.push({
       id: "evening-winddown",
@@ -331,9 +347,11 @@ Return ONLY valid JSON (no markdown fences, no commentary) matching:
   "urgentOverride": { "enabled": true, "maxPriority": 0, "minUrgency": 5, "includeSev1": true },
   "sourceWeights": {},
   "mutedTopics": [],
+  "seenBehavior": "hide_on_return",
   "recipes": []
 }
 Default quiet-window urgentOverride is P0-only (maxPriority: 0, minUrgency: 5, includeSev1: true).
+Set keepWhenSeen: true on persistent daily window rules (meetings, meditation timer, daily reflection) so they stay visible even after being seen; omit it for routine updates/digests so seen cards hide on return.
 Allowed preferredBlocks: "carousel", "timer", "metrics", "schedule", "excerpt", "digest".`;
 
 function extractJsonObject(raw: string): string {
@@ -427,6 +445,14 @@ export function diffPolicies(next: FeedPolicyV1, prev?: FeedPolicyV1 | null): st
   }
   if (next.mutedTopics.length) {
     lines.push(`Muted topics: ${next.mutedTopics.join(", ")}`);
+  }
+  const seenMode = next.seenBehavior ?? "hide_on_return";
+  if (seenMode === "hide_on_return") {
+    lines.push("Seen cards: hide on next visit (algo-pinned window cards stay)");
+  } else if (seenMode === "demote") {
+    lines.push("Seen cards: move below unseen cards");
+  } else {
+    lines.push("Seen cards: stay in feed");
   }
   if (next.recipes.length) {
     lines.push(`${next.recipes.length} curator ${next.recipes.length === 1 ? "recipe" : "recipes"} ready`);

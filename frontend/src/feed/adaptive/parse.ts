@@ -23,6 +23,7 @@ import {
   type MetricsBlock,
   type ScheduleBlock,
   type ScheduleItem,
+  type SeenBehavior,
   type TimeWindowDef,
   type TimeWindowId,
   type TimerBlock,
@@ -42,6 +43,7 @@ const DIGEST_STATUSES = new Set(["ok", "needs_you", "warn"]);
 const CADENCES = new Set(["daily", "morning", "evening", "on_event"]);
 const CAROUSEL_ASPECTS = new Set(["4:5", "1:1", "16:9"]);
 const IMAGE_FITS = new Set(["cover", "contain"]);
+const SEEN_BEHAVIORS = new Set<SeenBehavior>(["hide_on_return", "demote", "keep"]);
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -159,6 +161,7 @@ export function createDefaultFeedPolicy(name = "My Feed"): FeedPolicyV1 {
     urgentOverride: { ...DEFAULT_URGENT_OVERRIDE },
     sourceWeights: {},
     mutedTopics: [],
+    seenBehavior: "hide_on_return",
     recipes: [],
   };
 }
@@ -193,6 +196,7 @@ function parseWindowSlotRule(raw: unknown): WindowSlotRule | null {
     boost,
     ...(maxVisible !== undefined ? { maxVisible } : {}),
     ...(raw.hideOutsideWindow === true ? { hideOutsideWindow: true } : {}),
+    ...(raw.keepWhenSeen === true ? { keepWhenSeen: true } : {}),
   };
 }
 
@@ -294,6 +298,9 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
   }
 
   const mutedTopics = slugList(raw.mutedTopics, 32) ?? [];
+  const seenBehavior: SeenBehavior = typeof raw.seenBehavior === "string" && SEEN_BEHAVIORS.has(raw.seenBehavior as SeenBehavior)
+    ? (raw.seenBehavior as SeenBehavior)
+    : "hide_on_return";
   const recipes: CuratorRecipe[] = [];
   if (Array.isArray(raw.recipes)) {
     for (const item of raw.recipes.slice(0, 24)) {
@@ -311,6 +318,7 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
     urgentOverride,
     sourceWeights,
     mutedTopics,
+    seenBehavior,
     recipes,
   };
 }

@@ -19,7 +19,7 @@ function fixtureEntry(
   body: string,
   minutesAgo: number,
   payload: Record<string, unknown>,
-  options?: { kind?: string; needsResponse?: boolean; urgency?: number },
+  options?: { kind?: string; needsResponse?: boolean; urgency?: number; seenAt?: string },
 ): HomeFeedEntry {
   const createdAt = new Date(Date.now() - minutesAgo * 60_000).toISOString();
   return {
@@ -47,7 +47,13 @@ function fixtureEntry(
       acknowledgement: null,
       outcome: null,
     },
-    view: { sourceId: agentId, cardId: id, revision: 1, issuanceId: `${id}-r1` },
+    view: {
+      sourceId: agentId,
+      cardId: id,
+      revision: 1,
+      issuanceId: `${id}-r1`,
+      ...(options?.seenAt ? { seenAt: options.seenAt } : {}),
+    },
   } as HomeFeedEntry;
 }
 
@@ -194,6 +200,16 @@ const ADAPTIVE_FIXTURE_CARDS: HomeFeedEntry[] = [
     "Long-form essays held until evening wind-down.",
     75,
     { priority: 5, display: { topic: "reading", windows: ["workday"] } },
+  ),
+  fixtureEntry(
+    "seen-release-notes",
+    "release-bot",
+    "Release Bot",
+    "v2.14 deploy summary · all checks green",
+    "Routine release notes already reviewed earlier today. Hidden on return unless unmarked.",
+    190,
+    { priority: 4, display: { topic: "ops", windows: ["morning", "workday", "evening", "night"] } },
+    { seenAt: new Date(Date.now() - 120 * 60_000).toISOString() },
   ),
 ];
 
