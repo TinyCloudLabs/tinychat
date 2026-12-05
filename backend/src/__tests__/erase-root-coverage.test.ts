@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { BACKEND_KV_ROOTS } from "../backend-kv-roots.js";
+import { ACCOUNT_DELETION_FEED_KEY_PREFIX } from "../services/account-deletion-feed.js";
 import { createEraseRoots, ROOT_PREFIXES } from "../services/erase-steps.js";
 import { ERASED_KEY_PREFIX, ERASE_PENDING_KEY_PREFIX, ERASE_RECEIPT_KEY_PREFIX } from "../services/erase-store.js";
 import { HOSTED_IDENTITY_KEY } from "../services/assemblyai-hosted.js";
@@ -24,6 +25,7 @@ const NOT_LISTED_BY_PREFIX: Record<string, string> = {
   [ERASED_KEY_PREFIX]: "the erase's own tombstones",
   [ERASE_PENDING_KEY_PREFIX]: "the erase's own pending rows",
   [ERASE_RECEIPT_KEY_PREFIX]: "the erase's own receipts",
+  [ACCOUNT_DELETION_FEED_KEY_PREFIX]: "the feed reader's own cursor, held events (addresses dropped when closed), cancel keys and breaker latch",
 };
 
 /**

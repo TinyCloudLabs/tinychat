@@ -60,6 +60,8 @@ export const TINYCHAT_BACKEND_MANIFEST: Manifest = {
     backendKv("trustbot/standing-read-approvals/", ["get", "put", "del", "list"]),
     // TC-4416 account erase: the session tombstone, the unfinished-erase rows, and the content-free receipts (services/erase-store).
     backendKv("erased/", ["get", "put", "del", "list"]),
+    // The OpenKey account-deletion feed reader: cursor, held events, operator cancel keys, breaker latch (services/account-deletion-feed).
+    backendKv("erasure/feed/", ["get", "put", "del", "list"]),
     backendKv("erasure/pending/", ["get", "put", "del", "list"]),
     backendKv("erasure/receipts/", ["get", "put", "del", "list"]),
     // Exo mirror jobs, ledger, held jobs and source locks (exoBackendKv).
