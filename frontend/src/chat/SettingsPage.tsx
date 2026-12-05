@@ -171,6 +171,14 @@ export function SettingsPage({
           </div>
         )}
         <div className="flex flex-col gap-4">
+          <SectionCard icon={SunIcon} title="Appearance">
+            <AppearanceControl />
+          </SectionCard>
+          <AppLockSettings />
+          <SectionCard icon={LayoutGridIcon} title="Start screen">
+            <FirstScreenControl tcw={tcw} did={did} />
+          </SectionCard>
+          <ChatViewSetting account={did} />
           <SectionCard icon={UserIcon} title="Account">
             <div className="flex items-center gap-2 text-xs">
               <span
@@ -186,11 +194,17 @@ export function SettingsPage({
               />
               <span className="text-muted-foreground">{stateLabel(state)}</span>
             </div>
-            <div className="mt-3 flex flex-col gap-2 text-xs">
-              <AccountRow label="Address" value={address ?? "none"} />
-              <AccountRow label="DID" value={did ?? "none"} />
-              <AccountRow label="Space" value={spaceId ?? "none"} />
-            </div>
+            <details className="group mt-3">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground group-open:rotate-90" />
+                Account identifiers
+              </summary>
+              <div className="flex flex-col gap-2 pb-2 pl-6 text-xs">
+                <AccountRow label="Address" value={address ?? "none"} />
+                <AccountRow label="DID" value={did ?? "none"} />
+                <AccountRow label="Space" value={spaceId ?? "none"} />
+              </div>
+            </details>
             {error && (
               <p className="mt-2 text-xs text-destructive">{error}</p>
             )}
@@ -227,12 +241,7 @@ export function SettingsPage({
             </div>
           </SectionCard>
           <RegistrySection did={did} openkey={openkey} openkeyHost={openkeyHost} />
-          <AppLockSettings />
-          <SectionCard icon={LayoutGridIcon} title="Start screen">
-            <FirstScreenControl tcw={tcw} did={did} />
-          </SectionCard>
           <CardMdSettings tcw={tcw} />
-          <ChatViewSetting account={did} />
           <SectionCard
             id="agent-access"
             icon={ShieldCheckIcon}
@@ -343,9 +352,6 @@ export function SettingsPage({
             </SectionCard>
           )}
           <TinyCloudSettings tcw={tcw} />
-          <SectionCard icon={SunIcon} title="Appearance">
-            <AppearanceControl />
-          </SectionCard>
           {conversationCanvas.eligible && (
             <SectionCard icon={DatabaseIcon} title="Experimental Features">
                 <div data-testid="canvas-setting-row" className="flex items-center justify-between gap-3">

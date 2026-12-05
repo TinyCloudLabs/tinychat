@@ -7,12 +7,23 @@
 // parent (then it does, keeping the parent's scroll) or would leave somewhere
 // else (then it replaces the address with the parent's).
 
+import { createContext } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
 import { DESTINATION_ROOTS, screenFor, type Destination } from "./routes";
 
+export const AppsTabContext = createContext(false);
+
 const lastPath = new Map<Destination, string>();
 const entries = new Map<number, string>();
+let appsState: unknown;
+
+interface AppsLocation {
+  active: boolean;
+  search: string;
+  hash: string;
+  state: unknown;
+}
 
 /** react-router's history index (`history.state.idx`); 0 without one. */
 export function historyIndex(): number {
@@ -21,10 +32,19 @@ export function historyIndex(): number {
 }
 
 /** AppShell reports every location it shows. */
-export function noteLocation(pathname: string, idx: number = historyIndex()): void {
+export function noteLocation(pathname: string, idx: number = historyIndex(), apps?: AppsLocation): void {
   entries.set(idx, pathname);
   const destination = screenFor(pathname).destination;
-  if (destination) lastPath.set(destination, pathname);
+  if (destination && destination !== "apps") lastPath.set(destination, pathname);
+  if (apps?.active || (apps === undefined && destination === "apps")) {
+    lastPath.set("apps", pathname + (apps?.search ?? "") + (apps?.hash ?? ""));
+    appsState = apps?.state;
+  }
+}
+
+/** Preserve a restored app's route state, including Capture's recent-note sheet. */
+export function restoredAppsState(target: string): unknown {
+  return target !== DESTINATION_ROOTS.apps && target === lastPath.get("apps") ? appsState : undefined;
 }
 
 /** Where a navigation item leads: its root when it is current (tap again to pop), else where it was left. */
@@ -53,4 +73,5 @@ export function scrollSurfaceToTop(destination: Destination, doc: Document = doc
 export function resetNavigationMemory(): void {
   lastPath.clear();
   entries.clear();
+  appsState = undefined;
 }
