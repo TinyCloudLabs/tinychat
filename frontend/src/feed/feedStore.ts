@@ -39,6 +39,7 @@ import { observeFeedFailures, recordAnswerFailure } from "./feedFailures";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { ownerActionMessage, type OwnerAction } from "./ownerActions";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
+import { editRefusal } from "./cardLifecycle";
 
 function sameIdentity(a: FeedCardIdentity, b: FeedCardIdentity) { return a.cardId === b.cardId && a.revision === b.revision && a.issuanceId === b.issuanceId; }
 
@@ -386,6 +387,9 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       // The response table's primary key gives this issuance one slot across tabs and devices.
       response = { ...response, responseId: `setup-${entry.state.card.cardId}` };
     }
+    // Edited words on an editable choice keep to its limit here too, not only in the text box.
+    const refusal = editRefusal(entry.state.card, response);
+    if (refusal) throw new RefusedWrite(refusal);
     let approval = false;
     if (payload?.type.startsWith("sitrep.")) {
       const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
