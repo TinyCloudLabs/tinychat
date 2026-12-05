@@ -30,20 +30,12 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
     private var uploadBackgroundTasks: [String: UIBackgroundTaskIdentifier] = [:]
 
     override public func load() {
-        capture.recoverOnce()
-        if Thread.isMainThread {
-            capture.setAppActiveAsync(UIApplication.shared.applicationState == .active)
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.capture.setAppActiveAsync(UIApplication.shared.applicationState == .active)
-            }
-        }
-        observer = capture.observe { [weak self] name, data, retained in
+        observer = capture.observeAsync { [weak self] name, data, retained in
             DispatchQueue.main.async { self?.notifyListeners(name, data: data, retainUntilConsumed: retained) }
         }
     }
 
-    deinit { if let observer { capture.removeObserver(observer) } }
+    deinit { if let observer { capture.removeObserverAsync(observer) } }
 
     private func reject(_ call: CAPPluginCall, _ error: Error) {
         call.reject(error.localizedDescription,
