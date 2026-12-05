@@ -114,6 +114,14 @@ export async function readTranscriptCommits(tcw: Pick<TinyCloudWeb, "sql">, sour
   return commits;
 }
 
+/** The preview read was cut off because the session ended or was replaced; nothing is wrong with the data. */
+export class TranscriptPreviewsAbortedError extends Error {
+  constructor() {
+    super("Read transcript previews: Request was aborted.");
+    this.name = "TranscriptPreviewsAbortedError";
+  }
+}
+
 /** The committed transcripts' previews by recording id, one read: what a list titles a note by. */
 export async function readTranscriptPreviews(tcw: Pick<TinyCloudWeb, "sql">): Promise<Map<string, string>> {
   const previews = new Map<string, string>();
@@ -121,7 +129,10 @@ export async function readTranscriptPreviews(tcw: Pick<TinyCloudWeb, "sql">): Pr
   const result = await tcw.sql.db(CONNECTORS_SQL_DB_NAME).query(
     "SELECT source_id, preview FROM voice_note_transcript WHERE outcome = 'transcribed' AND preview IS NOT NULL AND preview != ''", [],
   );
-  if (!result.ok) throw new Error(`Read transcript previews: ${result.error.message}`);
+  if (!result.ok) {
+    if (result.error.code === "ABORTED") throw new TranscriptPreviewsAbortedError();
+    throw new Error(`Read transcript previews: ${result.error.message}`);
+  }
   for (const row of result.data.rows as unknown[][]) {
     if (typeof row[0] === "string" && typeof row[1] === "string") previews.set(row[0], row[1]);
   }
@@ -155,6 +166,8 @@ export interface VoiceNoteTranscriptLocator {
   expectedText: string | null;
   preview: string | null;
   committed: boolean;
+  /** The committed revision's hash; null for a note that has no commit. */
+  hash: string | null;
   /** Non-null only when provenance is bound to the selected committed body. */
   provenance: TranscriptProvenance | null;
 }
@@ -162,7 +175,7 @@ export async function voiceNoteTranscriptLocator(tcw: Pick<TinyCloudWeb, "sql">,
   sourceId: string): Promise<VoiceNoteTranscriptLocator> {
   const commit = await readTranscriptCommit(tcw, sourceId);
   if (commit) return { bodyKey: commit.outcome === "transcribed" ? commit.bodyKey : null,
-    outcome: commit.outcome, expectedText: null, preview: commit.preview, committed: true,
+    outcome: commit.outcome, expectedText: null, preview: commit.preview, committed: true, hash: commit.hash,
     provenance: { engine: commit.engine, provider: commit.provider, model: commit.model } };
   const winner = legacyTranscriptMetadata(await readLegacyTranscriptWinner(tcw, sourceId));
   const outcome = winner.transcription_outcome === "transcribed" ? "transcribed"
@@ -170,7 +183,7 @@ export async function voiceNoteTranscriptLocator(tcw: Pick<TinyCloudWeb, "sql">,
   return { bodyKey: outcome === "transcribed" ? transcriptKvKey("exo-voice-note", sourceId) : null,
     outcome, expectedText: typeof winner.transcript_text === "string" ? winner.transcript_text : null,
     preview: typeof winner.transcript_text === "string" ? winner.transcript_text.slice(0, 280) : null,
-    committed: false, provenance: null };
+    committed: false, hash: null, provenance: null };
 }
 
 export function normalizeTranscriptText(text: string): string { return text.replace(/\s+/g, " ").trim(); }

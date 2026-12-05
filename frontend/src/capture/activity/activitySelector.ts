@@ -69,7 +69,7 @@ export function activityForNote(view: NotePipelineView | undefined, platform: Ap
   const transcribe = steps.get("transcript");
   const provider = view.provider ?? (input.route === "on-device" ? "local" : "unknown");
   const local = provider === "local";
-  if (transcribe && input.route !== "off" && transcribe.state !== "done" && transcribe.state !== "skipped") {
+  if (transcribe && (input.route !== "off" || input.transcript.recoveryState === "needs_attention") && transcribe.state !== "done" && transcribe.state !== "skipped") {
     const destination = local ? device : provider === "powerful" ? "Powerful" : provider === "private" ? "Private transcription" : "transcription service";
     const cloud = input.transcript.cloud;
     const phase = cloud?.kind === "active" ? cloud.status.kind : null;

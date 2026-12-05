@@ -82,6 +82,8 @@ let state: PwaState = { updateReady: false, canInstall: false };
 const listeners = new Set<() => void>();
 let installEvent: BeforeInstallPromptEvent | null = null;
 let waitingWorker: ServiceWorker | null = null;
+let activeRegistration: ServiceWorkerRegistration | null = null;
+let inFlightWebCheck: Promise<WebUpdateCheckResult> | null = null;
 
 function setState(patch: Partial<PwaState>) {
   state = { ...state, ...patch };
@@ -141,6 +143,7 @@ const UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 const FOCUS_UPDATE_MIN_GAP_MS = 5 * 60 * 1000;
 
 function watchForUpdates(registration: ServiceWorkerRegistration) {
+  activeRegistration = registration;
   const offerUpdate = (worker: ServiceWorker | null) => {
     // No controller = the first install, not an update: nothing to reload into.
     if (!worker || !navigator.serviceWorker.controller) return;
@@ -250,4 +253,194 @@ export function setupPwa(env: ServiceWorkerEnvironment): ServiceWorkerDecision {
   if (document.readyState === "complete") register();
   else window.addEventListener("load", register, { once: true });
   return decision;
+}
+
+export type WebUpdateCheckResult =
+  | "update_available"
+  | "up_to_date"
+  | "offline"
+  | "unsupported"
+  | "error";
+
+export interface CheckForWebUpdateOptions {
+  env?: ServiceWorkerEnvironment;
+  registration?: ServiceWorkerRegistration | null;
+  fetch?: typeof globalThis.fetch;
+  commit?: string | null;
+  online?: boolean;
+  swInstallTimeoutMs?: number;
+  versionTimeoutMs?: number;
+}
+
+const SW_INSTALL_WAIT_MS = 4000;
+const VERSION_FETCH_TIMEOUT_MS = 8000;
+
+function currentServiceWorkerEnv(): ServiceWorkerEnvironment {
+  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  return {
+    hasServiceWorker: typeof navigator !== "undefined" && "serviceWorker" in navigator,
+    isCapacitorNative: typeof cap?.isNativePlatform === "function" ? cap.isNativePlatform() : false,
+    isTauri: typeof window !== "undefined" && "__TAURI_INTERNALS__" in window,
+    protocol: typeof location !== "undefined" ? location.protocol : "",
+    hostname: typeof location !== "undefined" ? location.hostname : "",
+    port: typeof location !== "undefined" ? location.port : "",
+    dev: Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV),
+    devEnabled: (import.meta as { env?: { VITE_PWA_DEV?: string } }).env?.VITE_PWA_DEV === "true",
+  };
+}
+
+function waitForInstalledWorker(
+  registration: ServiceWorkerRegistration,
+  worker: ServiceWorker,
+  timeoutMs: number,
+): Promise<ServiceWorker | null> {
+  if (worker.state === "installed") return Promise.resolve(registration.waiting ?? worker);
+  if (worker.state === "redundant" || worker.state === "activated") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (found: ServiceWorker | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      worker.removeEventListener("statechange", onChange);
+      resolve(found);
+    };
+    const onChange = () => {
+      if (worker.state === "installed") finish(registration.waiting ?? worker);
+      else if (worker.state === "redundant" || worker.state === "activated") finish(null);
+    };
+    const timer = setTimeout(() => finish(registration.waiting ?? null), timeoutMs);
+    worker.addEventListener("statechange", onChange);
+  });
+}
+
+async function fetchVersionCommit(
+  fetchImpl: typeof globalThis.fetch,
+  timeoutMs: number,
+): Promise<{ ok: true; commit: string | null } | { ok: false }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : controller.signal;
+    const response = await fetchImpl("/version.json", {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) return { ok: false };
+    const body: unknown = await response.json();
+    if (!body || typeof body !== "object" || Array.isArray(body) || !("commit" in body)) {
+      return { ok: false };
+    }
+    const raw = (body as { commit: unknown }).commit;
+    if (raw === null) return { ok: true, commit: null };
+    if (typeof raw !== "string") return { ok: false };
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 64 || !/^[0-9a-zA-Z._-]+$/.test(trimmed)) {
+      return { ok: false };
+    }
+    return { ok: true, commit: trimmed };
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runWebUpdateCheck(options: CheckForWebUpdateOptions): Promise<WebUpdateCheckResult> {
+  const env = options.env ?? currentServiceWorkerEnv();
+  const decision = serviceWorkerDecision(env);
+  if (decision === "skip:tauri" || decision === "skip:capacitor") return "unsupported";
+  const online = options.online ?? (typeof navigator !== "undefined" ? navigator.onLine !== false : true);
+  if (!online) return "offline";
+
+  let swChecked = false;
+  let swFailed = false;
+  if (decision === "register") {
+    const swContainer = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
+    const controller = swContainer?.controller ?? null;
+    let reg = options.registration !== undefined ? options.registration : activeRegistration;
+    if (!reg && typeof swContainer?.getRegistration === "function") {
+      try {
+        reg = (await swContainer.getRegistration()) ?? null;
+      } catch {
+        reg = null;
+      }
+    }
+    if (reg) {
+      if (reg.waiting && controller) {
+        waitingWorker = reg.waiting;
+        setState({ updateReady: true });
+        return "update_available";
+      }
+      try {
+        await reg.update();
+        swChecked = true;
+        if (reg.waiting && controller) {
+          waitingWorker = reg.waiting;
+          setState({ updateReady: true });
+          return "update_available";
+        }
+        if (reg.installing && controller) {
+          const installed = await waitForInstalledWorker(
+            reg,
+            reg.installing,
+            options.swInstallTimeoutMs ?? SW_INSTALL_WAIT_MS,
+          );
+          if (installed) {
+            waitingWorker = installed;
+            setState({ updateReady: true });
+            return "update_available";
+          }
+        }
+      } catch {
+        swFailed = true;
+      }
+    }
+  }
+
+  const commit =
+    options.commit !== undefined
+      ? options.commit
+      : typeof __EXO_BUILD_INFO__ === "object" && __EXO_BUILD_INFO__?.commit?.trim() || null;
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (commit && typeof fetchImpl === "function") {
+    const version = await fetchVersionCommit(fetchImpl, options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS);
+    if (version.ok) {
+      if (version.commit && version.commit !== commit) {
+        setState({ updateReady: true });
+        return "update_available";
+      }
+      return "up_to_date";
+    }
+    if (!swChecked) return "error";
+  }
+
+  if (swFailed) return "error";
+  if (swChecked) return "up_to_date";
+  return commit ? "error" : "up_to_date";
+}
+
+/** Manually check for a web update via the active service worker and/or /version.json without auto-reloading. */
+export function checkForWebUpdate(options?: CheckForWebUpdateOptions): Promise<WebUpdateCheckResult> {
+  if (options) return runWebUpdateCheck(options);
+  if (inFlightWebCheck) return inFlightWebCheck;
+  const pending = runWebUpdateCheck({}).finally(() => {
+    if (inFlightWebCheck === pending) inFlightWebCheck = null;
+  });
+  inFlightWebCheck = pending;
+  return pending;
+}
+
+/** Test helper: clear module-level PWA update state between test cases. */
+export function __resetPwaForTests(): void {
+  state = { updateReady: false, canInstall: false };
+  installEvent = null;
+  waitingWorker = null;
+  activeRegistration = null;
+  inFlightWebCheck = null;
+  reloading = false;
 }

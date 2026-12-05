@@ -108,6 +108,11 @@ pub(crate) fn open_sealed(root: &Path, id: &str) -> Result<File, String> {
     open_read(root, id)
 }
 
+pub(crate) fn sealed_audio_path(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let _ = open_sealed(root, id)?;
+    audio_path(root, id)
+}
+
 fn append(root: &Path, id: &str, bytes: &[u8]) -> Result<u64, String> {
     if bytes.len() > MAX_CHUNK {
         return Err("audio_chunk_too_large".into());

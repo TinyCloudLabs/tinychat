@@ -163,12 +163,12 @@ test("Tab stays inside the open card, wrapping at both ends", async () => {
 });
 
 test("an answer started in the card hides it, shows the pill outside the inert stream, and is sent once when the count ends", async () => {
-  const feed = two();
+  const feed = store([entry("alpha", "Ship the node update?", "Ship it?")]);
   const host = await mount(feed.source);
   await open(host, "alpha");
   const proceed = [...dialog().querySelectorAll<HTMLButtonElement>("fieldset button[aria-pressed]")].find((node) => node.textContent?.includes("Proceed"))!;
   await act(async () => proceed.click());
-  expect(dialogs()).toEqual([]);
+  expect(dialogs()).toHaveLength(0);
   expect(streamInert(host)).toBe(false);
   const undo = undoButtons();
   expect(undo).toHaveLength(1);
@@ -179,7 +179,7 @@ test("an answer started in the card hides it, shows the pill outside the inert s
   expect(feed.writes[0]).toMatchObject({ cardId: "alpha", choiceId: "proceed", kind: "answer" });
   await clock!.advance(10_000);
   expect(feed.writes).toHaveLength(1);
-  expect(dialogs()).toEqual([]);
+  expect(dialogs()).toHaveLength(0);
 });
 
 test("Undo brings the card back in the dialog with focus on the X and nothing is sent", async () => {
@@ -201,6 +201,8 @@ test("opening another card while an answer counts down does not drop the answer"
   const feed = two();
   const host = await mount(feed.source);
   await open(host, "alpha");
+  const nextToggle = dialog().querySelector<HTMLButtonElement>('button[role="switch"]');
+  if (nextToggle?.getAttribute("aria-checked") === "true") await act(async () => nextToggle.click());
   const proceed = [...dialog().querySelectorAll<HTMLButtonElement>("fieldset button[aria-pressed]")].find((node) => node.textContent?.includes("Proceed"))!;
   await act(async () => proceed.click());
   await open(host, "bravo");

@@ -6,7 +6,7 @@
 // dark mode follows.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, TriangleAlertIcon } from "lucide-react";
-import { snoozePresets } from "@tinyboilerplate/core/feed/sitrep";
+import { findSecrets, snoozePresets } from "@tinyboilerplate/core/feed/sitrep";
 import { safeUrl } from "./feedData";
 import { CardWaitContext } from "./cardWait";
 import { FeedLink } from "./FeedLink";
@@ -32,7 +32,10 @@ const KIND_WORDS: Record<string, string> = {
 };
 /** The owner's word for a card kind: "Question", not "ask". */
 export function kindWord(kind: string): string {
-  return KIND_WORDS[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1);
+  const known = KIND_WORDS[kind];
+  if (known) return known;
+  const plain = kind.replace(/[-_]+/g, " ").trim();
+  return plain ? plain.charAt(0).toUpperCase() + plain.slice(1) : kind;
 }
 
 const WEEKDAY = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
@@ -111,20 +114,37 @@ export function OptionButtons({ options: given, suggested: recommended, saving, 
   </div>;
 }
 
-const INLINE_LINK = /\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()"'\]]+[^\s<>()"'\].,;:!?])/g;
+const INLINE_LINK = new RegExp(
+  [
+    String.raw`\[(?<mdLabel>[^\]\r\n]+)\]\((?:<(?<mdAngleHref>[^\s<>]+)>|(?<mdHref>[^\s<>()"']+(?:\([^\s<>()"']*\)[^\s<>()"']*)*))(?:\s+"[^"\r\n]*")?\)`,
+    String.raw`(?<url>https?:\/\/(?:[^\s<>()"'\]]*\([^\s<>()"'\]]*\))+[^\s<>()"'\].,;:!?]*|https?:\/\/[^\s<>()"'\]]+[^\s<>()"'\].,;:!?])`,
+    String.raw`(?<host>(?<![\w@:/.-])(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*tinycloud\.(?:xyz|one|chat|host)|(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+ts\.net)(?:\/(?:[^\s<>()"'\]]*\([^\s<>()"'\]]*\)|[^\s<>()"'\]]+)*[^\s<>()"'\].,;:!?])?(?![\w-]))`,
+  ].join("|"),
+  "g",
+);
+
 function inline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
   let last = 0;
   for (const match of text.matchAll(INLINE_LINK)) {
-    const href = match[2] ?? match[3]!;
+    const groups = match.groups ?? {};
+    const rawHref = groups.mdAngleHref ?? groups.mdHref ?? groups.url ?? (groups.host ? `https://${groups.host}` : "");
+    const label = groups.mdLabel?.trim() || groups.host || rawHref;
+    const valid = safeUrl(rawHref) && findSecrets(rawHref).length === 0;
+    if (!valid && !groups.mdLabel) continue;
     if (match.index > last) parts.push(text.slice(last, match.index));
-    parts.push(safeUrl(href)
-      ? <FeedLink key={match.index} href={href} className="break-words underline underline-offset-[3px]">{match[1] ?? href}</FeedLink>
-      : match[1] ?? href);
+    parts.push(valid
+      ? <FeedLink key={match.index} href={rawHref} className="break-words underline underline-offset-[3px]">{label}</FeedLink>
+      : label);
     last = match.index + match[0].length;
   }
   if (last < text.length) parts.push(text.slice(last));
   return parts;
+}
+
+/** Inline card prose with safe clickable Markdown, http(s), and TinyCloud/tailnet links. */
+export function InlineText({ text }: { text: string }) {
+  return <>{inline(text)}</>;
 }
 const LIST_ITEM = /^\s*[-*•]\s+/;
 /**
@@ -304,9 +324,9 @@ export function usePendingSend(guard: { stale: boolean; onRefused: (label: strin
   }, [stop]);
   const wait = useContext(CardWaitContext);
   const start = useCallback((label: string, run: () => void) => {
-    // One wait at a time: whatever else counts (another card's answer, a Drop or Acknowledge) is sent now.
-    wait?.begin();
+    // Flush any prior pending send on this same card before starting a new countdown, then notify the feed.
     flush();
+    wait?.begin();
     send.current = { label, run };
     setPending({ label, seconds: UNDO_SECONDS });
     for (let elapsed = 1; elapsed < UNDO_SECONDS; elapsed++) {
@@ -325,7 +345,7 @@ export function usePendingSend(guard: { stale: boolean; onRefused: (label: strin
     // Unmounting mid-countdown sends: the owner chose this answer.
     return () => { registry?.delete(flush); window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", hidden); flush(); };
   }, [registry, flush]);
-  return { pending, start, undo };
+  return { pending, start, undo, flush };
 }
 
 /**

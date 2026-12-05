@@ -11,6 +11,7 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { ImageBudgetScope } from "@/components/assistant-ui/image-budget";
 import { GatedImage } from "@/components/assistant-ui/gated-image";
+import { openLinkInApp } from "@/feed/inAppLink";
 import { cn } from "@/lib/utils";
 
 const useCopyToClipboard = ({
@@ -76,9 +77,24 @@ const defaultComponents = memoizeMarkdownComponents({
     );
   },
   img: GatedImage,
-  // A link in model text sends no referrer and no opener.
-  a: ({ node: _node, ...props }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) => (
-    <a {...props} rel="noopener noreferrer nofollow" referrerPolicy="no-referrer" />
+  table: ({ node: _node, className, ...props }: ComponentPropsWithoutRef<"table"> & { node?: unknown }) => (
+    <div className="my-2 w-full overflow-x-auto">
+      <table className={cn("my-0", className)} {...props} />
+    </div>
+  ),
+  // A link in model text opens in a new tab or in-app sheet and sends no referrer and no opener.
+  a: ({ node: _node, href, onClick, ...props }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) => (
+    <a
+      {...props}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer nofollow"
+      referrerPolicy="no-referrer"
+      onClick={(event) => {
+        onClick?.(event);
+        if (href) openLinkInApp(href, event.nativeEvent, { opener: event.currentTarget });
+      }}
+    />
   ),
 });
 

@@ -3,7 +3,10 @@ import { debugEvents, setDebugLogEnabledForTests } from "../debugLog";
 import { ensureRegistryRecord, readRegistryUnregistered } from "./adapter";
 import { finishSetupBannerVisible } from "./bannerGate";
 import { createDismissedStore } from "./dismissed";
-import { fakeSdk, memoryDismissedStore } from "./testClient.fixture";
+import { fakeSdk, memoryDismissedStore, enableRegistryPublishForTests } from "./testClient.fixture";
+
+// The finish-setup publish is off by default (publishFlag.ts); these tests check the flow itself.
+enableRegistryPublishForTests();
 
 afterEach(() => setDebugLogEnabledForTests(false));
 
