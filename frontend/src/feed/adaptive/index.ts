@@ -48,3 +48,20 @@ export {
   type FeedPolicyDelivery,
   type StoredFeedPolicy,
 } from "./store";
+export {
+  checkPolicySources,
+  compileFeedPrompt,
+  compileFeedPromptLocal,
+  diffPolicies,
+  STARTER_FEED_PROMPTS,
+  summarizePolicyWindows,
+  type FeedCompilerComplete,
+  type PolicySourceStatus,
+  type StarterFeedPrompt,
+  type WindowSummaryLine,
+} from "./compiler";
+export { LaterTodayDrawer, type LaterTodayItem } from "./LaterTodayDrawer";
+export { TuneFeedSheet, type TuneFeedSheetProps } from "./TuneFeedSheet";
+export { FeedPolicySettings } from "./FeedPolicySettings";
+export { useFeedPolicy, type UseFeedPolicyResult } from "./useFeedPolicy";
+export { ADAPTIVE_CARD_MD_APPENDIX } from "./cardGuide";

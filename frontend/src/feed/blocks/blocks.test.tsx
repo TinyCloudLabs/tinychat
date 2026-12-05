@@ -1,0 +1,232 @@
+import { afterEach, expect, mock, test } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { installDom } from "@/test/dom";
+import { AdaptiveBlocks } from "./AdaptiveBlocks";
+import { resolveScheduleStatuses } from "./ScheduleBlockView";
+import { formatTimerSeconds } from "./TimerBlockView";
+
+let restore: (() => void) | undefined;
+const roots = new Set<{ root: Root; host: HTMLElement }>();
+
+afterEach(async () => {
+  for (const { root, host } of roots) {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+  roots.clear();
+  try { window.localStorage?.clear(); } catch { /* ignore */ }
+  restore?.();
+  restore = undefined;
+});
+
+async function mount(node: React.ReactElement) {
+  restore ??= installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.add({ root, host });
+  await act(async () => root.render(node));
+  return host;
+}
+
+const findButton = (host: HTMLElement, text: string) =>
+  [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+
+test("formatTimerSeconds formats minutes and hours cleanly", () => {
+  expect(formatTimerSeconds(0)).toBe("00:00");
+  expect(formatTimerSeconds(600)).toBe("10:00");
+  expect(formatTimerSeconds(65)).toBe("01:05");
+  expect(formatTimerSeconds(3661)).toBe("1:01:01");
+});
+
+test("resolveScheduleStatuses infers past, now, next, and upcoming from clock", () => {
+  const nowMs = Date.parse("2026-12-05T10:15:00Z");
+  const statuses = resolveScheduleStatuses(
+    [
+      { start: "2026-12-05T08:00:00Z", end: "2026-12-05T08:30:00Z", title: "Done" },
+      { start: "2026-12-05T10:00:00Z", end: "2026-12-05T10:45:00Z", title: "Current" },
+      { start: "2026-12-05T12:00:00Z", title: "Later" },
+    ],
+    nowMs,
+  );
+  expect(statuses).toEqual(["past", "now", "upcoming"]);
+
+  const beforeNext = resolveScheduleStatuses(
+    [
+      { start: "2026-12-05T08:00:00Z", end: "2026-12-05T08:30:00Z", title: "Done" },
+      { start: "2026-12-05T11:00:00Z", title: "Soon" },
+      { start: "2026-12-05T14:00:00Z", title: "Afternoon" },
+    ],
+    nowMs,
+  );
+  expect(beforeNext).toEqual(["past", "next", "upcoming"]);
+});
+
+test("AdaptiveBlocks returns null for empty or unknown blocks", async () => {
+  const host = await mount(
+    <AdaptiveBlocks
+      payload={{ blocks: [{ type: "unknown-widget", foo: "bar" }] }}
+      cardKey="card-empty"
+      nowMs={Date.now()}
+      trusted
+    />,
+  );
+  expect(host.querySelector("[data-adaptive-blocks]")).toBeNull();
+});
+
+test("Timer block supports presets, countdown, and quiet one-tap Log session (never auto-logs)", async () => {
+  const onLog = mock(async () => {});
+  const host = await mount(
+    <AdaptiveBlocks
+      cardKey="card-timer-1"
+      nowMs={Date.now()}
+      trusted
+      onLogSession={onLog}
+      payload={{
+        display: { windows: ["evening"] },
+        blocks: [
+          {
+            type: "timer",
+            id: "med-1",
+            label: "Evening breathwork",
+            durationSec: 600,
+            presetsSec: [300, 600, 900],
+            chime: false,
+            logCompletion: true,
+          },
+        ],
+      }}
+    />,
+  );
+
+  expect(host.querySelector('[data-testid="timer-digits"]')?.textContent).toBe("10:00");
+  // Log session must NOT appear before the timer has been run and must never auto-log.
+  expect(findButton(host, "Log session")).toBeUndefined();
+  expect(onLog).not.toHaveBeenCalled();
+
+  // Switch preset to 5m
+  const preset5 = findButton(host, "5m");
+  expect(preset5).toBeDefined();
+  await act(async () => { preset5!.click(); });
+  expect(host.querySelector('[data-testid="timer-digits"]')?.textContent).toBe("05:00");
+
+  // Start, let 1.1s pass, pause, then verify quiet one-tap Log session appears without auto-logging
+  const startBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Start Evening breathwork"]')!;
+  await act(async () => { startBtn.click(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 1150)); });
+  const pauseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Pause Evening breathwork"]')!;
+  await act(async () => { pauseBtn.click(); });
+
+  expect(onLog).not.toHaveBeenCalled();
+  const logBtn = findButton(host, "Log session");
+  expect(logBtn).toBeDefined();
+  await act(async () => { logBtn!.click(); });
+
+  expect(onLog).toHaveBeenCalledTimes(1);
+  expect(findButton(host, "Session logged")).toBeDefined();
+});
+
+test("Excerpt block renders Gene Keys spectrum, passage disclosure, and trusted Discuss with Main handoff", async () => {
+  const onDiscuss = mock(() => {});
+  const payload = {
+    blocks: [
+      {
+        type: "excerpt",
+        source: "Gene Keys · Key 22 (Life's Work)",
+        spectrum: { shadow: "Dishonour", gift: "Graciousness", siddhi: "Grace" },
+        heading: "Gene Keys · Key 22",
+        quote: "Offer what is yours to give without keeping score.",
+        relevance: "Three calls today ask for calm judgement.",
+        expandableBody: "Graciousness meets friction without closing down.",
+        chatPrompt: "Help me reflect on Gene Key 22 ahead of today's meetings.",
+      },
+    ],
+  };
+
+  // Untrusted sender hides Discuss with Main action
+  const untrustedHost = await mount(
+    <AdaptiveBlocks cardKey="gk-untrusted" nowMs={Date.now()} trusted={false} onDiscussWithMain={onDiscuss} payload={payload} />,
+  );
+  expect(untrustedHost.textContent).toContain("Shadow · Dishonour");
+  expect(untrustedHost.textContent).toContain("Gift · Graciousness");
+  expect(untrustedHost.textContent).toContain("Siddhi · Grace");
+  expect(untrustedHost.textContent).not.toContain("Discuss with Main");
+
+  // Trusted sender reveals Discuss with Main and expandable passage
+  const trustedHost = await mount(
+    <AdaptiveBlocks cardKey="gk-trusted" nowMs={Date.now()} trusted onDiscussWithMain={onDiscuss} payload={payload} />,
+  );
+  expect(trustedHost.textContent).not.toContain("Graciousness meets friction");
+  const readBtn = findButton(trustedHost, "Read passage")!;
+  await act(async () => { readBtn.click(); });
+  expect(trustedHost.textContent).toContain("Graciousness meets friction");
+
+  const discussBtn = [...trustedHost.querySelectorAll("button")].find((b) => b.textContent?.includes("Discuss with Main"))!;
+  await act(async () => { discussBtn.click(); });
+  expect(onDiscuss).toHaveBeenCalledWith("Help me reflect on Gene Key 22 ahead of today's meetings.");
+});
+
+test("Metrics, Schedule, and Digest blocks render data, sparklines, safe join links, and collapse toggles", async () => {
+  const onOpenRef = mock(() => {});
+  const host = await mount(
+    <AdaptiveBlocks
+      cardKey="combo-1"
+      nowMs={Date.parse("2026-12-05T12:30:00Z")}
+      trusted
+      onOpenCardRef={onOpenRef}
+      payload={{
+        blocks: [
+          {
+            type: "metrics",
+            title: "Sleep & readiness",
+            items: [
+              { label: "Sleep", value: "7h 42m", delta: "+34m vs 7d", tone: "good", sparkline: [6.8, 7.1, 7.4, 7.7] },
+              { label: "HRV", value: "68 ms" },
+            ],
+          },
+          {
+            type: "schedule",
+            title: "Today's meetings",
+            items: [
+              { start: "2026-12-05T13:00:00Z", title: "Acme Contract Review", meta: "Meet · 45m", joinUrl: "https://meet.google.com/abc-defg-hij" },
+              { start: "2026-12-05T14:00:00Z", title: "Bad link test", joinUrl: "javascript:alert(1)" },
+            ],
+          },
+          {
+            type: "digest",
+            title: "Overnight from your agents",
+            items: [
+              { agent: "Holden", summary: "2 threads need reply", status: "needs_you", detail: "Acme + onboarding", cardRef: { sourceId: "holden", cardId: "c-1" } },
+              { agent: "Mike Ops", summary: "9 tasks closed", status: "ok" },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+
+  // Metrics
+  expect(host.querySelector('[data-adaptive-block="metrics"] svg path')).not.toBeNull();
+  expect(host.textContent).toContain("7h 42m");
+  expect(host.textContent).toContain("+34m vs 7d");
+
+  // Schedule: safe Join link rendered, javascript: URL stripped
+  const links = [...host.querySelectorAll('[data-adaptive-block="schedule"] a')];
+  expect(links).toHaveLength(1);
+  expect(links[0]!.getAttribute("href")).toBe("https://meet.google.com/abc-defg-hij");
+
+  // Digest: detail disclosure, cardRef jump, and collapse toggle
+  const openBtn = findButton(host, "Open")!;
+  await act(async () => { openBtn.click(); });
+  expect(onOpenRef).toHaveBeenCalledWith({ sourceId: "holden", cardId: "c-1" });
+
+  const detailsBtn = findButton(host, "Details")!;
+  await act(async () => { detailsBtn.click(); });
+  expect(host.textContent).toContain("Acme + onboarding");
+
+  const collapseBtn = findButton(host, "Collapse")!;
+  await act(async () => { collapseBtn.click(); });
+  expect(host.textContent).not.toContain("2 threads need reply");
+  expect(findButton(host, "Expand")).toBeDefined();
+});
