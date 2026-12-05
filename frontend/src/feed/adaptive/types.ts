@@ -33,7 +33,7 @@ export interface WindowSlotRule {
   hideOutsideWindow?: boolean;
 }
 
-export const ADAPTIVE_BLOCK_TYPES = ["timer", "metrics", "schedule", "excerpt", "digest"] as const;
+export const ADAPTIVE_BLOCK_TYPES = ["carousel", "timer", "metrics", "schedule", "excerpt", "digest"] as const;
 export type AdaptiveBlockType = (typeof ADAPTIVE_BLOCK_TYPES)[number];
 
 export interface CuratorRecipe {
@@ -90,6 +90,84 @@ export interface CardDisplayMeta {
   dedupeKey?: string;
 }
 
+/** Safe image attachment usable across Adaptive Card Blocks and Carousel slides. */
+export interface AdaptiveImage {
+  /** Safe `https://` image URL validated against secret leakage and `imageUrlVerdict`. */
+  url: string;
+  /** Accessible description of the image. */
+  alt: string;
+  /** Optional editorial caption or badge shown over/below the image. */
+  caption?: string;
+  /** Optional attribution line (e.g. "Study 22.2 · Kyoto"). */
+  credit?: string;
+  /** Object-fit mode ("cover" for photos, "contain" for diagrams/figures). */
+  fit?: "cover" | "contain";
+}
+
+export interface ExcerptSpectrum {
+  shadow: string;
+  gift: string;
+  siddhi: string;
+}
+
+export interface CarouselCoverSlide {
+  kind: "cover";
+  headline: string;
+  subtitle?: string;
+  heroStat?: string;
+  heroStatLabel?: string;
+  spectrum?: ExcerptSpectrum;
+  image?: AdaptiveImage;
+  footer?: string;
+}
+
+export interface CarouselFigureSlide {
+  kind: "figure";
+  image: AdaptiveImage;
+  caption: string;
+  source?: string;
+  badge?: string;
+}
+
+export interface CarouselPointItem {
+  heading: string;
+  body: string;
+}
+
+export interface CarouselPointsSlide {
+  kind: "points";
+  kicker?: string;
+  title: string;
+  items: CarouselPointItem[];
+}
+
+export interface CarouselQuoteSlide {
+  kind: "quote";
+  quote: string;
+  note?: string;
+  footer?: string;
+  chatPrompt?: string;
+}
+
+export type CarouselSlide =
+  | CarouselCoverSlide
+  | CarouselFigureSlide
+  | CarouselPointsSlide
+  | CarouselQuoteSlide;
+
+/** Swipeable InstaXiv-style 1/N visual deck right inside a feed card. */
+export interface CarouselBlock {
+  type: "carousel";
+  /** Topic pill in the carousel top bar (e.g. "Gene Keys · Key 22"). */
+  topic: string;
+  /** Optional reading time label (e.g. "2 min"). */
+  readTime?: string;
+  /** Aspect ratio of the slide viewport ("4:5" portrait story default, or "1:1" / "16:9"). */
+  aspect?: "4:5" | "1:1" | "16:9";
+  /** 2..12 ordered slides. */
+  slides: CarouselSlide[];
+}
+
 export interface TimerBlock {
   type: "timer";
   id: string;
@@ -104,6 +182,8 @@ export interface TimerBlock {
    * writes a `feed.block_event` response back to the card's agent. Never auto-logs.
    */
   logCompletion?: boolean;
+  /** Optional calm twilight / atmospheric header photograph above the timer. */
+  image?: AdaptiveImage;
 }
 
 export interface MetricItem {
@@ -117,6 +197,10 @@ export interface MetricItem {
 export interface MetricsBlock {
   type: "metrics";
   title?: string;
+  /** Optional concise narrative summary above the metrics grid. */
+  summary?: string;
+  /** Optional editorial header banner image with optional badge caption. */
+  image?: AdaptiveImage;
   items: MetricItem[];
 }
 
@@ -136,12 +220,6 @@ export interface ScheduleBlock {
   items: ScheduleItem[];
 }
 
-export interface ExcerptSpectrum {
-  shadow: string;
-  gift: string;
-  siddhi: string;
-}
-
 export interface ExcerptBlock {
   type: "excerpt";
   source: string;
@@ -151,6 +229,8 @@ export interface ExcerptBlock {
   relevance?: string;
   expandableBody?: string;
   chatPrompt?: string;
+  /** Optional editorial photograph/illustration replacing the fallback pebble art well. */
+  image?: AdaptiveImage;
 }
 
 export interface DigestItem {
@@ -164,10 +244,12 @@ export interface DigestItem {
 export interface DigestBlock {
   type: "digest";
   title?: string;
+  image?: AdaptiveImage;
   items: DigestItem[];
 }
 
 export type AdaptiveBlock =
+  | CarouselBlock
   | TimerBlock
   | MetricsBlock
   | ScheduleBlock

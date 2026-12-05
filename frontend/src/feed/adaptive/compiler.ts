@@ -216,9 +216,9 @@ export function compileFeedPromptLocal(
       cadence: "daily",
       sources: isGeneKeys ? ["gene-keys", "meetings"] : ["gene-keys"],
       instructions: isGeneKeys
-        ? "Select one Gene Key from Sam's profile and connect its Shadow, Gift, and Siddhi to today's context."
-        : "Surface a short relevant passage from the owner's library connected to today's focus.",
-      preferredBlocks: ["excerpt"],
+        ? "Select one Gene Key from Sam's profile and present it as a swipeable visual carousel or reflection connecting its Shadow, Gift, and Siddhi to today's context."
+        : "Surface a short visual carousel or passage from the owner's library connected to today's focus.",
+      preferredBlocks: ["carousel", "excerpt"],
     });
   }
 
@@ -334,7 +334,7 @@ Return ONLY valid JSON (no markdown fences, no commentary) matching:
   "recipes": []
 }
 Default quiet-window urgentOverride is P0-only (maxPriority: 0, minUrgency: 5, includeSev1: true).
-Allowed preferredBlocks: "timer", "metrics", "schedule", "excerpt", "digest".`;
+Allowed preferredBlocks: "carousel", "timer", "metrics", "schedule", "excerpt", "digest".`;
 
 function extractJsonObject(raw: string): string {
   const trimmed = raw.trim();

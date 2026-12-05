@@ -1,16 +1,23 @@
 import { findSecrets } from "@tinyboilerplate/core/feed/sitrep";
+import { imageUrlVerdict } from "@/lib/imageUrlFilter";
 import { safeUrl } from "../feedData";
+import { compileCardDsl } from "./dsl";
 import {
   ADAPTIVE_BLOCK_TYPES,
   TIME_WINDOW_IDS,
   type AdaptiveBlock,
   type AdaptiveBlockType,
+  type AdaptiveImage,
   type CardDisplayMeta,
   type CardMatchRule,
+  type CarouselBlock,
+  type CarouselPointItem,
+  type CarouselSlide,
   type CuratorRecipe,
   type DigestBlock,
   type DigestItem,
   type ExcerptBlock,
+  type ExcerptSpectrum,
   type FeedPolicyV1,
   type MetricItem,
   type MetricsBlock,
@@ -24,7 +31,8 @@ import {
 } from "./types";
 
 export const MAX_ADAPTIVE_BLOCKS = 6;
-export const MAX_ADAPTIVE_BLOCKS_BYTES = 32_768;
+export const MAX_ADAPTIVE_BLOCKS_BYTES = 48_000;
+export const MAX_CAROUSEL_SLIDES = 12;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
 const TIMER_STYLES = new Set(["meditation", "focus", "breath"]);
@@ -32,6 +40,8 @@ const METRIC_TONES = new Set(["good", "warn", "neutral"]);
 const SCHEDULE_STATUSES = new Set(["past", "now", "next", "upcoming"]);
 const DIGEST_STATUSES = new Set(["ok", "needs_you", "warn"]);
 const CADENCES = new Set(["daily", "morning", "evening", "on_event"]);
+const CAROUSEL_ASPECTS = new Set(["4:5", "1:1", "16:9"]);
+const IMAGE_FITS = new Set(["cover", "contain"]);
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -55,6 +65,60 @@ const validIso = (v: unknown): string | undefined => {
 };
 const cleanUrl = (v: unknown): string | undefined =>
   safeUrl(v) && findSecrets(v).length === 0 ? v : undefined;
+
+/**
+ * Validates an image URL for Adaptive Card Blocks:
+ * must be a safe `https://` URL (or local `/...` harness asset), carry no secrets,
+ * and not be blocked by TinyCloud One's `imageUrlVerdict` privacy filter.
+ */
+export function cleanImageUrl(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const trimmed = v.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  if (findSecrets(trimmed).length > 0) return undefined;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  if (!safeUrl(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return undefined;
+  } catch {
+    return undefined;
+  }
+  const verdict = imageUrlVerdict(trimmed);
+  if (verdict.kind === "block") return undefined;
+  return trimmed;
+}
+
+export function parseAdaptiveImage(raw: unknown): AdaptiveImage | undefined {
+  if (typeof raw === "string") {
+    const url = cleanImageUrl(raw);
+    return url ? { url, alt: "" } : undefined;
+  }
+  if (!isRec(raw)) return undefined;
+  const url = cleanImageUrl(raw.url ?? raw.src);
+  if (!url) return undefined;
+  const alt = typeof raw.alt === "string" ? raw.alt.trim().slice(0, 300) : "";
+  const caption = nonEmpty(raw.caption, 180);
+  const credit = nonEmpty(raw.credit, 120);
+  const fit = typeof raw.fit === "string" && IMAGE_FITS.has(raw.fit)
+    ? (raw.fit as AdaptiveImage["fit"])
+    : undefined;
+  return {
+    url,
+    alt,
+    ...(caption ? { caption } : {}),
+    ...(credit ? { credit } : {}),
+    ...(fit ? { fit } : {}),
+  };
+}
+
+function parseSpectrum(raw: unknown): ExcerptSpectrum | undefined {
+  if (!isRec(raw)) return undefined;
+  const shadow = nonEmpty(raw.shadow, 40);
+  const gift = nonEmpty(raw.gift, 40);
+  const siddhi = nonEmpty(raw.siddhi, 40);
+  return shadow && gift && siddhi ? { shadow, gift, siddhi } : undefined;
+}
 
 const slugList = (v: unknown, maxItems: number): string[] | undefined => {
   if (!Array.isArray(v)) return undefined;
@@ -186,7 +250,6 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
       windows.push({ id: w.id, label, start, end });
     }
   }
-  // Ensure all four standard windows exist, filling omitted ones from defaults.
   for (const fallback of DEFAULT_FEED_WINDOWS) {
     if (!seenWin.has(fallback.id)) windows.push({ ...fallback });
   }
@@ -252,10 +315,7 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
   };
 }
 
-/** Extracts validated `payload.display` hints from an untrusted card payload. */
-export function parseCardDisplay(payload: unknown): CardDisplayMeta | undefined {
-  if (!isRec(payload) || !isRec(payload.display)) return undefined;
-  const d = payload.display;
+function parseDisplayRecord(d: Rec): CardDisplayMeta | undefined {
   const windows = Array.isArray(d.windows)
     ? [...new Set(d.windows.filter(isTimeWindowId))]
     : undefined;
@@ -278,6 +338,115 @@ export function parseCardDisplay(payload: unknown): CardDisplayMeta | undefined 
   };
 }
 
+/** Extracts validated `payload.display` hints (falling back to `@window`/`@topic` headers in `payload.dsl`). */
+export function parseCardDisplay(payload: unknown): CardDisplayMeta | undefined {
+  if (!isRec(payload)) return undefined;
+  if (isRec(payload.display)) return parseDisplayRecord(payload.display);
+  if (typeof payload.dsl === "string" && payload.dsl.trim()) {
+    const compiled = compileCardDsl(payload.dsl);
+    if (compiled.display) return parseDisplayRecord(compiled.display as unknown as Rec);
+  }
+  return undefined;
+}
+
+function parseCarouselSlide(raw: unknown): CarouselSlide | null {
+  if (!isRec(raw) || typeof raw.kind !== "string") return null;
+  switch (raw.kind) {
+    case "cover": {
+      const headline = nonEmpty(raw.headline, 180);
+      if (!headline) return null;
+      const subtitle = nonEmpty(raw.subtitle, 140);
+      const heroStat = nonEmpty(raw.heroStat, 32);
+      const heroStatLabel = nonEmpty(raw.heroStatLabel, 80);
+      const spectrum = parseSpectrum(raw.spectrum);
+      const image = parseAdaptiveImage(raw.image);
+      const footer = nonEmpty(raw.footer, 100);
+      return {
+        kind: "cover",
+        headline,
+        ...(subtitle ? { subtitle } : {}),
+        ...(heroStat ? { heroStat } : {}),
+        ...(heroStatLabel ? { heroStatLabel } : {}),
+        ...(spectrum ? { spectrum } : {}),
+        ...(image ? { image } : {}),
+        ...(footer ? { footer } : {}),
+      };
+    }
+    case "figure": {
+      const image = parseAdaptiveImage(raw.image);
+      const caption = nonEmpty(raw.caption, 220);
+      if (!image || !caption) return null;
+      const source = nonEmpty(raw.source, 140);
+      const badge = nonEmpty(raw.badge, 48);
+      return {
+        kind: "figure",
+        image,
+        caption,
+        ...(source ? { source } : {}),
+        ...(badge ? { badge } : {}),
+      };
+    }
+    case "points": {
+      const title = nonEmpty(raw.title, 140);
+      if (!title || !Array.isArray(raw.items)) return null;
+      const items: CarouselPointItem[] = [];
+      for (const entry of raw.items.slice(0, 5)) {
+        if (!isRec(entry)) continue;
+        const heading = nonEmpty(entry.heading, 100);
+        const body = nonEmpty(entry.body, 260);
+        if (!heading || !body) continue;
+        items.push({ heading, body });
+      }
+      if (!items.length) return null;
+      const kicker = nonEmpty(raw.kicker, 80);
+      return {
+        kind: "points",
+        ...(kicker ? { kicker } : {}),
+        title,
+        items,
+      };
+    }
+    case "quote": {
+      const quote = nonEmpty(raw.quote, 600);
+      if (!quote) return null;
+      const note = nonEmpty(raw.note, 360);
+      const footer = nonEmpty(raw.footer, 100);
+      const chatPrompt = nonEmpty(raw.chatPrompt, 300);
+      return {
+        kind: "quote",
+        quote,
+        ...(note ? { note } : {}),
+        ...(footer ? { footer } : {}),
+        ...(chatPrompt ? { chatPrompt } : {}),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+function parseCarouselBlock(raw: Rec): CarouselBlock | null {
+  const topic = nonEmpty(raw.topic, 80);
+  if (!topic || !Array.isArray(raw.slides)) return null;
+  const slides: CarouselSlide[] = [];
+  for (const entry of raw.slides.slice(0, MAX_CAROUSEL_SLIDES)) {
+    const parsed = parseCarouselSlide(entry);
+    if (parsed) slides.push(parsed);
+  }
+  if (slides.length < 2) return null;
+  const readTime = nonEmpty(raw.readTime, 32);
+  const aspect = typeof raw.aspect === "string" && CAROUSEL_ASPECTS.has(raw.aspect)
+    ? (raw.aspect as CarouselBlock["aspect"])
+    : undefined;
+  return {
+    type: "carousel",
+    topic,
+    ...(readTime ? { readTime } : {}),
+    ...(aspect ? { aspect } : {}),
+    slides,
+  };
+}
+
 function parseTimerBlock(raw: Rec): TimerBlock | null {
   const id = nonEmpty(raw.id, 64);
   const label = nonEmpty(raw.label, 80);
@@ -289,6 +458,7 @@ function parseTimerBlock(raw: Rec): TimerBlock | null {
   const style = typeof raw.style === "string" && TIMER_STYLES.has(raw.style)
     ? (raw.style as TimerBlock["style"])
     : undefined;
+  const image = parseAdaptiveImage(raw.image);
   return {
     type: "timer",
     id,
@@ -298,6 +468,7 @@ function parseTimerBlock(raw: Rec): TimerBlock | null {
     ...(style ? { style } : {}),
     chime: raw.chime !== false,
     logCompletion: raw.logCompletion !== false,
+    ...(image ? { image } : {}),
   };
 }
 
@@ -326,7 +497,15 @@ function parseMetricsBlock(raw: Rec): MetricsBlock | null {
   }
   if (!items.length) return null;
   const title = nonEmpty(raw.title, 80);
-  return { type: "metrics", ...(title ? { title } : {}), items };
+  const summary = nonEmpty(raw.summary, 360);
+  const image = parseAdaptiveImage(raw.image);
+  return {
+    type: "metrics",
+    ...(title ? { title } : {}),
+    ...(summary ? { summary } : {}),
+    ...(image ? { image } : {}),
+    items,
+  };
 }
 
 function parseScheduleBlock(raw: Rec): ScheduleBlock | null {
@@ -364,16 +543,11 @@ function parseExcerptBlock(raw: Rec): ExcerptBlock | null {
   const heading = nonEmpty(raw.heading, 140);
   const quote = nonEmpty(raw.quote, 1200);
   if (!source || !heading || !quote) return null;
-  let spectrum: ExcerptBlock["spectrum"];
-  if (isRec(raw.spectrum)) {
-    const shadow = nonEmpty(raw.spectrum.shadow, 40);
-    const gift = nonEmpty(raw.spectrum.gift, 40);
-    const siddhi = nonEmpty(raw.spectrum.siddhi, 40);
-    if (shadow && gift && siddhi) spectrum = { shadow, gift, siddhi };
-  }
+  const spectrum = parseSpectrum(raw.spectrum);
   const relevance = nonEmpty(raw.relevance, 500);
   const expandableBody = nonEmpty(raw.expandableBody, 6000);
   const chatPrompt = nonEmpty(raw.chatPrompt, 300);
+  const image = parseAdaptiveImage(raw.image);
   return {
     type: "excerpt",
     source,
@@ -383,6 +557,7 @@ function parseExcerptBlock(raw: Rec): ExcerptBlock | null {
     ...(relevance ? { relevance } : {}),
     ...(expandableBody ? { expandableBody } : {}),
     ...(chatPrompt ? { chatPrompt } : {}),
+    ...(image ? { image } : {}),
   };
 }
 
@@ -414,26 +589,30 @@ function parseDigestBlock(raw: Rec): DigestBlock | null {
   }
   if (!items.length) return null;
   const title = nonEmpty(raw.title, 80);
-  return { type: "digest", ...(title ? { title } : {}), items };
+  const image = parseAdaptiveImage(raw.image);
+  return {
+    type: "digest",
+    ...(title ? { title } : {}),
+    ...(image ? { image } : {}),
+    items,
+  };
 }
 
-/**
- * Parses and sanitizes `payload.blocks` from an untrusted card payload.
- * Enforces size and count caps; invalid or unknown blocks are silently stripped so cards never crash.
- */
-export function parseAdaptiveBlocks(payload: unknown): AdaptiveBlock[] {
-  if (!isRec(payload) || !Array.isArray(payload.blocks) || payload.blocks.length === 0) return [];
+function parseBlockArray(rawBlocks: unknown[]): AdaptiveBlock[] {
   try {
-    if (JSON.stringify(payload.blocks).length > MAX_ADAPTIVE_BLOCKS_BYTES) return [];
+    if (JSON.stringify(rawBlocks).length > MAX_ADAPTIVE_BLOCKS_BYTES) return [];
   } catch {
     return [];
   }
   const out: AdaptiveBlock[] = [];
-  for (const entry of payload.blocks) {
+  for (const entry of rawBlocks) {
     if (out.length >= MAX_ADAPTIVE_BLOCKS) break;
     if (!isRec(entry) || typeof entry.type !== "string") continue;
     let parsed: AdaptiveBlock | null = null;
     switch (entry.type) {
+      case "carousel":
+        parsed = parseCarouselBlock(entry);
+        break;
       case "timer":
         parsed = parseTimerBlock(entry);
         break;
@@ -455,4 +634,21 @@ export function parseAdaptiveBlocks(payload: unknown): AdaptiveBlock[] {
     if (parsed) out.push(parsed);
   }
   return out;
+}
+
+/**
+ * Parses and sanitizes `payload.blocks` (or lowers concise `payload.dsl` card specs)
+ * from an untrusted card payload. Enforces size and count caps; invalid or unknown
+ * blocks are silently stripped so cards never crash.
+ */
+export function parseAdaptiveBlocks(payload: unknown): AdaptiveBlock[] {
+  if (!isRec(payload)) return [];
+  if (Array.isArray(payload.blocks) && payload.blocks.length > 0) {
+    return parseBlockArray(payload.blocks);
+  }
+  if (typeof payload.dsl === "string" && payload.dsl.trim()) {
+    const compiled = compileCardDsl(payload.dsl);
+    if (compiled.rawBlocks.length > 0) return parseBlockArray(compiled.rawBlocks);
+  }
+  return [];
 }

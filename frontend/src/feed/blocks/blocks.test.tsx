@@ -230,3 +230,117 @@ test("Metrics, Schedule, and Digest blocks render data, sparklines, safe join li
   expect(host.textContent).not.toContain("2 threads need reply");
   expect(findButton(host, "Expand")).toBeDefined();
 });
+
+test("Carousel block supports swipe/arrow/tab navigation, images, numbered points, and trusted Discuss with Main", async () => {
+  const onDiscuss = mock(() => {});
+  const host = await mount(
+    <AdaptiveBlocks
+      cardKey="carousel-1"
+      nowMs={Date.now()}
+      trusted
+      onDiscussWithMain={onDiscuss}
+      payload={{
+        blocks: [
+          {
+            type: "carousel",
+            topic: "Gene Keys · Key 22",
+            readTime: "2 min",
+            slides: [
+              {
+                kind: "cover",
+                headline: "What happens when you give without keeping score?",
+                spectrum: { shadow: "Dishonour", gift: "Graciousness", siddhi: "Grace" },
+                image: { url: "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/0.jpg", alt: "Twilight sky" },
+              },
+              {
+                kind: "figure",
+                image: { url: "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/1.jpg", alt: "Limestone arches" },
+                caption: "Grace meets tension without closing down",
+                source: "Study 22.2 · Kyoto",
+                badge: "Figure 1",
+              },
+              {
+                kind: "points",
+                kicker: "Three meetings",
+                title: "Bring Key 22 into the room",
+                items: [
+                  { heading: "13:00 · Acme", body: "Offer clear judgement upfront." },
+                  { heading: "14:30 · 1:1", body: "Stay open when friction surfaces." },
+                ],
+              },
+              {
+                kind: "quote",
+                quote: "Offer what is yours to give.",
+                note: "Want to unpack before 13:00?",
+                chatPrompt: "Discuss Key 22",
+              },
+            ],
+          },
+        ],
+      }}
+    />,
+  );
+
+  expect(host.querySelector('[data-testid="carousel-counter"]')?.textContent).toBe("1 / 4");
+  expect(host.textContent).toContain("What happens when you give without keeping score?");
+
+  const nextBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Next slide"]')!;
+  await act(async () => { nextBtn.click(); });
+  expect(host.querySelector('[data-testid="carousel-counter"]')?.textContent).toBe("2 / 4");
+  expect(host.querySelector('[data-slide-kind="figure"] img')?.getAttribute("src")).toBe(
+    "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/1.jpg",
+  );
+
+  await act(async () => { nextBtn.click(); });
+  expect(host.querySelector('[data-testid="carousel-counter"]')?.textContent).toBe("3 / 4");
+  expect(host.textContent).toContain("13:00 · Acme");
+
+  await act(async () => { nextBtn.click(); });
+  expect(host.querySelector('[data-testid="carousel-counter"]')?.textContent).toBe("4 / 4");
+  const discussBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Discuss with Main"))!;
+  await act(async () => { discussBtn.click(); });
+  expect(onDiscuss).toHaveBeenCalledWith("Discuss Key 22");
+});
+
+test("Metrics and Timer blocks render safe images and gate suspicious high-entropy URLs behind user consent", async () => {
+  const host = await mount(
+    <AdaptiveBlocks
+      cardKey="img-blocks-1"
+      nowMs={Date.now()}
+      trusted
+      payload={{
+        blocks: [
+          {
+            type: "metrics",
+            title: "Sleep & morning brief",
+            summary: "Restorative sleep rose 18%.",
+            image: {
+              url: "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/3.jpg",
+              alt: "Sunrise hills",
+              caption: "Morning Brief · Recovery Good",
+            },
+            items: [{ label: "Sleep", value: "7h 42m", delta: "+34m vs 7d", tone: "good" }],
+          },
+          {
+            type: "timer",
+            id: "med-img",
+            label: "Evening calm",
+            durationSec: 600,
+            image: {
+              url: "https://unknown-tracker.example/pixel.png?secret_note=this_is_a_very_long_exfiltrated_sentence_with_many_words_and_data",
+              alt: "Gated image",
+            },
+          },
+        ],
+      }}
+    />,
+  );
+
+  expect(host.querySelector('[data-adaptive-block="metrics"] img')?.getAttribute("src")).toBe(
+    "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/3.jpg",
+  );
+  expect(host.textContent).toContain("Morning Brief · Recovery Good");
+  // Suspicious query-bearing URL must NOT auto-load; it shows TinyCloud One's Load consent button.
+  expect(host.querySelector('[data-adaptive-block="timer"] img')).toBeNull();
+  expect(host.textContent).toContain("Load image from unknown-tracker.example?");
+});

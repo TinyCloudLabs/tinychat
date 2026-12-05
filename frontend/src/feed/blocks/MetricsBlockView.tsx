@@ -1,4 +1,5 @@
 import type { MetricItem, MetricsBlock } from "../adaptive/types";
+import { AdaptiveImageEl } from "./AdaptiveImageEl";
 
 function sparklinePath(values: readonly number[], width = 128, height = 32, pad = 4): string {
   if (values.length < 2) return "";
@@ -29,47 +30,73 @@ export function MetricsBlockView({
   block: MetricsBlock;
   metaLabel?: string;
 }) {
+  const hasBanner = !!block.image;
   return (
     <section
       data-adaptive-block="metrics"
       aria-label={block.title ?? "Metrics"}
-      className="af-block-surface"
+      className={hasBanner ? "af-block-surface overflow-hidden !p-0" : "af-block-surface"}
     >
-      {block.title && <h3 className="af-block-heading">{block.title}</h3>}
-      {metaLabel && <p className="af-block-meta">{metaLabel}</p>}
-
-      <div className="mt-7 grid grid-cols-2 gap-x-6 gap-y-7 sm:mt-8 sm:grid-cols-3 sm:gap-x-9 sm:gap-y-8">
-        {block.items.map((item, idx) => (
-          <div key={`${item.label}-${idx}`} className="min-w-0">
-            <p className="text-[13px] leading-[18px] text-[var(--af-ink-meta)]">{item.label}</p>
-            <div className="mt-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span className="tnum inline-flex items-center gap-1.5 text-[24px] font-semibold leading-[30px] tracking-[-0.5px] text-[var(--af-ink-primary)] sm:text-[26px] sm:leading-[32px]">
-                {item.value}
+      {block.image && (
+        <div className="relative h-[184px] w-full overflow-hidden bg-[var(--af-bg-surface-hover)] sm:h-[224px]">
+          <AdaptiveImageEl image={block.image} className="size-full" />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{ background: "linear-gradient(180deg, rgba(29,29,31,0.04) 0%, rgba(29,29,31,0.34) 100%)" }}
+          />
+          {block.image.caption && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between px-6 pb-4 sm:px-8 sm:pb-5">
+              <span className="inline-flex items-center rounded-full bg-[#1d1d1f]/40 px-3 py-1 text-[12px] font-medium leading-[16px] text-white backdrop-blur-md">
+                {block.image.caption}
               </span>
-              {item.delta && (
-                <span className={`text-[12px] font-medium leading-[16px] ${deltaToneClass(item.tone)}`}>
-                  {item.delta}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className={hasBanner ? "p-6 sm:p-8" : ""}>
+        {block.title && <h3 className="af-block-heading">{block.title}</h3>}
+        {metaLabel && <p className="af-block-meta">{metaLabel}</p>}
+        {block.summary && (
+          <p className="mt-3.5 max-w-[60ch] text-[15px] leading-[22px] text-[var(--af-ink-meta)]">
+            {block.summary}
+          </p>
+        )}
+
+        <div className="mt-7 grid grid-cols-2 gap-x-6 gap-y-7 sm:mt-8 sm:grid-cols-3 sm:gap-x-9 sm:gap-y-8">
+          {block.items.map((item, idx) => (
+            <div key={`${item.label}-${idx}`} className="min-w-0">
+              <p className="text-[13px] leading-[18px] text-[var(--af-ink-meta)]">{item.label}</p>
+              <div className="mt-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="tnum inline-flex items-center gap-1.5 text-[24px] font-semibold leading-[30px] tracking-[-0.5px] text-[var(--af-ink-primary)] sm:text-[26px] sm:leading-[32px]">
+                  {item.value}
                 </span>
+                {item.delta && (
+                  <span className={`text-[12px] font-medium leading-[16px] ${deltaToneClass(item.tone)}`}>
+                    {item.delta}
+                  </span>
+                )}
+              </div>
+              {item.sparkline && item.sparkline.length >= 3 && (
+                <svg
+                  className="mt-3 block h-8 w-full max-w-[128px] overflow-visible"
+                  viewBox="0 0 128 32"
+                  aria-hidden="true"
+                >
+                  <path
+                    d={sparklinePath(item.sparkline)}
+                    fill="none"
+                    stroke="var(--af-stroke-sparkline)"
+                    strokeWidth="1.35"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               )}
             </div>
-            {item.sparkline && item.sparkline.length >= 3 && (
-              <svg
-                className="mt-3 block h-8 w-full max-w-[128px] overflow-visible"
-                viewBox="0 0 128 32"
-                aria-hidden="true"
-              >
-                <path
-                  d={sparklinePath(item.sparkline)}
-                  fill="none"
-                  stroke="var(--af-stroke-sparkline)"
-                  strokeWidth="1.35"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </section>
   );

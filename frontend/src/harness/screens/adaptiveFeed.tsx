@@ -1,7 +1,7 @@
-// Interactive harness screen for Adaptive Feed: shows all 5 Juice-designed Adaptive Card Blocks
-// (Gene Keys excerpt, Today's meetings schedule, Sleep & readiness metrics, Overnight agent digest,
-// and Evening wind-down meditation timer), deterministic "For you" time-window ranking, the collapsed
-// "Later today" drawer, and the "Tune feed" compiler sheet. All data is fixture-only.
+// Interactive harness screen for Adaptive Feed: shows the InstaXiv-inspired swipeable Gene Keys
+// visual carousel (authored via concise `payload.dsl`), image-led Sleep & morning brief, Evening
+// wind-down meditation timer with twilight photography, Today's meetings, Overnight digest,
+// deterministic "For you" time-window ranking, "Later today" drawer, and "Tune feed" sheet.
 import { useState } from "react";
 import { FeedViewEntries } from "@/feed/FeedView";
 import { compileFeedPromptLocal, STARTER_FEED_PROMPTS } from "@/feed/adaptive/compiler";
@@ -51,30 +51,89 @@ function fixtureEntry(
   } as HomeFeedEntry;
 }
 
+const GENE_KEYS_CAROUSEL_DSL = `
+@window morning workday evening night
+@topic gene-keys
+@slot reflection
+
+carousel "Gene Keys · Key 22" read="2 min" aspect=4:5
+  cover "What happens when you give without keeping score?" image="https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/0.jpg" alt="Misty twilight indigo horizon with soft violet light" spectrum="Dishonour -> Graciousness -> Grace" subtitle="Gene Keys · Key 22 (Life's Work)"
+  figure "Grace meets tension without closing down" image="https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/1.jpg" alt="Soft morning light across pale limestone arches and a quiet courtyard" source="Study 22.2 · Architectural Light Archive, Kyoto" badge="Figure 1"
+  points "How to bring Key 22 into the room" kicker="Applied to today's three meetings"
+    1. "13:00 · Acme Contract Review" | Offer your clearest judgement upfront without defending it. Let the terms stand on merit.
+    2. "14:30 · 1:1 with Sam" | Stay open when friction surfaces. Graciousness is listening past the first reaction.
+    3. "16:00 · Standup" | Give credit cleanly and move on—no ledger, no quiet resentment over unseen work.
+  quote "You carry the capacity to offer something genuinely valuable to the world. The path forward is to offer what is yours to give, without keeping score." note="When that gift is withheld, you feel small or invisible. Opening your hand restores proportion." footer="Key 22 · Contemplation"
+  quote "Three client calls today all ask for the same thing: your judgement, given freely." note="Want to unpack a specific tension before 13:00?" discuss="Help me reflect on Gene Key 22 (Dishonour -> Graciousness -> Grace) ahead of today's meetings."
+`;
+
 const ADAPTIVE_FIXTURE_CARDS: HomeFeedEntry[] = [
   fixtureEntry(
-    "gk-key-22",
+    "gk-key-22-carousel",
     "curator",
     "Curator",
     "Gene Keys · Key 22 (Life's Work)",
     "",
-    18,
+    12,
     {
       priority: 3,
-      display: { topic: "gene-keys", slot: "reflection", windows: ["morning", "workday", "evening", "night"] },
+      dsl: GENE_KEYS_CAROUSEL_DSL,
+    },
+  ),
+  fixtureEntry(
+    "sleep-readiness",
+    "curator",
+    "Curator",
+    "Sleep & morning brief",
+    "",
+    25,
+    {
+      priority: 3,
+      display: { topic: "health", slot: "health", windows: ["morning", "workday", "evening", "night"] },
       blocks: [
         {
-          type: "excerpt",
-          source: "Gene Keys · Key 22 (Life's Work)",
-          spectrum: { shadow: "Dishonour", gift: "Graciousness", siddhi: "Grace" },
-          heading: "Gene Keys · Key 22 (Life’s Work)",
-          quote:
-            "You carry the capacity to offer something genuinely valuable to the world. When that gift is withheld or diminished, you feel small, invisible, or as though your presence does not matter. The path forward is to offer what is yours to give, without keeping score, and to trust that the exchange will be fair.",
-          relevance:
-            "Three client calls today all ask for the same thing: your judgement, given freely. You do not owe any of them more than honest work.",
-          expandableBody:
-            "Graciousness is not politeness; it is the willingness to meet emotional friction without closing down. In Key 22, every tense room is an invitation to stay open and let clarity arrive on its own timing.",
-          chatPrompt: "Let's reflect on Gene Key 22 (Dishonour → Graciousness → Grace) in light of today's meetings.",
+          type: "metrics",
+          title: "Sleep & morning brief",
+          summary:
+            "Restorative deep sleep rose 18% overnight with a steady resting baseline. You have clean headroom for today's three client calls.",
+          image: {
+            url: "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/3.jpg",
+            alt: "Calm sunrise over misty hills with pale gold and soft lavender light",
+            caption: "Morning Brief · Recovery Good",
+          },
+          items: [
+            { label: "Sleep", value: "7h 42m", delta: "+34m vs 7d", tone: "good", sparkline: [6.4, 7.2, 6.7, 7.6, 6.9, 7.5, 6.6, 7.8, 7.1, 7.7] },
+            { label: "HRV", value: "68 ms", sparkline: [52, 61, 69, 68, 60, 64, 68] },
+            { label: "Readiness", value: "86", tone: "good", sparkline: [74, 78, 76, 82, 84, 85, 86] },
+          ],
+        },
+      ],
+    },
+  ),
+  fixtureEntry(
+    "evening-meditation",
+    "curator",
+    "Curator",
+    "Evening wind-down & meditation",
+    "",
+    35,
+    {
+      priority: 4,
+      display: { topic: "meditation", slot: "meditation", windows: ["morning", "workday", "evening", "night"] },
+      blocks: [
+        {
+          type: "timer",
+          id: "winddown-10m",
+          label: "Evening wind-down & meditation",
+          durationSec: 600,
+          presetsSec: [300, 600, 900],
+          style: "meditation",
+          chime: true,
+          logCompletion: true,
+          image: {
+            url: "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/4.jpg",
+            alt: "Serene twilight photograph of still indigo water reflecting a soft violet dusk sky",
+          },
         },
       ],
     },
@@ -85,14 +144,14 @@ const ADAPTIVE_FIXTURE_CARDS: HomeFeedEntry[] = [
     "Curator",
     "Today's meetings",
     "",
-    25,
+    45,
     {
       priority: 2,
-      display: { topic: "meetings", slot: "meetings", windows: ["morning", "workday", "evening", "night"] },
+      display: { topic: "meetings", slot: "meetings", windows: ["morning"] },
       blocks: [
         {
           type: "schedule",
-          title: "Today’s meetings",
+          title: "Today's meetings",
           items: [
             { start: "11:30", title: "Deep Dive · Morning", meta: "Daily · 30m · Meet", status: "past" },
             { start: "13:00", title: "Acme Contract Review", meta: "Calendar · 45m · Meet", joinUrl: "https://meet.google.com/acme-review", status: "next" },
@@ -104,40 +163,15 @@ const ADAPTIVE_FIXTURE_CARDS: HomeFeedEntry[] = [
     },
   ),
   fixtureEntry(
-    "sleep-readiness",
-    "curator",
-    "Curator",
-    "Sleep & readiness",
-    "",
-    32,
-    {
-      priority: 3,
-      display: { topic: "health", slot: "health", windows: ["morning", "workday", "evening", "night"] },
-      blocks: [
-        {
-          type: "metrics",
-          title: "Sleep & readiness",
-          items: [
-            { label: "Sleep", value: "7h 42m", delta: "+34m vs 7d", tone: "good", sparkline: [6.4, 7.2, 6.7, 7.6, 6.9, 7.5, 6.6, 7.8, 7.1, 7.7] },
-            { label: "Resting HR", value: "54 bpm", sparkline: [56, 56, 54, 57, 55, 53, 55, 54] },
-            { label: "HRV", value: "68 ms", sparkline: [52, 61, 69, 68, 60, 64, 68] },
-            { label: "Readiness", value: "86", tone: "good" },
-            { label: "Recovery", value: "Good", tone: "good" },
-          ],
-        },
-      ],
-    },
-  ),
-  fixtureEntry(
     "overnight-digest",
     "curator",
     "Curator",
     "Overnight from your agents",
     "",
-    40,
+    55,
     {
       priority: 3,
-      display: { topic: "overnight", slot: "overnight", windows: ["morning", "workday", "evening", "night"] },
+      display: { topic: "overnight", slot: "overnight", windows: ["morning"] },
       blocks: [
         {
           type: "digest",
@@ -153,56 +187,13 @@ const ADAPTIVE_FIXTURE_CARDS: HomeFeedEntry[] = [
     },
   ),
   fixtureEntry(
-    "evening-meditation",
-    "curator",
-    "Curator",
-    "Evening wind-down & meditation",
-    "",
-    50,
-    {
-      priority: 4,
-      display: { topic: "meditation", slot: "meditation", windows: ["morning", "workday", "evening", "night"] },
-      blocks: [
-        {
-          type: "timer",
-          id: "winddown-10m",
-          label: "Evening wind-down & meditation",
-          durationSec: 600,
-          presetsSec: [300, 600, 900, 1200, 1800],
-          style: "meditation",
-          chime: true,
-          logCompletion: true,
-        },
-      ],
-    },
-  ),
-  // Cards held in "Later today" via window mismatch (always held no matter what clock says)
-  fixtureEntry(
-    "later-metrics",
-    "holden",
-    "Holden",
-    "Weekly product metrics brief",
-    "Full conversion funnel and retention table for this week.",
-    65,
-    { priority: 4, display: { topic: "finances", windows: ["night"] } },
-  ),
-  fixtureEntry(
     "later-reading",
     "curator",
     "Curator",
     "Reading queue · 2 essays saved",
     "Long-form essays held until evening wind-down.",
     75,
-    { priority: 5, display: { topic: "reading", windows: ["night"] } },
-  ),
-  fixtureEntry(
-    "later-tomorrow",
-    "curator",
-    "Curator",
-    "Tomorrow's calendar prep",
-    "Pre-reads and open threads for tomorrow's schedule.",
-    85,
-    { priority: 4, display: { topic: "prep", windows: ["night"] } },
+    { priority: 5, display: { topic: "reading", windows: ["workday"] } },
   ),
 ];
 
