@@ -185,6 +185,9 @@ and the three Courier stores (`courier-grants/`, `courier-peers/` with the SDK's
 `courier-intake/`). The gateway answers `{ "outcome": "gone" }` or 503 `{ "outcome": "failed" }`; neither names the
 owner.
 
+A meeting read waiting on the backend, or a secret call reading its value, when the erase runs ends with a fixed
+refusal: it adds no mark, makes no call and writes no sealed file back.
+
 What an erase leaves, on purpose or because it cannot be attributed:
 
 - The gateway's day totals across all bots in `budget.json` (one anonymous cap; lowering it would hand an erased
