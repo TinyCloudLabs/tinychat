@@ -29,7 +29,9 @@ import { HistoryTimeline, historyFromEntry } from "./HistoryTimeline";
 import { FeedMap } from "./FeedMap";
 import { STREAM_COVER_PX, STREAM_HEADING_CLASS, STREAM_ROOM_CLASS, STREAM_STICKY_TOP, type StreamSection } from "./feedStream";
 import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
-import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_OPTIONS, feedSortLabel, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
+import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
+import { activeTimeWindow, adaptiveFeedEnabled, evaluateAdaptiveFeed, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, TuneFeedSheet, type FeedCompilerComplete, type FeedPolicyV1, type LaterTodayItem } from "./adaptive";
+import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
 import { FloatingHeader } from "./FloatingHeader";
@@ -209,7 +211,7 @@ function hasBlockingOverlay(): boolean {
 }
 
 /** The card's facts and history, in Details. */
-function CardFacts({ entry, reference, cardId, priority }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number }) {
+function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string }) {
   const agent = entry.state.card.payload?.agent;
   const job = agent && typeof agent === "object" && typeof (agent as Record<string, unknown>).job === "string" ? (agent as Record<string, string>).job : undefined;
   const rows: [string, ReactNode][] = [
@@ -222,6 +224,7 @@ function CardFacts({ entry, reference, cardId, priority }: { entry: HomeFeedEntr
     ...(cardId ? [["Card ID", <code className="block truncate select-all text-xs">{cardId}</code>] as [string, ReactNode]] : []),
     // P0 and P1 show on the card itself; every level shows here.
     ...(priority !== undefined ? [["Priority", `P${priority}`] as [string, ReactNode]] : []),
+    ...(rankReason ? [["Feed placement", rankReason] as [string, ReactNode]] : []),
   ];
   return <>
     <dl>{rows.map(([term, value]) => <div key={term} className="flex items-baseline justify-between gap-4 border-t border-border py-2 first:border-t-0 first:pt-0"><dt className="shrink-0 text-muted-foreground">{term}</dt><dd className="min-w-0 text-right">{value}</dd></div>)}</dl>
@@ -243,8 +246,8 @@ interface FootActions {
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, stale = false, expired = false, onRefused, onSaved, foot }: {
-  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number;
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, rankReason, stale = false, expired = false, onRefused, onSaved, foot }: {
+  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string;
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
    * unmounts) keeps what was typed, and a new source (another owner) starts empty.
@@ -395,7 +398,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
         {!locked && (foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={footActionClass}>{laterWord}</button>))}
       </>}
       secondary={!locked && info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={footActionClass}>Comment</button> : undefined}>
-      <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} />
+      <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} />
     </CardDetails></div>
     {!locked && later && <section aria-label={laterWord} className="space-y-2 rounded-xl border border-border p-3 text-sm"><p className="font-medium">{info ? "Show me again" : "Ask me again"}</p>
       <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" onClick={() => { setLater(false); foot.onLater(preset.until); }} className={actionClass}>{preset.label}</button>)}</div>
@@ -416,13 +419,25 @@ function updateSnapshotEntry(snapshot: HomeFeedSnapshot | null, key: string, upd
 
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
+export interface AdaptiveFeedConfig {
+  enabled?: boolean;
+  policy?: FeedPolicyV1 | null;
+  promptText?: string;
+  connectedSources?: readonly string[];
+  complete?: FeedCompilerComplete;
+  defaultSort?: FeedSortBy;
+  onSavePolicy?: (policy: FeedPolicyV1, promptText: string) => Promise<void> | void;
+  onClearPolicy?: () => Promise<void> | void;
+  onDiscussWithMain?: (prompt: string) => void;
+}
+
 /**
  * `finishSetup`: the consolidated registry status banner slot (and any failed-recording notice), under the heading;
  * renders at most one registry banner when its gate says so.
  * `ask`: the tiny bots ask box, shown under the heading when the account has it. `linked`: the card the address names
  * (/chat/feed/<card id>), opened once the feed has loaded, or a note when the feed holds no such card.
  */
-export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: HomeFeedSource; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode }) {
+export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: { source: HomeFeedSource; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig }) {
   useEffect(() => {
     void LazyAgentView.preload().catch(() => {});
     void LazyFilterPanel.preload().catch(() => {});
@@ -442,8 +457,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const [snoozedOnly, setSnoozedOnly] = useState(false);
   const [expiredOnly, setExpiredOnly] = useState(false);
   const [priorityMax, setPriorityMax] = useState("");
-  const [sortBy, setSortByState] = useState<FeedSortBy>(readFeedSort);
+  const adaptiveOn = adaptive?.enabled ?? adaptiveFeedEnabled();
+  const [localAdaptivePolicy, setLocalAdaptivePolicy] = useState<FeedPolicyV1 | null>(adaptive?.policy ?? null);
+  const [localAdaptivePrompt, setLocalAdaptivePrompt] = useState(adaptive?.promptText ?? "");
+  useEffect(() => { if (adaptive?.policy !== undefined) setLocalAdaptivePolicy(adaptive.policy); }, [adaptive?.policy]);
+  useEffect(() => { if (adaptive?.promptText !== undefined) setLocalAdaptivePrompt(adaptive.promptText); }, [adaptive?.promptText]);
+  const activePolicy = adaptive?.policy !== undefined ? adaptive.policy : localAdaptivePolicy;
+  const activePrompt = adaptive?.promptText !== undefined ? adaptive.promptText : localAdaptivePrompt;
+  const [tuneOpen, setTuneOpen] = useState(false);
+  const [revealedLater, setRevealedLater] = useState<ReadonlySet<string>>(() => new Set());
+  const [sortBy, setSortByState] = useState<FeedSortBy>(() => adaptive?.defaultSort ?? readFeedSort());
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
+  const sortOptions = useMemo(() => feedSortOptions(adaptiveOn && !!activePolicy), [adaptiveOn, activePolicy]);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [active, setActive] = useState<HomeFeedEntry | null>(null);
@@ -927,14 +952,56 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     if (sortBy === "priority") return needing(a) && needing(b) ? compareNeeds(a, b) : compare(a, b);
     return compareCreatedDesc(a, b);
   };
-  const matching = entries.filter((entry) => {
+  const rawMatching = entries.filter((entry) => {
     if (!visible(entry) || pendingKeys.has(keyOf(entry))) return false;
     if (expiredOnly) return expired(entry);
     // A snoozed card is out of every view until its time comes, except the Filter's "Snoozed" list.
     if (snoozedOnly) return snoozedNow(entry, clock) && !expired(entry);
     // Dropped, acknowledged, expired, or closed by its agent: out of the default live stream (unless carrying an unsent held answer).
     return !(snoozedNow(entry, clock) || (expired(entry) && !heldUnsent(entry)) || closureOf(entry) || agentClosed(entry));
-  }).sort(compareMatching);
+  });
+  const adaptiveEvaluation = useMemo(() => {
+    if (!adaptiveOn || !activePolicy || sortBy !== "adaptive" || snoozedOnly || expiredOnly) return null;
+    const inputs = rawMatching.map((entry) => {
+      const timing = timingOf(entry);
+      const record = contextFor(entry)?.record as { severity?: "sev1" | "sev2" | "sev3" } | undefined;
+      return {
+        key: keyOf(entry),
+        sourceId: entry.source.sourceId,
+        kind: entry.state.card.kind,
+        createdAt: entry.state.card.createdAt,
+        urgency: entry.state.card.urgency,
+        ...(timing.priority !== undefined ? { priority: timing.priority } : {}),
+        ...(record?.severity ? { severity: record.severity } : {}),
+        needsResponse: attention(entry),
+        seen: !!entry.view.seenAt,
+        display: parseCardDisplay(entry.state.card.payload),
+        item: entry,
+      };
+    });
+    const result = evaluateAdaptiveFeed(inputs, activePolicy, clock);
+    if (revealedLater.size === 0) return result;
+    const promoted = result.laterToday.filter((r) => revealedLater.has(r.key));
+    if (promoted.length === 0) return result;
+    return {
+      ...result,
+      active: [...result.active, ...promoted],
+      laterToday: result.laterToday.filter((r) => !revealedLater.has(r.key)),
+    };
+  }, [adaptiveOn, activePolicy, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater]);
+  const adaptiveRankByKey = useMemo(() => {
+    const map = new Map<string, { index: number; reason: string }>();
+    if (!adaptiveEvaluation) return map;
+    adaptiveEvaluation.active.forEach((ranked, index) => map.set(ranked.key, { index, reason: ranked.reason }));
+    return map;
+  }, [adaptiveEvaluation]);
+  const matching = adaptiveEvaluation
+    ? adaptiveEvaluation.active.map((ranked) => ranked.item)
+    : [...rawMatching].sort(compareMatching);
+  const activeWindowDef = useMemo(
+    () => (adaptiveOn && activePolicy ? activeTimeWindow(activePolicy, clock) : null),
+    [adaptiveOn, activePolicy, clock],
+  );
   // History, the stream's last section: what is done, answered or snoozed, and is not already a row above, in Pending, or expired.
   const shownAbove = new Set([...matching.map(keyOf), ...pendingKeys]);
   const historyList = snoozedOnly || expiredOnly ? [] : deduplicatedAll.filter((entry) => visible(entry) && !shownAbove.has(keyOf(entry)) && !expired(entry) && inDone(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare);
@@ -1013,6 +1080,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     return sortBy === "priority" ? timing.priority ?? Number.POSITIVE_INFINITY : sortBy === "due" ? deadlineSortMs(timing.deadline) : deadlineSortMs(timing.expiresAt);
   }));
   const ordered = (list: Row[]) => {
+    if (adaptiveEvaluation && sortBy === "adaptive") {
+      const rankOf = (row: Row) => Math.min(...(row.kind === "card" ? [row.item] : row.items).map((entry) => adaptiveRankByKey.get(keyOf(entry))?.index ?? Number.POSITIVE_INFINITY));
+      return [...list].sort((first, second) => rankOf(first) - rankOf(second));
+    }
     if (sortBy === "recent") return [...list].sort((first, second) => newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
     if (sortBy === "priority") return [...list].sort((first, second) => sortValue(first) - sortValue(second));
     return [...list].sort((first, second) => sortValue(first) - sortValue(second) || newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
@@ -1431,10 +1502,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const wake = !isExpired && snoozedNow(entry, clock) ? <button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button> : undefined;
     const status = statusOf(entry, author.name);
     const options = retained || isExpired || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
+    const hasSelfTitledBlock = adaptiveOn && !entry.state.card.body.trim() && parseAdaptiveBlocks(entry.state.card.payload).some((b) =>
+      (b.type === "timer" && !!b.label) || (b.type === "excerpt" && !!b.heading) || ((b.type === "metrics" || b.type === "schedule" || b.type === "digest") && !!b.title),
+    );
+    const renderedCard = cardView(entry, context);
+    const displayCard = hasSelfTitledBlock ? { ...renderedCard, title: undefined } : renderedCard;
     // Any touch or focus inside an open card engages it, in every view: a card being answered stays bound to its exact
     // issuance (retained in place when a changed revision arrives mid-countdown, so the countdown is refused, never
     // written to the old identity).
-    return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={cardView(entry, context)} sample={false} readBody={source.readBody} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
+    return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={displayCard} sample={false} readBody={source.readBody} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
       {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
       {...(post ? { post } : {})}
       {...(options > 0 ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
@@ -1452,6 +1528,36 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {/* The agent's one-page brief, read in the app beside the decision. */}
       {brief && <BriefButton brief={brief} className="mt-3" />}
       <ReportLink entry={entry} />
+      {adaptiveOn && (
+        <AdaptiveBlocks
+          payload={entry.state.card.payload}
+          cardKey={key}
+          nowMs={clock}
+          trusted={!courierMessage(entry.source, entry.state.card.payload)}
+          onLogSession={source.sendMessage ? async (event: TimerLogEvent) => {
+            const card = entry.state.card;
+            const saved = await source.sendMessage!(
+              entry,
+              {
+                responseId: crypto.randomUUID(),
+                cardId: card.cardId,
+                revision: card.revision,
+                issuanceId: card.issuanceId,
+                kind: "message",
+                text: `Completed ${event.label} (${Math.max(1, Math.round(event.elapsedSec / 60))}m)`,
+                createdAt: event.completedAt,
+              },
+              { type: "feed.block_event", version: 1, data: { blockType: "timer", ...event } },
+            );
+            onSaved(entry, saved);
+          } : undefined}
+          onDiscussWithMain={adaptive?.onDiscussWithMain}
+          onOpenCardRef={(ref) => {
+            const target = all.find((c) => c.source.sourceId === ref.sourceId && c.state.card.cardId === ref.cardId);
+            if (target) openFromAgent(target);
+          }}
+        />
+      )}
       {context
         ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
           onRefused={onRefused} onSaved={onSaved} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
@@ -1460,10 +1566,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         : unsupported
           ? <><p role="status" className="mt-3.5 text-sm text-muted-foreground">Open Details to see this card's content, exactly as {author.name} sent it.</p>
             <div className="mt-3 border-t border-border pt-2"><CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source}>
-              <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} />
+              <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
             </CardDetails></div></>
           : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
-            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} reference={plainReference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})}
+            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} reference={plainReference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
@@ -1790,8 +1896,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           Filter. Scrolled, the row stays at the top over the cards; the title comes back on scroll up. */}
       <FloatingHeader scrollRef={mainRef} inert={!!pageEntry || !!liftedShown} className="-mx-3 mb-3 px-3 pb-2 pt-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
         <header ref={headerRef} className="scroll-mt-4">
-          <div className="flex min-w-0 items-center gap-2">
-            <h1 className="min-w-0 flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
+          <div className="flex min-w-0 items-baseline gap-2.5">
+            <h1 className="font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
+            {activeWindowDef && (
+              <span data-active-window="" className="tnum truncate text-[13px] leading-[18px] text-[var(--af-ink-meta)]">
+                {activeWindowDef.label} · {activeWindowDef.start}–{activeWindowDef.end}
+              </span>
+            )}
+            <span className="flex-1" />
             {!bare && pillAgents.length > 0 && <AgentsPill agents={pillAgents} unread={unreadReplies} open={agentPage !== null}
               onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setPanel(null); setAgentPage("list"); }} />}
             {!snapshot && !error && <span aria-hidden className="h-11 w-28 shrink-0 rounded-full bg-muted" />}
@@ -1820,9 +1932,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
             <SlidersHorizontalIcon aria-hidden className="size-5" /><span className="sr-only">Filter</span>
             {!!filtersOn && <span aria-hidden className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-foreground px-1 text-[11px] font-bold text-background ring-2 ring-background">{filtersOn}</span>}
           </button>
+          {adaptiveOn && (
+            <button
+              type="button"
+              onClick={() => { setPanel(null); setTuneOpen(true); }}
+              className="af-pill-btn af-pill-btn--tune h-11 shrink-0 px-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Tune feed
+            </button>
+          )}
           {panel === "sort" && <div id="home-feed-sort" role="menu" aria-label="Sort order"
             className="absolute right-12 top-full z-30 mt-2 w-48 rounded-2xl border border-border bg-card p-1.5 text-card-foreground shadow-[0_12px_32px_-12px_rgb(0_0_0/0.35)]">
-            {FEED_SORT_OPTIONS.map((option) => <button key={option.value} type="button" role="menuitemradio" aria-checked={sortBy === option.value}
+            {sortOptions.map((option) => <button key={option.value} type="button" role="menuitemradio" aria-checked={sortBy === option.value}
               onClick={() => { setSortBy(option.value); setPanel(null); sortButton.current?.focus(); }}
               className="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-sm font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <span>{option.label}</span>
@@ -1880,8 +2001,23 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : "Nothing needs you."}</p>
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
         </div>)}
-      {agentPage === null && (!!listed.length || !!pendingEntries.length) && <div className="mb-4 space-y-6">
+      {agentPage === null && (!!listed.length || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length) && <div className="mb-4 space-y-6">
         {sections.filter(([id]) => id !== "history").map(sectionNode)}
+        {adaptiveEvaluation && adaptiveEvaluation.laterToday.length > 0 && (
+          <LaterTodayDrawer
+            urgentOverride={activePolicy?.urgentOverride}
+            items={adaptiveEvaluation.laterToday.map((ranked): LaterTodayItem => ({
+              key: ranked.key,
+              title: postOf(ranked.item) ?? ranked.item.state.card.title,
+              author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
+              reason: ranked.reason,
+              onOpen: () => {
+                setRevealedLater((current) => new Set(current).add(ranked.key));
+                openCard(ranked.item);
+              },
+            }))}
+          />
+        )}
         {!!pendingEntries.length && <PendingCard items={pendingEntries.map((entry): PendingItem => {
           const record = contextFor(entry)?.record;
           const author = cardAuthor(entry, record).name;
@@ -1930,5 +2066,34 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
             catch { return false; }
           }} />} />;
     })()}
+    {adaptiveOn && (
+      <TuneFeedSheet
+        open={tuneOpen}
+        onOpenChange={setTuneOpen}
+        policy={activePolicy}
+        promptText={activePrompt}
+        nowMs={clock}
+        connectedSources={adaptive?.connectedSources ?? (agents.length > 0 ? ["feed-overnight"] : [])}
+        complete={adaptive?.complete}
+        onApply={async (nextPolicy, nextPrompt) => {
+          if (adaptive?.onSavePolicy) {
+            await adaptive.onSavePolicy(nextPolicy, nextPrompt);
+          } else {
+            setLocalAdaptivePolicy(nextPolicy);
+            setLocalAdaptivePrompt(nextPrompt);
+          }
+          setSortBy("adaptive");
+        }}
+        onReset={async () => {
+          if (adaptive?.onClearPolicy) {
+            await adaptive.onClearPolicy();
+          } else {
+            setLocalAdaptivePolicy(null);
+            setLocalAdaptivePrompt("");
+          }
+          setSortBy(DEFAULT_FEED_SORT);
+        }}
+      />
+    )}
   </main></MotionFeatures></PendingSendContext.Provider>;
 }

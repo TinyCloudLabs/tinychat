@@ -6,6 +6,7 @@ import type { FeedCard, FeedSource } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { briefOf } from "./brief";
 import { courierMessage, parseCardType } from "./feedData";
+import { parseAdaptiveBlocks, parseCardDisplay } from "./adaptive/parse";
 import { unshownFields, type Shape, type UnshownField } from "./unshown";
 import { sitrepRecordShape } from "./unshownSitrep";
 
@@ -30,6 +31,8 @@ function plainPayload(payload: Record<string, unknown>, publisher?: Publisher): 
   const brief = briefOf(payload);
   const page = payload.page as { image?: unknown; questions?: unknown } | undefined;
   const pageDrawn = typeof page?.image === "string" && Array.isArray(page.questions);
+  const hasDisplay = !!parseCardDisplay(payload);
+  const hasBlocks = parseAdaptiveBlocks(payload).length > 0;
   return {
     summary: true, priority: true, render: true, deadline: true, expiresAt: true, url: true, image: true, body: true, project: true,
     agent: { kind: true, model: true, runsOn: true, job: true },
@@ -39,6 +42,8 @@ function plainPayload(payload: Record<string, unknown>, publisher?: Publisher): 
     source: { label: true, url: true, ref: true },
     report: { label: true, url: true },
     ...(pageDrawn ? { page: PAGE } : {}),
+    ...(hasDisplay ? { display: true } : {}),
+    ...(hasBlocks ? { blocks: true } : {}),
     replies: { "[]": { text: true, at: true, replyTo: true } },
     ...drawnMarks(payload, publisher),
   };

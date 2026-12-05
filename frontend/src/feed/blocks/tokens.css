@@ -1,0 +1,200 @@
+/* Adaptive Feed & Card Block visual tokens — derived 1:1 from the Juice design direction,
+   with calibrated dark-mode tokens so light mode matches Juice verbatim and dark mode stays calm. */
+:root {
+  --af-bg-surface: #f8f8fa;
+  --af-bg-surface-hover: #ececef;
+  --af-bg-reflection: #2d2b66;
+  --af-bg-art-well: #252355;
+  --af-bg-avatar: #e8e8ec;
+  --af-ink-primary: #1d1d1f;
+  --af-ink-timer: #222222;
+  --af-ink-drawer: #333333;
+  --af-ink-chip: #444444;
+  --af-ink-meta: #96969b;
+  --af-ink-time: #888888;
+  --af-ink-join: #aaaaaa;
+  --af-ink-timer-btn: #929296;
+  --af-ink-drawer-note: #999999;
+  --af-ink-reflection-title: #f5f5ff;
+  --af-ink-reflection-body: #9c99bd;
+  --af-border-chip: #dddddd;
+  --af-border-subtle: #ececef;
+  --af-track: #e6e6eb;
+  --af-accent: #4a4de7;
+  --af-accent-border: #4a4de8;
+  --af-accent-soft: rgba(74, 77, 231, 0.1);
+  --af-status-ok-ink: #54ab82;
+  --af-status-ok-bg: #e9f8f0;
+  --af-status-warn-ink: #b58a43;
+  --af-status-warn-bg: #faf0df;
+  --af-stroke-muted: #bfc0c8;
+  --af-stroke-sparkline: #bfc0c9;
+  --af-tune-bg: #1d1d1f;
+  --af-tune-bg-hover: #333333;
+  --af-tune-ink: #ffffff;
+}
+
+.dark {
+  --af-bg-surface: #141418;
+  --af-bg-surface-hover: #1f1f26;
+  --af-bg-reflection: #262459;
+  --af-bg-art-well: #1d1b47;
+  --af-bg-avatar: #2e2c52;
+  --af-ink-primary: #f5f5f7;
+  --af-ink-timer: #f5f5f7;
+  --af-ink-drawer: #ededf0;
+  --af-ink-chip: #c7c7cf;
+  --af-ink-meta: #9898a3;
+  --af-ink-time: #a1a1aa;
+  --af-ink-join: #9898a3;
+  --af-ink-timer-btn: #52525b;
+  --af-ink-drawer-note: #8e8e98;
+  --af-ink-reflection-title: #f5f5ff;
+  --af-ink-reflection-body: #b0add4;
+  --af-border-chip: #32323c;
+  --af-border-subtle: #23232c;
+  --af-track: #262630;
+  --af-accent: #6c6ff2;
+  --af-accent-border: #6c6ff2;
+  --af-accent-soft: rgba(108, 111, 242, 0.18);
+  --af-status-ok-ink: #64c496;
+  --af-status-ok-bg: rgba(84, 171, 130, 0.16);
+  --af-status-warn-ink: #dbb064;
+  --af-status-warn-bg: rgba(181, 138, 67, 0.18);
+  --af-stroke-muted: #5b5c68;
+  --af-stroke-sparkline: #6b6c7a;
+  --af-tune-bg: #f5f5f7;
+  --af-tune-bg-hover: #e2e2e7;
+  --af-tune-ink: #1d1d1f;
+}
+
+.af-block-surface {
+  background: var(--af-bg-surface);
+  border-radius: 24px;
+  padding: 24px;
+  color: var(--af-ink-primary);
+}
+
+@media (min-width: 560px) {
+  .af-block-surface {
+    border-radius: 28px;
+    padding: 32px;
+  }
+}
+
+.af-block-heading {
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 500;
+  letter-spacing: -0.6px;
+  color: var(--af-ink-primary);
+}
+
+@media (min-width: 560px) {
+  .af-block-heading {
+    font-size: 32px;
+    line-height: 38px;
+    letter-spacing: -0.85px;
+  }
+}
+
+.af-block-meta {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--af-ink-meta);
+}
+
+.af-status-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 16px;
+  white-space: nowrap;
+}
+
+.af-status-pill--ok {
+  color: var(--af-status-ok-ink);
+  background: var(--af-status-ok-bg);
+}
+
+.af-status-pill--warn {
+  color: var(--af-status-warn-ink);
+  background: var(--af-status-warn-bg);
+}
+
+.af-status-pill--accent {
+  color: var(--af-accent);
+  background: var(--af-accent-soft);
+}
+
+.af-chip {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 24px;
+  border: 1px solid var(--af-border-chip);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--af-ink-chip);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 150ms ease, background-color 200ms ease, color 200ms ease;
+}
+
+.af-chip:hover {
+  border-color: var(--af-ink-timer-btn);
+}
+
+.af-chip[aria-pressed="true"],
+.af-chip.is-active {
+  background: var(--af-accent);
+  border-color: var(--af-accent-border);
+  color: #ffffff;
+}
+
+.af-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.af-pill-btn--tune {
+  background: var(--af-tune-bg);
+  color: var(--af-tune-ink);
+}
+
+.af-pill-btn--tune:hover {
+  background: var(--af-tune-bg-hover);
+}
+
+.af-pill-btn--quiet {
+  color: var(--af-ink-meta);
+  background: transparent;
+}
+
+.af-pill-btn--quiet:hover {
+  background: var(--af-bg-surface-hover);
+  color: var(--af-ink-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .af-no-motion {
+    animation: none !important;
+    transition: none !important;
+  }
+}

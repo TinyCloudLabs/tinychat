@@ -1,9 +1,13 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
-import { HomeFeedEntries } from "./HomeFeedEntries";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { adaptiveFeedEnabled, syncFeedPolicy, useFeedPolicy } from "./adaptive";
+import { botPath } from "@/bots/botPath";
+import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
 import { RegistryStatusBanner } from "./RegistryStatusBanner";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
@@ -360,17 +364,41 @@ function SampleFeedEntries({ realEntries }: { realEntries: unknown }): JSX.Eleme
   </main>;
 }
 
-export function FeedViewEntries({ realEntries, source, ask, linked, finishSetup }: { realEntries: unknown; source?: HomeFeedSource; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode }): JSX.Element {
+export function FeedViewEntries({ realEntries, source, ask, linked, finishSetup, adaptive }: { realEntries: unknown; source?: HomeFeedSource; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig }): JSX.Element {
   // One sheet for every link in the Feed, its cards, briefs and pages included.
   return <>
-    {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} /> : <SampleFeedEntries realEntries={realEntries} />}
+    {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} adaptive={adaptive} /> : <SampleFeedEntries realEntries={realEntries} />}
     <LinkSheetHost />
   </>;
 }
 
-export function FeedView({ tcw, onReconnect, calendar }: { tcw: TinyCloudWeb | null; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
+function RouterFeedView(props: ComponentProps<typeof FeedView>) {
+  const navigate = useNavigate();
+  const discussWithMain = useCallback((prompt: string) => {
+    const account = props.tcw?.did;
+    if (!account) return;
+    const bridge = mainBotBridgeStore.snapshot();
+    if (bridge && bridge.account.toLowerCase() === account.toLowerCase()) {
+      bridge.sendMain(prompt);
+    } else {
+      setPendingMainDraft(account, "");
+      enqueueMainSend(account, prompt);
+    }
+    void navigate(botPath("main"));
+  }, [props.tcw?.did, navigate]);
+  return <FeedViewInner {...props} discussWithMain={discussWithMain} />;
+}
+
+export function FeedView(props: { tcw: TinyCloudWeb | null; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
+  const inRouter = useInRouterContext();
+  return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
+}
+
+function FeedViewInner({ tcw, onReconnect, calendar, discussWithMain }: { tcw: TinyCloudWeb | null; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw]);
   const linked = useFeedCardLink();
+  const adaptiveOn = adaptiveFeedEnabled();
+  const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
   // Agents connected since the last run get the owner's card.md the first time the Feed sees them, and a copy that
   // differs from it is rewritten: on open, and on a change at most every five minutes, behind the Feed's own reads.
   useEffect(() => {
@@ -380,11 +408,24 @@ export function FeedView({ tcw, onReconnect, calendar }: { tcw: TinyCloudWeb | n
       if (Date.now() - last < CARD_MD_SYNC_MS) return;
       last = Date.now();
       void inBackground(async () => syncCardMd(tcw)).catch((error: unknown) => console.error("Giving agents card.md failed", error));
+      if (adaptiveOn) {
+        void inBackground(async () => syncFeedPolicy(tcw)).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
+      }
     };
     sync();
     return source.subscribe(sync);
-  }, [tcw, source]);
+  }, [tcw, source, adaptiveOn]);
+  const adaptiveConfig: AdaptiveFeedConfig | undefined = adaptiveOn
+    ? {
+        enabled: true,
+        policy: feedPolicy.stored?.policy ?? null,
+        promptText: feedPolicy.stored?.promptText ?? "",
+        onSavePolicy: async (nextPolicy, nextPrompt) => { await feedPolicy.save(nextPolicy, nextPrompt); },
+        onClearPolicy: async () => { await feedPolicy.clear(); },
+        onDiscussWithMain: discussWithMain,
+      }
+    : undefined;
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} linked={linked} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<RegistryStatusBanner tcw={tcw} /></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<RegistryStatusBanner tcw={tcw} /></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }
