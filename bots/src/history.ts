@@ -82,6 +82,7 @@ export function saveHistoryRevocation(layout: BotLayout, permission: HistoryPerm
 
 export function removeHistoryRevocation(layout: BotLayout): void {
   rmSync(revocationPath(layout), { force: true });
+  rmSync(revocationPath(layout) + ".new", { force: true });
 }
 
 function saveHistoryFile(path: string, value: object): void {
