@@ -51,6 +51,25 @@ export function clearTranscriptConsentStatus(address: string | null): void {
   if (address && consentAddress !== address.toLowerCase()) return;
   consentAddress = null;
   publish("unknown");
+  setTranscriptDeliveryStalled(false);
+}
+
+/**
+ * The server cannot save Notetaker transcripts to the owner's space because the grant is gone and this session
+ * cannot mint another (its authority has ended, or the backend refused it). Only a new sign-in clears it, so the
+ * Meetings list says so instead of leaving a console warning as the only trace.
+ */
+let stalled = false;
+const stalledListeners = new Set<() => void>();
+export function transcriptDeliveryStalled(): boolean { return stalled; }
+export function subscribeTranscriptDeliveryStalled(listener: () => void): () => void {
+  stalledListeners.add(listener);
+  return () => { stalledListeners.delete(listener); };
+}
+export function setTranscriptDeliveryStalled(value: boolean): void {
+  if (stalled === value) return;
+  stalled = value;
+  for (const listener of stalledListeners) listener();
 }
 
 export function serverDeliveryActive(): boolean { return enabled; }

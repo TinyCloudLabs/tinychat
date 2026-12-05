@@ -130,7 +130,7 @@ export const PUBLIC_ERRORS = {
 
 export type PublicErrorCode = keyof typeof PUBLIC_ERRORS;
 
-export type PrivateCloudRoute = "capabilities" | "create" | "list" | "get" | "result" | "cancel" | "delete";
+export type PrivateCloudRoute = "capabilities" | "create" | "list" | "get" | "get_by_idempotency_key" | "result" | "cancel" | "delete";
 
 /**
  * The ONLY upstream error answers relayed as themselves: exact (HTTP status, code) pairs per route
@@ -161,6 +161,7 @@ export const UPSTREAM_ERROR_CONTRACT: Record<PrivateCloudRoute, readonly (readon
   ],
   list: [[503, "service_unavailable"]],
   get: JOB_READ_ERRORS,
+  get_by_idempotency_key: JOB_READ_ERRORS,
   result: [...JOB_READ_ERRORS, [410, "transcript_expired"]],
   cancel: JOB_READ_ERRORS,
   delete: JOB_READ_ERRORS,
@@ -230,6 +231,7 @@ export const RESPONSE_LIMITS: Record<PrivateCloudRoute, number> = {
   create: 64 * 1024,
   list: 256 * 1024,
   get: 64 * 1024,
+  get_by_idempotency_key: 64 * 1024,
   result: 4 * 1024 * 1024,
   cancel: 64 * 1024,
   delete: 64 * 1024,

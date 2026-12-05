@@ -1,5 +1,5 @@
 // Main proposing an action (`propose_action`) for its owner to approve on a card. The first kind is one message to
-// two or more of the owner's other bots. The gateway takes the box's call, checks it, gives it an id and binds it to
+// one or more of the owner's other bots. The gateway takes the box's call, checks it, gives it an id and binds it to
 // the owner, the bot, the kind, the recipients and the text; the supervisor collects it into `actions.json`, beside
 // the requests of `ask_owner` and outside anything a sandbox mounts. Only the owner's tap on the card approves it, and
 // the owner's tap names the binding of what the card showed. The supervisor then has the gateway spend the approval
@@ -14,12 +14,17 @@ import { normalizedQuestion, readAsksEnabled, utcDay } from "./asks";
 import { isRecord } from "./guards";
 import type { BotLayout } from "./layout";
 import { isBotKey, MAIN_KEY } from "./owner";
+import { SECRET_NAME, WRITE_METHODS, type WriteMethod } from "./secret-catalog";
+import { REQUEST_ID } from "./secret-store";
+import { plainWebText, untrusted } from "./web";
 
-export const ACTION_KINDS = ["message_bots"] as const;
+export const ACTION_KINDS = ["message_bots", "secret_call"] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
-export const MIN_TARGETS = 2;
+export const MIN_TARGETS = 1;
 export const MAX_TARGETS = 8;
 export const MAX_ACTION_TEXT = 2000;
+export const MAX_BODY_PREVIEW_CHARS = 500;
+export const MAX_SECRET_REPLY_CHARS = 8000;
 export const MAX_PENDING_ACTIONS = 3;
 export const MAX_ACTIONS_PER_DAY = 10;
 export const ACTION_EXPIRY_MS = 24 * 60 * 60_000;
@@ -39,18 +44,21 @@ export const ACTION_ERRORS = {
   final: "The owner already declined this, or it expired. Don't propose it again, reword it or send it bot by bot.",
   pending: "Too many open requests for now. Carry on without proposing.",
   daily: "You've made enough requests for today. Carry on without proposing.",
-  held: "Proposing a message to another bot is paused in this chat because it holds the owner’s private data. It stays paused until the owner starts a new chat.",
 } as const;
 
 const listKeys = (keys: readonly string[]): string => keys.length < 2 ? keys.join("") : `${keys.slice(0, -1).join(", ")} and ${keys.at(-1)}`;
 
-/** What the supervisor tells Main once a proposal is decided: fixed text around the recipients' keys. */
+/** What the supervisor tells Main once a proposal is decided: fixed text around the recipients' keys or secret call metadata. */
 export const ACTION_REPLIES = {
   sent: (delivered: readonly string[]) => `The owner approved your proposal. Your message was delivered to ${listKeys(delivered)}.`,
   partly: (delivered: readonly string[], failed: readonly string[]) =>
     `The owner approved your proposal. Your message was delivered to ${listKeys(delivered)}. It could not be delivered to ${listKeys(failed)}.`,
   notSent: "The owner approved your proposal, but it could not be sent. Nothing was delivered. Don't send it bot by bot.",
   declined: "The owner declined your proposal. Nothing was sent. Don't propose it again unless they bring it up.",
+  secretDeclined: (secretName: string, host: string) =>
+    `The owner declined your write call with ${secretName} to ${host}. Nothing was sent. Don't try it again unless they bring it up.`,
+  secretFailed: (secretName: string, host: string) =>
+    `The owner approved your write call with ${secretName} to ${host}, but the request could not be completed.`,
 } as const;
 
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}]/gu;
@@ -81,36 +89,128 @@ export function checkedTargets(input: unknown): string[] | undefined {
   return targets.length === input.length ? targets : undefined;
 }
 
+/** Bounded plain-text preview of a request body for the owner's confirmation card (never contains secret values). */
+export function bodyPreviewOf(body: string | undefined): string | undefined {
+  if (!body) return undefined;
+  const cleaned = body
+    // eslint-disable-next-line no-control-regex
+    .replace(/\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g, "\n")
+    .replace(/\t/g, " ")
+    .split("\n").map(line => line.replace(UNSAFE, "").replace(/ +$/, "")).join("\n")
+    .trim();
+  if (!cleaned) return undefined;
+  const chars = [...cleaned];
+  return chars.length <= MAX_BODY_PREVIEW_CHARS ? cleaned : `${chars.slice(0, MAX_BODY_PREVIEW_CHARS - 1).join("")}…`;
+}
+
+/** Frames an external HTTP response from an approved secret call: strips wrapper markers, bounds length, and wraps in untrusted(). */
+export function formatSecretCallReply(raw: string): string {
+  const plain = plainWebText(raw);
+  const chars = [...plain];
+  const bounded = chars.length <= MAX_SECRET_REPLY_CHARS
+    ? plain
+    : `${chars.slice(0, MAX_SECRET_REPLY_CHARS).join("")}\n[truncated]`;
+  return untrusted("service response", bounded);
+}
+
+/** Validated template for a mutating call_with_secret awaiting owner confirmation. Never holds a plaintext secret value. */
+export interface SecretCallPayload {
+  kind: "secret_call";
+  secretId: string;
+  secretName: string;
+  method: WriteMethod;
+  url: string;
+  host: string;
+  path: string;
+  headers: ReadonlyArray<readonly [string, string]>;
+  body?: string;
+}
+
+/** Summary fields shown on the owner's confirmation card (never raw headers or full body). */
+export interface SecretCallView {
+  secretName: string;
+  method: WriteMethod;
+  host: string;
+  path: string;
+  bodyPreview?: string;
+}
+
 /** What one proposal is, as the gateway binds it and the supervisor checks it again before sending. */
-export interface ActionPayload {
-  kind: ActionKind;
-  targets: readonly string[];
-  text: string;
+export type ActionPayload =
+  | { kind: "message_bots"; targets: readonly string[]; text: string }
+  | SecretCallPayload;
+
+function canonicalSecretHeaders(headers: ReadonlyArray<readonly [string, string]>): [string, string][] {
+  return [...headers]
+    .map(([name, value]): [string, string] => [name.toLowerCase(), value])
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+}
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
 }
 
 /**
- * The binding of an approval: the owner (the id of their Main), the bot, the kind, the recipients and the text. The
- * card's tap names it, the supervisor recomputes it from what it is about to send, and the gateway spends only it.
+ * The binding of an approval: the owner (the id of their Main), the bot, the kind, and the exact payload fields.
+ * For `secret_call`, binds (ownerId, botId, "secret_call", secretName, method, canonicalUrl, canonicalHeaders, bodyHash).
+ * The card's tap names it, the supervisor recomputes it from what it is about to send, and the gateway spends only it.
  */
 export function actionBinding(ownerId: string, botId: string, payload: ActionPayload): string {
+  if (payload.kind === "secret_call") {
+    return createHash("sha256").update(JSON.stringify([
+      "tinycloud-action/1",
+      ownerId,
+      botId,
+      "secret_call",
+      payload.secretId,
+      payload.secretName,
+      payload.method,
+      payload.url,
+      canonicalSecretHeaders(payload.headers),
+      payload.body === undefined ? null : sha256Hex(payload.body),
+    ])).digest("hex");
+  }
   return createHash("sha256").update(JSON.stringify(["tinycloud-action/1", ownerId, botId, payload.kind, [...payload.targets].sort(), payload.text])).digest("hex");
 }
 
 /** The same proposal, whatever its id or wording of case, punctuation and spacing: a declined or expired one is final. */
 export function actionHash(payload: ActionPayload): string {
+  if (payload.kind === "secret_call") {
+    return createHash("sha256").update(JSON.stringify([
+      "tinycloud-action-final/1",
+      "secret_call",
+      payload.secretId,
+      payload.secretName,
+      payload.method,
+      payload.url,
+      payload.body === undefined ? null : sha256Hex(payload.body),
+    ])).digest("hex");
+  }
   return createHash("sha256").update(JSON.stringify(["tinycloud-action-final/1", payload.kind, [...payload.targets].sort(), normalizedQuestion(payload.text)])).digest("hex");
 }
 
 /** A checked proposal as the gateway hands it over. */
-export interface NewAction extends ActionPayload {
+export type NewAction = ActionPayload & {
   id: string;
   binding: string;
   askedAt: number;
+  expiresAt?: number;
   outside: boolean;
-}
+};
 
 const ACTION_ID = /^[0-9a-f]{24}$/;
 const HASH = /^[0-9a-f]{64}$/;
+const SITE_HOST = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+
+function validSecretHeaders(value: unknown): [string, string][] | undefined {
+  if (!Array.isArray(value) || value.length > 32) return undefined;
+  const out: [string, string][] = [];
+  for (const entry of value) {
+    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || typeof entry[1] !== "string") return undefined;
+    out.push([entry[0], entry[1]]);
+  }
+  return out;
+}
 
 export function parseNewActions(input: unknown): NewAction[] | undefined {
   if (!isRecord(input) || !Array.isArray(input.actions) || input.actions.length > MAX_PENDING_ACTIONS) return undefined;
@@ -119,10 +219,53 @@ export function parseNewActions(input: unknown): NewAction[] | undefined {
     if (!isRecord(action) || typeof action.id !== "string" || !ACTION_ID.test(action.id) || typeof action.outside !== "boolean") return undefined;
     if (!ACTION_KINDS.some(kind => kind === action.kind) || typeof action.binding !== "string" || !HASH.test(action.binding)) return undefined;
     if (!Number.isSafeInteger(action.askedAt) || (action.askedAt as number) <= 0) return undefined;
+    if (action.kind === "secret_call") {
+      const headers = validSecretHeaders(action.headers);
+      if (typeof action.secretId !== "string" || !REQUEST_ID.test(action.secretId)
+        || typeof action.secretName !== "string" || !SECRET_NAME.test(action.secretName)
+        || typeof action.method !== "string" || !WRITE_METHODS.includes(action.method as WriteMethod)
+        || typeof action.url !== "string" || !action.url.startsWith("https://") || action.url.length > 2048
+        || typeof action.host !== "string" || !SITE_HOST.test(action.host)
+        || typeof action.path !== "string" || !action.path.startsWith("/") || action.path.length > 2048
+        || !headers
+        || (action.body !== undefined && (typeof action.body !== "string" || action.body.length > 1024 * 1024))) return undefined;
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(action.url);
+      } catch {
+        return undefined;
+      }
+      if (parsedUrl.protocol !== "https:" || parsedUrl.username !== "" || parsedUrl.password !== ""
+        || parsedUrl.href !== action.url
+        || parsedUrl.hostname.toLowerCase() !== action.host
+        || `${parsedUrl.pathname}${parsedUrl.search}` !== action.path) return undefined;
+      const askedAt = action.askedAt as number;
+      if (action.expiresAt !== undefined) {
+        if (typeof action.expiresAt !== "number" || !Number.isSafeInteger(action.expiresAt)
+          || action.expiresAt <= askedAt || action.expiresAt > askedAt + ACTION_EXPIRY_MS) return undefined;
+      }
+      actions.push({
+        id: action.id,
+        kind: "secret_call",
+        secretId: action.secretId,
+        secretName: action.secretName,
+        method: action.method as WriteMethod,
+        url: action.url,
+        host: action.host,
+        path: action.path,
+        headers,
+        ...(action.body !== undefined ? { body: action.body } : {}),
+        binding: action.binding,
+        askedAt,
+        ...(action.expiresAt !== undefined ? { expiresAt: action.expiresAt } : {}),
+        outside: action.outside,
+      });
+      continue;
+    }
     const targets = checkedTargets(action.targets);
     const text = plainMessage(action.text, MAX_ACTION_TEXT);
     if (!targets || text === undefined || text !== action.text) return undefined;
-    actions.push({ id: action.id, kind: action.kind as ActionKind, targets, text, binding: action.binding, askedAt: action.askedAt as number, outside: action.outside });
+    actions.push({ id: action.id, kind: "message_bots", targets, text, binding: action.binding, askedAt: action.askedAt as number, outside: action.outside });
   }
   return actions;
 }
@@ -161,6 +304,22 @@ export interface ActionOutcome {
   delivered: boolean;
 }
 
+interface StoredSecretCall {
+  secretId: string;
+  secretName: string;
+  method: WriteMethod;
+  host: string;
+  path: string;
+  /** Kept only while pending/sending; wiped immediately on resolve, decline, expiry, or cancel. */
+  url?: string;
+  headers?: [string, string][];
+  body?: string;
+  bodyPreview?: string;
+  /** Outcome recorded once executed; wiped once delivered to Main. */
+  ok?: boolean;
+  replyText?: string;
+}
+
 interface StoredAction {
   id: string;
   kind: ActionKind;
@@ -176,6 +335,8 @@ interface StoredAction {
   /** Kept only until the proposal is over. */
   text?: string;
   outcomes?: ActionOutcome[];
+  /** For secret_call proposals: template while pending/sending, metadata only once resolved. */
+  secretCall?: StoredSecretCall;
   /** Done or declined, and Main has not been told yet. */
   undelivered?: true;
 }
@@ -193,6 +354,10 @@ export interface ActionRequest {
   targets: string[];
   /** The message, while pending: shown as written and labelled as Main's. */
   text?: string;
+  /** For secret_call: exact method, host, path, secretName, and bounded body preview while pending. */
+  secretCall?: SecretCallView;
+  /** For secret_call once done: whether the request succeeded. */
+  secretOk?: boolean;
   /** While pending: what the owner's tap must name. */
   binding?: string;
   outcomes?: ActionOutcome[];
@@ -207,8 +372,8 @@ export interface ActionReply {
 
 export type ActionResult = { ok: true; request: ActionRequest } | { ok: false; error: "not_pending" | "invalid" };
 
-/** The owner's Send: also refused while the chat holds the owner's private data, before anything is marked sending. */
-export type ApproveResult = ActionResult | { ok: false; error: "held" };
+/** The owner's Send approves only the stored payload named by the card's binding. */
+export type ApproveResult = ActionResult;
 
 /** The owner's tap on Send: `{ decision: "approve", binding }`, and the recipients the backend admits for Main's turn. */
 export function parseApproveInput(input: unknown): { binding: string; keys: unknown } | undefined {
@@ -219,11 +384,28 @@ export function parseApproveInput(input: unknown): { binding: string; keys: unkn
 
 export const actionsFile = (layout: BotLayout): string => join(layout.dataDir, "actions.json");
 
+function wipeSecretCall(secretCall: StoredSecretCall | undefined): void {
+  if (!secretCall) return;
+  delete secretCall.url;
+  delete secretCall.headers;
+  delete secretCall.body;
+  delete secretCall.bodyPreview;
+}
+
 function validStored(value: unknown): value is StoredAction {
-  return isRecord(value) && typeof value.id === "string" && ACTION_ID.test(value.id) && ACTION_KINDS.some(kind => kind === value.kind)
-    && ACTION_STATES.some(state => state === value.state) && Number.isSafeInteger(value.askedAt) && Number.isSafeInteger(value.expiresAt)
-    && typeof value.outside === "boolean" && typeof value.binding === "string" && typeof value.hash === "string"
-    && Array.isArray(value.targets) && value.targets.every(key => typeof key === "string");
+  if (!isRecord(value) || typeof value.id !== "string" || !ACTION_ID.test(value.id) || !ACTION_KINDS.some(kind => kind === value.kind)
+    || !ACTION_STATES.some(state => state === value.state) || !Number.isSafeInteger(value.askedAt) || !Number.isSafeInteger(value.expiresAt)
+    || typeof value.outside !== "boolean" || typeof value.binding !== "string" || typeof value.hash !== "string"
+    || !Array.isArray(value.targets) || !value.targets.every(key => typeof key === "string")) return false;
+  if (value.kind === "secret_call") {
+    const sc = value.secretCall;
+    if (!isRecord(sc) || typeof sc.secretId !== "string" || !REQUEST_ID.test(sc.secretId)
+      || typeof sc.secretName !== "string" || !SECRET_NAME.test(sc.secretName)
+      || typeof sc.method !== "string" || !WRITE_METHODS.includes(sc.method as WriteMethod)
+      || typeof sc.host !== "string" || !SITE_HOST.test(sc.host)
+      || typeof sc.path !== "string" || !sc.path.startsWith("/")) return false;
+  }
+  return true;
 }
 
 /**
@@ -259,14 +441,17 @@ export class ActionStore {
         action.state = "expired";
         action.resolvedAt = action.expiresAt;
         delete action.text;
+        wipeSecretCall(action.secretCall);
         changed = true;
       }
       if (action.state === "sending" && (action.resolvedAt ?? 0) + SENDING_LIMIT_MS <= now) {
-        this.#finish(action, action.outcomes ?? []);
+        if (action.kind === "secret_call") this.#finishSecret(action, false, undefined);
+        else this.#finish(action, action.outcomes ?? []);
         changed = true;
       }
       if (action.undelivered && (action.resolvedAt ?? 0) + REPLY_KEEP_MS <= now) {
         delete action.undelivered;
+        if (action.secretCall) delete action.secretCall.replyText;
         changed = true;
       }
     }
@@ -288,6 +473,18 @@ export class ActionStore {
     action.outcomes = action.targets.map(key => ({ key, delivered: outcomes.some(outcome => outcome.key === key && outcome.delivered) }));
     action.undelivered = true;
     delete action.text;
+  }
+
+  /** Over for secret_call: wipes template headers/body/url immediately and frames external outcome for Main. */
+  #finishSecret(action: StoredAction, ok: boolean, replyText: string | undefined): void {
+    action.state = "done";
+    action.undelivered = true;
+    wipeSecretCall(action.secretCall);
+    if (action.secretCall) {
+      action.secretCall.ok = ok;
+      if (ok && replyText !== undefined) action.secretCall.replyText = formatSecretCallReply(replyText);
+      else delete action.secretCall.replyText;
+    }
   }
 
   #load(): StoredAction[] {
@@ -314,16 +511,49 @@ export class ActionStore {
     return this.#load().some(action => action.id === id);
   }
 
+  kindOf(id: string): ActionKind | undefined {
+    return this.#load().find(action => action.id === id)?.kind;
+  }
+
   /** Records proposals the gateway collected; one already held (same id) is not added twice. */
   ingest(incoming: NewAction[]): void {
     const actions = this.#load();
     let changed = false;
     for (const action of incoming) {
       if (actions.some(held => held.id === action.id)) continue;
-      actions.push({
-        id: action.id, kind: action.kind, state: "pending", askedAt: action.askedAt, expiresAt: action.askedAt + ACTION_EXPIRY_MS,
-        outside: action.outside, binding: action.binding, hash: actionHash(action), targets: [...action.targets], text: action.text,
-      });
+      if (action.kind === "secret_call") {
+        const preview = bodyPreviewOf(action.body);
+        const expiresAt = action.expiresAt !== undefined
+          ? Math.min(action.askedAt + ACTION_EXPIRY_MS, action.expiresAt)
+          : action.askedAt + ACTION_EXPIRY_MS;
+        actions.push({
+          id: action.id,
+          kind: "secret_call",
+          state: "pending",
+          askedAt: action.askedAt,
+          expiresAt,
+          outside: action.outside,
+          binding: action.binding,
+          hash: actionHash(action),
+          targets: [],
+          secretCall: {
+            secretId: action.secretId,
+            secretName: action.secretName,
+            method: action.method,
+            host: action.host,
+            path: action.path,
+            url: action.url,
+            headers: action.headers.map(([k, v]) => [k, v]),
+            ...(action.body !== undefined ? { body: action.body } : {}),
+            ...(preview !== undefined ? { bodyPreview: preview } : {}),
+          },
+        });
+      } else {
+        actions.push({
+          id: action.id, kind: action.kind, state: "pending", askedAt: action.askedAt, expiresAt: action.askedAt + ACTION_EXPIRY_MS,
+          outside: action.outside, binding: action.binding, hash: actionHash(action), targets: [...action.targets], text: action.text,
+        });
+      }
       changed = true;
     }
     if (changed) {
@@ -333,6 +563,30 @@ export class ActionStore {
   }
 
   #view(action: StoredAction): ActionRequest {
+    if (action.kind === "secret_call" && action.secretCall) {
+      const pending = action.state === "pending" && action.secretCall.url !== undefined;
+      return {
+        id: action.id,
+        kind: "action",
+        action: "secret_call",
+        state: action.state,
+        askedAt: new Date(action.askedAt).toISOString(),
+        expiresAt: new Date(action.expiresAt).toISOString(),
+        outside: action.outside,
+        ...(action.resolvedAt !== undefined ? { resolvedAt: new Date(action.resolvedAt).toISOString() } : {}),
+        targets: [],
+        secretCall: {
+          secretName: action.secretCall.secretName,
+          method: action.secretCall.method,
+          host: action.secretCall.host,
+          path: action.secretCall.path,
+          ...(pending && action.secretCall.bodyPreview !== undefined ? { bodyPreview: action.secretCall.bodyPreview } : {}),
+        },
+        ...(action.state === "done" && typeof action.secretCall.ok === "boolean" ? { secretOk: action.secretCall.ok } : {}),
+        ...(pending ? { binding: action.binding } : {}),
+        ...(action.undelivered ? { undelivered: true as const } : {}),
+      };
+    }
     const pending = action.state === "pending" && action.text !== undefined;
     return {
       id: action.id, kind: "action", action: action.kind, state: action.state,
@@ -354,7 +608,7 @@ export class ActionStore {
     return [...open, ...resolved].map(action => this.#view(action));
   }
 
-  /** The owner's Don't send: final, and Main is told. */
+  /** The owner's Don't send / Don't allow: final, wipes stored payload immediately, and Main is told. */
   decline(id: string): ActionResult {
     const actions = this.#load();
     const action = actions.find(held => held.id === id);
@@ -363,20 +617,39 @@ export class ActionStore {
     action.resolvedAt = this.#now();
     action.undelivered = true;
     delete action.text;
+    wipeSecretCall(action.secretCall);
     this.#save(actions);
     return { ok: true, request: this.#view(action) };
   }
 
   /**
-   * The owner's Send on a pending, unexpired proposal. `binding` is what the card showed; it must equal the stored one,
-   * and the stored one must still be the binding of the stored owner, bot, recipients and text. The proposal becomes
-   * `sending` here, so a second Send is refused; the payload to send is handed back with it.
+   * The owner's Send / Allow once on a pending, unexpired proposal. `binding` is what the card showed; it must equal
+   * the stored one, and the stored one must still be the binding of the stored payload. The proposal becomes `sending`
+   * here, so a second tap is refused; the payload to execute is handed back with it.
    */
   approve(id: string, binding: string, ownerId: string): { ok: true; request: ActionRequest; payload: ActionPayload } | { ok: false; error: "not_pending" | "invalid" } {
     const actions = this.#load();
     const action = actions.find(held => held.id === id);
-    if (!action || action.state !== "pending" || action.text === undefined) return { ok: false, error: "not_pending" };
-    const payload: ActionPayload = { kind: action.kind, targets: [...action.targets], text: action.text };
+    if (!action || action.state !== "pending") return { ok: false, error: "not_pending" };
+    let payload: ActionPayload;
+    if (action.kind === "secret_call") {
+      const sc = action.secretCall;
+      if (!sc || !sc.url || !sc.headers) return { ok: false, error: "not_pending" };
+      payload = {
+        kind: "secret_call",
+        secretId: sc.secretId,
+        secretName: sc.secretName,
+        method: sc.method,
+        url: sc.url,
+        host: sc.host,
+        path: sc.path,
+        headers: sc.headers.map(([k, v]) => [k, v] as const),
+        ...(sc.body !== undefined ? { body: sc.body } : {}),
+      };
+    } else {
+      if (action.text === undefined) return { ok: false, error: "not_pending" };
+      payload = { kind: "message_bots", targets: [...action.targets], text: action.text };
+    }
     if (binding !== action.binding || actionBinding(ownerId, this.#layout.botId, payload) !== action.binding) return { ok: false, error: "invalid" };
     action.state = "sending";
     action.resolvedAt = this.#now();
@@ -393,15 +666,30 @@ export class ActionStore {
     this.#save(actions);
   }
 
-  /** The owner turned requests off: pending proposals close without a message to Main. */
-  cancelPending(): number {
+  /** Secret call execution finished: wipes stored headers/body immediately and records redacted outcome. */
+  finishSecretCall(id: string, ok: boolean, replyText?: string): void {
+    const actions = this.#load();
+    const action = actions.find(held => held.id === id);
+    if (action?.state !== "sending" || action.kind !== "secret_call") return;
+    this.#finishSecret(action, ok, replyText);
+    this.#save(actions);
+  }
+
+  /**
+   * The owner turned asks off: pending `message_bots` proposals close without a message to Main.
+   * Pending `secret_call` write confirmations stay open because they guard an approved secret write rather than
+   * unsolicited questions.
+   */
+  cancelPending(includeSecretCalls = false): number {
     const actions = this.#load();
     let stopped = 0;
     for (const action of actions) {
       if (action.state !== "pending") continue;
+      if (!includeSecretCalls && action.kind === "secret_call") continue;
       action.state = "stopped";
       action.resolvedAt = this.#now();
       delete action.text;
+      wipeSecretCall(action.secretCall);
       stopped++;
     }
     if (stopped > 0) this.#save(actions);
@@ -412,6 +700,14 @@ export class ActionStore {
   reply(id: string): ActionReply | undefined {
     const action = this.#load().find(held => held.id === id);
     if (!action?.undelivered) return undefined;
+    if (action.kind === "secret_call" && action.secretCall) {
+      if (action.state === "declined") {
+        return { text: ACTION_REPLIES.secretDeclined(action.secretCall.secretName, action.secretCall.host), decision: "action_declined" };
+      }
+      if (action.state !== "done") return undefined;
+      const text = action.secretCall.replyText ?? ACTION_REPLIES.secretFailed(action.secretCall.secretName, action.secretCall.host);
+      return { text, decision: "action_approved" };
+    }
     if (action.state === "declined") return { text: ACTION_REPLIES.declined, decision: "action_declined" };
     if (action.state !== "done") return undefined;
     const delivered = (action.outcomes ?? []).filter(outcome => outcome.delivered).map(outcome => outcome.key);
@@ -425,6 +721,7 @@ export class ActionStore {
     const action = actions.find(held => held.id === id);
     if (!action?.undelivered) return;
     delete action.undelivered;
+    if (action.secretCall) delete action.secretCall.replyText;
     this.#save(actions);
   }
 
@@ -465,7 +762,10 @@ export function syncActions(layout: BotLayout, gateway: ActionsGateway, keys?: r
   return inOrder(layout.botId, async () => {
     const store = new ActionStore(layout, now);
     const collected = parseNewActions(await gateway.drain());
-    if (readAsksEnabled(layout) && collected?.length) store.ingest(collected);
+    const asksOn = readAsksEnabled(layout);
+    // Secret write confirmations are ingested regardless of asks.enabled; message_bots proposals follow asks.enabled.
+    const admitted = collected?.filter(action => action.kind === "secret_call" || asksOn);
+    if (admitted?.length) store.ingest(admitted);
     await gateway.push({ ...store.push(), ...(keys ? { keys: [...keys] } : {}) });
   });
 }

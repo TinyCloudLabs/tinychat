@@ -2919,3 +2919,76 @@ test('explainUnservedHost names the host and tells apart not attached, not bound
   assert.match(older, /^tinycloud\.chat serves b{40}, not a{40}: an older build/);
   assert.equal(explainUnservedHost('x', 'no commit', COMMIT), 'x serves a version.json without a commit: it is an older build or another project');
 });
+
+test('ios-signing.sh verify_entitlements accepts omitted or exact keychain-access-groups and fails closed otherwise', () => {
+  const scriptPath = join(repo, 'scripts/release/ios-signing.sh');
+  const team = 'ABCDE12345';
+  const appBundle = 'xyz.tinycloud.home';
+  const widgetBundle = 'xyz.tinycloud.home.widgets';
+  const associatedDomains = ['applinks:tinycloud.one', 'webcredentials:openkey.so'];
+
+  const verify = (bundle, isApp, entitlements) => spawnSync(
+    'bash',
+    ['-c', 'source "$1"; verify_entitlements "$2" "$3" "$4"', '_', scriptPath, bundle, isApp ? 'true' : 'false', typeof entitlements === 'string' ? entitlements : JSON.stringify(entitlements)],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, APPLE_TEAM_ID: team } },
+  );
+
+  const appWithoutKag = {
+    'application-identifier': `${team}.${appBundle}`,
+    'beta-reports-active': true,
+    'com.apple.developer.associated-domains': associatedDomains,
+    'com.apple.developer.team-identifier': team,
+    'get-task-allow': false,
+  };
+  const appWithKag = { ...appWithoutKag, 'keychain-access-groups': [`${team}.${appBundle}`] };
+
+  const widgetWithoutKag = {
+    'application-identifier': `${team}.${widgetBundle}`,
+    'beta-reports-active': true,
+    'com.apple.developer.team-identifier': team,
+    'get-task-allow': false,
+  };
+  const widgetWithKag = { ...widgetWithoutKag, 'keychain-access-groups': [`${team}.${widgetBundle}`] };
+
+  // Both App and ExoWidgets accept omitted and exact [$APPLE_TEAM_ID.$bundle] keychain-access-groups.
+  for (const [label, bundle, isApp, payload] of [
+    ['app without keychain-access-groups', appBundle, true, appWithoutKag],
+    ['app with exact keychain-access-groups', appBundle, true, appWithKag],
+    ['app with unsorted keys', appBundle, true, { 'get-task-allow': false, 'com.apple.developer.team-identifier': team, 'application-identifier': `${team}.${appBundle}`, 'beta-reports-active': true, 'com.apple.developer.associated-domains': associatedDomains }],
+    ['widget without keychain-access-groups', widgetBundle, false, widgetWithoutKag],
+    ['widget with exact keychain-access-groups', widgetBundle, false, widgetWithKag],
+  ]) {
+    const res = verify(bundle, isApp, payload);
+    assert.equal(res.status, 0, `${label}: ${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, new RegExp(`^${bundle.replaceAll('.', '\\.')}: entitlements \\{`), label);
+  }
+
+  // Every wildcard, foreign/empty keychain group, extra key, associated-domains drift, or get-task-allow=true fails closed.
+  for (const [label, bundle, isApp, payload] of [
+    ['app wildcard keychain group', appBundle, true, { ...appWithoutKag, 'keychain-access-groups': [`${team}.*`] }],
+    ['widget wildcard keychain group', widgetBundle, false, { ...widgetWithoutKag, 'keychain-access-groups': [`${team}.*`] }],
+    ['app foreign team keychain group', appBundle, true, { ...appWithoutKag, 'keychain-access-groups': [`OTHER99999.${appBundle}`] }],
+    ['app cross-bundle keychain group', appBundle, true, { ...appWithoutKag, 'keychain-access-groups': [`${team}.${widgetBundle}`] }],
+    ['widget cross-bundle keychain group', widgetBundle, false, { ...widgetWithoutKag, 'keychain-access-groups': [`${team}.${appBundle}`] }],
+    ['app multiple keychain groups', appBundle, true, { ...appWithoutKag, 'keychain-access-groups': [`${team}.${appBundle}`, `${team}.extra`] }],
+    ['app empty keychain groups', appBundle, true, { ...appWithoutKag, 'keychain-access-groups': [] }],
+    ['widget empty keychain groups', widgetBundle, false, { ...widgetWithoutKag, 'keychain-access-groups': [] }],
+    ['app unexpected extra entitlement', appBundle, true, { ...appWithoutKag, 'aps-environment': 'production' }],
+    ['widget unexpected extra entitlement', widgetBundle, false, { ...widgetWithoutKag, 'aps-environment': 'production' }],
+    ['app missing associated-domains', appBundle, true, { 'application-identifier': `${team}.${appBundle}`, 'beta-reports-active': true, 'com.apple.developer.team-identifier': team, 'get-task-allow': false }],
+    ['app extra associated-domain', appBundle, true, { ...appWithoutKag, 'com.apple.developer.associated-domains': [...associatedDomains, 'applinks:evil.example'] }],
+    ['app wildcard associated-domains', appBundle, true, { ...appWithoutKag, 'com.apple.developer.associated-domains': ['*'] }],
+    ['widget unexpected associated-domains', widgetBundle, false, { ...widgetWithoutKag, 'com.apple.developer.associated-domains': associatedDomains }],
+    ['app get-task-allow true', appBundle, true, { ...appWithoutKag, 'get-task-allow': true }],
+    ['widget get-task-allow true', widgetBundle, false, { ...widgetWithoutKag, 'get-task-allow': true }],
+  ]) {
+    const res = verify(bundle, isApp, payload);
+    assert.equal(res.status, 1, `${label}: expected failure`);
+    assert.match(res.stdout, /::error::.*expected either \{.*\} or \{.*"keychain-access-groups":\[/, label);
+  }
+
+  // Unreadable / non-JSON entitlements also fail closed.
+  const badJson = verify(appBundle, true, 'not-json');
+  assert.equal(badJson.status, 1);
+  assert.match(badJson.stdout, /::error::xyz\.tinycloud\.home's entitlements are unreadable/);
+});

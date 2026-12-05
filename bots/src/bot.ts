@@ -18,12 +18,13 @@ import { addressesIn } from "./web";
 import { readWebPolicy, type WebPolicy, writeWebPolicy } from "./web-policy";
 import { type AnswerInput, type AnswerResult, type AppOrigin, AskStore, type AskReply, type AskRequest, asksFile, cancelAsks, readAsksEnabled, type SecretLine, sweepAsks as sweepAskStores, writeAsksEnabled } from "./asks";
 import { type ReadArea, type ReadsSetting, readReads, writeReads } from "./reads";
-import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding } from "./actions";
+import { type AccessOffer } from "./access-offers";
+import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type SecretCallPayload } from "./actions";
 
-/** Where a message the app sends Main comes from: a decided question or secret request, or a decided proposal. */
-export type AppSource = { app: AppOrigin["app"] | ActionReply["decision"]; secret?: SecretLine };
+/** Where a message the app sends Main comes from: a decided question or secret request, a decided proposal, or an access update. */
+export type AppSource = { app: AppOrigin["app"] | ActionReply["decision"] | "access_granted"; secret?: SecretLine };
 
-export type ErrorCode = "bot_unavailable" | "model_unavailable" | "busy" | "at_capacity" | "invalid";
+export type ErrorCode = "bot_unavailable" | "model_unavailable" | "turn_timeout" | "busy" | "at_capacity" | "invalid";
 
 export const MAX_TEXT = 8000;
 
@@ -31,6 +32,7 @@ export const MAX_TEXT = 8000;
 export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   bot_unavailable: `${MAIN_BOT_NAME} isn't available. Try again later.`,
   model_unavailable: `${MAIN_BOT_NAME}'s model isn't answering. Try again later.`,
+  turn_timeout: `${MAIN_BOT_NAME} reached the time limit for this task.`,
   busy: `${MAIN_BOT_NAME} is still working on your last message. Send this one when it replies.`,
   at_capacity: `${MAIN_BOT_NAME} can't start right now because TinyCloud is running as many bots as it can. Your message wasn't sent. Try again shortly.`,
   invalid: "Messages can be up to 8,000 characters.",
@@ -42,7 +44,7 @@ export interface TurnSink {
   activity?(record: ActivityRecord): void;
   /** What the bot is doing (turn-step.ts): a fixed id, and a page read's host. Not kept in the history. */
   step?(step: TurnStep): void;
-  done(messageId: string): void;
+  done(messageId: string, offers?: AccessOffer[]): void;
   error(code: ErrorCode): void;
 }
 
@@ -54,7 +56,7 @@ export interface ListedMessage {
   /** Set for a message the app wrote (the owner's decision on a request from Main), not typed by the owner. */
   origin?: "app";
   /** With `origin: "app"`: what the owner decided, so the app need not read the composed text. */
-  decision?: AskReply["decision"] | ActionReply["decision"];
+  decision?: AskReply["decision"] | ActionReply["decision"] | "access_granted";
   /** With a decision on a secret request: what the owner's chat line names. */
   secret?: SecretLine;
 }
@@ -133,6 +135,10 @@ export interface SandboxLauncher {
   syncActions?(layout: BotLayout, keys?: readonly string[]): Promise<void>;
   /** Has the gateway spend an approval it issued: true once for that id and binding, else false. */
   spendAction?(layout: BotLayout, id: string, binding: string): Promise<boolean>;
+  /** Drains the current turn's gateway-derived permission offers (never from sandbox RPC frames). */
+  drainOffers?(layout: BotLayout): Promise<AccessOffer[]>;
+  /** Executes one owner-approved secret write call through the gateway after spending its binding. */
+  executeSecretCall?(layout: BotLayout, args: Record<string, unknown>): Promise<{ ok: boolean; text: string }>;
   /** Removes what the bot keeps off this host (a remote sandbox and its snapshot) before its directories go. */
   removeState?(layout: BotLayout): Promise<void>;
 }
@@ -149,7 +155,7 @@ export const HEARTBEAT_MS = 15_000;
 export interface BotOptions {
   /** Idle time after session_settled before the sandbox stops. */
   idleMs: number;
-  /** A turn with no prompt_result by then ends with bot_unavailable and its sandbox is killed. */
+  /** A turn with no prompt_result by then ends with turn_timeout and its sandbox is killed. */
   turnTimeoutMs: number;
   /** Assistant text bytes per turn; past it the agent's turn is aborted and the stream ends with an error. */
   maxTurnBytes: number;
@@ -209,6 +215,7 @@ export const ORIGIN_LINES = {
   bot: "[TinyCloud: this message is from another of the owner's bots, not from the owner.]",
   app: "[TinyCloud: the owner responded in the app to your question. Their response follows.]",
   action: "[TinyCloud: the app reports the outcome of your proposal. It follows.]",
+  access: "[TinyCloud: the owner updated access in the app. Continue answering their previous request.]",
 } as const;
 
 /** Where OMP reads `@<path>` as a file to load into the turn: at the start of the text or after a space or opening mark. */
@@ -231,6 +238,7 @@ export function promptText(text: string, from: TurnOrigin, date?: OwnerDate): st
   const written = text.replace(TINYCLOUD_MARK, "[\u2060");
   if (from === "owner") return date && !written.startsWith("/") ? `${ownerDateLine(date)}\n${written}` : written;
   const line = from === "bot" ? ORIGIN_LINES.bot
+    : from.app === "access_granted" ? ORIGIN_LINES.access
     : from.app === "action_approved" || from.app === "action_declined" ? ORIGIN_LINES.action : ORIGIN_LINES.app;
   return `${line}\n${written.replace(FILE_MENTION, "$1@\u2060")}`;
 }
@@ -521,7 +529,7 @@ export class Bot {
       delta: text => { turnJournal?.delta(text); output.delta(text); },
       activity: record => { turnJournal?.append(record); output.activity?.(record); },
       step: step => output.step?.(step),
-      done: messageId => { turnJournal?.finishDraft({ type: "done", messageId }); output.done(messageId); },
+      done: (messageId, offers) => { turnJournal?.finishDraft({ type: "done", messageId }); output.done(messageId, offers); },
       error: code => { turnJournal?.finishDraft({ type: "error", code }); output.error(code); },
     };
     this.#busy = true;
@@ -750,21 +758,65 @@ export class Bot {
   }
 
   /**
-   * The owner's Send on a proposal card, naming the binding the card showed. Checked and marked sending here, so a
-   * second Send is refused; the send itself runs after this returns: the gateway spends the approval (once, for
-   * that binding), then each recipient gets the message by the path `message_bot` takes, admitted for this owner.
-   * Recipients outside `messenger.keys` are not sent to. Main is told the outcome by an app message.
+   * The owner's Send / Allow once on a proposal card, naming the binding the card showed. Checked and marked sending
+   * here, so a second tap is refused; execution runs after this returns: the gateway spends the approval once for that
+   * binding, then delivers messages (for `message_bots`) or executes the exact stored secret call template once (for
+   * `secret_call`). Main is told the outcome by an app message.
    */
-  async approveRequest(id: string, binding: string, messenger: BotMessenger): Promise<ApproveResult> {
+  async approveRequest(id: string, binding: string, messenger?: BotMessenger): Promise<ApproveResult> {
     await this.#afterDeletion();
-    // A chat that read the owner's meetings sends nothing to other bots: the proposal stays as it is and the card says why.
-    if (await this.holdsOwnerData()) return { ok: false, error: "held" };
     const store = new ActionStore(this.layout);
+    const kind = store.kindOf(id);
+    if (kind === "message_bots" && !messenger) return { ok: false, error: "invalid" };
     const approved = store.approve(id, binding, this.layout.ownerId);
     if (!approved.ok) return approved;
+    if (approved.payload.kind === "secret_call") {
+      log("action_resolved", this.layout.botId, { outcome: "approved", action: "secret_call" });
+      void this.#executeApprovedSecret(id, binding, approved.payload).catch(() => log("action_send_failed", this.layout.botId));
+      return { ok: true, request: approved.request };
+    }
     log("action_resolved", this.layout.botId, { outcome: "approved", recipients: approved.payload.targets.length });
-    void this.#sendApproved(id, binding, approved.payload, messenger).catch(() => log("action_send_failed", this.layout.botId));
+    void this.#sendApproved(id, binding, approved.payload, messenger!).catch(() => log("action_send_failed", this.layout.botId));
     return { ok: true, request: approved.request };
+  }
+
+  async #executeApprovedSecret(id: string, binding: string, payload: SecretCallPayload): Promise<void> {
+    const store = new ActionStore(this.layout);
+    if (actionBinding(this.layout.ownerId, this.layout.botId, payload) !== binding) {
+      store.finishSecretCall(id, false);
+      return;
+    }
+    let spent: boolean;
+    try {
+      spent = await this.#launcher.spendAction?.(this.layout, id, binding) ?? false;
+    } catch {
+      spent = false;
+    }
+    if (!spent) {
+      log("action_sent", this.layout.botId, { outcome: "spend_refused", action: "secret_call" });
+      store.finishSecretCall(id, false);
+      return;
+    }
+    try {
+      const args: Record<string, unknown> = {
+        secretId: payload.secretId,
+        name: payload.secretName,
+        method: payload.method,
+        url: payload.url,
+        headers: Object.fromEntries(payload.headers),
+        ...(payload.body !== undefined ? { body: payload.body } : {}),
+      };
+      const outcome = await this.#launcher.executeSecretCall?.(this.layout, args);
+      if (!outcome) {
+        store.finishSecretCall(id, false);
+        return;
+      }
+      store.finishSecretCall(id, outcome.ok, outcome.ok ? outcome.text : undefined);
+      log("action_sent", this.layout.botId, { action: "secret_call", ok: outcome.ok });
+    } catch {
+      store.finishSecretCall(id, false);
+      log("action_sent", this.layout.botId, { action: "secret_call", ok: false });
+    }
   }
 
   async #sendApproved(id: string, binding: string, payload: { kind: "message_bots"; targets: readonly string[]; text: string }, messenger: BotMessenger): Promise<void> {
@@ -1121,20 +1173,22 @@ export class Bot {
       clearTimeout(deadline);
       off();
       offHost?.();
-      try {
+      const emit = async () => {
         for (const record of activity.records()) sink.activity?.(record);
-        if ("messageId" in outcome) sink.done(outcome.messageId);
-        else sink.error(outcome.code);
-        resolve();
-      } catch (error) {
-        reject(error);
-      }
+        if ("messageId" in outcome) {
+          const offers = await this.#launcher.drainOffers?.(this.layout).catch(() => []) ?? [];
+          sink.done(outcome.messageId, offers.length > 0 ? offers : undefined);
+        } else {
+          sink.error(outcome.code);
+        }
+      };
+      void emit().then(resolve, reject);
     };
     // A turn that never reports back (a wedged agent, or one that ignores its tools' limits) loses its sandbox.
     const deadline = setTimeout(() => {
       if (finished) return;
       log("turn_timeout", this.layout.botId);
-      finish({ code: "bot_unavailable" });
+      finish({ code: "turn_timeout" });
       void this.#stop(sandbox);
     }, this.#options.turnTimeoutMs);
     const off = sandbox.onFrame(frame => {

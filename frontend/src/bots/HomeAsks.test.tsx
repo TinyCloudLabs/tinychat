@@ -221,11 +221,11 @@ test("Stop Main from asking turns the setting off, collapses the card and says s
   expect(document.querySelector<HTMLInputElement>("[data-bots-asks] input")!.checked).toBe(false);
 });
 
-test("with the setting off (the default) nothing is asked of the service and the toggle shows off", async () => {
+test("with the setting off (the default) no ask cards show and the toggle shows off", async () => {
   const { api, log } = service({ enabled: false });
   const host = await render(api);
   await openChat();
-  expect(log.listed).toBe(0);
+  expect(cards()).toHaveLength(0);
   expect(inHome(host)).toHaveLength(0);
   expect(document.querySelector<HTMLInputElement>("[data-bots-asks] input")!.checked).toBe(false);
   await act(async () => { document.querySelector<HTMLInputElement>("[data-bots-asks] input")!.click(); });

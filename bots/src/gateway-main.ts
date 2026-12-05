@@ -168,6 +168,18 @@ const control = Bun.serve({
       return new Response(null, { status: 204 });
     }
 
+    const offersMatch = /^\/bots\/([0-9a-f]{64})\/offers\/drain$/.exec(pathname);
+    if (offersMatch) {
+      if (req.method !== "POST") return new Response(null, { status: 405 });
+      return Response.json({ offers: gateway.drainOffers(offersMatch[1]!) });
+    }
+    const secretExecuteMatch = /^\/bots\/([0-9a-f]{64})\/secrets\/execute$/.exec(pathname);
+    if (secretExecuteMatch) {
+      if (req.method !== "POST") return new Response(null, { status: 405 });
+      const input: unknown = await req.json().catch(() => null);
+      if (!isRecord(input)) return new Response(null, { status: 400 });
+      return Response.json(await gateway.executeApprovedSecretCall(secretExecuteMatch[1]!, input));
+    }
     const secretMatch = SECRETS_ROUTE.exec(pathname);
     if (secretMatch) return secretRoute(req, secretMatch[1]!, secretMatch[2]!, secrets, botId => gateway.ownerOf(botId));
     const asksMatch = /^\/bots\/([0-9a-f]{64})\/asks(\/drain)?$/.exec(pathname);

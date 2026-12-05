@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import type { SessionStore } from "@tinyboilerplate/client";
 
 import type { VoiceNoteTranscriptionProps } from "@/capture/recorder/transcriptionProps";
 import { copyText } from "@/lib/copyText";
@@ -28,7 +29,11 @@ import { useCombineFlow } from "./combine/useCombineFlow";
 import { useCombinedMeeting } from "./combine/useCombinedMeeting";
 import { useCombinedSummary } from "./combine/useCombinedSummary";
 import type { SummaryRunner } from "@/lib/meetingSummary/summaryRunner";
+import type { NamingRunner } from "@/lib/speakerNaming/namingRunner";
+import type { CalendarLinkRunner } from "@/lib/calendarLink/linkRunner";
 import { applySpeakerNames } from "./speakerNames";
+import { useNameSuggestions } from "./useNameSuggestions";
+import { useCalendarLink } from "./useCalendarLink";
 import { useSpeakerNames } from "./useSpeakerNames";
 import { callSpeakerLabels } from "./callParticipants";
 import { useWordFixApplier, useWordFixedSentences } from "@/lib/wordFixes/wordFixesStore";
@@ -40,9 +45,11 @@ import { captureEvents } from "../captureEvents";
 import { ShareRecordingButton } from "../share/ShareRecordingSheet";
 import { useRecordingShared } from "@/lib/nativeShares/sentShares";
 import { libraryRowTitle } from "./LibraryRow";
-import { deleteGranolaMeeting } from "@/lib/connectors/connectorStore";
+import { deleteGranolaMeeting, deleteSourceMeeting } from "@/lib/connectors/connectorStore";
+import { createConnectorWebhooksClient } from "@/lib/connectors/webhooksApi";
 import { countCombinedReferencing } from "@/lib/connectors/combinedMeetingStore";
 import { runGranolaSpaceWrite } from "@/lib/connectors/granolaSync";
+import { deleteFirefliesWithLedger } from "./deleteFirefliesWithLedger";
 
 /** Matches markdown-text's copy button: the tick reverts on its own. */
 const COPIED_DURATION = 1500;
@@ -62,6 +69,8 @@ export function NoteDetail(props: {
   library: Library;
   /** The signed-in account's space: where Combine reads the two captures and writes the combined meeting. */
   tcw: TinyCloudWeb;
+  backendUrl?: string;
+  sessionStore?: SessionStore;
   pushed: boolean;
   onBack: () => void;
   transcription: VoiceNoteTranscriptionProps | undefined;
@@ -71,6 +80,10 @@ export function NoteDetail(props: {
   activityControl?: ReactNode;
   /** Makes a combined meeting's summary (CaptureSurface owns it); without one no summary is shown. */
   summaries?: SummaryRunner;
+  /** Suggests names for a voice note's speakers (CaptureSurface owns it); without one no suggestion is made or shown. */
+  naming?: NamingRunner;
+  /** Links the note to a calendar event (CaptureSurface owns it); without one no event is shown or offered. */
+  calendarLinks?: CalendarLinkRunner;
   /** A Granola meeting was deleted from this page: the page shows the "Meeting deleted" notice. */
   onGranolaDeleted?: () => void;
 }) {
@@ -81,9 +94,12 @@ export function NoteDetail(props: {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const deleteContext = useRef({ tcw: props.tcw, sourceId: item?.source === "granola" ? item.sourceId : null });
-  deleteContext.current = { tcw: props.tcw, sourceId: item?.source === "granola" ? item.sourceId : null };
-  const deleteSourceId = item?.source === "granola" ? item.sourceId : null;
+  const deleteSource = item?.source === "granola" ? "granola"
+    : item && !item.onPhone && item.metadata?.capture !== "pasted"
+      && (item.source === "fireflies" || item.source === "google-meet") ? item.source : null;
+  const deleteSourceId = deleteSource ? item!.sourceId : null;
+  const deleteContext = useRef({ tcw: props.tcw, source: deleteSource, sourceId: deleteSourceId });
+  deleteContext.current = { tcw: props.tcw, source: deleteSource, sourceId: deleteSourceId };
   useEffect(() => {
     setDeleteOpen(false);
     setDeleteBusy(false);
@@ -97,21 +113,34 @@ export function NoteDetail(props: {
     let live = true;
     const tcw = props.tcw;
     const sourceId = deleteSourceId;
-    void runGranolaSpaceWrite(() => countCombinedReferencing(tcw, "granola", sourceId)).then((res) => {
+    void (deleteSource === "granola"
+      ? runGranolaSpaceWrite(() => countCombinedReferencing(tcw, "granola", sourceId))
+      : countCombinedReferencing(tcw, deleteSource!, sourceId)).then((res) => {
       if (live && res.ok && res.data.unverified === 0) setCombinedCount(res.data.count);
     }).catch(() => undefined);
     return () => { live = false; };
-  }, [deleteOpen, props.tcw, deleteSourceId]);
+  }, [deleteOpen, props.tcw, deleteSource, deleteSourceId]);
   const confirmGranolaDelete = () => {
-    if (!deleteSourceId || deleteBusy) return;
+    if (!deleteSourceId || !deleteSource || deleteBusy) return;
     const tcw = props.tcw;
     const sourceId = deleteSourceId;
+    const source = deleteSource;
     setDeleteBusy(true);
     setDeleteError(null);
     void (async () => {
       try {
-        const result = await runGranolaSpaceWrite(() => deleteGranolaMeeting(tcw, "granola", sourceId));
-        if (deleteContext.current.tcw !== tcw || deleteContext.current.sourceId !== sourceId) return;
+        const result = source === "granola"
+          ? await runGranolaSpaceWrite(() => deleteGranolaMeeting(tcw, "granola", sourceId))
+          : source === "fireflies"
+            ? props.backendUrl && props.sessionStore
+              ? await deleteFirefliesWithLedger(
+                  createConnectorWebhooksClient(props.backendUrl, { sessionStore: props.sessionStore }).recordDeleted,
+                  () => deleteSourceMeeting(tcw, source, sourceId),
+                  sourceId,
+                )
+              : { ok: false as const }
+            : await deleteSourceMeeting(tcw, source, sourceId);
+        if (deleteContext.current.tcw !== tcw || deleteContext.current.sourceId !== sourceId || deleteContext.current.source !== source) return;
         if (!result.ok) {
           setDeleteError("Couldn’t delete the meeting. Try again.");
           return;
@@ -121,10 +150,10 @@ export function NoteDetail(props: {
         props.onGranolaDeleted?.();
         props.onBack();
       } catch {
-        if (deleteContext.current.tcw === tcw && deleteContext.current.sourceId === sourceId)
+        if (deleteContext.current.tcw === tcw && deleteContext.current.sourceId === sourceId && deleteContext.current.source === source)
           setDeleteError("Couldn’t delete the meeting. Try again.");
       } finally {
-        if (deleteContext.current.tcw === tcw && deleteContext.current.sourceId === sourceId) setDeleteBusy(false);
+        if (deleteContext.current.tcw === tcw && deleteContext.current.sourceId === sourceId && deleteContext.current.source === source) setDeleteBusy(false);
       }
     })();
   };
@@ -212,12 +241,35 @@ export function NoteDetail(props: {
       && reads.metadata?.status === "failed" ? item : null,
   });
   const names = speakerNames?.names;
+  const nameSuggestions = useNameSuggestions({
+    tcw: props.tcw,
+    naming: props.naming,
+    row: item !== null && !item.onPhone && item.source === VOICE_NOTE_SOURCE && reads.metadata?.status === "ok" ? item : null,
+    metadata: reads.metadata?.status === "ok" ? reads.metadata.metadata : null,
+    overrides: names,
+    sentences: storedSentences,
+  });
+  const calendarLink = useCalendarLink({
+    tcw: props.tcw,
+    runner: props.calendarLinks,
+    row: item,
+    metadata: reads.metadata?.status === "ok" ? reads.metadata.metadata : null,
+  });
   const onCopy = useCallback(async (withTimestamps = false) => {
-    const pasted = item?.metadata?.capture === "pasted" && reads.metadata?.status === "ok"
-      ? reads.metadata.metadata.transcript_text : null;
+    const rowTranscriptText = reads.metadata?.status === "ok" && typeof reads.metadata.metadata.transcript_text === "string"
+      ? reads.metadata.metadata.transcript_text
+      : null;
+    const pasted = item?.metadata?.capture === "pasted" ? rowTranscriptText : null;
     const named = sentences && names ? applySpeakerNames(sentences, names) : sentences;
-    const text = typeof pasted === "string" ? applyWordFixes(pasted) : named && (withTimestamps && hasSegmentTimes(named, isPrivateCloud)
-      ? transcriptWithTimestamps(named, isPrivateCloud) : transcriptCopyText(named));
+    const text = typeof pasted === "string"
+      ? applyWordFixes(pasted)
+      : named
+        ? (withTimestamps && hasSegmentTimes(named, isPrivateCloud)
+            ? transcriptWithTimestamps(named, isPrivateCloud)
+            : transcriptCopyText(named))
+        : rowTranscriptText !== null && rowTranscriptText.trim().length > 0
+          ? applyWordFixes(rowTranscriptText.trim())
+          : null;
     if (!text) return;
     const ok = await copyText(text);
     if (!mounted.current) return;
@@ -261,13 +313,16 @@ export function NoteDetail(props: {
         activityControl={shareButton ? <>{props.activityControl}{shareButton}</> : props.activityControl}
         shared={shared}
         combine={combine}
-        onDeleteGranola={deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
+        onDeleteGranola={deleteSource === "granola" && deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
+        onDeleteSource={deleteSource && deleteSource !== "granola" && deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
         speakerNames={speakerNames}
+        nameSuggestions={nameSuggestions}
+        calendarLink={calendarLink}
       />
       {/* The visible list: a capture already inside a combined meeting is never offered for a new combine. */}
       <CombineSheet flow={flow} items={library.items} now={new Date()} />
       {combined.remove.open && <DeleteCombinedSheet remove={combined.remove} title={item?.title ?? "Combined meeting"} />}
-      {deleteSourceId && deleteOpen && <DeleteGranolaSheet open title={item?.title ?? "Meeting"} busy={deleteBusy} error={deleteError} combinedCount={combinedCount}
+      {deleteSourceId && deleteOpen && <DeleteGranolaSheet open title={item?.title ?? "Meeting"} busy={deleteBusy} error={deleteError} combinedCount={combinedCount} source={deleteSource ?? undefined}
         onKeep={() => { if (!deleteBusy) setDeleteOpen(false); }} onConfirm={confirmGranolaDelete} />}
     </>
   );

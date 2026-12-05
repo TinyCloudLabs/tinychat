@@ -2,14 +2,14 @@
 //
 // `ceiling(owner)` is the most One will ever delegate to the app: the abilities of the app's own manifest, copied from
 // its repo (secret-manager src/lib/tinycloud-manifest.ts, OpenCredentials apps/open-credentials/src/lib/tinycloud-manifest.ts,
-// tinycloud-explorer src/data/realExplorerDataSource.ts createExplorerManifest, billing app/src/lib/manifest.ts).
+// tinydrive web/src/drive.js manifests, billing app/src/lib/manifest.ts).
 // It is a function because two apps name owner-bound resources (an encryption network, a per-address path). Each
 // entry carries the `<scope>` phrase the ask card shows for it (strings.ts).
 
 import { Capacitor } from "@capacitor/core";
 import type { PermissionEntry } from "@tinycloud/web-sdk";
 import type { LucideIcon } from "lucide-react";
-import { BadgeCheck, CircleUserRound, ClipboardList, Compass, KeyRound, MessagesSquare, Mic } from "lucide-react";
+import { BadgeCheck, CircleUserRound, ClipboardList, Folder, KeyRound, MessagesSquare, Mic } from "lucide-react";
 import { ONE_NAV_ENABLED } from "../shell/navPins";
 import type { GlyphId } from "./icons";
 import { APP_DESCRIPTIONS, APP_NAMES, type ScopeId } from "./strings";
@@ -17,7 +17,7 @@ import { APP_DESCRIPTIONS, APP_NAMES, type ScopeId } from "./strings";
 export type FramedAppId =
   | "xyz.tinycloud.secrets"
   | "xyz.tinycloud.opencredentials"
-  | "xyz.tinycloud.explorer"
+  | "xyz.tinycloud.tinydrive"
   | "xyz.tinycloud.account"
   | "xyz.tinycloud.courier"
   | "xyz.tinycloud.rocinante.ledger";
@@ -149,11 +149,24 @@ const capabilities = (space: string): CeilingEntry =>
 const text = (id: Exclude<OneAppId, LinkAppId>) => ({ name: APP_NAMES[id], description: APP_DESCRIPTIONS[id] });
 
 // Ceiling entries the phone app's step-up ceilings (below) reuse verbatim.
-const EXPLORER_APPS_SQL = entry("appsData", { service: "tinycloud.sql", space: "applications", path: "default", actions: ["read", "schema"] });
-const EXPLORER_PUBLIC = entry("publicSpace", { service: "tinycloud.kv", space: "public", path: "", actions: ["get", "list", "metadata"] });
 const ACCOUNT_CEILING: readonly CeilingEntry[] = [
   kv("installedApps", "account", "applications/", ["get", "list"]),
   kv("spaces", "account", "spaces/", ["get", "list"]),
+];
+/**
+ * Drive (TinyDrive) lists and reads three whole spaces, and can add records to one of them: the owner's own space
+ * (`default`), where the owner drops files. No delete anywhere, no write to `applications` or `agents`, no SQL, no
+ * secrets, and not the list of the owner's grants. It asks for one space at a time, when the owner opens that drive.
+ *
+ * Reading and adding in `default` are one entry on purpose. One hands a frame one delegation for each space, made
+ * from what One's session holds. Two entries approved in two step-ups are two separate grants on One's session, and
+ * `delegateTo` cannot make one delegation from both without asking the wallet, so EmbedHost would drop the grant
+ * (`prompted`). One entry is one step-up and one grant: the owner is asked once for the own space, to read and add.
+ */
+const DRIVE_CEILING: readonly CeilingEntry[] = [
+  kv("appsData", "applications", "", ["get", "list", "metadata"]),
+  kv("ownFiles", "default", "", ["get", "list", "metadata", "put"]),
+  kv("agentsData", "agents", "", ["get", "list", "metadata"]),
 ];
 const COURIER_CEILING: readonly CeilingEntry[] = [kv("courier", "agents", "xyz.tinycloud.courier/", ["get", "list"])];
 /**
@@ -219,28 +232,21 @@ const ALL_APPS: readonly OneApp[] = [
     ],
   },
   {
-    id: "xyz.tinycloud.explorer",
+    // Drive (TinyDrive): the owner's TinyCloud as drives, folders and files. In the frame it reads, and it adds files
+    // and folders to the owner's own space. It took the Explorer's place and address (explorer.tinycloud.xyz serves it,
+    // tinycloud-explorer deploy-drive.yml).
+    id: "xyz.tinycloud.tinydrive",
     kind: "framed",
     framed: true,
-    // In the phone app Explorer gets One's `applications` data; its other views ask, and the phone app cannot step up.
-    inNativeApp: true,
-    ...text("xyz.tinycloud.explorer"),
-    icon: Compass,
-    glyph: "explorer",
-    origin: KIND === "dev" ? "https://localhost:5193"
-      : KIND === "preview" ? "https://feat-one-apps-embed.tinycloud-explorer.pages.dev"
-        : "https://explorer.tinycloud.xyz",
+    // Not in the phone app yet: it reads whole spaces (`default` and `agents` too), which the phone app's session
+    // doesn't hold and has no step-up ceiling for. Its tile there offers Drive's own page.
+    inNativeApp: false,
+    ...text("xyz.tinycloud.tinydrive"),
+    icon: Folder,
+    glyph: "drive",
+    origin: KIND === "dev" ? "https://localhost:5197" : "https://explorer.tinycloud.xyz",
     path: "/",
-    // Read only in the frame (TC-3675): writing and deleting open Explorer in its own tab, with its own sign-in.
-    ceiling: () => [
-      entry("appsData", { service: "tinycloud.kv", space: "applications", path: "", actions: ["get", "list"] }),
-      EXPLORER_APPS_SQL,
-      EXPLORER_PUBLIC,
-      sql("secretNames", "secrets", "default", ["read"]),
-      kv("secretNames", "secrets", "", ["list"]),
-      kv("secretNames", "secrets", "vault/secrets", ["get", "list", "metadata"]),
-      kv("secretNames", "secrets", "variables", ["get", "list", "metadata"]),
-    ],
+    ceiling: () => DRIVE_CEILING,
   },
   {
     id: "xyz.tinycloud.account",
@@ -296,7 +302,6 @@ const ALL_APPS: readonly OneApp[] = [
  * compares against, kept equal to this by the registry test.
  */
 export const NATIVE_STEP_UP_CEILINGS: Readonly<Partial<Record<FramedAppId, readonly CeilingEntry[]>>> = Object.freeze({
-  "xyz.tinycloud.explorer": [EXPLORER_PUBLIC, EXPLORER_APPS_SQL],
   "xyz.tinycloud.account": ACCOUNT_CEILING,
   "xyz.tinycloud.courier": COURIER_CEILING,
 });

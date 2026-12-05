@@ -5,6 +5,9 @@ import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore
 import { currentAgentClientContext } from "../lib/agentChatApi";
 
 import type { BotsErrorCode } from "./botsStrings";
+import { parseAccessOffers, type AccessOffer } from "./webHost";
+
+export type { AccessOffer };
 
 export interface BotMessage {
   id: string;
@@ -41,7 +44,7 @@ export type MainEvent =
   | { type: "delta"; text: string }
   | { type: "activity"; activity: BotActivity }
   | { type: "step"; step: BotStep; host?: string }
-  | { type: "done"; messageId: string }
+  | { type: "done"; messageId: string; offers?: AccessOffer[] }
   | { type: "error"; code: BotsErrorCode };
 
 export class BotsError extends Error {
@@ -89,7 +92,7 @@ export interface MainWebSettings {
 export type AskState = "pending" | "answered" | "declined" | "stopped" | "expired";
 
 /** What the owner decided, as the service marks the app's message about it. */
-export type AppDecision = "answered" | "declined" | "stopped" | "approved" | "revoked" | "action_approved" | "action_declined";
+export type AppDecision = "answered" | "declined" | "stopped" | "approved" | "revoked" | "action_approved" | "action_declined" | "access_granted";
 
 /** A secret request names a secret, never carries its value. */
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
@@ -142,11 +145,19 @@ export interface AskRequest {
   resolvedAt?: string;
 }
 
-/** One message Main proposed sending to two or more of the owner's other bots. The card is made from these fields. */
+export interface SecretCallDetails {
+  secretName: string;
+  method: "POST" | "PUT" | "PATCH" | "DELETE";
+  host: string;
+  path: string;
+  bodyPreview?: string;
+}
+
+/** One proposal from Main (either a message to sibling bots or a mutating secret-backed call). */
 export interface ActionRequest {
   id: string;
   kind: "action";
-  action: "message_bots";
+  action: "message_bots" | "secret_call";
   state: "pending" | "sending" | "done" | "declined" | "expired" | "stopped";
   askedAt: string;
   expiresAt: string;
@@ -155,11 +166,15 @@ export interface ActionRequest {
   resolvedAt?: string;
   /** Each recipient with its current name; null when the bot is gone. */
   targets: { key: string; name: string | null }[];
-  /** Main's message, while pending. */
+  /** Main's message, while pending (for message_bots). */
   text?: string;
-  /** While pending: what Send must name, so only the message on the card is sent. */
+  /** Exact request details shown on the confirmation card (for secret_call). */
+  secretCall?: SecretCallDetails;
+  /** Once done (for secret_call): whether the request succeeded. */
+  secretOk?: boolean;
+  /** While pending: what Send / Allow once must name, so only the shown payload runs. */
   binding?: string;
-  /** Once done: which recipients got it. */
+  /** Once done (for message_bots): which recipients got it. */
   outcomes?: { key: string; delivered: boolean }[];
 }
 
@@ -168,9 +183,10 @@ export type AskDecision = { decision: "decline" } | { decision: "answer"; answer
 /** Decline a pending secret request, stop an approved one, try a failed one again. */
 export type SecretDecision = { decision: "decline" } | { decision: "stop" } | { decision: "retry" };
 
-/** Asks the app sends to Main for the owner's decision on a request; the service composes the words. */
+/** Asks or continuations the app sends to Main; the service composes the words. */
 export interface SendOptions {
   appReply?: { requestId: string };
+  continuation?: true;
 }
 
 export interface BotsApi {
@@ -197,6 +213,8 @@ export interface BotsApi {
 const STREAM_ERROR_CODES: Record<string, BotsErrorCode> = {
   bot_unavailable: "bot_unavailable",
   model_unavailable: "model_unavailable",
+  reply_interrupted: "reply_interrupted",
+  turn_timeout: "turn_timeout",
   busy: "busy",
   at_capacity: "at_capacity",
   invalid: "invalid",
@@ -243,7 +261,10 @@ function toEvent(name: string, data: string): MainEvent | null {
   }
   if (name === "status" && (value.state === "starting" || value.state === "working")) return { type: "status", state: value.state };
   if (name === "delta" && typeof value.text === "string") return { type: "delta", text: value.text };
-  if (name === "done" && typeof value.messageId === "string") return { type: "done", messageId: value.messageId };
+  if (name === "done" && typeof value.messageId === "string") {
+    const offers = value.offers !== undefined ? parseAccessOffers(value.offers) : [];
+    return offers.length > 0 ? { type: "done", messageId: value.messageId, offers } : { type: "done", messageId: value.messageId };
+  }
   if (name === "error") {
     const code = (typeof value.code === "string" && Object.hasOwn(STREAM_ERROR_CODES, value.code) && STREAM_ERROR_CODES[value.code]) || "failed";
     return { type: "error", code };
@@ -285,7 +306,7 @@ export function createMainEventParser(onEvent: (event: MainEvent) => void): (chu
   };
 }
 
-function toMessages(payload: unknown): BotMessage[] {
+export function toMessages(payload: unknown): BotMessage[] {
   const list = fields(payload).messages;
   if (!Array.isArray(list)) throw new BotsError("failed");
   return list.flatMap((item: unknown) => {
@@ -322,10 +343,35 @@ const isoTime = (value: unknown): value is string => typeof value === "string" &
 const ACTION_STATES: readonly ActionRequest["state"][] = ["pending", "sending", "done", "declined", "expired", "stopped"];
 
 function toActionRequest(value: Record<string, unknown>): ActionRequest {
-  const { id, state, askedAt, expiresAt, outside, resolvedAt, targets, text, binding, outcomes } = value;
+  const { id, action, state, askedAt, expiresAt, outside, resolvedAt, targets, text, binding, outcomes, secretCall, secretOk } = value;
   const known = ACTION_STATES.find((candidate) => candidate === state);
-  if (typeof id !== "string" || id.length === 0 || id.length > 64 || value.action !== "message_bots" || !known
-    || !isoTime(askedAt) || !isoTime(expiresAt) || !Array.isArray(targets)) throw new BotsError("failed");
+  if (typeof id !== "string" || id.length === 0 || id.length > 64 || (action !== "message_bots" && action !== "secret_call") || !known
+    || !isoTime(askedAt) || !isoTime(expiresAt)) throw new BotsError("failed");
+  if (action === "secret_call") {
+    const sc = fields(secretCall);
+    const method = sc.method;
+    if (typeof sc.secretName !== "string" || !SECRET_NAME.test(sc.secretName)
+      || (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE")
+      || typeof sc.host !== "string" || !SITE_NAME.test(sc.host)
+      || typeof sc.path !== "string" || !sc.path.startsWith("/")) throw new BotsError("failed");
+    return {
+      id, kind: "action", action: "secret_call", state: known, askedAt, expiresAt,
+      outside: outside === true,
+      undelivered: value.undelivered === true,
+      ...(isoTime(resolvedAt) ? { resolvedAt } : {}),
+      targets: [],
+      secretCall: {
+        secretName: sc.secretName,
+        method,
+        host: sc.host,
+        path: sc.path,
+        ...(typeof sc.bodyPreview === "string" ? { bodyPreview: sc.bodyPreview } : {}),
+      },
+      ...(typeof secretOk === "boolean" ? { secretOk } : {}),
+      ...(typeof binding === "string" ? { binding } : {}),
+    };
+  }
+  if (!Array.isArray(targets)) throw new BotsError("failed");
   return {
     id, kind: "action", action: "message_bots", state: known, askedAt, expiresAt,
     outside: outside === true,
@@ -346,7 +392,7 @@ function toActionRequest(value: Record<string, unknown>): ActionRequest {
   };
 }
 
-const APP_DECISIONS: readonly unknown[] = ["answered", "declined", "stopped", "approved", "revoked", "action_approved", "action_declined"] satisfies AppDecision[];
+const APP_DECISIONS: readonly unknown[] = ["answered", "declined", "stopped", "approved", "revoked", "action_approved", "action_declined", "access_granted"] satisfies AppDecision[];
 export const isAppDecision = (value: unknown): value is AppDecision => APP_DECISIONS.includes(value);
 
 const SECRET_STATES: readonly unknown[] = ["pending", "approved", "declined", "stopped", "revoked", "expired", "ended", "failed"] satisfies SecretState[];
@@ -501,7 +547,11 @@ export function createBotsApi({ baseUrl, getToken, fetch: fetchImpl = (input, in
     async sendToMain(text, onEvent, signal, options) {
       // A typed message carries the owner's local date and time zone, as the meeting chat sends them, so the bot reads
       // "today" as the owner does.
-      const body = options?.appReply ? { appReply: { requestId: options.appReply.requestId } } : { text, clientContext: currentAgentClientContext() };
+      const body = options?.appReply
+        ? { appReply: { requestId: options.appReply.requestId } }
+        : options?.continuation
+          ? { continuation: true }
+          : { text, clientContext: currentAgentClientContext() };
       const response = await request("POST", "/api/bots/main/messages", signal, JSON.stringify(body));
       if (!response.body) throw new BotsError("failed");
       const reader = response.body.getReader();

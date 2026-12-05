@@ -55,9 +55,13 @@ describe("supportsBackgroundNotifications", () => {
 describe("Connectors page composition", () => {
   test("ConnectorsPage hands the Meeting sources view the backendUrl and sessionStore it already has", () => {
     const page = read("ConnectorsPage.tsx");
-    const usage = page.slice(page.indexOf("<MeetingSourcesFeature"));
-    expect(usage).toContain("backendUrl={backendUrl}");
-    expect(usage).toContain("sessionStore={sessionStore}");
+    for (const marker of ["<MeetingSourcesInline", "<MeetingSourcesFeature"]) {
+      const start = page.indexOf(marker);
+      expect(start).toBeGreaterThan(-1);
+      const usage = page.slice(start, page.indexOf("/>", start));
+      expect(usage).toContain("backendUrl={backendUrl}");
+      expect(usage).toContain("sessionStore={sessionStore}");
+    }
   });
 
   test("the card builds BOTH typed clients from those props — no new globals", () => {

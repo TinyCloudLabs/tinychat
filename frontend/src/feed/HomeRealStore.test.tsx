@@ -519,7 +519,7 @@ function undoBar(host: HTMLElement, text: string): HTMLElement | undefined {
 
 /** The one pill at the top of the list that a Drop, Acknowledge or later time shows while it counts, by what it says. */
 function undoPill(host: HTMLElement, text: string): HTMLElement | undefined {
-  return [...host.querySelectorAll<HTMLButtonElement>(".sticky.h-0 button")].filter((node) => node.textContent === "Undo").map((node) => node.parentElement!).find((pill) => pill.textContent?.startsWith(`${text}·`));
+  return [...host.querySelectorAll<HTMLButtonElement>("[data-send-pills] button")].filter((node) => node.textContent === "Undo").map((node) => node.parentElement!).find((pill) => pill.textContent?.startsWith(`${text}·`));
 }
 
 test("Drop this card writes one feed.drop message once the bar's 5 s pass, held in the outbox until it lands, and the card is in History as Dropped", async () => {

@@ -21,8 +21,9 @@ import { MAX_GRANT_MS, MAX_WHY_CHARS, type SecretPush } from "./asks";
 import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
 import { MAIN_BOT_NAME, OWNER_DID } from "./owner";
-import { type ApprovedSecret, DAILY_CALLS_PER_SECRET, DAILY_REPLY_BYTES_PER_SECRET, prepareCall, refusal, secretName, sendCall } from "./secret-call";
+import { type ApprovedSecret, DAILY_CALLS_PER_SECRET, DAILY_REPLY_BYTES_PER_SECRET, PLACEHOLDER, prepareCall, type PreparedCall, refusal, secretName, sendCall } from "./secret-call";
 import { allowedMethods, knownSecret, type Method, READ_METHODS, SECRET_NAME, secretSites, writeMethods } from "./secret-catalog";
+import { redactor, type Redactor } from "./secret-redact";
 import type { GrantStore } from "./secret-store";
 import { REQUEST_ID } from "./secret-store";
 import { toolText } from "./web";
@@ -160,6 +161,13 @@ export interface SecretCallOutcome {
   outcome: string;
 }
 
+export interface PreparedSecretCall {
+  id: string;
+  record: GrantRecord;
+  prepared: PreparedCall;
+  today: { day: string; count: number; bytes: number };
+}
+
 /**
  * The permissions a request asks for: one secret, decryption with the owner's default network (it opens a secret saved
  * before per-secret keys), and decryption with this secret's own key `secrets/<name lowercased>` (it opens one saved
@@ -273,6 +281,8 @@ export class SecretGrants {
   readonly #requesterDid: string | undefined;
   /** Bots with a call_with_secret call running: one at a time each. */
   readonly #calling = new Set<string>();
+  /** In-memory redactors for secrets already read during this process; never triggers a vault fetch/decrypt. */
+  readonly #redactors = new Map<string, Map<string, Redactor>>();
   #polling = false;
 
   constructor(deps: SecretGrantDeps) {
@@ -387,6 +397,7 @@ export class SecretGrants {
     this.#store.remove(id);
     this.#records.delete(id);
     this.#reader.forget(id);
+    this.#forgetRedactor(botId, id);
     return true;
   }
 
@@ -395,49 +406,101 @@ export class SecretGrants {
     for (const [id, record] of [...this.#records]) if (record.botId === botId) this.remove(botId, id);
   }
 
+  #rememberRedactor(botId: string, id: string, value: string): void {
+    let byGrant = this.#redactors.get(botId);
+    if (!byGrant) this.#redactors.set(botId, (byGrant = new Map()));
+    byGrant.set(id, redactor(value));
+  }
+
+  #forgetRedactor(botId: string, id: string): void {
+    const byGrant = this.#redactors.get(botId);
+    if (!byGrant) return;
+    byGrant.delete(id);
+    if (byGrant.size === 0) this.#redactors.delete(botId);
+  }
+
   /**
-   * One call_with_secret call. `pushed` is the supervisor's list for the bot, which knows of requests the gateway
-   * hasn't been sent yet. Returns the tool result and a one-word outcome to log; neither ever holds the value, the
-   * call's address, headers or body.
+   * Checks whether `text` contains `{{secret}}` or matches any in-memory redactor already populated for `botId`
+   * during this gateway process. Never fetches or decrypts any secret from the vault.
    */
-  async call(botId: string, args: Record<string, unknown>, net: GuardDeps, pushed: readonly SecretPush[] = []): Promise<SecretCallOutcome> {
+  hasSecretInText(botId: string, text: string): boolean {
+    if (text.includes(PLACEHOLDER)) return true;
+    const byGrant = this.#redactors.get(botId);
+    if (!byGrant) return false;
+    for (const active of byGrant.values()) {
+      if (active.redact(text) !== text) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Validates one call_with_secret call without reading any secret or touching the network.
+   * When `expectedSecretId` is given, binds strictly to that grant id rather than any newer grant with the same name.
+   * Returns either a refusal outcome or a prepared call ready to execute or hold for owner confirmation.
+   */
+  prepareForBot(
+    botId: string,
+    args: Record<string, unknown>,
+    pushed: readonly SecretPush[] = [],
+    expectedSecretId?: string,
+  ): { ok: true; ready: PreparedSecretCall } | { ok: false; refused: SecretCallOutcome } {
     const name = secretName(args);
-    if (!name) return { result: refusal("invalid"), outcome: "invalid" };
-    const found = this.#forName(botId, name);
+    if (!name) return { ok: false, refused: { result: refusal("invalid"), outcome: "invalid" } };
+    let found: [string, GrantRecord] | undefined;
+    if (expectedSecretId !== undefined) {
+      const exact = this.#records.get(expectedSecretId);
+      if (!exact || exact.botId !== botId || exact.ask.name !== name) {
+        return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "grant_mismatch" } };
+      }
+      found = [expectedSecretId, exact];
+    } else {
+      found = this.#forName(botId, name);
+    }
     const now = this.#now();
     if (!found) {
       const listed = pushed.find(secret => secret.name === name);
-      if (listed?.state === "pending") return { result: refusal("pending", { name }), outcome: "pending" };
-      if (listed?.state === "ended" && listed.until !== undefined) return { result: refusal("ended", { name, until: listed.until }), outcome: "ended" };
-      return { result: refusal("notAsked", { name }), outcome: "not_asked" };
+      if (listed?.state === "pending") return { ok: false, refused: { result: refusal("pending", { name }), outcome: "pending" } };
+      if (listed?.state === "ended" && listed.until !== undefined) return { ok: false, refused: { result: refusal("ended", { name, until: listed.until }), outcome: "ended" } };
+      return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "not_asked" } };
     }
     const [id, record] = found;
     // The supervisor's word is final once it has one: Stop now holds even before its DELETE reaches this gateway.
     const told = pushed.find(secret => secret.id === id)?.state;
-    if (told === "ended") return { result: refusal("ended", { name, until: record.until }), outcome: "ended" };
-    if (told !== undefined && told !== "pending" && told !== "approved") return { result: refusal("notAsked", { name }), outcome: "not_asked" };
-    if (record.state === "pending") return { result: refusal("pending", { name }), outcome: "pending" };
+    if (told === "ended") return { ok: false, refused: { result: refusal("ended", { name, until: record.until }), outcome: "ended" } };
+    if (told !== undefined && told !== "pending" && told !== "approved") return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "not_asked" } };
+    if (record.state === "pending") return { ok: false, refused: { result: refusal("pending", { name }), outcome: "pending" } };
     if (record.state === "ended" || (record.state === "approved" && (record.until ?? 0) <= now)) {
-      return { result: refusal("ended", { name, until: record.until }), outcome: "ended" };
+      return { ok: false, refused: { result: refusal("ended", { name, until: record.until }), outcome: "ended" } };
     }
-    if (record.state !== "approved" || !record.keys?.session) return { result: refusal("notAsked", { name }), outcome: "not_asked" };
+    if (record.state !== "approved" || !record.keys?.session) return { ok: false, refused: { result: refusal("notAsked", { name }), outcome: "not_asked" } };
     // What the owner approved, less anything the catalog has since taken away.
     const current = allowedMethods(name);
     const methods = (record.methods ?? READ_METHODS).filter(method => current.includes(method));
     const secret: ApprovedSecret = { name, sites: record.ask.sites, header: record.ask.header, methods, until: record.until! };
     const prepared = prepareCall(args, secret);
     if ("refused" in prepared) {
-      return { result: refusal(prepared.refused, { name, sites: secret.sites, header: secret.header, methods: secret.methods }), outcome: `refused_${prepared.refused}` };
+      return { ok: false, refused: { result: refusal(prepared.refused, { name, sites: secret.sites, header: secret.header, methods: secret.methods }), outcome: `refused_${prepared.refused}` } };
     }
     const day = utcDay(now);
     const today = record.calls.day === day ? record.calls : { day, count: 0, bytes: 0 };
-    if (today.count >= DAILY_CALLS_PER_SECRET || today.bytes >= DAILY_REPLY_BYTES_PER_SECRET) return { result: refusal("daily", { name }), outcome: "daily" };
+    if (today.count >= DAILY_CALLS_PER_SECRET || today.bytes >= DAILY_REPLY_BYTES_PER_SECRET) {
+      return { ok: false, refused: { result: refusal("daily", { name }), outcome: "daily" } };
+    }
+    return { ok: true, ready: { id, record, prepared, today } };
+  }
+
+  /** Executes a validated PreparedSecretCall once. */
+  async executePrepared(botId: string, ready: PreparedSecretCall, net: GuardDeps): Promise<SecretCallOutcome> {
+    const { id, record, prepared, today } = ready;
+    const name = prepared.secret.name;
+    if (!record.keys?.session) return { result: refusal("notAsked", { name }), outcome: "not_asked" };
     if (this.#calling.has(botId)) return { result: refusal("busy"), outcome: "busy" };
     this.#calling.add(botId);
     try {
       const read = await this.#reader.read(id, record.keys.session, name);
       if (read === "missing") return { result: refusal("missing", { name }), outcome: "missing" };
       if (read === "unavailable") return { result: refusal("unavailable", { name }), outcome: "unavailable" };
+      this.#rememberRedactor(botId, id, read.value);
       // Counted before the call: a call that fails or times out was still made with the value.
       record.calls = { ...today, count: today.count + 1 };
       if (!this.#save(id, record)) return { result: refusal("unavailable", { name }), outcome: "store" };
@@ -454,6 +517,23 @@ export class SecretGrants {
     } finally {
       this.#calling.delete(botId);
     }
+  }
+
+  /**
+   * One call_with_secret call. `pushed` is the supervisor's list for the bot, which knows of requests the gateway
+   * hasn't been sent yet. Returns the tool result and a one-word outcome to log; neither ever holds the value, the
+   * call's address, headers or body.
+   */
+  async call(
+    botId: string,
+    args: Record<string, unknown>,
+    net: GuardDeps,
+    pushed: readonly SecretPush[] = [],
+    expectedSecretId?: string,
+  ): Promise<SecretCallOutcome> {
+    const check = this.prepareForBot(botId, args, pushed, expectedSecretId);
+    if (!check.ok) return check.refused;
+    return this.executePrepared(botId, check.ready, net);
   }
 
   /** The request that answers for this name: one that is approved first, then one waiting, then the latest other. */
@@ -482,6 +562,7 @@ export class SecretGrants {
     record.state = state;
     record.keys = undefined;
     this.#reader.forget(id);
+    this.#forgetRedactor(record.botId, id);
     this.#save(id, record);
   }
 

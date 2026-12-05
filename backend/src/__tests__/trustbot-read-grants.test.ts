@@ -111,10 +111,10 @@ describe("turning meetings on", () => {
     expect(store.values.size).toBe(0);
   });
 
-  test("refuses a grant that lasts longer than 7 days", async () => {
+  test("refuses a primary read grant that lasts longer than 90 days", async () => {
     const { grants } = setup();
-    expect(await invalid(grants.enable(address, "meetings", await grant({ days: 8 })))).toBe("expiry_too_long");
-    expect(READ_GRANT_MAX_MS).toBe(7 * DAY);
+    expect(await invalid(grants.enable(address, "meetings", await grant({ days: 91 })))).toBe("expiry_too_long");
+    expect(READ_GRANT_MAX_MS).toBe(90 * DAY);
   });
 
   test("names only read abilities in every area", () => {
@@ -142,14 +142,16 @@ describe("each read", () => {
     expect(other.activated).toEqual([]);
   });
 
-  // The node takes a revocation only from the owner who delegated, so the owner's browser revokes; this deletes.
-  test("is refused once the owner turns meetings off, and the stored grant is deleted", async () => {
+  // Turning a primary area off wipes the grant envelope and persists disabledAreas so default provisioning respects opt-out.
+  test("is refused once the owner turns meetings off, wiping the grant envelope while retaining disabledAreas", async () => {
     const { grants, store, activated } = setup();
     await grants.enable(address, "meetings", await grant());
     expect((await grants.status(address)).grantCid).toBe(activated[0]!.cid);
-    expect(await grants.disable(address, "meetings")).toEqual({ expiresAt: null, grantCid: null, areas: { meetings: "off", feed_chats: "off" } });
-    expect(store.values.size).toBe(0);
-    expect(await refusal(grants.access(address, "meetings"))).toBe("none");
+    expect(await grants.disable(address, "meetings")).toEqual({
+      expiresAt: null, grantCid: null, areas: { meetings: "off", feed_chats: "off" }, disabledAreas: ["meetings"],
+    });
+    expect(store.values.size).toBe(1);
+    expect(await refusal(grants.access(address, "meetings"))).toBe("off");
   });
 
   test("a new grant replaces the old one, and the status names the new one for the owner to revoke the old", async () => {
