@@ -9,6 +9,7 @@ import { setupPendingStore } from "./setupPending";
 import { resolveRegistryStatusBanner } from "./statusBanner";
 import { fakeRegistrySdk, fakeSdk, memoryDismissedStore } from "./testClient.fixture";
 
+const envProduction = readFileSync(new URL("../../../.env.production", import.meta.url), "utf8");
 const wrangler = Bun.TOML.parse(readFileSync(new URL("../../../../wrangler.toml", import.meta.url), "utf8")) as {
   vars: Record<string, string>;
   env: { production: { vars: Record<string, string> } };
@@ -28,6 +29,10 @@ describe("production web leaves the finish-setup publish off (TC-4594)", () => {
   test("wrangler.toml sets VITE_FINISH_SETUP_REGISTRY_PUBLISH in neither production nor preview builds", () => {
     expect(wrangler.env.production.vars).not.toHaveProperty("VITE_FINISH_SETUP_REGISTRY_PUBLISH");
     expect(wrangler.vars).not.toHaveProperty("VITE_FINISH_SETUP_REGISTRY_PUBLISH");
+  });
+
+  test("frontend/.env.production does not set VITE_FINISH_SETUP_REGISTRY_PUBLISH", () => {
+    expect(envProduction).not.toMatch(/^\s*VITE_FINISH_SETUP_REGISTRY_PUBLISH\s*=/m);
   });
 
   test("unset: the finish-setup banner is hidden for an absent record and the repair banner still shows for an incomplete one", async () => {
