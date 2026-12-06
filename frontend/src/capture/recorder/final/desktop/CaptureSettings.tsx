@@ -14,6 +14,8 @@ import {
   AUTO_STOP_OFF_HINT,
   AUTO_STOP_SECTION_HEADING,
   AUTO_STOP_SWITCH_LABEL,
+  CALL_END_STOP_HINT,
+  CALL_END_STOP_LABEL,
   STOP_AFTER_HINT,
   STOP_AFTER_OPTIONS,
   autoStopOnHint,
@@ -132,6 +134,14 @@ export interface CallPromptRow {
   onToggle: (on: boolean) => void;
 }
 
+/** "Stop when a call ends": a setting of this Mac, shown only where the app follows calls (macOS) and knows it. */
+export interface CallEndRow {
+  enabled: boolean;
+  pending: boolean;
+  error: string | null;
+  onToggle: (on: boolean) => void;
+}
+
 export interface SettingsPanelProps {
   variant: CaptureSettingsVariant;
   /** Null: nothing registered a DesktopCaptureExtras, so the app variant has nothing to show. */
@@ -145,6 +155,8 @@ export interface SettingsPanelProps {
   callNames?: CallNamesRow | null;
   /** Absent or null: the switch is not shown. */
   callPrompt?: CallPromptRow | null;
+  /** "Stop when a call ends", under Automatic stop. Absent or null: the switch is not shown. */
+  callEnd?: CallEndRow | null;
   onRetryLoad: () => void;
   onSelectModel: (id: WhisperModelId) => void;
   onGetModel: (id: WhisperModelId) => void;
@@ -420,8 +432,11 @@ function Switch({
   );
 }
 
-/** The default for new recordings. A running recording's own stop time is changed in the recorder, not here. */
-function StopSection() {
+/**
+ * The default for new recordings. A running recording's own stop time is changed in the recorder, not here. On the Mac,
+ * "Stop when a call ends" sits here too: its own switch, apart from the offer to record.
+ */
+function StopSection({ callEnd = null }: { callEnd?: CallEndRow | null }) {
   const stopAfter = useSyncExternalStore(subscribeTranscriberPreference, readStopAfterPreference, readStopAfterPreference);
   const choice = useSyncExternalStore(subscribeTranscriberPreference, readAutoStopChoice, readAutoStopChoice);
   // Off by default across all layouts; opting in enables the automatic stop timer and duration choices.
@@ -455,6 +470,17 @@ function StopSection() {
           <p className="cs-note">{STOP_AFTER_HINT}</p>
         </div>
       )}
+      {callEnd && (
+        <Switch
+          label={CALL_END_STOP_LABEL}
+          description={CALL_END_STOP_HINT}
+          checked={callEnd.enabled}
+          pending={callEnd.pending}
+          error={callEnd.error}
+          testId="switch-call-end-stop"
+          onToggle={callEnd.onToggle}
+        />
+      )}
     </section>
   );
 }
@@ -469,6 +495,7 @@ export function SettingsPanel({
   switches,
   callNames = null,
   callPrompt = null,
+  callEnd = null,
   onRetryLoad,
   onSelectModel,
   onGetModel,
@@ -521,7 +548,7 @@ export function SettingsPanel({
         />
       )}
       <MicrophoneSection microphone={microphone} />
-      <StopSection />
+      <StopSection callEnd={callEnd} />
       <AudioCacheSettings />
       {load.status === "ready" && (
         <section aria-labelledby="cs-meet-h">
@@ -739,6 +766,9 @@ export function CaptureSettings({
   const callPromptApi = extras?.callPrompt ?? null;
   const [callPromptOn, setCallPromptOn] = useState<boolean | null>(null);
   const [callPromptSwitch, setCallPromptSwitch] = useState<{ pending: boolean; error: string | null }>(NO_SWITCH);
+  // "Stop when a call ends", from the same answer: shown only when the app answers a `stopOnEnd` and can save it.
+  const [callEndOn, setCallEndOn] = useState<boolean | null>(null);
+  const [callEndSwitch, setCallEndSwitch] = useState<{ pending: boolean; error: string | null }>(NO_SWITCH);
   const callPromptGone = useRef(false);
   // As for names: an answer counts only while its turn is the latest, so a late one never shows a stale value.
   const callPromptTurn = useRef(0);
@@ -746,15 +776,19 @@ export function CaptureSettings({
     if (!open || !callPromptApi || callPromptGone.current) return;
     const turn = ++callPromptTurn.current;
     setCallPromptSwitch(NO_SWITCH);
+    setCallEndSwitch(NO_SWITCH);
     const hide = (forSession: boolean) => {
       if (forSession) callPromptGone.current = true;
       setCallPromptOn(null);
+      setCallEndOn(null);
     };
     callPromptApi.get().then((answer) => {
       if (turn !== callPromptTurn.current) return;
       const state = readCallPromptState(answer);
-      if (state?.supported) setCallPromptOn(state.enabled);
-      else hide(state?.supported === false);
+      if (state?.supported) {
+        setCallPromptOn(state.enabled);
+        setCallEndOn(state.stopOnEnd !== undefined && callPromptApi.setStopOnEnd ? state.stopOnEnd : null);
+      } else hide(state?.supported === false);
     }, (caught: unknown) => {
       if (turn !== callPromptTurn.current) return;
       // The Tauri extras drop the member once the command is refused as absent; they have said so once already.
@@ -774,6 +808,19 @@ export function CaptureSettings({
     }, (caught: unknown) => {
       console.error("[CaptureSettings] Could not change the call prompt setting", caught);
       setCallPromptSwitch({ pending: false, error: `Could not change this setting: ${messageOf(caught)}` });
+    });
+  };
+  const onToggleCallEnd = (on: boolean) => {
+    const save = callPromptApi?.setStopOnEnd;
+    if (!callPromptApi || !save) return;
+    callPromptTurn.current++; // Answers to reads made before this change are out of date.
+    setCallEndSwitch({ pending: true, error: null });
+    save.call(callPromptApi, on).then(() => {
+      setCallEndSwitch(NO_SWITCH);
+      setCallEndOn(on);
+    }, (caught: unknown) => {
+      console.error("[CaptureSettings] Could not change the call end setting", caught);
+      setCallEndSwitch({ pending: false, error: `Could not change this setting: ${messageOf(caught)}` });
     });
   };
 
@@ -1045,6 +1092,9 @@ export function CaptureSettings({
             callPrompt={callPromptApi === null || callPromptOn === null ? null : {
               enabled: callPromptOn, pending: callPromptSwitch.pending, error: callPromptSwitch.error,
               onToggle: onToggleCallPrompt }}
+            callEnd={callPromptApi === null || callEndOn === null ? null : {
+              enabled: callEndOn, pending: callEndSwitch.pending, error: callEndSwitch.error,
+              onToggle: onToggleCallEnd }}
             onRetryLoad={() => void reload(true)}
             onSelectModel={onSelectModel}
             onGetModel={onGetModel}

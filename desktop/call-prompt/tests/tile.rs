@@ -2,7 +2,8 @@
 
 use call_prompt::session::Phase;
 use call_prompt::tile::{
-    dock, Area, Setting, TileState, EDGE_MARGIN, EVENT, HEIGHT, PAGE, WIDTH, WINDOW_LABEL,
+    dock, dock_sized, Area, Setting, TileState, EDGE_MARGIN, ENDING_HEIGHT, ENDING_WIDTH, EVENT,
+    HEIGHT, PAGE, WIDTH, WINDOW_LABEL,
 };
 use serde_json::json;
 
@@ -29,15 +30,42 @@ fn the_tile_state_is_one_phase() {
 }
 
 #[test]
-fn the_setting_has_enabled_and_supported() {
+fn the_setting_has_enabled_supported_and_stop_on_end() {
     assert_eq!(
         serde_json::to_value(Setting {
             enabled: true,
-            supported: false
+            supported: false,
+            stop_on_end: true,
         })
         .unwrap(),
-        json!({ "enabled": true, "supported": false })
+        json!({ "enabled": true, "supported": false, "stopOnEnd": true })
     );
+}
+
+#[test]
+fn the_ending_state_carries_the_countdown_only() {
+    assert_eq!(
+        serde_json::to_value(TileState::ending(20_000)).unwrap(),
+        json!({ "phase": "ending", "remainingMs": 20_000 })
+    );
+    assert_eq!(
+        serde_json::to_value(TileState::of(Phase::Ending)).unwrap(),
+        json!({ "phase": "ending" })
+    );
+}
+
+#[test]
+fn the_call_ended_card_docks_like_the_tile() {
+    let area = Area {
+        x: 0.0,
+        y: 33.0,
+        width: 1512.0,
+        height: 949.0,
+    };
+    let (x, y) = dock_sized(area, ENDING_WIDTH, ENDING_HEIGHT);
+    assert_eq!((ENDING_WIDTH, ENDING_HEIGHT), (220.0, 136.0));
+    assert_eq!(x, 1512.0 - ENDING_WIDTH - EDGE_MARGIN);
+    assert_eq!(y, 33.0 + (949.0 - ENDING_HEIGHT) / 2.0);
 }
 
 #[test]

@@ -80,12 +80,16 @@ export interface CallPromptState {
   enabled: boolean;
   /** False where the app cannot see which app uses the microphone (anything but macOS). */
   supported: boolean;
+  /** "Stop when a call ends", independent of `enabled`. Absent from a native side without it. */
+  stopOnEnd?: boolean;
 }
 
 export interface CallPrompt {
   /** The setting as the app answers it: a `CallPromptState`, to be checked with `readCallPromptState` before use. */
   get(): Promise<unknown>;
   set(enabled: boolean): Promise<void>;
+  /** Saves "Stop when a call ends". Use only when `get` answered a `stopOnEnd`. */
+  setStopOnEnd?(enabled: boolean): Promise<void>;
 }
 
 /** Whether macOS lets the app read other apps' windows (Accessibility); "unsupported" off macOS. */

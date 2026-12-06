@@ -2,12 +2,25 @@
 // holds the request and sends this event, and the recorder claims it and stops the way its own Stop does. Desktop only:
 // the main app loads this with its own chunk (recordShortcut.ts `watchStopRequestsLater`, TC-2882).
 import { useEffect, useRef } from "react";
-import type { StartRequests } from "./recordShortcut";
+import { CALL_ENDED_STOP_NOTICE } from "./recorderCopy";
 
 export const STOP_REQUESTED_EVENT = "exo://recorder-stop-requested";
 
-/** The same shape as StartRequests: `take` is true once per request (`recorder_take_stop_request`). */
-export type StopRequests = StartRequests;
+/**
+ * Like StartRequests: `take` is truthy once per request (`recorder_take_stop_request`). The Mac answers why: `"tile"`
+ * for the tile's Stop, `"call_ended"` when the recording's call ended ("Stop when a call ends"); an older one answers
+ * `true`. Anything falsy: nothing to claim.
+ */
+export interface StopRequests {
+  /** Calls the handler whenever the native side has a new request. */
+  subscribe(handler: () => void): Promise<() => void>;
+  take(): Promise<unknown>;
+}
+
+/** The receipt's notice for a claimed request: only a stop because the call ended has one. */
+export function stopRequestNotice(claimed: unknown): string | undefined {
+  return claimed === "call_ended" ? CALL_ENDED_STOP_NOTICE : undefined;
+}
 
 export const tauriStopRequests: StopRequests = {
   async subscribe(handler) {
@@ -17,7 +30,7 @@ export const tauriStopRequests: StopRequests = {
   },
   async take() {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke<boolean>("recorder_take_stop_request");
+    return invoke<unknown>("recorder_take_stop_request");
   },
 };
 
@@ -32,8 +45,8 @@ export function stopRequestApplies(state: { phase: string }): boolean {
 export interface StopShortcutTarget {
   /** A recording is live or paused: the only time a stop request does anything. */
   recording: boolean;
-  /** The app's own Stop, so the note is finalized and saved the usual way. */
-  stop(): void;
+  /** The app's own Stop, so the note is finalized and saved the usual way; `notice` is the receipt's reason. */
+  stop(options?: { notice?: string }): void;
 }
 
 /**
@@ -48,8 +61,10 @@ export function watchStopRequests(requests: StopRequests, target: () => StopShor
     if (!live || !pending) return;
     const current = target();
     if (!current.recording) return;
+    const notice = stopRequestNotice(pending);
     try {
-      current.stop();
+      if (notice === undefined) current.stop();
+      else current.stop({ notice });
     } catch (error) {
       console.warn("[recordShortcut] Could not stop the recording", error);
     }

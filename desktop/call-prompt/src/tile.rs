@@ -3,12 +3,14 @@
 //! Fixed with the frontend (`frontend/call-prompt.html`, `frontend/src/callPrompt/`):
 //! - window label [`WINDOW_LABEL`], page [`PAGE`];
 //! - one shape for the `call_prompt_state` command and the [`EVENT`] event: [`TileState`],
-//!   `{ "phase": "hidden" | "offered" | "starting" | "recording", "elapsedMs"?, "paused"? }`,
-//!   the last two only in `recording`, which is sent at least once a second while it lasts;
-//! - `call_prompt_start`, `call_prompt_dismiss` and `call_prompt_stop` from the tile: no
-//!   arguments, no answer;
-//! - `call_prompt_get` from the main window: [`Setting`], `{ "enabled", "supported" }`;
-//!   `call_prompt_set` takes `{ "enabled": boolean }`.
+//!   `{ "phase": "hidden" | "offered" | "starting" | "recording" | "ending", "elapsedMs"?,
+//!   "paused"?, "remainingMs"? }`, `elapsedMs` and `paused` only in `recording`, which is sent at
+//!   least once a second while it lasts, and `remainingMs` (the countdown of "Call ended?") only
+//!   in `ending`, also sent at least once a second;
+//! - `call_prompt_start`, `call_prompt_dismiss`, `call_prompt_stop` and
+//!   `call_prompt_keep_recording` from the tile: no arguments, no answer;
+//! - `call_prompt_get` from the main window: [`Setting`], `{ "enabled", "supported",
+//!   "stopOnEnd" }`; `call_prompt_set` takes `{ "enabled"?: boolean, "stopOnEnd"?: boolean }`.
 
 use crate::session::{Phase, RecordingState};
 use serde::Serialize;
@@ -26,6 +28,9 @@ pub const HEIGHT: f64 = 150.0;
 /// The tile as a bar while it shows a recording, in logical pixels.
 pub const BAR_WIDTH: f64 = 180.0;
 pub const BAR_HEIGHT: f64 = 52.0;
+/// The tile as "Call ended?", in logical pixels.
+pub const ENDING_WIDTH: f64 = 220.0;
+pub const ENDING_HEIGHT: f64 = 136.0;
 /// The gap between the tile and the right edge of the screen's usable area.
 pub const EDGE_MARGIN: f64 = 16.0;
 /// How long an offer that is due waits for the tile's page to ask for its state. The window is
@@ -44,6 +49,9 @@ pub struct TileState {
     /// In `recording` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
+    /// In `ending` only: what is left of the countdown before the recording stops, in ms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_ms: Option<u64>,
 }
 
 impl TileState {
@@ -53,6 +61,7 @@ impl TileState {
             phase,
             elapsed_ms: None,
             paused: None,
+            remaining_ms: None,
         }
     }
 
@@ -62,6 +71,17 @@ impl TileState {
             phase: Phase::Recording,
             elapsed_ms: Some(state.elapsed_ms),
             paused: Some(state.paused),
+            remaining_ms: None,
+        }
+    }
+
+    /// The `ending` phase ("Call ended?") with what is left of its countdown.
+    pub fn ending(remaining_ms: u64) -> Self {
+        TileState {
+            phase: Phase::Ending,
+            elapsed_ms: None,
+            paused: None,
+            remaining_ms: Some(remaining_ms),
         }
     }
 }
@@ -72,6 +92,9 @@ pub struct Setting {
     pub enabled: bool,
     /// The offer exists on this platform (macOS).
     pub supported: bool,
+    /// "Stop when a call ends".
+    #[serde(rename = "stopOnEnd")]
+    pub stop_on_end: bool,
 }
 
 /// A screen's usable area (without the menu bar and the Dock), in logical pixels, in the
