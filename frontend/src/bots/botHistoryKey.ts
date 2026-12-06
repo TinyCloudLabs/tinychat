@@ -5,7 +5,8 @@ import type { ClientSession, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { canonicalizeEncryptionJson } from "@tinycloud/sdk-core";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import type { KeyDescriptor } from "@tinycloud/sdk-services/encryption/named-keys";
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 import { getAddress } from "viem";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import { sessionAuthorityEnd } from "./botGrantLifetime";
@@ -109,7 +110,7 @@ export async function signBotHistoryKeyDescriptor(
 export function readBackendSession(): { token: string; address: string } | null {
   if (typeof globalThis.localStorage === "undefined") return null;
   try {
-    const store = new SessionStore("xyz.tinycloud.tinychat:session");
+    const store = getAppSessionStore();
     const token = store.getToken();
     const address = store.getAddress()?.toLowerCase();
     return token && address ? { token, address } : null;

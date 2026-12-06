@@ -1,6 +1,7 @@
 // Client for the tiny bots routes (TC-2808, docs/plans/tiny-bots-slice1.md): the backend proxies them
 // to the bots service with the owner taken from the session, so these calls carry only the session bearer.
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 
 import { deadlineSignal } from "../lib/abortTimeout";
 import { currentAgentClientContext } from "../lib/agentChatApi";
@@ -684,11 +685,10 @@ export function createBotsApi({
 
 // Same backend origin and session store that App.tsx gives the chat (see lib/signatureClient.ts).
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
-const SESSION_STORE_KEY = "xyz.tinycloud.tinychat:session";
 
 export const botsApi: BotsApi = createBotsApi({
   baseUrl: BACKEND_URL,
-  getToken: () => new SessionStore(SESSION_STORE_KEY).getToken(),
+  getToken: () => getAppSessionStore().getToken(),
 });
 
 export const { getBotsStatus, listMainMessages, getMainWeb, setMainWeb, getAsks, setAsks, listRequests, answerRequest, sendToMain } = botsApi;

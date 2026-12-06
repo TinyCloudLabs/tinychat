@@ -1,8 +1,9 @@
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 export interface HistoryNotice { id: string; expiresAt: number; firstAttemptAt: number; deliveredAt?: number; deleteAt?: number; renderAttemptAt?: number }
 const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
 async function request(method: string, path: string, body?: unknown) {
-  const token = new SessionStore("xyz.tinycloud.tinychat:session").getToken();
+  const token = getAppSessionStore().getToken();
   if (!token) throw new Error("history_signed_out");
   return fetch(base + "/api/bots/history/notice" + path, { method, headers: { authorization: `Bearer ${token}`,
     [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE, ...(body ? { "content-type": "application/json" } : {}) },
