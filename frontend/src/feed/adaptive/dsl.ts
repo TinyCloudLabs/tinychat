@@ -70,7 +70,7 @@ function parseArgs(rest: string): { positional: string[]; attrs: Record<string, 
     const token = rest.slice(start, i);
     if (i < len && rest[i] === "=") {
       i++;
-      let val = "";
+      let val: string;
       if (i < len && (rest[i] === '"' || rest[i] === "'")) {
         val = readQuoted();
       } else {

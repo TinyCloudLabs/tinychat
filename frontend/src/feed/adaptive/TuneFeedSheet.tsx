@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
+import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import { focusRing } from "../cardKit";
 import {
@@ -9,9 +11,10 @@ import {
   summarizePolicyWindows,
   type FeedCompilerComplete,
 } from "./compiler";
+import { CuratorAssignmentCard } from "./CuratorAssignmentCard";
 import { activeTimeWindow } from "./engine";
-import { createDefaultFeedPolicy, parseFeedPolicy } from "./parse";
-import type { FeedPolicyV1 } from "./types";
+import { createDefaultFeedPolicy, parseCuratorBinding, parseFeedPolicy } from "./parse";
+import type { CuratorBinding, FeedPolicyV1 } from "./types";
 import "../blocks/tokens.css";
 
 export interface TuneFeedSheetProps {
@@ -24,6 +27,11 @@ export interface TuneFeedSheetProps {
   connectedSources?: readonly string[];
   /** Optional model completion bridge; falls back seamlessly to deterministic local compilation. */
   complete?: FeedCompilerComplete;
+  /** Optional Courier APIs for pairing & listing existing agents (defaults to live TinyCloud One APIs). */
+  courierPeersApi?: CourierPeersApi;
+  courierThreadsApi?: CourierThreadsApi;
+  /** Opens TinyCloud One's built-in Private Agent chat prefilled with a feed-tuning prompt. */
+  onDiscussWithMain?: (prompt: string) => void;
   onApply: (policy: FeedPolicyV1, promptText: string) => Promise<void> | void;
   onReset?: () => Promise<void> | void;
 }
@@ -36,10 +44,16 @@ export function TuneFeedSheet({
   nowMs = Date.now(),
   connectedSources = [],
   complete,
+  courierPeersApi,
+  courierThreadsApi,
+  onDiscussWithMain,
   onApply,
   onReset,
 }: TuneFeedSheetProps) {
   const [draftPrompt, setDraftPrompt] = useState(promptText);
+  const [curatorDraft, setCuratorDraft] = useState<CuratorBinding>(
+    () => policy?.curator ?? { mode: "private_agent" },
+  );
   const [preview, setPreview] = useState<FeedPolicyV1 | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -53,6 +67,7 @@ export function TuneFeedSheet({
   useEffect(() => {
     if (!open) return;
     setDraftPrompt(promptText);
+    setCuratorDraft(policy?.curator ?? { mode: "private_agent" });
     setPreview(null);
     setStatusMessage(null);
     setErrorMessage(null);
@@ -61,7 +76,11 @@ export function TuneFeedSheet({
     setJsonDraft(JSON.stringify(policy ?? createDefaultFeedPolicy("Daily Rhythm"), null, 2));
   }, [open, promptText, policy]);
 
-  const effectivePolicy = preview ?? policy ?? createDefaultFeedPolicy("Daily Rhythm");
+  const effectivePolicy = useMemo(() => {
+    const base = preview ?? policy ?? createDefaultFeedPolicy("Daily Rhythm");
+    const validCurator = parseCuratorBinding(curatorDraft);
+    return validCurator ? { ...base, curator: validCurator } : base;
+  }, [preview, policy, curatorDraft]);
   const currentWindow = useMemo(() => activeTimeWindow(effectivePolicy, nowMs), [effectivePolicy, nowMs]);
   const windowLines = useMemo(() => summarizePolicyWindows(effectivePolicy), [effectivePolicy]);
   const diffLines = useMemo(() => (preview ? diffPolicies(preview, policy) : []), [preview, policy]);
@@ -81,8 +100,10 @@ export function TuneFeedSheet({
     setStatusMessage(null);
     try {
       const compiled = await compileFeedPrompt(trimmed, { existing: policy, complete });
-      setPreview(compiled.policy);
-      setJsonDraft(JSON.stringify(compiled.policy, null, 2));
+      const validCurator = parseCuratorBinding(curatorDraft);
+      const nextPreview = validCurator ? { ...compiled.policy, curator: validCurator } : compiled.policy;
+      setPreview(nextPreview);
+      setJsonDraft(JSON.stringify(nextPreview, null, 2));
       setJsonError(null);
     } catch {
       setErrorMessage("Could not preview those rules. Try rephrasing.");
@@ -106,23 +127,36 @@ export function TuneFeedSheet({
     }
 
     if (!target) {
-      if (!draftPrompt.trim()) {
+      if (draftPrompt.trim()) {
+        setCompiling(true);
+        try {
+          const compiled = await compileFeedPrompt(draftPrompt.trim(), { existing: policy, complete });
+          target = compiled.policy;
+          setPreview(target);
+        } finally {
+          setCompiling(false);
+        }
+      } else if (policy) {
+        target = { ...policy };
+      } else {
         setErrorMessage("Describe your feed or pick a starter first.");
         return;
       }
-      setCompiling(true);
-      try {
-        const compiled = await compileFeedPrompt(draftPrompt.trim(), { existing: policy, complete });
-        target = compiled.policy;
-        setPreview(target);
-      } finally {
-        setCompiling(false);
-      }
     }
+
+    if (curatorDraft.mode === "courier_peer" && !parseCuratorBinding(curatorDraft)) {
+      setErrorMessage("Enter a valid Courier agent handle (letters, numbers, hyphens, or underscores) or switch to Private Agent.");
+      return;
+    }
+
+    const validCurator = parseCuratorBinding(curatorDraft);
+    const finalPolicy: FeedPolicyV1 = validCurator
+      ? { ...target, curator: validCurator }
+      : target;
 
     setApplying(true);
     try {
-      await onApply(target, draftPrompt.trim());
+      await onApply(finalPolicy, draftPrompt.trim());
       setStatusMessage("Feed preferences updated.");
       setPreview(null);
     } catch {
@@ -171,7 +205,7 @@ export function TuneFeedSheet({
           </button>
           <button
             type="button"
-            disabled={compiling || applying || (!draftPrompt.trim() && !preview && !jsonOpen)}
+            disabled={compiling || applying || (!draftPrompt.trim() && !preview && !jsonOpen && !policy)}
             onClick={() => void handleApply()}
             className={`af-pill-btn af-pill-btn--tune disabled:opacity-45 ${focusRing}`}
           >
@@ -233,6 +267,28 @@ export function TuneFeedSheet({
             ))}
           </div>
         </div>
+
+        <CuratorAssignmentCard
+          binding={curatorDraft}
+          policy={effectivePolicy}
+          promptText={draftPrompt}
+          connectedSources={connectedSources}
+          {...(courierPeersApi ? { peersApi: courierPeersApi } : {})}
+          {...(courierThreadsApi ? { threadsApi: courierThreadsApi } : {})}
+          onChange={(next) => {
+            setCuratorDraft(next);
+            setErrorMessage(null);
+            setStatusMessage(null);
+          }}
+          onOpenPrivateAgentChat={
+            onDiscussWithMain
+              ? (prompt) => {
+                  onOpenChange(false);
+                  onDiscussWithMain(prompt);
+                }
+              : undefined
+          }
+        />
 
         {errorMessage && (
           <p role="alert" className="text-[13px] font-medium text-[var(--af-status-warn-ink)]">

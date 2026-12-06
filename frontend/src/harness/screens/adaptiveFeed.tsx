@@ -3,13 +3,77 @@
 // wind-down meditation timer with twilight photography, Today's meetings, Overnight digest,
 // deterministic "For you" time-window ranking, "Later today" drawer, and "Tune feed" sheet.
 import { useState } from "react";
+import type { CourierPeer, CourierPeersApi } from "@/bots/courier/courierPeersApi";
+import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
 import { FeedViewEntries } from "@/feed/FeedView";
-import { compileFeedPromptLocal, STARTER_FEED_PROMPTS } from "@/feed/adaptive/compiler";
+import { compileFeedPromptLocal, STARTER_FEED_PROMPTS, type FeedPolicyV1 } from "@/feed/adaptive";
 import { saveFeedViewMode } from "@/feed/feedViewMode";
 import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "@/feed/feedStoreTypes";
 import type { HarnessScreen } from "../screen";
 
-const INITIAL_POLICY = compileFeedPromptLocal(STARTER_FEED_PROMPTS[0]!.prompt);
+const INITIAL_POLICY: FeedPolicyV1 = {
+  ...compileFeedPromptLocal(STARTER_FEED_PROMPTS[0]!.prompt),
+  curator: {
+    mode: "courier_peer" as const,
+    peerHandle: "luo-ji",
+    threadSubject: "Feed Tuning & Curation",
+    curatorPrompt:
+      "Hold my ongoing feed-tuning chats over Courier, pull one daily Gene Keys sphere from my chart, roll up overnight agents, and keep evenings quiet.",
+  },
+};
+
+const HARNESS_COURIER_PEERS: CourierPeer[] = [
+  {
+    handle: "luo-ji",
+    peerDid: "did:key:adaptive-demo-luo-ji",
+    status: "paired",
+    pairedAt: Date.now() - 6 * 86_400_000,
+    delegationExpiresAt: Date.now() + 24 * 86_400_000,
+  },
+  {
+    handle: "holden",
+    peerDid: "did:key:adaptive-demo-holden",
+    status: "paired",
+    pairedAt: Date.now() - 12 * 86_400_000,
+    delegationExpiresAt: Date.now() + 18 * 86_400_000,
+  },
+];
+
+const HARNESS_COURIER_PEERS_API: CourierPeersApi = {
+  async listPeers() {
+    return { peers: HARNESS_COURIER_PEERS };
+  },
+  async pairPeer() {
+    return {
+      peer: {
+        handle: "new-agent",
+        peerDid: "did:key:adaptive-demo-new-agent",
+        status: "paired",
+        pairedAt: Date.now(),
+        delegationExpiresAt: Date.now() + 30 * 86_400_000,
+      },
+    };
+  },
+  async unpairPeer() {},
+};
+
+const HARNESS_COURIER_THREADS_API: CourierThreadsApi = {
+  async list() {
+    return [
+      {
+        id: "a".repeat(64),
+        peer: "luo-ji",
+        title: "Feed Tuning & Curation",
+        updatedAt: Date.now() - 2 * 3_600_000,
+      },
+    ];
+  },
+  async read(id) {
+    return { id, peer: "luo-ji", title: "Feed Tuning & Curation", messages: [] };
+  },
+  async remove() {},
+  async unpair() {},
+};
 
 function fixtureEntry(
   id: string,
@@ -248,6 +312,8 @@ function AdaptiveFeedHarnessView() {
         promptText,
         defaultSort: "adaptive",
         connectedSources: ["gene-keys", "feed-overnight", "meetings", "healthlog"],
+        courierPeersApi: HARNESS_COURIER_PEERS_API,
+        courierThreadsApi: HARNESS_COURIER_THREADS_API,
         onSavePolicy: (next, prompt) => {
           setPolicy(next);
           setPromptText(prompt);
