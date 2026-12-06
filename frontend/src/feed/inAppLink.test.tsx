@@ -152,17 +152,17 @@ describe("openLinkInApp", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  test("in the desktop app a plain click, Cmd+click, passkey hosts, and sheet:false all open the system browser via Tauri opener", async () => {
+  test("in the desktop app plain click opens the embedded sheet while Cmd+click, passkey hosts, and sheet:false open the system browser via Tauri opener", async () => {
     await mountSheet();
     const invoke = mock((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve());
     (window as TauriWindow).__TAURI_INTERNALS__ = { invoke };
 
     const plain = click();
     await act(async () => {
-      expect(openLinkInApp("https://example.com/docs", plain)).toBe("native");
+      expect(openLinkInApp("https://example.com/docs", plain)).toBe("sheet");
     });
     expect(plain.preventDefault).toHaveBeenCalledTimes(1);
-    expect(shown).toEqual({ url: null, open: false });
+    expect(shown).toEqual({ url: "https://example.com/docs", open: true });
 
     const cmdClick = click({ metaKey: true });
     expect(openLinkInApp("https://github.com/TinyCloudLabs/tinychat", cmdClick)).toBe("native");
@@ -177,7 +177,6 @@ describe("openLinkInApp", () => {
     expect(noSheetClick.preventDefault).toHaveBeenCalledTimes(1);
 
     expect(invoke.mock.calls).toEqual([
-      ["plugin:opener|open_url", { url: "https://example.com/docs" }],
       ["plugin:opener|open_url", { url: "https://github.com/TinyCloudLabs/tinychat" }],
       ["plugin:opener|open_url", { url: "https://openkey.so/delegate" }],
       ["plugin:opener|open_url", { url: "https://account.tinycloud.xyz/billing" }],
@@ -194,6 +193,6 @@ describe("openLinkInApp", () => {
       expect(openLinkInApp(href, local)).toBe("browser");
       expect(local.preventDefault).not.toHaveBeenCalled();
     }
-    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 });

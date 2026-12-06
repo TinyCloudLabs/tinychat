@@ -193,8 +193,7 @@ test("web LinkSheet fetches POST /api/link-preview for frame-blocked domains whe
   expect(sheet.textContent).toContain("Reader preview");
 });
 
-// Skipped while DESKTOP_CHILD_WEBVIEW_ENABLED is false (inAppLink.ts); re-enabled with the child WebView.
-test.skip("desktop LinkSheet opens, resizes, and closes native child WebView while Open in browser routes via opener", async () => {
+test("desktop LinkSheet opens, resizes, and closes native child WebView while Open in browser routes via opener", async () => {
   setupDom();
   const origGetRect = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = () => ({
