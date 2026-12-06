@@ -16,6 +16,14 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.24.0-beta.9
+
+### Patch Changes
+
+- a664bcd: When the server reports the account erase on, Delete OpenKey account asks for a confirmation, revokes the Fireflies import permissions and has the server erase the account's data. When the server reports the erase complete, the card says so and offers Continue to OpenKey. A new account sees why its Home waits while the old erase runs, and a refused session says so on the sign-in screen, only with the erase on. With it off the delete flow stays as it was.
+
+  Details: TC-4416
+
 ## 0.24.0-beta.8
 
 ### Minor Changes
