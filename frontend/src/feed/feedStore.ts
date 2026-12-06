@@ -22,7 +22,7 @@ import {
 import { getSetting, setSetting } from "../lib/threadStore";
 import { storageScopeFor, trackStorageWrites } from "../lib/storageStatus";
 import { THREADS_SQL_DB_NAME } from "../lib/threadKeys";
-import { accountCacheKey, clearLocalMarker, hasLocalMarker, readLocal, setLocalMarker, writeLocal } from "../lib/localFirst/localCache";
+import { accountCacheKey, clearLocalMarker, hasLocalMarker, readLocalProjection, setLocalMarker, writeLocalProjection } from "../lib/localFirst/localCache";
 import { foregroundDatabase, inBackground } from "../lib/localFirst/requestLanes";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedLoadOptions, HomeFeedSaveOptions, HomeFeedSnapshot, HomeFeedSource, HomeFeedViewEvent } from "./feedStoreTypes";
 import { emptySitrepOwnerData, isClosed, jsonValue, ownerThreadResponseKey, parseSitrepCardPayload, parseOfficerThreadEvent, validPreparedIdentity, validateSitrepAction, safeSitrepActionSummary, type SitrepAction } from "@tinyboilerplate/core/feed/sitrep";
@@ -669,7 +669,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     loadedOnce = true;
     // The device's copy for the next open: the feed itself, not the card
     // the user happens to have open or a transient connection error.
-    void writeLocal<LocalFeed>(localKey, { snapshot: { entries, historicalEntries, settings: { defaultSelector }, sitrep }, sources });
+    void writeLocalProjection<LocalFeed>(tcw, "home-feed", localKey, { snapshot: { entries, historicalEntries, settings: { defaultSelector }, sitrep }, sources });
     return {
       snapshot: { entries, historicalEntries, settings: { defaultSelector }, sitrep, relatedEntries: [...related.values()], ...(focusedEntry ? { focusedEntry } : {}), ...(streamError ? { connectionError: `Live updates unavailable: ${streamError.message}` } : {}) },
       fingerprint: JSON.stringify([registryRead.tally, savedSetting, ...perAgent.map((group) => group.tally)]),
@@ -681,7 +681,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     async cached() {
       localReads++;
       try {
-        const read = readLocal<LocalFeed>(localKey).then((local) => {
+        const read = readLocalProjection<LocalFeed>(tcw, "home-feed", localKey).then((local) => {
           // Subscribe to every agent's databases from the first connection, and
           // let the first network load read them beside the registry.
           if (local) sourcesKnown = true;

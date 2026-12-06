@@ -17,6 +17,10 @@
 //   DELETE /api/transcriber/private-cloud/transcriptions/:id
 
 import type { SessionStore } from "@tinyboilerplate/client";
+import { dedupedRequest } from "./dedupedFetch";
+
+/** How long a capabilities answer is reused for the same account. */
+const CAPABILITIES_TTL_MS = 60_000;
 
 export type TranscriptionEngine = "on-device" | "private-cloud";
 
@@ -374,10 +378,16 @@ export function createPrivateCloudApi(
     bearer,
 
     async capabilities() {
-      const response = await request("/capabilities", "GET");
-      if (response.status === 404) throw new PrivateCloudError("service_unavailable", "Private transcription could not be reached. Try again.");
-      if (!response.ok) throw await readError(response);
-      return json<PrivateCloudCapabilities>(response);
+      const load = async () => {
+        const response = await request("/capabilities", "GET");
+        if (response.status === 404) throw new PrivateCloudError("service_unavailable", "Private transcription could not be reached. Try again.");
+        if (!response.ok) throw await readError(response);
+        return json<PrivateCloudCapabilities>(response);
+      };
+      // Non-secret and per account: concurrent and back-to-back checks share one request.
+      const token = bearer();
+      if (token === null) return load();
+      return dedupedRequest(`private-cloud-capabilities\u0000${backendUrl}\u0000${token}`, load, { ttlMs: CAPABILITIES_TTL_MS });
     },
 
     async list(limit = 20) {
