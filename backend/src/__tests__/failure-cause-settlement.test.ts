@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { Request, Response as ExpressResponse } from "express";
 import type Stripe from "stripe";
-import { createAgentChatHandler, type AgentChatAccess, type AgentChatConfig } from "../routes/agent-chat.js";
+import { createAgentChatHandler, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 import { settleReply } from "../billing/settle.js";
 import { _resetCatalogCache } from "../billing/catalog.js";
 import { _resetCache, _setStripeClient } from "../billing/stripe.js";
@@ -67,12 +68,13 @@ function browser() {
   return { req, res, stream: () => chunks.join("") };
 }
 
-function agentConfig(fetchImpl: typeof fetch, over: Partial<AgentChatConfig> = {}): AgentChatConfig {
+function agentConfig(fetchImpl: typeof fetch, over: Partial<AgentChatConfig> = {}, mcpStatus?: () => Promise<{ status: "active" | "none" | "expired"; transcriptStatus?: "active" | "none" | "expired"; revision?: string }>): AgentChatConfig {
   return {
     agentId: "92361e74-91ed-43a2-9656-5cc37ff3a07a", entityIdFor: () => "8ed637c2-9747-4d8e-a36f-803e1c24bc10",
     streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 5000, drainGraceMs: 100 },
-    elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "local-test", redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
+    redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
     defaultModel: () => model, isModelOffered: value => value === model, fetchImpl, redpillFetch: fetchImpl, flusher,
+    ...mockMcpFromFetch(fetchImpl, mcpStatus ? { status: mcpStatus } : {}),
     streamRuntime: { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), log: () => {} },
     ...over,
   };
@@ -83,10 +85,7 @@ const usageFrame = (prompt: number, completion: number) => frame({ choices: [], 
 const toolCall = (name: string, args: string, finish = "tool_calls") =>
   frame({ id: "c", choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name, arguments: args } }] }, finish_reason: finish }] });
 // Private access is not active, so the turn offers only web_search.
-const noPrivateAccess: AgentChatAccess = {
-  capture: () => ({ isCurrent: () => true, onInvalidate: () => () => {} }),
-  status: async () => ({ status: "none" }),
-};
+const noPrivateStatus = async () => ({ status: "none" as const });
 
 async function run(config: AgentChatConfig) {
   const local = browser();
@@ -103,7 +102,7 @@ describe("model-caused failures are charged, clamped, even with nothing delivere
     const stream = await run(agentConfig(async input => {
       if (String(input).includes("/tools/")) dispatched.push(String(input));
       return sse(toolCall("tinycloud_find_meetings", "{}"), usageFrame(10_000, 5_000), "data: [DONE]\n\n");
-    }, { access: noPrivateAccess }));
+    }, {}, noPrivateStatus));
     expect(stream).toContain('"stream_error":{"code":"routing_mismatch"}');
     expect(dispatched).toEqual([]);
     expect(used()).toBe(LIMIT - 500 + 450);
@@ -180,41 +179,6 @@ describe("our failures are free, even after content was delivered", () => {
   });
 });
 
-type TaskFinal = { outcome: "failed"; code: string };
-function taskConfig(final: TaskFinal, text?: string) {
-  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/capabilities")) return Response.json({ chatTasks: { version: 1, enabled: true, cancellation: true, providerProfile: "tinychat-redpill", models: [model] } });
-    if (url.endsWith("/tasks")) {
-      const task = JSON.parse(String(init?.body));
-      const id = task.executionId; let seq = 1;
-      const out: Record<string, unknown>[] = [{ executionId: id, type: "accepted", seq: seq++, version: 1, model, deadlineAt: task.deadlineAt }];
-      if (text) out.push({ executionId: id, type: "content_delta", seq: seq++, text });
-      out.push({ executionId: id, type: "final", seq, model, outcome: final.outcome, code: final.code, promptTokens: 60_000, completionTokens: 22_000,
-        startedAttempts: 1, reportedAttempts: 1, finalizedAttempts: 1, usageCompleteness: "complete", answerIsProviderVerbatim: false });
-      return new Response(out.map(value => frame(value)).join(""), { headers: { "Content-Type": "text/event-stream" } });
-    }
-    throw new Error(`unexpected ${url}`);
-  }) as typeof fetch;
-  return agentConfig(fetchImpl, { elizaTasksEnabled: true });
-}
-
-describe("Eliza /tasks: only its unambiguous model codes are charged", () => {
-  test.each(["tool_attempt_limit", "routing_mismatch"])("%s with nothing delivered is charged, clamped", async code => {
-    seed500();
-    await run(taskConfig({ outcome: "failed", code }));
-    expect(used()).toBe(LIMIT);
-    expect(enqueued[0].credits).toBe(500);
-  });
-
-  test.each(["agent_failed", "upstream_incomplete", "result_size_limit"])("%s is free: it also covers provider and tool causes", async code => {
-    seed500();
-    await run(taskConfig({ outcome: "failed", code }, "Partial"));
-    expect(used()).toBe(LIMIT - 500);
-    expect(enqueued).toEqual([]);
-  });
-});
-
 describe("a tool the model was not offered (TC-3463)", () => {
   test("gets a tool_not_found result; the model answers and the reply is a normal success", async () => {
     seed500();
@@ -227,7 +191,7 @@ describe("a tool the model was not offered (TC-3463)", () => {
       return rounds === 1
         ? sse(toolCall("tinycloud_find_meetings", "{}"), usageFrame(10_000, 2_000), "data: [DONE]\n\n")
         : sse(frame({ id: "c", choices: [{ delta: { content: "Hi" }, finish_reason: "stop" }] }), usageFrame(10_000, 2_000), "data: [DONE]\n\n");
-    }, { access: noPrivateAccess }));
+    }, {}, noPrivateStatus));
     expect(stream).not.toContain("stream_error");
     expect(stream).toContain('"content":"Hi"');
     expect(dispatched).toEqual([]);
