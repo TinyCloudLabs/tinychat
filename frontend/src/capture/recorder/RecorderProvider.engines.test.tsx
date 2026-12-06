@@ -1,14 +1,15 @@
 // The RecorderProvider mounted once per engine kind over a strict fake engine: any call the
 // engine's capabilities rule out throws, and every call is recorded.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { act } from "react";
+import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { createFakeVoiceNotes } from "@/lib/voiceNotes/fakeVoiceNotes";
 import {
-  __resetCaptureEngineForTests, captureCapabilities, installCaptureEngine, registerCaptureEngine,
+  __resetCaptureEngineForTests, captureCapabilities, captureEngineAvailable, captureEngineSettled, installCaptureEngine, registerCaptureEngine,
+  subscribeCaptureCapabilities,
   type CaptureCapabilities, type CaptureEngine, type CaptureEngineKind,
 } from "@/lib/voiceNotes/captureEngine";
 import { VoiceNotes, __setVoiceNotesForTests, type VoiceNotesPlugin } from "@/lib/voiceNotes/nativeVoiceNotes";
@@ -444,16 +445,58 @@ describe("CaptureEngineGate", () => {
   let rendered = 0;
   const Child = () => { rendered += 1; return null; };
 
-  test("holds the app back until the engine is installed", async () => {
+  // Local-First 1.4: the shell paints at once; only the recorder waits for install and recovery.
+  test("paints the app at once and keeps the recorder off until the install, recovery included, has finished", async () => {
     webShell();
     rendered = 0;
+    const seen: boolean[] = [];
+    const Recorder = () => {
+      seen.push(useSyncExternalStore(subscribeCaptureCapabilities, captureEngineAvailable));
+      return null;
+    };
+    let recovered!: () => void;
+    let recoveryDone = false;
+    registerCaptureEngine("web", async () => {
+      await new Promise<void>((resolve) => { recovered = resolve; });
+      recoveryDone = true;
+      return strictEngine(NONE).engine;
+    });
+    root = createRoot(container());
+    await act(async () => root!.render(<CaptureEngineGate><Child /><Recorder /></CaptureEngineGate>));
+    expect(rendered).toBeGreaterThan(0);
+    expect(seen.at(-1)).toBe(false);
+    let settled = false;
+    void captureEngineSettled().then(() => { settled = true; });
+    await act(async () => { await tick(); });
+    expect(settled).toBe(false);
+    expect(seen.every((available) => !available)).toBe(true);
+    await act(async () => { recovered(); await tick(); });
+    expect(recoveryDone).toBe(true);
+    expect(seen.at(-1)).toBe(true);
+    expect(settled).toBe(true);
+  });
+
+  test("a RecorderProvider under the gate cannot record before the engine installs, and can after", async () => {
+    webShell();
+    // Its own binding: before the install the provider reads whatever plugin is bound, whatever other files left there.
+    __setVoiceNotesForTests(createFakeVoiceNotes().plugin, { available: false });
     let release!: () => void;
     registerCaptureEngine("web", () => new Promise((resolve) => { release = () => resolve(strictEngine(NONE).engine); }));
+    const Wired = () => {
+      const available = useSyncExternalStore(subscribeCaptureCapabilities, captureEngineAvailable);
+      return <RecorderProvider tcw={null} enabled={available}><Probe /></RecorderProvider>;
+    };
     root = createRoot(container());
-    await act(async () => root!.render(<CaptureEngineGate><Child /></CaptureEngineGate>));
-    expect(rendered).toBe(0);
+    await act(async () => { root!.render(<CaptureEngineGate><Wired /></CaptureEngineGate>); await tick(); });
+    expect(value?.available).toBe(false);
     await act(async () => { release(); await tick(); });
-    expect(rendered).toBeGreaterThan(0);
+    expect(value?.available).toBe(true);
+  });
+
+  test("captureEngineSettled is immediate with no install to wait for", async () => {
+    let settled = false;
+    await captureEngineSettled().then(() => { settled = true; });
+    expect(settled).toBe(true);
   });
 
   test("a failed install is logged and the app renders without a recorder, not on the native binding", async () => {
