@@ -5,10 +5,30 @@ import { connectWallet } from "@tinyboilerplate/client";
 import { APP_NAME } from "../lib/homeSite";
 import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
 import { renewedSessionEndMs } from "../lib/renewalReceipt";
-import { bindRuntimeSigner, requestPermissionsDeclared, type OpenKeySignerConnection } from "../lib/openKeySigner";
+import { bindRuntimeSigner, ownerMessageSigner, requestPermissionsDeclared, type OpenKeySignerConnection } from "../lib/openKeySigner";
 
 /** The slice of OpenKey's connect the step-up uses: the owner's address, OpenKey's key type and a byte-exact message signer. */
 export type StepUpConnect = (options: Parameters<typeof connectWallet>[0]) => Promise<{ address: string } & OpenKeySignerConnection>;
+
+/**
+ * Connects OpenKey for `session`'s owner. Throws when the connected owner is not the session's, or the session changed
+ * underneath. Resolves the connection and a check that the session is still the same one.
+ */
+async function connectOwner(
+  tcw: TinyCloudWeb,
+  session: NonNullable<ReturnType<TinyCloudWeb["session"]>>,
+  connect: StepUpConnect,
+): Promise<{ connected: { address: string } & OpenKeySignerConnection; sameSession: () => boolean }> {
+  const owner = session.address.toLowerCase();
+  const { chainId, sessionKey } = session;
+  const sameSession = () => {
+    const current = tcw.session();
+    return current?.address.toLowerCase() === owner && current.chainId === chainId && current.sessionKey === sessionKey;
+  };
+  const connected = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
+  if (connected.address.toLowerCase() !== owner || !sameSession()) throw new Error("one_apps_owner_changed");
+  return { connected, sameSession };
+}
 
 /**
  * Connects OpenKey for `session`'s owner and binds its signer to `tcw` (see `bindRuntimeSigner`: always declared
@@ -20,15 +40,22 @@ export async function bindOpenKeySigner(
   session: NonNullable<ReturnType<TinyCloudWeb["session"]>>,
   connect: StepUpConnect = connectWallet,
 ): Promise<{ sameSession: () => boolean; declared: boolean }> {
-  const owner = session.address.toLowerCase();
-  const { chainId, sessionKey } = session;
-  const sameSession = () => {
-    const current = tcw.session();
-    return current?.address.toLowerCase() === owner && current.chainId === chainId && current.sessionKey === sessionKey;
-  };
-  const connected = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
-  if (connected.address.toLowerCase() !== owner || !sameSession()) throw new Error("one_apps_owner_changed");
+  const { connected, sameSession } = await connectOwner(tcw, session, connect);
   return { sameSession, declared: bindRuntimeSigner(tcw, connected) };
+}
+
+/**
+ * The owner's EIP-191 signer for one `ensureOwnerRegistryRecord({ signer })` call on a restored session, whose wallet
+ * provider cannot sign. Nothing happens until the SDK asks for a signature: then OpenKey connects for the session's
+ * owner and signs that one message. The session, its signer and its grants are not changed.
+ */
+export function openKeyOwnerSigner(tcw: TinyCloudWeb, connect: StepUpConnect = connectWallet): (message: string) => Promise<string> {
+  return async (message) => {
+    const session = tcw.session();
+    if (!session) throw new Error("one_apps_owner_changed");
+    const { connected } = await connectOwner(tcw, session, connect);
+    return ownerMessageSigner(connected)(message);
+  };
 }
 
 /**
