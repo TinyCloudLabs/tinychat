@@ -7,9 +7,13 @@ import { finishSetupRegistryPublishEnabled } from "./publishFlag";
 
 export type { OwnerRegistryRecordState, RegistryPublishOutcome, RegistryRepairOutcome };
 
+/** Signs the registry record's message (EIP-191) as the session's owner. */
+export type OwnerMessageSigner = (message: string) => Promise<string>;
+
 /** The slice of the SDK client this adapter touches. */
 export interface RegistryPublishClient {
-  ensureOwnerRegistryRecord(): Promise<RegistryPublishOutcome>;
+  /** `signer`, when given, signs the record's message for this one call (web-sdk 3.20.0): a restored wallet cannot. */
+  ensureOwnerRegistryRecord(options?: { signer?: OwnerMessageSigner }): Promise<RegistryPublishOutcome>;
   /** The owner's did:pkh. */
   readonly did?: string;
 }
@@ -20,17 +24,19 @@ export function reportRegistryPublishError(error: unknown): void {
 }
 
 /**
- * Ask the SDK to publish the record. Called as a method (the SDK reads `this`). Never throws: the SDK promises not to,
+ * Ask the SDK to publish the record. Called as a method (the SDK reads `this`). `signer` is passed only when the caller has
+ * one (a restored session, ownerSigner.ts); otherwise the call has no arguments. Never throws: the SDK promises not to,
  * and a throw from anywhere else is logged and reported as "unavailable". With the kill switch off (publishFlag.ts) the
  * SDK is not asked and the answer is "unavailable", which writes nothing.
  */
 export async function ensureRegistryRecord(
   tcw: RegistryPublishClient,
   enabled: () => boolean = finishSetupRegistryPublishEnabled,
+  signer?: OwnerMessageSigner,
 ): Promise<RegistryPublishOutcome> {
   if (!enabled()) return "unavailable";
   try {
-    return await tcw.ensureOwnerRegistryRecord();
+    return await (signer ? tcw.ensureOwnerRegistryRecord({ signer }) : tcw.ensureOwnerRegistryRecord());
   } catch (error) {
     reportRegistryPublishError(error);
     return "unavailable";
