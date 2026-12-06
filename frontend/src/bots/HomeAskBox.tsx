@@ -125,10 +125,14 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
 function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
   const face = useMainFace(roster);
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
+    const canReadArchive = await botHistoryEnabled();
+    if (canReadArchive) {
+      await authorizeBotHistory(tcw);
+      await ensureBotHistoryGrant(tcw);
+    }
+    signal?.throwIfAborted();
     const local = await api.listMainMessages(signal);
-    if (!(await botHistoryEnabled())) return local;
-    await authorizeBotHistory(tcw);
-    await ensureBotHistoryGrant(tcw);
+    if (!canReadArchive) return local;
     const archived = await readBotHistory(tcw, signal, { reseal: true });
     return [...new Map([...archived, ...local].map(message => [message.id, message])).values()];
   } }, [api, tcw]);

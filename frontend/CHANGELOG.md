@@ -16,6 +16,24 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.18-beta.4
+
+### Patch Changes
+
+- bdce7c7: Paint Home before the Mac and web recorder finish starting, and keep only the recorder controls off until interrupted recordings are recovered. Show the Library's saved copy when the first read fails. Add deadlines to session renewal, Feed reads and bots calls so a hanging network ends in "can't reach" instead of loading forever. Send queued Feed answers when the connection comes back. Share repeated capability, billing and registry-status requests, and make the Feed list faster to render at scale.
+
+## 0.23.18-beta.3
+
+### Patch Changes
+
+- f1485f6: Ask a signed-in web owner whose location record is not published to publish it, once per device, with the finish-setup notice. The card and notice end with "You can update this record, but you can't delete it."
+
+## 0.23.18-beta.2
+
+### Patch Changes
+
+- c60e8af: Make automatic recording stop off by default across desktop, web, and phone layouts, keeping opt-in automatic stop duration choices in Capture settings and Voice notes settings.
+
 ## 0.23.18-beta.1
 
 ### Patch Changes
