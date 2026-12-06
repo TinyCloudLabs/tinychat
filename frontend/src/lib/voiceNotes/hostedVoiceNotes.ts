@@ -1,4 +1,5 @@
 import type { SessionStore } from "@tinyboilerplate/client";
+import { APP_ID } from "@tinyboilerplate/core";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
@@ -36,11 +37,15 @@ class HostedCancelledError extends Error {
 }
 type Stored = { uploadId?: string; handle?: string; saved?: boolean; explicitRerun?: boolean; cleanupOnly?: boolean; recording?: VoiceNoteRecording };
 type Claim = { version: 1; status: "active" | "failed" | "submitted"; token: string; claimedAt?: number; uploadId?: string; handle?: string };
-const claimKey = (id: string) => `exo/voiceNotes/hostedJobs/${encodeURIComponent(id)}`;
+/**
+ * The claim's path in the applications space. The web SDK's KV client adds no app prefix, so the path carries the app
+ * id itself: the sign-in grants `xyz.tinycloud.tinychat/exo/voiceNotes/hostedJobs/` and nothing at the space root.
+ */
+export const hostedClaimKey = (id: string) => `${APP_ID}/exo/voiceNotes/hostedJobs/${encodeURIComponent(id)}`;
 const precondition = (error: { code?: string; message?: string }) => /PRECONDITION|412/i.test(`${error.code} ${error.message}`);
 
 async function readClaim(account: TinyCloudWeb, id: string): Promise<{ claim: Claim; etag: string } | null> {
-  const result = await account.kv.get(claimKey(id));
+  const result = await account.kv.get(hostedClaimKey(id));
   if (!result.ok) {
     if (result.error.code === "KV_NOT_FOUND") return null;
     throw new Error(`Could not read the Powerful job claim: ${result.error.message}`);
@@ -56,7 +61,7 @@ async function readClaim(account: TinyCloudWeb, id: string): Promise<{ claim: Cl
 }
 
 async function writeClaim(account: TinyCloudWeb, id: string, claim: Claim, etag?: string): Promise<boolean> {
-  const result = await account.kv.put(claimKey(id), JSON.stringify(claim),
+  const result = await account.kv.put(hostedClaimKey(id), JSON.stringify(claim),
     etag ? { ifMatch: etag, contentType: "application/json" } : { ifNoneMatch: "*", contentType: "application/json" });
   if (result.ok) return true;
   if (precondition(result.error)) return false;
