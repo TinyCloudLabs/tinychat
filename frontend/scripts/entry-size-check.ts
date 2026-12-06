@@ -25,7 +25,10 @@ import path from "node:path";
 // can't load later. The remaining 2,713 bytes are headroom; the lazy-loading work that wins them back is TC-4328.
 // Keeping unchanged Feed cards across syncs (snapshotSharing.ts) measured 7,662,598 bytes at boot before the paint-first
 // split (#1244), within this budget, so it needs no raise of its own.
-const ENTRY_CHUNK_BUDGET = 7_665_000;
+// 7,674,000: Feed resolved cards, Request edits and Approve several (TC-2205) measure 7,673,619 bytes at boot, 11,021
+// over the 7,662,598 before them. The resolution, edit and risk rules (cardLifecycle.ts) and the edit box sit in the Feed
+// modules the app starts with; Approve several itself loads on demand. The remaining 381 bytes are headroom.
+const ENTRY_CHUNK_BUDGET = 7_674_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const html = readFileSync(path.join(dist, "index.html"), "utf8");
