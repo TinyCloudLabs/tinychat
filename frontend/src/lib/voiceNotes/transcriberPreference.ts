@@ -116,9 +116,9 @@ export function setAutoStopPreference(enabled: boolean | null): void {
   for (const listener of listeners) listener();
 }
 
-/** On at the desktop layouts, off at the phone layout, until the user chooses. */
-export function autoStopEnabled(phoneLayout: boolean, choice: boolean | null = readAutoStopChoice()): boolean {
-  return choice ?? !phoneLayout;
+/** Off across all layouts until the user turns automatic stopping on. */
+export function autoStopEnabled(choice: boolean | null = readAutoStopChoice()): boolean {
+  return choice ?? false;
 }
 
 /**

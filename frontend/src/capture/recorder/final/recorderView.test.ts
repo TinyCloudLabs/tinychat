@@ -545,9 +545,10 @@ describe("selectRecorderView: live, paused and transient phases", () => {
 
 describe("selectRecorderView: elapsed time and limit", () => {
   const NOW = new Date(2026, 9, 17, 9, 15, 0).getTime();
+  const autoBase: RecorderState = { ...base, autoStop: true, maxDurationMs: 3 * 60 * 60 * 1000 };
 
   test("from the first second of a recording, the view says when the limit stops it", () => {
-    const oneHour = { ...base, maxDurationMs: 60 * 60 * 1000 };
+    const oneHour = { ...autoBase, maxDurationMs: 60 * 60 * 1000 };
     expect(selectRecorderView(oneHour, { ...input, nowMs: NOW, elapsedMs: 0 }).timer).toEqual({
       text: "0:00",
       countdown: { text: `Stops at ${clockTime(NOW + 60 * 60 * 1000)}`, remainingMs: 60 * 60 * 1000, remainingText: "1:00:00" },
@@ -555,15 +556,15 @@ describe("selectRecorderView: elapsed time and limit", () => {
     // Ten recorded minutes later the stop time is the same clock time.
     expect(selectRecorderView(oneHour, { ...input, nowMs: NOW + 10 * 60_000, elapsedMs: 10 * 60_000 }).timer.countdown?.text)
       .toBe(`Stops at ${clockTime(NOW + 60 * 60 * 1000)}`);
-    // Off: the 3-hour limit.
-    expect(selectRecorderView(base, { ...input, nowMs: NOW, elapsedMs: 0 }).timer.countdown?.text)
+    // 3-hour limit option.
+    expect(selectRecorderView(autoBase, { ...input, nowMs: NOW, elapsedMs: 0 }).timer.countdown?.text)
       .toBe(`Stops at ${clockTime(NOW + 3 * 60 * 60 * 1000)}`);
   });
 
   test("while recording, the stop time comes from the native checkpoint, so the view's tick never moves it", () => {
     // The limit falls 300 ms before a minute boundary: a stop time from "now" plus the ticked remainder would flip a minute.
     const at = NOW - 300;
-    const checkpointed = { ...base, maxDurationMs: 60 * 60 * 1000, elapsedMs: 10 * 60_000, elapsedAt: at };
+    const checkpointed = { ...autoBase, maxDurationMs: 60 * 60 * 1000, elapsedMs: 10 * 60_000, elapsedAt: at };
     const stop = `Stops at ${clockTime(at + 50 * 60_000)}`;
     for (const lag of [0, 499]) {
       expect(selectRecorderView(checkpointed, { ...input, nowMs: at + 30_000 + lag, elapsedMs: 10 * 60_000 + 30_000 }).timer.countdown?.text).toBe(stop);
@@ -571,20 +572,20 @@ describe("selectRecorderView: elapsed time and limit", () => {
   });
 
   test("time spent paused moves the stop time later", () => {
-    const paused = { ...base, maxDurationMs: 60 * 60 * 1000, mic: { state: "paused" as const, reason: "user" as const } };
+    const paused = { ...autoBase, maxDurationMs: 60 * 60 * 1000, mic: { state: "paused" as const, reason: "user" as const } };
     expect(selectRecorderView(paused, { ...input, nowMs: NOW + 20 * 60_000, elapsedMs: 10 * 60_000 }).timer.countdown?.text)
       .toBe(`Stops at ${clockTime(NOW + 70 * 60_000)}`);
   });
 
   test("only a live recording has a stop time", () => {
     for (const phase of ["idle", "starting", "stopping", "saving", "discarding"] as const) {
-      expect(selectRecorderView({ ...base, phase }, { ...input, elapsedMs: 0 }).timer.countdown).toBeUndefined();
+      expect(selectRecorderView({ ...autoBase, phase }, { ...input, elapsedMs: 0 }).timer.countdown).toBeUndefined();
     }
   });
 
   test("uses elapsedMs, never audioMs, and clamps remaining time", () => {
-    expect(selectRecorderView({ ...base, audioMs: 10_799_000 }, { ...input, elapsedMs: 10_000 }).timer.text).toBe("0:10");
-    expect(selectRecorderView({ ...base, maxDurationMs: 60 * 60 * 1000 }, { ...input, nowMs: NOW, elapsedMs: 61 * 60 * 1000 }).timer.countdown)
+    expect(selectRecorderView({ ...autoBase, audioMs: 10_799_000 }, { ...input, elapsedMs: 10_000 }).timer.text).toBe("0:10");
+    expect(selectRecorderView({ ...autoBase, maxDurationMs: 60 * 60 * 1000 }, { ...input, nowMs: NOW, elapsedMs: 61 * 60 * 1000 }).timer.countdown)
       .toEqual({ text: `Stops at ${clockTime(NOW)}`, remainingMs: 0, remainingText: "0:00" });
   });
 });
