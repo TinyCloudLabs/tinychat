@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.26.3",
+    "@tinychat/frontend": "0.26.3"
+  },
+  "changesets": [
+    ".changeset/pre/disable-finish-setup-registry-banner.md"
+  ]
+}
