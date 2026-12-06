@@ -29,7 +29,6 @@ import { createBotsCourierRouter } from "./routes/bots-courier.js";
 import { createBotsTelemetryRouter } from "./routes/bots-telemetry.js";
 import { createTrustBotReadsInternalRouter, createTrustBotReadsRouter, TRUSTBOT_READS_INTERNAL_PREFIX } from "./routes/trustbot-reads.js";
 import { READ_AREA_NAMES } from "./trustbot-reads/areas.js";
-import type { TrustBotReadGrants } from "./trustbot-reads/grants.js";
 import { StandingReadRuntime } from "./trustbot-reads/standing.js";
 import { StandingReadsController } from "./trustbot-reads/standing-controller.js";
 import { DstackStandingHolderDeriver } from "./trustbot-reads/standing-holder.js";
@@ -168,15 +167,7 @@ const FRONTEND_URL =
   process.env.FRONTEND_URL ??
   (HTTPS_CERT_FILE && HTTPS_KEY_FILE ? "https://localhost:5186" : "http://localhost:5186");
 
-// Milestone E — direct-to-agent delegation courier to eliza-service.
-// AGENT_DID: the did:pkh all users delegate to (eliza-service's stable identity).
-// ELIZA_SERVICE_URL / ELIZA_SERVICE_SECRET: where to courier + the Layer-1 credential.
-const AGENT_DID = process.env.AGENT_DID;
-const ELIZA_SERVICE_URL = process.env.ELIZA_SERVICE_URL;
-const ELIZA_SERVICE_SECRET = process.env.ELIZA_SERVICE_SECRET;
-
 // §E.6/E.7 — ledger shadow-push + lazy rehydrate (additive; disabled when unset).
-// Mirrors the ELIZA_SERVICE_URL/ELIZA_SERVICE_SECRET outbound-service precedent.
 const LEDGER_SERVICE_URL = process.env.LEDGER_SERVICE_URL;
 const LEDGER_SERVICE_SECRET = process.env.LEDGER_SERVICE_SECRET;
 
@@ -341,7 +332,7 @@ async function main() {
   try {
     agentStreamPolicy = agentStreamPolicyFromEnv(
       process.env,
-      Boolean(((AGENT_DID && ELIZA_SERVICE_URL && ELIZA_SERVICE_SECRET) || mcpChat.mcpMeetings) && redpillApiKey),
+      Boolean(mcpChat.mcpMeetings && redpillApiKey),
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Invalid agent stream configuration");
@@ -1040,7 +1031,7 @@ async function main() {
   }) : undefined;
   if (trustbotReadsSettings) {
     trustbotReads = await startTrustBotReads({
-      backendNode: node, backendDid: did, host: TINYCLOUD_HOST, otherDelegateDids: [process.env.MCP_CHAT_SERVICE_DID, AGENT_DID],
+      backendNode: node, backendDid: did, host: TINYCLOUD_HOST, otherDelegateDids: [process.env.MCP_CHAT_SERVICE_DID],
       standing: standing && standingConfig ? new StandingReadRuntime({ store: standing, config: standingConfig }) : undefined,
     });
   }
@@ -1071,16 +1062,12 @@ async function main() {
     onDeleting: (address, key) => { void botDeletions?.run(address, key); },
   }));
 
-  // MCP chat (MCP_CHAT_ENABLED) serves its listed accounts without eliza-service; every other account keeps the eliza path.
-  if ((AGENT_DID && ELIZA_SERVICE_URL && ELIZA_SERVICE_SECRET) || mcpChat.mcpMeetings) {
-    const elizaServiceUrl = ELIZA_SERVICE_URL?.replace(/\/$/, "");
+  // MCP chat (MCP_CHAT_ENABLED) serves admitted accounts via the hosted TinyCloud MCP (meeting tools + in-process web_search).
+  if (mcpChat.mcpMeetings) {
     const meetingRollout = meetingRolloutFromEnv(process.env);
     app.use(
       "/api/agent",
       createAgentRouter({
-        agentDid: AGENT_DID,
-        elizaServiceUrl,
-        elizaServiceSecret: ELIZA_SERVICE_SECRET,
         mcp: mcpChat,
         authMiddleware,
         paidLimiter: paidChatLimiter,
@@ -1091,22 +1078,13 @@ async function main() {
           ? {
               chat: {
                 streamPolicy: agentStreamPolicy!,
-                elizaTasksEnabled: process.env.ELIZA_TASKS_ENABLED === "true",
-                elizaTasksAccountAllowed: (address: string) => {
-                  const accounts = (process.env.ELIZA_TASKS_TEST_ACCOUNTS ?? "").split(",").map(value => value.trim().toLowerCase()).filter(Boolean);
-                  return accounts.length === 0 || accounts.includes(address.toLowerCase());
-                },
                 ...mcpChat,
                 meetingContentRetrievalEnabled: meetingRollout.enabled,
                 meetingContentAccountAllowed: meetingRollout.accountAllowed,
                 meetingContentModelAllowed: meetingRollout.modelAllowed,
-                meetingContentMcpAccountAllowed: meetingRollout.mcpAccountAllowed,
-                meetingContentMcpModelAllowed: meetingRollout.mcpModelAllowed,
                 backendRevision: process.env.BUILD_REVISION ?? process.env.GIT_SHA ?? "unknown",
                 agentId: TINYCHAT_AGENT_ID,
                 entityIdFor: (address: string) => addressToEntityId(address, TINYCHAT_AGENT_ID),
-                elizaServiceUrl: elizaServiceUrl ?? "",
-                elizaServiceSecret: ELIZA_SERVICE_SECRET ?? "",
                 redpillApiKey: diagnosticKey ?? redpillApiKey,
                 redpillBaseUrl: diagnosticUrl ?? redpillBaseUrl,
                 redpillFetch: redPillAciFetch(diagnosticUrl ?? redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS),
@@ -1121,8 +1099,7 @@ async function main() {
     );
   } else {
     console.warn(
-      "[startup] AGENT_DID / ELIZA_SERVICE_URL / ELIZA_SERVICE_SECRET not all set — " +
-        "/api/agent (eliza delegation courier) is disabled.",
+      "[startup] MCP_CHAT_ENABLED / MCP chat configuration not complete — /api/agent is disabled.",
     );
   }
   app.use(

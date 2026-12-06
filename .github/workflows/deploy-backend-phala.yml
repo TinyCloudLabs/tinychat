@@ -147,9 +147,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CERTBOT_EMAIL: ${{ secrets.CERTBOT_EMAIL }}
           REDPILL_API_KEY: ${{ secrets.REDPILL_API_KEY }}
-          AGENT_DID: ${{ vars.AGENT_DID }}
-          ELIZA_SERVICE_URL: ${{ vars.ELIZA_SERVICE_URL }}
-          ELIZA_SERVICE_SECRET: ${{ secrets.ELIZA_SERVICE_SECRET }}
           MCP_CHAT_ENABLED: ${{ vars.MCP_CHAT_ENABLED || 'false' }}
           MCP_CHAT_TEST_ACCOUNTS: ${{ vars.MCP_CHAT_TEST_ACCOUNTS }}
           MCP_CHAT_URL: ${{ vars.MCP_CHAT_URL || 'https://mcp.tinycloud.xyz/mcp' }}
@@ -168,9 +165,8 @@ jobs:
             REDPILL_API_KEY
           )
 
-          # Only a deployment with MCP chat on for every account can leave out the Eliza settings.
+          # When MCP chat is enabled, require its endpoint, headers, and (when accounts are listed) service auth.
           mcp_has_accounts=false
-          mcp_all_accounts=false
           if [ "${MCP_CHAT_ENABLED:-}" = "true" ]; then
             required+=(MCP_CHAT_URL MCP_CHAT_SERVICE_CREDENTIAL_HEADER MCP_CHAT_OWNER_DID_HEADER)
             IFS=',' read -r -a mcp_accounts <<< "${MCP_CHAT_TEST_ACCOUNTS:-}"
@@ -179,17 +175,11 @@ jobs:
               if [ -n "$account" ]; then
                 mcp_has_accounts=true
               fi
-              if [ "$account" = "*" ]; then
-                mcp_all_accounts=true
-              fi
             done
           fi
 
           if [ "$mcp_has_accounts" = true ]; then
             required+=(MCP_CHAT_SERVICE_DID MCP_CHAT_SERVICE_CREDENTIAL)
-          fi
-          if [ "$mcp_all_accounts" != true ]; then
-            required+=(AGENT_DID ELIZA_SERVICE_URL ELIZA_SERVICE_SECRET)
           fi
 
           for item in "${required[@]}"; do
@@ -210,7 +200,6 @@ jobs:
           fi
 
           # Match backend/src/agent-stream-policy.ts before building or changing the CVM.
-          # This deployment already requires all four agent-chat enablement settings above.
           python3 - <<'PY' || exit 1
           import os
           import re
@@ -472,19 +461,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CERTBOT_EMAIL: ${{ secrets.CERTBOT_EMAIL }}
           REDPILL_API_KEY: ${{ secrets.REDPILL_API_KEY }}
-          # Per-user delegated agent tools (Milestone E). All three must be set
-          # for the agent/tool-calling path to turn on; unset = plain chat only.
-          # AGENT_DID + ELIZA_SERVICE_URL are public (repo vars); the secret is a secret.
-          AGENT_DID: ${{ vars.AGENT_DID }}
-          ELIZA_SERVICE_URL: ${{ vars.ELIZA_SERVICE_URL }}
-          ELIZA_SERVICE_SECRET: ${{ secrets.ELIZA_SERVICE_SECRET }}
-          # Task routing defaults off. Set an explicit canary list before enabling;
-          # enabled with an empty list routes all authenticated accounts to tasks.
-          ELIZA_TASKS_ENABLED: ${{ vars.ELIZA_TASKS_ENABLED || 'false' }}
-          ELIZA_TASKS_TEST_ACCOUNTS: ${{ vars.ELIZA_TASKS_TEST_ACCOUNTS }}
           # MCP chat (read-only meeting tools and web_search through the hosted TinyCloud MCP). Off by default; it applies only
-          # to the accounts named in MCP_CHAT_TEST_ACCOUNTS (an empty list admits nobody) and every other account keeps the
-          # eliza path. The credential is the same value the MCP holds as TC_MCP_NATIVE_SERVICE_CREDENTIAL; it is a secret and
+          # to the accounts named in MCP_CHAT_TEST_ACCOUNTS (an empty list admits nobody; `*` admits every account).
+          # The credential is the same value the MCP holds as TC_MCP_NATIVE_SERVICE_CREDENTIAL; it is a secret and
           # never a repo variable. The endpoint, header names and 401 values are the MCP's native-auth contract (js-sdk).
           MCP_CHAT_ENABLED: ${{ vars.MCP_CHAT_ENABLED || 'false' }}
           MCP_CHAT_TEST_ACCOUNTS: ${{ vars.MCP_CHAT_TEST_ACCOUNTS }}
@@ -495,7 +474,7 @@ jobs:
           MCP_CHAT_OWNER_DID_HEADER: ${{ vars.MCP_CHAT_OWNER_DID_HEADER || 'X-TinyCloud-Owner-DID' }}
           MCP_CHAT_GRANT_EXPIRED_ERROR: ${{ vars.MCP_CHAT_GRANT_EXPIRED_ERROR || 'native_grant_expired' }}
           MCP_CHAT_GRANT_REJECTED_ERROR: ${{ vars.MCP_CHAT_GRANT_REJECTED_ERROR || 'native_grant_rejected' }}
-          # web_search for MCP accounts runs in the backend; the key moves here from eliza-service.
+          # web_search for MCP accounts runs in-process in the backend via Tavily.
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           GRANOLA_PROXY_ENABLED: ${{ vars.GRANOLA_PROXY_ENABLED || 'false' }}
           # Tiny bots (Home Main bot chat, backend/src/routes/bots.ts). Off by default; on only with BOTS_ENABLED=true, the
@@ -676,11 +655,6 @@ jobs:
             printf '%s\n' "REDPILL_API_KEY=$REDPILL_API_KEY"
             printf '%s\n' "REDPILL_BASE_URL=$REDPILL_BASE_URL"
             printf '%s\n' "REDPILL_DEFAULT_MODEL=$REDPILL_DEFAULT_MODEL"
-            printf '%s\n' "AGENT_DID=$AGENT_DID"
-            printf '%s\n' "ELIZA_SERVICE_URL=$ELIZA_SERVICE_URL"
-            printf '%s\n' "ELIZA_SERVICE_SECRET=$ELIZA_SERVICE_SECRET"
-            printf '%s\n' "ELIZA_TASKS_ENABLED=${ELIZA_TASKS_ENABLED:-false}"
-            printf '%s\n' "ELIZA_TASKS_TEST_ACCOUNTS=${ELIZA_TASKS_TEST_ACCOUNTS:-}"
             printf '%s\n' "MCP_CHAT_ENABLED=${MCP_CHAT_ENABLED:-false}"
             printf '%s\n' "MCP_CHAT_TEST_ACCOUNTS=${MCP_CHAT_TEST_ACCOUNTS:-}"
             printf '%s\n' "MCP_CHAT_URL=${MCP_CHAT_URL:-}"
@@ -874,6 +848,8 @@ jobs:
           # what this deploy actually shipped, never a hard-coded assumption.
           CONNECTOR_WEBHOOKS_ENABLED: ${{ secrets.CONNECTOR_WEBHOOKS_ENABLED || vars.CONNECTOR_WEBHOOKS_ENABLED || 'false' }}
           GOOGLE_MEET_OAUTH_ENABLED: ${{ secrets.GOOGLE_MEET_OAUTH_ENABLED }}
+          MCP_CHAT_ENABLED: ${{ vars.MCP_CHAT_ENABLED || 'false' }}
+          MCP_CHAT_TEST_ACCOUNTS: ${{ vars.MCP_CHAT_TEST_ACCOUNTS }}
         run: |
           probe_url() {
             local label="$1"
@@ -921,26 +897,64 @@ jobs:
           probe_url "health" "$HEALTH_URL" || exit 1
           probe_url "server-info" "$INFO_URL" || exit 1
 
-          # /api/agent mounts when either the complete legacy Eliza courier
-          # config or complete native MCP chat wiring is present. In MCP-only
-          # mode, a 401 confirms the route is mounted and auth-gated; 404 means
-          # neither configuration reached the backend (2026-07-07 regression).
-          AGENT_URL="${PRODUCTION_API_URL%/}/api/agent/session"
-          echo "Probing agent route at $AGENT_URL (expect 401)"
-          AGENT_STATUS=0
+          # Core chat router must always be mounted and auth-gated (401 without bearer).
+          CHAT_MODELS_URL="${PRODUCTION_API_URL%/}/api/chat/models"
+          echo "Probing chat route at $CHAT_MODELS_URL (expect 401)"
+          CHAT_STATUS=0
           for i in {1..30}; do
-            AGENT_STATUS="$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 --max-time 15 "$AGENT_URL" || echo 000)"
-            echo "Attempt $i/30: http_status=$AGENT_STATUS"
-            if [ "$AGENT_STATUS" = "401" ]; then
+            CHAT_STATUS="$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 --max-time 15 "$CHAT_MODELS_URL" || echo 000)"
+            echo "Attempt $i/30: http_status=$CHAT_STATUS"
+            if [ "$CHAT_STATUS" = "401" ]; then
               break
             fi
             sleep 10
           done
-          if [ "$AGENT_STATUS" != "401" ]; then
-            echo "::error title=Agent route probe failed::GET /api/agent/session returned $AGENT_STATUS (expected 401). Neither the legacy Eliza config nor complete MCP chat wiring mounted the agent router."
+          if [ "$CHAT_STATUS" != "401" ]; then
+            echo "::error title=Chat route probe failed::GET /api/chat/models returned $CHAT_STATUS (expected 401)."
             exit 1
           fi
-          echo "Agent route probe passed (401 = mounted, auth-gated)."
+          echo "Chat route probe passed (401 = mounted, auth-gated)."
+
+          # /api/agent mounts only when MCP chat is enabled with at least one admitted account.
+          # Probe POST /api/agent/chat (with CSRF header so CSRF never masks a dark 404):
+          #   MCP armed -> 401 (mounted, auth-gated)
+          #   MCP off   -> 404 (not mounted)
+          mcp_armed=false
+          if [ "${MCP_CHAT_ENABLED:-false}" = "true" ]; then
+            IFS=',' read -r -a mcp_probe_accounts <<< "${MCP_CHAT_TEST_ACCOUNTS:-}"
+            for account in "${mcp_probe_accounts[@]}"; do
+              if [ -n "${account//[[:space:]]/}" ]; then
+                mcp_armed=true
+                break
+              fi
+            done
+          fi
+          if [ "$mcp_armed" = true ]; then
+            AGENT_CHAT_EXPECT=401
+          else
+            AGENT_CHAT_EXPECT=404
+          fi
+          AGENT_CHAT_URL="${PRODUCTION_API_URL%/}/api/agent/chat"
+          echo "Probing MCP agent chat route at $AGENT_CHAT_URL (expect $AGENT_CHAT_EXPECT; mcp_armed=$mcp_armed)"
+          AGENT_CHAT_STATUS=0
+          for i in {1..15}; do
+            AGENT_CHAT_STATUS="$(curl -s -o /dev/null -w "%{http_code}" \
+              --connect-timeout 5 --max-time 15 \
+              -X POST "$AGENT_CHAT_URL" \
+              -H 'Content-Type: application/json' \
+              -H 'X-Requested-With: XMLHttpRequest' \
+              --data '{}' || echo 000)"
+            echo "Attempt $i/15: http_status=$AGENT_CHAT_STATUS"
+            if [ "$AGENT_CHAT_STATUS" = "$AGENT_CHAT_EXPECT" ]; then
+              break
+            fi
+            sleep 6
+          done
+          if [ "$AGENT_CHAT_STATUS" != "$AGENT_CHAT_EXPECT" ]; then
+            echo "::error title=MCP agent chat route probe failed::POST /api/agent/chat returned $AGENT_CHAT_STATUS (expected $AGENT_CHAT_EXPECT, mcp_armed=$mcp_armed)."
+            exit 1
+          fi
+          echo "MCP agent chat route probe passed ($AGENT_CHAT_STATUS = expected for mcp_armed=$mcp_armed)."
 
           # The connector-webhook mount canary, modeled on the agent probe above.
           # The raw delivery route mounts only when CONNECTOR_WEBHOOKS_ENABLED=true
