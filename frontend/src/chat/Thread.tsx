@@ -71,6 +71,7 @@ import { getThreadCompaction, subscribeThreadCompaction } from "./chatModelAdapt
 import { ModelVerificationBadge } from "./ModelVerificationBadge";
 import { getGatewayReceiptVerified, onGatewayReceipt } from "@/lib/gatewayReceiptStore";
 import { ToolActivityChip } from "./ToolActivityChip";
+import { useHistoryBodyState } from "./historySkeleton";
 import type { SelectionView } from "./modelSelection";
 
 interface ThreadProps {
@@ -446,21 +447,19 @@ const ThreadBody: FC = () => {
   const isLoading = useAuiState((s) => s.thread.isLoading);
   const isEmpty = useAuiState((s) => s.thread.isEmpty);
   const status = useAuiState((s) => s.threadListItem.status);
+  const threadId = useAuiState((s) => s.threadListItem.remoteId ?? s.threadListItem.id) as string | undefined;
 
   // A switched-to existing thread reports `status: "regular"` and `isEmpty`
   // for ~1 frame before its history `load()` flips `isLoading` on. Treat that
   // gap as loading too, so switching chats never flashes the welcome screen.
-  // (A persisted thread always has >=1 message, so "regular & empty" only ever
-  // means "not loaded yet", never a genuinely empty conversation.)
+  // A brand-new chat (`status: "new"`) is exempt: it has no history to load.
   //
-  // A brand-new chat (`status: "new"`) is exempt: it has no history to load,
-  // but the runtime still flips `isLoading` on for its (empty) history fetch —
-  // without the exemption the welcome screen hides behind a skeleton for the
-  // whole round-trip on every boot.
-  const showSkeleton =
-    status !== "new" && (isLoading || (isEmpty && status === "regular"));
+  // A saved chat whose load ran and came back empty (or never started) has no
+  // copy here: after the gap it says so instead of showing a skeleton forever.
+  const body = useHistoryBodyState(threadId, { status, isLoading, isEmpty });
 
-  if (showSkeleton) return <HistorySkeleton />;
+  if (body === "skeleton") return <HistorySkeleton />;
+  if (body === "missing") return <HistoryMissing />;
 
   return (
     <>
@@ -479,6 +478,15 @@ const ThreadBody: FC = () => {
     </>
   );
 };
+
+export const HISTORY_MISSING_COPY = "This chat's messages couldn't be loaded on this device. Open it again from your chats to retry.";
+
+// A saved chat with no messages to show: its history read failed or nothing is stored here.
+const HistoryMissing: FC = () => (
+  <p role="status" className="py-8 text-center text-sm text-muted-foreground" data-testid="thread-history-missing">
+    {HISTORY_MISSING_COPY}
+  </p>
+);
 
 // Shimmer placeholder shaped like a short conversation, shown while a thread's
 // history loads or while switching between chats.

@@ -1,0 +1,107 @@
+export { adaptiveFeedEnabled } from "./flag";
+export {
+  ADAPTIVE_BLOCK_TYPES,
+  TIME_WINDOW_IDS,
+  type AdaptiveBlock,
+  type AdaptiveBlockType,
+  type AdaptiveCardInput,
+  type AdaptiveImage,
+  type CardDisplayMeta,
+  type CardMatchRule,
+  type CarouselBlock,
+  type CarouselCoverSlide,
+  type CarouselFigureSlide,
+  type CarouselPointItem,
+  type CarouselPointsSlide,
+  type CarouselQuoteSlide,
+  type CarouselSlide,
+  type CuratorBinding,
+  type CuratorMode,
+  type CuratorRecipe,
+  type DigestBlock,
+  type DigestItem,
+  type ExcerptBlock,
+  type ExcerptSpectrum,
+  type FeedPolicyV1,
+  type MetricItem,
+  type MetricsBlock,
+  type RankedAdaptiveItem,
+  type RankedFeedResult,
+  type ScheduleBlock,
+  type ScheduleItem,
+  type SeenBehavior,
+  type TimeWindowDef,
+  type TimeWindowId,
+  type TimerBlock,
+  type UrgentOverrideConfig,
+  type WindowSlotRule,
+} from "./types";
+export {
+  cleanImageUrl,
+  createDefaultFeedPolicy,
+  DEFAULT_FEED_WINDOWS,
+  DEFAULT_URGENT_OVERRIDE,
+  MAX_ADAPTIVE_BLOCKS,
+  MAX_ADAPTIVE_BLOCKS_BYTES,
+  MAX_CAROUSEL_SLIDES,
+  parseAdaptiveBlocks,
+  parseAdaptiveImage,
+  parseCardDisplay,
+  parseCuratorBinding,
+  parseFeedPolicy,
+} from "./parse";
+export {
+  adaptiveCardBuilder,
+  compileCardDsl,
+  type CardDslDiagnostic,
+  type CompiledCardDsl,
+} from "./dsl";
+export {
+  ADAPTIVE_BLOCK_CATALOG,
+  renderAgentBlockGuide,
+  validateAdaptivePayload,
+  type AdaptiveValidationResult,
+  type BlockCapabilityTier,
+  type BlockCatalogEntry,
+  type PayloadDiagnostic,
+} from "./catalog";
+export { activeTimeWindow, evaluateAdaptiveFeed, isUrgentOverride, localMinutesOfDay } from "./engine";
+export {
+  clearFeedPolicy,
+  deliverFeedPolicy,
+  FEED_POLICY_SCHEMA,
+  feedPolicyDatabase,
+  feedPolicyVersion,
+  readFeedPolicy,
+  saveFeedPolicy,
+  syncFeedPolicy,
+  type FeedPolicyDelivery,
+  type StoredFeedPolicy,
+} from "./store";
+export {
+  checkPolicySources,
+  compileFeedPrompt,
+  compileFeedPromptLocal,
+  diffPolicies,
+  STARTER_FEED_PROMPTS,
+  summarizePolicyWindows,
+  type FeedCompilerComplete,
+  type PolicySourceStatus,
+  type StarterFeedPrompt,
+  type WindowSummaryLine,
+} from "./compiler";
+export {
+  buildCourierCuratorPrompt,
+  buildPrivateAgentTuningPrompt,
+  DEFAULT_CURATOR_PROMPT,
+  DEFAULT_TUNING_THREAD_SUBJECT,
+  matchCourierTuningThreads,
+} from "./curatorHandoff";
+export { CuratorAssignmentCard, type CuratorAssignmentCardProps } from "./CuratorAssignmentCard";
+export { LaterTodayDrawer, type LaterTodayItem } from "./LaterTodayDrawer";
+export { SeenIndicator, type SeenIndicatorProps } from "./SeenIndicator";
+export { readUnmarkedSeen, saveUnmarkedSeen } from "./seenOverride";
+export { TuneFeedSheet, type TuneFeedSheetProps } from "./TuneFeedSheet";
+export { FeedPolicySettings } from "./FeedPolicySettings";
+export { useFeedPolicy, type UseFeedPolicyResult } from "./useFeedPolicy";
+export { ADAPTIVE_CARD_MD_APPENDIX } from "./cardGuide";

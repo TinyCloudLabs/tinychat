@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { orchestrateToolCalling, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 import { runMeetingTurn } from "../transcripts/meeting-turn.js";
 
 const kimi = "moonshotai/kimi-k3";
@@ -15,8 +16,8 @@ function response(value: unknown, tool = false) {
 
 function config(fetchImpl: typeof fetch): AgentChatConfig {
   return {
-    agentId: "agent", entityIdFor: () => "entity", elizaServiceUrl: "https://eliza.test",
-    elizaServiceSecret: "test", redpillApiKey: "test", redpillBaseUrl: "https://model.test",
+    agentId: "agent", entityIdFor: () => "entity", ...mockMcpFromFetch(fetchImpl, { withCapability: true }),
+    redpillApiKey: "test", redpillBaseUrl: "https://model.test",
     defaultModel: () => kimi, isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, meetingTrace: () => {},
     meetingContentRetrievalEnabled: true, meetingContentModelAllowed: model => model === glm,
     streamPolicy: { heartbeatMs: 100, turnTimeoutMs: 30000, drainGraceMs: 100 },
