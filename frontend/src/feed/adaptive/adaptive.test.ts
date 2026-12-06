@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   activeTimeWindow,
   adaptiveFeedEnabled,
+  buildAgentOnboardingPrompt,
   buildCourierCuratorPrompt,
   buildPrivateAgentTuningPrompt,
   compileFeedPromptLocal,
@@ -14,6 +15,7 @@ import {
   parseCardDisplay,
   parseCuratorBinding,
   parseFeedPolicy,
+  resolveCuratorRoles,
   type AdaptiveCardInput,
   type FeedPolicyV1,
 } from "./index";
@@ -82,6 +84,13 @@ describe("time window resolution", () => {
     expect(activeTimeWindow(policy, Date.parse("2026-12-06T23:45:00Z")).id).toBe("night");
     expect(activeTimeWindow(policy, Date.parse("2026-12-07T03:00:00Z")).id).toBe("night");
   });
+
+  test("honors explicit windowOverride regardless of wall-clock time", () => {
+    const morningClock = Date.parse("2026-12-06T07:15:00Z");
+    expect(activeTimeWindow(policy, morningClock, "evening").id).toBe("evening");
+    expect(activeTimeWindow(policy, morningClock, "workday").id).toBe("workday");
+    expect(activeTimeWindow(policy, morningClock, null).id).toBe("morning");
+  });
 });
 
 describe("evaluateAdaptiveFeed", () => {
@@ -143,6 +152,24 @@ describe("evaluateAdaptiveFeed", () => {
     expect(res.scheduled.map((x) => x.key)).toEqual(["future"]);
     expect(res.active.map((x) => x.key)).toEqual(["brief-new", "gk-new"]);
     expect(res.laterToday.map((x) => x.key)).toEqual(["gk-old", "muted"]);
+  });
+
+  test("supports manual windowOverride to preview another time window on the live feed", () => {
+    const morningClock = Date.parse("2026-12-06T08:00:00Z");
+    const res = evaluateAdaptiveFeed(
+      [
+        card({ key: "sleep", display: { windows: ["morning"], topic: "health" } }),
+        card({ key: "meditate", display: { windows: ["evening"], topic: "meditation" } }),
+      ],
+      policy,
+      morningClock,
+      { windowOverride: "evening" },
+    );
+    expect(res.activeWindow.id).toBe("evening");
+    expect(res.active.map((x) => x.key)).toEqual(["meditate"]);
+    expect(res.active[0]!.reason).toBe("Evening · Wind down");
+    expect(res.laterToday.map((x) => x.key)).toEqual(["sleep"]);
+    expect(res.laterToday[0]!.reason).toBe("Scheduled for Morning");
   });
 });
 
@@ -335,5 +362,52 @@ describe("Curator binding & Courier tuning handoff", () => {
       "luo-ji",
     );
     expect(matched.map((t) => t.id)).toEqual(["3".repeat(64), "2".repeat(64)]);
+  });
+
+  test("parses split-role curator bindings and builds role-scoped vendor-neutral onboarding prompts", () => {
+    expect(resolveCuratorRoles(undefined)).toEqual(["tuner", "curator"]);
+
+    const split = parseCuratorBinding({
+      mode: "courier_peer",
+      peerHandle: "strategist",
+      roles: ["tuner"],
+      companion: { mode: "private_agent" },
+    });
+    expect(split).toEqual({
+      mode: "courier_peer",
+      peerHandle: "strategist",
+      roles: ["tuner"],
+      companion: { mode: "private_agent" },
+    });
+
+    const policy = compileFeedPromptLocal("Morning meetings and evening meditation");
+    policy.curator = split;
+    const diff = diffPolicies(policy, null);
+    expect(diff.some((line) => line.includes("algorithm & tuning") && line.includes("Private Agent"))).toBe(true);
+
+    const bothPrompt = buildAgentOnboardingPrompt({ policy, promptText: "Morning meetings" });
+    expect(bothPrompt).toContain("Algorithm & Tuning + Daily Context Curation");
+    expect(bothPrompt).toContain("https://agents.tinycloud.xyz/feed");
+    expect(bothPrompt).toContain("both roles");
+
+    const tunerOnlyPrompt = buildAgentOnboardingPrompt({
+      roles: ["tuner"],
+      policy,
+      peerHandle: "strategist",
+      splitCompanionLabel: "TinyCloud One's Private Agent",
+    });
+    expect(tunerOnlyPrompt).toContain("Feed Tuner (Algorithm & Tuning only)");
+    expect(tunerOnlyPrompt).toContain("TinyCloud One's Private Agent handles my private personal context");
+    expect(tunerOnlyPrompt).not.toContain("Daily context curation:");
+
+    const curatorOnlyPrompt = buildAgentOnboardingPrompt({
+      roles: ["curator"],
+      policy,
+      connectedSources: ["meetings", "health"],
+      splitCompanionLabel: "@strategist",
+    });
+    expect(curatorOnlyPrompt).toContain("Context Curator (Daily Context Curation only)");
+    expect(curatorOnlyPrompt).toContain("@strategist manages the feed algorithm");
+    expect(curatorOnlyPrompt).toContain("meetings, health");
   });
 });

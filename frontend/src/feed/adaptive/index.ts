@@ -1,6 +1,7 @@
 export { adaptiveFeedEnabled } from "./flag";
 export {
   ADAPTIVE_BLOCK_TYPES,
+  FEED_AGENT_ROLES,
   TIME_WINDOW_IDS,
   type AdaptiveBlock,
   type AdaptiveBlockType,
@@ -22,7 +23,9 @@ export {
   type DigestItem,
   type ExcerptBlock,
   type ExcerptSpectrum,
+  type FeedAgentRole,
   type FeedPolicyV1,
+  type FeedRoleAgentRef,
   type MetricItem,
   type MetricsBlock,
   type RankedAdaptiveItem,
@@ -65,7 +68,13 @@ export {
   type BlockCatalogEntry,
   type PayloadDiagnostic,
 } from "./catalog";
-export { activeTimeWindow, evaluateAdaptiveFeed, isUrgentOverride, localMinutesOfDay } from "./engine";
+export {
+  activeTimeWindow,
+  evaluateAdaptiveFeed,
+  isUrgentOverride,
+  localMinutesOfDay,
+  type EvaluateAdaptiveFeedOptions,
+} from "./engine";
 export {
   clearFeedPolicy,
   deliverFeedPolicy,
@@ -91,17 +100,21 @@ export {
   type WindowSummaryLine,
 } from "./compiler";
 export {
+  buildAgentOnboardingPrompt,
   buildCourierCuratorPrompt,
   buildPrivateAgentTuningPrompt,
   DEFAULT_CURATOR_PROMPT,
   DEFAULT_TUNING_THREAD_SUBJECT,
+  FEED_AGENT_ROLE_META,
   matchCourierTuningThreads,
+  resolveCuratorRoles,
+  type AgentOnboardingPromptOptions,
 } from "./curatorHandoff";
 export { CuratorAssignmentCard, type CuratorAssignmentCardProps } from "./CuratorAssignmentCard";
 export { LaterTodayDrawer, type LaterTodayItem } from "./LaterTodayDrawer";
 export { SeenIndicator, type SeenIndicatorProps } from "./SeenIndicator";
 export { readUnmarkedSeen, saveUnmarkedSeen } from "./seenOverride";
-export { TuneFeedSheet, type TuneFeedSheetProps } from "./TuneFeedSheet";
+export { TuneFeedSheet, type FeedPreviewRequest, type TuneFeedSheetProps } from "./TuneFeedSheet";
 export { FeedPolicySettings } from "./FeedPolicySettings";
 export { useFeedPolicy, type UseFeedPolicyResult } from "./useFeedPolicy";
 export { ADAPTIVE_CARD_MD_APPENDIX } from "./cardGuide";

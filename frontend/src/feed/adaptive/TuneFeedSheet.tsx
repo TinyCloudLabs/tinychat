@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
@@ -14,8 +14,16 @@ import {
 import { CuratorAssignmentCard } from "./CuratorAssignmentCard";
 import { activeTimeWindow } from "./engine";
 import { createDefaultFeedPolicy, parseCuratorBinding, parseFeedPolicy } from "./parse";
-import type { CuratorBinding, FeedPolicyV1 } from "./types";
+import type { CuratorBinding, FeedPolicyV1, TimeWindowId } from "./types";
 import "../blocks/tokens.css";
+
+export interface FeedPreviewRequest {
+  windowId: TimeWindowId;
+  policy: FeedPolicyV1;
+  promptText: string;
+  /** True when previewing an unsaved draft or freshly compiled policy that differs from the saved policy. */
+  isDraft: boolean;
+}
 
 export interface TuneFeedSheetProps {
   open: boolean;
@@ -23,6 +31,8 @@ export interface TuneFeedSheetProps {
   policy: FeedPolicyV1 | null;
   promptText?: string;
   nowMs?: number;
+  /** Currently active feed preview state (when reopening Tune from the preview banner). */
+  activePreview?: FeedPreviewRequest | null;
   /** Source slugs already available in this account (e.g. "gene-keys", "feed-overnight", "meetings"). */
   connectedSources?: readonly string[];
   /** Optional model completion bridge; falls back seamlessly to deterministic local compilation. */
@@ -32,6 +42,8 @@ export interface TuneFeedSheetProps {
   courierThreadsApi?: CourierThreadsApi;
   /** Opens TinyCloud One's built-in Private Agent chat prefilled with a feed-tuning prompt. */
   onDiscussWithMain?: (prompt: string) => void;
+  /** Drops the user onto the live scrollable Feed in preview mode for the chosen view & policy. */
+  onPreviewFeed?: (preview: FeedPreviewRequest) => void;
   onApply: (policy: FeedPolicyV1, promptText: string) => Promise<void> | void;
   onReset?: () => Promise<void> | void;
 }
@@ -42,11 +54,13 @@ export function TuneFeedSheet({
   policy,
   promptText = "",
   nowMs = Date.now(),
+  activePreview = null,
   connectedSources = [],
   complete,
   courierPeersApi,
   courierThreadsApi,
   onDiscussWithMain,
+  onPreviewFeed,
   onApply,
   onReset,
 }: TuneFeedSheetProps) {
@@ -55,6 +69,9 @@ export function TuneFeedSheet({
     () => policy?.curator ?? { mode: "private_agent" },
   );
   const [preview, setPreview] = useState<FeedPolicyV1 | null>(null);
+  const [selectedPreviewWindow, setSelectedPreviewWindow] = useState<TimeWindowId>(() =>
+    activePreview?.windowId ?? activeTimeWindow(policy ?? createDefaultFeedPolicy("Daily Rhythm"), nowMs).id,
+  );
   const [compiling, setCompiling] = useState(false);
   const [applying, setApplying] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -64,17 +81,26 @@ export function TuneFeedSheet({
   const [jsonDraft, setJsonDraft] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
 
+  const nowMsRef = useRef(nowMs);
+  nowMsRef.current = nowMs;
+
   useEffect(() => {
     if (!open) return;
-    setDraftPrompt(promptText);
-    setCuratorDraft(policy?.curator ?? { mode: "private_agent" });
-    setPreview(null);
+    const initialPolicy = activePreview?.isDraft ? activePreview.policy : policy;
+    const initialPrompt = activePreview?.promptText ?? promptText;
+    setDraftPrompt(initialPrompt);
+    setCuratorDraft(initialPolicy?.curator ?? policy?.curator ?? { mode: "private_agent" });
+    setPreview(activePreview?.isDraft ? activePreview.policy : null);
+    setSelectedPreviewWindow(
+      activePreview?.windowId ??
+        activeTimeWindow(initialPolicy ?? createDefaultFeedPolicy("Daily Rhythm"), nowMsRef.current).id,
+    );
     setStatusMessage(null);
     setErrorMessage(null);
     setJsonOpen(false);
     setJsonError(null);
-    setJsonDraft(JSON.stringify(policy ?? createDefaultFeedPolicy("Daily Rhythm"), null, 2));
-  }, [open, promptText, policy]);
+    setJsonDraft(JSON.stringify(initialPolicy ?? createDefaultFeedPolicy("Daily Rhythm"), null, 2));
+  }, [open, promptText, policy, activePreview]);
 
   const effectivePolicy = useMemo(() => {
     const base = preview ?? policy ?? createDefaultFeedPolicy("Daily Rhythm");
@@ -112,6 +138,57 @@ export function TuneFeedSheet({
     }
   };
 
+  const handleOpenFeedPreview = async (windowIdOverride?: TimeWindowId) => {
+    if (!onPreviewFeed) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const targetWindow = windowIdOverride ?? selectedPreviewWindow;
+    const validCurator = parseCuratorBinding(curatorDraft);
+    const trimmedPrompt = draftPrompt.trim();
+
+    let targetPolicy: FeedPolicyV1;
+    let isDraft: boolean;
+
+    if (jsonOpen) {
+      const parsedJson = parseFeedPolicy(jsonDraft);
+      if (!parsedJson) {
+        setJsonError("Invalid FeedPolicyV1 JSON.");
+        return;
+      }
+      targetPolicy = parsedJson;
+      isDraft = true;
+    } else if (preview) {
+      targetPolicy = validCurator ? { ...preview, curator: validCurator } : preview;
+      isDraft = true;
+    } else if (trimmedPrompt && (trimmedPrompt !== promptText.trim() || !policy)) {
+      setCompiling(true);
+      try {
+        const compiled = await compileFeedPrompt(trimmedPrompt, { existing: policy, complete });
+        targetPolicy = validCurator ? { ...compiled.policy, curator: validCurator } : compiled.policy;
+        setPreview(targetPolicy);
+        setJsonDraft(JSON.stringify(targetPolicy, null, 2));
+        isDraft = true;
+      } catch {
+        setErrorMessage("Could not preview those rules. Try rephrasing.");
+        return;
+      } finally {
+        setCompiling(false);
+      }
+    } else {
+      targetPolicy = effectivePolicy;
+      const savedCurator = policy?.curator ?? { mode: "private_agent" as const };
+      isDraft = !policy || (!!validCurator && JSON.stringify(validCurator) !== JSON.stringify(savedCurator));
+    }
+
+    onPreviewFeed({
+      windowId: targetWindow,
+      policy: targetPolicy,
+      promptText: trimmedPrompt,
+      isDraft,
+    });
+    onOpenChange(false);
+  };
+
   const handleApply = async () => {
     setErrorMessage(null);
     setStatusMessage(null);
@@ -144,12 +221,20 @@ export function TuneFeedSheet({
       }
     }
 
-    if (curatorDraft.mode === "courier_peer" && !parseCuratorBinding(curatorDraft)) {
+    const validCurator = parseCuratorBinding(curatorDraft);
+    if (curatorDraft.mode === "courier_peer" && !validCurator) {
       setErrorMessage("Enter a valid Courier agent handle (letters, numbers, hyphens, or underscores) or switch to Private Agent.");
       return;
     }
+    if (
+      curatorDraft.roles?.length === 1 &&
+      curatorDraft.companion?.mode === "courier_peer" &&
+      !validCurator?.companion
+    ) {
+      setErrorMessage("Enter a valid Courier handle for the second role, or assign it to Private Agent.");
+      return;
+    }
 
-    const validCurator = parseCuratorBinding(curatorDraft);
     const finalPolicy: FeedPolicyV1 = validCurator
       ? { ...target, curator: validCurator }
       : target;
@@ -215,22 +300,70 @@ export function TuneFeedSheet({
       }
     >
       <ResponsiveSheetBody className="space-y-5 px-4 pb-5 pt-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--af-bg-surface)] px-4 py-3">
-          <div className="min-w-0">
-            <p className="text-[13px] font-medium text-[var(--af-ink-primary)]">
-              Active now · {currentWindow.label}
-            </p>
-            <p className="tnum text-[12.5px] text-[var(--af-ink-meta)]">
-              {currentWindow.start}–{currentWindow.end} · {policy ? policy.name : "Default order"}
-            </p>
+        <div className="space-y-3 rounded-2xl bg-[var(--af-bg-surface)] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium text-[var(--af-ink-primary)]">
+                Active now · {currentWindow.label}
+              </p>
+              <p className="tnum text-[12.5px] text-[var(--af-ink-meta)]">
+                {currentWindow.start}–{currentWindow.end} · {policy ? policy.name : "Default order"}
+              </p>
+            </div>
+            <span className="af-status-pill af-status-pill--accent">
+              {effectivePolicy.urgentOverride.enabled
+                ? effectivePolicy.urgentOverride.maxPriority === 0
+                  ? "P0 urgent override"
+                  : `P0–P${effectivePolicy.urgentOverride.maxPriority} override`
+                : "Quiet mode"}
+            </span>
           </div>
-          <span className="af-status-pill af-status-pill--accent">
-            {effectivePolicy.urgentOverride.enabled
-              ? effectivePolicy.urgentOverride.maxPriority === 0
-                ? "P0 urgent override"
-                : `P0–P${effectivePolicy.urgentOverride.maxPriority} override`
-              : "Quiet mode"}
-          </span>
+
+          {onPreviewFeed && (
+            <div
+              data-view-preview-picker=""
+              className="space-y-2.5 border-t border-[var(--af-border-subtle)] pt-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-medium text-[var(--af-ink-primary)]">
+                    Preview a view on your feed
+                  </p>
+                  <p className="text-[12px] leading-[16px] text-[var(--af-ink-meta)]">
+                    Turn on any window to scroll the feed as you would see it.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-preview-feed-btn=""
+                  disabled={compiling || applying}
+                  onClick={() => void handleOpenFeedPreview()}
+                  className={`af-pill-btn af-pill-btn--tune h-9 shrink-0 px-3.5 text-[13px] disabled:opacity-45 ${focusRing}`}
+                >
+                  {compiling ? "Preparing…" : "Preview feed"}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Choose a view to preview">
+                {effectivePolicy.windows.map((win) => {
+                  const selected = selectedPreviewWindow === win.id;
+                  const isLiveNow = win.id === currentWindow.id;
+                  return (
+                    <button
+                      key={win.id}
+                      type="button"
+                      aria-pressed={selected}
+                      data-preview-window-chip={win.id}
+                      onClick={() => setSelectedPreviewWindow(win.id)}
+                      className={`af-chip h-8 px-3 text-[12px] ${selected ? "is-active" : ""} ${focusRing}`}
+                    >
+                      {win.label}
+                      {isLiveNow ? " · Now" : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         <div>
@@ -301,11 +434,23 @@ export function TuneFeedSheet({
             aria-label={preview ? "Proposed feed rhythm" : "Current feed rhythm"}
             className="space-y-4 rounded-[22px] bg-[var(--af-bg-surface)] p-4"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-[14px] font-medium text-[var(--af-ink-primary)]">
                 {preview ? "Proposed changes" : "Current rhythm"}
               </h3>
-              {preview && <span className="af-status-pill af-status-pill--accent">Preview</span>}
+              <div className="flex items-center gap-2">
+                {preview && <span className="af-status-pill af-status-pill--accent">Preview</span>}
+                {preview && onPreviewFeed && (
+                  <button
+                    type="button"
+                    disabled={compiling || applying}
+                    onClick={() => void handleOpenFeedPreview()}
+                    className={`text-[12.5px] font-medium text-[var(--af-accent)] underline-offset-2 hover:underline ${focusRing}`}
+                  >
+                    Open in feed
+                  </button>
+                )}
+              </div>
             </div>
 
             {diffLines.length > 0 && (
