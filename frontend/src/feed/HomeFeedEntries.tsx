@@ -46,6 +46,7 @@ import { SendPills, type PillItem } from "./SendPills";
 import { HeldDrafts } from "./heldDrafts";
 import { BriefButton, LazyBriefSheet } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
+import { openHtmlInApp } from "./inAppLink";
 import { briefOf } from "./brief";
 import { shortTime } from "./ShortTime";
 import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAnnounce } from "./updatesStrings";
@@ -171,12 +172,34 @@ function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
     ...(courierMessage(entry.source, payload) ? { courier: courierMessage(entry.source, payload)! } : {}),
   };
 }
-function ReportLink({ entry }: { entry: HomeFeedEntry }) {
+const reportLinkClass = "inline-flex min-h-11 max-w-full items-center break-all text-left text-sm underline underline-offset-[3px]";
+function ReportLink({ entry, readBody }: { entry: HomeFeedEntry; readBody?: (key: string, signal: AbortSignal) => Promise<string> }) {
   const report = entry.state.card.payload?.report;
   if (!report || typeof report !== "object") return null;
-  const { url, label } = report as Record<string, unknown>;
-  if (!safeUrl(url) || !clean(url)) return null;
-  return <FeedLink href={url} className="inline-flex min-h-11 max-w-full items-center break-all text-sm underline underline-offset-[3px]">{typeof label === "string" ? label : "Full report"}</FeedLink>;
+  const { url, label, html, kvKey, baseUrl } = report as Record<string, unknown>;
+  const textLabel = typeof label === "string" && label.trim() ? label : "Full report";
+  const safeHref = safeUrl(url) && clean(url) ? url : undefined;
+  const hasHtml = typeof html === "string" && html.trim().length > 0;
+  if (hasHtml || (typeof kvKey === "string" && kvKey.trim() && readBody)) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          openHtmlInApp({
+            title: textLabel,
+            ...(hasHtml ? { html } : { htmlKey: String(kvKey), readBody }),
+            url: safeHref,
+            baseUrl: typeof baseUrl === "string" ? baseUrl : safeHref,
+            opener: e.currentTarget,
+          });
+        }}
+        className={reportLinkClass}
+      >
+        {textLabel}
+      </button>
+    );
+  }
+  return safeHref ? <FeedLink href={safeHref} className={reportLinkClass}>{textLabel}</FeedLink> : null;
 }
 
 /** The saved answer in words: the option label, never its id; "got it" only once the agent acknowledged. */
@@ -1450,8 +1473,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
       {held?.outcome === "held" && <div role="status" className="mt-3 text-[13px]"><AnswerFailedLine held />{words && <p className="mt-1 text-foreground"><b className="font-semibold" {...(words.full ? { title: words.full, "aria-label": `“${words.full}”` } : {})}>{words.label}</b></p>}</div>}
       {/* The agent's one-page brief, read in the app beside the decision. */}
-      {brief && <BriefButton brief={brief} className="mt-3" />}
-      <ReportLink entry={entry} />
+      {brief && <BriefButton brief={brief} readBody={source.readBody} className="mt-3" />}
+      <ReportLink entry={entry} readBody={source.readBody} />
       {context
         ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
           onRefused={onRefused} onSaved={onSaved} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}

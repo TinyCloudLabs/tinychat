@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
+import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
@@ -349,15 +350,15 @@ function SampleFeedEntries({ realEntries }: { realEntries: unknown }): JSX.Eleme
   </main>;
 }
 
-export function FeedViewEntries({ realEntries, source, ask, linked, finishSetup }: { realEntries: unknown; source?: HomeFeedSource; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode }): JSX.Element {
+export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode }): JSX.Element {
   // One sheet for every link in the Feed, its cards, briefs and pages included.
   return <>
     {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} /> : <SampleFeedEntries realEntries={realEntries} />}
-    <LinkSheetHost />
+    <LinkSheetHost backendUrl={backendUrl} sessionStore={sessionStore} />
   </>;
 }
 
-export function FeedView({ tcw, onReconnect, calendar }: { tcw: TinyCloudWeb | null; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
+export function FeedView({ tcw, backendUrl, sessionStore, onReconnect, calendar }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw]);
   const linked = useFeedCardLink();
   // Agents connected since the last run get the owner's card.md the first time the Feed sees them, and a copy that
@@ -374,6 +375,6 @@ export function FeedView({ tcw, onReconnect, calendar }: { tcw: TinyCloudWeb | n
     return source.subscribe(sync);
   }, [tcw, source]);
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} linked={linked} ask={<Suspense fallback={null}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<RegistryStatusBanner tcw={tcw} /></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} ask={<Suspense fallback={null}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<RegistryStatusBanner tcw={tcw} /></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

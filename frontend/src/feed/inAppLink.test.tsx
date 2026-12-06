@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { installDom } from "@/test/dom";
-import { inAppTarget, nativeBrowser, openExternalInTauri, openLinkInApp, refusesFraming, useLinkSheet, useLinkSheetHost, type LinkClick } from "./inAppLink";
+import { inAppTarget, nativeBrowser, openExternalInTauri, openLinkInApp, useLinkSheet, useLinkSheetHost, type LinkClick } from "./inAppLink";
+import { refusesFraming } from "./refusesFraming";
 
 type TauriWindow = { __TAURI_INTERNALS__?: unknown };
 const saved = Capacitor.isNativePlatform;
@@ -70,20 +71,18 @@ describe("refusesFraming", () => {
 });
 
 describe("openExternalInTauri", () => {
-  test("invokes plugin:opener|open_url only in Tauri and only for http(s) URLs", async () => {
+  test("invokes plugin:opener|open_url only in Tauri and only for https URLs", async () => {
     expect(openExternalInTauri("https://account.tinycloud.xyz/billing")).toBe(false);
 
     const invoke = mock((_cmd: string, _args?: Record<string, unknown>): unknown => Promise.resolve());
     (window as TauriWindow).__TAURI_INTERNALS__ = { invoke };
 
     expect(openExternalInTauri("https://account.tinycloud.xyz/billing")).toBe(true);
-    expect(openExternalInTauri("http://example.com/plain")).toBe(true);
-    for (const bad of ["mailto:sam@example.com", "javascript:alert(1)", "file:///etc/passwd", "not a url"]) {
+    for (const bad of ["http://example.com/plain", "mailto:sam@example.com", "javascript:alert(1)", "file:///etc/passwd", "not a url"]) {
       expect(openExternalInTauri(bad)).toBe(false);
     }
     expect(invoke.mock.calls).toEqual([
       ["plugin:opener|open_url", { url: "https://account.tinycloud.xyz/billing" }],
-      ["plugin:opener|open_url", { url: "http://example.com/plain" }],
     ]);
 
     // A rejected opener invoke is swallowed rather than becoming an unhandled rejection.
@@ -153,36 +152,47 @@ describe("openLinkInApp", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  test("in the desktop app plain click and Cmd+click open the system browser via Tauri opener and never the sheet", async () => {
+  test("in the desktop app plain click opens the embedded sheet while Cmd+click, passkey hosts, and sheet:false open the system browser via Tauri opener", async () => {
     await mountSheet();
     const invoke = mock((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve());
     (window as TauriWindow).__TAURI_INTERNALS__ = { invoke };
 
     const plain = click();
-    expect(openLinkInApp("https://example.com/docs", plain)).toBe("native");
+    await act(async () => {
+      expect(openLinkInApp("https://example.com/docs", plain)).toBe("sheet");
+    });
     expect(plain.preventDefault).toHaveBeenCalledTimes(1);
+    expect(shown).toEqual({ url: "https://example.com/docs", open: true });
 
     const cmdClick = click({ metaKey: true });
-    expect(openLinkInApp("https://account.tinycloud.xyz/billing", cmdClick, { sheet: false })).toBe("native");
+    expect(openLinkInApp("https://github.com/TinyCloudLabs/tinychat", cmdClick)).toBe("native");
     expect(cmdClick.preventDefault).toHaveBeenCalledTimes(1);
 
+    const passkeyClick = click();
+    expect(openLinkInApp("https://openkey.so/delegate", passkeyClick)).toBe("native");
+    expect(passkeyClick.preventDefault).toHaveBeenCalledTimes(1);
+
+    const noSheetClick = click();
+    expect(openLinkInApp("https://account.tinycloud.xyz/billing", noSheetClick, { sheet: false })).toBe("native");
+    expect(noSheetClick.preventDefault).toHaveBeenCalledTimes(1);
+
     expect(invoke.mock.calls).toEqual([
-      ["plugin:opener|open_url", { url: "https://example.com/docs" }],
+      ["plugin:opener|open_url", { url: "https://github.com/TinyCloudLabs/tinychat" }],
+      ["plugin:opener|open_url", { url: "https://openkey.so/delegate" }],
       ["plugin:opener|open_url", { url: "https://account.tinycloud.xyz/billing" }],
     ]);
-    expect(shown.open).toBe(false);
 
-    // Other modifiers, middle clicks, already-handled clicks, non-http(s) and same-origin links are left alone.
+    // Other modifiers, middle clicks, already-handled clicks, non-https and same-origin links are left alone.
     for (const init of [{ ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }, { defaultPrevented: true }]) {
       const ignored = click(init);
       expect(openLinkInApp("https://example.com/docs", ignored)).toBe("browser");
       expect(ignored.preventDefault).not.toHaveBeenCalled();
     }
-    for (const href of ["mailto:sam@example.com", `${window.location.origin}/chat/feed`]) {
+    for (const href of ["http://example.com/plain", "mailto:sam@example.com", `${window.location.origin}/chat/feed`]) {
       const local = click();
       expect(openLinkInApp(href, local)).toBe("browser");
       expect(local.preventDefault).not.toHaveBeenCalled();
     }
-    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 });
