@@ -16,6 +16,51 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.24.0
+
+### Minor Changes
+
+- e75782b: Add the Adaptive, agent-programmable Feed (time-window ranking, Adaptive Card Blocks including visual carousels, timers, metrics, schedules, excerpts, and digests, Tune Feed with Courier/Private Agent Curator assignment, animated Seen iris indicator with algorithm-aware filtering, light-mode Feed navigation bar, 48h upcoming Google Calendar snapshot, and HealthKit sleep/HRV sync).
+- 32546c6: TrustBot's chat header and panel now name where its model runs: on this device, on TinyCloud's confidential model, or with your own AI provider account. Adds the foundation for choosing a model in TrustBot settings (`Model & runtime`): TinyCloud (Confidential) stays the default, with a local model or your own API key as opt-in options behind a connection test. The bots gateway can now route to Anthropic, OpenAI, Google Gemini, OpenRouter, or a local Ollama or OpenAI-compatible server on this machine (loopback only); TinyCloud's hosted model remains the default. Details: TC-4558.
+
+### Patch Changes
+
+- a664bcd: When the server reports the account erase on, Delete OpenKey account asks for a confirmation, revokes the Fireflies import permissions and has the server erase the account's data. When the server reports the erase complete, the card says so and offers Continue to OpenKey. A new account sees why its Home waits while the old erase runs, and a refused session says so on the sign-in screen, only with the erase on. With it off the delete flow stays as it was.
+
+  Details: TC-4416
+
+- 9ada5cc: With the account erase on, once the server reports the erase complete the owner has one more step, from the owner's tap: emptying the public location record, with the registry read back to confirm. The step can be retried or skipped. When it is skipped, fails with no retry to offer or cannot run (the phone app, a legacy record), the done state says the public record could not be emptied. A failed or pending erase never touches the record. An SDK without the clear operation has no step and the erase ends as it did.
+
+  Details: TC-4488
+
+- 44adf7e: Harden Android data-at-rest (TC-4554): exclude `app_webview/`, `files/voice-notes/`, and `files/models/` from Android backup and device-transfer rules, and move the Android backend session bearer token into Android Keystore (`noBackupFilesDir`) with one-time verified migration from `localStorage`.
+- 3be86f5: Decouple TinyChat backend, frontend, and Phala deployment workflows from `eliza-service`. Classic chat tool dispatch, meeting retrieval, and `/api/agent/session` now run strictly through the hosted MCP integration (and in-process Tavily `web_search`) without proxying to or requiring `eliza-service`, and the frontend stops polling `GET /api/agent/session` on non-classic-chat screens or after receiving `404`.
+- 23d4918: Show a themed boot screen immediately on iOS, defer the app bundle and TinyCloud SDK WebAssembly, and reconcile durable preferences while the interface loads.
+- 86340ff: Keep Feed ready between visits, show Recording and Library rows before loading transcript previews and imported meetings, open long transcripts in chunks, and prepare TrustBot history access before the first conversation read.
+- e0db38b: Open iOS Home from encrypted Feed and Library snapshots after app unlock. Refresh a live OpenKey session and the first-screen preference in the background.
+- 4d12a37: Polish the mobile recorded-note sheet, Library rows, recorder transitions, Feed loading layout, and Settings. Restore the last open app screen when returning to the Apps tab.
+- 3b5d2f2: Sign-in asks for One's own folders in the applications space and the voice-note job folder One uses, not for read, write and delete on every app folder there. The hosted voice-note job claim is stored under that folder in One's own path. The Ledger tile is hidden for new sign-ins; the app opens by its URL and asks for its own read then. Drive's all-apps read asks when it is first needed. Sessions signed on the earlier grant keep it until the next sign-in, and nobody is asked to sign in for this change.
+
+  Details: TC-2043
+
+- c60e8af: Make automatic recording stop off by default across desktop, web, and phone layouts, keeping opt-in automatic stop duration choices in Capture settings and Voice notes settings.
+- f1485f6: Ask a signed-in web owner whose location record is not published to publish it, once per device, with the finish-setup notice. The card and notice end with "You can update this record, but you can't delete it."
+- bdce7c7: Paint Home before the Mac and web recorder finish starting, and keep only the recorder controls off until interrupted recordings are recovered. Show the Library's saved copy when the first read fails. Add deadlines to session renewal, Feed reads and bots calls so a hanging network ends in "can't reach" instead of loading forever. Send queued Feed answers when the connection comes back. Share repeated capability, billing and registry-status requests, and make the Feed list faster to render at scale.
+
+## 0.24.0-beta.11
+
+### Patch Changes
+
+- 9ada5cc: With the account erase on, once the server reports the erase complete the owner has one more step, from the owner's tap: emptying the public location record, with the registry read back to confirm. The step can be retried or skipped. When it is skipped, fails with no retry to offer or cannot run (the phone app, a legacy record), the done state says the public record could not be emptied. A failed or pending erase never touches the record. An SDK without the clear operation has no step and the erase ends as it did.
+
+  Details: TC-4488
+
+## 0.24.0-beta.10
+
+### Minor Changes
+
+- 32546c6: TrustBot's chat header and panel now name where its model runs: on this device, on TinyCloud's confidential model, or with your own AI provider account. Adds the foundation for choosing a model in TrustBot settings (`Model & runtime`): TinyCloud (Confidential) stays the default, with a local model or your own API key as opt-in options behind a connection test. The bots gateway can now route to Anthropic, OpenAI, Google Gemini, OpenRouter, or a local Ollama or OpenAI-compatible server on this machine (loopback only); TinyCloud's hosted model remains the default. Details: TC-4558.
+
 ## 0.24.0-beta.9
 
 ### Patch Changes

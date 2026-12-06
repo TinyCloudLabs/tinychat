@@ -120,7 +120,7 @@ test("an activity line arriving during a turn is shown before the reply and stay
   expect(host.textContent).toContain("Ran them.");
 });
 
-test("on a wide screen the pill opens a column with the activity newest first, and Private · asleep", async () => {
+test("on a wide screen the pill opens a column with the activity newest first, and TinyCloud TEE · asleep (TC-4558: the row names the runtime)", async () => {
   const host = await render(fakeApi().api, { width: 1280 });
   expect(host.querySelector("[data-bot-panel]")).toBeNull();
   await act(async () => pill(host).click());
@@ -128,7 +128,7 @@ test("on a wide screen the pill opens a column with the activity newest first, a
   expect(panel).not.toBeNull();
   expect([...panel.querySelectorAll("[data-bot-activity-row]")].map((row) => row.querySelector("span")!.textContent))
     .toEqual(["Changed 2 files", "Ran 1 command", "Changed 1 file", "Ran 3 commands"]);
-  expect(panel.querySelector("[data-bot-environment]")!.textContent).toBe("Private · asleep");
+  expect(panel.querySelector("[data-bot-environment]")!.textContent).toBe("TinyCloud TEE · asleep");
   expect(pill(host).getAttribute("aria-expanded")).toBe("true");
   await act(async () => panel.querySelector<HTMLButtonElement>("button")!.click());
   expect(host.querySelector("[data-bot-panel]")).toBeNull();
