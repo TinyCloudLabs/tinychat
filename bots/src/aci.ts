@@ -2,11 +2,24 @@
 import { connectAci } from "@phala/aci-verifier/runtime";
 import type { AciConnection } from "@phala/aci-verifier/runtime";
 
+/** Receipts kept per bot for the history archive; the oldest are dropped past this, never failing a model call. */
+export const MAX_RECEIPTS_PER_BOT = 64;
+
+export interface BotAciOptions {
+  /**
+   * Keep each call's receipt for `take` (the history archive's provenance). Off, receipts are audited and dropped:
+   * nothing drains them when history is off, and the audit itself never depends on keeping them.
+   */
+  retainReceipts?: boolean;
+}
+
 export class BotAci {
   #connection: Promise<AciConnection> | undefined;
   readonly #receipts = new Map<string, unknown[]>();
-  constructor(readonly origin: string, readonly connect = connectAci) {
+  readonly #retain: boolean;
+  constructor(readonly origin: string, readonly connect = connectAci, options: BotAciOptions = {}) {
     if (origin !== "https://tee.redpill.ai") throw new Error("invalid_aci_origin");
+    this.#retain = options.retainReceipts ?? true;
   }
   take(botId: string): unknown[] {
     const receipts = this.#receipts.get(botId) ?? [];
@@ -28,8 +41,10 @@ export class BotAci {
     if (!response.ok) { init.signal?.removeEventListener("abort", abort); return response; }
     const receiptId = response.headers.get("x-receipt-id");
     const record = (verified: boolean) => {
+      if (!this.#retain) return;
       const receipts = this.#receipts.get(botId) ?? [];
-      if (receipts.length >= 64) throw new Error("receipt_capacity");
+      // A bot whose receipts are never drained (history granted to no one) must not start failing its calls.
+      if (receipts.length >= MAX_RECEIPTS_PER_BOT) receipts.splice(0, receipts.length - MAX_RECEIPTS_PER_BOT + 1);
       receipts.push({ receiptId: receiptId ?? null, verified }); this.#receipts.set(botId, receipts);
     };
     if (!receiptId || !response.body) { upstream.abort(); init.signal?.removeEventListener("abort", abort); record(false); await response.body?.cancel(); throw new Error("model_receipt_missing"); }
@@ -74,4 +89,20 @@ export class BotAci {
     });
     return new Response(stream, { status: response.status, headers: { "content-type": response.headers.get("content-type") ?? "application/json" } });
   }
+}
+
+/**
+ * The gateway's model attestation. Every model call to the pinned RedPill origin is attested and its receipt audited,
+ * whether or not history is on: TrustBot says it runs on a confidential model, so it never silently uses plain fetch.
+ * Only the loopback mock that BOTS_TEST_UPSTREAM_URL allows (config.ts; never set in a CVM) runs without it. Any other
+ * origin throws `invalid_aci_origin`, so the gateway refuses to start rather than run unattested.
+ */
+export function gatewayAci(upstream: string, options: { history: boolean; connect?: typeof connectAci }): BotAci | undefined {
+  if (isLoopbackMock(upstream)) return undefined;
+  return new BotAci(upstream, options.connect ?? connectAci, { retainReceipts: options.history });
+}
+
+function isLoopbackMock(upstream: string): boolean {
+  const url = URL.parse(upstream);
+  return url?.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
 }

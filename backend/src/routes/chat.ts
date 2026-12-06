@@ -499,7 +499,7 @@ export function createChatRouter(options?: ChatRouterOptions) {
         },
         body: JSON.stringify({
           model: resolvedModel,
-          provider: { aci_verified: true },
+          provider: { aci_verified: true, allow_fallbacks: false },
           messages: upstreamMessages,
           stream: true,
           stream_options: { include_usage: true },

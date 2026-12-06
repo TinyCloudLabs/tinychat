@@ -17,6 +17,8 @@ import {
   SUBMIT_RETRY_SCHEDULE_MS,
   isNotFound400,
   issueHandle,
+  NON_PRIVATE_OPT_IN_HEADER,
+  NON_PRIVATE_OPT_IN_VALUE,
   openHandle,
   parseJson,
   partLength,
@@ -37,7 +39,8 @@ import { HostedProviderMonitor, classifyProviderRefusal, type ProviderBlockReaso
  * `/api/transcriber/assemblyai` behind `authMiddleware`; global CSRF applies; the part PUTs have
  * their own rate-limit bucket (rate-limits.ts), everything else is in the /api/transcriber bucket.
  *
- *   GET    /capabilities                                { hosted, max_bytes, part_size, content_types, daily_bytes_remaining }
+ *   GET    /capabilities                                { hosted, reason?, max_bytes, part_size, content_types, daily_bytes_remaining }
+ *                                                       (`reason: "private_only_policy"` when ALLOW_NON_PRIVATE_TRANSCRIPTION=false)
  *   POST   /hosted/uploads                              { byte_size, content_type } → 201 { upload_id, part_size, expires_at }
  *   PUT    /hosted/uploads/:upload_id/parts/:index      raw ≤1 MiB part → 204
  *   GET    /hosted/uploads/:upload_id                   { status: receiving | submitting } |
@@ -69,6 +72,11 @@ import { HostedProviderMonitor, classifyProviderRefusal, type ProviderBlockReaso
  * (plus `retry_after_seconds` with a 429), and AssemblyAI's text is never relayed. Logs carry
  * route, status, code, correlation id and byte counts only: never the key, a handle, a transcript
  * id or the address. A key AssemblyAI refuses is OUR fault: 502 to the caller, `alert=true` here.
+ *
+ * AssemblyAI is NOT private: audio leaves TinyCloud's enclave. `POST /hosted/uploads` and `POST /hosted/transcripts`
+ * expect `X-TinyCloud-NonPrivate-OptIn: assemblyai-explicit-v1`, which clients send only after the user explicitly
+ * chose it (TC-1441). Rolled out in two steps: without `requireNonPrivateOptIn` a missing header is logged and served;
+ * with it (`REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true`) the request is refused 403 `non_private_opt_in_required`.
  */
 
 export const ASSEMBLYAI_HOSTED_MOUNT = "/api/transcriber/assemblyai";
@@ -97,6 +105,7 @@ export const ASSEMBLYAI_HOSTED_ERRORS = {
   assemblyai_hosted_unavailable: { status: 503, message: "TinyCloud's AssemblyAI account is not available." },
   assemblyai_job_uncertain: { status: 409, message: "The previous submission could not be reconciled safely. Contact support before retrying this note." },
   assemblyai_needs_reconciliation: { status: 409, message: "Powerful couldn't confirm an earlier attempt. TinyCloud One is checking with AssemblyAI." },
+  non_private_opt_in_required: { status: 403, message: "Sending audio to AssemblyAI needs the user's explicit non-private opt-in." },
 } as const;
 
 export type AssemblyAiHostedErrorCode = keyof typeof ASSEMBLYAI_HOSTED_ERRORS;
@@ -116,6 +125,8 @@ export interface AssemblyAiHostedRouterOptions {
   monitor?: HostedProviderMonitor;
   /** Injectable for tests: how a job waits out a refusal. Ends early when the signal aborts. */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Step 2 of the opt-in rollout: refuse (403) instead of log a send without the non-private opt-in header. */
+  requireNonPrivateOptIn?: boolean;
 }
 
 /** Provider lookup never authorizes a second paid POST. Missing or ambiguous results stay blocked. */
@@ -192,6 +203,8 @@ interface Locals {
   cid: string;
   route: string;
   address: string;
+  /** Step 1 of the opt-in rollout: an audio-sending call came without the opt-in header (logged, served). */
+  optInMissing?: true;
 }
 
 export function createAssemblyAiHostedRouter(options: AssemblyAiHostedRouterOptions): Router {
@@ -220,8 +233,8 @@ export function createAssemblyAiHostedRouter(options: AssemblyAiHostedRouterOpti
   }
 
   function line(res: Response, status: number, extra: string): string {
-    const { route, cid } = locals(res);
-    return `[assemblyai-hosted] route=${route} status=${status}${extra} cid=${cid}`;
+    const { route, cid, optInMissing } = locals(res);
+    return `[assemblyai-hosted] route=${route} status=${status}${extra}${optInMissing ? " non_private_opt_in=missing" : ""} cid=${cid}`;
   }
 
   function ok(res: Response, status: number, body?: unknown, logExtra = ""): void {
@@ -378,6 +391,7 @@ export function createAssemblyAiHostedRouter(options: AssemblyAiHostedRouterOpti
     handle("capabilities", async (_req, res) => {
       ok(res, 200, {
         hosted: config.hosted,
+        ...(!config.hosted && config.reason === "private_only_policy" ? { reason: "private_only_policy" } : {}),
         max_bytes: MAX_HOSTED_BYTES,
         part_size: HOSTED_PART_SIZE,
         content_types: HOSTED_CONTENT_TYPES,
@@ -394,6 +408,20 @@ export function createAssemblyAiHostedRouter(options: AssemblyAiHostedRouterOpti
     }
     next();
   });
+
+  // The two calls that send audio to AssemblyAI carry the user's explicit non-private opt-in.
+  const nonPrivateOptIn: RequestHandler = (req, res, next) => {
+    if (req.get(NON_PRIVATE_OPT_IN_HEADER) === NON_PRIVATE_OPT_IN_VALUE) return next();
+    if (options.requireNonPrivateOptIn) {
+      locals(res).route = req.path === "/hosted/uploads" ? "create_upload" : "create_transcript";
+      return fail(res, { code: "non_private_opt_in_required" });
+    }
+    // Step 1: served as before; the request's own log line says the opt-in was missing.
+    locals(res).optInMissing = true;
+    next();
+  };
+  router.post("/hosted/uploads", nonPrivateOptIn);
+  router.post("/hosted/transcripts", nonPrivateOptIn);
 
   router.post("/hosted/admin/reconcile", handle("admin_reconcile", async (req, res) => {
     const expected = process.env.ASSEMBLYAI_HOSTED_ADMIN_KEY;

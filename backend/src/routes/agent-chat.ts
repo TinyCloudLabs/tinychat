@@ -678,7 +678,7 @@ export async function orchestrateToolCalling(input: OrchestrateParams): Promise<
 async function bufferedMeetingModelCall(params: OrchestrateParams, request: MeetingModelRequest): Promise<BufferedMeetingModelResult> {
   const maxChars = request.maxOutputTokens === 1024 ? 12288 : 24576;
   params.onPhase?.(request.phase);
-  const base = { model: params.model, provider: { aci_verified: true }, messages: request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, reasoning: { enabled: false } } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
+  const base = { model: params.model, provider: { aci_verified: true, allow_fallbacks: false }, messages: request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, reasoning: { enabled: false } } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
   const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, request.maxOutputTokens) : { maxTokens: request.maxOutputTokens, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
@@ -801,7 +801,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
         cleanSynthesis
           ? {
               model,
-              provider: { aci_verified: true },
+              provider: { aci_verified: true, allow_fallbacks: false },
               messages: generalOnly ? [
                 { role: "system", content: "Answer the user's question using the supplied public-web results. Cite source links for factual claims supported by those results." },
                 { role: "user", content: `Question: ${lastUserQuestion}\n\nPublic-web results:\n${toolResults.map(message => message.content).join("\n\n")}` },
@@ -817,7 +817,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
             }
           : {
               model,
-              provider: { aci_verified: true },
+              provider: { aci_verified: true, allow_fallbacks: false },
               messages: convo,
               tools: generalOnly ? [WEB_SEARCH_TOOL] : [WEB_SEARCH_TOOL, ...TINYCLOUD_MEETING_TOOLS],
               tool_choice: forceAnswer ? "none" : "auto",

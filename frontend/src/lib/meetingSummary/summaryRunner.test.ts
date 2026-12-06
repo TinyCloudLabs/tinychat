@@ -123,6 +123,7 @@ describe("a combine's summary", () => {
     globalThis.fetch = (async () => new Response(
       'data: {"choices":[{"delta":{"reasoning":"still thinking"},"finish_reason":null}]}\n\n' +
         'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n' +
+        'event: tinycloud.receipt-verification\ndata: {"status":"verified"}\n\n' +
         "data: [DONE]\n\n",
       { status: 200, headers: { "content-type": "text/event-stream" } },
     )) as typeof fetch;
