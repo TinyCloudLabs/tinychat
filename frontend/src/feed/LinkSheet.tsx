@@ -17,10 +17,9 @@ import {
   listenTauriChildWebviewEvents,
   openTauriChildWebview,
   resizeTauriChildWebview,
-  setTauriChildWebviewVisible,
   type InAppWebviewBounds,
 } from "@/lib/tauriInAppWebview";
-import { DESKTOP_CHILD_WEBVIEW_ENABLED, displayHost, isPasskeyDomain, isTauriDesktop, openExternalInTauri } from "./inAppLink";
+import { displayHost, isPasskeyDomain, isTauriDesktop, openExternalInTauri } from "./inAppLink";
 import { isSafeKvKey } from "./brief";
 import { safeUrl } from "./feedData";
 import { refusesFraming } from "./refusesFraming";
@@ -106,7 +105,7 @@ export function LinkSheet({
   const headerSubtitle = activeUrl || "In-app view";
   const tauri = isTauriDesktop();
   const useTauriChildWebview = Boolean(
-    DESKTOP_CHILD_WEBVIEW_ENABLED && !isHtmlMode && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
+    !isHtmlMode && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
   );
 
   // Part 1: load KV HTML content when htmlKey is supplied instead of inline html.
@@ -206,15 +205,13 @@ export function LinkSheet({
   }, [url]);
 
   useEffect(() => {
-    if (!useTauriChildWebview) return;
-    if (!open || !url || childFailedUrl === url) {
+    if (!open || !useTauriChildWebview || !url || childFailedUrl === url) {
       void closeTauriChildWebview();
       return;
     }
 
     let cancelled = false;
     let opened = false;
-    let visible = true;
     let lastBounds: InAppWebviewBounds | undefined;
     let unlisten: (() => void) | undefined;
     let settleRafId: number | undefined;
@@ -236,15 +233,17 @@ export function LinkSheet({
       if (cancelled) return;
       const bounds = validContainerBounds(childContainerRef.current);
       if (document.hidden || !bounds) {
-        if (opened && visible) {
-          visible = false;
-          void setTauriChildWebviewVisible(false);
+        // A hidden remote page keeps running, so it is closed rather than hidden. It opens fresh once the
+        // sheet is visible again.
+        if (opened) {
+          opened = false;
+          lastBounds = undefined;
+          void closeTauriChildWebview();
         }
         return;
       }
       if (!opened) {
         opened = true;
-        visible = true;
         lastBounds = bounds;
         openTauriChildWebview(url, bounds)
           .then((ok) => {
@@ -255,10 +254,6 @@ export function LinkSheet({
             if (!cancelled) setChildFailedUrl(url);
           });
         return;
-      }
-      if (!visible) {
-        visible = true;
-        void setTauriChildWebviewVisible(true);
       }
       if (
         !lastBounds ||

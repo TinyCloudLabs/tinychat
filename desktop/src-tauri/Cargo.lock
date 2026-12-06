@@ -2919,6 +2919,7 @@ name = "exo-desktop"
 version = "0.26.1-beta.0"
 dependencies = [
  "audio-actual",
+ "block2",
  "call-names",
  "call-prompt",
  "channel-diarizer",
