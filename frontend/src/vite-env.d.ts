@@ -77,6 +77,11 @@ interface ImportMetaEnv {
    * Unset = off: the web-sdk's first registry record lists only one space (incident 2026-11-30; registryConsent/publishFlag.ts).
    */
   readonly VITE_FINISH_SETUP_REGISTRY_PUBLISH?: string;
+  /**
+   * Adaptive Feed (Phase 1): "true" turns on `feed_policy` time-aware ranking ("For you"), Adaptive Card Blocks v1,
+   * and the "Tune feed" conversational compiler. Unset = off.
+   */
+  readonly VITE_ADAPTIVE_FEED?: string;
 }
 
 interface ImportMeta {

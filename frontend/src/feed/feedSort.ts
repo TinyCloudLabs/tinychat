@@ -1,11 +1,16 @@
 // Feed ordering and persistence: default ordering shows most recent cards first;
 // explicit sort choices persist per device.
 
-export type FeedSortBy = "recent" | "priority" | "due" | "expires";
+export type FeedSortBy = "adaptive" | "recent" | "priority" | "due" | "expires";
 
-export const FEED_SORT_VALUES: readonly FeedSortBy[] = ["recent", "priority", "due", "expires"];
+export const FEED_SORT_VALUES: readonly FeedSortBy[] = ["adaptive", "recent", "priority", "due", "expires"];
 export const DEFAULT_FEED_SORT: FeedSortBy = "recent";
 export const FEED_SORT_KEY = "tinychat:feed-sort-by:v1";
+
+export const ADAPTIVE_FEED_SORT_OPTION: { value: FeedSortBy; label: string } = {
+  value: "adaptive",
+  label: "For you",
+};
 
 export const FEED_SORT_OPTIONS: readonly { value: FeedSortBy; label: string }[] = [
   { value: "recent", label: "Most recent" },
@@ -14,8 +19,14 @@ export const FEED_SORT_OPTIONS: readonly { value: FeedSortBy; label: string }[] 
   { value: "expires", label: "Expires first" },
 ];
 
+/** Available sort options; prepends "For you" when Adaptive Feed is enabled and has an active policy. */
+export function feedSortOptions(includeAdaptive = false): readonly { value: FeedSortBy; label: string }[] {
+  return includeAdaptive ? [ADAPTIVE_FEED_SORT_OPTION, ...FEED_SORT_OPTIONS] : FEED_SORT_OPTIONS;
+}
+
 /** Plain-language label for a feed sort option. */
 export function feedSortLabel(sortBy: FeedSortBy): string {
+  if (sortBy === "adaptive") return ADAPTIVE_FEED_SORT_OPTION.label;
   return FEED_SORT_OPTIONS.find((option) => option.value === sortBy)?.label ?? "Most recent";
 }
 
