@@ -29,8 +29,13 @@ export class FeedError extends Error {
 
 export interface FeedEvent {
   id: string;
-  /** Lower-case, de-duplicated. */
-  addresses: string[];
+  /** The addresses the feed vouches OpenKey generated: lower-case, de-duplicated. Only these are ever erased. */
+  erasable: string[];
+  /**
+   * How many distinct addresses are not erasable: linked external wallets, and every address of an event whose
+   * `address_kind` is missing, ragged or names anything but "generated" or "external". An address named both ways is external.
+   */
+  skippedExternal: number;
   /** Unix ms, from the feed's `deletedAt`. */
   deletedAtMs: number;
 }
@@ -145,15 +150,22 @@ export function parsePage(text: string, after: string, environment: string): Fee
     if (!Array.isArray(event.addresses) || event.addresses.length === 0 || event.addresses.length > MAX_ADDRESSES_PER_EVENT) {
       throw new FeedError("bad_shape");
     }
-    const addresses = new Set<string>();
-    for (const address of event.addresses as unknown[]) {
+    // One kind per address, same order. Anything else (absent, other length, another value) makes every address external:
+    // the reader erases only what the feed says OpenKey generated, so doubt fails toward not erasing.
+    const kinds = event.address_kind;
+    const kindsKnown =
+      Array.isArray(kinds) && kinds.length === event.addresses.length && kinds.every((kind) => kind === "generated" || kind === "external");
+    const generated = new Set<string>();
+    const external = new Set<string>();
+    (event.addresses as unknown[]).forEach((address, index) => {
       if (typeof address !== "string" || !ADDRESS.test(address)) throw new FeedError("bad_shape");
-      addresses.add(address.toLowerCase());
-    }
+      (kindsKnown && (kinds as unknown[])[index] === "generated" ? generated : external).add(address.toLowerCase());
+    });
+    for (const address of external) generated.delete(address);
     if (typeof event.deletedAt !== "string" || !ISO_UTC.test(event.deletedAt)) throw new FeedError("bad_shape");
     const deletedAtMs = Date.parse(event.deletedAt);
     if (!Number.isFinite(deletedAtMs)) throw new FeedError("bad_shape");
-    events.push({ id: event.id, addresses: [...addresses], deletedAtMs });
+    events.push({ id: event.id, erasable: [...generated], skippedExternal: external.size, deletedAtMs });
   }
   // `next` is the last event's id, or the cursor that was sent when the page is empty.
   const expectedNext = events.length > 0 ? events[events.length - 1]!.id : after;

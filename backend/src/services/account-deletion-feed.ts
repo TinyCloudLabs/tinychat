@@ -5,8 +5,9 @@ import { keyedLogHash } from "./webhook-tokens.js";
 
 /**
  * TC-4416: the reader of OpenKey's account-deletion feed. It polls, holds each event for 24 hours, then hands every address of
- * the event to `eraseAddress`. It never decides anything about an address itself: the feed says an account was deleted, the
- * erase does the work and writes the receipt.
+ * the event that the feed marks `generated` (a key OpenKey made, which no one else holds) to `eraseAddress`. A linked external
+ * wallet outlives the account, so an `external` address, and every address of an event with no usable `address_kind`, is never
+ * erased: it is counted (`skipped_external`) and dropped, never stored. The erase does the work and writes the receipt.
  *
  * State, all in the backend's own space under `erasure/feed/`:
  *
@@ -46,9 +47,11 @@ export type FeedAddressOutcome = "handed" | "skipped" | "cancelled";
 export interface FeedEventRow {
   v: 1;
   id: string;
-  /** Lower-case. Emptied when the row closes. */
+  /** Lower-case; only the addresses the feed says OpenKey generated. Emptied when the row closes. */
   addresses: string[];
   addressCount: number;
+  /** Addresses of the event that are not erased: linked external wallets, or every address when the feed gave no usable kind. */
+  skippedExternal: number;
   /** The time the delay and the tombstone comparison use: the feed's `deletedAt`, or `firstSeenAt` when that is not believable. */
   eventAt: number;
   firstSeenAt: number;
@@ -105,7 +108,7 @@ function parseRow(raw: unknown): FeedEventRow | null {
   if (typeof raw !== "object" || raw === null) return null;
   const value = raw as Record<string, unknown>;
   if (
-    value.v !== 1 || typeof value.id !== "string" || !Array.isArray(value.addresses) || typeof value.addressCount !== "number" ||
+    value.v !== 1 || typeof value.id !== "string" || !Array.isArray(value.addresses) || typeof value.addressCount !== "number" || typeof value.skippedExternal !== "number" ||
     typeof value.eventAt !== "number" || typeof value.firstSeenAt !== "number" || typeof value.dueAt !== "number" ||
     typeof value.done !== "object" || value.done === null || typeof value.attempts !== "number" || typeof value.nextAt !== "number" ||
     !(value.dryRunAt === null || typeof value.dryRunAt === "number") ||
@@ -268,19 +271,24 @@ export class AccountDeletionFeedReader {
 
     const now = this.now();
     let recorded = 0;
+    let skippedExternal = 0;
     for (const event of events) {
       if (this.rows.has(event.id)) continue;
       const believable = event.deletedAtMs <= now + CLOCK_SKEW_MS && event.deletedAtMs >= now - FEED_RETENTION_MS;
       const eventAt = believable ? event.deletedAtMs : now;
+      // An event with nothing erasable is recorded already closed: it stays as the redelivery marker and runs nothing.
+      const nothingToErase = event.erasable.length === 0;
       await this.save({
-        v: 1, id: event.id, addresses: event.addresses, addressCount: event.addresses.length, eventAt, firstSeenAt: now,
-        dueAt: eventAt + FEED_DELAY_MS, done: {}, attempts: 0, nextAt: 0, dryRunAt: null, executedAt: null, closedAt: null, outcomes: null,
+        v: 1, id: event.id, addresses: event.erasable, addressCount: event.erasable.length, skippedExternal: event.skippedExternal, eventAt,
+        firstSeenAt: now, dueAt: eventAt + FEED_DELAY_MS, done: {}, attempts: 0, nextAt: 0, dryRunAt: null, executedAt: null,
+        closedAt: nothingToErase ? now : null, outcomes: nothingToErase ? { handed: 0, skipped: 0, cancelled: 0 } : null,
       });
       recorded++;
+      skippedExternal += event.skippedExternal;
     }
     // Every event of the batch is durable above; only now does the cursor move.
     if (after !== start) await this.kv.put(FEED_CURSOR_KEY, { v: 1, after });
-    if (events.length > 0) console.log(`[account-deletion-feed] poll_ok events=${events.length} recorded=${recorded} pages=${pages}${tripped ? " held=true" : ""}`);
+    if (events.length > 0) console.log(`[account-deletion-feed] poll_ok events=${events.length} recorded=${recorded} skipped_external=${skippedExternal} pages=${pages}${tripped ? " held=true" : ""}`);
   }
 
   private pollFailed(error: unknown): void {

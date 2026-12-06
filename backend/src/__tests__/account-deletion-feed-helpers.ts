@@ -14,12 +14,17 @@ export const addr = (n: number) => `0x${n.toString(16).padStart(40, "0")}`;
 export interface TestEvent {
   id: string;
   addresses: string[];
+  /** Absent on a feed of the old shape. */
+  address_kind?: unknown;
   deletedAt: string;
 }
 
-export const event = (id: number, addresses: string[], deletedAtMs: number): TestEvent => ({
+/** An event whose addresses are all `generated` unless `kinds` says otherwise (`OMIT` leaves the field out). */
+export const OMIT = Symbol("omit");
+export const event = (id: number, addresses: string[], deletedAtMs: number, kinds: unknown = addresses.map(() => "generated")): TestEvent => ({
   id: String(id),
   addresses,
+  ...(kinds === OMIT ? {} : { address_kind: kinds }),
   deletedAt: new Date(deletedAtMs).toISOString(),
 });
 

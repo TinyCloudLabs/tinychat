@@ -126,7 +126,7 @@ describe("the cursor and failures", () => {
 
 describe("answers that must erase nothing and move nothing", () => {
   const t0 = Date.UTC(2026, 11, 5, 12);
-  const valid = { environment: "https://api.feed.test", events: [{ id: "1", addresses: [A], deletedAt: new Date(t0 - 2 * DAY).toISOString() }], next: "1" };
+  const valid = { environment: "https://api.feed.test", events: [{ id: "1", addresses: [A], address_kind: ["generated"], deletedAt: new Date(t0 - 2 * DAY).toISOString() }], next: "1" };
   const cases: [string, () => Response][] = [
     ["garbage", () => new Response("<html>gateway</html>", { status: 200 })],
     ["empty body", () => new Response("", { status: 200 })],
