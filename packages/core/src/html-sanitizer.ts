@@ -1195,14 +1195,7 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
   }
 
   const textLength = textLen(chosen);
-  let title = doc.title ?? "";
-  if (!title) {
-    try {
-      title = new URL(baseUrl).hostname;
-    } catch {
-      title = "Page preview";
-    }
-  }
+  const title = doc.title || hostnameTitle(baseUrl);
 
   if (textLength >= 40) {
     const serialized = serializeAst(chosen, MAX_SANITIZED_HTML_BYTES);
@@ -1219,10 +1212,7 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
   const parts: string[] = [];
   if (doc.title) parts.push(`<h1>${escapeHtmlText(doc.title)}</h1>`);
   if (doc.description) parts.push(`<p>${escapeHtmlText(doc.description)}</p>`);
-  const safeUrl = sanitizeExternalUrl(baseUrl, undefined, false);
-  if (safeUrl) {
-    parts.push(`<p><a href="${escapeHtmlAttr(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtmlText(safeUrl)}</a></p>`);
-  }
+  parts.push(linkParagraph(baseUrl));
 
   return {
     title,
@@ -1231,6 +1221,25 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
     partial: true,
     textLength,
   };
+}
+
+/** Preview that only links to the page; used when the page cannot be processed safely in time. */
+export function buildLinkOnlyPreview(baseUrl: string): ReadablePreviewResult {
+  return { title: hostnameTitle(baseUrl), html: linkParagraph(baseUrl), partial: true, textLength: 0 };
+}
+
+function hostnameTitle(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).hostname;
+  } catch {
+    return "Page preview";
+  }
+}
+
+function linkParagraph(baseUrl: string): string {
+  const safeUrl = sanitizeExternalUrl(baseUrl, undefined, false);
+  if (!safeUrl) return "";
+  return `<p><a href="${escapeHtmlAttr(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtmlText(safeUrl)}</a></p>`;
 }
 
 const DEFAULT_READER_CSS = `:root { color-scheme: light dark; }
