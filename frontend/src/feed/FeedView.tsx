@@ -17,10 +17,21 @@ import { CourierMark, StatusMark, TypeLabel } from "./CompactCard";
 import { ShortTime } from "./ShortTime";
 import { FeedLink, LinkSheetHost } from "./FeedLink";
 
-// Home's ask box, Main's chat and its question cards are a chunk of their own, out of the entry chunk (TC-2882). The box
-// shows nothing until the bots service has answered anyway, so loading it after boot shows nothing later than before.
+// Home's ask box, Main's chat and its question cards are a chunk of their own (TC-2882).
 const HomeAskBox = lazy(() => import("@/bots/HomeAskBox").then((m) => ({ default: m.HomeAskBox })));
 const RegistryStatusBanner = lazy(() => import("./RegistryStatusBanner").then((m) => ({ default: m.RegistryStatusBanner })));
+
+function HomeAskBoxSkeleton() {
+  return (
+    <div aria-hidden className="mb-6 rounded-3xl border border-border bg-card p-3 pl-5">
+      <div className="h-[4.5rem] pt-3"><div className="h-4 w-44 max-w-full rounded-full bg-muted" /></div>
+      <div className="-ml-2 flex items-center justify-between gap-2">
+        <div className="h-[var(--tc-control-height)] w-20 rounded-full bg-muted" />
+        <div className="size-[var(--tc-control-height)] rounded-full bg-muted" />
+      </div>
+    </div>
+  );
+}
 
 /** How often a change in the Feed may re-run the card.md check (cardMd.ts syncCardMd); an open always runs it. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
@@ -375,6 +386,6 @@ export function FeedView({ tcw, backendUrl, sessionStore, onReconnect, calendar 
     return source.subscribe(sync);
   }, [tcw, source]);
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} ask={<Suspense fallback={null}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

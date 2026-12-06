@@ -103,8 +103,9 @@ export function activityForNote(view: NotePipelineView | undefined, platform: Ap
   if (space && space.state !== "done" && space.state !== "skipped") {
     const state = stateOf(space);
     const retryAt = input.space.pending?.retryAt;
+    const waitingForSpaceStatus = input.space.pending === null && (input.transcript.spaceReading || input.space.rowExists);
     const reason = space.blocker?.cause ?? (retryAt && retryAt > now ? retryCaption(retryAt, now)
-      : !input.online ? "Waiting for a connection · syncs by itself"
+      : !input.online && !waitingForSpaceStatus ? "Waiting for a connection · syncs by itself"
       : space.caption ?? "Waiting to start");
     jobs.push({ kind: "sync", state: retryAt && retryAt > now ? "retrying" : upload && state === "running" ? "waiting" : state, label: "Sync", destination: "your TinyCloud space",
       detail: state === "running" && !upload ? "Syncing to your TinyCloud space…" : reason,
