@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
-import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, EyeIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView, type CardSurface } from "./FeedView";
@@ -38,7 +38,7 @@ import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedVie
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
-import { activeTimeWindow, adaptiveFeedEnabled, evaluateAdaptiveFeed, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, readUnmarkedSeen, saveUnmarkedSeen, SeenIndicator, TuneFeedSheet, type FeedCompilerComplete, type FeedPolicyV1, type LaterTodayItem } from "./adaptive";
+import { activeTimeWindow, adaptiveFeedEnabled, evaluateAdaptiveFeed, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, readUnmarkedSeen, saveUnmarkedSeen, SeenIndicator, TuneFeedSheet, type FeedCompilerComplete, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -595,6 +595,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const activePolicy = adaptive?.policy !== undefined ? adaptive.policy : localAdaptivePolicy;
   const activePrompt = adaptive?.promptText !== undefined ? adaptive.promptText : localAdaptivePrompt;
   const [tuneOpen, setTuneOpen] = useState(false);
+  const [feedPreview, setFeedPreview] = useState<FeedPreviewRequest | null>(null);
+  const [applyingPreview, setApplyingPreview] = useState(false);
   const [revealedLater, setRevealedLater] = useState<ReadonlySet<string>>(() => new Set());
   const [unmarkedSeen, setUnmarkedSeen] = useState<ReadonlySet<string>>(() => (adaptiveOn ? readUnmarkedSeen() : new Set()));
   const [manualSeen, setManualSeen] = useState<ReadonlySet<string>>(() => new Set());
@@ -1181,8 +1183,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const k = keyOf(entry);
     return (Boolean(entry.view.seenAt) || manualSeen.has(k)) && !unmarkedSeen.has(k);
   }, [manualSeen, unmarkedSeen]);
+  const effectiveAdaptivePolicy = feedPreview?.policy ?? activePolicy;
+  const effectiveWindowOverride = feedPreview?.windowId ?? null;
   const adaptiveEvaluation = useMemo(() => {
-    if (!adaptiveOn || !activePolicy || sortBy !== "adaptive" || snoozedOnly || expiredOnly) return null;
+    if (!adaptiveOn || !effectiveAdaptivePolicy || (sortBy !== "adaptive" && !feedPreview) || snoozedOnly || expiredOnly) return null;
     const inputs = rawMatching.map((entry) => {
       const k = keyOf(entry);
       const timing = timingOf(entry);
@@ -1202,7 +1206,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         item: entry,
       };
     });
-    const result = evaluateAdaptiveFeed(inputs, activePolicy, clock);
+    const result = evaluateAdaptiveFeed(
+      inputs,
+      effectiveAdaptivePolicy,
+      clock,
+      effectiveWindowOverride ? { windowOverride: effectiveWindowOverride } : undefined,
+    );
     if (revealedLater.size === 0) return result;
     const promoted = result.laterToday.filter((r) => revealedLater.has(r.key));
     if (promoted.length === 0) return result;
@@ -1211,7 +1220,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       active: [...result.active, ...promoted],
       laterToday: result.laterToday.filter((r) => !revealedLater.has(r.key)),
     };
-  }, [adaptiveOn, activePolicy, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater, isCardSeen, seenThisSession, timingOf, contextFor]);
+  }, [adaptiveOn, effectiveAdaptivePolicy, effectiveWindowOverride, feedPreview, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater, isCardSeen, seenThisSession, timingOf, contextFor]);
   const adaptiveRankByKey = useMemo(() => {
     const map = new Map<string, { index: number; reason: string; keptByAlgo: boolean }>();
     if (!adaptiveEvaluation) return map;
@@ -1242,8 +1251,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }, [adaptiveEvaluation, rawMatching, pendingKeys, deduplicatedAll, agent, kind, taskType, project, priorityMax, undoBar.hidden, lineageKey,
     clock, contextFor, timingOf, expired, closureOf, answeredIn, sortBy, snoozedOnly, expiredOnly, sticky]);
   const activeWindowDef = useMemo(
-    () => (adaptiveOn && activePolicy ? activeTimeWindow(activePolicy, clock) : null),
-    [adaptiveOn, activePolicy, clock],
+    () => (adaptiveOn && effectiveAdaptivePolicy ? activeTimeWindow(effectiveAdaptivePolicy, clock, effectiveWindowOverride) : null),
+    [adaptiveOn, effectiveAdaptivePolicy, clock, effectiveWindowOverride],
   );
   const rowsOf = useCallback((list: HomeFeedEntry[]): Row[] => {
     const grouped = groupCards(list, (entry) => {
@@ -1328,7 +1337,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   type StreamPart = readonly [StreamSection | "", string, Row[]];
   const { sections, needsRows, updateRows, historyRows } = useMemo(() => {
     const ordered = (list: Row[]) => {
-      if (adaptiveEvaluation && sortBy === "adaptive") {
+      if (adaptiveEvaluation && (sortBy === "adaptive" || !!feedPreview)) {
         const rankOf = (row: Row) => Math.min(...(row.kind === "card" ? [row.item] : row.items).map((entry) => adaptiveRankByKey.get(keyOf(entry))?.index ?? Number.POSITIVE_INFINITY));
         return [...list].sort((first, second) => rankOf(first) - rankOf(second));
       }
@@ -1355,7 +1364,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     return { sections, needsRows, updateRows, historyRows };
   }, [rows, rowsOf, historyList, snoozedOnly, expiredOnly, sortBy, timingOf, sticky, lineageKey,
     agent, kind, taskType, project, priorityMax, expired, contextFor, clock, answeredIn, closureOf,
-    adaptiveEvaluation, adaptiveRankByKey, decide]);
+    adaptiveEvaluation, adaptiveRankByKey, decide, feedPreview]);
   // The cards in the order the stream shows them, top to bottom (where focus goes when one is taken away), Pending before History.
   const listed = sections.flatMap(([, , list]) => list.flatMap((row) => row.kind === "card" ? [row.item] : row.items));
   const shown = [...listed, ...pendingEntries];
@@ -2342,9 +2351,31 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           {/* The row wraps on a narrow screen: the pills go to the next line and "Feed" keeps its full width. */}
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-2">
             <h1 className={adaptiveOn ? "min-w-fit text-[24px] font-medium leading-[30px] tracking-[-0.5px] text-[var(--af-ink-primary)]" : "min-w-fit font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]"}>{NAV_LABEL_HOME}</h1>
-            {activeWindowDef && (
-              <span data-active-window="" className="tnum truncate text-[13px] leading-[18px] text-[var(--af-ink-meta)]">
-                {activeWindowDef.label} · {activeWindowDef.start}–{activeWindowDef.end}
+            {activeWindowDef && !feedPreview && (
+              <button
+                type="button"
+                data-active-window=""
+                onClick={() => {
+                  if (!activePolicy) return;
+                  setFeedPreview({
+                    windowId: activeWindowDef.id,
+                    policy: activePolicy,
+                    promptText: activePrompt,
+                    isDraft: false,
+                  });
+                  setRevealedLater(new Set());
+                }}
+                title="Preview or manually switch feed view"
+                className={`tnum inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[13px] leading-[18px] text-[var(--af-ink-meta)] transition-colors hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)] ${focusRing}`}
+              >
+                <EyeIcon aria-hidden className="size-3.5 shrink-0 opacity-75" />
+                <span className="truncate">{activeWindowDef.label} · {activeWindowDef.start}–{activeWindowDef.end}</span>
+              </button>
+            )}
+            {activeWindowDef && feedPreview && (
+              <span data-active-window="" className="tnum inline-flex items-center gap-1 rounded-full bg-[var(--af-accent-soft)] px-2.5 py-0.5 text-[12.5px] font-medium leading-[18px] text-[var(--af-accent)]">
+                <EyeIcon aria-hidden className="size-3.5 shrink-0" />
+                <span className="truncate">Preview · {activeWindowDef.label}</span>
               </span>
             )}
             <span className="flex-1" />
@@ -2419,6 +2450,99 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       <div inert={!!pageEntry || !!liftedShown}>
       {ask}
       {finishSetup}
+      {adaptiveOn && feedPreview && activeWindowDef && agentPage === null && (
+        <section
+          data-feed-preview-banner=""
+          role="region"
+          aria-label="Preview feed"
+          className="mb-4 space-y-3 rounded-[20px] border border-[var(--af-accent-border)]/35 bg-[var(--af-bg-surface)] px-4 py-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="af-status-pill af-status-pill--accent">Preview feed</span>
+                <span className="text-[13.5px] font-medium text-[var(--af-ink-primary)]">
+                  {activeWindowDef.label}
+                </span>
+                <span className="tnum text-[12.5px] text-[var(--af-ink-meta)]">
+                  {activeWindowDef.start}–{activeWindowDef.end}
+                </span>
+                {feedPreview.isDraft && (
+                  <span className="af-status-pill af-status-pill--warn">Unsaved draft</span>
+                )}
+              </div>
+              <p className="mt-1 text-[12.5px] leading-[17px] text-[var(--af-ink-secondary)]">
+                Scrolling your feed as it would look in {activeWindowDef.label}. Switch views below or exit anytime.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {feedPreview.isDraft && (
+                <button
+                  type="button"
+                  disabled={applyingPreview}
+                  onClick={async () => {
+                    setApplyingPreview(true);
+                    try {
+                      if (adaptive?.onSavePolicy) {
+                        await adaptive.onSavePolicy(feedPreview.policy, feedPreview.promptText);
+                      } else {
+                        setLocalAdaptivePolicy(feedPreview.policy);
+                        setLocalAdaptivePrompt(feedPreview.promptText);
+                      }
+                      setSortBy("adaptive");
+                      setFeedPreview(null);
+                    } finally {
+                      setApplyingPreview(false);
+                    }
+                  }}
+                  className={`af-pill-btn af-pill-btn--tune h-8 px-3 text-[12.5px] disabled:opacity-45 ${focusRing}`}
+                >
+                  {applyingPreview ? "Applying…" : "Apply"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTuneOpen(true)}
+                className={`af-pill-btn af-pill-btn--quiet h-8 border border-[var(--af-border-chip)] px-3 text-[12.5px] text-[var(--af-ink-primary)] ${focusRing}`}
+              >
+                Tune
+              </button>
+              <button
+                type="button"
+                data-exit-preview-btn=""
+                onClick={() => {
+                  setFeedPreview(null);
+                  setRevealedLater(new Set());
+                }}
+                className={`af-pill-btn af-pill-btn--quiet h-8 px-2.5 text-[12.5px] ${focusRing}`}
+              >
+                Exit preview
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Switch preview view">
+            {feedPreview.policy.windows.map((win) => {
+              const selected = win.id === feedPreview.windowId;
+              return (
+                <button
+                  key={win.id}
+                  type="button"
+                  aria-pressed={selected}
+                  data-banner-window-chip={win.id}
+                  onClick={() => {
+                    setFeedPreview((prev) => (prev ? { ...prev, windowId: win.id } : null));
+                    setRevealedLater(new Set());
+                  }}
+                  className={`af-chip h-8 px-3 text-[12px] ${selected ? "is-active" : ""} ${focusRing}`}
+                >
+                  {win.label}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       {error && <div role="alert" className="mb-4 flex items-start gap-3 rounded-2xl bg-card px-4 py-3 text-sm leading-[1.45] shadow-[inset_0_0_0_1px_hsl(var(--border))]">
         <TriangleAlertIcon aria-hidden className="mt-px size-5 shrink-0 text-warning" />
         <div className="min-w-0"><p><b className="font-semibold">{error.lead}</b> {error.text}</p><button type="button" onClick={() => { if (snapshot?.connectionError) source.reconnect?.(); refreshRef.current(); }} className="mt-2 min-h-11 underline">Try again</button></div>
@@ -2456,7 +2580,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             aside={<FeedLink href={FEED_SKILL_URL} className={quietClass}>{HOME_EMPTY_HOW}</FeedLink>} />
         </section>
         : <div className="mb-4 rounded-[20px] px-[18px] py-4 text-[15px] text-muted-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]">
-          <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : "Nothing needs you."}</p>
+          <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : feedPreview && activeWindowDef ? `No cards scheduled for ${activeWindowDef.label}.` : "Nothing needs you."}</p>
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
         </div>)}
       {/* The Rules list (RulesPanel.tsx), opened by the Rules button: what it shows and writes is decided there, on demand. */}
@@ -2471,7 +2595,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           <div className="space-y-3">
             {adaptiveEvaluation.laterToday.length > 0 && (
               <LaterTodayDrawer
-                urgentOverride={activePolicy?.urgentOverride}
+                urgentOverride={effectiveAdaptivePolicy?.urgentOverride}
                 items={adaptiveEvaluation.laterToday.map((ranked): LaterTodayItem => ({
                   key: ranked.key,
                   title: postOf(ranked.item) ?? ranked.item.state.card.title,
@@ -2566,11 +2690,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         policy={activePolicy}
         promptText={activePrompt}
         nowMs={clock}
+        activePreview={feedPreview}
         connectedSources={adaptive?.connectedSources ?? (agents.length > 0 ? ["feed-overnight"] : [])}
         complete={adaptive?.complete}
         courierPeersApi={adaptive?.courierPeersApi}
         courierThreadsApi={adaptive?.courierThreadsApi}
         onDiscussWithMain={adaptive?.onDiscussWithMain}
+        onPreviewFeed={(previewRequest) => {
+          setFeedPreview(previewRequest);
+          setRevealedLater(new Set());
+          setAgentPage(null);
+          mainRef.current?.scrollTo({ top: 0 });
+        }}
         onApply={async (nextPolicy, nextPrompt) => {
           if (adaptive?.onSavePolicy) {
             await adaptive.onSavePolicy(nextPolicy, nextPrompt);
@@ -2578,6 +2709,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             setLocalAdaptivePolicy(nextPolicy);
             setLocalAdaptivePrompt(nextPrompt);
           }
+          setFeedPreview(null);
           setSortBy("adaptive");
         }}
         onReset={async () => {
@@ -2587,6 +2719,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             setLocalAdaptivePolicy(null);
             setLocalAdaptivePrompt("");
           }
+          setFeedPreview(null);
           setSortBy(DEFAULT_FEED_SORT);
         }}
       />
