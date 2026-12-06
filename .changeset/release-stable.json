@@ -1,0 +1,29 @@
+{
+  "versions": {
+    "exo-desktop": "0.24.0",
+    "@tinychat/frontend": "0.24.0",
+    "@tinychat/backend": "0.14.21"
+  },
+  "changesets": [
+    ".changeset/pre/account-erase-client.md",
+    ".changeset/pre/account-erase-registry-record.md",
+    ".changeset/pre/account-erase-server.md",
+    ".changeset/pre/adaptive-feed.md",
+    ".changeset/pre/android-backup-keystore-bearer.md",
+    ".changeset/pre/bots-telemetry-limits.md",
+    ".changeset/pre/bots-telemetry-workflow-secret.md",
+    ".changeset/pre/calm-owners-erase.md",
+    ".changeset/pre/decouple-eliza-service.md",
+    ".changeset/pre/early-ios-boot.md",
+    ".changeset/pre/fast-ios-feed-library-chat.md",
+    ".changeset/pre/ios-local-first-replica.md",
+    ".changeset/pre/ios-mobile-ux-polish.md",
+    ".changeset/pre/narrow-signin-kv-grant.md",
+    ".changeset/pre/optional-recording-timer.md",
+    ".changeset/pre/quiet-tags-merge.md",
+    ".changeset/pre/registry-publish-nudge.md",
+    ".changeset/pre/tc-2766-local-first-phase1.md",
+    ".changeset/pre/tc-4558-local-trustbot-phase1.md",
+    ".changeset/pre/testflight-ios-27-sdk.md"
+  ]
+}
