@@ -39,6 +39,17 @@ export type SeenBehavior = "hide_on_return" | "demote" | "keep";
 
 export type CuratorMode = "private_agent" | "courier_peer";
 
+export const FEED_AGENT_ROLES = ["tuner", "curator"] as const;
+export type FeedAgentRole = (typeof FEED_AGENT_ROLES)[number];
+
+/** Companion agent reference when Adaptive Feed roles are split across two agents. */
+export interface FeedRoleAgentRef {
+  mode: CuratorMode;
+  peerHandle?: string;
+  peerDid?: string;
+  threadSubject?: string;
+}
+
 /**
  * Which agent holds the owner's conversational feed-tuning chats and curates adaptive cards.
  * - "private_agent": TinyCloud One's built-in Private Agent (Main / TrustBot).
@@ -56,6 +67,14 @@ export interface CuratorBinding {
   threadId?: string;
   /** Standing tuning prompt / job instructions given to the Curator agent. */
   curatorPrompt?: string;
+  /**
+   * Adaptive Feed roles assigned to this agent (defaults to both `["tuner", "curator"]`).
+   * - "tuner": shapes ranking rules, time windows, and `feed_policy`.
+   * - "curator": operates in private context to synthesize and publish daily cards.
+   */
+  roles?: FeedAgentRole[];
+  /** Optional second agent handling the remaining role when `roles` is split. */
+  companion?: FeedRoleAgentRef;
 }
 
 export const ADAPTIVE_BLOCK_TYPES = ["carousel", "timer", "metrics", "schedule", "excerpt", "digest"] as const;
