@@ -5,6 +5,7 @@ import type { AppState } from "../lib/appState";
 import { errorLinkFor } from "../lib/authErrors";
 import { LANDING_LINK_LABEL } from "../lib/homeStrings";
 import { APP_NAME, PRODUCT_PAGE_URL } from "../lib/homeSite";
+import { ACCOUNT_SETUP_DECLINED_MESSAGE, ACCOUNT_SETUP_DECLINED_RETRY_LABEL } from "../lib/accountSetup";
 
 /** The line under the title for each state; the native sign-in screen shows the same busy and error copy. */
 export function bootMessage(state: AppState, error: string | null): string {
@@ -64,7 +65,9 @@ export function BootSurface(props: {
         )}
         {(props.state === "unauthenticated" || props.state === "recoverableError" || props.state === "offline") && (
           <Button onClick={props.onAction} className="h-11 px-6 fine:h-9 fine:px-4">
-            {props.state === "offline" ? "Try again" : "Sign in"}
+            {props.state === "offline"
+              ? "Try again"
+              : props.error === ACCOUNT_SETUP_DECLINED_MESSAGE ? ACCOUNT_SETUP_DECLINED_RETRY_LABEL : "Sign in"}
           </Button>
         )}
         {props.home && (
