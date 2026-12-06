@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
 import { act } from "react";
 import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,6 +11,9 @@ import type { FeedResponsePayload } from "@tinycloud/sdk-services/feed";
 import { parseRule, type FeedRule, type FeedRuleRecord } from "./feedRules";
 import "./RulesPanel";
 
+const FLAG = "VITE_FEED_RULE_APPROVAL_ENABLED";
+beforeAll(() => { (import.meta.env as Record<string, unknown>)[FLAG] = "true"; });
+afterAll(() => { delete (import.meta.env as Record<string, unknown>)[FLAG]; });
 /**
  * Every tap teaches: optional reason chips after an answer, a rule suggested after three of the same answer (never for
  * cards under the safety floor), a rule that exists only once the owner approves it, and a Rules list with one-tap

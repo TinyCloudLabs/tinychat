@@ -2,6 +2,7 @@
 // messages the owner writes. The floor and the record format are in feedRules.ts.
 import type { FeedCard, FeedResponse, FeedResponsePayload, NewFeedMessage } from "@tinycloud/sdk-services/feed";
 import { lifecycleOver } from "./cardLifecycle";
+import { DISMISSED_RULES_KEY } from "./ruleDismissedStore";
 import {
   RULE_DEFAULT_DAYS, RULE_FLOOR_TYPES, RULE_MESSAGE_TYPE, RULE_REPEATS, RULE_TYPES, REASON_MESSAGE_TYPE, ruleConditionOf, ruleFloorRefusal, sameCondition,
   type FeedRule, type FeedRuleRecord, type RuleAction, type RuleCondition, type RuleView, type RuleStatus,
@@ -198,16 +199,15 @@ export function reasonMessage(card: Pick<FeedCard, "cardId" | "revision" | "issu
 }
 
 /** Suggestions the owner said "Not now" to, on this device. */
-const DISMISSED_KEY = "tinychat:feed-rule-dismissed:v1";
 export function readDismissedSuggestions(): Set<string> {
   try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(DISMISSED_KEY) ?? "[]");
+    const value: unknown = JSON.parse(window.localStorage.getItem(DISMISSED_RULES_KEY) ?? "[]");
     return new Set(Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
   } catch { return new Set(); }
 }
 export function dismissSuggestion(key: string): Set<string> {
   const next = readDismissedSuggestions();
   next.add(key);
-  try { window.localStorage.setItem(DISMISSED_KEY, JSON.stringify([...next].slice(-200))); } catch { /* private mode: dismissed for this visit */ }
+  try { window.localStorage.setItem(DISMISSED_RULES_KEY, JSON.stringify([...next].slice(-200))); } catch { /* private mode: dismissed for this visit */ }
   return next;
 }
