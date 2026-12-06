@@ -1,16 +1,10 @@
-// Agent delegation mint + courier (Milestone E, §5).
+// Agent delegation mint + courier for the hosted TinyCloud MCP.
 //
-// Decision 1 (DIRECT delegation): after SIWE sign-in, on first agent use, the
-// FRONTEND mints ONE tinycloud.sql delegation from the user's wallet to the AGENT
-// DID (not the backend) using the user's existing tcw session. tinychat couriers
-// the serialized delegation to eliza-service via the backend (POST /api/agent/session)
-// but cannot use it (WRONG_DELEGATEE). The backend derives the routing entityId.
-//
-// Ported from tinycloud-agents/tools/delegate-ui/src/delegate.ts (the live-proven
-// mint primitive), minus the DOM UI: the create() call, the lossy-`actions`
-// JWT-recovery fix, and the PortableDelegation assembly. Expiry was shortened to ≤7d
-// (decision 4), raised to the 30d session window (SESSION_EXPIRATION_MS), and the
-// grants are minted for 29d so clock skew cannot push them past the 30d ceiling.
+// After SIWE sign-in, on first agent use, the FRONTEND mints ONE read-only
+// connectors delegation from the user's wallet to the MCP service DID using an
+// isolated consent session, then couriers it to the backend via
+// POST /api/agent/session. Grants are minted for 29d so clock skew cannot push
+// them past the 30d ceiling (SESSION_EXPIRATION_MS).
 
 // `serializeDelegation` stays lazy for both the agent and transcript couriers.
 // A static @tinycloud/web-sdk value import references HTMLElement at load and
@@ -24,84 +18,44 @@ import { sdkUiPlatform } from "./platform";
 import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 import { localValidationEnabled, prepareLocalSignIn } from "./localValidation";
 
-/** Production agent identity (Layer-1 contract §2). Local E2E may override it. */
-const DEFAULT_AGENT_DID = "did:pkh:eip155:1:0x83cD9777d4128012F878376aCbd6a092DcdDE01c";
-const viteEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
-export const AGENT_DID = viteEnv?.VITE_AGENT_DID?.trim() || DEFAULT_AGENT_DID;
-
-/** The agent's memory db handle — FIXED (the space varies per user, the path does not). */
-export const AGENT_MEMORY_PATH = "xyz.tinycloud.eliza/memory";
-
 /**
- * Agent grant lifetime: 29 days. The backend courier and eliza-service reject
- * a transcript grant that outlives their 30-day ceiling (SESSION_EXPIRATION_MS)
+ * Agent grant lifetime: 29 days. The backend courier and MCP reject a
+ * transcript grant that outlives their 30-day ceiling (SESSION_EXPIRATION_MS)
  * on THEIR clock. A full 30 days minted on a browser clock a few seconds fast
  * fails that check; the one-day margin absorbs skew. It also keeps each grant
- * inside its parent consent session (30d, AGENT_CONSENT_MANIFEST.expiry).
+ * inside its parent consent session (30d, MCP_CONSENT_MANIFEST.expiry).
  */
 export const AGENT_DELEGATION_EXPIRY_MS = SESSION_EXPIRATION_MS - 24 * 60 * 60 * 1000;
 
-const SQL_ACTIONS = [
-  "tinycloud.sql/read",
-  "tinycloud.sql/write",
-  "tinycloud.sql/admin",
-  // CREATE TABLE requires schema; admin remains required by Eliza's memory policy.
-  "tinycloud.sql/schema",
-  "tinycloud.capabilities/read",
-];
-
-const AGENT_MEMORY_SPACE = "default";
 const TINYCHAT_DATA_SPACE = "applications";
 
-/** Exact separate delegation for the transcript action; never combine with memory. */
+/** Exact delegation for read-only meeting transcript access over the hosted MCP. */
 export const TRANSCRIPT_PERMISSIONS: PermissionEntry[] = [
   { service: "tinycloud.sql", space: TINYCHAT_DATA_SPACE, path: "xyz.tinycloud.tinychat/connectors", actions: ["read"], skipPrefix: true },
   { service: "tinycloud.kv", space: TINYCHAT_DATA_SPACE, path: "xyz.tinycloud.tinychat/connectors/", actions: ["get", "list"], skipPrefix: true },
 ];
 
-/** Exact permissions the isolated consent session must hold before it can sub-delegate. */
-export const AGENT_CONSENT_MANIFEST: Manifest = {
+/**
+ * Consent session for the MCP grant: transcript access only. The MCP takes
+ * exactly SQL read and KV get/list on the connectors data and nothing else.
+ */
+export const MCP_CONSENT_MANIFEST: Manifest = {
   manifest_version: 1,
   app_id: "xyz.tinycloud.tinychat.private-agent",
   name: "TinyCloud One private agent",
-  description: "Authorize the private agent to remember conversations and read meeting transcripts.",
+  description: "Authorize TinyCloud One to read your meeting transcripts.",
   defaults: false,
   includePublicSpace: false,
   space: TINYCHAT_DATA_SPACE,
   prefix: "",
   // The parent consent session. Grants minted from it last 29d (AGENT_DELEGATION_EXPIRY_MS).
   expiry: "30d",
-  permissions: [
-    {
-      service: "tinycloud.sql",
-      space: AGENT_MEMORY_SPACE,
-      path: AGENT_MEMORY_PATH,
-      actions: ["read", "write", "admin", "schema"],
-      skipPrefix: true,
-    },
-    ...TRANSCRIPT_PERMISSIONS,
-  ],
-};
-
-/**
- * Consent session for the MCP grant: transcript access only. It never asks for the memory database, because the MCP
- * takes exactly SQL read and KV get/list on the connectors data and nothing else.
- */
-export const MCP_CONSENT_MANIFEST: Manifest = {
-  ...AGENT_CONSENT_MANIFEST,
-  description: "Authorize TinyCloud One to read your meeting transcripts.",
   permissions: [...TRANSCRIPT_PERMISSIONS],
 };
 
 /** The grant handed to the backend for an MCP account: one serialized delegation to the MCP service DID. */
 export interface McpSessionGrant {
   mcp: { delegation: string };
-}
-
-export interface AgentSessionEnvelope {
-  version: 2;
-  roomId?: string;
-  delegations: { memory: string; transcripts: string };
 }
 
 const DEFAULT_HOST = "https://tee.node.tinycloud.xyz";
@@ -122,10 +76,8 @@ function base64UrlDecode(input: string): string {
 
 // web-sdk serializes the top-level `actions` summary field lossily — it emits only
 // ["tinycloud.capabilities/read"] even though the signed delegationHeader.Authorization
-// JWT grants all the SQL actions. Both the agent's shallow validator and node-sdk's
-// useDelegation derive grants from this top-level `actions` array, so an incomplete
-// list gets rejected as "no SQL resource". We recover the true grant set from the
-// JWT's `att` claim. `actions` is an UNSIGNED summary field, so rewriting it does NOT
+// JWT grants all the SQL/KV actions. We recover the true grant set from the JWT's
+// `att` claim. `actions` is an UNSIGNED summary field, so rewriting it does NOT
 // affect the signature inside delegationHeader.
 export function actionsFromAuthJwt(authHeader: string): string[] | null {
   try {
@@ -153,9 +105,9 @@ export function toPortableDelegation(
   chainId: number,
   host: string,
 ): PortableDelegation {
-  // delegateTo already returns a PortableDelegation; the older agent path
-  // passes a Delegation with authHeader instead. Never replace the signed UCAN
-  // with a CID-only bearer header.
+  // delegateTo already returns a PortableDelegation; older callers pass a
+  // Delegation with authHeader instead. Never replace the signed UCAN with a
+  // CID-only bearer header.
   const { isRevoked: _omitted, ...rest } = delegation as Delegation & { isRevoked?: boolean };
   const authorization = "delegationHeader" in delegation
     ? delegation.delegationHeader.Authorization
@@ -190,60 +142,23 @@ export function completeSerializedActions(
   const serialized = serialize(portable);
   const parsed = JSON.parse(serialized);
   const authHeader = parsed?.delegationHeader?.Authorization ?? "";
-  parsed.actions = actionsFromAuthJwt(authHeader) ?? SQL_ACTIONS;
+  const recovered = actionsFromAuthJwt(authHeader);
+  if (recovered) parsed.actions = recovered;
   return JSON.stringify(parsed);
 }
 
 export interface MintAgentDelegationOptions {
-  delegateDID?: string;
-  path?: string;
+  delegateDID: string;
   host?: string;
   expiryMs?: number;
-}
-
-/**
- * Mint a tinycloud.sql delegation from the user's wallet to the agent DID.
- * Returns the serialized delegation (with completed actions) ready to courier.
- * Throws on a failed mint (the SDK surfaces a DelegationResult error).
- */
-export async function mintAgentDelegation(
-  tcw: TinyCloudWeb,
-  options: MintAgentDelegationOptions = {},
-): Promise<string> {
-  const delegateDID = options.delegateDID ?? AGENT_DID;
-  const path = options.path ?? AGENT_MEMORY_PATH;
-  const host = options.host ?? tcw.hosts?.[0] ?? DEFAULT_HOST;
-  const expiryMs = options.expiryMs ?? AGENT_DELEGATION_EXPIRY_MS;
-
-  const space = tcw.space(AGENT_MEMORY_SPACE);
-  const expiry = new Date(Date.now() + expiryMs);
-  const result = await space.delegations.create({
-    delegateDID,
-    path,
-    actions: SQL_ACTIONS,
-    expiry,
-  });
-
-  if (!result.ok) {
-    throw new Error(`Failed to mint agent delegation: ${result.error.message}`);
-  }
-
-  const ownerAddress = tcw.address() ?? "";
-  const chainId = tcw.chainId() ?? 1;
-  const portable = toPortableDelegation(result.data, ownerAddress, chainId, host);
-  // Lazy: reuse the app's already-loaded web-sdk copy of serializeDelegation so
-  // we add NO second custom-element registration, and keep this module DOM-free
-  // for bun test (this line only runs during a real in-browser mint).
-  const { serializeDelegation } = await import("@tinycloud/web-sdk");
-  return completeSerializedActions(portable, serializeDelegation);
 }
 
 /** Mint the fixed multi-resource transcript delegation through TinyCloudWeb.delegateTo. */
 export async function mintTranscriptDelegation(
   tcw: TinyCloudWeb,
-  options: Pick<MintAgentDelegationOptions, "delegateDID" | "host" | "expiryMs"> = {},
+  options: MintAgentDelegationOptions,
 ): Promise<string> {
-  const delegateDID = options.delegateDID ?? AGENT_DID;
+  const delegateDID = options.delegateDID;
   const host = options.host ?? tcw.hosts?.[0] ?? DEFAULT_HOST;
   const result = await tcw.delegateTo(delegateDID, TRANSCRIPT_PERMISSIONS, {
     expiry: options.expiryMs ?? AGENT_DELEGATION_EXPIRY_MS,
@@ -253,18 +168,6 @@ export async function mintTranscriptDelegation(
   return completeSerializedActions(portable, serializeDelegation);
 }
 
-export async function mintAgentSessionDelegations(
-  tcw: TinyCloudWeb,
-  options: Pick<MintAgentDelegationOptions, "delegateDID" | "host" | "expiryMs" | "path"> & { roomId?: string } = {},
-): Promise<AgentSessionEnvelope> {
-  // Sequential, not concurrent: both grants are derived from the SAME signed
-  // parent session, and two overlapping derivations race that session's key/nonce
-  // state. One ceremony, two independently scoped grants.
-  const memory = await mintAgentDelegation(tcw, options);
-  const transcripts = await mintTranscriptDelegation(tcw, options);
-  return { version: 2, ...(options.roomId ? { roomId: options.roomId } : {}), delegations: { memory, transcripts } };
-}
-
 export interface FreshSignInMintOptions {
   /** OpenKey app name shown in the passkey prompt. */
   appName: string;
@@ -272,8 +175,6 @@ export interface FreshSignInMintOptions {
   openkeyHost: string;
   /** TinyCloud hosts (defaults to the SDK's). */
   tinycloudHosts?: string[];
-  delegateDID?: string;
-  path?: string;
   expiryMs?: number;
   /** The signed-in app session's owner address (`tcw.address()`). The key picked in OpenKey must match it. */
   sessionAddress: string | null | undefined;
@@ -329,7 +230,7 @@ export function ephemeralAgentSdkConfig(input: {
   web3Provider: ConnectWalletResult["web3Provider"];
   sessionStorage: TinyCloudWebSdkConfig["sessionStorage"];
   tinycloudHosts?: string[];
-  /** Consent manifest for the isolated session; defaults to the private-agent manifest. */
+  /** Consent manifest for the isolated session; defaults to the MCP transcript manifest. */
   manifest?: Manifest;
   /** Panel layout; defaults to this device's. */
   uiPlatform?: "native" | "web";
@@ -339,83 +240,11 @@ export function ephemeralAgentSdkConfig(input: {
     includeAccountRegistryPermissions: false,
     ...(localValidationEnabled() ? { autoCreateSpace: false } : {}),
     ...(input.tinycloudHosts ? { tinycloudHosts: input.tinycloudHosts } : {}),
-    manifest: input.manifest ?? AGENT_CONSENT_MANIFEST,
+    manifest: input.manifest ?? MCP_CONSENT_MANIFEST,
     sessionStorage: input.sessionStorage,
     sessionExpirationMs: SESSION_EXPIRATION_MS,
     ui: { button: false, platform: input.uiPlatform ?? sdkUiPlatform() },
   };
-}
-
-/**
- * Mint via a FRESH, isolated sign-in — the live-proven `delegate-ui` flow.
- *
- * WHY: the app's own session signs in with the app manifest (tinycloud.kv on the
- * app space), so its session key does NOT hold a recap covering tinycloud.sql on
- * `xyz.tinycloud.eliza/memory`. `delegations.create()` then falls back to a
- * WALLET-signed CACAO (CBOR) whose Authorization is NOT a JWT — which the agent's
- * `decodeJwtPayload` normalizer rejects ("Authorization carries no signed
- * capability JWT"). A fresh sign-in with the exact agent consent manifest grants
- * the session key the memory and transcript recap, so `create()` issues a
- * SESSION-KEY UCAN (a signed JWT in delegationHeader.Authorization).
- *
- * The instance is EPHEMERAL: no `sessionStorage`, so it never overwrites the
- * app's persisted session for this address; torn down via `cleanup()` after mint.
- * Dynamic imports keep this module DOM-free for bun test (the real flow only runs
- * in-browser; unit tests stub the mint via `_mint`).
- */
-export async function mintAgentDelegationViaFreshSignIn(
-  options: FreshSignInMintOptions,
-): Promise<string> {
-  const web3Provider = await connectSessionOwner(options);
-  const { TinyCloudWeb, BrowserSessionStorage } = await import("@tinycloud/web-sdk");
-
-  // CRITICAL: isolate this sign-in's session storage. With NO sessionStorage the
-  // SDK falls back to the shared localStorage-backed BrowserSessionStorage and
-  // RESTORES the app's already-persisted session for this address — whose SIWE
-  // recap does not cover agent memory. create() would then fall back to a wallet
-  // CACAO (CBOR) the agent rejects. An in-memory store has nothing to restore,
-  // so signIn() performs a fresh SIWE for AGENT_CONSENT_MANIFEST and create()
-  // issues a session-key UCAN JWT. In-memory also means we never touch (clobber)
-  // the app's persisted session.
-  const memory = new Map<string, string>();
-  const ephemeralStorage: Storage = {
-    get length() {
-      return memory.size;
-    },
-    clear: () => memory.clear(),
-    getItem: (k: string) => (memory.has(k) ? (memory.get(k) as string) : null),
-    key: (i: number) => Array.from(memory.keys())[i] ?? null,
-    removeItem: (k: string) => {
-      memory.delete(k);
-    },
-    setItem: (k: string, v: string) => {
-      memory.set(k, String(v));
-    },
-  };
-
-  // The isolated session asks for the exact memory + transcript permissions it
-  // must sub-delegate. Without this manifest, the SDK's generic default recap
-  // does not cover the transcript resources and delegateTo() fails closed.
-  const tcw = new TinyCloudWeb(ephemeralAgentSdkConfig({ web3Provider, sessionStorage: new BrowserSessionStorage({ storage: ephemeralStorage }), tinycloudHosts: options.tinycloudHosts }));
-
-  try {
-    if (localValidationEnabled()) await prepareLocalSignIn(tcw);
-    await tcw.signIn();
-    return await mintAgentDelegation(tcw, {
-      delegateDID: options.delegateDID,
-      path: options.path,
-      host: options.tinycloudHosts?.[0],
-      expiryMs: options.expiryMs,
-    });
-  } finally {
-    try {
-      // In-memory teardown ONLY — never signOut() (that clears the shared
-      // BrowserSessionStorage and would log the user out of the app).
-      tcw.cleanup?.();
-    } catch {
-      /* best-effort */
-    }
-  }
 }
 
 /** Open an isolated passkey sign-in, run `mint` against it, and always tear it down in memory. */
@@ -430,14 +259,6 @@ async function withFreshSignIn<T>(options: FreshSignInMintOptions, manifest: Man
     await tcw.signIn();
     return await mint(tcw);
   } finally { try { tcw.cleanup?.(); } catch { /* best effort */ } }
-}
-
-/** Fresh sign-in variant that mints both independently scoped grants in one ceremony. */
-export async function mintAgentSessionViaFreshSignIn(
-  options: FreshSignInMintOptions & { roomId?: string },
-): Promise<AgentSessionEnvelope> {
-  return withFreshSignIn(options, AGENT_CONSENT_MANIFEST, tcw =>
-    mintAgentSessionDelegations(tcw, { delegateDID: options.delegateDID, host: options.tinycloudHosts?.[0], expiryMs: options.expiryMs, roomId: options.roomId }));
 }
 
 /** Fresh sign-in variant for an MCP account: one transcript-only grant to the MCP service DID. */
@@ -494,18 +315,14 @@ export interface EnsureAgentSessionDeps {
   tcw: TinyCloudWeb;
   backendUrl: string;
   getToken: () => string | null;
-  /** Optional tinychat thread id bound to this session (B keys summaries by room). */
-  roomId?: string;
-  /** Override the agent DID (tests). */
-  delegateDID?: string;
   /** Force a fresh mint after capturing the authoritative status revision. */
   force?: boolean;
   /** Stops an obsolete local ceremony before it can courier grants. */
   isCurrent?: () => boolean;
-  /** Called only after both mints succeed, immediately before server replacement. */
+  /** Called only after the mint succeeds, immediately before server replacement. */
   beforeReplace?: () => void;
-  /** Test-only seam: override the mint step (defaults to mintAgentDelegation). */
-  _mint?: (tcw: TinyCloudWeb, snapshot?: AgentSessionSnapshot) => Promise<string | AgentSessionEnvelope | McpSessionGrant>;
+  /** Test-only seam: override the mint step (defaults to mintMcpSessionDelegation). */
+  _mint?: (tcw: TinyCloudWeb, snapshot?: AgentSessionSnapshot) => Promise<McpSessionGrant>;
 }
 
 export type AgentSessionStatus = "active" | "expired" | "stale" | "none";
@@ -546,12 +363,11 @@ function authHeaders(token: string): Record<string, string> {
 }
 
 /**
- * Ensure the user has a live delegation registered with eliza-service.
+ * Ensure the user has a live transcript delegation registered with the hosted MCP.
  *
  * Checks GET /api/agent/session first; only mints (interactive passkey) when
  * access is inactive or the user explicitly reconnects, then couriers it via
- * POST /api/agent/session. Returns the resulting status. Re-mint UX keys off the
- * signed expiry surfaced by the status endpoint (decision 4), not mint+7d.
+ * POST /api/agent/session. Returns the resulting status.
  */
 export async function ensureAgentSession(
   deps: EnsureAgentSessionDeps,
@@ -579,21 +395,19 @@ export async function ensureAgentSession(
   if (!deps.force && isActiveAgentBundle(before)) return "active";
   const revision = before.revision;
 
-  // Mint (interactive passkey) + courier.
-  const mint = deps._mint ?? ((tcw: TinyCloudWeb) => before.mcp?.serviceDid
-    ? mintMcpSessionDelegation(tcw, before.mcp.serviceDid)
-    : mintAgentSessionDelegations(tcw, { delegateDID: deps.delegateDID, roomId: deps.roomId }));
+  // Mint (interactive passkey) + courier to the MCP.
+  const mint = deps._mint ?? ((tcw: TinyCloudWeb) => {
+    const serviceDid = before.mcp?.serviceDid;
+    if (!serviceDid) throw new Error("Private agent access is not configured for this account.");
+    return mintMcpSessionDelegation(tcw, serviceDid);
+  });
   const minted = await mint(deps.tcw, before);
   assertCurrent();
   deps.beforeReplace?.();
   const res = await fetch(`${base}/api/agent/session`, {
     method: "POST",
     headers: authHeaders(token),
-    body: JSON.stringify(typeof minted === "string"
-      ? { revision, serialized: minted, ...(deps.roomId ? { roomId: deps.roomId } : {}) }
-      : "mcp" in minted
-        ? { revision, mcp: minted.mcp }
-        : { revision, session: minted, ...(deps.roomId ? { roomId: deps.roomId } : {}) }),
+    body: JSON.stringify({ revision, mcp: minted.mcp }),
   });
 
   if (!res.ok) {
@@ -613,17 +427,4 @@ export async function ensureAgentSession(
   assertCurrent();
   if (!isActiveAgentBundle(body)) throw new Error("Agent access was not fully activated. Please retry.");
   return "active";
-}
-
-/** A local toggle is insufficient: require a confirmed service stop. */
-export async function disconnectAgentSession(backendUrl: string, token: string): Promise<AgentSessionSnapshot> {
-  const res = await fetch(`${backendUrl.replace(/\/$/, "")}/api/agent/session`, {
-    method: "DELETE", headers: authHeaders(token),
-  });
-  if (!res.ok) throw new Error("Couldn't confirm the disconnect. Try again.");
-  const body = await res.json() as AgentSessionSnapshot;
-  if (body.status !== "none" || typeof body.revision !== "string" || !body.revision) {
-    throw new Error("Couldn't confirm the disconnect. Try again.");
-  }
-  return body;
 }

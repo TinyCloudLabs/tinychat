@@ -53,31 +53,36 @@ describe("agent stream deployment policy", () => {
     }
   });
 
-  test("allows all-account MCP deployment without Eliza config but requires MCP service auth", () => {
-    const mcpOnly = {
+  test("allows MCP-off or named-account MCP deployment without any Eliza config", () => {
+    const mcpOff = {
+      ...streamEnv,
+      MCP_CHAT_ENABLED: "false",
+      MCP_CHAT_TEST_ACCOUNTS: "",
+    };
+    expect(checkDeployment(mcpOff).exitCode).toBe(0);
+
+    const mcpAll = {
       ...streamEnv,
       MCP_CHAT_ENABLED: "true",
       MCP_CHAT_TEST_ACCOUNTS: "*",
-      AGENT_DID: "",
-      ELIZA_SERVICE_URL: "",
-      ELIZA_SERVICE_SECRET: "",
     };
-    expect(checkDeployment(mcpOnly).exitCode).toBe(0);
+    expect(checkDeployment(mcpAll).exitCode).toBe(0);
 
-    const missingCredential = checkDeployment({ ...mcpOnly, MCP_CHAT_SERVICE_CREDENTIAL: "" });
+    const missingCredential = checkDeployment({ ...mcpAll, MCP_CHAT_SERVICE_CREDENTIAL: "" });
     expect(missingCredential.exitCode).not.toBe(0);
     expect(missingCredential.output).toContain("MCP_CHAT_SERVICE_CREDENTIAL");
   });
 
-  test("requires Eliza config unless MCP is enabled for every account", () => {
+  test("does not require or declare Eliza env vars in deployment config", () => {
+    expect(check.env).not.toHaveProperty("AGENT_DID");
+    expect(check.env).not.toHaveProperty("ELIZA_SERVICE_URL");
+    expect(check.env).not.toHaveProperty("ELIZA_SERVICE_SECRET");
     const restricted = checkDeployment({
       ...streamEnv,
       MCP_CHAT_ENABLED: "true",
       MCP_CHAT_TEST_ACCOUNTS: "0x1111111111111111111111111111111111111111",
-      ELIZA_SERVICE_URL: "",
     });
-    expect(restricted.exitCode).not.toBe(0);
-    expect(restricted.output).toContain("ELIZA_SERVICE_URL");
+    expect(restricted.exitCode).toBe(0);
   });
   test("requires complete non-whitespace MCP wiring for named-account deployments", () => {
     const named = {

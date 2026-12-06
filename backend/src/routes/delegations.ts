@@ -15,6 +15,8 @@ interface DelegationRoutesConfig {
   backendDid: string;
   configuredHost: string;
   eligibility: (address: string) => boolean;
+  /** TC-4416: true while an erase of the address is unfinished. Such an address is not eligible, so no grant is accepted or kept for it. */
+  erasePending?: (address: string) => boolean;
   schemaMissing?: (address: string) => Promise<boolean> | boolean;
   store: Pick<DelegationStore, "store" | "load" | "remove">;
   authMiddleware: RequestHandler;
@@ -28,6 +30,7 @@ interface DelegationRoutesConfig {
 export function createDelegationRouter(config: DelegationRoutesConfig) {
   const router = Router();
   const coordinator = config.coordinator ?? new TenantCoordinator();
+  const erasing = (address: string) => config.erasePending?.(address.toLowerCase()) === true;
   const accepts = new Map<string, number[]>();
   const deps = { computeDelegationCid: config.node.computeDelegationCid.bind(config.node) };
   router.use(config.authMiddleware);
@@ -37,7 +40,7 @@ export function createDelegationRouter(config: DelegationRoutesConfig) {
     if (!user) return;
     const address = user.address.toLowerCase();
     try {
-      const delivery = !config.eligibility(address) ? "disabled"
+      const delivery = !config.eligibility(address) || erasing(address) ? "disabled"
         : await config.schemaMissing?.(address) ? "schema_missing" : "enabled";
       const result = await coordinator.run(address, async () => {
         const stored = await config.store.load(address);
@@ -88,6 +91,7 @@ export function createDelegationRouter(config: DelegationRoutesConfig) {
   router.post("/", (req, res, next) => {
     const user = requireUser(req, res);
     if (!user) return;
+    if (erasing(user.address)) { res.status(403).json({ error: "delivery_disabled" }); return; }
     if (!config.eligibility(user.address)) { res.status(403).json({ error: "delivery_disabled" }); return; }
     next();
   }, (req, res, next) => {

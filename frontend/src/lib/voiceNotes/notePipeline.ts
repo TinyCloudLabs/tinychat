@@ -126,7 +126,7 @@ export interface NotePipelineInput {
   audioUploadIntent?: boolean;
   /** `readError`: the list of recordings that failed to save could not be read (the read's own error); a quarantined session could be missing. */
   capture: { finalizing: boolean; issue: PipelineCaptureIssue | null; readError?: string | null };
-  space: { saved: boolean; localOnly?: boolean; pending: PipelinePending | null; lane: PipelineSpaceLane };
+  space: { saved: boolean; rowExists?: boolean; localOnly?: boolean; pending: PipelinePending | null; lane: PipelineSpaceLane };
   transcript: {
     /** The space row already has a transcript outcome. */
     inSpace: "transcribed" | "no_speech" | null;
@@ -262,6 +262,10 @@ function spaceStep(input: NotePipelineInput): Result {
   if (input.space.saved) return input.space.localOnly ? { state: "done", caption: input.device === "browser" ? "Audio stays in this browser" : `Audio stays on this ${input.device === "mac" ? "Mac" : input.device}` } : { state: "done" };
   const { device, online } = input;
   const pending = input.space.pending;
+  if (pending === null) {
+    if (input.transcript.spaceReading === true) return { state: "waiting", caption: checking(input.transcript) };
+    if (input.space.rowExists) return { state: "waiting", caption: SPACE_COPY.audioStatusUnavailable };
+  }
   if (pending?.held !== undefined) {
     switch (pending.held) {
       case "signed-out": return blocked(SPACE_COPY.signedOut(device), "sign-in");

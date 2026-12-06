@@ -1,5 +1,13 @@
-import type { AgentTaskUsage } from "../agent-task-client.js";
 import { creditsFor, type ModelRates } from "./credits.js";
+
+export interface AgentTaskUsage {
+  promptTokens: number;
+  completionTokens: number;
+  startedAttempts: number;
+  reportedAttempts: number;
+  finalizedAttempts: number;
+  usageCompleteness: "complete" | "partial";
+}
 
 /**
  * How an in-progress agent turn reacts once its accrued credits reach the

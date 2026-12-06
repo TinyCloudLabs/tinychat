@@ -22,6 +22,7 @@ import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage"
 import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
 import { PlatformContext } from "@/lib/platform";
 import { DeleteOpenKeyAccountButton } from "./DeleteOpenKeyAccountButton";
+import { EraseAccountButton } from "./EraseAccountButton";
 import { DeleteRecordingsStep } from "./DeleteRecordingsStep";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
 import { useStorageFreePlan } from "@/lib/useStorageFreePlan";
@@ -64,6 +65,7 @@ import type { RegistryChangeClientLike } from "@/lib/registryEditor/adapter";
 import { AppLockSettings } from "./AppLockSettings";
 import { LegacyDataLinks } from "./LegacyDataLinks";
 import { CardMdSettings } from "@/feed/CardMdSettings";
+import { adaptiveFeedEnabled, FeedPolicySettings } from "@/feed/adaptive";
 import { ReportBugSettings } from "./ReportBugSettings";
 
 /** An InfoTip beside a card title: a 44 px target on touch that doesn't push the title row taller. */
@@ -78,6 +80,8 @@ interface SettingsPageProps {
   onSignOut: () => void;
   signingOut: boolean;
   paywallEnabled: boolean;
+  /** The server runs the account erase (`GET /api/billing/config`). Off or unknown keeps the earlier delete flow. */
+  accountEraseEnabled?: boolean;
   onBack: () => void;
   tcw: TinyCloudWeb;
   memoryRef: React.MutableRefObject<string | null>;
@@ -102,6 +106,7 @@ export function SettingsPage({
   onSignOut,
   signingOut,
   paywallEnabled,
+  accountEraseEnabled = false,
   onBack,
   tcw,
   memoryRef,
@@ -171,6 +176,14 @@ export function SettingsPage({
           </div>
         )}
         <div className="flex flex-col gap-4">
+          <SectionCard icon={SunIcon} title="Appearance">
+            <AppearanceControl />
+          </SectionCard>
+          <AppLockSettings />
+          <SectionCard icon={LayoutGridIcon} title="Start screen">
+            <FirstScreenControl tcw={tcw} did={did} />
+          </SectionCard>
+          <ChatViewSetting account={did} />
           <SectionCard icon={UserIcon} title="Account">
             <div className="flex items-center gap-2 text-xs">
               <span
@@ -186,11 +199,17 @@ export function SettingsPage({
               />
               <span className="text-muted-foreground">{stateLabel(state)}</span>
             </div>
-            <div className="mt-3 flex flex-col gap-2 text-xs">
-              <AccountRow label="Address" value={address ?? "none"} />
-              <AccountRow label="DID" value={did ?? "none"} />
-              <AccountRow label="Space" value={spaceId ?? "none"} />
-            </div>
+            <details className="group mt-3">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground group-open:rotate-90" />
+                Account identifiers
+              </summary>
+              <div className="flex flex-col gap-2 pb-2 pl-6 text-xs">
+                <AccountRow label="Address" value={address ?? "none"} />
+                <AccountRow label="DID" value={did ?? "none"} />
+                <AccountRow label="Space" value={spaceId ?? "none"} />
+              </div>
+            </details>
             {error && (
               <p className="mt-2 text-xs text-destructive">{error}</p>
             )}
@@ -215,10 +234,16 @@ export function SettingsPage({
                 <div className="mb-4">
                   <DeleteRecordingsStep backendUrl={backendUrl} sessionStore={sessionStore} />
                 </div>
-                <DeleteOpenKeyAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.
-                </p>
+                {accountEraseEnabled ? (
+                  <EraseAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
+                ) : (
+                  <>
+                    <DeleteOpenKeyAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.
+                    </p>
+                  </>
+                )}
               </div>
             )}
             <div className="mt-4 border-t border-border pt-3 fine:pt-4">
@@ -227,12 +252,6 @@ export function SettingsPage({
             </div>
           </SectionCard>
           <RegistrySection did={did} openkey={openkey} openkeyHost={openkeyHost} />
-          <AppLockSettings />
-          <SectionCard icon={LayoutGridIcon} title="Start screen">
-            <FirstScreenControl tcw={tcw} did={did} />
-          </SectionCard>
-          <CardMdSettings tcw={tcw} />
-          <ChatViewSetting account={did} />
           <SectionCard
             id="agent-access"
             icon={ShieldCheckIcon}
@@ -245,6 +264,8 @@ export function SettingsPage({
           >
             <AgentAccessControls {...agentAccess} />
           </SectionCard>
+          <CardMdSettings tcw={tcw} />
+          {adaptiveFeedEnabled() && <FeedPolicySettings tcw={tcw} />}
           <AgentSetupCard />
           <SectionCard icon={BrainIcon} title="Memory">
             <MemoryPanel
@@ -343,9 +364,6 @@ export function SettingsPage({
             </SectionCard>
           )}
           <TinyCloudSettings tcw={tcw} />
-          <SectionCard icon={SunIcon} title="Appearance">
-            <AppearanceControl />
-          </SectionCard>
           {conversationCanvas.eligible && (
             <SectionCard icon={DatabaseIcon} title="Experimental Features">
                 <div data-testid="canvas-setting-row" className="flex items-center justify-between gap-3">

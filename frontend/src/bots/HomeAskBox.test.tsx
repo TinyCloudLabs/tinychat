@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { installDom } from "@/test/dom";
 import type { BotsApi } from "./botsApi";
+import { BotsError } from "./botsApi";
 import { HomeAskBox } from "./HomeAskBox";
 
 let restore: (() => void) | undefined;
@@ -51,5 +52,16 @@ test("an enabled account sees the ask box with Main's chip", async () => {
 
 test("an enabled account whose Main chat does not answer sees no ask box", async () => {
   const host = await render(api(async () => ({ enabled: true }), async () => { throw new Error("bot_unavailable"); }));
+  expect(host.innerHTML).toBe("");
+});
+
+test("an account whose old erase is still running sees one calm line where the ask box would be", async () => {
+  const host = await render(api(async () => ({ enabled: true }), async () => { throw new BotsError("account_erasing"); }));
+  expect(host.textContent).toBe("Your previous account is still being erased. This can take up to an hour.");
+  expect(host.querySelector("textarea")).toBeNull();
+});
+
+test("any other failure still shows nothing", async () => {
+  const host = await render(api(async () => ({ enabled: true }), async () => { throw new BotsError("failed"); }));
   expect(host.innerHTML).toBe("");
 });

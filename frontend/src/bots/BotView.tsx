@@ -14,7 +14,7 @@ import { AppLine, AskCards, AsksToggle } from "./AskCards";
 import { MAX_MESSAGE_LENGTH, SendButton, sendOnEnter } from "./AskBox";
 import { BotAvatar } from "./BotAvatar";
 import { BotWorkingStatus } from "./BotWorking";
-import { BOT_VIEW_STRINGS, BOTS_STRINGS, HISTORY_RECONNECT_LABEL } from "./botsStrings";
+import { BOT_VIEW_STRINGS, BOTS_STRINGS, HISTORY_RECONNECT_LABEL, HOSTED_RUNTIME, RUNTIME_STRINGS, type BotRuntime } from "./botsStrings";
 import { CourierSetup } from "./courier/CourierSetup";
 import { clearHistoryDecline } from "./historyAuthorization";
 import { LazyEarlierHistoryAction } from "./LazyEarlierHistoryAction";
@@ -33,10 +33,12 @@ import type { Asks } from "./useAsks";
 import { useBotActivity, useBotChat, type ActivityItem, type BotChats } from "./useBotChat";
 import { isWorking, type ChatLine } from "./useMainChat";
 import type { WebAccessApi } from "./WebAccess";
+import type { ModelRuntimeApi } from "./ModelRuntimeSettings";
 import { accessOfferKey } from "./webHost";
 import { workingStepText } from "./workingStep";
 
 const StandingReadsCard = lazy(() => import("./StandingReadsCard"));
+const ModelRuntimeSettings = lazy(() => import("./ModelRuntimeSettings"));
 const ACCESS = { meetings: MeetingsAccess, feed_chats: FeedChatsAccess, telegram: TelegramAccess } as const;
 
 export interface MainBotControls {
@@ -47,6 +49,8 @@ export interface MainBotControls {
   webAccess?: WebAccessApi;
   courier?: boolean;
   newChat?: NewChatApi;
+  /** Model & runtime (TC-4558): where TrustBot's model runs. Given only where a runner can switch providers. */
+  runtime?: ModelRuntimeApi;
   onNotNow?: (lineId: string, area: ReadArea) => void;
   onDismissOffer?: (lineId: string, offerKey: string) => void;
   onAskAgain?: (lineId: string) => void;
@@ -58,6 +62,8 @@ export interface ViewBot {
   name: string;
   /** Runs where Main runs today: the view says so under the pill. */
   private: boolean;
+  /** Where a private bot's model runs (TC-4558). Absent: TinyCloud's hosted confidential model. */
+  runtime?: BotRuntime;
   face: ComponentProps<typeof BotAvatar>["bot"];
 }
 
@@ -233,8 +239,9 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
     if (!column) setPanelOpen(false);
     setDialog(next);
   };
-  const mainSettings = main && (main.webAccess || main.meetings || main.courier || main.asks || main.newChat) ? (
+  const mainSettings = main && (main.webAccess || main.meetings || main.courier || main.asks || main.newChat || main.runtime) ? (
     <>
+      {main.runtime ? <Suspense fallback={null}><ModelRuntimeSettings api={main.runtime} /></Suspense> : null}
       {main.webAccess ? <WebAccessToggle api={main.webAccess} revision={webRevision} /> : null}
       {main.meetings ? <MeetingsAccess key={`meetings-${revision.settings}`} api={main.meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
       {main.meetings ? <FeedChatsAccess key={`feed-${revision.settings}`} api={main.meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
@@ -292,7 +299,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
             </div>
             <div className="h-full overflow-y-auto overscroll-contain px-4">
               <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 pb-4 pt-16">
-                {bot.private ? <p className="text-center text-callout text-muted-foreground">{BOTS_STRINGS.modelLine}</p> : null}
+                {bot.private ? <p className="text-center text-callout text-muted-foreground" data-bot-runtime={(bot.runtime ?? HOSTED_RUNTIME).regime}>{RUNTIME_STRINGS.header(bot.runtime ?? HOSTED_RUNTIME)}</p> : null}
                 {notice && onReconnect ? (
                   <ExpiryNotice
                     key={`${bot.key}:${notice.id}:${notice.deliveredAt ?? notice.renderAttemptAt ?? "initial"}`}
