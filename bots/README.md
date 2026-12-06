@@ -579,7 +579,7 @@ Supervisor (`bots-supervisor`):
 | `BOTS_ADMISSION_CONTROL_KEY` | unset | admission control socket key from the deploy workflow |
 | `BOTS_ACCEPT_LEGACY_OWNER_HEADER` | `0` | see [Deploy order](#deploy-order) |
 | `BOTS_TEST_ACCOUNTS` | empty (nobody) | comma-separated addresses, or `*` |
-| `BOTS_MODEL` | `z-ai/glm-5.2` | the backend's `REDPILL_DEFAULT_MODEL` default |
+| `BOTS_MODEL` | `z-ai/glm-5.2` | the backend's `REDPILL_DEFAULT_MODEL` default; required when `BOTS_INFERENCE_PROVIDER` is set to another provider |
 | `BOTS_IDLE_MS` | `600000` | idle time after `session_settled` before a sandbox stops |
 | `BOTS_SANDBOX_MEMORY_MB` / `_CPUS` / `_PIDS` | `1536` / `1` / `256` | per-sandbox cgroup limits |
 | `BOTS_SANDBOX_OVERLAY_MB` / `_TMP_MB` | `512` / `256` | root layer and `/tmp` caps (inside the memory limit) |
@@ -597,7 +597,10 @@ Gateway (`bots-gateway`):
 
 | Var | Default | |
 | --- | --- | --- |
-| `REDPILL_API_KEY` | required | a dedicated RedPill key with its own provider-side budget, not shared with main chat |
+| `REDPILL_API_KEY` | required for `tinycloud-hosted` | a dedicated RedPill key with its own provider-side budget, not shared with main chat |
+| `BOTS_INFERENCE_PROVIDER` | `tinycloud-hosted` | model provider (`src/providers/`): `tinycloud-hosted`, `anthropic`, `google-gemini`, `openai`, `openrouter`, `local-ollama`, `local-openai-compat`. The compose file never passes it, so a CVM always uses the default |
+| `BOTS_INFERENCE_API_KEY` | required for `anthropic`, `google-gemini`, `openai`, `openrouter` | the owner's own key, held in gateway memory only |
+| `BOTS_INFERENCE_BASE_URL` | `http://127.0.0.1:11434` (Ollama) / `http://127.0.0.1:8080` | local providers only; must be `127.0.0.0/8` or `[::1]` |
 | `BOTS_BACKEND_CALL_SECRET` | unset in local model-only runs | key for bot admission calls |
 | `BACKEND_ORIGIN` | `https://api.tinycloud.chat` | HTTPS origin for bot admission at `/api/internal/bots/admit` |
 | `BOTS_MODELS` | `BOTS_MODEL` | comma-separated model allowlist |

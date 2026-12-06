@@ -1,5 +1,5 @@
 // The bot's panel (TC-3325), opened from the pill at the top of the bot view: the bot's avatar and name, what it did
-// on its computer (the activity lines, newest first, with times) and where it runs. A right-hand column from 1024 px,
+// on its computer (the activity lines, newest first, with times) and where it runs (its runtime, TC-4558). A right-hand column from 1024 px,
 // a sheet below that. `ActivityPanel` is the recorder's panel, hence the name.
 import type { ReactNode } from "react";
 import { XIcon } from "lucide-react";
@@ -68,7 +68,7 @@ export function BotPanel({ bot, activity, awake, onClose, onEdit, onDelete, main
       </section>
       <section className="flex flex-col gap-2">
         <h3 className="text-meta font-medium text-muted-foreground">{BOT_ACTIVITY_STRINGS.environment}</h3>
-        <p className="text-callout" data-bot-environment="">{BOT_ACTIVITY_STRINGS.environmentRow(bot.private ? "private" : "regular", awake)}</p>
+        <p className="text-callout" data-bot-environment="">{BOT_ACTIVITY_STRINGS.environmentRow(bot.private ? "private" : "regular", awake, bot.runtime)}</p>
       </section>
       {bot.key === "main" && bot.private ? <CourierThreads /> : null}
       {mainSettings ? (
