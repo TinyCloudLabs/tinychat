@@ -14,6 +14,10 @@ export const ACCOUNT_SETUP_MESSAGE =
   "There's no TinyCloud account for this sign-in. Create one at tinycloud.one, then come back here and sign in.";
 /** The button that opens ACCOUNT_SETUP_URL. */
 export const ACCOUNT_SETUP_BUTTON_LABEL = "Open tinycloud.one";
+/** The sign-in screen's line when the one-time account setup was declined or closed. */
+export const ACCOUNT_SETUP_DECLINED_MESSAGE = "Your account needs a one-time setup before you can sign in.";
+/** The button under ACCOUNT_SETUP_DECLINED_MESSAGE; it starts the sign-in again. */
+export const ACCOUNT_SETUP_DECLINED_RETRY_LABEL = "Try again";
 
 const SDK_CODE = "ACCOUNT_SETUP_REQUIRED";
 const SDK_NAME = "AccountSetupRequiredError";
