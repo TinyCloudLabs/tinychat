@@ -179,6 +179,7 @@ import type {
 import { clearAgentSessionCache } from "./lib/agentDelegation";
 import { clearVaultSecretCache } from "./lib/connectors/connectorSecrets";
 import { isSignInCancelled, UserFacingError } from "./lib/authErrors";
+import { ACCOUNT_SETUP_DECLINED_MESSAGE, isAccountSetupRequired } from "./lib/accountSetup";
 import { signOutOpenKeySession } from "./lib/openkeySignOut";
 import { registryPublishConfig } from "./lib/registryConsent/config";
 import { RoutedFinishSetupLinkHost } from "./shell/FinishSetupNotice";
@@ -1400,6 +1401,13 @@ export function App() {
       void ensureTranscriptWriterDelegation({ tcw: signedTcw, backendUrl: BACKEND_URL, sessionStore: sessionStoreRef.current });
       setState("ready");
     } catch (caught) {
+      // The SDK's own code for a sign-in that ends with the account setup declined or closed (it is rethrown as is).
+      // Native sign-in words its own account refusal, so only the web path reads it here.
+      if (!isNativeOpenKeySignIn() && isAccountSetupRequired(caught)) {
+        setError(ACCOUNT_SETUP_DECLINED_MESSAGE);
+        setState("recoverableError");
+        return;
+      }
       if (isSignInCancelled(caught)) {
         setError(null);
         setState("unauthenticated");
