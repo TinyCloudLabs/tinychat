@@ -54,9 +54,9 @@ test("on a fresh install, / reads the unset choice and opens Feed", async () => 
   expect(load).toHaveBeenCalledTimes(1);
 });
 
-test("on a fresh install, a saved Apps choice from another device still wins", async () => {
+test("on a fresh install, another device’s Apps choice leaves the first entry on Feed", async () => {
   const load = jest.fn(async (): Promise<FirstScreen> => "apps");
   const host = await mount("/", load);
   await act(async () => {});
-  expect(host.querySelector('[data-testid="screen"]')?.textContent).toBe("/chat/apps");
+  expect(host.querySelector('[data-testid="screen"]')?.textContent).toBe("/chat/feed");
 });

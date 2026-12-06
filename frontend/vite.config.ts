@@ -8,7 +8,7 @@ import react from "@vitejs/plugin-react";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 import { VitePWA } from "vite-plugin-pwa";
 import { firstNonEmpty } from "./src/lib/buildEnv";
-import { extractInlinedSdkWasm } from "./src/lib/sdkWasmAsset";
+import { deferSdkWasmInitialization, extractInlinedSdkWasm } from "./src/lib/sdkWasmAsset";
 import { stablelibBrowserCrypto } from "./src/lib/stablelibBrowserCrypto";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -120,11 +120,8 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     (() => {
-      // The TinyCloud SDK's WASM as its own file (assets/tinycloud_web_sdk_rs_bg-*.wasm) instead of 1.9 MB of base64
-      // in the entry chunk that is decoded at module evaluation (TC-2882, src/lib/sdkWasmAsset.ts). index.html
-      // preloads it, so it arrives while the entry chunk is still parsing, and wasm-bindgen then fetches it. The web
-      // precaches it (globPatterns); the Capacitor and Tauri shells serve it from the app bundle, as they do
-      // franken-markdown's WASM. `vite dev` keeps it inline.
+      // Emit the SDK WASM as a separate asset. The SDK's ensureInitialized() starts the fetch
+      // when it needs the bindings (e.g. session restore). `vite dev` keeps the SDK as published.
       const wasmName = "tinycloud_web_sdk_rs_bg.wasm";
       return {
         name: "tinycloud-sdk-wasm-asset",
@@ -134,16 +131,7 @@ export default defineConfig(({ command, mode }) => {
           if (!/[\\/]@tinycloud[\\/]web-sdk[\\/]dist[\\/]index\.mjs$/.test(id)) return null;
           const extracted = extractInlinedSdkWasm(code, (base64) =>
             `import.meta.ROLLUP_FILE_URL_${this.emitFile({ type: "asset", name: wasmName, source: Buffer.from(base64, "base64") })}`);
-          return extracted && { code: extracted.code, map: null };
-        },
-        transformIndexHtml: {
-          order: "post",
-          handler(_html, ctx) {
-            if (isCallPromptPage(ctx)) return;
-            const wasm = Object.values(ctx.bundle ?? {}).find((file) => file.type === "asset" && file.names.includes(wasmName));
-            // Same mode and credentials as wasm-bindgen's fetch(), so the preloaded response is reused.
-            return wasm && [{ tag: "link", attrs: { rel: "preload", href: `/${wasm.fileName}`, as: "fetch", crossorigin: "anonymous" }, injectTo: "head" }];
-          },
+          return extracted && { code: deferSdkWasmInitialization(extracted.code), map: null };
         },
       } satisfies Plugin;
     })(),
@@ -244,8 +232,7 @@ export default defineConfig(({ command, mode }) => {
           // The desktop app's tile page and its own script and style (src/callPrompt): a web install never shows it.
           "call-prompt.html", "assets/call-prompt-*.js", "assets/call-prompt-*.css",
         ],
-        // The main chunk (~7.4 MB, most of it the TinyCloud SDK) and the SDK's WASM (1.4 MB) are needed to boot;
-        // Workbox skips anything over its 2 MiB default, which would leave the shell unable to boot offline.
+        // An offline web launch needs the deferred app JS (over Workbox's 2 MiB default) and the SDK WASM.
         maximumFileSizeToCacheInBytes: 24 * 1024 * 1024,
         // App routes (/, /chat/*) are client-side: serve the precached index.html for navigations.
         navigateFallback: "index.html",

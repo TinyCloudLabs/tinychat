@@ -1,8 +1,6 @@
-import "../../recorder/final/soft.css";
 import "../../recorder/final/phone.css";
 import "../../recorder/final/desktop/desktop.css";
 import "./savedNote.css";
-import * as Dialog from "@radix-ui/react-dialog";
 import {
   useCallback,
   useEffect,
@@ -19,6 +17,7 @@ import { NoteRenderer, NoteWriter } from "../../recorder/final/notes";
 import { useKeyboardInset } from "../../recorder/final/keyboardInset";
 import { SheetDialog } from "../../recorder/final/SheetDialog";
 import { noteAudioPlayerProps, type NoteAudio } from "../NoteDetailView";
+import { SavedNoteSheetFrame } from "./SavedNoteSheetFrame";
 import { SAVED_NOTE_COPY as COPY } from "./savedNoteCopy";
 import { editedLabel } from "./savedNoteMeta";
 import type { SavedNoteScreen } from "./useSavedNoteScreen";
@@ -37,6 +36,7 @@ export interface SavedNoteViewProps {
   /** Where the note is on its way to the space, under the meta line; null once it is all done. */
   stepper: ReactNode;
   activityControl?: ReactNode;
+  shareControl?: ReactNode;
   /** Reads the recording's audio; null when it has none stored. */
   audio: NoteAudio | null;
   audioStorage?: ReactNode;
@@ -354,14 +354,12 @@ export function SavedNotePage(props: SavedNoteViewProps) {
       data-note-id={props.id}
     >
       <div className="sn-col" inert={props.screen.draft.confirming !== null}>
-        <div className="flex flex-wrap items-center justify-between gap-2"><button
-          type="button"
-          className="sn-back"
-          aria-label={COPY.backLabel}
-          onClick={props.onBack}
-        >
-          <span aria-hidden="true">←</span> {COPY.back}
-        </button>{props.activityControl}</div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button type="button" className="sn-back" aria-label={COPY.backLabel} onClick={props.onBack}>
+            <span aria-hidden="true">←</span> {COPY.back}
+          </button>
+          <div className="flex items-center">{props.activityControl}{props.shareControl}</div>
+        </div>
         {((heading) => props.renameTitle?.(heading) ?? heading)(
           <h1 className="soft-title sn-title" data-testid="note-detail">
             {props.title}
@@ -388,61 +386,39 @@ export function SavedNoteSheet(props: SavedNoteViewProps) {
   const lifted = screen.editing && keyboardInset > 0;
   const [toolbarHost, setToolbarHost] = useState<HTMLElement | null>(null);
   return (
-    <Dialog.Root open onOpenChange={(open) => !open && close()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="sn-overlay" />
-        <Dialog.Content
-          className={`soft-skin soft-${props.theme} sn-sheet`}
-          data-layout="phone"
-          data-testid="saved-note-sheet"
-          data-note-id={props.id}
-          data-lifted={lifted}
-          style={lifted ? { bottom: keyboardInset + 8 } : undefined}
-          onEscapeKeyDown={(event) => {
-            if (confirming) {
-              event.preventDefault();
-              screen.draft.keep();
-            } else if (screen.editing) {
-              event.preventDefault();
-              screen.cancel();
-            }
-          }}
-          onOpenAutoFocus={(event) => {
-            // Editing again after a width change: the writer takes focus itself.
-            if (screen.editing) event.preventDefault();
-          }}
-        >
-          <div className="sn-sheet-scroll">
-            <div className="sn-sheet-body" inert={confirming}>
-              <div className="sn-sheet-head">
-                {((heading) => props.renameTitle?.(heading) ?? heading)(
-                  <Dialog.Title
-                    className="soft-title sn-title"
-                    data-testid="note-detail"
-                  >
-                    {props.title}
-                  </Dialog.Title>,
-                )}
-                <Dialog.Close className="sn-x" aria-label={COPY.close}>
-                  <span aria-hidden="true">✕</span>
-                </Dialog.Close>
-                {props.activityControl}
-              </div>
-              <Dialog.Description className="sn-meta">
-                {props.meta}
-              </Dialog.Description>
-              {props.stepper}
-              <SavedNoteBody {...props} {...refs} toolbarHost={toolbarHost} />
-            </div>
-          </div>
-          <div
-            ref={setToolbarHost}
-            className="sn-sheet-foot"
-            inert={confirming}
-          />
+    <SavedNoteSheetFrame
+      id={props.id}
+      theme={props.theme}
+      title={props.title}
+      meta={props.meta}
+      renameTitle={props.renameTitle}
+      activityControl={props.activityControl}
+      shareControl={props.shareControl}
+      onClose={close}
+      confirming={confirming}
+      bottom={lifted ? keyboardInset + 8 : undefined}
+      onEscapeKeyDown={(event) => {
+        if (confirming) {
+          event.preventDefault();
+          screen.draft.keep();
+        } else if (screen.editing) {
+          event.preventDefault();
+          screen.cancel();
+        }
+      }}
+      onOpenAutoFocus={(event) => {
+        // Editing again after a width change: the writer takes focus itself.
+        if (screen.editing) event.preventDefault();
+      }}
+      footer={
+        <>
+          <div ref={setToolbarHost} className="sn-sheet-foot" inert={confirming} />
           <Confirm {...props} {...refs} />
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+        </>
+      }
+    >
+      {props.stepper}
+      <SavedNoteBody {...props} {...refs} toolbarHost={toolbarHost} />
+    </SavedNoteSheetFrame>
   );
 }
