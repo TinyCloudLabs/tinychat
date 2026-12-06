@@ -3,10 +3,15 @@
 :root {
   --af-bg-surface: #f8f8fa;
   --af-bg-surface-hover: #ececef;
+  --af-bg-track: #f1f1f4;
+  --af-bg-seg-active: #ffffff;
+  --af-seg-active-shadow: 0 1px 3px rgba(29, 29, 31, 0.06), 0 1px 1px rgba(29, 29, 31, 0.04);
+  --af-bg-drawer: #fafafc;
   --af-bg-reflection: #2d2b66;
   --af-bg-art-well: #252355;
   --af-bg-avatar: #e8e8ec;
   --af-ink-primary: #1d1d1f;
+  --af-ink-secondary: #6e6e73;
   --af-ink-timer: #222222;
   --af-ink-drawer: #333333;
   --af-ink-chip: #444444;
@@ -19,6 +24,7 @@
   --af-ink-reflection-body: #9c99bd;
   --af-border-chip: #dddddd;
   --af-border-subtle: #ececef;
+  --af-border-hover: #dcdce2;
   --af-track: #e6e6eb;
   --af-accent: #4a4de7;
   --af-accent-border: #4a4de8;
@@ -29,21 +35,27 @@
   --af-status-warn-bg: #faf0df;
   --af-stroke-muted: #bfc0c8;
   --af-stroke-sparkline: #bfc0c9;
-  --af-tune-bg: #1d1d1f;
-  --af-tune-bg-hover: #333333;
-  --af-tune-ink: #ffffff;
-  --af-seen-ink: #54ab82;
-  --af-seen-bg: rgba(84, 171, 130, 0.14);
+  --af-tune-bg: #f8f8fa;
+  --af-tune-bg-hover: #f1f1f4;
+  --af-tune-ink: #1d1d1f;
+  --af-tune-border: #ececef;
+  --af-seen-ink: #5c9e7e;
+  --af-seen-bg: rgba(92, 158, 126, 0.14);
   --af-seen-unseen: #96969b;
 }
 
 .dark {
   --af-bg-surface: #141418;
   --af-bg-surface-hover: #1f1f26;
+  --af-bg-track: #1c1c21;
+  --af-bg-seg-active: #2c2c34;
+  --af-seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --af-bg-drawer: #111115;
   --af-bg-reflection: #262459;
   --af-bg-art-well: #1d1b47;
   --af-bg-avatar: #2e2c52;
   --af-ink-primary: #f5f5f7;
+  --af-ink-secondary: #a1a1aa;
   --af-ink-timer: #f5f5f7;
   --af-ink-drawer: #ededf0;
   --af-ink-chip: #c7c7cf;
@@ -56,6 +68,7 @@
   --af-ink-reflection-body: #b0add4;
   --af-border-chip: #32323c;
   --af-border-subtle: #23232c;
+  --af-border-hover: #343440;
   --af-track: #262630;
   --af-accent: #6c6ff2;
   --af-accent-border: #6c6ff2;
@@ -66,9 +79,10 @@
   --af-status-warn-bg: rgba(181, 138, 67, 0.18);
   --af-stroke-muted: #5b5c68;
   --af-stroke-sparkline: #6b6c7a;
-  --af-tune-bg: #f5f5f7;
-  --af-tune-bg-hover: #e2e2e7;
-  --af-tune-ink: #1d1d1f;
+  --af-tune-bg: #18181e;
+  --af-tune-bg-hover: #24242d;
+  --af-tune-ink: #f5f5f7;
+  --af-tune-border: #2a2a35;
   --af-seen-ink: #64c496;
   --af-seen-bg: rgba(100, 196, 150, 0.18);
   --af-seen-unseen: #9898a3;
@@ -211,10 +225,13 @@
 .af-pill-btn--tune {
   background: var(--af-tune-bg);
   color: var(--af-tune-ink);
+  border: 1px solid var(--af-tune-border);
+  font-weight: 500;
 }
 
 .af-pill-btn--tune:hover {
   background: var(--af-tune-bg-hover);
+  border-color: var(--af-border-hover);
 }
 
 .af-pill-btn--quiet {
