@@ -10,6 +10,8 @@ import {
 export const LINK_PREVIEW_TIMEOUT_MS = 8_000;
 /** Hard CPU deadline for sanitizing one page; past it the preview degrades to a link-only result. */
 export const LINK_PREVIEW_PARSE_DEADLINE_MS = 2_000;
+/** Concurrent sanitizing workers; requests beyond this get the link-only preview immediately. */
+export const LINK_PREVIEW_MAX_PARSE_WORKERS = 3;
 export const LINK_PREVIEW_MAX_REDIRECTS = 3;
 export const LINK_PREVIEW_MAX_URL_LENGTH = 2_048;
 
@@ -414,9 +416,16 @@ function decodeHtmlBody(body: Buffer, contentTypeHeader: string): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(body);
 }
 
+let activeParseWorkers = 0;
+
 /**
  * Sanitize in a worker with a hard deadline. A page that takes longer (or crashes the worker) gets the
  * link-only preview, and the worker is terminated so page content can never block the event loop.
+ *
+ * The deadline protects latency, not CPU: on Bun 1.4.0 `Worker.terminate()` stops a worker running
+ * JavaScript but not a native regex already in flight, so a super-linear regex in the sanitizer keeps
+ * its thread busy after the response. CPU safety comes from the sanitizer being linear. The worker
+ * count is capped (overflow gets the link-only preview at once, no queue) to bound memory and threads.
  */
 function extractPreviewWithDeadline(
   rawHtml: string,
@@ -424,6 +433,10 @@ function extractPreviewWithDeadline(
   deadlineMs: number,
   workerUrl: URL,
 ): Promise<ReadablePreviewResult> {
+  if (activeParseWorkers >= LINK_PREVIEW_MAX_PARSE_WORKERS) {
+    return Promise.resolve(buildLinkOnlyPreview(baseUrl));
+  }
+  activeParseWorkers++;
   // The backend tsconfig library predates Promise.withResolvers, so the executor form is required here.
   return new Promise((resolve) => {
     let worker: Worker | undefined;
@@ -431,6 +444,7 @@ function extractPreviewWithDeadline(
     const finish = (result: ReadablePreviewResult) => {
       if (settled) return;
       settled = true;
+      activeParseWorkers--;
       clearTimeout(timer);
       worker?.terminate();
       resolve(result);
