@@ -107,9 +107,26 @@ describe("TrustBot reads off", () => {
     expect(asked).toBe(0);
   });
 
-  test("a process that cannot start the stores has nothing to reach and the step is not held up", async () => {
-    const outcome = await wire({ loadTrustbotGrants: async () => undefined }).service.eraseAddress(A);
-    expect(stepOf(outcome, "trustbot")).toMatchObject({ status: "ok" });
+  test("stores that cannot be started hold the erase pending, and the read-back counts them as holding data", async () => {
+    const { service } = wire({ loadTrustbotGrants: async () => undefined });
+    const outcome = await service.eraseAddress(A);
+    expect(outcome.status).toBe("pending");
+    expect(stepOf(outcome, "trustbot")).toMatchObject({ status: "failed", code: "trustbot_grants_unavailable" });
+    expect(await service.readBack(A)).toContain("trustbot-grants");
+  });
+
+  test("once the stores start, the retry erases the grant and the erase passes", async () => {
+    let available = false;
+    const { kv, service } = wire((wired) => ({
+      loadTrustbotGrants: async () => available ? [{ recordKey, erase: async (address: string) => { await wired.delete(recordKey(address)); } }] : undefined,
+    }));
+    await kv.put(recordKey(A), "sealed");
+    expect((await service.eraseAddress(A)).status).toBe("pending");
+    expect(await kv.get(recordKey(A))).not.toBeNull();
+    available = true;
+    const retry = await service.eraseAddress(A);
+    expect(stepOf(retry, "trustbot")).toMatchObject({ status: "ok" });
+    expect(await kv.get(recordKey(A))).toBeNull();
   });
 });
 
