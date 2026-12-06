@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-in-app-webview-open"
+description = "Enables the in_app_webview_open command without any pre-configured scope."
+commands.allow = ["in_app_webview_open"]
+
+[[permission]]
+identifier = "deny-in-app-webview-open"
+description = "Denies the in_app_webview_open command without any pre-configured scope."
+commands.deny = ["in_app_webview_open"]
