@@ -93,6 +93,10 @@ its `[EXO_IPC_SELFTEST] ALL PASSED` sentinel with no FAIL/TIMEOUT lines. CI
 also fails when generated permissions (including untracked files) differ from
 the committed tree. Ordinary release builds compile the self-test out.
 
+The same self-test opens the in-app child WebView on `https://example.com/`, asks it for the microphone,
+and requires the request to be refused by the guard in `src/in_app_media_guard.rs`, so that run needs
+network access.
+
 The vault lives under `~/Library/Application Support/xyz.tinycloud.exo` in
 both dev and release builds. TinyCloud One's vendored anarlog storage crate uses the
 host bundle identifier, so it does not share an upstream app's vault. A

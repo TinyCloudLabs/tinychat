@@ -17,7 +17,6 @@ import {
   listenTauriChildWebviewEvents,
   openTauriChildWebview,
   resizeTauriChildWebview,
-  setTauriChildWebviewVisible,
   type InAppWebviewBounds,
 } from "@/lib/tauriInAppWebview";
 import { DESKTOP_CHILD_WEBVIEW_ENABLED, displayHost, isPasskeyDomain, isTauriDesktop, openExternalInTauri } from "./inAppLink";
@@ -214,7 +213,6 @@ export function LinkSheet({
 
     let cancelled = false;
     let opened = false;
-    let visible = true;
     let lastBounds: InAppWebviewBounds | undefined;
     let unlisten: (() => void) | undefined;
     let settleRafId: number | undefined;
@@ -236,15 +234,17 @@ export function LinkSheet({
       if (cancelled) return;
       const bounds = validContainerBounds(childContainerRef.current);
       if (document.hidden || !bounds) {
-        if (opened && visible) {
-          visible = false;
-          void setTauriChildWebviewVisible(false);
+        // A hidden remote page keeps running, so it is closed rather than hidden. It opens fresh once the
+        // sheet is visible again.
+        if (opened) {
+          opened = false;
+          lastBounds = undefined;
+          void closeTauriChildWebview();
         }
         return;
       }
       if (!opened) {
         opened = true;
-        visible = true;
         lastBounds = bounds;
         openTauriChildWebview(url, bounds)
           .then((ok) => {
@@ -255,10 +255,6 @@ export function LinkSheet({
             if (!cancelled) setChildFailedUrl(url);
           });
         return;
-      }
-      if (!visible) {
-        visible = true;
-        void setTauriChildWebviewVisible(true);
       }
       if (
         !lastBounds ||
