@@ -285,6 +285,7 @@ export function App() {
   const memoryRef = useRef<string | null>(null);
 
   const [state, setState] = useState<AppState>("booting");
+  const [classicChatActive, setClassicChatActive] = useState(LOCAL_VALIDATION);
   const [address, setAddress] = useState<string | null>(null);
   const [did, setDid] = useState<string | null>(null);
   const [spaceId, setSpaceId] = useState<string | null>(null);
@@ -1782,7 +1783,8 @@ export function App() {
           <ShareLinkSurface tcw={isReady ? tcw : null} state={state} error={error} onSignIn={authAction} />
         ) : isReady && tcw ? (
           <AgentAccessProvider tcw={tcw} sessionStore={sessionStoreRef.current} backendUrl={BACKEND_URL}
-            appName={APP_NAME} openkeyHost={OPENKEY_HOST} tinycloudHosts={tcw.hosts}>
+            appName={APP_NAME} openkeyHost={OPENKEY_HOST} tinycloudHosts={tcw.hosts}
+            active={screen.id === "settings" || (screen.destination === "chat" && classicChatActive)}>
             <TranscriberLibrarySyncProvider enabled={!LOCAL_VALIDATION} tcw={tcw} backendUrl={BACKEND_URL} sessionStore={sessionStoreRef.current}>
             {/* The shell keeps ChatWorkspace mounted while another surface is
                 shown — a visibility toggle (not a <Routes> swap) preserves the
@@ -1796,7 +1798,7 @@ export function App() {
               pendingMeetings={pendingMeetings}
               accountDid={did}
               chat={
-                <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={authAction} classic={
+                <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={authAction} onClassicActiveChange={setClassicChatActive} classic={
                 <ChatWorkspace
                   key={importRefreshKey}
                   tcw={tcw}

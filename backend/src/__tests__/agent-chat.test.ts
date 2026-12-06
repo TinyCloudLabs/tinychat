@@ -21,6 +21,7 @@ import type { Request, Response } from "express";
 import { compactLegacyMeetingResult } from "../transcripts/legacy-meeting-projection.js";
 import { parseMeetingToolData } from "../transcripts/meeting-evidence.js";
 import { RedPillAttestationError } from "../redpill-aci.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 
 const AGENT_ID = "92361e74-91ed-43a2-9656-5cc37ff3a07a";
 const ADDR = "0xabc";
@@ -69,14 +70,13 @@ function baseConfig(fetchImpl: typeof fetch): AgentChatConfig {
     agentId: AGENT_ID,
     streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 10000, drainGraceMs: 100 },
     entityIdFor: () => "entity-1",
-    elizaServiceUrl: "https://eliza.test",
-    elizaServiceSecret: "svc",
     redpillApiKey: "rp-key",
     redpillBaseUrl: "https://redpill.test/v1",
     defaultModel: () => "phala/gpt-oss-120b",
     isModelOffered: (m) => m.startsWith("phala/"),
     redpillFetch: fetchImpl,
     fetchImpl,
+    ...mockMcpFromFetch(fetchImpl),
     maxRounds: 3,
   };
 }
@@ -532,15 +532,14 @@ describe("orchestrateToolCalling", () => {
     expect(frames).not.toContain("data: [DONE]\n\n");
   });
 
-  it("dispatches a tool call to eliza and loops back for the final answer", async () => {
-    const elizaCalls: Array<{ url: string; body: unknown; auth: string | null }> = [];
+  it("dispatches a tool call through MCP tools and loops back for the final answer", async () => {
+    const toolCalls: Array<{ url: string; body: unknown }> = [];
     let round = 0;
     const fetchImpl = (async (url: string, init?: RequestInit) => {
       if (String(url).includes("/tools/")) {
-        elizaCalls.push({
+        toolCalls.push({
           url: String(url),
           body: JSON.parse(init!.body as string),
-          auth: new Headers(init?.headers).get("authorization"),
         });
         return new Response(
           JSON.stringify({ ok: true, tool: "WEB_SEARCH", result: { text: "Paris." } }),
@@ -590,11 +589,10 @@ describe("orchestrateToolCalling", () => {
       write: (f) => frames.push(f),
     });
 
-    // Tool was dispatched with the parsed args + credential + entityId/roomId.
-    expect(elizaCalls).toHaveLength(1);
-    expect(elizaCalls[0].url).toBe("https://eliza.test/tools/web_search");
-    expect(elizaCalls[0].auth).toBe("Bearer svc");
-    expect(elizaCalls[0].body).toEqual({
+    // Tool was dispatched with the parsed args + entityId/roomId.
+    expect(toolCalls).toHaveLength(1);
+    expect(toolCalls[0].url).toBe("https://mcp-tools.test/tools/web_search");
+    expect(toolCalls[0].body).toEqual({
       args: { query: "capital of France" },
       entityId: "entity-7",
       roomId: "thread-3",
@@ -972,7 +970,7 @@ describe("orchestrateToolCalling", () => {
     expect(frames.some((f) => f.includes("<tool_call") || f.includes("<arg_key"))).toBe(false);
     // (b) web_search was dispatched with the parsed query + a running/done activity.
     expect(elizaCalls).toHaveLength(1);
-    expect(elizaCalls[0].url).toBe("https://eliza.test/tools/web_search");
+    expect(elizaCalls[0].url).toBe("https://mcp-tools.test/tools/web_search");
     expect(elizaCalls[0].body).toMatchObject({
       args: { query: "Portugal match today June 11 2026" },
       entityId: "entity-9",
