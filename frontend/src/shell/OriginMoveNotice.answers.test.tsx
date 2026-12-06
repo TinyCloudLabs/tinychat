@@ -54,7 +54,7 @@ test("each reason is its own block line, spaced apart in a column", () => {
   expect(html.match(/<span class="block">/g)).toHaveLength(6);
 });
 
-test("main.tsx clears the moved answers right before it leaves", () => {
-  const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+test("AppRoot.tsx clears the moved answers right before it leaves", () => {
+  const main = readFileSync(new URL("../AppRoot.tsx", import.meta.url), "utf8");
   expect(main).toContain("clearMovedAnswers();\n    window.location.replace(move.url);");
 });

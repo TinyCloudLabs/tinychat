@@ -5,6 +5,7 @@ import type { ComponentProps } from "react";
 import { Link } from "react-router-dom";
 
 import { openLinkInApp } from "@/feed/inAppLink";
+import { restoredAppsState } from "./navigation";
 import type { NavItem } from "./navItems";
 
 type NavLinkProps = { item: NavItem; to: string; replace: boolean } & Omit<ComponentProps<"a">, "href">;
@@ -18,7 +19,7 @@ export function NavLink({ item, to, replace, children, onClick, ...rest }: NavLi
     );
   }
   return (
-    <Link to={to} replace={replace} onClick={onClick} {...rest}>
+    <Link to={to} state={item.id === "apps" ? restoredAppsState(to) : undefined} replace={replace} onClick={onClick} {...rest}>
       {children}
     </Link>
   );

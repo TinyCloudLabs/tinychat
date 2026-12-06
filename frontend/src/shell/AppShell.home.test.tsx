@@ -4,12 +4,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import type { SizeClassState } from "@/lib/sizeClass";
 import { installDom } from "@/test/dom";
 import { AppShellView } from "./AppShell";
-import { PATHS, screenFor } from "./routes";
+import { resetNavigationMemory } from "./navigation";
+import { MAIN_TAB_LABEL, PILL_LABELS } from "@/apps/strings";
+import { notePath, PATHS, screenFor } from "./routes";
 
 const log: string[] = [];
 function Probe({ name }: { name: string }) {
@@ -65,6 +67,7 @@ async function open(initial: string) {
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = null;
+  resetNavigationMemory();
   controls = null;
   restoreDom?.();
   restoreDom = null;
@@ -108,4 +111,53 @@ describe("Feed mounts only while active", () => {
     expect(has("feed")).toBe(false);
     expect(log).toContain("feed:unmount");
   });
+});
+
+test("Apps restores an open recording after a trip to Feed or Profile and reselecting Apps opens the grid", async () => {
+  const note = notePath("saved-recording");
+  const selectedNote = `${note}?view=audio`;
+  function RoutedShell() {
+    const location = useLocation();
+    return <AppShellView
+      screen={screenFor(location.pathname)}
+      platform="ios"
+      pendingMeetings={0}
+      chat={null}
+      capture={<>
+        <Link to={selectedNote} state={{ from: "library" }}>Open recording</Link>
+        <output>{location.pathname}{location.search} {location.state?.from}</output>
+      </>}
+      connectors={null}
+      feed={<Probe name="feed" />}
+      apps={<Link to={PATHS.capture}>Recording</Link>}
+      settings={<Probe name="profile" />}
+      sizeClass={SIZE}
+      captureMounted
+      pinOptions={{ oneNav: true, apps: [], pins: [] }}
+    />;
+  }
+
+  restoreDom = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<MemoryRouter initialEntries={[PATHS.apps]}><RoutedShell /></MemoryRouter>));
+  const click = async (label: string) => {
+    const link = [...host.querySelectorAll("a, button")].find((item) => (item.getAttribute("aria-label") ?? item.textContent) === label);
+    expect(link !== undefined).toBe(true);
+    await act(async () => (link as HTMLElement).click());
+  };
+  await click("Recording");
+  await click("Open recording");
+  for (const away of [MAIN_TAB_LABEL, PILL_LABELS.you]) {
+    await click(away);
+    expect(has(away === MAIN_TAB_LABEL ? "feed" : "profile")).toBe(true);
+    await click(PILL_LABELS.apps);
+    expect(host.querySelector("output")?.textContent).toBe(`${selectedNote} library`);
+  }
+  await click(PILL_LABELS.apps);
+  expect(host.querySelector('[data-surface="apps"] a')?.textContent).toBe("Recording");
+  await click("Recording");
+  await click("Back to Apps");
+  expect(host.querySelector('[data-surface="apps"] a')?.textContent).toBe("Recording");
 });
