@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.15.0-beta.0
+
+### Minor Changes
+
+- 4e0de84: Add sanitized in-app HTML rendering for Feed links, briefs, and reports, isolated desktop Tauri child WebView (fixing opener ACL scoping), and authenticated web reader preview.
+
 ## 0.14.22
 
 ### Patch Changes
