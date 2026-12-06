@@ -13,7 +13,9 @@ import type { CreateBotInput } from "./botRosterApi";
 import type { ColourId, ShapeId } from "./botShapes";
 import { BotView, type MainBotControls, type ViewBot } from "./BotView";
 import type { BotManagement } from "./BotManage";
-import { MAIN_BOT_OLD_NAME } from "./botsStrings";
+import { runtimeFromConfig } from "./botRuntime";
+import { MAIN_BOT_OLD_NAME, type BotRuntime } from "./botsStrings";
+import type { ModelRuntimeApi } from "./ModelRuntimeSettings";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import type { HistoryNotice } from "./historyNotice";
 import type { EarlierHistoryMove } from "./earlierHistory";
@@ -95,6 +97,10 @@ export interface BotsChatProps<Bot extends ControllerBot> {
   tcw?: TinyCloudWeb;
   /** Main bot asks/web API; when present, BotView renders TrustBot's full controls and publishes to Feed. */
   mainApi?: BotsApi;
+  /** Where Main's model runs (TC-4558). Absent: TinyCloud's hosted confidential model. */
+  mainRuntime?: BotRuntime;
+  /** Main's Model & runtime settings, from a runner that can switch providers. Saving applies the new provider. */
+  runtimeApi?: ModelRuntimeApi;
 }
 
 const NOOP_ASKS_API: AsksApi = {
@@ -131,7 +137,27 @@ function MainBridgeSync({ account, chats, asks, onTurnFinished }: { account: str
 
 export function BotsChat<Bot extends ControllerBot>({
   controller, selected, faceOf, history, active, onReconnect, chatApi = defaultChatApi, onChats, strip, account, tcw, mainApi,
+  mainRuntime, runtimeApi,
 }: BotsChatProps<Bot>) {
+  // Main's header and panel follow the provider the settings last loaded or applied, so they change with a switch.
+  const [appliedRuntime, setAppliedRuntime] = useState<BotRuntime | undefined>();
+  const runtimeControls = useMemo<ModelRuntimeApi | undefined>(() => {
+    if (!runtimeApi) return undefined;
+    const runner = runtimeApi.localRunner ? "device" : "cloud";
+    return {
+      ...runtimeApi,
+      load: async () => {
+        const config = await runtimeApi.load();
+        setAppliedRuntime(runtimeFromConfig(config, runner));
+        return config;
+      },
+      save: async (next) => {
+        const config = await runtimeApi.save(next);
+        setAppliedRuntime(runtimeFromConfig(config, runner));
+        return config;
+      },
+    };
+  }, [runtimeApi]);
   const refreshRequests = useRef<() => void>(() => {});
   const sourceFor = useCallback((key: string): BotChatSource => {
     const authorize = async () => {
@@ -250,8 +276,9 @@ export function BotsChat<Bot extends ControllerBot>({
     chats?.askAgain("main", lineId);
   }, [chats]);
 
-  const mainControls: MainBotControls | undefined = shown.key === "main" && (mainApi || meetings)
+  const mainControls: MainBotControls | undefined = shown.key === "main" && (mainApi || meetings || runtimeControls)
     ? {
+      runtime: runtimeControls,
       active,
       asks: mainApi ? asks : undefined,
       meetings,
@@ -307,7 +334,13 @@ export function BotsChat<Bot extends ControllerBot>({
   );
 
   if (!chats || waiting) return <div className="h-full bg-background" data-bot-view-loading="" />;
-  const view: ViewBot = { key: shown.key, name: shown.name, private: shown.environment === "private", face: faceOf(shown) };
+  const view: ViewBot = {
+    key: shown.key,
+    name: shown.name,
+    private: shown.environment === "private",
+    runtime: shown.key === "main" ? appliedRuntime ?? mainRuntime : undefined,
+    face: faceOf(shown),
+  };
   const { manage: actions } = controller;
   const manage: BotManagement | undefined = actions && shown.shape && shown.colour
     ? {
