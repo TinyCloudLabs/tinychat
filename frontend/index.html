@@ -21,8 +21,22 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f172a'/%3E%3Cpath d='M10 8h12v16H10z' fill='%23f8fafc'/%3E%3Cpath d='M13 13h6M13 17h6M13 21h4' stroke='%230f172a' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"
     />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png" />
-    <!-- Literata, for display titles (src/index.css). The file name carries the version, so /fonts/* is cached immutably. -->
-    <link rel="preload" href="/fonts/literata/literata-5.3.0-latin-opsz.woff2" as="font" type="font/woff2" crossorigin />
+    <style>
+      html { color-scheme: light; background: #fff; }
+      html.dark { color-scheme: dark; background: #09090b; }
+      .boot-status {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-content: center;
+        gap: 1rem;
+        padding: 1rem;
+        font: 1rem system-ui, sans-serif;
+        color: CanvasText;
+        text-align: center;
+      }
+      .boot-status button { color: inherit; text-decoration: underline; }
+    </style>
     <!-- Installed-app (PWA) chrome. The manifest link is injected at build time by vite-plugin-pwa. -->
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#09090B" />
