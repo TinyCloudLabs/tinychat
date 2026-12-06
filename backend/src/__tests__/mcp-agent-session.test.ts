@@ -56,10 +56,8 @@ function setup(options: { mcpAccounts?: string; address?: string; elizaConfigure
   const app = express();
   app.use(express.json());
   app.use("/api/agent", createAgentRouter({
-    ...(options.elizaConfigured === false ? {} : { agentDid: AGENT_DID, elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "svc" }),
     mcp,
     authMiddleware: (req: Request, _res: Response, next: NextFunction) => { req.user = { address: options.address ?? ADDRESS }; next(); },
-    fetchImpl,
     deserializeDelegationSet: (serialized: string) => JSON.parse(serialized),
     sessionStatusTimeoutMs: 200,
   }));
@@ -209,19 +207,14 @@ describe("MCP account session status", () => {
   });
 });
 
-describe("operator rollback", () => {
-  it("serves an account that is not on the MCP list through eliza-service exactly as before", async () => {
+describe("non-MCP accounts", () => {
+  it("returns 404 agent_unavailable and never calls eliza-service or MCP when the account is not on the MCP list", async () => {
     const { app, mcpCalls, elizaCalls } = setup({ mcpAccounts: OTHER_ADDRESS });
-    const res = await call(app, "/api/agent/session");
-    expect(res.status).toBe(200);
-    expect(elizaCalls).toHaveLength(1);
-    expect(mcpCalls).toHaveLength(0);
-  });
-
-  it("says so, rather than falling back, when eliza-service is not configured and the account is not on the MCP", async () => {
-    const { app, mcpCalls } = setup({ mcpAccounts: OTHER_ADDRESS, elizaConfigured: false });
-    const res = await call(app, "/api/agent/session");
-    expect([res.status, (await res.json() as { error: string }).error]).toEqual([503, "eliza_unavailable"]);
+    for (const method of ["GET", "POST", "DELETE"] as const) {
+      const res = await call(app, "/api/agent/session", { method, ...(method === "POST" ? { body: JSON.stringify({ mcp: { delegation: exactGrant() } }) } : {}) });
+      expect([method, res.status, (await res.json() as { error: string }).error]).toEqual([method, 404, "agent_unavailable"]);
+    }
+    expect(elizaCalls).toHaveLength(0);
     expect(mcpCalls).toHaveLength(0);
   });
 });

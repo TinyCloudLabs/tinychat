@@ -12,7 +12,8 @@ import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
 import { AskBox } from "./AskBox";
 import { botPath } from "./botPath";
-import { botsApi, type BotsApi } from "./botsApi";
+import { botsApi, BotsError, type BotsApi } from "./botsApi";
+import { botsErrorText } from "./botsStrings";
 import { botRosterApi } from "./botChatApi";
 import type { BotRosterApi } from "./botRosterApi";
 import { useBotsNav } from "./botsNav";
@@ -92,6 +93,7 @@ function MainAskHandoff({ account }: { account: string }) {
 /** `roster` reads the main bot's icon. Without it only the real client reads one, so a stand-in `api` makes no other call. */
 export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect, loading = null }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void; loading?: ReactNode }) {
   const [working, setWorking] = useState<boolean | null>(null);
+  const [erasing, setErasing] = useState(false);
   const inRouter = useInRouterContext();
   const account = tcw?.did ?? null;
   const [savedView] = useSavedChatView(account);
@@ -106,8 +108,9 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
         }
         await api.listMainMessages(controller.signal);
         if (!controller.signal.aborted) setWorking(true);
-      } catch {
+      } catch (error) {
         if (!controller.signal.aborted) {
+          setErasing(error instanceof BotsError && error.code === "account_erasing");
           setWorking(false);
           timer = setTimeout(() => void check(), RETRY_MS);
         }
@@ -117,7 +120,7 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
   if (working === null) return loading;
-  if (!working) return null;
+  if (!working) return erasing ? <p role="status" className="text-sm text-muted-foreground">{botsErrorText("account_erasing")}</p> : null;
   if (inRouter && account !== null && savedView !== "classic") return <MainAskHandoff account={account} />;
   return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;
 }
@@ -125,10 +128,14 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
 function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
   const face = useMainFace(roster);
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
+    const canReadArchive = await botHistoryEnabled();
+    if (canReadArchive) {
+      await authorizeBotHistory(tcw);
+      await ensureBotHistoryGrant(tcw);
+    }
+    signal?.throwIfAborted();
     const local = await api.listMainMessages(signal);
-    if (!(await botHistoryEnabled())) return local;
-    await authorizeBotHistory(tcw);
-    await ensureBotHistoryGrant(tcw);
+    if (!canReadArchive) return local;
     const archived = await readBotHistory(tcw, signal, { reseal: true });
     return [...new Map([...archived, ...local].map(message => [message.id, message])).values()];
   } }, [api, tcw]);

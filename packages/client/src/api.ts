@@ -26,6 +26,13 @@ export function createApiClient(backendUrl: string, config: ApiClientConfig): Ap
   const { sessionStore } = config;
 
   async function request<T>(path: string, init: RequestInit): Promise<T> {
+    if (typeof sessionStore.isHydrated === "function" && !sessionStore.isHydrated()) {
+      const status = await sessionStore.hydrate();
+      if (status !== "ready") {
+        throw new Error("Session storage unavailable.");
+      }
+    }
+
     const token = sessionStore.getToken();
     if (!token) {
       throw new Error("Not authenticated. Please sign in.");

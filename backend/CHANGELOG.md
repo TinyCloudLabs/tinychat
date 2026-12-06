@@ -1,5 +1,47 @@
 # @tinychat/backend
 
+## 0.14.22-beta.0
+
+### Patch Changes
+
+- 73dac8f: The backend can read the OpenKey account-deletion feed and erase what it holds for a deleted account 24 hours after the deletion. It ships off: with no settings it builds nothing, and once configured it only records what it would erase until the real erase is switched on. A circuit breaker holds every erase when a batch looks wrong, and an operator can cancel one event.
+
+## 0.14.21
+
+### Patch Changes
+
+- a664bcd: Add an authenticated account erase, off unless ACCOUNT_ERASE_ENABLED is true, that removes every item the server holds for the signed-in address. It revokes the Google Calendar token first, refuses sessions issued up to the erase and refuses to renew a session whose grant was signed up to it, refuses a renewal lease that runs over 91 days, stops every call this backend signs to the bots service for the address until the erase is finished, stops transcript delivery and new transcript grants for the address until then, retries until a read-back of every key prefix is clean and keeps a content-free receipt for 12 months. An erase stays pending when a service that keeps data for the address is off in this process.
+
+  Details: TC-4416
+
+- 1951bd5: Add aggregate, zero-PII telemetry endpoints for the bots gateway, bots supervisor, and the authenticated backend operator proxy (`GET /api/internal/bots/telemetry`).
+- 3be86f5: Decouple TinyChat backend, frontend, and Phala deployment workflows from `eliza-service`. Classic chat tool dispatch, meeting retrieval, and `/api/agent/session` now run strictly through the hosted MCP integration (and in-process Tavily `web_search`) without proxying to or requiring `eliza-service`, and the frontend stops polling `GET /api/agent/session` on non-classic-chat screens or after receiving `404`.
+- 3b5d2f2: Sign-in asks for One's own folders in the applications space and the voice-note job folder One uses, not for read, write and delete on every app folder there. The hosted voice-note job claim is stored under that folder in One's own path. The Ledger tile is hidden for new sign-ins; the app opens by its URL and asks for its own read then. Drive's all-apps read asks when it is first needed. Sessions signed on the earlier grant keep it until the next sign-in, and nobody is asked to sign in for this change.
+
+  Details: TC-2043
+
+## 0.14.21-beta.3
+
+### Patch Changes
+
+- a664bcd: Add an authenticated account erase, off unless ACCOUNT_ERASE_ENABLED is true, that removes every item the server holds for the signed-in address. It revokes the Google Calendar token first, refuses sessions issued up to the erase and refuses to renew a session whose grant was signed up to it, refuses a renewal lease that runs over 91 days, stops every call this backend signs to the bots service for the address until the erase is finished, stops transcript delivery and new transcript grants for the address until then, retries until a read-back of every key prefix is clean and keeps a content-free receipt for 12 months. An erase stays pending when a service that keeps data for the address is off in this process.
+
+  Details: TC-4416
+
+## 0.14.21-beta.2
+
+### Patch Changes
+
+- 3b5d2f2: Sign-in asks for One's own folders in the applications space and the voice-note job folder One uses, not for read, write and delete on every app folder there. The hosted voice-note job claim is stored under that folder in One's own path. The Ledger tile is hidden for new sign-ins; the app opens by its URL and asks for its own read then. Drive's all-apps read asks when it is first needed. Sessions signed on the earlier grant keep it until the next sign-in, and nobody is asked to sign in for this change.
+
+  Details: TC-2043
+
+## 0.14.21-beta.1
+
+### Patch Changes
+
+- 3be86f5: Decouple TinyChat backend, frontend, and Phala deployment workflows from `eliza-service`. Classic chat tool dispatch, meeting retrieval, and `/api/agent/session` now run strictly through the hosted MCP integration (and in-process Tavily `web_search`) without proxying to or requiring `eliza-service`, and the frontend stops polling `GET /api/agent/session` on non-classic-chat screens or after receiving `404`.
+
 ## 0.14.21-beta.0
 
 ### Patch Changes

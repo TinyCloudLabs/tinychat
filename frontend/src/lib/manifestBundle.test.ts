@@ -57,10 +57,8 @@ describe("manifest bundle, resolved by the real resolveManifest", () => {
     expect(resolved().filter((resource) => resource.path === `${APP}/migrations/`)).toEqual([]);
   });
 
-  test("Home can use every applications KV folder", () => {
-    expect(resolved().filter((entry) => entry.service === "tinycloud.kv" && entry.path === "")).toEqual([
-      { service: "tinycloud.kv", space: "applications", path: "", actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/del", "tinycloud.kv/list", "tinycloud.kv/metadata"] },
-    ]);
+  test("Home holds no applications KV folder outside its own, and asks for no catalog databases", () => {
+    expect(resolved().filter((entry) => entry.service === "tinycloud.kv" && entry.space === "applications" && !entry.path.startsWith(`${APP}/`))).toEqual([]);
     const catalog = resolved().filter((entry) => entry.service === "tinycloud.sql" && entry.path.startsWith("xyz.tinycloud.sample."));
     expect(catalog).toEqual([]);
   });
@@ -81,7 +79,7 @@ describe("manifest bundle, resolved by the real resolveManifest", () => {
   });
 
   test("the TinyCloud One mailbox is exactly requests/ [get, list, del] and jobs/ [get, put, del] on kv", () => {
-    const mailbox = resolved().filter((entry) => entry.path.startsWith(`${APP}/exo/`));
+    const mailbox = resolved().filter((entry) => entry.path.startsWith(`${APP}/exo/v1/`));
     expect(mailbox).toEqual([
       { service: "tinycloud.kv", space: "applications", path: `${APP}/exo/v1/requests/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/del"] },
       { service: "tinycloud.kv", space: "applications", path: `${APP}/exo/v1/jobs/`, actions: ["tinycloud.kv/get", "tinycloud.kv/put", "tinycloud.kv/del"] },

@@ -1,4 +1,5 @@
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../../lib/androidSessionStore";
 
 import { BotsError, BotsRouteMissing } from "../botsApi";
 
@@ -44,7 +45,7 @@ function isPeer(value: unknown): value is CourierPeer {
 }
 
 async function request(method: "GET" | "POST" | "DELETE", path: string, body?: CourierPairRequest): Promise<unknown> {
-  const token = new SessionStore("xyz.tinycloud.tinychat:session").getToken();
+  const token = getAppSessionStore().getToken();
   if (!token) throw new BotsError("signed_out");
   let response: Response;
   try {
