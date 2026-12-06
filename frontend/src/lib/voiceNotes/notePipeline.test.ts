@@ -84,6 +84,7 @@ const ROWS: Row[] = [
 
   // 2. In your space
   { name: "space: waiting to upload", patch: {}, states: { phone: "done", space: "waiting" }, current: "space", caption: "Waiting to upload" },
+  { name: "space: an existing row without confirmed audio is not queued to upload", patch: { space: { ...SAVED, saved: false, rowExists: true } }, states: { space: "waiting" }, current: "space", caption: "Audio status unavailable" },
   { name: "space: read-only lane work does not block this note", patch: { space: { pending: { upload: { state: "waiting", bytes: 0, total: 100 }, waitingBehind: 0 }, lane: { busy: true, depth: 3 } } }, current: "space", caption: "Waiting to upload" },
 
   { name: "space: setup before upload", patch: { space: { pending: { upload: { state: "preparing", bytes: 0, total: 100 } } } }, states: { space: "active" }, current: "space", caption: "Preparing audio upload…" },

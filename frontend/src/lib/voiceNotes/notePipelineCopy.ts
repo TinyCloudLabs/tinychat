@@ -56,6 +56,7 @@ export const PHONE_COPY = {
 };
 
 export const SPACE_COPY = {
+  audioStatusUnavailable: "Audio status unavailable",
   afterRecording: "After recording",
   waiting: "Waiting to upload",
   uploading: (fraction: number | null) => (fraction === null ? "Uploading audio to your TinyCloud space…" : `Uploading audio to your TinyCloud space · ${percentText(fraction)}`),

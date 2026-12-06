@@ -30,14 +30,13 @@ import {
   pillCurrent,
   pillItems,
   tabBarItems,
-  type NavItemId,
   type NavKind,
   type NavPinOptions,
 } from "./navItems";
 import { NAV_APPS, NAV_APP_IDS } from "./navApps";
 import { ONE_APPS_ENABLED, ONE_NAV_ENABLED, useNavPins } from "./navPins";
 import { NavRail } from "./NavRail";
-import { noteLocation, scrollSurfaceToTop } from "./navigation";
+import { AppsTabContext, noteLocation, scrollSurfaceToTop } from "./navigation";
 import type { Destination, Screen } from "./routes";
 import { Sidebar } from "./Sidebar";
 import { PillTabBar, TabBar } from "./TabBar";
@@ -118,7 +117,7 @@ export interface AppShellViewProps extends AppShellProps {
   pinOptions?: NavPinOptions;
 }
 
-/** The frame as a pure function of its props (server-rendered in the tests). */
+/** The shell frame and its navigation at the current location. */
 export function AppShellView({
   screen,
   accountDid = null,
@@ -152,11 +151,13 @@ export function AppShellView({
       (item.id !== "feed" || feed !== null) &&
       (item.destination !== "apps" || apps !== null),
   );
-  const current: NavItemId | null = globalScreen ? null : currentItemId(shown, screen, items);
+  const oneNav = pinOptions?.oneNav === true;
+  const itemNow = globalScreen ? null : currentItemId(shown, screen, items);
+  const current = oneNav && (itemNow === "capture" || itemNow === "connectors") && !items.some((item) => item.id === itemNow)
+    ? "apps" : itemNow;
   const navProps = { items, current, replace: platform === "ios" || platform === "android", onReselect };
   const beside = nav === "rail" || nav === "sidebar";
   const surface = (name: Shown) => (shown === name ? "h-full" : "hidden");
-  const oneNav = pinOptions?.oneNav === true;
   const pill = showsPill(nav, shown, oneNav);
   const pillNav = pill
     ? pillItems(
@@ -166,6 +167,12 @@ export function AppShellView({
     : [];
   // A pinned item in the pill is current on its own screen; anything else in Apps marks Apps.
   const pillNow = current !== null && pillNav.some((item) => item.id === current) ? current : pillCurrent(shown);
+  const appsActive = apps !== null && (pill ? pillNow : current) === "apps";
+  const location = useLocation();
+  useEffect(() => {
+    noteLocation(location.pathname, undefined, { ...location, active: appsActive });
+  }, [location, appsActive]);
+  useAndroidBack({ screen, platform, appsActive: oneNav && appsActive });
 
   return (
     <div className={cn("grid h-full min-h-0", GRID[nav])}>
@@ -188,6 +195,7 @@ export function AppShellView({
           pill && "row-end-4",
         )}
       >
+        <AppsTabContext.Provider value={oneNav && appsActive}>
         <div data-surface="chat" className={surface("chat")}>
           {chat}
         </div>
@@ -223,6 +231,7 @@ export function AppShellView({
             {apps}
           </div>
         ) : null}
+        </AppsTabContext.Provider>
         {recorderHost ? <div ref={recorderHost} data-recorder-host="" className="absolute inset-0 z-20 empty:hidden" /> : null}
       </main>
       {island ? (
@@ -254,7 +263,6 @@ export const AppShell = memo(function AppShell(props: AppShellProps) {
   const { pins } = useNavPins(props.accountDid ?? null, NAV_APP_IDS);
   const pinOptions = ONE_APPS_ENABLED ? { pins, apps: NAV_APPS, oneNav: ONE_NAV_ENABLED } : undefined;
   const sizeClass = useSizeClass();
-  const location = useLocation();
   const mainRef = useRef<HTMLElement>(null);
   const shown = shownSurface(props.screen, props);
   const nav = shellNavKind(sizeClass, props);
@@ -287,11 +295,6 @@ export const AppShell = memo(function AppShell(props: AppShellProps) {
   );
 
   useKeyboardOpen(sizeClass.size);
-  useAndroidBack({ screen: props.screen, platform: props.platform });
-
-  useEffect(() => {
-    noteLocation(location.pathname);
-  }, [location.pathname, location.key]);
 
   // After the user moves to another screen, focus its heading, so assistive
   // tech announces where they are. Never on first mount (the composer may own

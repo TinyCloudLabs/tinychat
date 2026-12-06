@@ -9,7 +9,7 @@ import { RootRoute } from "../landing/RootRoute";
 import { useLocalThreadStorage } from "../lib/threadStore";
 import { accountStorageKey } from "../lib/voiceNotes/sourcePins";
 import { installDom } from "../test/dom";
-import { FIRST_SCREEN_WAIT_MS, HomeEntryGate } from "./HomeEntryGate";
+import { HomeEntryGate } from "./HomeEntryGate";
 import { FIRST_SCREEN_CACHE_KEY, readCachedFirstScreen, readFirstScreen, writeFirstScreen, type FirstScreen } from "./firstScreenStore";
 import { installFakeLocalStorage } from "./firstScreenTestStorage";
 
@@ -40,7 +40,6 @@ function useStorage(options?: { throwing?: boolean }) {
 
 const cached = () => readCachedFirstScreen(DID);
 const screenAt = (host: HTMLElement) => host.querySelector('[data-testid="screen"]')?.textContent ?? null;
-const tick = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
 
 function Screen({ load }: { load: () => Promise<FirstScreen> }) {
   const { pathname } = useLocation();
@@ -85,32 +84,16 @@ describe("Home entry with a device-local copy of the choice", () => {
     expect(screenAt(host)).toBe("/chat/feed");
   });
 
-  test("no copy and a read slower than the window still opens Feed at the deadline", async () => {
-    useStorage();
-    jest.useFakeTimers();
-    const { promise, resolve } = Promise.withResolvers<FirstScreen>();
-    const host = await mount(() => promise);
-    expect(screenAt(host)).toBeNull();
-    await tick(FIRST_SCREEN_WAIT_MS - 1);
-    expect(screenAt(host)).toBeNull();
-    await tick(1);
-    expect(screenAt(host)).toBe("/chat/feed");
-    await act(async () => resolve("apps"));
-    expect(screenAt(host)).toBe("/chat/feed");
-  });
-
   test("a later SQL answer refreshes the copy but never moves the user", async () => {
     useStorage();
-    values.set(KEY, "feed");
     jest.useFakeTimers();
     const account = useLocalThreadStorage({} as TinyCloudWeb);
     await writeFirstScreen(account, "apps");
     const slow = Promise.withResolvers<void>();
     const host = await mount(async () => { await slow.promise; return readFirstScreen(account, DID); });
     expect(screenAt(host)).toBe("/chat/feed");
-    expect(values.get(KEY)).toBe("feed");
+    expect(values.get(KEY)).toBeUndefined();
     await act(async () => slow.resolve());
-    await tick(FIRST_SCREEN_WAIT_MS * 4);
     expect(values.get(KEY)).toBe("apps");
     expect(screenAt(host)).toBe("/chat/feed");
   });
@@ -124,17 +107,15 @@ describe("Home entry with a device-local copy of the choice", () => {
     expect(screenAt(host)).toBe("/chat/apps");
   });
 
-  test("a corrupt copy is ignored: today's wait and Feed fallback apply", async () => {
+  test("a corrupt copy opens Feed immediately", async () => {
     useStorage();
     values.set(KEY, "garbage");
     jest.useFakeTimers();
     const host = await mount(() => new Promise<FirstScreen>(() => {}));
-    expect(screenAt(host)).toBeNull();
-    await tick(FIRST_SCREEN_WAIT_MS);
     expect(screenAt(host)).toBe("/chat/feed");
   });
 
-  test("a failing first-screen cache read is ignored while the node read still decides", async () => {
+  test("a failing first-screen cache read opens Feed", async () => {
     useStorage();
     jest.useFakeTimers();
     const host = await mount(async () => "apps", () => {
@@ -145,7 +126,6 @@ describe("Home entry with a device-local copy of the choice", () => {
         return getItem(key);
       };
     });
-    await act(async () => {});
-    expect(screenAt(host)).toBe("/chat/apps");
+    expect(screenAt(host)).toBe("/chat/feed");
   });
 });

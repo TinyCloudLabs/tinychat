@@ -16,6 +16,25 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.18-beta.2
+
+### Patch Changes
+
+- c60e8af: Make automatic recording stop off by default across desktop, web, and phone layouts, keeping opt-in automatic stop duration choices in Capture settings and Voice notes settings.
+
+## 0.23.18-beta.1
+
+### Patch Changes
+
+- e0db38b: Open iOS Home from encrypted Feed and Library snapshots after app unlock. Refresh a live OpenKey session and the first-screen preference in the background.
+- 4d12a37: Polish the mobile recorded-note sheet, Library rows, recorder transitions, Feed loading layout, and Settings. Restore the last open app screen when returning to the Apps tab.
+
+## 0.23.18-beta.0
+
+### Patch Changes
+
+- 23d4918: Show a themed boot screen immediately on iOS, defer the app bundle and TinyCloud SDK WebAssembly, and reconcile durable preferences while the interface loads.
+
 ## 0.23.17
 
 ### Patch Changes

@@ -104,8 +104,10 @@ export interface NotePipelineFacts {
   id: string;
   device: PipelineDevice;
   online: boolean;
-  /** The note is a row in the space. */
+  /** The space has the audio, or the note was explicitly saved without it. */
   saved: boolean;
+  /** A known row may still be missing its audio status. */
+  rowExists?: boolean;
   /** The row's metadata as the library read it (`transcription_outcome`, `note_kv_key`, `note_edited_at`); null before it is read. */
   rowMetadata: Record<string, unknown> | null;
   localNote: LocalNoteFacts | null;
@@ -333,6 +335,7 @@ export function buildNotePipelineInput(facts: NotePipelineFacts): NotePipelineIn
     },
     space: {
       saved: facts.saved,
+      rowExists: facts.rowExists,
       localOnly: facts.rowMetadata?.audio_stored === 0 ||
         (facts.rowMetadata?.audio as { stored?: unknown } | undefined)?.stored === false,
       pending: facts.pending === null ? null : {
@@ -939,6 +942,7 @@ function usePipelineStates(entries: readonly { id: string; source: NotePipelineS
         device,
         online: pending.online,
         saved: audioSaved,
+        rowExists,
         rowMetadata: source.metadata !== undefined ? source.metadata : row !== undefined && "metadata" in row ? row.metadata : null,
         localNote,
         localNoteError: "error" in local ? local.error : null,
