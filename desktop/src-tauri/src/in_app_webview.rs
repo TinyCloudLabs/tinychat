@@ -314,7 +314,8 @@ pub async fn in_app_webview_open<R: Runtime>(
 /// CI self-test: a remote page in the child WebView asks for the microphone and must be refused by
 /// the guard, not by the system. Compiled out of ordinary release builds. Not run on Linux or in
 /// this repository's unit tests: it needs the macOS app and a public HTTPS page.
-#[cfg(any(debug_assertions, feature = "ipc-selftest"))]
+// `test` keeps release-profile library tests compiling: they build ipc_selftest.rs as `ipc_selftest_probes`, which calls this.
+#[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
 #[cfg_attr(not(feature = "transcription"), allow(dead_code))]
 pub async fn selftest_child_media_denied<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     const PAGE: &str = "https://example.com/";
