@@ -61,8 +61,8 @@ public final class TranscriptionQueue {
     /// and adds it to the queue. Called at launch (after recovery), on every `committed` event, and
     /// when the speech assets finish installing.
     public func reconcile() { core.reconcile() }
-    /// Clears interrupted explicit reruns during app launch; reruns are never resumed.
-    public func recoverInterruptedReruns() { core.recoverInterruptedReruns() }
+    /// Requeues unfinished work and clears interrupted explicit reruns in the startup scan.
+    func reconcileAtLaunch() { core.reconcile(atLaunch: true) }
 
     /// Explicit enqueue: the UI's Retry for a `failed` note, or a fresh on-device recording. Resets
     /// the attempt count, since this is a deliberate retry, not an automatic one; a note that is
@@ -96,14 +96,14 @@ public final class TranscriptionQueue {
 
 /// The shared capture engine's note library, seen through the queue's narrow `TranscriptionLibrary`.
 private final class CaptureLibrary: TranscriptionLibrary {
-    private let library = CaptureEngine.shared.library
+    private let capture = CaptureEngine.shared
 
-    func audioURL(_ id: String) -> URL { library.audioURL(id) }
-    func listCommitted() throws -> [[String: Any]] { try library.listCommitted() }
-    func transcript(_ id: String) throws -> [String: Any]? { try library.transcript(id) }
-    func readSidecar(_ id: String) throws -> [String: Any] { try library.readSidecar(id) }
-    func updateStt(_ id: String, patch: [String: Any]) throws { try library.updateStt(id, patch: patch) }
-    func putTranscript(_ id: String, object: [String: Any]) throws { try library.putTranscript(id, object: object) }
+    func audioURL(_ id: String) -> URL { capture.library.audioURL(id) }
+    func listCommitted() throws -> [[String: Any]] { try capture.library.listCommitted() }
+    func transcript(_ id: String) throws -> [String: Any]? { try capture.library.transcript(id) }
+    func readSidecar(_ id: String) throws -> [String: Any] { try capture.library.readSidecar(id) }
+    func updateStt(_ id: String, patch: [String: Any]) throws { try capture.library.updateStt(id, patch: patch) }
+    func putTranscript(_ id: String, object: [String: Any]) throws { try capture.library.putTranscript(id, object: object) }
 }
 
 /// Where Apple's speech assets come from: `makeSession` returns nil (the note waits) until the OS has them

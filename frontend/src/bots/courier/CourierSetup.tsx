@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../../lib/androidSessionStore";
 
 import { Button } from "@/components/ui/button";
 import { BotsError, BotsRouteMissing } from "../botsApi";
@@ -56,7 +57,7 @@ const OPENKEY_HOST = import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so";
 const OPENKEY_API_HOST = new URL(OPENKEY_HOST).origin === "https://openkey.so" ? "https://api.openkey.so" : new URL(OPENKEY_HOST).origin;
 const BACKEND = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
 const ROOT = "/api/bots/main/courier";
-const sessionStore = () => new SessionStore("xyz.tinycloud.tinychat:session");
+const sessionStore = () => getAppSessionStore();
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const base64url = (value: unknown) => btoa(Array.from(new TextEncoder().encode(JSON.stringify(value)), (byte) => String.fromCharCode(byte)).join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 

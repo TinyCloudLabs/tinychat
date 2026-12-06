@@ -16,11 +16,10 @@ import {
   TooManyPendingCreatesError,
   type ShareProvenance,
   type PurgeState,
-  type TranscriberIndexEntries,
   type TranscriberIndexStore,
 } from "../services/transcriber-index.js";
-import { purgeMeeting } from "../services/transcriber-purge.js";
-import { PrivateCloudPurgeError, type PrivateCloudPurger } from "../services/private-cloud-purge.js";
+import { createRecordingsEraser, purgePrivateCloud, type RemoveAllResult } from "../services/recordings-erase.js";
+import type { PrivateCloudPurger } from "../services/private-cloud-purge.js";
 import { redactedErrorMessage } from "../services/webhook-tokens.js";
 
 /**
@@ -67,7 +66,6 @@ export const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_URL_LENGTH = 2048;
 const MAX_BOT_NAME_LENGTH = 64;
 const LIST_CONCURRENCY = 8;
-const BULK_DELETE_CONCURRENCY = 4;
 const CREATE_DEDUP_CANDIDATES = 32;
 
 export function isValidMeetingUrl(raw: unknown): raw is string {
@@ -445,22 +443,11 @@ export function createTranscriberRouter(options: TranscriberRouterOptions): Rout
     }
   });
 
-  /**
-   * TC-3136: purge the upstream copy (and the capture provider's behind it) and prove it is gone. A purge
-   * that cannot be confirmed keeps the entry as "deleting" for the sweeper to retry; it is never dropped
-   * silently. Shared entries are list-only removals ("shared"); an own entry the provider does not attribute to
-   * this address is dropped from the list but its provider copy is NOT deleted ("not_ours").
-   */
-  async function removeEntry(address: string, id: string, shared: boolean): Promise<"gone" | "shared" | "not_ours" | "deleting"> {
-    const outcome = shared ? "shared" : await purgeMeeting(api, address, id, { delaysMs: options.purgeDelaysMs, sleep: options.purgeSleep });
-    if (outcome === "failed") {
-      await index.markPurging(address, id);
-      options.purger?.track(address);
-      return "deleting";
-    }
-    await index.remove(address, id);
-    return outcome;
-  }
+  // TC-3136 / TC-4416: the removal itself lives in services/recordings-erase, which the account erase also calls.
+  const eraser = createRecordingsEraser({
+    api, index, purger: options.purger, purgeDelaysMs: options.purgeDelaysMs, purgeSleep: options.purgeSleep, privateCloud: options.privateCloud,
+  });
+  const removeEntry = eraser.removeEntry;
 
   router.delete("/:id", async (req, res) => {
     const own = await owned(req, res);
@@ -500,41 +487,14 @@ export function createTranscriberRouter(options: TranscriberRouterOptions): Rout
   router.delete("/", async (req, res) => {
     const address = addressOf(req, res);
     if (address === null) return;
-    let entries: TranscriberIndexEntries;
+    let result: RemoveAllResult;
     try {
-      await resolvePendingCreates(address, api, index);
-      entries = await index.entries(address);
-    } catch (error) {
-      console.warn(`[transcriber] index read failed err=${redactedErrorMessage(error)}`);
+      result = await eraser.removeAll(address);
+    } catch {
       res.status(503).json({ error: "transcriber_unavailable" });
       return;
     }
-    const ids = [...entries.ids];
-    let removed = 0;
-    let deleting = 0;
-    let listOnly = 0;
-    let notDeleted = 0;
-    let failed = 0;
-    let cursor = 0;
-    async function worker(): Promise<void> {
-      while (cursor < ids.length) {
-        const id = ids[cursor++]!;
-        try {
-          const result = await removeEntry(address!, id, Object.hasOwn(entries.shared, id));
-          if (result === "deleting") deleting++;
-          else {
-            removed++;
-            if (result === "shared") listOnly++;
-            if (result === "not_ours") notDeleted++;
-          }
-        } catch (error) {
-          failed++;
-          console.warn(`[transcriber] index write failed err=${redactedErrorMessage(error)}`);
-        }
-      }
-    }
-    await Promise.all(Array.from({ length: Math.min(BULK_DELETE_CONCURRENCY, ids.length) }, worker));
-    const privateCloud = await purgePrivateCloud(options.privateCloud, address);
+    const { removed, deleting, listOnly, notDeleted, failed, privateCloud } = result;
     if (failed > 0 || privateCloud.failed) {
       res.status(503).json({ error: "transcriber_unavailable", removed, deleting, listOnly, notDeleted, failed, privateCloudFailed: privateCloud.failed });
       return;
@@ -543,20 +503,6 @@ export function createTranscriberRouter(options: TranscriberRouterOptions): Rout
   });
 
   return router;
-}
-
-/**
- * `privateCloudDeleted` is the number of jobs deleted and read back gone, or `null` when the private cloud
- * service is not used at all, which the step must never read as "checked, none".
- */
-async function purgePrivateCloud(purger: PrivateCloudPurger | undefined, address: string): Promise<{ deleted: number | null; failed: boolean }> {
-  if (!purger) return { deleted: null, failed: false };
-  try {
-    return { deleted: await purger.purge(address), failed: false };
-  } catch (error) {
-    console.warn(`[transcriber] private_cloud_purge_failed reason=${error instanceof PrivateCloudPurgeError ? error.reason : error instanceof Error ? error.name : "unknown"}`);
-    return { deleted: null, failed: true };
-  }
 }
 
 /**

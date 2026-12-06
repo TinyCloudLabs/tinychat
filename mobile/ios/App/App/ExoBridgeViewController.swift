@@ -29,10 +29,41 @@ final class MainFrameBridgeMessages: NSObject, WKScriptMessageHandler {
 }
 
 /// Registers Exo's app-local plugins with the Capacitor bridge.
-/// SceneDelegate makes this the window's root (Main.storyboard names it too).
+/// SceneDelegate makes this the window's root.
 class ExoBridgeViewController: CAPBridgeViewController {
     private var webViewRecovery: WebViewRecovery?
     private var statusBarTapObserver: NSObjectProtocol?
+
+    private var bridgeConfigurationSource = ""
+
+    override func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
+        let cookiesEnabled = instanceConfiguration.getPluginConfig("CapacitorCookies").getBoolean("enabled", false)
+        let httpEnabled = instanceConfiguration.getPluginConfig("CapacitorHttp").getBoolean("enabled", false)
+        // Capacitor asks for these two flags via synchronous JS dialogs at document start. Give its bridge the
+        // same configuration before the document needs to round trip through WebKit's UI process.
+        bridgeConfigurationSource = """
+            (() => {
+              const prompt = window.prompt;
+              const configuredPrompt = function (message, ...args) {
+                if (message === '{"type":"CapacitorCookies.isEnabled"}') return "\(cookiesEnabled)";
+                if (message === '{"type":"CapacitorHttp"}') return "\(httpEnabled)";
+                return prompt.call(this, message, ...args);
+              };
+              window.prompt = configuredPrompt;
+              setTimeout(() => {
+                if (window.prompt === configuredPrompt) window.prompt = prompt;
+              }, 0);
+            })();
+            """
+        return super.webViewConfiguration(for: instanceConfiguration)
+    }
+
+    override func webView(with frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
+        // The bridge adds its own document-start scripts after constructing the WebView.
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: bridgeConfigurationSource, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        return super.webView(with: frame, configuration: configuration)
+    }
 
     deinit {
         if let statusBarTapObserver { NotificationCenter.default.removeObserver(statusBarTapObserver) }
@@ -113,7 +144,7 @@ class ExoBridgeViewController: CAPBridgeViewController {
         const probe = {
           href: location.href,
           platform: cap && cap.getPlatform ? cap.getPlatform() : null,
-          mounted: !!root && root.childElementCount > 0,
+          mounted: !!root && root.childElementCount > 0 && !root.querySelector(":scope > .boot-status"),
           voiceNotesHeader: headers.some((h) => h.name === "VoiceNotes"),
           voiceNotesAvailable: !!(cap && cap.isPluginAvailable && cap.isPluginAvailable("VoiceNotes")),
           healthHeader: headers.some((h) => h.name === "Health"),
@@ -215,7 +246,7 @@ class ExoBridgeViewController: CAPBridgeViewController {
     }
 
     @objc private func runSmokeProbe() {
-        guard let webView = webView, smokeProbeTimer != nil, !smokeProbeInFlight else { return }
+        guard let webView = webView, !webView.isLoading, smokeProbeTimer != nil, !smokeProbeInFlight else { return }
         smokeProbeInFlight = true
         webView.callAsyncJavaScript(Self.smokeProbeScript, arguments: [:], in: nil, in: .page) { [weak self] result in
             guard let self = self, self.smokeProbeTimer != nil else { return }

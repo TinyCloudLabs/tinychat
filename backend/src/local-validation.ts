@@ -5,11 +5,18 @@ export function localValidationFromEnv(env: NodeJS.ProcessEnv): boolean {
   if (env.NODE_ENV !== "development") {
     throw new Error("Local validation requires NODE_ENV=development");
   }
-  for (const key of ["FRONTEND_URL", "ELIZA_SERVICE_URL"] as const) {
+  for (const key of ["FRONTEND_URL"] as const) {
     const url = new URL(env[key] ?? "");
     if (!["http:", "https:"].includes(url.protocol) ||
         !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password) {
       throw new Error(`Local validation requires loopback ${key}`);
+    }
+  }
+  if (env.MCP_CHAT_URL) {
+    const url = new URL(env.MCP_CHAT_URL);
+    if (!["http:", "https:"].includes(url.protocol) ||
+        !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password) {
+      throw new Error("Local validation requires loopback MCP_CHAT_URL");
     }
   }
   for (const key of [
@@ -27,7 +34,7 @@ export function localValidationFromEnv(env: NodeJS.ProcessEnv): boolean {
   return true;
 }
 
-/** Local tests use only auth/chat and the existing Eliza session courier. */
+/** Local tests use only auth/chat and the MCP session courier. */
 export const localValidationGuard: RequestHandler = (req, res, next) => {
   if (/^\/api\/(delegations|connectors|transcriber)(\/|$)/i.test(req.path) ||
       (req.method !== "GET" && /^\/api\/billing(\/|$)/i.test(req.path))) {

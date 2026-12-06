@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { PageHeader } from "@/shell/PageHeader";
 import { LOCAL_AUDIO_FILTER } from "@/shell/routes";
 import { LibraryListView, type LibraryListViewProps } from "./LibraryListView";
+import { preloadSavedNote } from "./savedNote/LazySavedNote";
 import type { Library } from "./useLibrary";
 import type { NotePipeline } from "@/lib/voiceNotes/notePipeline";
 import type { NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
@@ -75,6 +76,8 @@ function RefreshButton(props: { onClick: () => void; busy: boolean }) {
 export function LibraryScreen(props: {
   library: Library;
   meetingsSlot?: ReactNode;
+  /** The Library is visible, including beside a note on a wide screen. */
+  visible?: boolean;
   /** A screen of its own (compact), with Back. */
   pushed: boolean;
   onBack: () => void;
@@ -90,7 +93,8 @@ export function LibraryScreen(props: {
   /** Reads the local-audio filter's recordings (tests). */
   countLocalWork?: () => Promise<LocalRecordingWork>;
 }) {
-  const { library } = props;
+  const { library, visible = true } = props;
+  useEffect(() => { if (visible) preloadSavedNote(); }, [visible]);
   const only = useLocalAudioFilter(library.all, props.countLocalWork ?? countLocalOnlyRecordingWork);
   const shared = useReceivedShares();
   const refresh = <div className="flex flex-wrap items-center gap-1">{props.activityControl}<RefreshButton onClick={library.refresh} busy={library.listing} /></div>;

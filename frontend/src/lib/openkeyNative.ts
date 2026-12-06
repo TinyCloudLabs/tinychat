@@ -24,10 +24,14 @@ import type {
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { authErrorMessage, UserFacingError } from "./authErrors";
 import { ACCOUNT_SETUP_MESSAGE, checkAccountSetup, isAccountSetupRequired } from "./accountSetup";
-import { nativeRenewAt, renewalLeadMs, terminalRenewalError, nativeCode } from "./openkeyNativeRenewal";
+import { nativeMinimumRenewAt, terminalRenewalError, nativeCode, nativeGrantExpiryMs } from "./openkeyNativeRenewal";
 import { withAbortTimeout } from "./abortTimeout";
 import { durableKeyReady, writeDurableKey } from "./durableKeys";
 import { manifestCarriesBundle, sameTinyCloudNode } from "@tinyboilerplate/core";
+import {
+  bindNativeProjectionStore, createNativeProjectionStore, nativeReplicaPlugin, wipeNativeReplicaOnSignOut,
+  type TinyCloudReplicaStorePlugin,
+} from "./replication/nativeReplicaStore";
 import APP_MANIFEST from "../../../manifest.json";
 
 // ── Gate ──────────────────────────────────────────────────────────────
@@ -65,7 +69,7 @@ const localActivationMarker: NativeActivationMarker = {
       if (value === null) localStorage.removeItem(NATIVE_ACTIVATED_KEY);
       else localStorage.setItem(NATIVE_ACTIVATED_KEY, value);
     } catch {
-      // Unmarked only costs the next restore an awaited activation.
+      // The next restore tries activation in the background.
     }
   },
 };
@@ -114,6 +118,7 @@ export function onNativeSessionChange(listener: (active: boolean, restored: bool
 /** `restored`: the session was restored at launch rather than signed in just now (the app lock tells them apart). */
 export function setNativeSessionActive(active: boolean, restored = false): void {
   nativeSessionActive = active;
+  if (!active) localActivationMarker.write(null);
   try {
     writeDurableKey(NATIVE_SESSION_KIND_KEY, active ? "native" : null, localStorage);
   } catch {
@@ -246,7 +251,9 @@ class NativeSpaceUnavailableError extends Error {
 }
 
 class NativeHandoffRetryError extends Error {
-  readonly code = "HANDOFF_RETRY";
+  constructor(message: string, readonly code = "HANDOFF_RETRY") {
+    super(message);
+  }
 }
 
 function nativeErrorCode(error: unknown): string | null {
@@ -412,6 +419,7 @@ export interface NativeSignInDeps {
   activationMarker?: NativeActivationMarker;
   /** Makes the first request for a new sign-in and throws if the SDK refuses the owner. Production: `checkAccountSetup`. */
   checkAccount?: (tcw: TinyCloudWeb) => Promise<void>;
+  replicaPlugin?: () => TinyCloudReplicaStorePlugin | null;
 }
 
 export interface NativeActivationMarker {
@@ -449,7 +457,9 @@ function nativeIssuer(openKeyHost: string): string {
   return `${deriveOAuthHost(openKeyHost)}/api/auth`;
 }
 
+const METADATA_TTL_MS = 5 * 60_000;
 let defaultOpenKeyNative: OpenKeyNative | null = null;
+const manifests = new Map<string, { expiresAt: number; pending: Promise<Manifest> }>();
 
 /** Exported for tests only: the exact options a native sign-in hands to OpenKeyNative. */
 export function nativeClientOptions(
@@ -472,7 +482,23 @@ function nativeClient(
   options: Parameters<NativeSignInDeps["createOpenKeyNative"]>[0],
   create: NativeSignInDeps["createOpenKeyNative"],
 ): OpenKeyNative {
-  return defaultOpenKeyNative ??= create(options);
+  if (!defaultOpenKeyNative) {
+    let client = create(options);
+    let expiresAt = Date.now() + METADATA_TTL_MS;
+    // The SDK caches discovery per instance. Replacement instances retain its
+    // secure-storage coordinator for this client ID and issuer.
+    defaultOpenKeyNative = new Proxy(client, {
+      get(_target, key) {
+        if (Date.now() >= expiresAt) {
+          client = create(options);
+          expiresAt = Date.now() + METADATA_TTL_MS;
+        }
+        const value = Reflect.get(client, key, client);
+        return typeof value === "function" ? value.bind(client) : value;
+      },
+    });
+  }
+  return defaultOpenKeyNative;
 }
 
 const NATIVE_FETCH_TIMEOUT_MS = 10_000;
@@ -492,10 +518,22 @@ function withNativeDeadline<T>(run: Promise<T>, ms = NATIVE_SIGN_OUT_DEADLINE_MS
 /** Tests only: isolate the module-level SDK client between mocked flows. */
 export function resetNativeOpenKeyClientForTests(): void {
   defaultOpenKeyNative = null;
+  manifests.clear();
 }
 
 /** Android Custom Tabs chrome, matching OpenKey's dark native page. iOS has nothing to style and ignores it. */
 export const NATIVE_BROWSER_THEME = { toolbarColor: "#09090B", colorScheme: "dark" } as const;
+
+function cachedManifest(url: string, load: (url: string) => Promise<Manifest>): Promise<Manifest> {
+  const cached = manifests.get(url);
+  if (cached && Date.now() < cached.expiresAt) return cached.pending;
+  const pending = load(url).catch((error: unknown) => {
+    if (manifests.get(url)?.pending === pending) manifests.delete(url);
+    throw error;
+  });
+  manifests.set(url, { expiresAt: Date.now() + METADATA_TTL_MS, pending });
+  return pending;
+}
 
 async function defaultDeps(): Promise<NativeSignInDeps> {
   const [{ OpenKeyNative }, { activateSessionWithHost }, client] = await Promise.all([
@@ -511,7 +549,8 @@ async function defaultDeps(): Promise<NativeSignInDeps> {
     }),
     requestNonce: (backendUrl, address) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => client.requestNonce(backendUrl, address, { signal })),
     loadManifest: client.loadAppManifest,
-    activateSession: activateSessionWithHost,
+    activateSession: (host, header) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS,
+      (signal) => activateSessionWithHost(host, header, signal)),
     restoreSession: client.restoreTinyCloudWebSession,
     checkAccount: checkAccountSetup,
     verifySession: (backendUrl, siwe, signature) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => client.verifySession(backendUrl, siwe, signature, { signal })),
@@ -548,7 +587,7 @@ export async function signInNative(
     // nonce is unbound; /verify binds it to the recovered address.
     const [siweNonce, manifest] = await Promise.all([
       d.requestNonce(config.backendUrl),
-      d.loadManifest(`${config.backendUrl}/api/manifest`),
+      cachedManifest(`${config.backendUrl}/api/manifest`, d.loadManifest),
     ]);
 
     const session = await openkey.signIn({
@@ -576,9 +615,11 @@ export async function signInNative(
   }
 }
 
+export type NativeActivation = (isCurrent: () => boolean) => Promise<void>;
+
 export type NativeBootOutcome =
   | { kind: "none" }
-  | { kind: "restored"; address: string; tcw: TinyCloudWeb; session: NativeSession; openkey: OpenKeyNative; verified?: NativeSignInResult["verified"]; renewAt?: number }
+  | { kind: "restored"; address: string; tcw: TinyCloudWeb; session: NativeSession; openkey: OpenKeyNative; verified?: NativeSignInResult["verified"]; renewAt?: number; activate?: NativeActivation }
   | { kind: "unavailable" }
   | { kind: "failed" }
   | { kind: "storage" }
@@ -589,8 +630,9 @@ export type NativeBootOutcome =
 /** Restore before the backend JWT gate: a live native grant can mint a new JWT. */
 export async function restoreNativeAtBoot(
   config: NativeSignInConfig,
-  backendJwtValid: boolean,
+  backendJwtValid: boolean | ((address: string) => boolean),
   deps?: NativeSignInDeps,
+  unlock?: () => Promise<boolean>,
 ): Promise<NativeBootOutcome> {
   let openkey: OpenKeyNative | null = null;
   try {
@@ -601,6 +643,7 @@ export async function restoreNativeAtBoot(
     if (signOutPending) {
       try {
         await withNativeDeadline(openkey.signOut());
+        if (!(await wipeNativeReplicaOnSignOut(null)).ok) return { kind: "signOutPending" };
         if (!setNativeSignOutPending(false)) return { kind: "signOutPending" };
         return { kind: "none" };
       } catch {
@@ -609,51 +652,43 @@ export async function restoreNativeAtBoot(
     }
     let session = await openkey.current();
     if (!session) return { kind: "none" };
+    if (unlock && !await unlock()) return { kind: "signOutPending" };
     if (!nativeGrantCoversCurrentManifest(session)) {
-      // As on web, never discard a usable grant for a manifest the backend has
-      // not deployed, or while its manifest is unreachable. Retry next boot.
-      const served = await d.loadManifest(`${config.backendUrl}/api/manifest`).catch(() => null);
+      // Preserve the re-consent check for grants that lack this build's capabilities.
+      const served = await cachedManifest(`${config.backendUrl}/api/manifest`, d.loadManifest).catch(() => null);
       if (manifestCarriesBundle(served)) {
         const client = openkey;
         return { kind: "upgrade", revoke: () => withNativeDeadline(client.signOut()) };
       }
     }
+    let verified: NativeSignInResult["verified"] | undefined;
     let renewed = false;
-    let renewAt: number | undefined;
-    const expiresAt = new Date(session.delegation.expiresAt).getTime();
-    const issuedAt = session.delegation.issuedAt ? new Date(session.delegation.issuedAt).getTime() : NaN;
-    const minimumAt = Number.isFinite(issuedAt)
-      ? issuedAt + Math.min(60_000, renewalLeadMs(session.delegation)) : 0;
-    const wantsRenewal = !backendJwtValid || Date.now() >= nativeRenewAt(session);
-    if (wantsRenewal && Date.now() < minimumAt && Date.now() < expiresAt) {
-      // OpenKey rejects renewal inside its minimum interval. Restore the live
-      // delegation now and let the scheduler refresh the JWT at the first legal time.
-      renewAt = minimumAt;
-    } else if (wantsRenewal) {
+    const grantExpiresAt = nativeGrantExpiryMs(session);
+    if (!Number.isFinite(grantExpiresAt)) return { kind: "failed" };
+    if (Date.now() >= grantExpiresAt) {
+      // An expired delegation cannot authorize an SDK restore or a cached first paint.
       let siweNonce: string | undefined;
       try { siweNonce = await d.requestNonce(config.backendUrl, session.delegation.address); }
       catch { /* A nonce fetch outage does not prevent delegation renewal. */ }
-      try {
-        session = await openkey.renew(siweNonce ? { siweNonce } : {});
-        renewed = true;
-      } catch (error) {
-        if (Date.now() >= expiresAt || nativeCode(error) !== "RENEWAL_TOO_SOON") throw error;
-        const retryAfterSeconds = (error as { retryAfterSeconds?: unknown }).retryAfterSeconds;
-        renewAt = Date.now() + (typeof retryAfterSeconds === "number" ? retryAfterSeconds * 1000 : 15_000);
-      }
+      session = await openkey.renew(siweNonce ? { siweNonce } : {});
+      renewed = true;
     }
     const installed = await installNativeSession(openkey, session, config, d, undefined, !renewed, true);
-    let verified: NativeSignInResult["verified"] | undefined;
     if (renewed) {
       try {
         verified = await d.verifySession(config.backendUrl, session.delegation.siwe!, session.delegation.signature!);
+        if (verified.address.toLowerCase() !== installed.address.toLowerCase()) {
+          throw new Error("Backend verified a different OpenKey account");
+        }
       } catch (error) {
         installed.tcw.cleanup();
         logNativeOpenKeyError("backend verification", error);
         return { kind: isNetworkRestoreError(error) ? "unavailable" : "failed" };
       }
     }
-    return { kind: "restored", address: installed.address, tcw: installed.tcw, session, openkey, verified, renewAt };
+    const hasJwt = verified || (typeof backendJwtValid === "function" ? backendJwtValid(installed.address) : backendJwtValid);
+    const renewAt = hasJwt ? undefined : Math.max(Date.now(), nativeMinimumRenewAt(session.delegation));
+    return { kind: "restored", ...installed, session, openkey, verified, renewAt };
   } catch (error) {
     logNativeOpenKeyError("boot restore", error);
     if (error instanceof Error && error.message.startsWith("Native sign-in is not configured")) return { kind: "configuration" };
@@ -698,16 +733,18 @@ async function handoffNativeSession(
 }
 
 /** Reuse the same SDK instance and E1 handoff for every live renewal. */
-export async function nativeRenewalServices(
+export function nativeRenewalServices(
   config: NativeSignInConfig,
   openkey: OpenKeyNative,
   deps?: NativeSignInDeps,
 ) {
-  const d = deps ?? await defaultDeps();
+  const services = () => deps ?? defaultDeps();
   return {
-    requestNonce: (address: string) => d.requestNonce(config.backendUrl, address),
-    verifySession: (siwe: string, signature: string) => d.verifySession(config.backendUrl, siwe, signature),
-    install: (session: NativeSession, tcw: TinyCloudWeb) => installNativeSession(openkey, session, config, d, tcw).then(() => undefined),
+    requestNonce: async (address: string) => (await services()).requestNonce(config.backendUrl, address),
+    verifySession: async (siwe: string, signature: string) => (await services()).verifySession(config.backendUrl, siwe, signature),
+    install: async (session: NativeSession, tcw: TinyCloudWeb, isCurrent?: () => boolean) => {
+      await installNativeSession(openkey, session, config, await services(), tcw, false, false, isCurrent);
+    },
   };
 }
 
@@ -720,7 +757,9 @@ export async function installNativeSession(
   liveTcw?: TinyCloudWeb,
   alreadyStored = false,
   restoringExisting = false,
-): Promise<{ address: string; tcw: TinyCloudWeb }> {
+  isCurrent: () => boolean = () => true,
+): Promise<{ address: string; tcw: TinyCloudWeb; activate?: NativeActivation }> {
+  if (!isCurrent()) throw new NativeHandoffRetryError("TinyCloud session install was cancelled");
   const { delegation, sessionKey } = session;
   const address = delegation.address;
   const chainId = delegation.chainId;
@@ -740,7 +779,8 @@ export async function installNativeSession(
 
   const storage = openkey.sessionStorageAdapter();
   const stored = alreadyStored ? await storage.load(address) : null;
-  if (!stored || stored.tinycloudSession?.delegationCid !== delegation.delegationCid) await storage.save(address, {
+  const matches = stored?.tinycloudSession?.delegationCid === delegation.delegationCid;
+  const record = matches ? stored : {
     address,
     chainId,
     sessionKey: JSON.stringify(sessionKey.privateJwk),
@@ -756,63 +796,64 @@ export async function installNativeSession(
     createdAt: new Date().toISOString(),
     version: "1",
     tinycloudHosts: [delegation.tinycloudHost],
-  });
+  } satisfies Parameters<typeof storage.save>[1];
+  if (!matches) await storage.save(address, record);
 
-  // Activation registers the delegation with the node; every later invocation is
-  // still authorized by the node against it. A boot restore of the delegation
-  // this device already saw the node accept re-sends it without waiting, so the
-  // cached app is not held behind a round trip that the node answers with
-  // `activated: []` (TC-2865). Only boot restores read or write the marker: the
-  // first launch after a sign-in or renewal waits once and marks; a failure
-  // clears it, so the next launch waits again and surfaces the error. Sign-in
-  // and live renewal always wait and leave web storage untouched.
+  // A marker records a successful activation for exactly this host and CID.
+  // The node continues to authorize every invocation against the delegation.
   const marker = d.activationMarker ?? localActivationMarker;
   const { delegationHeader, spaceId } = delegation;
   const activationKey = `${delegation.tinycloudHost} ${delegation.delegationCid}`;
-  const bootRestore = restoringExisting && !liveTcw;
-  const activate = async () => {
+  const activate: NativeActivation = async (active) => {
+    if (!active()) return;
     const activation = await d.activateSession(delegation.tinycloudHost, delegationHeader);
     if (!activation.success) {
-      throw new NativeHandoffRetryError(activation.error ?? "TinyCloud space activation failed");
+      const denied = activation.status === 401 || activation.status === 403;
+      throw new NativeHandoffRetryError(activation.error ?? "TinyCloud space activation failed", denied ? "ACCESS_DENIED" : undefined);
     }
-    // OpenKey may already have hosted the space during consent. In that case
-    // /delegate returns a successful reconciliation with activated: [].
     if (activation.skipped?.includes(spaceId)) {
       throw new NativeSpaceUnavailableError("TinyCloud could not host the delegated space");
     }
+    if (active()) marker.write(activationKey);
   };
-  if (bootRestore && stored?.tinycloudSession?.delegationCid === delegation.delegationCid && marker.read() === activationKey) {
-    void activate().catch((error: unknown) => {
-      marker.write(null);
-      logNativeOpenKeyError("background activation", error);
-    });
-  } else {
-    try {
-      await activate();
-    } catch (error) {
-      if (bootRestore) marker.write(null);
-      throw error;
-    }
-    if (bootRestore) marker.write(activationKey);
-  }
+  const deferActivation = restoringExisting && alreadyStored && !liveTcw;
+  if (!deferActivation) await activate(isCurrent);
 
   if (liveTcw) {
+    if (!isCurrent()) throw new NativeHandoffRetryError("TinyCloud live session swap was cancelled");
     const restored = await liveTcw.restoreSession(address);
     if (restored.status !== "restored") throw new NativeHandoffRetryError("TinyCloud live session swap failed");
     return { address, tcw: liveTcw };
   }
+  // The first SDK restore consumes the exact record inspected above. Any
+  // later live restore reads the secure store again, including after renewal.
+  let initialRecord: typeof record | null = record;
+  const restoreStorage = new Proxy(storage, {
+    get(target, key) {
+      if (key === "load") return async (requested: string) =>
+        initialRecord && requested.toLowerCase() === address.toLowerCase() ? initialRecord : target.load(requested);
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
   const restored = await d.restoreSession(address, {
     includeAccountRegistryPermissions: false,
     tinycloudHosts: [delegation.tinycloudHost, ...(config.tinycloudHosts ?? [config.tinycloudHost])].filter((host, index, hosts) => hosts.indexOf(host) === index),
     autoCreateSpace: false,
     uiPlatform: sdkUiPlatform(),
-    sessionStorage: storage,
+    sessionStorage: restoreStorage,
     provider: createNativeReadOnlyProvider(address, chainId),
-  });
+  }).finally(() => { initialRecord = null; });
   if (restored.status !== "restored" || !restored.tcw) {
     throw new NativeHandoffRetryError(restored.error?.message ?? "TinyCloud session restore failed");
   }
-  return { address, tcw: restored.tcw as TinyCloudWeb };
+  const tcw = restored.tcw as TinyCloudWeb;
+  const plugin = d.replicaPlugin ? d.replicaPlugin() : appPlatform() === "ios" ? nativeReplicaPlugin() : null;
+  if (plugin) {
+    const did = `did:pkh:eip155:${chainId}:${address.toLowerCase()}`;
+    bindNativeProjectionStore(tcw, createNativeProjectionStore(plugin, did, spaceId));
+  }
+  return { address, tcw, ...(deferActivation && (!matches || marker.read() !== activationKey) ? { activate } : {}) };
 }
 
 /** Sign the native OpenKey session out: revoke the delegation grant and drop the secure-store record. */

@@ -1,4 +1,5 @@
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../../lib/androidSessionStore";
 
 export interface CourierThreadSummary { id: string; peer: string; title: string; updatedAt: number }
 export interface CourierThreadView { id: string; peer: string; title: string; messages: Array<{ role: "peer" | "bot"; text: string; at: number }> }
@@ -45,4 +46,4 @@ export function createCourierThreadsApi(baseUrl: string, token: () => string | n
   };
 }
 const BACKEND = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
-export const courierThreadsApi = createCourierThreadsApi(BACKEND, () => new SessionStore("xyz.tinycloud.tinychat:session").getToken());
+export const courierThreadsApi = createCourierThreadsApi(BACKEND, () => getAppSessionStore().getToken());

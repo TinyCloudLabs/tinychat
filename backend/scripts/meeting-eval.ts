@@ -321,10 +321,32 @@ export async function runScenario(options: {
   try {
     const result = await orchestrateToolCalling({
       config: {
-        agentId: "synthetic-eval", entityIdFor: () => "synthetic-eval", elizaServiceUrl: fixtureBase, elizaServiceSecret: "synthetic",
+        agentId: "synthetic-eval", entityIdFor: () => "synthetic-eval",
         redpillApiKey: options.apiKey, redpillBaseUrl: options.baseUrl.replace(/\/$/, ""), defaultModel: () => options.model,
         isModelOffered: model => OFFERED_CHAT_MODELS.some(item => item.id === model), fetchImpl,
         ...(options.providerFetch ? { redpillFetch: fetchImpl } : {}),
+        mcpMeetings: {
+          handles: name => name === "web_search" || name.startsWith("tinycloud_"),
+          status: async () => ({ status: "active", transcriptStatus: "active", revision: "synthetic-eval" }),
+          run: async request => {
+            const response = await fetchImpl(`${fixtureBase}/tools/${encodeURIComponent(request.name)}`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                args: request.args,
+                entityId: request.owner,
+                ...(request.roomId ? { roomId: request.roomId } : {}),
+                ...(request.context ? { context: request.context } : {}),
+              }),
+              signal: request.signal,
+            });
+            let body: Record<string, unknown> = {};
+            try { body = (await response.json()) as Record<string, unknown>; } catch { body = {}; }
+            return { status: response.status, body };
+          },
+        },
+        mcpChatAccountAllowed: () => true,
+        mcpOwnerDidFor: address => `did:pkh:eip155:1:${address.toLowerCase()}`,
         streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: options.timeoutMs, drainGraceMs: 1000 },
         meetingContentRetrievalEnabled: !options.baseline, meetingContentModelAllowed: () => true,
         backendRevision: "synthetic-evaluation", meetingTrace: record => diagnostics.push(record),

@@ -75,6 +75,13 @@ export class KvTranscriptDeliveryStore {
     await this.lane.run(() => this.json.put(stateKey(address), state));
     this.remember(address, state);
   }
+  /** Account erase: deletes the address's delivery state and drops its cached copy, so a staged state cannot be written back. */
+  async remove(address: string): Promise<void> {
+    address = address.toLowerCase();
+    this.cache.delete(address);
+    await this.lane.run(() => this.json.remove(stateKey(address)));
+    this.cache.delete(address);
+  }
   async hasSchemaMissing(address: string): Promise<boolean> {
     const state = await this.read(address);
     return Object.values(state.retry).some((entry) => entry.code === "schema_missing");
@@ -200,6 +207,33 @@ export class TranscriptDeliveryWorker {
       this.accessCache.evict(verificationCacheKey(address, stale, this.options.backendDid, this.options.configuredHost));
       evictStoredGrantVerification(address, stale, this.options.backendDid, this.options.configuredHost);
     }
+  }
+
+  /**
+   * Account erase: drops everything the worker holds in memory for the address (its cached grant, its staged and queued state and
+   * its queued work), under the tenant coordinator, so an in-flight delivery finishes first and nothing is written back after the
+   * erase deletes the row.
+   */
+  async forget(address: string): Promise<void> {
+    address = address.toLowerCase();
+    await this.coordinator.run(address, async () => {
+      this.invalidateGrant(address);
+      this.dirty.delete(address);
+      for (const throttled of [this.lastUpstream, this.nextCheckAt]) {
+        for (const key of throttled.keys()) if (key.startsWith(`${address}:`)) throttled.delete(key);
+      }
+      for (let index = this.queue.length - 1; index >= 0; index--) {
+        const item = this.queue[index]!;
+        if (item.address !== address) continue;
+        this.queue.splice(index, 1);
+        this.queued.delete(`${item.address}:${item.id}`);
+      }
+    });
+  }
+
+  /** The delivery state this worker reads and writes, so an account erase evicts the same cache it deletes the row through. */
+  get deliveryStore(): KvTranscriptDeliveryStore {
+    return this.state;
   }
 
   start(): void {
@@ -340,8 +374,12 @@ export class TranscriptDeliveryWorker {
     for (const [address, state] of this.dirty) {
       try {
         await this.governor.take();
-        await this.state.write(address, state);
-        this.dirty.delete(address);
+        // Under the tenant coordinator, like `forget`: the write either lands ahead of the erase's delete or finds its state gone.
+        await this.coordinator.run(address, async () => {
+          if (this.dirty.get(address) !== state) return;
+          await this.state.write(address, state);
+          this.dirty.delete(address);
+        });
       } catch {
         console.warn("[transcript-delivery] op=state result=error");
       }

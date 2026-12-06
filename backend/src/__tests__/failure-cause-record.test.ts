@@ -6,7 +6,8 @@ import type { Server } from "node:http";
 import { join, resolve } from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { load as loadYaml } from "js-yaml";
-import { createAgentChatHandler, type AgentChatAccess, type AgentChatConfig } from "../routes/agent-chat.js";
+import { createAgentChatHandler, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 import { createChatRouter } from "../routes/chat.js";
 import { createRequestContextMiddleware, noteRequestRecord, recordMountTemplates, type RequestEvent } from "../request-context.js";
 
@@ -41,12 +42,13 @@ afterEach(() => {
   info.mockRestore(); error.mockRestore();
 });
 
-function agentConfig(fetchImpl: typeof fetch, over: Partial<AgentChatConfig> = {}): AgentChatConfig {
+function agentConfig(fetchImpl: typeof fetch, over: Partial<AgentChatConfig> = {}, mcpStatus?: () => Promise<{ status: "active" | "none" | "expired"; transcriptStatus?: "active" | "none" | "expired"; revision?: string }>): AgentChatConfig {
   return {
     agentId: "92361e74-91ed-43a2-9656-5cc37ff3a07a", entityIdFor: () => "8ed637c2-9747-4d8e-a36f-803e1c24bc10",
     streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 5000, drainGraceMs: 100 },
-    elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "local-test", redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
+    redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
     defaultModel: () => model, isModelOffered: value => value === model, fetchImpl, redpillFetch: fetchImpl,
+    ...mockMcpFromFetch(fetchImpl, mcpStatus ? { status: mcpStatus } : {}),
     streamRuntime: { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), log: () => {} },
     ...over,
   };
@@ -55,25 +57,7 @@ function agentConfig(fetchImpl: typeof fetch, over: Partial<AgentChatConfig> = {
 const toolCall = (name: string) => frame({ id: "c", choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", function: { name, arguments: "{}" } }] }, finish_reason: "tool_calls" }] });
 const usage = frame({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } });
 // Private access is not active, so the turn offers only web_search.
-const noPrivateAccess: AgentChatAccess = {
-  capture: () => ({ isCurrent: () => true, onInvalidate: () => () => {} }),
-  status: async () => ({ status: "none" }),
-};
-
-function taskConfig(code: string) {
-  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/capabilities")) return Response.json({ chatTasks: { version: 1, enabled: true, cancellation: true, providerProfile: "tinychat-redpill", models: [model] } });
-    if (!url.endsWith("/tasks")) throw new Error(`unexpected ${url}`);
-    const task = JSON.parse(String(init?.body));
-    return sse(
-      frame({ executionId: task.executionId, type: "accepted", seq: 1, version: 1, model, deadlineAt: task.deadlineAt }),
-      frame({ executionId: task.executionId, type: "final", seq: 2, model, outcome: "failed", code, promptTokens: 10, completionTokens: 2,
-        startedAttempts: 1, reportedAttempts: 1, finalizedAttempts: 1, usageCompleteness: "complete", answerIsProviderVerbatim: false }),
-    );
-  }) as typeof fetch;
-  return agentConfig(fetchImpl, { elizaTasksEnabled: true });
-}
+const noPrivateStatus = async () => ({ status: "none" as const });
 
 /** Serves one request on an app built by `mount` and resolves with its request record. */
 async function served(mount: (app: express.Express) => void, path: string, init?: RequestInit): Promise<RequestEvent> {
@@ -106,7 +90,7 @@ const recordOf = (path: "/api/agent/chat" | "/api/chat", config?: AgentChatConfi
 
 describe("request record failure_cause", () => {
   test("a tool the model was not offered is the model's", async () => {
-    const record = await recordOf("/api/agent/chat", agentConfig(async () => sse(toolCall("tinycloud_find_meetings"), usage, "data: [DONE]\n\n"), { access: noPrivateAccess }));
+    const record = await recordOf("/api/agent/chat", agentConfig(async () => sse(toolCall("tinycloud_find_meetings"), usage, "data: [DONE]\n\n"), {}, noPrivateStatus));
     expect(record).toMatchObject({ stream: "error", code: "routing_mismatch", failure_cause: "model" });
   });
 
@@ -128,11 +112,6 @@ describe("request record failure_cause", () => {
     const record = await recordOf("/api/agent/chat", agentConfig(async () => sse(frame({ id: "c", choices: [{ delta: { content: "Hi" }, finish_reason: "stop" }] }), usage, "data: [DONE]\n\n")));
     expect(record.stream).toBe("done");
     expect(record).not.toHaveProperty("failure_cause");
-  });
-
-  test("Eliza /tasks: tool_attempt_limit is the model's, agent_failed is ours", async () => {
-    expect(await recordOf("/api/agent/chat", taskConfig("tool_attempt_limit"))).toMatchObject({ stream: "error", code: "agent_failed", failure_cause: "model" });
-    expect(await recordOf("/api/agent/chat", taskConfig("agent_failed"))).toMatchObject({ stream: "error", code: "agent_failed", failure_cause: "ours" });
   });
 
   test("an /api/chat upstream that breaks mid-stream is ours", async () => {

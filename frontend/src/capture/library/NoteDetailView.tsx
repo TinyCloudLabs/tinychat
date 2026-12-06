@@ -109,6 +109,7 @@ export interface NoteDetailViewProps {
   /** A voice note opens as its editable note (a page, or a sheet on a phone) instead of this view. */
   savedNote?: { tcw: TinyCloudWeb; layout: "page" | "sheet"; store?: SavedNoteStore };
   activityControl?: ReactNode;
+  shareControl?: ReactNode;
   /** Combine two captures of one meeting (TC-1152): the entry on a meeting, the actions on a combined one. */
   combine?: CombineDetail;
   onDeleteGranola?: () => void;
@@ -745,6 +746,7 @@ function NoteDetailViewContent(props: NoteDetailViewProps) {
         // The saved note's own header is not this view's: the calendar event sits over the Transcript.
         transcript={<><CalendarLinkChip calendarLink={props.calendarLink} /><Transcript {...props} item={item} /></>}
         activityControl={props.activityControl}
+        shareControl={props.shareControl}
         footer={item.onPhone ? undefined : <HowThisGotHere source={item.source} read={metadata} onRetry={props.onRetry} />}
       />
     );
@@ -754,7 +756,7 @@ function NoteDetailViewContent(props: NoteDetailViewProps) {
   const meta = metadata?.status === "ok" ? metadata.metadata : null;
   const audioKept = (meta?.audio as { stored?: unknown } | undefined)?.stored === true;
   return (
-    <Frame title={title} pushed={props.pushed} onBack={props.onBack} activityControl={props.activityControl}>
+    <Frame title={title} pushed={props.pushed} onBack={props.onBack} activityControl={props.shareControl ? <>{props.activityControl}{props.shareControl}</> : props.activityControl}>
       <header className="flex flex-col gap-1" data-testid="note-detail" data-note-id={item.id}>
         <NoteHeaderTitle item={item} title={title} pushed={props.pushed} meta={props.shared ? <><RowBadge>Shared</RowBadge> {noteMeta(item)}</> : noteMeta(item)} />
         <CalendarLinkChip calendarLink={props.calendarLink} />

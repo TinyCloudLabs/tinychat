@@ -1,7 +1,15 @@
 import type { NextFunction, Request, Response } from "express";
-import { verifySession } from "@tinyboilerplate/server";
+import { verifySessionClaims } from "@tinyboilerplate/server";
 
-export function createAuthMiddleware(privateKey: string) {
+export interface AuthMiddlewareOptions {
+  /**
+   * TC-4416: refuses a session whose address was erased after the session was issued. `issuedAt` is the token's `iat` in Unix
+   * seconds, or undefined when it carries none. Answered from memory: no storage read per request.
+   */
+  erased?: { sessionRefused(address: string, issuedAt: number | undefined): boolean };
+}
+
+export function createAuthMiddleware(privateKey: string, options: AuthMiddlewareOptions = {}) {
   return async (req: Request, res: Response, next: NextFunction) => {
     const authHeader = req.headers.authorization;
     const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
@@ -13,7 +21,8 @@ export function createAuthMiddleware(privateKey: string) {
     }
 
     try {
-      const { address, renewal } = await verifySession(token, privateKey);
+      const { address, renewal, issuedAt } = await verifySessionClaims(token, privateKey);
+      if (options.erased?.sessionRefused(address, issuedAt)) throw new Error("session_erased");
       req.user = renewal ? { address, renewal } : { address };
       next();
     } catch {

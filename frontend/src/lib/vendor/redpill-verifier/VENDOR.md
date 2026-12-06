@@ -26,8 +26,8 @@ compute no verdict.
 
 `BACKEND_ORIGIN` and the auth (`Authorization: Bearer <session>`) + CSRF
 (`X-Requested-With: XMLHttpRequest`) headers are sourced from the same backend
-origin and session-storage contract used by `frontend/src/lib/chatApi.ts`
-(`import.meta.env.VITE_BACKEND_URL` plus the app session token) — no hardcoded
+origin used by `frontend/src/lib/chatApi.ts` and the app session store
+(`import.meta.env.VITE_BACKEND_URL` plus `getAppSessionStore()` from `@/lib/androidSessionStore`) — no hardcoded
 literal and no heavy TinyCloud SDK import inside the vendored browser helpers.
 
 1. **`verify.ts` → `fetchSignature`** — URL changed from

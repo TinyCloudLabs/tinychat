@@ -347,13 +347,113 @@ export interface VoiceNotesPlugin {
   addListener(event: "inputs", listener: (event: { inputs: AudioInput[]; selectedId: string | null; activeId: string | null }) => void): Promise<PluginListenerHandle>;
 }
 
-// `let`, so the browser harnesses can swap in a fake (below): every caller
-// imports this binding, and an ES module binding is live.
-export let VoiceNotes = registerPlugin<VoiceNotesPlugin>("VoiceNotes");
+const inventoryMutations = new Set<PropertyKey>([
+  "start", "stop", "awaitAudioReady", "discard", "deleteAudio", "evictCachedAudio",
+  "setNoteOptions", "setCaptureDefaults", "setAccountState", "retryRecovery", "discardFailedRecording",
+  "beginRemoteOp", "recordRemoteResult", "claim", "updateLedger", "putTranscript",
+]);
+const inventoryEvents = ["committed", "recovered", "autoStopped", "captureFinalized"] as const;
+const inventoryEventSet = new Set<string>(inventoryEvents);
+const inventoryListeners = new Set<() => void>();
+let inventoryRead: ReturnType<VoiceNotesPlugin["listPending"]> | undefined;
+const observedInventoryEvents = new Map<string, number>();
+const nativeInventoryListeners = new Map<string, Promise<PluginListenerHandle>>();
+
+export function invalidateRecordingInventory() {
+  inventoryRead = undefined;
+  for (const listener of inventoryListeners) listener();
+}
+
+function clearNativeInventoryListeners() {
+  for (const listener of nativeInventoryListeners.values()) {
+    void listener.then((handle) => handle?.remove()).catch(() => {});
+  }
+  nativeInventoryListeners.clear();
+  observedInventoryEvents.clear();
+}
+
+const wrappedEngines = new WeakSet<VoiceNotesPlugin>();
+const rawEngines = new WeakMap<VoiceNotesPlugin, VoiceNotesPlugin>();
+function inventoryAware(plugin: VoiceNotesPlugin): VoiceNotesPlugin {
+  if (wrappedEngines.has(plugin)) return plugin;
+  const wrapped = new Proxy(plugin, {
+    get(target, key) {
+      const method = Reflect.get(target, key, target);
+      if (typeof method !== "function") return method;
+      if (key === "addListener") {
+        return (eventName: unknown, callback: unknown, ...rest: unknown[]) => {
+          if (typeof eventName !== "string" || !inventoryEventSet.has(eventName) || typeof callback !== "function") {
+            return Reflect.apply(method, target, [eventName, callback, ...rest]);
+          }
+          observedInventoryEvents.set(eventName, (observedInventoryEvents.get(eventName) ?? 0) + 1);
+          const fallback = nativeInventoryListeners.get(eventName);
+          if (fallback) {
+            nativeInventoryListeners.delete(eventName);
+            void fallback.then((handle) => handle?.remove()).catch(() => {});
+          }
+          const wrappedCallback = (...args: unknown[]) => {
+            invalidateRecordingInventory();
+            return (callback as (...a: unknown[]) => unknown)(...args);
+          };
+          const handlePromise = Promise.resolve(Reflect.apply(method, target, [eventName, wrappedCallback, ...rest]) as Promise<PluginListenerHandle>);
+          return handlePromise.then((handle) => ({
+            remove: async () => {
+              const next = (observedInventoryEvents.get(eventName) ?? 1) - 1;
+              if (next <= 0) observedInventoryEvents.delete(eventName);
+              else observedInventoryEvents.set(eventName, next);
+              await handle?.remove();
+            },
+          }));
+        };
+      }
+      if (!inventoryMutations.has(key)) return method.bind(target);
+      return async (...args: unknown[]) => {
+        try { return await Reflect.apply(method, target, args); }
+        finally { invalidateRecordingInventory(); }
+      };
+    },
+  });
+  wrappedEngines.add(wrapped);
+  rawEngines.set(wrapped, plugin);
+  return wrapped;
+}
+
+// The Library uses a shared inventory for display. Operations that need a just-read ledger
+// (playback, saving and recovery) still call the native listPending method directly.
+export async function readRecordingInventory(): ReturnType<VoiceNotesPlugin["listPending"]> {
+  const plugin = VoiceNotes;
+  const raw = rawEngines.get(plugin) ?? plugin;
+  for (const eventName of inventoryEvents) {
+    if ((observedInventoryEvents.get(eventName) ?? 0) > 0 || nativeInventoryListeners.has(eventName)) continue;
+    const handle = Promise.resolve().then(() => raw.addListener(eventName as "committed", invalidateRecordingInventory));
+    void handle.catch(() => {});
+    nativeInventoryListeners.set(eventName, handle);
+  }
+  const read = inventoryRead ??= Promise.resolve().then(() => plugin.listPending());
+  try {
+    const inventory = await read;
+    if (plugin !== VoiceNotes) throw new DOMException("Recording engine changed", "AbortError");
+    return read === inventoryRead ? inventory : readRecordingInventory();
+  } catch (error) {
+    if (read === inventoryRead) inventoryRead = undefined;
+    throw error;
+  }
+}
+
+export function subscribeRecordingInventory(listener: () => void): () => void {
+  inventoryListeners.add(listener);
+  return () => { inventoryListeners.delete(listener); };
+}
+
+// Harnesses can swap the engine. Every caller imports this live binding.
+const nativeVoiceNotes = inventoryAware(registerPlugin<VoiceNotesPlugin>("VoiceNotes"));
+export let VoiceNotes = nativeVoiceNotes;
 
 /** Boot only (captureEngine.installCaptureEngine): every caller of `VoiceNotes` now talks to `plugin`. */
 export function installVoiceNotesEngine(plugin: VoiceNotesPlugin): void {
   VoiceNotes = plugin;
+  clearNativeInventoryListeners();
+  invalidateRecordingInventory();
 }
 
 let availableForTests: boolean | null = null;
@@ -368,9 +468,9 @@ export function nativeVoiceNotesAvailable(): boolean {
  * and `nativeVoiceNotesAvailable()` answers `available` (null: ask Capacitor
  * again, to undo a swap). No call site changes.
  */
-export function __setVoiceNotesForTests(plugin: VoiceNotesPlugin, options: { available: boolean | null }): void {
-  VoiceNotes = plugin;
+export function __setVoiceNotesForTests(plugin: VoiceNotesPlugin | null, options: { available: boolean | null }): void {
   availableForTests = options.available;
+  installVoiceNotesEngine(plugin ? inventoryAware(plugin) : nativeVoiceNotes);
 }
 
 export function nativePlatform(): string {

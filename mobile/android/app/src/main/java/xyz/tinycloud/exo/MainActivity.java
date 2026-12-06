@@ -22,6 +22,7 @@ import xyz.tinycloud.exo.capture.core.LaunchSource;
 import xyz.tinycloud.exo.health.HealthPlugin;
 import xyz.tinycloud.exo.location.LocationPlugin;
 import xyz.tinycloud.exo.replica.ReplicaStorePlugin;
+import xyz.tinycloud.exo.session.SecureSessionPlugin;
 import xyz.tinycloud.exo.stt.OnDeviceSttPlugin;
 
 public class MainActivity extends BridgeActivity implements CaptureEngine.Listener {
@@ -56,6 +57,8 @@ public class MainActivity extends BridgeActivity implements CaptureEngine.Listen
         registerPlugin(LocationPlugin.class);
         // TC-2862 native replica storage (flagged off in the web app until the SDK adapter lands).
         registerPlugin(ReplicaStorePlugin.class);
+        // TC-4554 Android Keystore-sealed backend session bearer storage.
+        registerPlugin(SecureSessionPlugin.class);
         commands = new LaunchCommandStore(this);
         if (savedInstanceState != null) consumedCommandId = savedInstanceState.getString("consumedCommandId");
         consumeIntent(getIntent());
