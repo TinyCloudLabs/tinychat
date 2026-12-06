@@ -39,11 +39,11 @@ pub fn child_media_capture_decision(_capture_type: isize) -> isize {
 static CHILD_WEBVIEWS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// Number of requests the guard has denied since launch (read by the CI self-test).
-#[cfg(any(debug_assertions, feature = "ipc-selftest"))]
+#[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
 #[cfg_attr(not(feature = "transcription"), allow(dead_code))]
 static DENIED_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(any(debug_assertions, feature = "ipc-selftest"))]
+#[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
 #[cfg_attr(not(feature = "transcription"), allow(dead_code))]
 pub fn denied_requests() -> usize {
     DENIED_REQUESTS.load(std::sync::atomic::Ordering::SeqCst)
@@ -166,7 +166,7 @@ mod macos {
         decision_handler: &Block<dyn Fn(isize)>,
     ) {
         if let Some(decision) = decision_for(webview as usize, capture_type) {
-            #[cfg(any(debug_assertions, feature = "ipc-selftest"))]
+            #[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
             super::DENIED_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             decision_handler.call((decision,));
             return;
