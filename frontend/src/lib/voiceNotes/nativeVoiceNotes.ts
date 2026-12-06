@@ -451,7 +451,7 @@ export let VoiceNotes = nativeVoiceNotes;
 
 /** Boot only (captureEngine.installCaptureEngine): every caller of `VoiceNotes` now talks to `plugin`. */
 export function installVoiceNotesEngine(plugin: VoiceNotesPlugin): void {
-  VoiceNotes = inventoryAware(plugin);
+  VoiceNotes = plugin;
   clearNativeInventoryListeners();
   invalidateRecordingInventory();
 }
