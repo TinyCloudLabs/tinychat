@@ -101,8 +101,15 @@ export interface RenewalVerifyDependencies {
   spendBudget?: (address: string) => Promise<boolean>;
   /** Unix seconds. */
   now?: () => number;
-  /** TC-4416: the account erase's tombstones. A grant signed at or prior to its address's erase gets no renewal. */
+  /**
+   * TC-4416: the account erase's tombstones. A grant signed at or prior to its address's erase gets no renewal.
+   */
   erased?: { deletedAt(address: string): number | null; erasedSince(address: string, atMs: number): boolean };
+  /**
+   * TC-4416: refuse a lease longer than `RENEWAL_LEASE_MAX_SECONDS` (`lease_too_long`). Given only with the account erase switch on:
+   * absent, a renewal is judged as it was without the erase.
+   */
+  leaseCap?: boolean;
 }
 
 const NODE_TIMEOUT_MS = 5_000;
@@ -289,8 +296,8 @@ export async function verifyRenewal(input: RenewalVerifyInput, deps: RenewalVeri
   if (!isOnlyCapability(lease.attenuation, `urn:cid:${delegationCid}`, RENEW) || lease.proofs.length !== 0) return refuse("lease_wrong_scope");
   const leaseExpiresAt = Math.floor(Date.parse(lease.expiresAt ?? "") / 1000);
   if (!Number.isSafeInteger(leaseExpiresAt) || leaseExpiresAt <= now) return refuse("lease_expired");
-  // A lease that runs longer than the sign-in asks for would outlive the account erase's tombstone (see `renewal-limits.ts`).
-  if (!renewalLeaseWithinMax(Date.parse(lease.issuedAt), leaseExpiresAt)) return refuse("lease_too_long");
+  // With the erase switch on, a lease that runs longer than the sign-in asks for would outlive the erase's tombstone (see `renewal-limits.ts`).
+  if (deps.leaseCap && !renewalLeaseWithinMax(Date.parse(lease.issuedAt), leaseExpiresAt)) return refuse("lease_too_long");
 
   // 5. Live node check. The relayed invocation must be the holder's, for this grant's status only,
   // addressed to the pinned node, short-lived and carrying this request's nonce.

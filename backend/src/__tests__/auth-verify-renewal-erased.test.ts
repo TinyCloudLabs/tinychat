@@ -110,13 +110,13 @@ async function requestBody(grant: Grant, leaseAuthorization: string, nonceStore:
 const openServers: Array<{ closeAllConnections(): void; close(): void }> = [];
 afterAll(() => { for (const server of openServers) { server.closeAllConnections(); server.close(); } });
 
-function backend(erased?: EraseStore) {
+function backend(erased?: EraseStore, options: { leaseCap?: boolean } = {}) {
   const renewal: RenewalVerifyConfig = { backendOrigin: BACKEND_ORIGIN, nodeOrigin: identity.origin, nodeDid: identity.nodeDid, renewerDid: identity.renewerDid };
   const nonceStore = createNonceStore();
   const app = express();
   app.use(createApiBodyParser());
   app.use("/api/auth", createAuthRouter({
-    nonceStore, privateKey: SESSION_KEY, frontendOrigins: ["http://localhost:5186"], renewal, ...(erased ? { erased } : {}),
+    nonceStore, privateKey: SESSION_KEY, frontendOrigins: ["http://localhost:5186"], renewal, leaseCap: options.leaseCap ?? true, ...(erased ? { erased } : {}),
   }));
   const server = app.listen(0, "127.0.0.1");
   openServers.push(server);
@@ -161,6 +161,24 @@ describe("a renewal lease over the limit", () => {
     // It goes on to ask the node, which is not running here: any other answer than `lease_too_long` proves the limit passed.
     const result = await api.post(await requestBody(grant, asked, api.nonceStore));
     expect(result.error).not.toBe("lease_too_long");
+  });
+
+  test("with the erase switch off a lease over the limit is not refused as too long", async () => {
+    const grant = await grantIssued(2 * HOUR);
+    const api = backend(undefined, { leaseCap: false });
+    for (const span of [RENEWAL_LEASE_MAX_SECONDS + 1, 400 * DAY]) {
+      const lease = await leaseSpanning(grant, span);
+      // It goes on to ask the node, which is not running here: any other answer than `lease_too_long` proves the limit did not apply.
+      const result = await api.post(await requestBody(grant, lease, api.nonceStore));
+      expect(result.error).not.toBe("lease_too_long");
+    }
+  });
+
+  test("with the erase switch off an erased address is still refused, whatever the lease", async () => {
+    const grant = await grantIssued(2 * HOUR);
+    const api = backend(await tombstoned(grant.address, HOUR), { leaseCap: false });
+    const lease = await leaseSpanning(grant, 400 * DAY);
+    expect(await api.post(await requestBody(grant, lease, api.nonceStore))).toEqual({ status: 401, error: "account_erased" });
   });
 });
 

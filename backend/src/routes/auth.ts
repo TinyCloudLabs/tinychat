@@ -19,6 +19,8 @@ interface AuthRoutesConfig {
    * signed after the erase (the account was created again) renews as usual.
    */
   erased?: { deletedAt(address: string): number | null; erasedSince(address: string, atMs: number): boolean };
+  /** TC-4416: refuse a renewal lease longer than 91 days (`lease_too_long`). Set only with the account erase switch on. */
+  leaseCap?: boolean;
   /** Test seam for the node relay. */
   renewalFetch?: typeof fetch;
 }
@@ -114,7 +116,7 @@ export function createAuthRouter(config: AuthRoutesConfig) {
           holderProof,
           statusInvocation,
         },
-        { config: config.renewal, webDomains, nativeDomain, spendBudget: spendRenewalBudget, ...(config.erased ? { erased: config.erased } : {}), ...(config.renewalFetch ? { fetch: config.renewalFetch } : {}) },
+        { config: config.renewal, webDomains, nativeDomain, spendBudget: spendRenewalBudget, ...(config.erased ? { erased: config.erased } : {}), ...(config.leaseCap ? { leaseCap: true } : {}), ...(config.renewalFetch ? { fetch: config.renewalFetch } : {}) },
       );
       if (!result.ok) {
         console.warn("[auth] verify-renewal refused:", result.code);
