@@ -183,6 +183,39 @@ describe("the Home card's tap on a restored session", () => {
     await settle();
   });
 
+  test("a cancelled or closed OpenKey connect screen leaves the card the same way: no flag, no error, no loop, a later tap asks again", async () => {
+    const sdk = restoredSdk();
+    const attempts: string[] = [];
+    let closed = true;
+    const key = openKey();
+    const connect: StepUpConnect = async (options) => {
+      attempts.push("connect");
+      if (closed) throw Object.assign(new Error("popup closed"), { code: "USER_CANCELLED" });
+      return key.connect(options);
+    };
+    const page = browser();
+    const storage = memoryStorage();
+    await mount(sdk.client, page.env, storage, page.tapAddress, connect);
+    await tapCard();
+    await settle();
+    expect(dismissedKeys(storage)).toEqual([]);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await settle();
+    expect(attempts).toEqual(["connect"]);
+    expect(sdk.calls.length).toBe(1);
+    expect(key.approvals).toEqual([]);
+
+    closed = false;
+    await tapCard();
+    await settle();
+    expect(attempts.length).toBe(2);
+    expect(key.approvals.length).toBe(1);
+    await act(async () => { key.approvals[0].answer({ signature: "0xsigned" }); });
+    await settle();
+    expect(dismissedKeys(storage).length).toBe(1);
+  });
+
   test("an owner whose record is already current is never sent to OpenKey", async () => {
     const sdk = restoredSdk(false);
     const key = openKey();
