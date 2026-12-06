@@ -1,0 +1,53 @@
+# Vendored from https://github.com/fastrepl/anarlog @ 864ddc1f692116d128eea2692fd72b0a51007768
+# (plugins/windows, MIT-licensed). See PROVENANCE.md for the local change and why.
+[package]
+name = "tauri-plugin-windows"
+version = "0.1.0"
+authors = ["You"]
+edition = "2024"
+exclude = ["/js", "/node_modules"]
+links = "tauri-plugin-windows"
+description = ""
+
+[build-dependencies]
+tauri-plugin = { version = "2.5", features = ["build"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+swift-rs = { git = "https://github.com/yujonglee/swift-rs", rev = "41a1605", features = ["build"] }
+
+[dev-dependencies]
+specta-typescript = "0.0.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", features = ["NSWindow", "NSColor", "NSScreen"] }
+objc2-core-foundation = { version = "0.3.2", features = ["CFArray", "CFDictionary", "CFNumber"] }
+objc2-core-graphics = { version = "0.3.2", features = ["CGGeometry", "CGWindow"] }
+objc2-foundation = "0.3.2"
+swift-rs = { git = "https://github.com/yujonglee/swift-rs", rev = "41a1605" }
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
+
+[dependencies]
+serde = "1"
+serde_json = "1"
+
+strum = { version = "0.28", features = ["derive"] }
+url = { version = "2", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+
+specta = "2.0.0-rc.22"
+tauri = { version = "2.10", features = ["test", "macos-private-api"] }
+tauri-specta = { version = "2.0.0-rc.21", features = ["derive", "typescript"] }
+
+tauri-plugin-analytics = { git = "https://github.com/fastrepl/anarlog", rev = "864ddc1f692116d128eea2692fd72b0a51007768" }
+tauri-plugin-os = "2.3"
+tauri-plugin-sfx = { git = "https://github.com/fastrepl/anarlog", rev = "864ddc1f692116d128eea2692fd72b0a51007768" }
+tauri-plugin-window-state = "2.4"
+
+thiserror = "2"
+tokio = { version = "1", features = ["time"] }
+tracing = "0.1"
+
+[features]
+default = []
+new = []
