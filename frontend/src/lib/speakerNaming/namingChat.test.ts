@@ -11,7 +11,7 @@ afterEach(() => { globalThis.fetch = realFetch; });
 const sessionStore = { getToken: () => "token", isExpired: () => false, clear: () => {} } as never;
 const MESSAGES: ChatMessage[] = [{ role: "system", content: "rules" }, { role: "user", content: "Привет — S1 [00:00]: 你好" }];
 const stream = (text: string) => new Response(
-  `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`,
+  `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\nevent: tinycloud.receipt-verification\ndata: {"status":"verified"}\n\ndata: [DONE]\n\n`,
   { status: 200, headers: { "content-type": "text/event-stream" } });
 
 describe("the naming model's readings", () => {

@@ -689,7 +689,7 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
   const outputCap = control?.kind === "parameter" && control.effort !== "none" ? INTERPRETATION_REASONING_MAX_TOKENS : request.maxOutputTokens;
   // These models got a 400 (qwen) or stalled to the deadline (kimi-k3, glm-5.2) on the request with a named `tool_choice` (TC-4630): they get "auto", and the plan validator with its correction round checks the call.
   const toolChoice = AUTO_TOOL_CHOICE_MODELS.has(params.model) ? "auto" : { type: "function", function: { name: "prepare_meeting_turn" } };
-  const base = { model: params.model, provider: { aci_verified: true }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: toolChoice, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
+  const base = { model: params.model, provider: { aci_verified: true, allow_fallbacks: false }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: toolChoice, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
   const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, outputCap) : { maxTokens: outputCap, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
@@ -822,7 +822,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
         cleanSynthesis
           ? {
               model,
-              provider: { aci_verified: true },
+              provider: { aci_verified: true, allow_fallbacks: false },
               messages: generalOnly ? [
                 { role: "system", content: "Answer the user's question using the supplied public-web results. Cite source links for factual claims supported by those results." },
                 { role: "user", content: `Question: ${lastUserQuestion}\n\nPublic-web results:\n${toolResults.map(message => message.content).join("\n\n")}` },
@@ -838,7 +838,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
             }
           : {
               model,
-              provider: { aci_verified: true },
+              provider: { aci_verified: true, allow_fallbacks: false },
               messages: convo,
               tools: generalOnly ? [WEB_SEARCH_TOOL] : [WEB_SEARCH_TOOL, ...TINYCLOUD_MEETING_TOOLS],
               tool_choice: forceAnswer ? "none" : "auto",

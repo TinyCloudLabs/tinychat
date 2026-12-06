@@ -1653,7 +1653,7 @@ describe("createAgentChatHandler — A4 paywall + A5 recording", () => {
           called = true;
           const body = JSON.parse(args[1]!.body as string);
           expect(body.model).toBe(id);
-          expect(body.provider).toEqual({ aci_verified: true });
+          expect(body.provider).toEqual({ aci_verified: true, allow_fallbacks: false });
           return makeCompletionFetch()(...args);
         }) as typeof fetch),
         isModelOffered: isOfferedModel,
