@@ -2916,7 +2916,7 @@ dependencies = [
 
 [[package]]
 name = "exo-desktop"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "audio-actual",
  "call-names",
@@ -10441,7 +10441,6 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-windows"
 version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
 dependencies = [
  "objc2",
  "objc2-app-kit",

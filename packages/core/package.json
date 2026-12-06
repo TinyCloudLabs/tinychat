@@ -15,6 +15,11 @@
       "bun": "./src/feed/sitrep/index.ts",
       "types": "./dist/feed/sitrep/index.d.ts",
       "import": "./dist/feed/sitrep/index.js"
+    },
+    "./html-sanitizer": {
+      "bun": "./src/html-sanitizer.ts",
+      "types": "./dist/html-sanitizer.d.ts",
+      "import": "./dist/html-sanitizer.js"
     }
   },
   "scripts": {

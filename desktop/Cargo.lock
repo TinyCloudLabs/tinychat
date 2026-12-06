@@ -5168,5 +5168,9 @@ name = "storage"
 version = "0.1.0"
 
 [[patch.unused]]
+name = "tauri-plugin-windows"
+version = "0.1.0"
+
+[[patch.unused]]
 name = "whisper-local-model"
 version = "0.1.0"

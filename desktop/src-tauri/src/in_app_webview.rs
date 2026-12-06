@@ -1,0 +1,469 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::OnceLock;
+use tauri::async_runtime::Mutex;
+use tauri::webview::NewWindowResponse;
+use tauri::{
+    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Runtime,
+    WebviewBuilder, WebviewUrl,
+};
+use tauri_plugin_opener::OpenerExt;
+
+pub const IN_APP_WEBVIEW_LABEL: &str = "in-app-link";
+
+const PASSKEY_DOMAINS: &[&str] = &["openkey.so", "account.tinycloud.xyz"];
+const BLOCKED_HOSTNAMES: &[&str] = &[
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata",
+    "metadata.google.internal",
+    "metadata.azure.internal",
+    "instance-data",
+];
+const BLOCKED_HOST_SUFFIXES: &[&str] = &[
+    ".localhost",
+    ".local",
+    ".internal",
+    ".localdomain",
+    ".home.arpa",
+    ".arpa",
+    ".svc",
+    ".cluster.local",
+];
+const MAX_COORD: f64 = 16_384.0;
+
+fn matches_domain(host: &str, domains: &[&str]) -> bool {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    domains
+        .iter()
+        .any(|domain| normalized == *domain || normalized.ends_with(&format!(".{domain}")))
+}
+
+pub fn is_passkey_host(host: &str) -> bool {
+    matches_domain(host, PASSKEY_DOMAINS)
+}
+
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0 // 0.0.0.0/8
+        || a == 10 // 10.0.0.0/8
+        || (a == 100 && (64..=127).contains(&b)) // 100.64.0.0/10 (CGNAT)
+        || a == 127 // 127.0.0.0/8 (loopback)
+        || (a == 169 && b == 254) // 169.254.0.0/16 (link-local / IMDS)
+        || (a == 172 && (16..=31).contains(&b)) // 172.16.0.0/12
+        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24
+        || (a == 192 && b == 0 && c == 2) // 192.0.2.0/24
+        || (a == 192 && b == 88 && c == 99) // 192.88.99.0/24 (6to4 relay)
+        || (a == 192 && b == 168) // 192.168.0.0/16
+        || (a == 198 && (b == 18 || b == 19)) // 198.18.0.0/15
+        || (a == 198 && b == 51 && c == 100) // 198.51.100.0/24
+        || (a == 203 && b == 0 && c == 113) // 203.0.113.0/24
+        || a >= 224 // multicast + reserved
+}
+
+fn is_private_ipv6(ip: Ipv6Addr) -> bool {
+    let [h0, h1, h2, h3, h4, h5, h6, h7] = ip.segments();
+    let trailing_v4 = Ipv4Addr::from(((h6 as u32) << 16) | (h7 as u32));
+
+    if h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0 && h5 == 0 && h6 == 0 && (h7 == 0 || h7 == 1) {
+        return true; // :: / ::1
+    }
+    if h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0 && (h5 == 0xffff || h5 == 0) {
+        return is_private_ipv4(trailing_v4); // IPv4-mapped / IPv4-compatible
+    }
+    if h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0xffff && h5 == 0 {
+        return true; // ::ffff:0:0:0/96 (SIIT IPv4-translated)
+    }
+    if h0 == 0x0064 && h1 == 0xff9b && h2 == 0x0001 {
+        return true; // 64:ff9b:1::/48 (NAT64 local-use)
+    }
+    if h0 == 0x0064 && h1 == 0xff9b && h2 == 0 && h3 == 0 && h4 == 0 && h5 == 0 {
+        return is_private_ipv4(trailing_v4); // 64:ff9b::/96 (NAT64 well-known)
+    }
+    if h0 == 0x0100 && h1 == 0 && h2 == 0 && h3 == 0 {
+        return true; // discard prefix
+    }
+    if h0 == 0x2001
+        && (h1 == 0 || h1 == 0x0db8 || (h1 & 0xfff0) == 0x0010 || (h1 & 0xfff0) == 0x0020)
+    {
+        return true; // Teredo, documentation, ORCHID
+    }
+    if h0 == 0x2002 {
+        return true; // 6to4
+    }
+    if h0 == 0x3fff && (h1 & 0xf000) == 0 {
+        return true; // 3fff::/20 (RFC 9637 documentation)
+    }
+    if h0 == 0x5f00 {
+        return true; // 5f00::/16 (SRv6)
+    }
+    if (h0 & 0xfe00) == 0xfc00 || (h0 & 0xffc0) == 0xfe80 || (h0 & 0xffc0) == 0xfec0 || (h0 & 0xff00) == 0xff00 {
+        return true; // ULA (includes AWS IPv6 IMDS fd00:ec2::254), link-local, site-local, multicast
+    }
+    false
+}
+
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_ipv4(v4),
+        IpAddr::V6(v6) => is_private_ipv6(v6),
+    }
+}
+
+fn validate_non_private_https(url: &url::Url) -> Result<(), String> {
+    if url.scheme() != "https" {
+        return Err("Only https:// links are allowed in the in-app webview.".to_owned());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("URLs with embedded credentials are not allowed.".to_owned());
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            if is_private_ipv4(v4) {
+                return Err("Private or loopback IPv4 addresses are not allowed.".to_owned());
+            }
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            if is_private_ipv6(v6) {
+                return Err("Private or loopback IPv6 addresses are not allowed.".to_owned());
+            }
+        }
+        Some(url::Host::Domain(domain)) => {
+            let normalized = domain.trim_end_matches('.').to_ascii_lowercase();
+            if normalized.is_empty()
+                || !normalized.contains('.')
+                || BLOCKED_HOSTNAMES.contains(&normalized.as_str())
+                || BLOCKED_HOST_SUFFIXES.iter().any(|s| normalized.ends_with(s))
+            {
+                return Err("Local, internal, or single-label hostnames are not allowed.".to_owned());
+            }
+            if let Ok(ip) = normalized.parse::<IpAddr>() {
+                if is_private_ip(ip) {
+                    return Err("Private IP addresses are not allowed.".to_owned());
+                }
+            }
+        }
+        None => return Err("Missing host in URL.".to_owned()),
+    }
+    Ok(())
+}
+
+/// Validates an external URL before loading or navigating inside the child WebView.
+/// Passkey/account hosts are rejected here so they stay in the system browser for WebAuthn.
+pub fn validate_in_app_url(raw: &str) -> Result<url::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4_096 {
+        return Err("Invalid or oversized URL.".to_owned());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    validate_non_private_https(&parsed)?;
+    if let Some(host) = parsed.host_str() {
+        if is_passkey_host(host) {
+            return Err("Passkey and account hosts must open in the system browser.".to_owned());
+        }
+    }
+    Ok(parsed)
+}
+
+pub fn validate_bounds(x: f64, y: f64, width: f64, height: f64) -> Result<(f64, f64, f64, f64), String> {
+    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
+        return Err("Webview coordinates must be finite numbers.".to_owned());
+    }
+    if !(0.0..=MAX_COORD).contains(&x)
+        || !(0.0..=MAX_COORD).contains(&y)
+        || !(1.0..=MAX_COORD).contains(&width)
+        || !(1.0..=MAX_COORD).contains(&height)
+    {
+        return Err("Webview bounds out of allowed screen range.".to_owned());
+    }
+    Ok((x, y, width, height))
+}
+
+/// Pure navigation policy for `on_navigation` (which fires for both main frames and `<iframe>` subframes
+/// in wry 0.55.1). Performs ZERO IPC emits or external launches so subframes cannot spoof the header URL
+/// or auto-open the system browser; inert `about:srcdoc` / `blob:` subframes remain functional.
+pub fn allow_child_navigation(target_url: &url::Url) -> bool {
+    let as_str = target_url.as_str();
+    if as_str == "about:blank" || as_str == "about:srcdoc" {
+        return true;
+    }
+    if target_url.scheme() == "blob" {
+        let rest = as_str.strip_prefix("blob:").unwrap_or("");
+        return url::Url::parse(rest)
+            .map(|inner| validate_non_private_https(&inner).is_ok())
+            .unwrap_or(false);
+    }
+    if validate_non_private_https(target_url).is_err() {
+        return false;
+    }
+    !target_url.host_str().is_some_and(is_passkey_host)
+}
+
+/// Main-frame page load filter (`on_page_load` fires exclusively for top-level navigation in wry 0.55.1).
+pub fn allow_main_frame_page_load(target_url: &url::Url) -> bool {
+    validate_non_private_https(target_url).is_ok()
+        && !target_url.host_str().is_some_and(is_passkey_host)
+}
+
+static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lifecycle_lock() -> &'static Mutex<()> {
+    LIFECYCLE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub fn close_in_app_webview<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
+        let _ = webview.close();
+    }
+}
+
+#[tauri::command]
+pub async fn in_app_webview_open<R: Runtime>(
+    app: AppHandle<R>,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
+    let parsed = validate_in_app_url(&url)?;
+    let (x, y, width, height) = validate_bounds(x, y, width, height)?;
+
+    // Always close and recreate so each opened URL gets a fresh ephemeral `.incognito(true)` store.
+    close_in_app_webview(&app);
+
+    let main_window = app
+        .get_window("main")
+        .ok_or_else(|| "Main window unavailable.".to_owned())?;
+
+    let app_load = app.clone();
+    let app_popup = app.clone();
+
+    // Ephemeral incognito WebView with zero Tauri IPC capabilities (capabilities scope to
+    // `"webviews": ["main"]` only) and downloads/new-windows restricted.
+    let builder = WebviewBuilder::new(IN_APP_WEBVIEW_LABEL, WebviewUrl::External(parsed))
+        .incognito(true)
+        .on_navigation(|target_url| allow_child_navigation(target_url))
+        .on_page_load(move |_webview, payload| {
+            let url = payload.url();
+            if allow_main_frame_page_load(url) {
+                let _ = app_load.emit_to(
+                    EventTarget::Webview {
+                        label: "main".to_owned(),
+                    },
+                    "exo://in-app-webview-navigated",
+                    url.as_str(),
+                );
+            }
+        })
+        .on_new_window(move |target_url, _features| {
+            if validate_non_private_https(&target_url).is_ok() {
+                let _ = app_popup.opener().open_url(target_url.as_str(), None::<&str>);
+                if target_url.host_str().is_some_and(is_passkey_host) {
+                    let _ = app_popup.emit_to(
+                        EventTarget::Webview {
+                            label: "main".to_owned(),
+                        },
+                        "exo://in-app-webview-opened-external",
+                        target_url.as_str(),
+                    );
+                }
+            }
+            NewWindowResponse::Deny
+        })
+        .on_download(|_webview, _event| false);
+
+    main_window
+        .add_child(
+            builder,
+            LogicalPosition::new(x, y),
+            LogicalSize::new(width, height),
+        )
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn in_app_webview_resize<R: Runtime>(
+    app: AppHandle<R>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
+    let (x, y, width, height) = validate_bounds(x, y, width, height)?;
+    if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
+        webview
+            .set_position(LogicalPosition::new(x, y))
+            .map_err(|e| e.to_string())?;
+        webview
+            .set_size(LogicalSize::new(width, height))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn in_app_webview_set_visible<R: Runtime>(
+    app: AppHandle<R>,
+    visible: bool,
+) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
+    if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
+        if visible {
+            webview.show().map_err(|e| e.to_string())?;
+        } else {
+            webview.hide().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn in_app_webview_close<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
+    close_in_app_webview(&app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_public_https_and_rejects_unsafe_or_passkey_urls() {
+        assert!(validate_in_app_url("https://github.com/TinyCloudLabs/tinychat").is_ok());
+        assert!(validate_in_app_url("https://linear.app/tinycloud").is_ok());
+
+        for bad in [
+            "",
+            "http://example.com/plain",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "tauri://localhost/index.html",
+            "https://user:pass@github.com/org",
+            "https://localhost/admin",
+            "https://foo.localhost/path",
+            "https://printer.local/status",
+            "https://metadata.google.internal/computeMetadata/v1",
+            "https://intranet/",
+            "https://127.0.0.1/status",
+            "https://10.0.0.1/admin",
+            "https://169.254.169.254/latest/meta-data",
+            "https://192.168.1.1/",
+            "https://[::1]/",
+            "https://[fd00:ec2::254]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://[::ffff:0:127.0.0.1]/",
+            "https://[64:ff9b:1::1]/",
+            "https://[64:ff9b:1::8.8.8.8]/",
+            "https://[3fff::1]/",
+            "https://[5f00::1]/",
+            "https://openkey.so/delegate",
+            "https://app.openkey.so/login",
+            "https://account.tinycloud.xyz/billing",
+        ] {
+            assert!(
+                validate_in_app_url(bad).is_err(),
+                "expected URL to be rejected: {bad}"
+            );
+        }
+
+        assert!(allow_child_navigation(&url::Url::parse("about:blank").unwrap()));
+        assert!(allow_child_navigation(&url::Url::parse("about:srcdoc").unwrap()));
+        assert!(allow_child_navigation(&url::Url::parse("blob:https://example.com/123").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("blob:http://example.com/123").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("blob:https://127.0.0.1/123").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("https://openkey.so/login").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("https://127.0.0.1/").unwrap()));
+        assert!(allow_child_navigation(&url::Url::parse("https://example.com/doc").unwrap()));
+        assert!(allow_main_frame_page_load(&url::Url::parse("https://example.com/doc").unwrap()));
+        assert!(!allow_main_frame_page_load(&url::Url::parse("about:srcdoc").unwrap()));
+        assert!(!allow_main_frame_page_load(&url::Url::parse("https://openkey.so/login").unwrap()));
+    }
+
+    #[test]
+    fn validates_bounds_within_reasonable_display_range() {
+        assert_eq!(validate_bounds(16.0, 64.0, 800.0, 600.0).unwrap(), (16.0, 64.0, 800.0, 600.0));
+        assert!(validate_bounds(-1.0, 0.0, 100.0, 100.0).is_err());
+        assert!(validate_bounds(0.0, 0.0, 0.0, 100.0).is_err());
+        assert!(validate_bounds(f64::NAN, 0.0, 100.0, 100.0).is_err());
+        assert!(validate_bounds(0.0, 0.0, 20_000.0, 100.0).is_err());
+    }
+
+    #[test]
+    fn capabilities_isolate_child_webviews_and_scope_opener_urls() {
+        let default_cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json"))
+                .expect("default.json must be valid JSON");
+
+        assert!(
+            default_cap.get("windows").is_none(),
+            "default.json must omit 'windows' so child webviews cannot inherit IPC permissions"
+        );
+        assert_eq!(
+            default_cap.get("webviews").and_then(|v| v.as_array()).map(|a| {
+                a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()
+            }),
+            Some(vec!["main"])
+        );
+
+        let perms = default_cap
+            .get("permissions")
+            .and_then(|p| p.as_array())
+            .expect("default.json must have permissions array");
+
+        assert!(
+            !perms
+                .iter()
+                .any(|p| p.as_str() == Some("opener:allow-default-urls")),
+            "opener:allow-default-urls must be removed (PR #1216 regression fix)"
+        );
+
+        let opener_entry = perms
+            .iter()
+            .find(|p| p.get("identifier").and_then(|i| i.as_str()) == Some("opener:allow-open-url"))
+            .expect("opener:allow-open-url must carry explicit allow scope");
+        let allowed_urls = opener_entry
+            .get("allow")
+            .and_then(|a| a.as_array())
+            .expect("opener:allow-open-url must specify allow list")
+            .iter()
+            .filter_map(|entry| entry.get("url").and_then(|u| u.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(allowed_urls, vec!["https://*", "mailto:*"]);
+
+        for cmd_perm in [
+            "allow-in-app-webview-open",
+            "allow-in-app-webview-resize",
+            "allow-in-app-webview-close",
+            "allow-in-app-webview-set-visible",
+        ] {
+            assert!(
+                perms.iter().any(|p| p.as_str() == Some(cmd_perm)),
+                "missing permission {cmd_perm} in default.json"
+            );
+        }
+
+        let transcription_cap: serde_json::Value = serde_json::from_str(include_str!(
+            "../capabilities-transcription/transcription.json"
+        ))
+        .expect("transcription.json must be valid JSON");
+        assert!(
+            transcription_cap.get("windows").is_none(),
+            "transcription.json must omit 'windows' to isolate child webviews"
+        );
+        assert_eq!(
+            transcription_cap
+                .get("webviews")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>()),
+            Some(vec!["main"])
+        );
+    }
+}
