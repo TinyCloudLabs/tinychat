@@ -25,19 +25,33 @@ export function jwkFromSeed(seed: Uint8Array): approvalLinks.Ed25519PrivateJwk {
   return { kty: "OKP", crv: "Ed25519", x: jwk.x!, d: jwk.d! };
 }
 
-export async function startSecretGrants({ grantsDir, origins, reader, socket = DSTACK_SOCKET }: SecretStart): Promise<SecretGrants | undefined> {
+export interface SecretStartStatus {
+  grants: SecretGrants | undefined;
+  dstackSocketReachable: boolean;
+  approvalRequesterDid: string | null;
+}
+
+export async function startSecretGrantsWithStatus({ grantsDir, origins, reader, socket = DSTACK_SOCKET }: SecretStart): Promise<SecretStartStatus> {
+  let dstackSocketReachable = false;
+  let approvalRequesterDid: string | null = null;
   try {
     const key = await sealKeyFromDstack(socket);
     const seed = await approvalRequesterSeedFromDstack(socket);
+    dstackSocketReachable = true;
     const requester = approvalLinks.signerFromSeed(seed);
+    approvalRequesterDid = requester.did;
     // The one place the stable requester's DID is logged: the DID is public, the seed is never logged or returned.
     console.log(JSON.stringify({ gateway: "approval_requester", did: requester.did }));
     const grants = new SecretGrants({ store: sealedGrantStore(grantsDir, key), reader, origins, requester: () => requester, requesterJwk: jwkFromSeed(seed) });
     // The deploy check looks for this line: the gateway's user reached the key service (bots/README.md, Deploying).
     console.log(JSON.stringify({ gateway: "secrets_ready" }));
-    return grants;
+    return { grants, dstackSocketReachable, approvalRequesterDid };
   } catch (error) {
     console.error(JSON.stringify({ gateway: "secrets_unavailable", reason: error instanceof Error ? error.message.slice(0, 200) : "unknown" }));
-    return undefined;
+    return { grants: undefined, dstackSocketReachable, approvalRequesterDid };
   }
+}
+
+export async function startSecretGrants(options: SecretStart): Promise<SecretGrants | undefined> {
+  return (await startSecretGrantsWithStatus(options)).grants;
 }

@@ -28,6 +28,7 @@ import {
 } from "./web";
 import { hostListed, listedHost, OFF, type WebPolicy } from "./web-policy";
 import { servedTools, toolAllowed } from "./tool-policy";
+import type { GatewayDenialCounters, GatewayDenialReason, GatewayTelemetry } from "./telemetry";
 
 const CHAT_PATH = "/v1/chat/completions";
 const MODELS_PATH = "/v1/models";
@@ -406,12 +407,26 @@ export class Gateway {
   readonly #erased = new Set<string>();
   /** Per-turn permission offers derived strictly from gateway refusals (max MAX_ACCESS_OFFERS unique per turn). */
   readonly #offers = new Map<string, AccessOffer[]>();
+  readonly #startedAt: number;
+  readonly #denials: GatewayDenialCounters = {
+    budget: 0,
+    budget_store: 0,
+    concurrency: 0,
+    body_size: 0,
+    body_timeout: 0,
+    mcp_limit: 0,
+    token: 0,
+    route: 0,
+  };
+  #upstreamErrors = 0;
+  #turnSoftLimitTrips = 0;
 
   constructor(cfg: GatewayConfig, deps: GatewayDeps = {}) {
     this.#cfg = cfg;
     this.#fetch = deps.fetch ?? fetch;
     this.#verifiedFetch = deps.verifiedFetch;
     this.#now = deps.now ?? Date.now;
+    this.#startedAt = this.#now();
     this.#store = deps.store;
     const saved = this.#store?.load();
     if (saved) {
@@ -641,6 +656,51 @@ export class Gateway {
     this.#rollDay();
     return { bot: this.#used.get(botId) ?? 0, total: this.#usedTotal };
   }
+
+  /** Aggregate, zero-PII gateway telemetry for the supervisor's control-socket poll. */
+  telemetry(meta: {
+    dstackSocketReachable: boolean;
+    secretsReady: boolean;
+    approvalRequesterDid: string | null;
+    courierEnabled: boolean;
+  }): GatewayTelemetry {
+    this.#rollDay();
+    let openMcpCalls = 0;
+    for (const count of this.#mcpOpen.values()) openMcpCalls += count;
+    const web = this.#cfg.web;
+    return {
+      reachable: true,
+      uptimeSec: Math.max(0, Math.floor((this.#now() - this.#startedAt) / 1000)),
+      dstackSocketReachable: meta.dstackSocketReachable,
+      secretsReady: meta.secretsReady,
+      approvalRequesterDid: meta.approvalRequesterDid,
+      budgetStoreHealthy: !this.#unsaved,
+      ownersStoreHealthy: !this.#ownersUnsaved,
+      webAvailable: this.webAvailable,
+      courierEnabled: meta.courierEnabled,
+      inflightModelCalls: this.#inflight.size,
+      openMcpCalls,
+      budget: {
+        day: this.#day,
+        globalDailyTokensUsed: this.#usedTotal,
+        globalDailyTokens: this.#cfg.globalDailyTokens,
+        maxTokens: this.#cfg.maxTokens,
+        botDailyTokens: this.#cfg.botDailyTokens,
+        ownerDailyTokens: this.#cfg.ownerDailyTokens ?? this.#cfg.botDailyTokens,
+        turnSoftLimit: this.#cfg.turnSoftLimit ?? 0,
+        webTotal: { searches: this.#webTotal.searches, pages: this.#webTotal.pages },
+        globalDailySearches: web?.globalDailySearches ?? 0,
+        globalDailyPages: web?.globalDailyPages ?? 0,
+        botDailySearches: web?.botDailySearches ?? 0,
+        botDailyPages: web?.botDailyPages ?? 0,
+      },
+      counters: {
+        denials: { ...this.#denials },
+        upstreamErrors: this.#upstreamErrors,
+        turnSoftLimitTrips: this.#turnSoftLimitTrips,
+      },
+    };
+  }
   beginTurn(botId: string): void {
     this.#offers.delete(botId);
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -665,6 +725,7 @@ export class Gateway {
       const limit = this.#cfg.turnSoftLimit ?? 0;
       if (limit > 0 && !turn.warned && turn.tokens > limit) {
         turn.warned = true;
+        this.#turnSoftLimitTrips++;
         console.log(JSON.stringify({ bots: "turn_soft_limit", bot: botId.slice(0, 12), tokens: turn.tokens, limit }));
       }
     }
@@ -725,7 +786,14 @@ export class Gateway {
     }
   }
 
+  #countDenial(reason: string): void {
+    if (Object.hasOwn(this.#denials, reason)) {
+      this.#denials[reason as GatewayDenialReason]++;
+    }
+  }
+
   #deny(botId: string, reason: string, status: number, route?: string): Response {
+    this.#countDenial(reason);
     console.log(JSON.stringify({ gateway: "deny", bot: botId.slice(0, 12), reason, route }));
     return failure(status, "Request refused by the bots gateway.");
   }
@@ -1041,16 +1109,22 @@ export class Gateway {
     try {
       upstream = await this.#upstream(MODELS_PATH, { method: "GET" });
     } catch {
+      this.#upstreamErrors++;
       return failure(502, "Model list unavailable.");
     }
     try {
+      if (!upstream.response.ok) this.#upstreamErrors++;
       const text = upstream.response.ok ? await readCapped(upstream.response, this.#cfg.maxResponseBytes) : null;
       const parsed: unknown = text === null ? null : JSON.parse(text);
-      if (!isRecord(parsed) || !Array.isArray(parsed.data)) return failure(502, "Model list unavailable.");
+      if (!isRecord(parsed) || !Array.isArray(parsed.data)) {
+        if (upstream.response.ok) this.#upstreamErrors++;
+        return failure(502, "Model list unavailable.");
+      }
       const data = parsed.data.filter(model => isRecord(model) && typeof model.id === "string" && this.#cfg.models.includes(model.id));
       console.log(JSON.stringify({ gateway: "allow", bot: botId.slice(0, 12), route: `GET ${MODELS_PATH}` }));
       return Response.json({ object: "list", data });
     } catch {
+      this.#upstreamErrors++;
       return failure(502, "Model list unavailable.");
     } finally {
       upstream.done();
@@ -1060,6 +1134,7 @@ export class Gateway {
   async #chat(botId: string, req: Request, streaming: () => void, courierPeer?: string): Promise<Response> {
     const deny = (reason: string, status: number) => {
       if (!courierPeer) return this.#deny(botId, reason, status);
+      this.#countDenial(reason);
       console.log(JSON.stringify({ gateway: "courier", peer: courierPeer, outcome: reason }));
       // The caller learns only the reason class, so it can answer the asking agent with a fixed sentence.
       return Response.json({ error: { message: "Request refused by the bots gateway." } }, { status, headers: { "x-courier-refusal": reason } });
@@ -1108,9 +1183,11 @@ export class Gateway {
         attempted = true;
         upstream = await this.#upstream(CHAT_PATH, { method: "POST", body: JSON.stringify(body) }, botId);
       } catch {
+        this.#upstreamErrors++;
         this.#charge(botId, -reservation, day);
         return failure(502, "Model unavailable.");
       }
+      if (!upstream.response.ok) this.#upstreamErrors++;
       relaying = true;
       return this.#relay(botId, upstream, body.stream === true, reservation, day, courierPeer, turn);
     } finally {

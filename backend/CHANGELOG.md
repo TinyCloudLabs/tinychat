@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.14.21-beta.0
+
+### Patch Changes
+
+- 1951bd5: Add aggregate, zero-PII telemetry endpoints for the bots gateway, bots supervisor, and the authenticated backend operator proxy (`GET /api/internal/bots/telemetry`).
+
 ## 0.14.20
 
 ### Patch Changes
