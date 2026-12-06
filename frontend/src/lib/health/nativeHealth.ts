@@ -16,8 +16,16 @@
 
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 
-export type HealthDataType = "steps" | "sleep" | "heartRate";
+export type HealthDataType = "steps" | "sleep" | "heartRate" | "hrv" | "restingHeartRate";
 export const HEALTH_DATA_TYPES: readonly HealthDataType[] = ["steps", "sleep", "heartRate"];
+/** Expanded Adaptive Feed health set including HRV (SDNN ms) and resting heart rate (bpm). */
+export const ADAPTIVE_HEALTH_DATA_TYPES: readonly HealthDataType[] = [
+  "steps",
+  "sleep",
+  "heartRate",
+  "hrv",
+  "restingHeartRate",
+];
 
 export type HealthPlatform = "ios" | "android";
 export type HealthSource = "healthkit" | "health_connect";
@@ -78,8 +86,16 @@ export interface HealthDaySummary {
   sleepMinutes?: number | null;
   /** Separate asleep stretches in that night after merging overlaps. */
   sleepBlocks?: number;
+  /** Optional deep sleep stage duration in minutes when reported by the watch/platform. */
+  deepSleepMinutes?: number | null;
+  /** Optional REM sleep stage duration in minutes when reported by the watch/platform. */
+  remSleepMinutes?: number | null;
   /** Beats per minute over the day. */
   heartRate?: HealthHeartRate | null;
+  /** Resting heart rate in bpm (HealthKit restingHeartRate / Health Connect RestingHeartRateRecord). */
+  restingHeartRateBpm?: number | null;
+  /** Heart rate variability SDNN in milliseconds. */
+  hrvMs?: number | null;
   /** Apps (Android packages) or HealthKit sources (bundle ids) that recorded the day's data. */
   sources: string[];
 }
@@ -165,7 +181,7 @@ function heartRate(value: unknown): HealthHeartRate | null {
 }
 
 function isHealthDataType(value: unknown): value is HealthDataType {
-  return typeof value === "string" && (HEALTH_DATA_TYPES as readonly string[]).includes(value);
+  return typeof value === "string" && (ADAPTIVE_HEALTH_DATA_TYPES as readonly string[]).includes(value);
 }
 
 /**
@@ -190,8 +206,16 @@ export function parseDailySummaries(raw: unknown, requested: readonly HealthData
     if (requested.includes("sleep")) {
       day.sleepMinutes = nullableNumber(d.sleepMinutes, "sleepMinutes");
       day.sleepBlocks = nullableNumber(d.sleepBlocks, "sleepBlocks") ?? 0;
+      if ("deepSleepMinutes" in d) day.deepSleepMinutes = nullableNumber(d.deepSleepMinutes, "deepSleepMinutes");
+      if ("remSleepMinutes" in d) day.remSleepMinutes = nullableNumber(d.remSleepMinutes, "remSleepMinutes");
     }
     if (requested.includes("heartRate")) day.heartRate = heartRate(d.heartRate);
+    if (requested.includes("restingHeartRate")) {
+      day.restingHeartRateBpm = nullableNumber(d.restingHeartRateBpm, "restingHeartRateBpm");
+    }
+    if (requested.includes("hrv")) {
+      day.hrvMs = nullableNumber(d.hrvMs, "hrvMs");
+    }
     return day;
   });
   return {
@@ -241,4 +265,6 @@ export const HEALTH_TYPE_LABELS: Record<HealthDataType, string> = {
   steps: "Steps",
   sleep: "Sleep",
   heartRate: "Heart rate",
+  hrv: "HRV",
+  restingHeartRate: "Resting heart rate",
 };

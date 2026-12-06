@@ -11,8 +11,12 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { APP_ID } from "@tinyboilerplate/core";
 import {
   HEALTH_RECORD_SCHEMA,
+  HEALTH_RECORD_SCHEMA_V1,
   healthDailyKvKey,
+  healthDedicatedDailyKvKey,
+  loadDedicatedHealthDailyRecord,
   loadHealthDailyRecord,
+  saveDedicatedHealthDailySummaries,
   saveHealthDailySummaries,
   toHealthDailyRecords,
 } from "./healthStore";
@@ -114,5 +118,48 @@ describe("health daily records", () => {
 
     const failed = await loadHealthDailyRecord(fakeTcw({ get: { ok: false, code: "AUTH_UNAUTHORIZED" } }).tcw, "health_connect", "2026-10-03");
     expect(failed.ok).toBe(false);
+  });
+
+  test("graduated dedicated health/ namespace stores v1 records with HRV, resting HR, and sleep stages isolated from connectors/", async () => {
+    expect(healthDedicatedDailyKvKey("healthkit", "2026-12-06")).toBe(`${APP_ID}/health/healthkit/daily/2026-12-06`);
+    expect(healthDedicatedDailyKvKey("healthkit", "2026-12-06")).not.toContain("/connectors/");
+
+    const v1Summaries: HealthDailySummaries = {
+      platform: "ios",
+      source: "healthkit",
+      timeZone: "Europe/Paris",
+      readAt: Date.parse("2026-12-06T07:00:00.000Z"),
+      readStateKnowable: false,
+      notGranted: [],
+      days: [
+        {
+          date: "2026-12-06",
+          sleepMinutes: 462,
+          sleepBlocks: 1,
+          deepSleepMinutes: 94,
+          remSleepMinutes: 108,
+          restingHeartRateBpm: 54,
+          hrvMs: 68,
+          sources: ["com.apple.health.watch"],
+        },
+      ],
+    };
+
+    const { tcw, puts } = fakeTcw();
+    const res = await saveDedicatedHealthDailySummaries(tcw, v1Summaries);
+    expect(res).toEqual({ ok: true, data: { saved: ["2026-12-06"], skipped: 0 } });
+    expect(puts[0]!.key).toBe(`${APP_ID}/health/healthkit/daily/2026-12-06`);
+    const saved = JSON.parse(puts[0]!.value);
+    expect(saved.schema).toBe(HEALTH_RECORD_SCHEMA_V1);
+    expect(saved.hrvMs).toBe(68);
+    expect(saved.restingHeartRateBpm).toBe(54);
+    expect(saved.deepSleepMinutes).toBe(94);
+
+    const loaded = await loadDedicatedHealthDailyRecord(
+      fakeTcw({ get: { ok: true, data: puts[0]!.value } }).tcw,
+      "healthkit",
+      "2026-12-06",
+    );
+    expect(loaded).toEqual({ ok: true, data: saved });
   });
 });

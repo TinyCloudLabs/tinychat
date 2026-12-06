@@ -15,7 +15,7 @@ import {
   type FeedCard,
   type FeedDatabase,
 } from "@tinycloud/sdk-services/feed";
-import { FEED_READ_PAGE, OUTPUT_TALLY, readAgent, readTally, RESPONSES_TALLY } from "./feedRead";
+import { AgentHistoryReader, FEED_READ_PAGE, OUTPUT_TALLY, readAgent, readTally, RESPONSES_TALLY } from "./feedRead";
 
 const databases: Database[] = [];
 afterEach(() => { for (const database of databases.splice(0)) database.close(); });
@@ -114,4 +114,29 @@ test("a payload read for a response the database does not hold fails as the SDK'
   const { output, responses } = await seeded();
   const read = await readAgent(output, responses);
   expect(() => read.payload({ responseId: "r1", cardId: "b-card", revision: 1, issuanceId: "b-card-issuance" })).toThrow("does not match a saved response");
+});
+
+
+test("recent cards publish first, then the reader backfills and advances its append cursor", async () => {
+  const requests: string[] = [];
+  const output = sqlite(requests);
+  const responses = sqlite(requests);
+  value(await initializeFeedDatabases({ output, responses }));
+  for (let index = 0; index < 118; index++) value(await publishFeedCard(output, card(`card-${index}`, 1, `Card ${index}`)));
+  const reader = new AgentHistoryReader(output, responses);
+  const recent = await reader.read(true);
+  expect(recent.complete).toBe(false);
+  expect(recent.cards.map((entry) => entry.title)).toEqual(Array.from({ length: 48 }, (_, index) => `Card ${117 - index}`));
+
+  const full = await reader.read();
+  expect(full.complete).toBe(true);
+  expect(full.cards).toHaveLength(118);
+  expect(await reader.read()).toBe(full);
+
+  value(await publishFeedCard(output, card("card-0", 2, "Updated")));
+  const next = await reader.read();
+  expect(next.cards).toHaveLength(118);
+  expect(next.cards[0]?.title).toBe("Updated");
+  expect(next.history).toHaveLength(119);
+  expect(next.cards[1]).toBe(full.cards[0]);
 });

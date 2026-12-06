@@ -145,14 +145,33 @@ function deferred<T>() {
   const promise = new Promise<T>((done) => { resolve = done; });
   return { promise, resolve };
 }
-function controller(mint: () => Promise<any> = async () => ({ version: 2, delegations: { memory: "m", transcripts: "t" } })) {
+const MCP_SERVICE_DID = "did:key:z6MkMcpTestService";
+const MCP_LISTING = [{
+  cid: "MCP-TEST-GRANT",
+  delegateDid: MCP_SERVICE_DID,
+  status: "active",
+  resources: [
+    { resource: "tinycloud:pkh:eip155:1:0xone:applications/kv/xyz.tinycloud.tinychat/connectors/" },
+    { resource: "tinycloud:pkh:eip155:1:0xone:applications/sql/xyz.tinycloud.tinychat/connectors" },
+  ],
+}];
+function controller(
+  mint: () => Promise<any> = async () => ({ mcp: { delegation: "t" } }),
+  revoke?: (cid: string) => Promise<{ ok: boolean; data?: unknown; error?: unknown }>,
+) {
   return createAgentAccessController({
-    backendUrl: "https://api.test", tcw: { address: () => "0xone" } as never,
+    backendUrl: "https://api.test",
+    tcw: {
+      address: () => "0xone",
+      delegations: { query: async () => ({ ok: true, data: { items: MCP_LISTING } }) },
+      revokeDelegation: revoke ?? (async (cid: string) => ({ ok: true, data: { revoked: true, cid } })),
+    } as never,
     sessionStore: { getToken: () => "token" } as never,
     appName: "test", openkeyHost: "https://openkey.test", _mint: mint,
   });
 }
-const active = { status: "active", transcriptStatus: "active", revision: "r1" };
+const active = { status: "active", transcriptStatus: "active", revision: "mcp", mcp: { serviceDid: MCP_SERVICE_DID } };
+const disconnected = { status: "none", transcriptStatus: "none", revision: "mcp", mcp: { serviceDid: MCP_SERVICE_DID } };
 
 function installBrowserEvents() {
   const names = ["window", "document", "BroadcastChannel"];
@@ -254,36 +273,40 @@ describe("agent access connectivity monitoring", () => {
   it("keeps polling when a timer tick is skipped during disconnect", async () => {
     vi.useFakeTimers();
     const browser = installBrowserEvents();
-    const deletion = deferred<Response>();
-    const deleteStarted = deferred<void>();
+    const revocation = deferred<{ ok: boolean; data?: unknown }>();
+    const revokeStarted = deferred<void>();
     let probes = 0;
-    globalThis.fetch = (async (_url, init) => {
-      if (init?.method === "DELETE") {
-        deleteStarted.resolve();
-        return deletion.promise;
-      }
+    let revoked = false;
+    globalThis.fetch = (async () => {
       probes++;
-      return Response.json(active);
+      // Probe 1 = initial active, probe 2 = read-back after revoke, probe 3 = next scheduled poll.
+      return Response.json(probes === 2 && revoked ? disconnected : active);
     }) as typeof fetch;
-    const c = controller();
+    const c = controller(undefined, async (cid) => {
+      revokeStarted.resolve();
+      const result = await revocation.promise;
+      revoked = result.ok;
+      return { ...result, data: { revoked: true, cid } };
+    });
     const unlisten = c.listen();
     let stopping: Promise<void> | undefined;
     try {
       await c.refresh();
       stopping = c.onDisconnect();
-      await deleteStarted.promise;
+      await revokeStarted.promise;
       vi.advanceTimersByTime(60_000);
       await flushMicrotasks();
       expect(probes).toBe(1);
 
-      deletion.resolve(Response.json({ status: "none", revision: "r2" }));
+      revocation.resolve({ ok: true });
       await stopping;
+      expect(probes).toBe(2);
       vi.advanceTimersByTime(60_000);
       await flushMicrotasks();
-      expect(probes).toBe(2);
+      expect(probes).toBe(3);
       expect(c.getSnapshot().capability).toBe("enabled");
     } finally {
-      deletion.resolve(Response.json({ status: "none", revision: "r2" }));
+      revocation.resolve({ ok: true });
       await stopping;
       unlisten();
       c.dispose();
@@ -408,19 +431,22 @@ describe("shared private access controller", () => {
   });
 
   it("disconnect invalidates a pending ceremony before its POST and keeps public routing", async () => {
-    const mint = deferred<any>(); const started = deferred<void>(); let posts = 0;
+    const mint = deferred<any>(); const started = deferred<void>(); let posts = 0; let revoked = false;
     globalThis.fetch = (async (_url, init) => {
       if (init?.method === "POST") posts++;
-      return Response.json(init?.method === "DELETE" ? { status: "none", revision: "r2" } : active);
+      return Response.json(revoked ? disconnected : active);
     }) as typeof fetch;
-    const c = controller(() => { started.resolve(); return mint.promise; });
+    const c = controller(() => { started.resolve(); return mint.promise; }, async (cid) => {
+      revoked = true;
+      return { ok: true, data: { revoked: true, cid } };
+    });
     await c.refresh();
     const connecting = c.onEnable(); await started.promise;
     const stopping = c.onDisconnect();
     expect(c.privateAccessRef.current.active).toBe(false);
     expect(c.agentEnabledRef.current).toBe(true);
     await stopping;
-    mint.resolve({ version: 2, delegations: { memory: "m", transcripts: "t" } });
+    mint.resolve({ mcp: { delegation: "t" } });
     await connecting;
     expect(posts).toBe(0);
     expect(c.getSnapshot().capability).toBe("available");
@@ -462,13 +488,18 @@ describe("shared private access controller", () => {
     Object.defineProperty(globalThis, "BroadcastChannel", { configurable: true, value: TestBroadcastChannel });
 
     const post = deferred<Response>(); const posted = deferred<void>();
-    const deletion = deferred<Response>(); const deleted = deferred<void>();
+    const revocation = deferred<{ ok: boolean }>(); const revokeStarted = deferred<void>();
+    let revoked = false;
     globalThis.fetch = (async (_url, init) => {
       if (init?.method === "POST") { posted.resolve(); return post.promise; }
-      if (init?.method === "DELETE") { deleted.resolve(); return deletion.promise; }
-      return Response.json(active);
+      return Response.json(revoked ? disconnected : active);
     }) as typeof fetch;
-    const c = controller();
+    const c = controller(undefined, async (cid) => {
+      revokeStarted.resolve();
+      const result = await revocation.promise;
+      revoked = result.ok;
+      return { ...result, data: { revoked: true, cid } };
+    });
     const unlisten = c.listen();
     try {
       await c.refresh();
@@ -480,9 +511,9 @@ describe("shared private access controller", () => {
       expect(messages).toEqual(["changed", "changed"]);
 
       const disconnecting = c.onDisconnect();
-      await deleted.promise;
+      await revokeStarted.promise;
       expect(messages).toEqual(["changed", "changed", "changed"]);
-      deletion.resolve(Response.json({ status: "none", revision: "r2" }));
+      revocation.resolve({ ok: true });
       await disconnecting;
       expect(messages).toEqual(["changed", "changed", "changed", "changed"]);
     } finally {
@@ -499,9 +530,17 @@ describe("shared private access controller", () => {
 
   it("rejects an old status response after disconnect", async () => {
     const old = deferred<Response>();
-    globalThis.fetch = (async (_url, init) => init?.method === "DELETE"
-      ? Response.json({ status: "none", revision: "r2" }) : old.promise) as typeof fetch;
-    const c = controller();
+    let calls = 0;
+    let revoked = false;
+    globalThis.fetch = (async () => {
+      calls++;
+      if (calls === 1) return old.promise;
+      return Response.json(revoked ? disconnected : active);
+    }) as typeof fetch;
+    const c = controller(undefined, async (cid) => {
+      revoked = true;
+      return { ok: true, data: { revoked: true, cid } };
+    });
     const pending = c.refresh(); await c.onDisconnect();
     old.resolve(Response.json(active)); await pending;
     expect(c.privateAccessRef.current.active).toBe(false);
@@ -509,17 +548,22 @@ describe("shared private access controller", () => {
     c.dispose();
   });
 
-  it("does not let a focus probe during DELETE restore old active access", async () => {
-    const stop = deferred<Response>(); let gets = 0;
-    globalThis.fetch = (async (_url, init) => {
-      if (init?.method === "DELETE") return stop.promise;
-      gets++; return Response.json(active);
+  it("does not let a focus probe during disconnect restore old active access", async () => {
+    const stop = deferred<{ ok: boolean }>(); let gets = 0; let revoked = false;
+    globalThis.fetch = (async () => {
+      gets++;
+      return Response.json(revoked ? { ...disconnected, revision: "stopped" } : active);
     }) as typeof fetch;
-    const c = controller(); await c.refresh();
+    const c = controller(undefined, async (cid) => {
+      const result = await stop.promise;
+      revoked = result.ok;
+      return { ...result, data: { revoked: true, cid } };
+    });
+    await c.refresh();
     const stopping = c.onDisconnect();
     await c.refresh();
     expect(gets).toBe(1);
-    stop.resolve(Response.json({ status: "none", revision: "stopped" })); await stopping;
+    stop.resolve({ ok: true }); await stopping;
     expect(c.privateAccessRef.current.active).toBe(false);
     expect(c.getSnapshot().revision).toBe("stopped");
     c.dispose();

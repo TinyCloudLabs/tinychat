@@ -12,6 +12,7 @@ import { SIGSTORE_SEARCH_BASE } from '../constants.js'
 // the token against their JWKS in-browser before trusting any claim. The pure
 // crypto lives in a Vite-free sibling module so it is unit-testable.
 import { verifyNrasJwt, type NrasJwk } from '@/lib/nrasJwt'
+import { getAppSessionStore } from '@/lib/androidSessionStore'
 // ── TinyChat deviation (see VENDOR.md) ─────────────────────────────────────
 // NVIDIA NRAS is CORS-blocked from the browser, so the GPU-attestation POST is
 // routed through our forge-proof backend passthrough. BACKEND_ORIGIN and the
@@ -20,20 +21,12 @@ import { verifyNrasJwt, type NrasJwk } from '@/lib/nrasJwt'
 const BACKEND_ORIGIN =
   import.meta.env.VITE_BACKEND_URL ||
   `${globalThis.location?.protocol ?? 'http:'}//localhost:3014`
-const SESSION_STORAGE_KEY = 'xyz.tinycloud.tinychat:session'
 const DEFAULT_REQUEST_HEADER_NAME = 'X-Requested-With'
 const DEFAULT_REQUEST_HEADER_VALUE = 'XMLHttpRequest'
 
 function tinychatSessionToken(): string | null {
-  try {
-    const raw = globalThis.localStorage?.getItem(SESSION_STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as { token?: unknown; expiresAt?: unknown }
-    if (typeof parsed.expiresAt === 'number' && Date.now() >= parsed.expiresAt - 30_000) return null
-    return typeof parsed.token === 'string' ? parsed.token : null
-  } catch {
-    return null
-  }
+  const store = getAppSessionStore()
+  return store.isExpired() ? null : store.getToken()
 }
 
 function tinychatBackendHeaders(includeCsrf: boolean): Record<string, string> {

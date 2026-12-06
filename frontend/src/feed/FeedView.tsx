@@ -1,10 +1,14 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
-import { HomeFeedEntries } from "./HomeFeedEntries";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { adaptiveFeedEnabled, syncFeedPolicy, useFeedPolicy } from "./adaptive";
+import { botPath } from "@/bots/botPath";
+import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
@@ -33,8 +37,9 @@ function HomeAskBoxSkeleton() {
   );
 }
 
-/** How often a change in the Feed may re-run the card.md check (cardMd.ts syncCardMd); an open always runs it. */
+/** How often this account checks whether its agents need a copy of card.md. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
+const cardMdCheckedAt = new Map<string, number>();
 
 // These keys belong to the bundled sample only. A real card's media key is never a web URL.
 const sampleAssets: Record<string, string> = {
@@ -188,7 +193,9 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
  * body, then `children` (options, conversation, the foot) inside the same surface. `FeedCardView` above stays for the
  * sample feed and the demo card.
  */
-export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, children }: {
+export type CardSurface = "default" | "surface" | "reflection" | "bleed";
+
+export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
   card: FeedCard;
   sample?: boolean;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
@@ -198,6 +205,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   onAuthor?: () => void;
   /** The acting agent: its mark and, when it reported one, its platform. Tapping its name shows what it is. */
   agent?: { key: string; profile?: AgentProfile };
+  /** Optional toggleable seen indicator control shown in the card header meta cluster. */
+  seenControl?: ReactNode;
   /** A card opened in place from a list: its "Show less" control, at the top right beside the status. */
   collapse?: ReactNode;
   /** The card's post, the line its row showed: first in the open card, before its title. */
@@ -210,16 +219,26 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   inline?: boolean;
   /** Pins the header row (and its close control) inside a scrolling dialog card. */
   stickyHeader?: boolean;
+  /** Flexible outer surface when adaptive blocks own the full card canvas (eliminates nested card-in-card chrome). */
+  surface?: CardSurface;
   /** The rest of an open card (its options, reply and actions), inside the same surface. */
   children?: ReactNode;
 }): JSX.Element {
   const [about, setAbout] = useState(false);
   const avatar = sample && card.author.avatar ? sampleAssets[card.author.avatar] : undefined;
   const platform = agent?.profile?.platform;
+  const adaptiveSurface = surface !== "default";
+  const articleClass = plain
+    ? "min-w-0 text-foreground [overflow-wrap:anywhere]"
+    : inline
+      ? adaptiveSurface
+        ? (stickyHeader ? "min-w-0 px-5 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-5" : "min-w-0 px-5 pb-4 pt-5 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-5 cq:pt-5")
+        : (stickyHeader ? "min-w-0 px-4 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5")
+      : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`;
   // Long unbroken tokens (commit hashes, file paths, URLs) wrap instead of running past the card's edge: overflow-wrap is
   // inherited, and `anywhere` breaks a token only where it cannot fit on a line of its own.
   return (
-    <article className={plain ? "min-w-0 text-foreground [overflow-wrap:anywhere]" : inline ? (stickyHeader ? "min-w-0 px-4 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5") : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`} aria-label={`${card.render} by ${card.author.name}`}>
+    <article {...(adaptiveSurface ? { "data-card-surface": surface } : {})} className={articleClass} aria-label={`${card.render} by ${card.author.name}`}>
       {/* One meta line, the compact card's (design round 7), so a card keeps its header row when it opens: the agent's
           mark, its name, its platform's mark, the time, and at the right the status and "Show less". */}
       <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3${stickyHeader ? " sticky top-0 z-10 -mx-4 bg-card/95 px-4 pb-2 pt-4 backdrop-blur cq:-mx-5 cq:px-5" : ""}`}>
@@ -244,17 +263,18 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           <span data-agent-line className="flex min-w-0 max-w-[60%] shrink-0 items-center gap-1.5">
             {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
             {onAuthor
-              ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className="-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left font-semibold text-foreground fine:my-0 fine:min-h-6 fine:min-w-0"><span className="truncate underline decoration-border underline-offset-2">{card.author.name}</span></button>
-              : <span className="max-w-full shrink-0 truncate font-semibold text-foreground">{card.author.name}</span>}
+              ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className={`-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left text-foreground fine:my-0 fine:min-h-6 fine:min-w-0 ${adaptiveSurface ? "font-medium" : "font-semibold"}`}><span className={`truncate decoration-border underline-offset-2 ${adaptiveSurface ? "hover:underline" : "underline"}`}>{card.author.name}</span></button>
+              : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
             {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
           </span>
           {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
           <p className="flex shrink-0 items-center gap-1.5 before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
             </>}
-          <span className="ml-auto flex shrink-0 items-center gap-2">
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {sample && <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{FEED_STRINGS.provenance}</span>}
             {/* The same status mark as the compact card, so a card keeps its status look when it opens. */}
             {status && status !== "Information" && <span data-status className="flex shrink-0 items-center"><StatusMark status={status} /></span>}
+            {seenControl}
             {collapse && <span className="-my-1.5 -mr-1.5 shrink-0">{collapse}</span>}
           </span>
         </div>
@@ -361,31 +381,75 @@ function SampleFeedEntries({ realEntries }: { realEntries: unknown }): JSX.Eleme
   </main>;
 }
 
-export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode }): JSX.Element {
+export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup, adaptive }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig }): JSX.Element {
   // One sheet for every link in the Feed, its cards, briefs and pages included.
   return <>
-    {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} /> : <SampleFeedEntries realEntries={realEntries} />}
+    {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} adaptive={adaptive} /> : <SampleFeedEntries realEntries={realEntries} />}
     <LinkSheetHost backendUrl={backendUrl} sessionStore={sessionStore} />
   </>;
 }
 
-export function FeedView({ tcw, backendUrl, sessionStore, onReconnect, calendar }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
-  const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw]);
+function RouterFeedView(props: ComponentProps<typeof FeedView>) {
+  const navigate = useNavigate();
+  const discussWithMain = useCallback((prompt: string) => {
+    const account = props.tcw?.did;
+    if (!account) return;
+    const bridge = mainBotBridgeStore.snapshot();
+    if (bridge && bridge.account.toLowerCase() === account.toLowerCase()) {
+      bridge.sendMain(prompt);
+    } else {
+      setPendingMainDraft(account, "");
+      enqueueMainSend(account, prompt);
+    }
+    void navigate(botPath("main"));
+  }, [props.tcw?.did, navigate]);
+  return <FeedViewInner {...props} discussWithMain={discussWithMain} />;
+}
+
+export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
+  const inRouter = useInRouterContext();
+  return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
+}
+
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void }): JSX.Element {
+  const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
+  const adaptiveOn = adaptiveFeedEnabled();
+  const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
   // Agents connected since the last run get the owner's card.md the first time the Feed sees them, and a copy that
   // differs from it is rewritten: on open, and on a change at most every five minutes, behind the Feed's own reads.
   useEffect(() => {
     if (!tcw || !source) return;
-    let last = Number.NEGATIVE_INFINITY;
+    const did = tcw.did;
+    const space = tcw.spaceId;
+    const account = JSON.stringify([did, space]);
     const sync = () => {
-      if (Date.now() - last < CARD_MD_SYNC_MS) return;
-      last = Date.now();
-      void inBackground(async () => syncCardMd(tcw)).catch((error: unknown) => console.error("Giving agents card.md failed", error));
+      const now = Date.now();
+      if (now - (cardMdCheckedAt.get(account) ?? Number.NEGATIVE_INFINITY) < CARD_MD_SYNC_MS) return;
+      cardMdCheckedAt.set(account, now);
+      void inBackground(async () => {
+        if (tcw.did === did && tcw.spaceId === space) await syncCardMd(tcw);
+      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
+      if (adaptiveOn) {
+        void inBackground(async () => {
+          if (tcw.did === did && tcw.spaceId === space) await syncFeedPolicy(tcw);
+        }).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
+      }
     };
     sync();
     return source.subscribe(sync);
-  }, [tcw, source]);
+  }, [tcw, source, adaptiveOn]);
+  const adaptiveConfig: AdaptiveFeedConfig | undefined = adaptiveOn
+    ? {
+        enabled: true,
+        policy: feedPolicy.stored?.policy ?? null,
+        promptText: feedPolicy.stored?.promptText ?? "",
+        onSavePolicy: async (nextPolicy, nextPrompt) => { await feedPolicy.save(nextPolicy, nextPrompt); },
+        onClearPolicy: async () => { await feedPolicy.clear(); },
+        onDiscussWithMain: discussWithMain,
+      }
+    : undefined;
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

@@ -15,6 +15,10 @@ const MAX_SIWE_BYTES = 16 * 1024;
 const SIGN_IN_BYTES_0_23_12 = 15_632;
 /** What QA measured on the live 0.23.14 sign-in, which carried Calendar linking's entries and was refused. */
 const SIGN_IN_BYTES_0_23_14 = 16_591;
+/** The model's size of the narrowed sign-in (no applications KV root entry, the voice-note job folder added): 66 bytes over the live 0.23.12 message. */
+const SIGN_IN_BYTES_NARROWED = SIGN_IN_BYTES_0_23_12 + 66;
+/** The same, with Calendar linking's entries in it: 66 bytes over the live 0.23.14 message, still over the limit. */
+const SIGN_IN_BYTES_NARROWED_WITH_LINKING = SIGN_IN_BYTES_0_23_14 + 66;
 /**
  * The live message adds a fixed 2,000 bytes (statement, URI, nonce) to the one built here that no entry changes: the
  * model gives 13,632 for the 0.23.12 grant and 14,591 with Calendar linking in it, against the 15,632 and 16,591 measured.
@@ -46,7 +50,7 @@ function signedMessageBytes(manifest: ReturnType<typeof webSignInManifest>): num
 }
 
 describe("the sign-in grant leaves Calendar linking's entries to its own step-up", () => {
-  test("a default web sign-in carries no Calendar linking entry, keeps the 0.23.12 size and stays inside the backend's limit", async () => {
+  test("a default web sign-in carries no Calendar linking entry, keeps the narrowed size and stays inside the backend's limit", async () => {
     await initialized;
     const signIn = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS);
     expect(JSON.stringify(composeManifestRequest([signIn], { includeAccountRegistryPermissions: true }).resources)).not.toContain(CALENDAR_PATH);
@@ -56,11 +60,11 @@ describe("the sign-in grant leaves Calendar linking's entries to its own step-up
     const bytes = signedMessageBytes(signIn);
     const withLinking = signedMessageBytes(webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS, true));
     console.log(`sign-in signed message: ${bytes} bytes (live 0.23.12: ${SIGN_IN_BYTES_0_23_12}); with Calendar linking in the sign-in: ${withLinking} bytes (live 0.23.14: ${SIGN_IN_BYTES_0_23_14}); backend limit ${MAX_SIWE_BYTES}; headroom ${MAX_SIWE_BYTES - bytes}`);
-    // The model reproduces both live sizes, so a number printed here is the number the backend would see.
-    expect(bytes).toBe(SIGN_IN_BYTES_0_23_12);
-    expect(withLinking).toBe(SIGN_IN_BYTES_0_23_14);
+    // The model reproduced both live sizes before the grant was narrowed (the narrowed sizes sit 66 bytes above them), so a number printed here is the number the backend would see.
+    expect(bytes).toBe(SIGN_IN_BYTES_NARROWED);
+    expect(withLinking).toBe(SIGN_IN_BYTES_NARROWED_WITH_LINKING);
     // The next entry that lands in the sign-in fails here, not at the backend.
-    expect(bytes).toBeLessThanOrEqual(SIGN_IN_BYTES_0_23_12);
+    expect(bytes).toBeLessThanOrEqual(SIGN_IN_BYTES_NARROWED);
     expect(bytes).toBeLessThan(MAX_SIWE_BYTES - 600);
   });
 
