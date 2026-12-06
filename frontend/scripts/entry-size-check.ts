@@ -23,6 +23,8 @@ import path from "node:path";
 // 7,665,000: the one-time registry prompt (nudged flag, due and blocked state, modal check in the app shell) measures
 // 7,662,287 bytes at boot, 1,287 over the 7,661,000 before it. It runs at startup in the shell host the app mounts, so it
 // can't load later. The remaining 2,713 bytes are headroom; the lazy-loading work that wins them back is TC-4328.
+// Keeping unchanged Feed cards across syncs (snapshotSharing.ts) measured 7,662,598 bytes at boot before the paint-first
+// split (#1244), within this budget, so it needs no raise of its own.
 const ENTRY_CHUNK_BUDGET = 7_665_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
