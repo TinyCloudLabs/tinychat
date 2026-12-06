@@ -18,7 +18,7 @@ import type { ReadsPush } from "./reads";
 import type { GatewayConfig } from "./config";
 import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
-import { createProvider, DEFAULT_PROVIDER, type InferenceProvider } from "./providers";
+import { createProvider, DEFAULT_PROVIDER, type InferenceProvider } from "./providers/index";
 import type { UpstreamRequest } from "./providers/types";
 import { courierBotId } from "./courier/bot-id";
 import { bearerMatches, OWNER_DID } from "./owner";

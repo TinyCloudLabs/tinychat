@@ -3,7 +3,7 @@
 // The supervisor holds its control key and the gateway holds the backend admission secret.
 
 import { dirname, join } from "node:path";
-import { createProvider, DEFAULT_PROVIDER, isProviderKind, PROVIDER_KINDS, providerNeedsKey, type ProviderKind } from "./providers";
+import { createProvider, DEFAULT_PROVIDER, isProviderKind, PROVIDER_KINDS, providerNeedsKey, type ProviderKind } from "./providers/index";
 
 type Env = Record<string, string | undefined>;
 
