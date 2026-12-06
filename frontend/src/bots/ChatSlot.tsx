@@ -28,14 +28,20 @@ export interface ChatSlotProps {
   rosterApi?: BotRosterApi;
   /** Saving history into the owner's space; by default the session's (botHistoryAccess.ts). */
   history?: BotHistoryAccess | null;
+  /** Called whenever the slot determines whether Classic chat (rather than Bots) is the active view. */
+  onClassicActiveChange?: (classicActive: boolean) => void;
 }
 
-export function ChatSlot({ classic, account, tcw, active, onReconnect, api = defaultBotsApi, chatApi, rosterApi, history }: ChatSlotProps) {
+export function ChatSlot({ classic, account, tcw, active, onReconnect, api = defaultBotsApi, chatApi, rosterApi, history, onClassicActiveChange }: ChatSlotProps) {
   const [saved] = useSavedChatView(account);
   // Admitted accounts default to Bots unless they explicitly switched back to Classic in Settings.
   const wantsBots = account !== null && saved !== "classic";
   const admitted = useBotsAdmitted(wantsBots ? api : null);
   const bots = wantsBots && admitted === true;
+  const classicActive = !wantsBots || admitted === false;
+  useEffect(() => {
+    onClassicActiveChange?.(classicActive);
+  }, [classicActive, onClassicActiveChange]);
   // Preload BotsSurface once the backend admits the account (or immediately when Bots was already saved).
   useEffect(() => {
     if (saved === "bots" || bots) void Promise.all([BotsSurface.preload(), preloadBotNav()]).catch(() => {});

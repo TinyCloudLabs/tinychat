@@ -32,12 +32,14 @@ test("nothing shows before a count arrives or when nothing is left to count", ()
   expect(renderToStaticMarkup(<OriginMoveNotice work={work({})} />)).toBe("");
 });
 
-test("main.tsx mounts the hold for a held visitor inside the router, and moves a clear one before rendering", () => {
-  const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+test("AppRoot.tsx mounts the hold for a held visitor inside the router, and moves a clear one before mounting the routes", () => {
+  const main = readFileSync(new URL("../AppRoot.tsx", import.meta.url), "utf8");
   expect(main).toContain('{move.kind === "hold" && <OriginMoveHold />}');
   expect(main.indexOf("<OriginMoveHold />")).toBeLessThan(main.indexOf("</BrowserRouter>"));
   expect(main).toContain("decideOriginMove({ location: window.location, opener: window.opener != null })");
-  expect(main.indexOf("window.location.replace(move.url)")).toBeLessThan(main.indexOf("createRoot("));
+  expect(main).toContain("window.location.replace(move.url);\n    return null;");
+  const entry = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+  expect(entry).toContain("if (routes) root.render(routes);");
 });
 
 test("the notice is a status naming the new home and how many recordings are still saving", () => {

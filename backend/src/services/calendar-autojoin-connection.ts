@@ -52,6 +52,8 @@ export interface CalendarAutojoinConnectionOptions {
   workerStore?: CalendarAutojoinStore;
   /** TC-1013 S4b: removes the tenant's Exo state. Runs after custody, enablement and revocation; a failure is logged and does not block disconnect. */
   teardownExoOwner?: (owner: string) => Promise<unknown>;
+  /** TC-4416: true while the tenant's account erase is unfinished. The credential is then neither used nor deleted by the worker's recovery: the erase revokes it and ends it. */
+  erasePending?: (tenant: string) => boolean;
 }
 
 /** The same stored row for a compare-and-set: both absent, or the same state and generation. */
@@ -351,6 +353,34 @@ export class CalendarAutojoinConnection {
     });
   }
 
+  /** The decision for each token: revoke it, or skip it because another connection still holds the same Google grant. */
+  private decideRevocation(tenant: string, tokens: string[]): Promise<GoogleGrantRevokeDecision[]> {
+    return this.grantWriter.run("grants", async () => {
+      try { return this.grantIndex.release(tenant, tokens); }
+      catch {
+        this.grantIndex.invalidate();
+        return tokens.map(() => ({ revoke: true, reason: "reference_check_failed" } as const));
+      }
+    });
+  }
+
+  /** Revokes each token its decision allows. `failed`: a revoke did not succeed; Google's invalid_token (already revoked) is a success. */
+  private async revokeTokens(tokens: string[], decisions: GoogleGrantRevokeDecision[] | undefined): Promise<{ invoked: boolean; failed: boolean }> {
+    let invoked = false;
+    let failed = false;
+    for (const [i, token] of tokens.entries()) {
+      const decision = decisions?.[i] ?? { revoke: true, reason: "reference_check_failed" };
+      console.log(`[calendar-autojoin] code=grant_revoke outcome=${decision.revoke ? "revoke" : "skip"} reason=${decision.reason}`);
+      if (!decision.revoke) continue;
+      invoked = true;
+      try { await this.options.oauth.revoke(token); } catch (error) {
+        // Revoking a refresh token also revokes its sibling access tokens in the same grant.
+        if (!(error instanceof GoogleOAuthError && error.error === "invalid_token")) failed = true;
+      }
+    }
+    return { invoked, failed };
+  }
+
   /**
    * The binding a calendar-link exchange hands the browser, which returns it on revoke. Digests
    * only; nothing is stored here. Undefined when hashing fails: that never fails the exchange.
@@ -386,12 +416,13 @@ export class CalendarAutojoinConnection {
   /**
    * `calendarLinkConnected`: calendar linking still holds this Google grant, so local teardown runs
    * as always and no token is revoked upstream.
+   * `exoTeardown: false` (account erase): the Exo owner-space rows are not touched here; the erase removes only the backend's own Exo rows.
    */
-  async disconnect(tenant: string, browserToken?: string, options: { calendarLinkConnected?: boolean } = {}) {
+  async disconnect(tenant: string, browserToken?: string, options: { calendarLinkConnected?: boolean; exoTeardown?: boolean } = {}) {
     const kept = (): GoogleGrantRevokeDecision => ({ revoke: false, reason: "calendar_link_holder" });
     let serverToken: string | undefined;
     let failed = false;
-    let invoked = false;
+    let invoked: boolean;
     let decisions: GoogleGrantRevokeDecision[] | undefined;
     try {
       await this.writeSettings(tenant, async () => {
@@ -405,32 +436,19 @@ export class CalendarAutojoinConnection {
           if (secret?.kind === "oauth") serverToken = secret.refreshToken ?? secret.accessToken;
         } catch { failed = true; }
         const tokens = distinctTokens(serverToken, browserToken);
-        const released = await this.grantWriter.run("grants", async () => {
-          try { return this.grantIndex.release(tenant, tokens); }
-          catch {
-            this.grantIndex.invalidate();
-            return tokens.map(() => ({ revoke: true, reason: "reference_check_failed" } as const));
-          }
-        });
+        const released = await this.decideRevocation(tenant, tokens);
         decisions = options.calendarLinkConnected ? tokens.map(kept) : released;
         await this.disableLocked(tenant, "disconnected", undefined, readAt);
       });
     } finally {
       // Revoke outside tenant coordination, including when local teardown fails after commit.
       const tokens = distinctTokens(serverToken, browserToken);
-      for (const [i, token] of tokens.entries()) {
-        const decision = options.calendarLinkConnected ? kept() : decisions?.[i] ?? { revoke: true, reason: "reference_check_failed" };
-        console.log(`[calendar-autojoin] code=grant_revoke outcome=${decision.revoke ? "revoke" : "skip"} reason=${decision.reason}`);
-        if (!decision.revoke) continue;
-        invoked = true;
-        try { await this.options.oauth.revoke(token); } catch (error) {
-          // Revoking a refresh token also revokes its sibling access tokens in the same grant.
-          if (!(error instanceof GoogleOAuthError && error.error === "invalid_token")) failed = true;
-        }
-      }
+      const revoked = await this.revokeTokens(tokens, options.calendarLinkConnected ? tokens.map(kept) : decisions);
+      invoked = revoked.invoked;
+      failed = failed || revoked.failed;
       // Exo owner cleanup after revocation, outside tenant coordination. Best-effort: a failure is logged
       // and the exo grant stays for the owner's DELETE retry.
-      if (this.options.teardownExoOwner) {
+      if (this.options.teardownExoOwner && options.exoTeardown !== false) {
         try { await this.options.teardownExoOwner(tenant); } catch (error) {
           console.log(`[calendar-autojoin] code=exo_teardown outcome=failed error=${error instanceof Error ? error.message : "unknown"}`);
         }
@@ -438,6 +456,44 @@ export class CalendarAutojoinConnection {
     }
     return { status: "disconnected" as const,
       upstreamRevoked: failed ? "failed" as const : invoked ? "ok" as const : "not_applicable" as const };
+  }
+
+  /**
+   * TC-4416: the Google revoke of an account erase. Unlike `disconnect`, which ends local custody before it revokes, this
+   * revokes FIRST and ends nothing: a revoke that fails leaves the stored token in place, so the retry can revoke it.
+   * It uses the same shared-grant decision and revoke call as `disconnect`.
+   *
+   *  - "ok": revoked (or Google said it was already revoked). "not_applicable": no token, or another connection holds the grant.
+   *  - "failed": not confirmed. The connection is disabled and the custody row is kept, and `accessToken` refuses while the
+   *    erase is pending, so nothing uses it; the caller retries.
+   */
+  async revokeForErase(tenant: string): Promise<"ok" | "not_applicable" | "failed"> {
+    let token: string | undefined;
+    let readFailed = false;
+    let decisions: GoogleGrantRevokeDecision[] | undefined;
+    await this.writeSettings(tenant, async () => {
+      this.accessTokens.delete(tenant.toLowerCase());
+      try {
+        const secret = (await this.readCustodyVersioned(tenant, "teardown"))?.secret;
+        if (secret?.kind === "oauth") token = secret.refreshToken ?? secret.accessToken;
+      } catch { readFailed = true; }
+      decisions = await this.decideRevocation(tenant, distinctTokens(token));
+    });
+    if (readFailed) {
+      await this.stopForFailedErase(tenant);
+      return "failed";
+    }
+    const revoked = await this.revokeTokens(distinctTokens(token), decisions);
+    if (revoked.failed) {
+      await this.stopForFailedErase(tenant);
+      return "failed";
+    }
+    return revoked.invoked ? "ok" : "not_applicable";
+  }
+
+  /** The revoke is unconfirmed: disable the connection (queueing running recordings to stop) but keep the custody row for the retry. */
+  private stopForFailedErase(tenant: string): Promise<unknown> {
+    return this.writeSettings(tenant, () => this.disableLocked(tenant, "disconnected", undefined, undefined, true));
   }
 
   /** Uses the worker's existing connection enumeration, after dispatch. Request paths never backfill. */
@@ -496,7 +552,7 @@ export class CalendarAutojoinConnection {
         let credentialPresent: boolean;
         try { credentialPresent = !!await this.options.credentials.status(GOOGLE_AUTOJOIN_CREDENTIAL_SOURCE, tenant); }
         catch (error) { this.grantIndex.invalidate(); throw error; }
-        if (credentialPresent) {
+        if (credentialPresent && !this.options.erasePending?.(tenant)) {
           await this.options.credentials.delete(GOOGLE_AUTOJOIN_CREDENTIAL_SOURCE, tenant);
         }
         this.custodyCleared.set(tenant.toLowerCase(), row.generation);
@@ -506,6 +562,8 @@ export class CalendarAutojoinConnection {
 
   async accessToken(tenant: string, forceRefresh = false): Promise<string> {
     const connection = await this.readConnection(tenant, this.options.workerStore);
+    // TC-4416: while an account erase is unfinished no Google read may use the credential it is removing.
+    if (this.options.erasePending?.(tenant)) throw new CalendarAutojoinError("autojoin_disabled");
     if (connection?.state !== "enabled") throw new CalendarAutojoinError("autojoin_disabled");
     const cached = this.accessTokens.get(tenant.toLowerCase());
     if (cached) {
@@ -620,7 +678,7 @@ export class CalendarAutojoinConnection {
    * with none. Null, with nothing written or torn down, when `when` refuses.
    */
   private async disableLocked(tenant: string, offReason: CalendarAutojoinOffReason,
-    when: (current: CalendarConnection | null) => boolean = () => true, custodyReadAt?: string | null): Promise<CalendarConnection | null> {
+    when: (current: CalendarConnection | null) => boolean = () => true, custodyReadAt?: string | null, keepCustody = false): Promise<CalendarConnection | null> {
     const disabledFrom = (row: CalendarConnection | null): CalendarConnection => ({ ...(row ?? { tenant, subject: null, scopes: [] }),
       state: "disabled", generation: (row?.generation ?? 0) + 1, nextScanAt: 0,
       credentialRef: undefined, setupId: undefined, setupExpiresAt: undefined, errorCode: undefined, offReason, scanComplete: false });
@@ -658,7 +716,7 @@ export class CalendarAutojoinConnection {
         this.options.store.forgetStatusSummaryDigest(tenant);
       }
     } finally {
-      await this.options.credentials.delete(GOOGLE_AUTOJOIN_CREDENTIAL_SOURCE, tenant, { readAt: custodyReadAt });
+      if (!keepCustody) await this.options.credentials.delete(GOOGLE_AUTOJOIN_CREDENTIAL_SOURCE, tenant, { readAt: custodyReadAt });
     }
     return disabled;
   }

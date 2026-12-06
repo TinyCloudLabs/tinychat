@@ -3,7 +3,7 @@ import type { SessionRenewal } from "@tinyboilerplate/server";
 import { BotHistory, HISTORY_BOT_KEY, HistoryPermissionExpired, HistoryPermissionRevoked, historyOwner, type HistoryPermission } from "../bot-history.js";
 import { HistoryKeyDescriptorExpired, HistoryKeyDescriptorRejected } from "../bot-history-key.js";
 import type { Bot, BotsRegistry } from "../bots-registry.js";
-import { botsServiceHeaders, type BotsConfig } from "./bots.js";
+import { botsServiceHeaders, enterBotsCalls, withBotsCallGate, type BotsConfig } from "./bots.js";
 import { logSafeError } from "../log-safe-error.js";
 
 /** What the history routes and the drain read from the registry: the owner's own record, never a key from a body. */
@@ -57,6 +57,7 @@ export function createBotHistoryRouter(history: BotHistory, config: BotsConfig, 
   router.use(auth);
   router.use((req, res, next) => {
     if (!req.user || !config.accountAllowed(req.user.address)) { res.status(404).end(); return; }
+    if (!enterBotsCalls(config, req.user.address, res)) return;
     next();
   });
   router.get("/notice", async (req, res) => {
@@ -128,6 +129,7 @@ export function createSiblingHistoryRouter(history: BotHistory, config: BotsConf
   router.use(auth);
   router.use((req, res, next) => {
     if (!req.user || !config.accountAllowed(req.user.address)) { res.status(404).end(); return; }
+    if (!enterBotsCalls(config, req.user.address, res)) return;
     next();
   });
   // A malformed key, "main", an unknown key and another owner's key all get the same empty 404.
@@ -193,7 +195,7 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
   const drainBot = async (address: string, key?: string) => {
     const id = key ? `${address}/${key}` : address;
     const url = `${config.serviceUrl}/v1/bots/${key ?? "main"}/history`;
-    for (let i = 0; i < 32 && !closing; i++) {
+    for (let i = 0; i < 32 && !closing && !config.callGate?.stopped(address); i++) {
       const response = await serviceCall(config, address, "GET", url);
       if (!response.ok) break;
       const { batch, needsGrantTag } = await response.json() as { batch: unknown; needsGrantTag?: boolean };
@@ -247,10 +249,15 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
   const drain = async () => {
     if (running || closing) return;
     running = true;
+    // The lists below are read once. An address erased after this pass began is left alone, as is one being erased.
+    const began = Date.now();
+    const guarded = (address: string, work: () => Promise<void>) => withBotsCallGate(config, address, work, began);
     try {
       for (const address of await history.owners()) {
-        await checkGrant(address, "main");
-        if ((retries.get(address)?.after ?? 0) <= Date.now()) await drainBot(address);
+        await guarded(address, async () => {
+          await checkGrant(address, "main");
+          if ((retries.get(address)?.after ?? 0) <= Date.now()) await drainBot(address);
+        });
       }
       if (registry) {
         for (const { address, key } of await history.siblings()) {
@@ -270,8 +277,10 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
             } catch { /* tried again on a later pass */ }
             continue;
           }
-          await checkGrant(address, key);
-          if ((retries.get(`${address}/${key}`)?.after ?? 0) <= Date.now()) await drainBot(address, key);
+          await guarded(address, async () => {
+            await checkGrant(address, key);
+            if ((retries.get(`${address}/${key}`)?.after ?? 0) <= Date.now()) await drainBot(address, key);
+          });
         }
       }
     } catch { /* status remains pending; never advance the supervisor's receipt cursor on failure */ }

@@ -9,6 +9,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  ADAPTIVE_HEALTH_DATA_TYPES,
   describeMissing,
   describeReadAuthorization,
   healthSpikeEnabled,
@@ -128,5 +129,45 @@ describe("describing read state", () => {
   test("a null means no data on Android, no data or not allowed on iOS", () => {
     expect(describeMissing(true)).toBe("no data");
     expect(describeMissing(false)).toBe("no data, or not allowed");
+  });
+});
+
+describe("Adaptive Feed extended health metrics (HRV, resting HR, sleep stages)", () => {
+  test("parses hrvMs, restingHeartRateBpm, deepSleepMinutes, and remSleepMinutes when requested", () => {
+    const raw = {
+      platform: "ios",
+      source: "healthkit",
+      timeZone: "Europe/Paris",
+      readAt: 1_791_000_000_000,
+      readStateKnowable: false,
+      notGranted: [],
+      days: [
+        {
+          date: "2026-12-06",
+          steps: 8420,
+          sleepMinutes: 462,
+          sleepBlocks: 1,
+          deepSleepMinutes: 94,
+          remSleepMinutes: 108,
+          heartRate: { min: 49, avg: 66, max: 132 },
+          restingHeartRateBpm: 54,
+          hrvMs: 68,
+          sources: ["com.apple.health.watch"],
+        },
+      ],
+    };
+    const parsed = parseDailySummaries(raw, ADAPTIVE_HEALTH_DATA_TYPES);
+    expect(parsed.days[0]).toEqual({
+      date: "2026-12-06",
+      steps: 8420,
+      sleepMinutes: 462,
+      sleepBlocks: 1,
+      deepSleepMinutes: 94,
+      remSleepMinutes: 108,
+      heartRate: { min: 49, avg: 66, max: 132 },
+      restingHeartRateBpm: 54,
+      hrvMs: 68,
+      sources: ["com.apple.health.watch"],
+    });
   });
 });

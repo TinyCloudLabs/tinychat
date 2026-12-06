@@ -226,11 +226,14 @@ describe("SettingsPanel, names in the call", () => {
 
 describe("SettingsPanel, web", () => {
   const out = html({ variant: "microphone-only", extrasAvailable: false });
-  test("only the microphone, and the line about what needs the app", () => {
+  test("microphone, automatic stop off by default, and the line about what needs the app", () => {
     expect(out).toContain("Local transcription and meeting audio need the TinyCloud One app.");
     expect(out).toContain("MacBook Pro Microphone");
+    expect(out).toContain("Automatic stop");
+    expect(out).toMatch(/role="switch" aria-checked="false"[^>]*data-testid="switch-auto-stop"/);
     expect(out).not.toContain("Whisper");
-    expect(out).not.toContain('role="switch"');
+    expect(out).not.toContain('data-testid="switch-system-audio"');
+    expect(out).not.toContain('data-testid="switch-upload-audio"');
   });
 });
 

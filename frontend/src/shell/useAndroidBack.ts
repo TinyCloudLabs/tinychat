@@ -42,17 +42,18 @@ export function dismissOverlay(overlay: HTMLElement): void {
 }
 
 /** Back for the current screen, as one stable callback. `onMinimize` runs at home. */
-export function useBack(input: { screen: Screen; onMinimize: () => void }): () => void {
+export function useBack(input: { screen: Screen; onMinimize: () => void; appsActive?: boolean }): () => void {
   const navigate = useNavigate();
   const { size } = useSizeClass();
   const latest = useRef({ ...input, size, navigate });
   latest.current = { ...input, size, navigate };
   return useCallback(() => {
-    const { screen, onMinimize, size: currentSize, navigate: go } = latest.current;
+    const { screen, onMinimize, appsActive, size: currentSize, navigate: go } = latest.current;
     const overlay = topOverlay();
     const action = decideBack({
       overlay: overlay !== null,
       screen,
+      appsActive,
       size: currentSize,
       historyIdx: historyIndex(),
       homeDestination: HOME_DESTINATION,
@@ -75,8 +76,8 @@ export function useBack(input: { screen: Screen; onMinimize: () => void }): () =
   }, []);
 }
 
-export function useAndroidBack(input: { screen: Screen; platform: AppPlatform }): void {
-  const back = useBack({ screen: input.screen, onMinimize: () => void CapacitorApp.minimizeApp() });
+export function useAndroidBack(input: { screen: Screen; platform: AppPlatform; appsActive?: boolean }): void {
+  const back = useBack({ screen: input.screen, appsActive: input.appsActive, onMinimize: () => void CapacitorApp.minimizeApp() });
   useEffect(() => {
     if (input.platform !== "android") return;
     const handle = CapacitorApp.addListener("backButton", () => back());

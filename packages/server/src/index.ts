@@ -29,6 +29,7 @@ export {
   issueSessionToken,
   verifySessionToken,
   verifySession,
+  verifySessionClaims,
   type NonceStore,
   type NonceEntry,
   type VerifiedSiweSession,

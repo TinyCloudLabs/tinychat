@@ -310,7 +310,8 @@ export function NoteDetail(props: {
         pushed={props.pushed}
         onBack={props.onBack}
         savedNote={props.savedNote}
-        activityControl={shareButton ? <>{props.activityControl}{shareButton}</> : props.activityControl}
+        activityControl={props.activityControl}
+        shareControl={shareButton}
         shared={shared}
         combine={combine}
         onDeleteGranola={deleteSource === "granola" && deleteSourceId ? () => { setDeleteError(null); setDeleteOpen(true); } : undefined}
