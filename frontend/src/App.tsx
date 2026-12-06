@@ -47,7 +47,7 @@ import { rememberReplicationPrincipal, replicationCopyMayExist } from "./lib/rep
 import { isReplicationBindPaused } from "./lib/replication/replicationFlag";
 import { purgeReplicaCopyWhenOffOnce } from "./lib/replication/replicationOffPurge";
 import { replicationRestorePatch } from "./lib/replication/replicationRestore";
-import { readOnlyAccountProvider } from "./lib/replication/readOnlyAccountProvider";
+import { markReadOnlySession, readOnlyAccountProvider } from "./lib/replication/readOnlyAccountProvider";
 import { replicationPrincipalFor } from "./lib/replication/replicationOptIn";
 import { clientHasReplication, REPLICA_PURGE_FAILED_WARNING, signOutReplicaAware } from "./lib/replication/replicationSignOut";
 import { bindNativeProjectionStore, nativeProjectionStoreFor, wipeNativeReplicaOnSignOut } from "./lib/replication/nativeReplicaStore";
@@ -950,6 +950,9 @@ export function App() {
           // Nothing else starts the first sync (our transcript reads are network reads); ON only.
           startReplicationFill(restored.tcw);
           const restoredTcw = LOCAL_VALIDATION ? useLocalCanvasStorage(useLocalThreadStorage(restored.tcw)) : restored.tcw;
+          // Its wallet cannot sign; the finish-setup publish brings OpenKey's signer for its one message (registryConsent/ownerSigner.ts).
+          markReadOnlySession(restored.tcw);
+          markReadOnlySession(restoredTcw);
           const accountDid = restored.tcw.did ?? `did:pkh:eip155:1:${restored.address}`;
           beginStorageAccountSession(restoredTcw, accountDid, restored.tcw.spaceId ?? null);
           associateStorageAccountClient(restored.tcw, storageScopeFor(restoredTcw)!);
