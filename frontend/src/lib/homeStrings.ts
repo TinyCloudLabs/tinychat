@@ -2,6 +2,7 @@
 // One module, so copy changes never touch components.
 
 import { APP_NAME } from "./homeSite";
+import { MASTER_MOVE_SNOOZE_DAYS } from "./masterKeyMove/snooze";
 
 /** The name of the main screen, the one feed everything lands in. One constant, so a rename is one edit. */
 export const SCREEN_NAME = "Feed";
@@ -90,3 +91,9 @@ export const OLDER_KEYS_BLOCKED_TITLE = "Your older connections need approval";
 export const OLDER_KEYS_BLOCKED_DETAIL = "Select Sync now on the connector above and allow the one-hour approval to open your older connections.";
 /** The words OpenKey shows beside the one-hour permission. */
 export const LEGACY_KEYS_APPROVAL_DESCRIPTION = "Open everything encrypted with your account's main key for 1 hour, including older connector keys and saved secrets, so they can move to their own encryption keys.";
+
+/** Home card asking an account with older connector keys to move them (TC-4549). Title, Continue, Not now, done, failed and retry reuse the constants above (words: Monica). */
+export const MASTER_MOVE_BODY = `Connector keys and secrets you saved earlier are encrypted with your account's main key. To move them to their own encryption keys, OpenKey asks you to let ${APP_NAME} open everything encrypted with your main key for 1 hour. Your saved keys and secrets stay the same, and nothing is shared. Connectors keeps working.`;
+export const MASTER_MOVE_WORKING = "Moving your older connector keys…";
+export const MASTER_MOVE_PARTIAL = "Some of your older connector keys are moved. Select Try again to move the rest.";
+export const MASTER_MOVE_DECLINED = `Your older connector keys weren't moved. This card comes back in ${MASTER_MOVE_SNOOZE_DAYS} days.`;
