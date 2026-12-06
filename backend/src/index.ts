@@ -1251,7 +1251,7 @@ async function main() {
     // stores for itself (once they start). Only where the enclave key socket exists, as for TrustBot's own reads; a process
     // without it has no such stores. Where it exists and the start fails, the erase stays pending and retries.
     loadTrustbotGrants: trustbotReads || localValidation || !existsSync("/var/run/dstack.sock") ? undefined : async () => {
-      erasureTrustbotReads ??= await startTrustBotReads({ backendNode: node, backendDid: did, host: TINYCLOUD_HOST, otherDelegateDids: [process.env.MCP_CHAT_SERVICE_DID, AGENT_DID] });
+      erasureTrustbotReads ??= await startTrustBotReads({ backendNode: node, backendDid: did, host: TINYCLOUD_HOST, otherDelegateDids: [process.env.MCP_CHAT_SERVICE_DID] });
       return erasureTrustbotReads ? [erasureTrustbotReads, erasureTrustbotReads.telegram] : undefined;
     },
   });
