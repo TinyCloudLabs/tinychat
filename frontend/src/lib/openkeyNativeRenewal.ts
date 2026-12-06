@@ -1,4 +1,5 @@
 import type { NativeSession, OpenKeyNative } from "@openkey/sdk-capacitor";
+import type { NativeActivation } from "./openkeyNative";
 import { logSession } from "./debugLog";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { SessionStore } from "@tinyboilerplate/client";
@@ -16,6 +17,10 @@ function expiryMs(value: string | number): number {
   return typeof value === "number" ? value * 1000 : Date.parse(value);
 }
 
+export function nativeGrantExpiryMs(session: NativeSession): number {
+  return expiryMs(session.delegation.expiresAt);
+}
+
 /** Same lifetime-bounded lead used by the approved SDK's delegationNeedsRenewalNow. */
 export function renewalLeadMs(delegation: Pick<Delegation, "issuedAt" | "expiresAt">): number {
   const expires = expiryMs(delegation.expiresAt);
@@ -24,7 +29,7 @@ export function renewalLeadMs(delegation: Pick<Delegation, "issuedAt" | "expires
 }
 
 /** OpenKey's minimum renewal interval: the earliest a renewal may run, counted from the delegation's issue time. */
-function nativeMinimumRenewAt(delegation: Pick<Delegation, "issuedAt" | "expiresAt">): number {
+export function nativeMinimumRenewAt(delegation: Pick<Delegation, "issuedAt" | "expiresAt">): number {
   const issued = delegation.issuedAt ? Date.parse(delegation.issuedAt) : NaN;
   return Number.isFinite(issued) ? issued + Math.min(60_000, renewalLeadMs(delegation)) : 0;
 }
@@ -61,14 +66,15 @@ export function terminalRenewalError(error: unknown): boolean {
 }
 
 export interface NativeRenewalDeps {
-  openkey: Pick<OpenKeyNative, "renew" | "current"> & Partial<Pick<OpenKeyNative, "signOut">>;
+  openkey: Pick<OpenKeyNative, "renew" | "current">;
   tcw: TinyCloudWeb;
   session: NativeSession;
   sessionStore: Pick<SessionStore, "setSession">;
   requestNonce: (address: string) => Promise<string>;
   verifySession: (siwe: string, signature: string) => Promise<Verified>;
-  install: (session: NativeSession, tcw: TinyCloudWeb) => Promise<void>;
-  onTerminal: (message: string) => void;
+  install: (session: NativeSession, tcw: TinyCloudWeb, isCurrent: () => boolean) => Promise<void>;
+  activate?: NativeActivation;
+  onTerminal: (message: string, revoke: boolean) => void;
   onStorage: (message: string) => void;
   onUnavailable?: (message: string) => void;
   saveBusy?: () => boolean;
@@ -82,6 +88,7 @@ export class NativeRenewal {
   private session: NativeSession;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private flight: Promise<void> | null = null;
+  private activation: Promise<void> | null = null;
   private pendingInstall: NativeSession | null = null;
   private retryAttempt = 0;
   private retryNotBefore = 0;
@@ -103,6 +110,18 @@ export class NativeRenewal {
 
   start(renewAtOverride?: number): void {
     this.renewAtOverride = renewAtOverride ?? null;
+    if (this.deps.activate) {
+      const active = () => !this.stopped;
+      this.activation = Promise.resolve().then(() => this.deps.activate?.(active)).catch((error: unknown) => {
+        if (!active()) return;
+        logSession("restore", "failed", error);
+        if (terminalRenewalError(error)) {
+          this.endSession(true);
+        } else {
+          this.deps.onUnavailable?.("Couldn't confirm TinyCloud access. Your local copy is still available.");
+        }
+      });
+    }
     this.schedule(this.nextRenewAt());
   }
   stop(): void { this.stopped = true; this.generation++; if (this.timer) clearTimeout(this.timer); this.timer = null; }
@@ -125,6 +144,15 @@ export class NativeRenewal {
     this.schedule(this.pendingInstall ? this.now() : Math.max(this.nextRenewAt(), this.retryNotBefore));
   }
   private nextRenewAt(): number { return Math.min(nativeRenewAt(this.session, this.deps.jitter?.() ?? Math.random() * 10_000), this.renewAtOverride ?? Infinity); }
+  /** Let live grants serve reads while renewal runs. Expired grants still wait for renewal. */
+  async beforeInvocation(readOnly: boolean): Promise<void> {
+    if (this.activation) await this.activation;
+    const renewal = this.check();
+    if (!readOnly || this.stopped || this.now() >= nativeGrantExpiryMs(this.session)) await renewal;
+    else void renewal.catch(() => {});
+    if (this.stopped) throw new Error("OpenKey session is signed out");
+  }
+
   /** Foreground and guarded TinyCloud calls use the same single flight as the timer. */
   check(_force = false): Promise<void> {
     if (this.stopped) return Promise.reject(new Error("OpenKey session is signed out"));
@@ -162,6 +190,11 @@ export class NativeRenewal {
     return this.flight;
   }
 
+  private endSession(revoke: boolean): void {
+    this.stop();
+    this.deps.onTerminal(NATIVE_SESSION_ENDED_MESSAGE, revoke);
+  }
+
   private schedule(at: number): void {
     if (this.stopped) return;
     if (this.timer) clearTimeout(this.timer);
@@ -171,6 +204,8 @@ export class NativeRenewal {
   private async run(generation: number): Promise<void> {
     const active = () => !this.stopped && generation === this.generation;
     try {
+      if (this.activation) await this.activation;
+      if (!active()) return;
       if (!this.pendingInstall) {
         let nonce: string | undefined;
         try { nonce = await this.deps.requestNonce(this.session.delegation.address!); }
@@ -181,6 +216,12 @@ export class NativeRenewal {
         if (!active()) return;
       }
       const next = this.pendingInstall;
+      const current = this.session.delegation;
+      if (next.delegation.address?.toLowerCase() !== current.address?.toLowerCase()
+        || next.delegation.chainId !== current.chainId || next.delegation.spaceId !== current.spaceId) {
+        this.endSession(true);
+        return;
+      }
       const forceAt = expiryMs(this.session.delegation.expiresAt) - 60_000;
       if (this.saveBusy() && this.now() < forceAt) {
         let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -193,7 +234,7 @@ export class NativeRenewal {
       }
       if (!active()) return;
       const forced = this.saveBusy();
-      await this.deps.install(next, this.deps.tcw);
+      await this.deps.install(next, this.deps.tcw, active);
       if (!active()) return;
       this.session = next;
       this.pendingInstall = null;
@@ -201,6 +242,9 @@ export class NativeRenewal {
       if (forced) void this.whenSaveIdle().then(() => this.recoverPendingSave());
       const verified = await this.deps.verifySession(next.delegation.siwe!, next.delegation.signature!);
       if (!active()) return;
+      if (verified.address.toLowerCase() !== next.delegation.address?.toLowerCase()) {
+        throw new Error("Backend verified a different OpenKey account");
+      }
       this.deps.sessionStore.setSession(verified.token, verified.expiresIn, verified.address);
       this.retryAttempt = 0;
       this.retryNotBefore = 0;
@@ -214,15 +258,8 @@ export class NativeRenewal {
       if (terminalRenewalError(error)) {
         logSession("renew", "failed", error);
         console.warn("[OpenKey native] renewal", { code: nativeCode(error), expiresAt: this.session.delegation.expiresAt, nextSchedule: null });
-        this.stop();
-        this.deps.onTerminal(NATIVE_SESSION_ENDED_MESSAGE);
-        // A local handoff failure can carry SPACE_UNAVAILABLE without the SDK
-        // having wiped its own grant, so revoke that one explicitly.
-        if (nativeCode(error) === "SPACE_UNAVAILABLE") {
-          void this.deps.openkey.signOut?.().catch((signOutError: unknown) => {
-            if (nativeCode(signOutError) === "STORAGE") this.deps.onStorage(NATIVE_STORAGE_MESSAGE);
-          });
-        }
+        // OpenKey clears terminal grants itself. A refused TinyCloud install still needs a native revoke.
+        this.endSession(this.pendingInstall !== null);
       } else if (nativeCode(error) === "STORAGE") {
         this.deps.onStorage(NATIVE_STORAGE_MESSAGE);
         this.retryNotBefore = this.now() + 15_000;
@@ -258,7 +295,9 @@ export function guardNativeTinyCloudCalls(tcw: TinyCloudWeb, renewal: NativeRene
         return (Reflect.get(current, key, current) as (...args: unknown[]) => object).apply(current, args);
       }, graph);
       return async (...args: unknown[]) => {
-        await renewal.check();
+        const readOnly = key === "get" || key === "list" || key === "head"
+          || (key === "query" && typeof args[0] === "string" && /^\s*SELECT\b/i.test(args[0]));
+        await renewal.beforeInvocation(readOnly);
         let invokedGraph = graph();
         const invoke = () => {
           const current = resolve();
@@ -286,9 +325,7 @@ export function guardNativeTinyCloudCalls(tcw: TinyCloudWeb, renewal: NativeRene
           const signal = (arg as { signal?: AbortSignal }).signal;
           return signal?.aborted === true;
         });
-        const safeToReplay = key === "get" || key === "list" || key === "head"
-          || (key === "query" && typeof args[0] === "string" && /^\s*SELECT\b/i.test(args[0]))
-          || (key === "put" && typeof args[0] === "string" && /\/p\/\d+$/.test(args[0])
+        const safeToReplay = readOnly || (key === "put" && typeof args[0] === "string" && /\/p\/\d+$/.test(args[0])
             && !putOptions?.ifMatch && !putOptions?.ifNoneMatch && !putOptions?.prefix);
         for (let attempt = 0; attempt < 3; attempt++) {
           invokedGraph = graph();
@@ -300,7 +337,7 @@ export function guardNativeTinyCloudCalls(tcw: TinyCloudWeb, renewal: NativeRene
             if (!retired(error)) throw error;
             if (!safeToReplay || callerAborted()) throw error;
           }
-          await renewal.check();
+          await renewal.beforeInvocation(false);
         }
         throw new Error("TinyCloud session changed during the request. Please try again.");
       };
