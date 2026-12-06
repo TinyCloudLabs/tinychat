@@ -48,10 +48,20 @@ function inWindowRange(minuteOfDay: number, startMin: number, endMin: number): b
   return minuteOfDay >= startMin || minuteOfDay < endMin;
 }
 
-/** Resolves the active time-of-day window for `nowMs` deterministically. */
-export function activeTimeWindow(policy: FeedPolicyV1, nowMs: number): TimeWindowDef {
-  const minutes = localMinutesOfDay(nowMs, policy.timezone);
+/** Resolves the active time-of-day window for `nowMs` deterministically, or honors an explicit manual `windowOverride`. */
+export function activeTimeWindow(
+  policy: FeedPolicyV1,
+  nowMs: number,
+  windowOverride?: TimeWindowId | null,
+): TimeWindowDef {
   const windows = policy.windows.length ? policy.windows : DEFAULT_FEED_WINDOWS;
+  if (windowOverride) {
+    const manual =
+      windows.find((w) => w.id === windowOverride) ??
+      DEFAULT_FEED_WINDOWS.find((w) => w.id === windowOverride);
+    if (manual) return manual;
+  }
+  const minutes = localMinutesOfDay(nowMs, policy.timezone);
   for (const win of windows) {
     if (inWindowRange(minutes, hhmmToMinutes(win.start), hhmmToMinutes(win.end))) {
       return win;
@@ -135,6 +145,11 @@ function compareRanked<T>(a: RankedAdaptiveItem<T>, b: RankedAdaptiveItem<T>, cr
   return a.key.localeCompare(b.key);
 }
 
+export interface EvaluateAdaptiveFeedOptions {
+  /** Manually evaluate the feed as if this time-of-day window were active (used for View Preview mode). */
+  windowOverride?: TimeWindowId | null;
+}
+
 /**
  * Pure, deterministic adaptive feed ranker and time-window router.
  *
@@ -148,8 +163,9 @@ export function evaluateAdaptiveFeed<T>(
   inputs: readonly AdaptiveCardInput<T>[],
   policy: FeedPolicyV1,
   nowMs: number,
+  options?: EvaluateAdaptiveFeedOptions,
 ): RankedFeedResult<T> {
-  const activeWindow = activeTimeWindow(policy, nowMs);
+  const activeWindow = activeTimeWindow(policy, nowMs, options?.windowOverride);
   const activeRules = policy.windowRules[activeWindow.id] ?? [];
   const createdMap = new Map<string, number>();
 
