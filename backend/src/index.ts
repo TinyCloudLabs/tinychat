@@ -1398,7 +1398,6 @@ async function main() {
     connectorWebhooks?.drain.stop();
     connectorQueueMaintenance?.stop();
     eraseService?.stop();
-    feedReader?.stop();
     // Stop accepting HTTP writes, then drain BOTH HTTP and scheduling before replacement.
     // Deployment must wait for this process to exit.
     const httpDrained = new Promise<void>(resolve => server.close(() => resolve()));

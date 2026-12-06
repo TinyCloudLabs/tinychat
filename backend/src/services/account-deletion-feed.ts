@@ -252,6 +252,20 @@ export class AccountDeletionFeedReader {
     // Nothing is recorded from a poll that failed anywhere, so a bad page never leaves a half-read batch behind.
     this.failures = 0;
 
+    // The latch is written ahead of the rows and the cursor, so a process cut anywhere after a trip leaves it held. The batch is
+    // still recorded below and the cursor still moves, so releasing the latch does not read the same batch into a second trip.
+    let tripped = false;
+    if (events.length > this.maxEvents) {
+      await this.trip("batch_size", { events: events.length, limit: this.maxEvents });
+      tripped = true;
+    } else if (events.length > 0) {
+      const known = await this.knownAccounts?.();
+      if (known !== null && known !== undefined && known > 0 && (events.length * 100) / known > this.maxPercent) {
+        await this.trip("batch_share", { events: events.length, known, limit_percent: this.maxPercent });
+        tripped = true;
+      }
+    }
+
     const now = this.now();
     let recorded = 0;
     for (const event of events) {
@@ -266,16 +280,7 @@ export class AccountDeletionFeedReader {
     }
     // Every event of the batch is durable above; only now does the cursor move.
     if (after !== start) await this.kv.put(FEED_CURSOR_KEY, { v: 1, after });
-    if (events.length > 0) console.log(`[account-deletion-feed] poll_ok events=${events.length} recorded=${recorded} pages=${pages}`);
-
-    if (events.length > this.maxEvents) {
-      await this.trip("batch_size", { events: events.length, limit: this.maxEvents });
-      return;
-    }
-    const known = events.length > 0 ? await this.knownAccounts?.() : null;
-    if (known !== null && known !== undefined && known > 0 && (events.length * 100) / known > this.maxPercent) {
-      await this.trip("batch_share", { events: events.length, known, limit_percent: this.maxPercent });
-    }
+    if (events.length > 0) console.log(`[account-deletion-feed] poll_ok events=${events.length} recorded=${recorded} pages=${pages}${tripped ? " held=true" : ""}`);
   }
 
   private pollFailed(error: unknown): void {
