@@ -42,6 +42,14 @@ function build(overrides: Partial<EraseStepPorts> = {}, options: { sources?: rea
     removeGrants: [async () => { calls.push("grant"); }],
     // The seeded rows include a Google custody row, so the calendar service is present unless a test removes it.
     calendar: { revokeForErase: async () => "ok", disconnect: async () => {}, eraseTenant: async () => {} },
+    // Webhooks and the bots service are on, as the seeded rows need them: a stored webhook config or bots handle with the service
+    // off keeps the erase pending (see erase-subsystems-off.test.ts).
+    tokens: { revoke: async () => {} },
+    bots: {
+      registry: { read: async () => ({ bots: [], deleted: [] }), beginDelete: async () => ({ ok: true as const }) } as never,
+      deletions: { run: async () => "deleted" as const } as never,
+      mainErase: { erase: async () => "gone" as const },
+    },
     ...overrides,
   };
   const roots = createEraseRoots(ports.sources, ports.trustbotGrants ?? []);

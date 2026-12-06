@@ -39,6 +39,7 @@ export interface AccountEraseDeps {
   removeGrants: EraseStepPorts["removeGrants"];
   bots?: EraseStepPorts["bots"];
   trustbotGrants?: EraseStepPorts["trustbotGrants"];
+  loadTrustbotGrants?: EraseStepPorts["loadTrustbotGrants"];
 }
 
 /** The one address-keyed erase and everything it touches. */
@@ -52,7 +53,7 @@ export function createAccountEraseService(deps: AccountEraseDeps): EraseService 
   return new EraseService({
     store: deps.state.store,
     kv: deps.state.kv,
-    roots: createEraseRoots(sources, deps.trustbotGrants ?? []),
+    roots: createEraseRoots(sources, deps.trustbotGrants ?? [], deps.loadTrustbotGrants),
     steps: createEraseSteps({
       kv: deps.state.kv,
       sources,
@@ -79,6 +80,7 @@ export function createAccountEraseService(deps: AccountEraseDeps): EraseService 
       deliveryStore: deps.deliveryStore ?? new KvTranscriptDeliveryStore(deps.node, deps.lane),
       deliveryWorker: deps.deliveryWorker,
       trustbotGrants: deps.trustbotGrants,
+      loadTrustbotGrants: deps.loadTrustbotGrants,
       transcriberIndex: deps.transcriberIndex,
     }),
   });

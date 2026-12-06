@@ -513,9 +513,22 @@ function createAdminProbeLimiters(failureLimit: number, successLimit: number, ke
 export interface RateLimitOptions {
   /** The key the backend signs session JWTs with (`BACKEND_PRIVATE_KEY`). */
   sessionKey: string;
+  /**
+   * TC-4416: whether the account erase is on (`ACCOUNT_ERASE_ENABLED`). Off, the erase path has no bucket of its own and is counted
+   * as any other unrouted path is, in the global bucket. Defaults to on.
+   */
+  accountErase?: boolean;
 }
 
-export function applyRateLimiters(app: Express, { sessionKey }: RateLimitOptions): {
+/** `bucketFor`, except that with the account erase off its path is routed as any other unrouted path is: to the global bucket. */
+function bucketForWhen(accountErase: boolean): typeof bucketFor {
+  return (method, rawPath) => {
+    const kind = bucketFor(method, rawPath);
+    return kind === "accountErase" && !accountErase ? "global" : kind;
+  };
+}
+
+export function applyRateLimiters(app: Express, { sessionKey, accountErase = true }: RateLimitOptions): {
   globalRoutes: GlobalBucketRouteCounter;
   /** Attach to the paid chat route handlers (see `PAID_CHAT_LIMIT`). */
   paidChatLimiter: RequestHandler;
@@ -547,6 +560,7 @@ export function applyRateLimiters(app: Express, { sessionKey }: RateLimitOptions
       skip: async (req) => (skip?.(req) ?? false) || !(await sessionAddress(req, sessionKey)),
     });
   const globalRoutes = new GlobalBucketRouteCounter();
+  const bucketFor = bucketForWhen(accountErase);
   app.use((req, _res, next) => {
     if (bucketFor(req.method, req.path) === "global") globalRoutes.record(req.method, req.path);
     next();

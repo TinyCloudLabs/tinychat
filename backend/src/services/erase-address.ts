@@ -32,6 +32,8 @@ export interface EraseRoot {
   prefixes(address: string): string[];
   /** Exact keys read for the address, for a root whose manifest entry has no `list`. */
   keys?(address: string): string[];
+  /** For a root keyed by something other than the address (a document that lists the address among others): whether it still holds data. */
+  held?(address: string, kv: EraseKv): Promise<boolean>;
 }
 
 export interface EraseOutcome {
@@ -163,6 +165,7 @@ export class EraseService {
       for (const key of root.keys?.(address) ?? []) {
         if ((await this.kv.get(key)) !== null) held = true;
       }
+      if (!held && (await root.held?.(address, this.kv))) held = true;
       if (held) remaining.push(root.name);
     }
     return remaining;

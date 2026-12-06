@@ -73,7 +73,7 @@ async function bootIndex(patch: Record<string, string | undefined> = {}, options
   processLogSink?: boolean;
   realCsrf?: boolean;
   connectorControl?: object;
-  erase?: { calls: string[]; unreadable?: boolean };
+  erase?: { calls: string[]; unreadable?: boolean; tombstoned?: string[]; pending?: string[] };
 } = {}): Promise<Boot> {
   const env: Record<string, string | undefined> = { ...envBase, ...patch };
   const logs: string[] = [];
@@ -147,10 +147,24 @@ async function bootIndex(patch: Record<string, string | undefined> = {}, options
     "./services/erase-wiring.js": {
       createEraseState: () => {
         options.erase?.calls.push("state");
+        // The store answers from what `loadTombstones` and `listPending` read, as the real one does: nothing read, nothing refused.
+        const tombstoned = new Set<string>();
+        const pending = new Set<string>();
         return { kv: {}, store: {
-          async loadTombstones() { options.erase?.calls.push("loadTombstones"); if (options.erase?.unreadable) throw new Error("synthetic"); },
-          async listPending() { options.erase?.calls.push("listPending"); },
-          erasedSince: () => false, isPending: () => false,
+          async loadTombstones() {
+            options.erase?.calls.push("loadTombstones");
+            if (options.erase?.unreadable) throw new Error("synthetic");
+            for (const address of options.erase?.tombstoned ?? []) tombstoned.add(address);
+          },
+          async listPending() {
+            options.erase?.calls.push("listPending");
+            for (const address of options.erase?.pending ?? []) pending.add(address);
+            return [...pending];
+          },
+          sessionRefused: (address: string) => tombstoned.has(address),
+          deletedAt: (address: string) => (tombstoned.has(address) ? 1 : null),
+          erasedSince: (address: string) => tombstoned.has(address),
+          isPending: (address: string) => pending.has(address),
         } };
       },
       createAccountEraseService: () => {
@@ -238,8 +252,9 @@ async function bootIndex(patch: Record<string, string | undefined> = {}, options
       return result;
     } },
     "./routes/server-info.js": { createServerInfoRouter },
-    "./middleware/auth.js": { createAuthMiddleware: auth },
-    "./rate-limits.js": { applyRateLimiters: () => ({ globalRoutes: { top: () => ({}) }, paidChatLimiter: noop }), logGlobalBucketRoutes: noop },
+    "./middleware/auth.js": { createAuthMiddleware: (_key: string, authOptions: Record<string, unknown>) => { options.capture?.("auth", authOptions); return auth(); } },
+    "./rate-limits.js": { applyRateLimiters: (_app: unknown, limits: Record<string, unknown>) => { options.capture?.("rateLimits", limits); return { globalRoutes: { top: () => ({}) }, paidChatLimiter: noop }; }, logGlobalBucketRoutes: noop },
+    "./routes/auth.js": { createAuthRouter: (config: Record<string, unknown>) => { options.capture?.("authRouter", config); return router(); } },
     // TC-1013 S4b: the real flag parser reads the harness env, so the flag is tested, not stubbed.
     "./exo/mailbox.js": { exoCapabilitiesEnabled: (env: Record<string, string | undefined>) => exoMailbox.exoCapabilitiesEnabled(env, () => {}) },
     // TC-1013 S4b: the real grant router, so a flag-on request reaches auth instead of 404.
@@ -355,13 +370,16 @@ const ERASE_PATH = "/api/account/erase";
 const signedIn = { "content-type": "application/json", authorization: "Bearer test-session", "x-requested-with": "XMLHttpRequest" };
 const callErase = (base: string) => fetch(base + ERASE_PATH, { method: "POST", headers: signedIn, body: "{}" });
 
-async function bootWith(value: string | undefined, erase: { calls: string[]; unreadable?: boolean }) {
-  let billing: Record<string, unknown> | undefined;
+type EraseBoot = { calls: string[]; unreadable?: boolean; tombstoned?: string[]; pending?: string[] };
+const ERASED = "0x" + "e".repeat(40);
+
+async function bootWith(value: string | undefined, erase: EraseBoot, env: Record<string, string> = {}) {
+  const captured: Record<string, Record<string, any>> = {};
   const boot = await bootIndex(
-    { ACCOUNT_ERASE_ENABLED: value },
-    { erase, capture: (name, config) => { if (name === "billing") billing = config; } },
+    { ACCOUNT_ERASE_ENABLED: value, ...env },
+    { erase, capture: (name, config) => { captured[name] ??= config; } },
   );
-  return { boot, billing: () => billing };
+  return { boot, captured, billing: () => captured.billing };
 }
 
 async function shutDown(boot: Boot) {
@@ -373,16 +391,39 @@ async function shutDown(boot: Boot) {
 describe("account erase switch (ACCOUNT_ERASE_ENABLED), default off", () => {
   // The exact value "true" is the only way on: anything else, including a different case or a stray space, is off.
   for (const value of [undefined, "", "false", "0", "1", "yes", "on", "TRUE", "True", "true ", " true"]) {
-    test(`${JSON.stringify(value)} is off: 404, no erase service, no erase read at boot, no timer, config says off`, async () => {
+    test(`${JSON.stringify(value)} is off: 404, no erase service, no timer, the rows still read, no lease cap, config says off`, async () => {
       const calls: string[] = [];
-      // Unreadable erase rows would stop a boot that reads them; with the switch off nothing reads them.
-      const { boot, billing } = await bootWith(value, { calls, unreadable: true });
+      const { boot, billing, captured } = await bootWith(value, { calls });
       expect((await callErase(boot.url!)).status).toBe(404);
       expect(billing()?.accountEraseEnabled).toBe(false);
+      expect(captured.authRouter?.leaseCap).toBe(false);
+      expect(captured.rateLimits?.accountErase).toBe(false);
       await shutDown(boot);
-      expect(calls).toEqual(["state"]);
+      expect(calls).toEqual(["state", "loadTombstones", "listPending"]);
     });
   }
+
+  test("off, an address erased earlier stays refused: the tombstones and pending rows are read and reach every check", async () => {
+    const calls: string[] = [];
+    const { boot, captured } = await bootWith("false", { calls, tombstoned: [ERASED], pending: [ERASED] });
+    expect(captured.auth?.erased.sessionRefused(ERASED, 0)).toBe(true);
+    expect(captured.auth?.erased.sessionRefused("0x" + "1".repeat(40), 0)).toBe(false);
+    expect(captured.authRouter?.erased.deletedAt(ERASED)).toBe(1);
+    expect(captured.authRouter?.erased.deletedAt("0x" + "1".repeat(40))).toBeNull();
+    expect((await callErase(boot.url!)).status).toBe(404);
+    await shutDown(boot);
+    expect(calls).toEqual(["state", "loadTombstones", "listPending"]);
+  });
+
+  test("off, a boot that cannot read the erase rows still starts, logs a fixed code and goes on with an empty set", async () => {
+    const calls: string[] = [];
+    const { boot, captured } = await bootWith("false", { calls, unreadable: true, tombstoned: [ERASED] });
+    expect(boot.logs.some(line => line.includes("[erase] rows_unreadable_switch_off"))).toBe(true);
+    expect(captured.auth?.erased.sessionRefused(ERASED, 0)).toBe(false);
+    expect((await callErase(boot.url!)).status).toBe(404);
+    await shutDown(boot);
+    expect(calls).toEqual(["state", "loadTombstones"]);
+  });
 
   test("an unrouted erase path answers like any other unregistered path", async () => {
     const { boot } = await bootWith("false", { calls: [] });
@@ -392,10 +433,13 @@ describe("account erase switch (ACCOUNT_ERASE_ENABLED), default off", () => {
     expect(await erase.text()).toBe((await other.text()).replace("/api/account/not-a-route", ERASE_PATH));
   });
 
-  test("\"true\" is on: the erase rows are read before listening, the service is built and started, the route answers and stops with the process", async () => {
+  test("\"true\" is on: the erase rows are read before listening, the service is built and started, the route answers, the lease cap applies and it stops with the process", async () => {
     const calls: string[] = [];
-    const { boot, billing } = await bootWith("true", { calls });
+    const { boot, billing, captured } = await bootWith("true", { calls, tombstoned: [ERASED] });
     expect(billing()?.accountEraseEnabled).toBe(true);
+    expect(captured.authRouter?.leaseCap).toBe(true);
+    expect(captured.rateLimits?.accountErase).toBe(true);
+    expect(captured.auth?.erased.sessionRefused(ERASED, 0)).toBe(true);
     const response = await callErase(boot.url!);
     expect(response.status).toBe(202);
     expect(await response.json()).toEqual({ mounted: true });
@@ -403,9 +447,28 @@ describe("account erase switch (ACCOUNT_ERASE_ENABLED), default off", () => {
     expect(calls).toEqual(["state", "loadTombstones", "listPending", "service", "router", "start", "stop"]);
   });
 
-  test("on, a boot that cannot read the erase rows refuses to start (the existing fail-closed rule)", async () => {
+  test("on, a boot that cannot read the erase rows refuses to start (the fail-closed rule)", async () => {
     const calls: string[] = [];
     await expect(bootWith("true", { calls, unreadable: true })).rejects.toThrow("erase_tombstones_unreadable");
     expect(calls).toEqual(["state", "loadTombstones"]);
   });
+});
+
+describe("the transcript grant accept route and an unfinished erase", () => {
+  const delivery = { TRANSCRIPT_SERVER_DELIVERY_ENABLED: "true", TRANSCRIPTION_API_URL: "http://127.0.0.1:9", TRANSCRIPTION_API_KEY: "synthetic" };
+  const OTHER = "0x" + "1".repeat(40);
+  for (const value of ["false", "true"]) {
+    test(`switch ${value}: the route is told an address with an unfinished erase is pending, and any other address is not`, async () => {
+      const { captured } = await bootWith(value, { calls: [], pending: [ERASED] }, delivery);
+      expect(captured.delegation?.erasePending(ERASED)).toBe(true);
+      expect(captured.delegation?.erasePending(OTHER)).toBe(false);
+      expect(captured.delegation?.eligibility(ERASED)).toBe(true);
+    });
+
+    test(`switch ${value}: with no erase unfinished no address is pending`, async () => {
+      const { captured } = await bootWith(value, { calls: [] }, delivery);
+      expect(captured.delegation?.erasePending(ERASED)).toBe(false);
+      expect(captured.delegation?.eligibility(ERASED)).toBe(true);
+    });
+  }
 });

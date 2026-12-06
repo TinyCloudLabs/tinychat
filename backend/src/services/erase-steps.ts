@@ -5,7 +5,7 @@ import { EXO_HELD_KEY_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX 
 import { EXO_MIRROR_JOBS_PREFIX } from "../exo/stores.js";
 import { DELETED_MEETING_KEY_PREFIX, DISABLED_KEY_PREFIX, CORRUPT_PURGED_KEY_PREFIX, PURGE_LEDGER_KEY_PREFIX } from "../routes/connector-webhooks.js";
 import { TRUSTBOT_STANDING_APPROVAL_KEY_PREFIX } from "../trustbot-reads/standing-store.js";
-import { calendarAutojoinTenantPrefixes } from "./calendar-autojoin-store.js";
+import { calendarAutojoinTenantPrefixes, capturesHoldClaimOf } from "./calendar-autojoin-store.js";
 import { CORRUPT_KEY_PREFIX, DEAD_KEY_PREFIX, PENDING_KEY_PREFIX } from "./connector-queue.js";
 import { CREDENTIAL_KEY_PREFIX } from "./credential-store.js";
 import type { EraseRoot, EraseStep } from "./erase-address.js";
@@ -64,9 +64,29 @@ export interface TrustbotGrantRecords {
 }
 
 /** The read-back roots. `sources`: every connector source an address can have rows for. */
-export function createEraseRoots(sources: readonly string[], trustbotGrants: readonly Pick<TrustbotGrantRecords, "recordKey">[] = []): EraseRoot[] {
+export function createEraseRoots(
+  sources: readonly string[],
+  trustbotGrants: readonly Pick<TrustbotGrantRecords, "recordKey">[] = [],
+  loadTrustbotGrants?: EraseStepPorts["loadTrustbotGrants"],
+): EraseRoot[] {
   const listed = (Object.keys(ROOT_PREFIXES) as RootName[]).map((name): EraseRoot => ({ name, prefixes: (address) => ROOT_PREFIXES[name](address, sources) }));
-  return [...listed, { name: "trustbot-grants", prefixes: () => [], keys: (address) => trustbotGrants.map((grants) => grants.recordKey(address)) }];
+  return [
+    ...listed,
+    // The capture documents are keyed by meeting-URL hash and list their claimants inside: the read-back scans them.
+    { name: "calendar-captures", prefixes: () => [], held: (address, kv) => capturesHoldClaimOf(kv, address) },
+    {
+      name: "trustbot-grants",
+      prefixes: () => [],
+      keys: (address) => trustbotGrants.map((grants) => grants.recordKey(address)),
+      // With TrustBot reads off the stores are not running; the read-back reaches them the way the step does.
+      ...(loadTrustbotGrants && trustbotGrants.length === 0 && {
+        held: async (address: string, kv: EraseKv) => {
+          for (const grants of (await loadTrustbotGrants()) ?? []) if ((await kv.get(grants.recordKey(address))) !== null) return true;
+          return false;
+        },
+      }),
+    },
+  ];
 }
 
 async function deleteUnder(kv: EraseKv, prefix: string): Promise<void> {
@@ -113,6 +133,11 @@ export interface EraseStepPorts {
   transcriberIndex?: { forget(address: string): Promise<void>; entries(address: string): Promise<{ ids: string[] }> };
   /** The sealed TrustBot read-grant stores (the main one and the Telegram one). Absent while TrustBot reads are off. */
   trustbotGrants?: readonly TrustbotGrantRecords[];
+  /**
+   * Starts the sealed grant stores for the erase when TrustBot reads are off, so grants stored while they were on are still erased
+   * and read back. Absent in a process that cannot start them (no enclave key): there the step has nothing it can reach.
+   */
+  loadTrustbotGrants?: () => Promise<readonly TrustbotGrantRecords[] | undefined>;
 }
 
 const lastResult = (results: readonly { step: string; status: string }[], step: string) => results.find((result) => result.step === step)?.status;
@@ -146,7 +171,13 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       // 2. Stop intake: the webhook token (so deliveries stop resolving), then an in-flight drain.
       name: "webhook-intake",
       async run(address) {
-        await ports.tokens?.revoke(address);
+        if (ports.tokens) {
+          await ports.tokens.revoke(address);
+        } else if ((await kv.list(`${WEBHOOK_CONFIG_KEY_PREFIX}${address}`)).length > 0) {
+          // Webhooks are off in this process, so no token can be revoked here. The config row is the only index from the address to
+          // its token: deleting it would orphan a token that resolves to the erased address if webhooks are turned back on.
+          return { status: "failed", code: "webhook_tokens_unavailable" };
+        }
         ports.abortDrain?.(address);
         await rows("webhook-token", address);
         await rows("webhook-disabled", address);
@@ -195,7 +226,8 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       // 6. Calendar autojoin: connection, status, scheduled occurrences and sent markers.
       name: "calendar-autojoin",
       async run(address) {
-        await ports.calendar?.eraseTenant(address);
+        if (ports.calendar) await ports.calendar.eraseTenant(address);
+        else if (await capturesHoldClaimOf(kv, address)) return { status: "failed", code: "calendar_off_captures_remain" };
         await rows("calendar-autojoin", address);
       },
     },
@@ -206,9 +238,11 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       name: "bots",
       async run(address) {
         if (!ports.bots) {
-          // No bots service in this deployment: there is no service-side data, and the registry rows are removed like any other.
-          await rows("bots", address);
-          return;
+          // No bots service is configured in this process. Rows the service once made are the only handle to data held there:
+          // they stay, and the erase stays pending, until the service is configured and can confirm it gone.
+          const handles = [...await kv.list(`${BOTS_REGISTRY_KEY_PREFIX}${address}`), ...await kv.list(`${BOT_HISTORY_GRANT_KEY_PREFIX}${address}`)];
+          if (handles.length > 0) return { status: "failed", code: "bots_service_unavailable" };
+          return { status: "skipped", code: "bots_off" };
         }
         const { registry, deletions, mainErase } = ports.bots;
         let pending = false;
@@ -240,7 +274,9 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       // 8. TrustBot read grants and standing approvals. The read audit is left to its own 90-day purge.
       name: "trustbot",
       async run(address) {
-        for (const grants of ports.trustbotGrants ?? []) await grants.erase(address);
+        let grants = ports.trustbotGrants ?? [];
+        if (grants.length === 0 && ports.loadTrustbotGrants) grants = (await ports.loadTrustbotGrants()) ?? [];
+        for (const store of grants) await store.erase(address);
         await rows("trustbot-standing", address);
       },
     },

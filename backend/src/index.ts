@@ -476,20 +476,22 @@ async function main() {
   // so cross-component writes MUST funnel through the same lane; two lanes are no lane.
   const backendStorageLane = new BackendStorageLane();
   // TC-4416: the account erase ships dark. Only the exact value "true" turns it on; unset, empty or anything else leaves it off:
-  // no erase route (404), no erase service, no boot read of the erase rows and no timer. Same shape as the connector webhook switch.
+  // no erase route (404), no erase service and no timer. Same shape as the connector webhook switch. The switch never turns off the
+  // enforcement of an erase that has run: the tombstones and unfinished-erase rows are read either way, so an erased address's earlier
+  // sessions and renewals stay refused and its bots, delivery and calendar work stays stopped.
   const accountEraseOn = process.env.ACCOUNT_ERASE_ENABLED === "true";
-  // The erase's own rows (tombstone, pending, receipts) in the backend space. With the switch on, every tombstone is loaded before the
-  // server listens, and the server does not start without them: an erased address's earlier sessions must be refused from the first
-  // request. With it off nothing is read, the set stays empty and every check that consults it answers "not erased".
+  // With the switch on, every tombstone is loaded before the server listens and the server does not start without them. Off, an
+  // unreadable row set keeps the availability the server had without the erase: it logs a fixed code and goes on with an empty set.
   const eraseState = createEraseState(node, backendStorageLane);
-  if (accountEraseOn) {
-    try {
-      await eraseState.store.loadTombstones();
-      await eraseState.store.listPending();
-    } catch (error) {
+  try {
+    await eraseState.store.loadTombstones();
+    await eraseState.store.listPending();
+  } catch (error) {
+    if (accountEraseOn) {
       console.error(`[erase] boot_refused reason=tombstones_unreadable kind=${error instanceof Error ? error.name : "unknown"}`);
       throw new Error("erase_tombstones_unreadable", { cause: error });
     }
+    console.error(`[erase] rows_unreadable_switch_off kind=${error instanceof Error ? error.name : "unknown"}`);
   }
   const authMiddleware = createAuthMiddleware(backendPrivateKey, { erased: eraseState.store });
   // No `createDelegationMiddleware(...)` here. Under Option B no route reaches user-space KV
@@ -766,7 +768,7 @@ async function main() {
   app.use(createCsrfMiddleware());
   // ST5 — global 120/15min limiter plus a separate, larger bucket for the
   // verification proxies so badge traffic can't 429 /api/chat (see rate-limits.ts).
-  const { globalRoutes, paidChatLimiter } = applyRateLimiters(app, { sessionKey: backendPrivateKey });
+  const { globalRoutes, paidChatLimiter } = applyRateLimiters(app, { sessionKey: backendPrivateKey, accountErase: accountEraseOn });
   // What the global bucket is charged for, per route, until the log shipper (TC-959) lands.
   logGlobalBucketRoutes(globalRoutes);
 
@@ -808,6 +810,7 @@ async function main() {
       nativeSiweDomain: process.env.OPENKEY_SIWE_DOMAIN,
       renewal: renewalVerifyConfigFromEnv(process.env, TINYCLOUD_HOST),
       erased: eraseState.store,
+      leaseCap: accountEraseOn,
     }),
   );
   app.use(
@@ -819,6 +822,7 @@ async function main() {
       authMiddleware,
       configuredHost: TINYCLOUD_HOST,
       eligibility: transcriptEligibility,
+      erasePending: (address) => eraseState.store.isPending(address),
       teardownExoOwner,
       schemaMissing: (address) => transcriptWorker?.hasSchemaMissing(address) ?? false,
       coordinator: transcriptCoordinator,
@@ -1219,6 +1223,7 @@ async function main() {
   // and no erase service exists to start. Mounted behind its own session check ON PURPOSE: the retry after a first attempt uses the same
   // session, which the tombstone it wrote refuses everywhere else, so it passes while the erase is unfinished and not after. It is
   // authenticated, CSRF-checked and rate-limited, and it acts on the session's address only.
+  let erasureTrustbotReads: typeof trustbotReads;
   const eraseService = !accountEraseOn ? null : createAccountEraseService({
     node,
     lane: transcriberStorageLane,
@@ -1256,6 +1261,12 @@ async function main() {
       : {}),
     // TrustBot's sealed read-grant records, when TrustBot reads run in this process; the stores name and remove their own records.
     trustbotGrants: trustbotReads ? [trustbotReads, trustbotReads.telegram] : [],
+    // TrustBot reads off in this process: grants stored while they were on are still the owner's, so the erase starts the sealed
+    // stores for itself (once, on first use). A process with no enclave key gets nothing back and has no such grants to reach.
+    loadTrustbotGrants: trustbotReads || localValidation ? undefined : async () => {
+      erasureTrustbotReads ??= await startTrustBotReads({ backendNode: node, backendDid: did, host: TINYCLOUD_HOST, otherDelegateDids: [process.env.MCP_CHAT_SERVICE_DID, AGENT_DID] });
+      return erasureTrustbotReads ? [erasureTrustbotReads, erasureTrustbotReads.telegram] : undefined;
+    },
   });
   if (eraseService) {
     // The erase route's own session check: a session the erase tombstoned may retry it only while the erase is unfinished.
