@@ -94,6 +94,7 @@ export const REQUEST_LOG_ROUTE_TEMPLATES: readonly string[] = [
   "/api/internal/bots/telemetry",
   "/api/internal/calendar-autojoin-counts",
   "/api/internal/credential-row-count",
+  "/api/link-preview",
   "/api/manifest",
   "/api/nras-proxy",
   "/api/nras-proxy/jwks",

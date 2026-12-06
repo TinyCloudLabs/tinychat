@@ -1,5 +1,17 @@
 # exo-desktop
 
+## 0.26.0
+
+### Minor Changes
+
+- 4e0de84: Add sanitized in-app HTML rendering for Feed links, briefs, and reports, isolated desktop Tauri child WebView (fixing opener ACL scoping), and authenticated web reader preview.
+
+## 0.26.0-beta.1
+
+### Minor Changes
+
+- 4e0de84: Add sanitized in-app HTML rendering for Feed links, briefs, and reports, isolated desktop Tauri child WebView (fixing opener ACL scoping), and authenticated web reader preview.
+
 ## 0.25.1-beta.0
 
 No changes in this release.

@@ -338,6 +338,7 @@ const GLOBAL_ROUTE_TEMPLATES = [
   "/api/auth",
   "/api/manifest",
   "/api/server-info",
+  "/api/link-preview",
   "/api/connectors",
   "/api/openapi.json",
   "/api/docs",

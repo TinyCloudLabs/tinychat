@@ -1857,7 +1857,7 @@ export function App() {
                   </div>
                 </div>
               </HomeFeatureGate>}
-              feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} onReconnect={authAction} calendar={calendarRef.current} />}
+              feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} backendUrl={BACKEND_URL} sessionStore={sessionStoreRef.current} onReconnect={authAction} calendar={calendarRef.current} />}
               apps={LOCAL_VALIDATION ? null : ONE_ADD_APP_ENABLED && screen.id === "addApp"
                 ? <AddAppPage />
                 : ONE_NAV_ENABLED && screen.appId
