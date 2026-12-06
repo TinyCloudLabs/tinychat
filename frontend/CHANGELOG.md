@@ -16,6 +16,14 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.24.0-beta.11
+
+### Patch Changes
+
+- 9ada5cc: With the account erase on, once the server reports the erase complete the owner has one more step, from the owner's tap: emptying the public location record, with the registry read back to confirm. The step can be retried or skipped. When it is skipped, fails with no retry to offer or cannot run (the phone app, a legacy record), the done state says the public record could not be emptied. A failed or pending erase never touches the record. An SDK without the clear operation has no step and the erase ends as it did.
+
+  Details: TC-4488
+
 ## 0.24.0-beta.10
 
 ### Minor Changes
