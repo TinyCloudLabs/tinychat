@@ -352,22 +352,60 @@ const inventoryMutations = new Set<PropertyKey>([
   "setNoteOptions", "setCaptureDefaults", "setAccountState", "retryRecovery", "discardFailedRecording",
   "beginRemoteOp", "recordRemoteResult", "claim", "updateLedger", "putTranscript",
 ]);
+const inventoryEvents = ["committed", "recovered", "autoStopped", "captureFinalized"] as const;
+const inventoryEventSet = new Set<string>(inventoryEvents);
 const inventoryListeners = new Set<() => void>();
 let inventoryRead: ReturnType<VoiceNotesPlugin["listPending"]> | undefined;
-let nativeInventoryListeners: Promise<PluginListenerHandle>[] | undefined;
+const observedInventoryEvents = new Map<string, number>();
+const nativeInventoryListeners = new Map<string, Promise<PluginListenerHandle>>();
 
 export function invalidateRecordingInventory() {
   inventoryRead = undefined;
   for (const listener of inventoryListeners) listener();
 }
 
+function clearNativeInventoryListeners() {
+  for (const listener of nativeInventoryListeners.values()) {
+    void listener.then((handle) => handle?.remove()).catch(() => {});
+  }
+  nativeInventoryListeners.clear();
+  observedInventoryEvents.clear();
+}
+
 const wrappedEngines = new WeakSet<VoiceNotesPlugin>();
+const rawEngines = new WeakMap<VoiceNotesPlugin, VoiceNotesPlugin>();
 function inventoryAware(plugin: VoiceNotesPlugin): VoiceNotesPlugin {
   if (wrappedEngines.has(plugin)) return plugin;
   const wrapped = new Proxy(plugin, {
     get(target, key) {
       const method = Reflect.get(target, key, target);
       if (typeof method !== "function") return method;
+      if (key === "addListener") {
+        return (eventName: unknown, callback: unknown, ...rest: unknown[]) => {
+          if (typeof eventName !== "string" || !inventoryEventSet.has(eventName) || typeof callback !== "function") {
+            return Reflect.apply(method, target, [eventName, callback, ...rest]);
+          }
+          observedInventoryEvents.set(eventName, (observedInventoryEvents.get(eventName) ?? 0) + 1);
+          const fallback = nativeInventoryListeners.get(eventName);
+          if (fallback) {
+            nativeInventoryListeners.delete(eventName);
+            void fallback.then((handle) => handle?.remove()).catch(() => {});
+          }
+          const wrappedCallback = (...args: unknown[]) => {
+            invalidateRecordingInventory();
+            return (callback as (...a: unknown[]) => unknown)(...args);
+          };
+          const handlePromise = Promise.resolve(Reflect.apply(method, target, [eventName, wrappedCallback, ...rest]) as Promise<PluginListenerHandle>);
+          return handlePromise.then((handle) => ({
+            remove: async () => {
+              const next = (observedInventoryEvents.get(eventName) ?? 1) - 1;
+              if (next <= 0) observedInventoryEvents.delete(eventName);
+              else observedInventoryEvents.set(eventName, next);
+              await handle?.remove();
+            },
+          }));
+        };
+      }
       if (!inventoryMutations.has(key)) return method.bind(target);
       return async (...args: unknown[]) => {
         try { return await Reflect.apply(method, target, args); }
@@ -376,6 +414,7 @@ function inventoryAware(plugin: VoiceNotesPlugin): VoiceNotesPlugin {
     },
   });
   wrappedEngines.add(wrapped);
+  rawEngines.set(wrapped, plugin);
   return wrapped;
 }
 
@@ -383,14 +422,12 @@ function inventoryAware(plugin: VoiceNotesPlugin): VoiceNotesPlugin {
 // (playback, saving and recovery) still call the native listPending method directly.
 export async function readRecordingInventory(): ReturnType<VoiceNotesPlugin["listPending"]> {
   const plugin = VoiceNotes;
-  if (!nativeInventoryListeners) {
-    nativeInventoryListeners = [
-      Promise.resolve().then(() => plugin.addListener("committed", invalidateRecordingInventory)),
-      Promise.resolve().then(() => plugin.addListener("recovered", invalidateRecordingInventory)),
-      Promise.resolve().then(() => plugin.addListener("autoStopped", invalidateRecordingInventory)),
-      Promise.resolve().then(() => plugin.addListener("captureFinalized", invalidateRecordingInventory)),
-    ];
-    for (const listener of nativeInventoryListeners) void listener.catch(() => {});
+  const raw = rawEngines.get(plugin) ?? plugin;
+  for (const eventName of inventoryEvents) {
+    if ((observedInventoryEvents.get(eventName) ?? 0) > 0 || nativeInventoryListeners.has(eventName)) continue;
+    const handle = Promise.resolve().then(() => raw.addListener(eventName as "committed", invalidateRecordingInventory));
+    void handle.catch(() => {});
+    nativeInventoryListeners.set(eventName, handle);
   }
   const read = inventoryRead ??= Promise.resolve().then(() => plugin.listPending());
   try {
@@ -414,9 +451,8 @@ export let VoiceNotes = nativeVoiceNotes;
 
 /** Boot only (captureEngine.installCaptureEngine): every caller of `VoiceNotes` now talks to `plugin`. */
 export function installVoiceNotesEngine(plugin: VoiceNotesPlugin): void {
-  VoiceNotes = plugin;
-  for (const listener of nativeInventoryListeners ?? []) void listener.then((handle) => handle?.remove()).catch(() => {});
-  nativeInventoryListeners = undefined;
+  VoiceNotes = inventoryAware(plugin);
+  clearNativeInventoryListeners();
   invalidateRecordingInventory();
 }
 
