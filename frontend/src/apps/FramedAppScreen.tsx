@@ -4,7 +4,7 @@
 
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ExternalLinkIcon } from "lucide-react";
+import { ExternalLinkIcon, Loader2Icon } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -22,7 +22,7 @@ import { isNativeOpenKeySession } from "../lib/openkeyNative";
 import { PlatformContext } from "../lib/platform";
 import { useResolvedTheme } from "../lib/theme";
 import { AppBar } from "./AppBar";
-import { EmbedHost, type EmbedTheme } from "./embedHost";
+import { EmbedHost, parseChildMessage, type EmbedTheme } from "./embedHost";
 import { frameGrantDelegate } from "./frameGrant";
 import { AppTileIcon, type GlyphId } from "./icons";
 import { trackEmbed } from "./liveEmbeds";
@@ -36,7 +36,11 @@ import {
   askTitle,
   COURIER_MISSING,
   courierMissing,
+  frameOffline,
+  frameSlowHint,
+  loadingApp,
   missingSpacesLine,
+  openAppInNewTab,
   openSeparately,
   opensSeparatelyTitle,
   stepUpFailedLine,
@@ -44,6 +48,7 @@ import {
 } from "./strings";
 
 const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
+export const FRAME_SLOW_MS = 8_000;
 
 interface PopupBlocked {
   /** Space names known not to be set up, shown under the fallback notice when present. */
@@ -106,22 +111,40 @@ export function OneAppScreen({ appId, tcw, accountDid = null, fallback, connect 
       {framed && tcw && session ? (
         <FramedApp key={`${framed.id}:${session.address}:${session.chainId}:${session.sessionKey}`} app={framed} tcw={tcw} address={session.address} chainId={session.chainId} connect={connect} />
       ) : (
-        <OpensSeparately name={app.name} glyph={app.glyph} url={url} phone={platform === "ios" || platform === "android"} />
+        <OpensSeparately
+          name={app.name}
+          glyph={app.glyph}
+          url={url}
+          phone={platform === "ios" || platform === "android"}
+          desktop={platform === "tauri"}
+        />
       )}
     </div>
   );
 }
 
 /** An app One can't frame here (it is never framed, or not on this origin or platform): it opens on its own. */
-function OpensSeparately({ name, glyph, url, phone }: { name: string; glyph: GlyphId; url: string; phone: boolean }) {
+function OpensSeparately({
+  name,
+  glyph,
+  url,
+  phone,
+  desktop = false,
+}: {
+  name: string;
+  glyph: GlyphId;
+  url: string;
+  phone: boolean;
+  desktop?: boolean;
+}) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto" data-scroll-root>
       <div className="mx-auto flex min-h-full max-w-sm flex-col items-center justify-center gap-3 px-6 py-10 text-center">
         <AppTileIcon id={glyph} className="mb-2 size-16" />
-        <h2 className="text-title-2 text-foreground">{opensSeparatelyTitle(name, phone)}</h2>
+        <h2 className="text-title-2 text-foreground">{opensSeparatelyTitle(name, phone, desktop)}</h2>
         <Button asChild className="mt-2">
           <a href={url} target="_blank" rel="noopener noreferrer" onClick={(event) => openLinkInApp(url, event.nativeEvent, { sheet: false })}>
-            {openSeparately(name, phone)}
+            {openSeparately(name, phone, desktop)}
             <ExternalLinkIcon aria-hidden />
           </a>
         </Button>
@@ -147,10 +170,34 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
   const [popupBlocked, setPopupBlocked] = useState<PopupBlocked | null>(null);
   const [failedLine, setFailedLine] = useState<string | null>(null);
   const [missing, setMissing] = useState<Missing | null>(null);
+  const [frameLoaded, setFrameLoaded] = useState(false);
+  const [slowLoad, setSlowLoad] = useState(false);
+  const [offline, setOffline] = useState(() => typeof navigator !== "undefined" && navigator.onLine === false);
   const src = useMemo(() => frameUrl(app), [app]);
+  const externalUrl = useMemo(() => appUrl(app), [app]);
   const hostRef = useRef<EmbedHost | null>(null);
   const connectRef = useRef(connect);
   connectRef.current = connect;
+
+  useEffect(() => {
+    const syncOnline = () => setOffline(typeof navigator !== "undefined" && navigator.onLine === false);
+    syncOnline();
+    window.addEventListener("online", syncOnline);
+    window.addEventListener("offline", syncOnline);
+    return () => {
+      window.removeEventListener("online", syncOnline);
+      window.removeEventListener("offline", syncOnline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (frameLoaded) {
+      setSlowLoad(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlowLoad(true), FRAME_SLOW_MS);
+    return () => clearTimeout(timer);
+  }, [frameLoaded]);
 
   // One host per mount: its close ends the frame's grant for good, so a remount (StrictMode included) starts a fresh one.
   useEffect(() => {
@@ -172,7 +219,12 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
       onError: (error) => console.warn("[One Apps] embed message failed", app.id, error),
     });
     hostRef.current = host;
-    const onMessage = (event: MessageEvent) => { void host.handle(event); };
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin === app.origin && event.source === frameRef.current?.contentWindow && parseChildMessage(event.data)) {
+        setFrameLoaded(true);
+      }
+      void host.handle(event);
+    };
     window.addEventListener("message", onMessage);
     const untrack = trackEmbed(() => host.close());
     return () => {
@@ -282,15 +334,57 @@ function FramedApp({ app, tcw, address, chainId, connect }: FramedAppProps) {
           {courierLine && <p>{courierText}</p>}
         </div>
       )}
-      <iframe
-        ref={frameRef}
-        src={src}
-        title={app.name}
-        sandbox={SANDBOX}
-        allow="clipboard-write"
-        referrerPolicy="strict-origin"
-        className="min-h-0 w-full flex-1 border-0 bg-background"
-      />
+      {offline && (
+        <p
+          role="status"
+          data-testid="one-app-offline"
+          className="border-b border-border bg-muted px-4 py-2 text-sm text-muted-foreground"
+        >
+          {frameOffline(app.name)}
+        </p>
+      )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <iframe
+          ref={frameRef}
+          src={src}
+          title={app.name}
+          onLoad={() => setFrameLoaded(true)}
+          sandbox={SANDBOX}
+          allow="clipboard-write"
+          referrerPolicy="strict-origin"
+          className="min-h-0 w-full flex-1 border-0 bg-background"
+        />
+        {!frameLoaded && (
+          <div
+            aria-live="polite"
+            data-testid="one-app-loading"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/70 backdrop-blur-[1px]"
+          >
+            <span className="inline-flex items-center gap-2 rounded-full border border-border/70 bg-card px-3.5 py-1.5 text-sm text-muted-foreground shadow-sm">
+              <Loader2Icon aria-hidden className="size-4 shrink-0 motion-safe:animate-spin" />
+              {loadingApp(app.name)}
+            </span>
+          </div>
+        )}
+      </div>
+      {!frameLoaded && slowLoad && (
+        <div
+          data-testid="one-app-slow-load"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/60 px-4 py-2 text-sm text-muted-foreground"
+        >
+          <span>{frameSlowHint(app.name)}</span>
+          <a
+            href={externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => openLinkInApp(externalUrl, event.nativeEvent, { sheet: false })}
+            className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4 hover:text-primary"
+          >
+            {openAppInNewTab(app.name)}
+            <ExternalLinkIcon aria-hidden className="size-3.5 shrink-0" />
+          </a>
+        </div>
+      )}
       <AlertDialog open={missing !== null && missing.none && Boolean(missingLine || courierLine)} onOpenChange={(open) => { if (!open) setMissing(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -15,7 +15,7 @@
 // only while shown. Feed MUST unmount when another surface shows (and when the
 // shell goes on sign-out): its polling and abort live in effects, so unlike Chat
 // it is never kept hidden.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useLocation } from "react-router-dom";
 
 import { AppBar } from "@/apps/AppBar";
@@ -250,7 +250,7 @@ export function AppShellView({
   );
 }
 
-export function AppShell(props: AppShellProps) {
+export const AppShell = memo(function AppShell(props: AppShellProps) {
   const { pins } = useNavPins(props.accountDid ?? null, NAV_APP_IDS);
   const pinOptions = ONE_APPS_ENABLED ? { pins, apps: NAV_APPS, oneNav: ONE_NAV_ENABLED } : undefined;
   const sizeClass = useSizeClass();
@@ -322,4 +322,4 @@ export function AppShell(props: AppShellProps) {
       pinOptions={pinOptions}
     />
   );
-}
+});

@@ -12,7 +12,7 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
     public let jsName = "VoiceNotes"
     public let pluginMethods: [CAPPluginMethod] = [
         "start", "stop", "status", "readAudioChunk", "deleteAudio", "evictCachedAudio", "listPending",
-        "pause", "resume", "discard", "setRecordingOptions", "getCaptureDefaults",
+        "pause", "resume", "discard", "setRecordingOptions", "setNoteOptions", "getCaptureDefaults",
         "setCaptureDefaults", "claim", "updateLedger", "localAudioUrl", "localAudioSize", "audioMetadata", "uploadAudio", "cancelAudioUpload", "putTranscript",
         "getTranscript", "listInputs", "selectInput", "listQuarantine",
         "deleteQuarantined", "listOutbox", "completeOutbox", "setAccountState",
@@ -30,13 +30,12 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
     private var uploadBackgroundTasks: [String: UIBackgroundTaskIdentifier] = [:]
 
     override public func load() {
-        capture.recoverOnce()
-        observer = capture.observe { [weak self] name, data, retained in
+        observer = capture.observeAsync { [weak self] name, data, retained in
             DispatchQueue.main.async { self?.notifyListeners(name, data: data, retainUntilConsumed: retained) }
         }
     }
 
-    deinit { if let observer { capture.removeObserver(observer) } }
+    deinit { if let observer { capture.removeObserverAsync(observer) } }
 
     private func reject(_ call: CAPPluginCall, _ error: Error) {
         call.reject(error.localizedDescription,
@@ -50,38 +49,46 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
             call.reject("maxDurationMs must be a positive finite number", "invalid_argument")
             return
         }
-        AVAudioApplication.requestRecordPermission { [weak self] granted in
-            DispatchQueue.main.async {
-                guard let self else { call.reject("Capture plugin was released", "native_error"); return }
-                guard granted else { call.reject("Microphone permission denied", "permission_denied"); return }
-                let current = self.capture.defaults().options
-                let override = call.getString("transcriber") != nil || call.getBool("identifySpeakers") != nil || call.getBool("uploadAudio") != nil
-                    ? CaptureOptions(transcriber: call.getString("transcriber") ?? current.transcriber,
-                                     identifySpeakers: call.getBool("identifySpeakers") ?? current.identifySpeakers,
-                                     uploadAudio: call.getBool("uploadAudio") ?? false) : nil
-                do { call.resolve(try self.capture.start(requestedLimitMs: requestedLimit.map(Int64.init),
-                                                         override: override)) }
-                catch { self.reject(call, error) }
+        let requestedTranscriber = call.getString("transcriber")
+        let requestedSpeakers = call.getBool("identifySpeakers")
+        let requestedUpload = call.getBool("uploadAudio")
+        let hasOverride = requestedTranscriber != nil || requestedSpeakers != nil || requestedUpload != nil
+        let beginStart: (Bool) -> Void = { [weak self] granted in
+            guard let self else { call.reject("Capture plugin was released", "native_error"); return }
+            guard granted else { call.reject("Microphone permission denied", "permission_denied"); return }
+            self.capture.startAsync(requestedLimitMs: requestedLimit.map(Int64.init), makeOverride: { current in
+                guard hasOverride else { return nil }
+                return CaptureOptions(transcriber: requestedTranscriber ?? current.transcriber,
+                                      identifySpeakers: requestedSpeakers ?? current.identifySpeakers,
+                                      uploadAudio: requestedUpload ?? false)
+            }) { result in
+                switch result {
+                case .success(let started): call.resolve(started)
+                case .failure(let error): self.reject(call, error)
+                }
             }
+        }
+        if AVAudioApplication.shared.recordPermission == .granted {
+            beginStart(true)
+        } else {
+            AVAudioApplication.requestRecordPermission(completionHandler: beginStart)
         }
     }
 
     @objc func stop(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            self.capture.stop { result in
-                switch result {
-                case .success(let item): call.resolve(item)
-                case .failure(let error): self.reject(call, error)
-                }
+        capture.stopAsync { result in
+            switch result {
+            case .success(let item): call.resolve(item)
+            case .failure(let error): self.reject(call, error)
             }
         }
     }
 
     @objc func status(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            var result = self.capture.status()
-            result["microphonePermissionGranted"] = AVAudioApplication.shared.recordPermission == .granted
-            call.resolve(result)
+        capture.statusAsync { result in
+            var response = result
+            response["microphonePermissionGranted"] = AVAudioApplication.shared.recordPermission == .granted
+            call.resolve(response)
         }
     }
     @objc func openSettings(_ call: CAPPluginCall) {
@@ -97,15 +104,27 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         }
     }
     @objc func pause(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { do { try self.capture.pause(); call.resolve() } catch { self.reject(call, error) } }
+        capture.pauseAsync { result in
+            switch result {
+            case .success(let status): call.resolve(status)
+            case .failure(let error): self.reject(call, error)
+            }
+        }
     }
     @objc func resume(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { do { try self.capture.resume(); call.resolve() } catch { self.reject(call, error) } }
+        capture.resumeAsync { result in
+            switch result {
+            case .success(let status): call.resolve(status)
+            case .failure(let error): self.reject(call, error)
+            }
+        }
     }
     @objc func discard(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            do { call.resolve(["id": try self.capture.discard() as Any? ?? NSNull()]) }
-            catch { self.reject(call, error) }
+        capture.discardAsync { result in
+            switch result {
+            case .success(let id): call.resolve(["id": id as Any? ?? NSNull()])
+            case .failure(let error): self.reject(call, error)
+            }
         }
     }
 
@@ -139,8 +158,8 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         guard let id = call.getString("id"), RecordingLibrary.validID(id) else {
             call.reject("A valid id is required", "invalid_argument"); return
         }
-        DispatchQueue.main.async {
-            guard self.capture.status()["id"] as? String != id else {
+        capture.statusAsync { status in
+            guard status["id"] as? String != id else {
                 call.reject("Recording is still in progress", "recording_in_progress"); return
             }
             DispatchQueue.global(qos: .userInitiated).async {
@@ -172,24 +191,52 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
     }
 
     @objc func setRecordingOptions(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            let old = self.capture.status()["options"] as? [String: Any] ?? [:]
-            let changed = CaptureOptions(transcriber: call.getString("transcriber") ?? old["transcriber"] as? String ?? "on-device",
-                                         identifySpeakers: call.getBool("identifySpeakers") ?? old["identifySpeakers"] as? Bool ?? false,
-                                         uploadAudio: old["uploadAudio"] as? Bool)
-            do { try self.capture.setRecordingOptions(changed); call.resolve() }
-            catch { self.reject(call, error) }
+        let transcriber = call.getString("transcriber")
+        let identifySpeakers = call.getBool("identifySpeakers")
+        capture.setRecordingOptionsAsync({ old in
+            CaptureOptions(transcriber: transcriber ?? old["transcriber"] as? String ?? "on-device",
+                           identifySpeakers: identifySpeakers ?? old["identifySpeakers"] as? Bool ?? false,
+                           uploadAudio: old["uploadAudio"] as? Bool)
+        }) { result in
+            switch result {
+            case .success: call.resolve()
+            case .failure(let error): self.reject(call, error)
+            }
+        }
+    }
+
+    @objc func setNoteOptions(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), RecordingLibrary.validID(id) else {
+            call.reject("A valid id is required", "invalid_argument"); return
+        }
+        let transcriber = call.getString("transcriber")
+        let identifySpeakers = call.getBool("identifySpeakers")
+        let uploadAudio = call.getBool("uploadAudio")
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let updated = try self.capture.library.updateNoteOptions(
+                    id,
+                    transcriber: transcriber,
+                    identifySpeakers: identifySpeakers,
+                    uploadAudio: uploadAudio
+                )
+                call.resolve(["options": updated])
+            } catch {
+                self.reject(call, error)
+            }
         }
     }
 
     @objc func getCaptureDefaults(_ call: CAPPluginCall) {
-        do {
-            let state = try capture.accountState()
-            call.resolve(["status": state.status, "accountDid": state.accountDid as Any? ?? NSNull(),
-                          "transitionGen": state.transitionGen, "transcriber": state.options.transcriber,
-                          "identifySpeakers": state.options.identifySpeakers,
-                          "uploadAudio": state.options.uploadAudio ?? false])
-        } catch { reject(call, error) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let state = try self.capture.accountState()
+                call.resolve(["status": state.status, "accountDid": state.accountDid as Any? ?? NSNull(),
+                              "transitionGen": state.transitionGen, "transcriber": state.options.transcriber,
+                              "identifySpeakers": state.options.identifySpeakers,
+                              "uploadAudio": state.options.uploadAudio ?? false])
+            } catch { self.reject(call, error) }
+        }
     }
 
     @objc func setAccountState(_ call: CAPPluginCall) {
@@ -253,15 +300,20 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
               gen < Double(Int64.max), gen.rounded(.towardZero) == gen else {
             call.reject("transitionGen is required", "invalid_argument"); return
         }
-        DispatchQueue.main.async {
-            do {
-                let current = self.capture.defaults()
-                let next = CaptureDefaults(accountDid: call.getString("accountDid"), transitionGen: Int64(gen),
-                                           transcriber: call.getString("transcriber") ?? current.transcriber,
-                                           identifySpeakers: call.getBool("identifySpeakers") ?? current.identifySpeakers,
-                                           uploadAudio: call.getBool("uploadAudio") ?? current.uploadAudio ?? false)
-                call.resolve(["claimed": try self.capture.setDefaults(next)])
-            } catch { self.reject(call, error) }
+        let accountDid = call.getString("accountDid")
+        let transcriber = call.getString("transcriber")
+        let identifySpeakers = call.getBool("identifySpeakers")
+        let uploadAudio = call.getBool("uploadAudio")
+        capture.setDefaultsAsync({ current in
+            CaptureDefaults(accountDid: accountDid, transitionGen: Int64(gen),
+                            transcriber: transcriber ?? current.transcriber,
+                            identifySpeakers: identifySpeakers ?? current.identifySpeakers,
+                            uploadAudio: uploadAudio ?? current.uploadAudio ?? false)
+        }) { result in
+            switch result {
+            case .success(let claimed): call.resolve(["claimed": claimed])
+            case .failure(let error): self.reject(call, error)
+            }
         }
     }
 
@@ -292,8 +344,10 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         guard let id = call.getString("id"), RecordingLibrary.validID(id) else {
             call.reject("A valid id is required", "invalid_argument"); return
         }
-        do { call.resolve(["url": try capture.library.localAudioURL(id).absoluteString]) }
-        catch { reject(call, error) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do { call.resolve(["url": try self.capture.library.localAudioURL(id).absoluteString]) }
+            catch { self.reject(call, error) }
+        }
     }
 
     @objc func localAudioSize(_ call: CAPPluginCall) {
@@ -444,18 +498,22 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
     }
 
     @objc func listInputs(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            do { call.resolve(try self.capture.listInputs()) }
-            catch { self.reject(call, error) }
+        capture.listInputsAsync { result in
+            switch result {
+            case .success(let inputs): call.resolve(inputs)
+            case .failure(let error): self.reject(call, error)
+            }
         }
     }
     @objc func selectInput(_ call: CAPPluginCall) {
         guard call.options["id"] is NSNull || call.getString("id") != nil else {
             call.reject("id must be an input UID or null", "invalid_argument"); return
         }
-        DispatchQueue.main.async {
-            do { try self.capture.selectInput(call.getString("id")); call.resolve() }
-            catch { self.reject(call, error) }
+        capture.selectInputAsync(call.getString("id")) { result in
+            switch result {
+            case .success: call.resolve()
+            case .failure(let error): self.reject(call, error)
+            }
         }
     }
 

@@ -6,12 +6,14 @@
   --dr-ring: 214px;
   --dr-time: 76px;
   outline: none;
+  overflow-y: auto;
+  min-height: 0;
 }
 .dr .pr-main {
   display: flex;
   flex-direction: column;
   align-items: center;
-  flex: 1;
+  flex: 1 0 auto;
   min-height: 0;
   width: 100%;
 }

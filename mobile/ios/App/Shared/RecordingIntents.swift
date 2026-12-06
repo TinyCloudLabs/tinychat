@@ -5,6 +5,7 @@ import os
 import AVFoundation
 import CaptureCore
 import ExoCapture
+import UIKit
 #endif
 
 // Compiled into the app and the ExoWidgets extension. The control and the Live Activity's Stop button name these
@@ -39,7 +40,7 @@ struct RecordControlIntent: AudioRecordingIntent, LiveActivityIntent {
 
 /// "Stop recording in TinyCloud One", and the Live Activity's Stop button. The note is saved natively; a web app
 /// showing the recording sees it idle, and lands the note like its own Stop (frontend voiceNoteRecorderController).
-struct StopRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
+struct StopRecordingIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop Recording"
     static let description = IntentDescription("Stops and saves the voice note TinyCloud One is recording.")
     static let supportedModes: IntentModes = .background
@@ -71,7 +72,13 @@ struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
             : .unavailable
         let landed = try await RecordingShortcut.start(.intent, foreground: foreground)
         // Land on the recorder. `start` already came forward if it had to.
-        if !landed, case .available(let bringForward) = foreground { try? await bringForward() }
+        if !landed, case .available(let bringForward) = foreground {
+            await RecordingShortcut.bringForwardBestEffort(bringForward)
+            // If Live Activity couldn't start in the background, retry now that the app is foregrounded.
+            if !CaptureLiveActivity.hasActiveActivity {
+                await CaptureLiveActivity.refresh()
+            }
+        }
         return .result()
     }
 }
@@ -92,12 +99,27 @@ struct TinyCloudHomeShortcuts: AppShortcutsProvider {
 }
 
 enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
-    case microphoneDenied, microphoneNeedsApp
+    case microphoneDenied
+    case microphoneNeedsApp
+    case insufficientStorage
+    case backgroundUnavailable
+    case startFailed(String)
+    case stopFailed(String)
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
-        case .microphoneDenied: "TinyCloud One can't use the microphone. Allow it in Settings, then try again."
-        case .microphoneNeedsApp: "Open TinyCloud One once to allow the microphone, then try again."
+        case .microphoneDenied:
+            "TinyCloud One can't use the microphone. Allow it in Settings, then try again."
+        case .microphoneNeedsApp:
+            "Open TinyCloud One once to allow the microphone, then try again."
+        case .insufficientStorage:
+            "Not enough free storage on this iPhone to record a voice note."
+        case .backgroundUnavailable:
+            "Couldn't start the microphone in the background. Unlock your iPhone or open TinyCloud One to record."
+        case .startFailed(let detail):
+            "Couldn't start recording (\(detail)). Open TinyCloud One to record."
+        case .stopFailed(let detail):
+            "Couldn't stop recording (\(detail)). Open TinyCloud One to stop it."
         }
     }
 }
@@ -116,6 +138,7 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
     /// Starts (or presents) a recording. Returns whether it brought the app forward to do so.
     @discardableResult
     static func start(_ source: ShortcutSource, foreground: Foreground) async throws -> Bool {
+        CaptureLiveActivity.ensureInstalled()
         var cameForward = false
         switch AVAudioApplication.shared.recordPermission {
         case .granted: break
@@ -124,20 +147,34 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
             // The permission prompt needs the app on screen.
             switch foreground {
             case .already: break
-            case .available(let bringForward): try await bringForward(); cameForward = true
+            case .available(let bringForward):
+                try await bringForwardForStart(bringForward)
+                cameForward = true
             case .unavailable: throw RecordingShortcutError.microphoneNeedsApp
             }
             guard await AVAudioApplication.requestRecordPermission() else { throw RecordingShortcutError.microphoneDenied }
         }
         let outcome: ShortcutStartOutcome
-        do { outcome = try CaptureEngine.shared.startFromShortcut(source) }
-        catch where isBackgroundRefusal(error) {
-            // iOS would not activate the audio session in the background: retry on screen, if the app can come forward.
-            guard !cameForward, case .available(let bringForward) = foreground else { throw error }
-            intentLog.error("EXO_SHORTCUT background start refused, continuing in foreground: \(String(describing: error), privacy: .public)")
-            try await bringForward()
+        do {
+            outcome = try await CaptureEngine.shared.startFromShortcutAsync(source)
+        } catch {
+            intentLog.error("EXO_SHORTCUT start failed source=\(source.rawValue, privacy: .public) cameForward=\(cameForward, privacy: .public) error=\(String(describing: error), privacy: .public)")
+            guard !cameForward, shouldRetryInForeground(error), case .available(let bringForward) = foreground else {
+                throw mapStartError(error, inBackground: !cameForward)
+            }
+            intentLog.notice("EXO_SHORTCUT retrying in foreground after background failure")
+            await bringForwardBestEffort(bringForward)
             cameForward = true
-            outcome = try CaptureEngine.shared.startFromShortcut(source)
+            do {
+                outcome = try await CaptureEngine.shared.startFromShortcutAsync(source)
+            } catch {
+                intentLog.error("EXO_SHORTCUT foreground retry failed source=\(source.rawValue, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                throw mapStartError(error, inBackground: false)
+            }
+        }
+        // Ensure a Live Activity is active for both fresh and already-running recordings (AudioRecordingIntent requirement).
+        if !CaptureLiveActivity.hasActiveActivity {
+            await CaptureLiveActivity.refresh()
         }
         switch outcome {
         case .started(let id): intentLog.notice("EXO_SHORTCUT started source=\(source.rawValue, privacy: .public) id=\(id, privacy: .public)")
@@ -146,15 +183,61 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
         return cameForward
     }
 
-    private static func isBackgroundRefusal(_ error: Error) -> Bool {
-        let refusals: [AVAudioSession.ErrorCode] = [.cannotStartRecording, .insufficientPriority, .cannotInterruptOthers]
-        let code = (error as NSError).code
-        return refusals.contains { $0.rawValue == code }
+    static func bringForwardBestEffort(_ bringForward: () async throws -> Void) async {
+        do {
+            try await bringForward()
+        } catch {
+            // UIKit on iOS 26 can report UISceneConnectionOptionDefinitionError (code 4) even after activating the scene.
+            intentLog.error("EXO_SHORTCUT continueInForeground reported error: \(String(describing: error), privacy: .public)")
+        }
+        if UIApplication.shared.applicationState != .active {
+            // Give the newly activated scene a brief beat to become active before retrying hardware audio.
+            for _ in 0..<6 where UIApplication.shared.applicationState != .active {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    private static func bringForwardForStart(_ bringForward: () async throws -> Void) async throws {
+        do {
+            try await bringForward()
+        } catch {
+            intentLog.error("EXO_SHORTCUT continueInForeground for permission reported error: \(String(describing: error), privacy: .public)")
+            for _ in 0..<6 where UIApplication.shared.applicationState != .active {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if UIApplication.shared.applicationState != .active {
+                throw RecordingShortcutError.microphoneNeedsApp
+            }
+        }
+    }
+
+    private static func shouldRetryInForeground(_ error: Error) -> Bool {
+        if let shortcutError = error as? RecordingShortcutError {
+            switch shortcutError {
+            case .microphoneDenied, .insufficientStorage: return false
+            default: return true
+            }
+        }
+        return ShortcutStartFailurePolicy.shouldRetryInForeground(error)
+    }
+
+    private static func mapStartError(_ error: Error, inBackground: Bool) -> RecordingShortcutError {
+        if let shortcutError = error as? RecordingShortcutError { return shortcutError }
+        if let captureError = error as? CaptureError, captureError == .insufficientStorage {
+            return .insufficientStorage
+        }
+        if inBackground && ShortcutStartFailurePolicy.isBackgroundAudioRefusal(error) {
+            return .backgroundUnavailable
+        }
+        return .startFailed(ShortcutStartFailurePolicy.shortDetail(for: error))
     }
 
     /// Stops the live recording. Returns once the microphone is off; saving continues natively (with a background
     /// task and launch recovery), so a slow or failed save is not reported as a failed Stop.
-    static func stop() throws {
+    static func stop() async throws {
+        CaptureLiveActivity.ensureInstalled()
+        await CaptureEngine.shared.waitUntilReady()
         var stopping = true
         var inputError: Error?
         CaptureEngine.shared.stop { result in
@@ -163,7 +246,10 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
             else { intentLog.error("EXO_SHORTCUT stop did not save: \(String(describing: error), privacy: .public)") }
         }
         stopping = false
-        if let inputError { throw inputError }
+        if let inputError {
+            intentLog.error("EXO_SHORTCUT stop failed: \(String(describing: inputError), privacy: .public)")
+            throw RecordingShortcutError.stopFailed(ShortcutStartFailurePolicy.shortDetail(for: inputError))
+        }
     }
 }
 #endif

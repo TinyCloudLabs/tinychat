@@ -185,14 +185,16 @@ describe("mounting", () => {
     expect(view(PATHS.settings, SIZES[3]![1], true)).not.toContain("about-slot");
   });
 
-  test("How it works is pushed like Settings: no tab bar on a phone; wide, it sits under Settings", () => {
+  test("How it works is pushed like Settings: no tab bar on a phone; wide, neither destinations nor Settings are current", () => {
     expect(view(PATHS.about, SIZES[0]![1], true)).not.toContain('data-testid="tab-bar"');
     expect(view(PATHS.about, SIZES[0]![1], true)).toContain("about-slot");
-    const wide = view(PATHS.about, SIZES[3]![1], true);
-    expect(wide).toContain('data-testid="sidebar"');
-    // No destination is current; the Settings row is, as on Settings itself.
-    expect(wide.match(/aria-current="page"/g)).toHaveLength(1);
-    expect(wide).toMatch(/aria-current="page"[^>]*href="\/chat\/settings"/);
+    for (const sizeClass of [SIZES[2]![1], SIZES[3]![1]]) {
+      const about = view(PATHS.about, sizeClass, true);
+      expect(about.match(/aria-current="page"/g)).toBeNull();
+      const onSettings = view(PATHS.settings, sizeClass, true);
+      expect(onSettings.match(/aria-current="page"/g)).toHaveLength(1);
+      expect(onSettings).toMatch(/aria-current="page"[^>]*href="\/chat\/settings"|href="\/chat\/settings"[^>]*aria-current="page"/);
+    }
     // Without its slot (none passed) the address falls back to Chat.
     expect(shownSurface(screenFor(PATHS.about), { capture: null, connectors: null, settings: null })).toBe("chat");
   });

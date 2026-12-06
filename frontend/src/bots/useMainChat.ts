@@ -8,7 +8,7 @@ import { BotsError, BotsNoReply, type AccessOffer, type AppDecision, type BotMes
 import type { BotsErrorCode } from "./botsStrings";
 import { isDeclinedReply } from "./askText";
 import { clearHistoryDecline, isHistoryDeclined } from "./historyAuthorization";
-import { createMainChatStore, endVisitIfLeft, mainChatFor, mountedView, setMainChat, stopMainChat, type MainChatCallbacks } from "./mainChatStore";
+import { createMainChatStore, endVisitIfLeft, mainChatFor, mountedView, setMainChat, setMainChatDraft, stopMainChat, type MainChatCallbacks } from "./mainChatStore";
 import type { ReadArea } from "./trustbotReadAreas";
 import { accessOfferKey } from "./webHost";
 import type { WorkingStep } from "./workingStep";
@@ -106,13 +106,15 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
   const kept = !!scope;
   // Plain state, not useSyncExternalStore: the store's changes render batched, as the chat's own state did before.
   // Another store (another account) shows its own state at once, never the last one's.
-  const [seen, setSeen] = useState(() => ({ store, state: store.state }));
+  const [seen, setSeen] = useState(() => ({ store, state: store.state, draft: store.draft }));
   const state = seen.store === store ? seen.state : store.state;
+  const draft = seen.store === store ? seen.draft : store.draft;
   const setState = useCallback((update: (current: MainChatState) => MainChatState) => setMainChat(store, update), [store]);
+  const setDraft = useCallback((next: string) => setMainChatDraft(store, next), [store]);
 
   useEffect(() => {
     // Changes made between this view's render and now (a turn that ran on while it mounted) show at once.
-    const sync = () => setSeen((current) => current.store === store && current.state === store.state ? current : { store, state: store.state });
+    const sync = () => setSeen((current) => current.store === store && current.state === store.state && current.draft === store.draft ? current : { store, state: store.state, draft: store.draft });
     sync();
     return store.subscribe(sync);
   }, [store]);
@@ -293,5 +295,5 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
     void run("", true, undefined, true);
   }, [store, setState, run]);
 
-  return { state, send, retry, sendAppReply, ensureHistory, loadHistory, requestHistory, clear, notNow, dismissOffer, askAgain };
+  return { state, draft, setDraft, send, retry, sendAppReply, ensureHistory, loadHistory, requestHistory, clear, notNow, dismissOffer, askAgain };
 }

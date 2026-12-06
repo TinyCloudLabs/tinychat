@@ -84,7 +84,6 @@ import {
 } from "./lib/storageStatus";
 import { billingLinksAllowed, openManageStorage } from "./lib/openManageStorage";
 import { useStorageFreePlan } from "./lib/useStorageFreePlan";
-import { RatesDialog } from "./chat/RatesDialog";
 import {
   readMemoryCache,
   useLocalThreadStorage,
@@ -126,7 +125,7 @@ import { homeFeedSourceFor, settleHeldAnswersForSignOut, SIGN_OUT_FLUSH_MS } fro
 import { HomeEntryGate } from "./home/HomeEntryGate";
 import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore";
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
-import { RecorderProvider } from "./capture/recorder/RecorderProvider";
+import { RecorderProvider, recorderActive, useOptionalRecorder } from "./capture/recorder/RecorderProvider";
 import { MicDeniedRecovery } from "./capture/recorder/MicDeniedRecovery";
 import { RecorderShell } from "./capture/recorder/RecorderShell";
 import { UploadResumer } from "./capture/upload/UploadResumer";
@@ -163,6 +162,7 @@ import { deletePendingRecordings, savePendingRecordings } from "./lib/voiceNotes
 import { clearPlaybackCacheForSignOut, hasVerifiedSpaceCopy } from "./lib/voiceNotes/audioPlaybackCache";
 import { PendingVoiceNoteSignOutDialog } from "./chat/PendingVoiceNoteSignOutDialog";
 import { RecordingOverlay } from "./capture/recorder/RecordingOverlay";
+import { importPhoneRecorder } from "./capture/recorder/final/LazyPhoneRecorder";
 import { AppLockGate } from "./components/AppLockGate";
 import { shouldMountRecordingOverlay } from "./capture/recorder/recordingOverlayVisibility";
 import { handoffBeforeCredentialClear, withCaptureDeadline } from "./lib/voiceNotes/accountHandoff";
@@ -233,6 +233,10 @@ const LAZY_SCREENS = [ChatWorkspace, CaptureSurface, MeetingsSection, Connectors
 // The signed-out recorder's screens: only the phone and desktop apps show them, so the web never fetches them.
 const DeviceCaptureSurface = lazyTab("Recording", () => import("./capture/DeviceCaptureSurface").then((m) => m.DeviceCaptureSurface));
 const DeviceCaptureSettings = lazyTab("Settings", () => import("./capture/DeviceCaptureSurface").then((m) => m.DeviceCaptureSettings));
+const ActiveRecordingSignOutDialog = lazy(() =>
+  import("./capture/recorder/ActiveRecordingSignOutDialog").then((m) => ({ default: m.ActiveRecordingSignOutDialog })),
+);
+const RatesDialog = lazy(() => import("./chat/RatesDialog").then((m) => ({ default: m.RatesDialog })));
 
 // AppState and stateLabel live in lib/appState; re-exported for imports from App.
 export { stateLabel, type AppState } from "./lib/appState";
@@ -559,6 +563,12 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [pendingVoiceNoteSignOut, setPendingVoiceNoteSignOut] = useState<{ count: number; error: string | null } | null>(null);
+  const [activeRecordingSignOutOpen, setActiveRecordingSignOutOpen] = useState(false);
+  const recorderSignOutRef = useRef<{ active: boolean; openSheet: () => void; discard: () => void }>({
+    active: false,
+    openSheet: () => {},
+    discard: () => {},
+  });
 
   // ── Billing / paywall state ──────────────────────────────────────
   // config is fetched once on load (public, cached); status is fetched after
@@ -585,6 +595,7 @@ export function App() {
   const storageReadOnly = useSyncExternalStore(subscribeStorageReadOnly, isStorageReadOnly, () => false);
   useEffect(() => subscribeStorageScopeRetired(() => setStorageDialogOpen(false)), []);
   const [ratesOpen, setRatesOpen] = useState(false);
+  const [ratesMounted, setRatesMounted] = useState(false);
   const [billingNotice, setBillingNotice] = useState<string | null>(null);
   const [shareToken, setShareToken] = useState<string | null>(initialShareToken);
   const paywallEnabled = billingConfig?.paywallEnabled === true;
@@ -596,7 +607,10 @@ export function App() {
   )?.name ?? (billingStatus
     ? billingStatus.tier.charAt(0).toUpperCase() + billingStatus.tier.slice(1)
     : null);
-  const openRates = useCallback(() => setRatesOpen(true), []);
+  const openRates = useCallback(() => {
+    setRatesMounted(true);
+    setRatesOpen(true);
+  }, []);
 
   const refreshBillingStatus = useCallback(async () => {
     try {
@@ -1359,8 +1373,12 @@ export function App() {
     }
   }, []);
 
-  const signOut = useCallback(async (options: { terminal?: string; pendingChoice?: "keep" | "save" | "delete" } = {}) => {
+  const signOut = useCallback(async (options: { terminal?: string; pendingChoice?: "keep" | "save" | "delete"; confirmActiveRecording?: boolean } = {}) => {
     if (signOutInFlightRef.current) return;
+    if (!options.terminal && !options.confirmActiveRecording && recorderSignOutRef.current.active) {
+      setActiveRecordingSignOutOpen(true);
+      return;
+    }
     signOutInFlightRef.current = true;
     setSigningOut(true);
     setError(null);
@@ -1565,6 +1583,11 @@ export function App() {
   useEffect(() => {
     if (deviceCapture) for (const screen of [DeviceCaptureSurface, DeviceCaptureSettings]) screen.preload().catch(() => {});
   }, [deviceCapture]);
+  useEffect(() => {
+    if (voiceNotesInApp && (isReady || deviceCapture)) {
+      importPhoneRecorder().catch(() => {});
+    }
+  }, [voiceNotesInApp, isReady, deviceCapture]);
   const settleSignedOut = useCallback(() => {
     setError(null);
     setState("unauthenticated");
@@ -1643,6 +1666,15 @@ export function App() {
     }
   }, [navigate]);
 
+  const onSelectionAuthFailure = useCallback(() => {
+    void (async () => {
+      try { await clearSessionAfterHandoff(sessionStoreRef.current); }
+      catch { return; }
+      setError("Your session expired. Sign in again to continue.");
+      setState("recoverableError");
+    })();
+  }, []);
+
   // The composer's toolbar: the model chip (a sheet on phones) and, with the
   // paywall on, the usage chip. App owns both, so they survive ChatWorkspace's
   // import-refresh remount.
@@ -1682,6 +1714,7 @@ export function App() {
       minimiseOnSignIn={nativeSignIn}
       onShowNote={showRecordingNote}
     >
+    <ActiveRecordingSignOutBridge onState={(next) => { recorderSignOutRef.current = next; }} />
     <div
       className="flex flex-col bg-background text-foreground"
       style={{ height: "var(--tc-app-height, 100dvh)" }}
@@ -1735,12 +1768,7 @@ export function App() {
                   selectionView={selectionView}
                   memoryRef={memoryRef}
                   onSelectionView={setSelectionView}
-                  onSelectionAuthFailure={() => { void (async () => {
-                    try { await clearSessionAfterHandoff(sessionStoreRef.current); }
-                    catch { return; }
-                    setError("Your session expired. Sign in again to continue.");
-                    setState("recoverableError");
-                  })(); }}
+                  onSelectionAuthFailure={onSelectionAuthFailure}
                   onMemoryUpdated={onMemoryUpdated}
                   contextTokensFor={contextTokensFor}
                   onBackgroundUsageSettled={refreshBillingStatus}
@@ -1768,12 +1796,16 @@ export function App() {
                 }
               />}
               connectors={LOCAL_VALIDATION ? null : <HomeFeatureGate feature="connectors">
-                {tcw && address ? <LegacyConnectorKeys tcw={tcw} address={address} /> : null}
-                <ConnectorsPage
-                  tcw={tcw}
-                  backendUrl={BACKEND_URL}
-                  sessionStore={sessionStoreRef.current}
-                />
+                <div className="flex h-full min-h-0 flex-col">
+                  {tcw && address ? <LegacyConnectorKeys tcw={tcw} address={address} /> : null}
+                  <div className="min-h-0 flex-1">
+                    <ConnectorsPage
+                      tcw={tcw}
+                      backendUrl={BACKEND_URL}
+                      sessionStore={sessionStoreRef.current}
+                    />
+                  </div>
+                </div>
               </HomeFeatureGate>}
               feed={LOCAL_VALIDATION ? null : <FeedView tcw={tcw} onReconnect={authAction} calendar={calendarRef.current} />}
               apps={LOCAL_VALIDATION ? null : ONE_ADD_APP_ENABLED && screen.id === "addApp"
@@ -1843,9 +1875,9 @@ export function App() {
           <ReportBugHost tcw={isReady ? tcw : null} screenId={screen.id} sensitive={isSensitiveScreen(screen, location.pathname, shareToken)} />
         </Suspense>
       )}
-      {captureFailClosed && <div role="alert" className="fixed inset-x-4 bottom-4 z-[60] rounded-xl border bg-card p-4 shadow-lg">
+      {captureFailClosed && <div role="alert" className="fixed inset-x-4 bottom-[calc(var(--tc-bottom-chrome)+1rem)] z-[60] rounded-xl border bg-card p-4 shadow-lg">
         Recordings are being kept unassigned until TinyCloud One can update this phone.
-        <button type="button" className="ml-3 underline" onClick={() => void signOut()}>Retry</button>
+        <button type="button" className="ml-3 inline-flex min-h-11 items-center underline fine:min-h-0" onClick={() => void signOut()}>Retry</button>
       </div>}
       <MicDeniedRecovery enabled={platform === "android" && voiceNotesInApp && capabilities.micDeniedPresentation && !LOCAL_VALIDATION && (authSettledSignedOut || state === "offline")} onContinue={nativeSignInFlow.micRecoveryContinue} />
       {storageReadOnly && screen.id !== "settings" && (
@@ -1854,11 +1886,11 @@ export function App() {
           {STORAGE_READ_ONLY_NOTICE}{" "}
           {billingLinks ? (
             <>
-              <button type="button" className="font-medium underline underline-offset-2" onClick={() => void openManageStorage()}>
+              <button type="button" className="inline-flex min-h-11 items-center font-medium underline underline-offset-2 fine:min-h-0" onClick={() => void openManageStorage()}>
                 Manage storage
               </button>
               {canUpgrade && (
-                <button type="button" className="ml-3 font-medium underline underline-offset-2" onClick={() => void openManageStorage()}>
+                <button type="button" className="ml-3 inline-flex min-h-11 items-center font-medium underline underline-offset-2 fine:min-h-0" onClick={() => void openManageStorage()}>
                   Upgrade
                 </button>
               )}
@@ -1888,13 +1920,33 @@ export function App() {
         onDelete={() => { void signOut({ pendingChoice: "delete" }); }}
         onCancel={() => setPendingVoiceNoteSignOut(null)}
       />
-
-
-      <RatesDialog
-        open={ratesOpen}
-        onOpenChange={setRatesOpen}
-        billing={billingRef.current}
-      />
+      {activeRecordingSignOutOpen && (
+        <Suspense fallback={null}>
+          <ActiveRecordingSignOutDialog
+            open={activeRecordingSignOutOpen}
+            busy={signingOut}
+            onOpenRecorder={() => {
+              setActiveRecordingSignOutOpen(false);
+              recorderSignOutRef.current.openSheet();
+            }}
+            onDiscardAndSignOut={() => {
+              setActiveRecordingSignOutOpen(false);
+              recorderSignOutRef.current.discard();
+              void signOut({ confirmActiveRecording: true });
+            }}
+            onCancel={() => setActiveRecordingSignOutOpen(false)}
+          />
+        </Suspense>
+      )}
+      {ratesMounted && (
+        <Suspense fallback={null}>
+          <RatesDialog
+            open={ratesOpen}
+            onOpenChange={setRatesOpen}
+            billing={billingRef.current}
+          />
+        </Suspense>
+      )}
 
       {/* The once-per-session headless webhook-queue drain (Option C's "next
           visit"). Same gate as the authenticated surfaces; renders nothing in
@@ -1966,7 +2018,7 @@ export function App() {
           role="status"
           aria-live="polite"
           aria-atomic="true"
-          className="fixed bottom-[calc(var(--tc-bottom-chrome)+1rem)] left-1/2 z-[60] -translate-x-1/2"
+          className="fixed bottom-[calc(var(--tc-bottom-chrome)+1rem)] left-1/2 z-[60] w-max max-w-[calc(100vw-2rem)] -translate-x-1/2"
         >
           <div className="flex items-center gap-2 rounded-lg border border-border bg-popover px-4 py-2.5 text-sm text-popover-foreground shadow-lg">
             <span className="size-1.5 rounded-full bg-green-500" />
@@ -1978,6 +2030,27 @@ export function App() {
     </RecorderProvider>
     </HomeFeatureAccessContext.Provider>
   );
+}
+
+function ActiveRecordingSignOutBridge({
+  onState,
+}: {
+  onState: (state: { active: boolean; openSheet: () => void; discard: () => void }) => void;
+}) {
+  const recorder = useOptionalRecorder();
+  const active = recorder !== null && recorderActive(recorder) && recorder.outcome === null;
+  const openSheet = recorder?.openSheet;
+  const discard = recorder?.discard;
+  const latest = useRef(onState);
+  latest.current = onState;
+  useEffect(() => {
+    latest.current({
+      active,
+      openSheet: openSheet ?? (() => {}),
+      discard: discard ?? (() => {}),
+    });
+  }, [active, openSheet, discard]);
+  return null;
 }
 
 function SharedThreadSurface(props: { token: string; onClose: () => void }) {

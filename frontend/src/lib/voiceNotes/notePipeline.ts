@@ -134,6 +134,9 @@ export interface NotePipelineInput {
     persistedState?: PersistedTranscriptState;
     /** The row's persisted failure code, when one is present. */
     errorCode?: string | null;
+    /** Verified space audio and a durable rescue marker, never inferred from a missing job. */
+    storedAudio?: boolean;
+    recoveryState?: "needs_attention" | "active";
     onDevice: PipelineOnDevice | null;
     cloud: PipelineCloud | null;
     /**
@@ -402,6 +405,11 @@ function transcriptStep(input: NotePipelineInput): Result {
   const { inSpace, onDevice, cloud } = input.transcript;
   if (input.route === "private-cloud" && !input.space.saved) return { state: "waiting", caption: PRIVATE_COPY.afterUpload };
   if (inSpace !== null) return { state: "done", sublabel: inSpace === "no_speech" ? TRANSCRIPT_COPY.noSpeechInSpace : TRANSCRIPT_COPY.savedInSpace };
+  if (input.transcript.recoveryState === "needs_attention" && input.transcript.storedAudio === true
+    && (input.transcript.persistedState === "pending" || input.transcript.persistedState === "failed")
+    && cloud?.kind !== "active" && onDevice?.stt?.state !== "queued" && onDevice?.stt?.state !== "running")
+    return failed("Not transcribed", "retry");
+  if (input.route === "off") return { state: "skipped" };
   if (input.route === "private-cloud" && cloud === null && input.transcript.cloudIdle === true) return { state: "skipped" };
   if (input.route === "private-cloud" && cloud?.kind === "failed"
     && storageFullPrecedesChoiceFailure(input.transcript.persistedState, input.transcript.errorCode, cloud.code))
@@ -442,7 +450,7 @@ export function notePipeline(input: NotePipelineInput): NotePipeline {
   // A failed read leaves the route unknown: with no transcript in the space that is a failure, with one the transcript is done (and the failure is shown below).
   const transcript: Result = readError != null && inSpace === null
     ? failed(LOCAL_COPY.readFailed(readError), "retry")
-    : input.route === "off" && readError == null ? { state: "skipped" } : transcriptStep(input);
+    : input.route === "off" && readError == null && input.transcript.recoveryState !== "needs_attention" ? { state: "skipped" } : transcriptStep(input);
   const notes: Result = !input.hasNotesOrMoments && input.notes.state !== "unreadable"
     ? { state: "skipped" }
     : notesStep(input, transcript.state);

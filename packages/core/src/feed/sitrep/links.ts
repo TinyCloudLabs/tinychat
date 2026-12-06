@@ -19,11 +19,14 @@ export function resolveRepo(repo: string | undefined): string | null {
 
 const githubUrl = (fullRepo: string, number: string) => `https://github.com/${fullRepo}/pull/${number}`;
 
-// Order matters: full URLs first, then owner/repo#n, then name#n, then bare #n, then KEY-n: a Linear
-// issue when KEY is in LINEAR_TEAM_KEYS (TC-950, OPS-10); any other KEY-n, such as SHA-256, stays text.
+// Order matters: Markdown [label](url) first, then full URLs, schemeless TinyCloud/tailnet hosts,
+// owner/repo#n, name#n, bare #n, then KEY-n: a Linear issue when KEY is in LINEAR_TEAM_KEYS
+// (TC-950, OPS-10); any other KEY-n, such as SHA-256, stays text.
 const TOKEN = new RegExp(
   [
-    String.raw`(?<url>https?:\/\/[^\s<>()"'\]]+[^\s<>()"'\].,;:!?])`,
+    String.raw`\[(?<mdLabel>[^\]\r\n]+)\]\((?:<(?<mdAngleHref>https?:\/\/[^\s<>]+)>|(?<mdHref>https?:\/\/[^\s<>()"']+(?:\([^\s<>()"']*\)[^\s<>()"']*)*))(?:\s+"[^"\r\n]*")?\)`,
+    String.raw`(?<url>https?:\/\/(?:[^\s<>()"'\]]*\([^\s<>()"'\]]*\))+[^\s<>()"'\].,;:!?]*|https?:\/\/[^\s<>()"'\]]+[^\s<>()"'\].,;:!?])`,
+    String.raw`(?<host>(?<![\w@:/.-])(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)*tinycloud\.(?:xyz|one|chat|host)|(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+ts\.net)(?:\/(?:[^\s<>()"'\]]*\([^\s<>()"'\]]*\)|[^\s<>()"'\]]+)*[^\s<>()"'\].,;:!?])?(?![\w-]))`,
     String.raw`(?<full>\b[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*#\d{1,7}\b)`,
     String.raw`(?<short>\b[A-Za-z0-9][\w.-]*#\d{1,7}\b)`,
     String.raw`(?<bare>(?<![\w&#])#\d{1,7}\b)`,
@@ -59,10 +62,29 @@ export function linkify(text: string, repo?: string): TextPart[] {
     const token = match[0];
     const groups = match.groups ?? {};
     let link: TextPart | null = null;
-    if (groups.url) {
+    if (groups.mdLabel !== undefined) {
+      const mdTarget = groups.mdAngleHref ?? groups.mdHref ?? "";
+      try {
+        const url = new URL(mdTarget);
+        if ((url.protocol === "http:" || url.protocol === "https:") && !findSecrets(mdTarget).length) {
+          const short = shortUrlLabel(url);
+          link = { href: url.href, label: groups.mdLabel.trim() || short.label, kind: short.kind };
+        }
+      } catch {
+        link = null;
+      }
+    } else if (groups.url) {
       try {
         const url = new URL(token);
         if (!findSecrets(token).length) link = { href: url.href, ...shortUrlLabel(url) };
+      } catch {
+        link = null;
+      }
+    } else if (groups.host) {
+      const candidate = `https://${token}`;
+      try {
+        const url = new URL(candidate);
+        if (!findSecrets(candidate).length) link = { href: url.href, label: token, kind: "url" };
       } catch {
         link = null;
       }

@@ -109,12 +109,15 @@ export function createDelegationRouter(config: DelegationRoutesConfig) {
     if (Buffer.byteLength(serialized) > MAX_SERIALIZED_DELEGATION_BYTES || Buffer.byteLength(siwe) > MAX_SIWE_BYTES || Buffer.byteLength(signature) > MAX_SIGNATURE_BYTES) {
       res.status(400).json({ error: "bundle_too_large" }); return;
     }
+    // The renewal is the verify-renewal bearer's (req.user.renewal), never from the body.
+    const renewal = req.user!.renewal;
     let incoming;
     try {
-      incoming = await verifyTranscriptWriterGrant({ serialized, siwe, signature, address, backendDid: config.backendDid, configuredHost: config.configuredHost }, deps);
+      incoming = await verifyTranscriptWriterGrant({ serialized, siwe, signature, address, backendDid: config.backendDid, configuredHost: config.configuredHost, ...(renewal ? { renewal } : {}) }, deps);
     } catch { res.status(400).json({ error: "invalid_delegation" }); return; }
     if (!incoming.ok) { res.status(400).json({ error: incoming.code }); return; }
-    const envelope = JSON.stringify({ format: "tinychat.transcript-writer-grant", v: 1, delegation: serialized, siwe, signature });
+    // Stored beside the grant so each later check uses it (delegation-verify.ts parseStoredGrant).
+    const envelope = JSON.stringify({ format: "tinychat.transcript-writer-grant", v: 1, delegation: serialized, siwe, signature, ...(renewal ? { renewal } : {}) });
     try {
       const result = await coordinator.run(address, async () => {
         const stored = await config.store.load(address);

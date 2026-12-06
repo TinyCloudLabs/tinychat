@@ -11,16 +11,20 @@ import { FramedAppScreen } from "./FramedAppScreen";
 import { framedApp } from "./registry";
 import type { StepUpConnect } from "./stepUp";
 import { ASK_CLOSE, ASK_CONTINUE, askDeclined, askPopupBlocked } from "./strings";
+import { mock, spyOn } from "bun:test";
+import { FRAME_SLOW_MS } from "./FramedAppScreen";
+import { appUrl } from "./registry";
+import { frameOffline, frameSlowHint, loadingApp, openAppInNewTab } from "./strings";
 
 const restoreDom = installDom();
 afterAll(restoreDom);
 
 const OWNER_ADDRESS = "0x1111111111111111111111111111111111111111";
 const OTHER_ADDRESS = "0x2222222222222222222222222222222222222222";
-const EXPLORER = framedApp("xyz.tinycloud.explorer")!;
+const DRIVE = framedApp("xyz.tinycloud.tinydrive")!;
 const SESSION_DID = "did:key:z6Mkk7yqnGF3YwTrLpqrW6PGsKci7dNqh1CjnvMbzrMerSeL";
-const PUBLIC_SPACE = `tinycloud:pkh:eip155:1:${OWNER_ADDRESS}:public`;
-const PUBLIC_READ: PermissionEntry = { service: "tinycloud.kv", space: "public", path: "", actions: ["tinycloud.kv/get"] };
+const AGENTS_SPACE = `tinycloud:pkh:eip155:1:${OWNER_ADDRESS}:agents`;
+const AGENTS_READ: PermissionEntry = { service: "tinycloud.kv", space: "agents", path: "", actions: ["tinycloud.kv/get"] };
 
 function createMockTcw(options: { approveRequest?: boolean } = {}) {
   const held = new Set<string>();
@@ -44,7 +48,7 @@ function createMockTcw(options: { approveRequest?: boolean } = {}) {
     },
     delegateTo: async (_audience: string, entries: PermissionEntry[]) => {
       delegationCount += 1;
-      const spaceId = entries[0]?.space ?? PUBLIC_SPACE;
+      const spaceId = entries[0]?.space ?? AGENTS_SPACE;
       return {
         prompted: false,
         delegation: {
@@ -72,7 +76,7 @@ describe("FramedAppScreen step-up flow", () => {
   let root: Root;
 
   beforeEach(() => {
-    (window as unknown as HappyWindow).happyDOM.setURL("https://tinycloud.one/chat/apps/xyz.tinycloud.explorer");
+    (window as unknown as HappyWindow).happyDOM.setURL("https://tinycloud.one/chat/apps/xyz.tinycloud.tinydrive");
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -93,7 +97,7 @@ describe("FramedAppScreen step-up flow", () => {
     act(() => {
       root.render(
         <FramedAppScreen
-          appId={EXPLORER.id}
+          appId={DRIVE.id}
           tcw={tcw}
           connect={connect}
           fallback={<p>fallback</p>}
@@ -108,7 +112,7 @@ describe("FramedAppScreen step-up flow", () => {
       await act(async () => {
         const event = new window.Event("message");
         Object.defineProperties(event, {
-          origin: { value: EXPLORER.origin },
+          origin: { value: DRIVE.origin },
           source: { value: frameWindow },
           data: { value: data },
         });
@@ -117,11 +121,11 @@ describe("FramedAppScreen step-up flow", () => {
       await flush();
     };
 
-    const hello = () => sendFromFrame({ v: 1, type: "tc-embed/hello", appId: EXPLORER.id, sessionDid: SESSION_DID, nonce: "nonce-hello-00000001" });
-    const requestPublic = (nonce = "nonce-request-000001") =>
-      sendFromFrame({ v: 1, type: "tc-embed/request", nonce, permissions: [PUBLIC_READ] });
+    const hello = () => sendFromFrame({ v: 1, type: "tc-embed/hello", appId: DRIVE.id, sessionDid: SESSION_DID, nonce: "nonce-hello-00000001" });
+    const requestAgents = (nonce = "nonce-request-000001") =>
+      sendFromFrame({ v: 1, type: "tc-embed/request", nonce, permissions: [AGENTS_READ] });
 
-    return { posted, hello, requestPublic };
+    return { posted, hello, requestAgents };
   }
 
   const buttonByText = (label: string) => [...host.querySelectorAll("button")].find((button) => button.textContent === label);
@@ -136,9 +140,9 @@ describe("FramedAppScreen step-up flow", () => {
       };
     };
 
-    const { posted, hello, requestPublic } = mountFrame(connect);
+    const { posted, hello, requestAgents } = mountFrame(connect);
     await hello();
-    await requestPublic("nonce-direct-0000001");
+    await requestAgents("nonce-direct-0000001");
 
     expect(connectCalls).toBe(1);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
@@ -147,11 +151,11 @@ describe("FramedAppScreen step-up flow", () => {
     expect(buttonByText(ASK_CONTINUE)).toBeUndefined();
 
     const lastGrant = posted.at(-1);
-    expect(lastGrant?.targetOrigin).toBe(EXPLORER.origin);
+    expect(lastGrant?.targetOrigin).toBe(DRIVE.origin);
     expect(lastGrant?.message.type).toBe("tc-embed/grant");
     if (lastGrant?.message.type === "tc-embed/grant") {
       expect(lastGrant.message.nonce).toBe("nonce-direct-0000001");
-      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(PUBLIC_SPACE);
+      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(AGENTS_SPACE);
     }
   });
 
@@ -166,9 +170,9 @@ describe("FramedAppScreen step-up flow", () => {
       };
     };
 
-    const { posted, hello, requestPublic } = mountFrame(connect);
+    const { posted, hello, requestAgents } = mountFrame(connect);
     await hello();
-    await requestPublic("nonce-popup-00000001");
+    await requestAgents("nonce-popup-00000001");
 
     expect(connectCalls).toBe(1);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
@@ -176,7 +180,7 @@ describe("FramedAppScreen step-up flow", () => {
 
     const banner = host.querySelector('[data-testid="one-app-popup-blocked"]');
     expect(banner).not.toBeNull();
-    expect(banner?.textContent).toContain(askPopupBlocked(EXPLORER.name));
+    expect(banner?.textContent).toContain(askPopupBlocked(DRIVE.name));
 
     const retryButton = buttonByText(ASK_CONTINUE);
     expect(retryButton).toBeDefined();
@@ -191,7 +195,7 @@ describe("FramedAppScreen step-up flow", () => {
     expect(lastGrant?.message.type).toBe("tc-embed/grant");
     if (lastGrant?.message.type === "tc-embed/grant") {
       expect(lastGrant.message.nonce).toBe("nonce-popup-00000001");
-      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(PUBLIC_SPACE);
+      expect(lastGrant.message.grants.map((grant) => grant.spaceId)).toContain(AGENTS_SPACE);
     }
   });
 
@@ -200,9 +204,9 @@ describe("FramedAppScreen step-up flow", () => {
       throw { code: "POPUP_BLOCKED", message: "Popup blocked" };
     };
 
-    const { posted, hello, requestPublic } = mountFrame(connect);
+    const { posted, hello, requestAgents } = mountFrame(connect);
     await hello();
-    await requestPublic("nonce-popup-cancel01");
+    await requestAgents("nonce-popup-cancel01");
 
     expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).not.toBeNull();
     const closeButton = buttonByText(ASK_CLOSE);
@@ -213,7 +217,7 @@ describe("FramedAppScreen step-up flow", () => {
     await flush();
 
     expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
-    expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(EXPLORER.name));
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(DRIVE.name));
     expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-popup-cancel01" });
   });
 
@@ -222,11 +226,11 @@ describe("FramedAppScreen step-up flow", () => {
       const connect: StepUpConnect = async () => {
         throw { code: "USER_CANCELLED", message: "User cancelled" };
       };
-      const { posted, hello, requestPublic } = mountFrame(connect);
+      const { posted, hello, requestAgents } = mountFrame(connect);
       await hello();
-      await requestPublic("nonce-cancel-0000001");
+      await requestAgents("nonce-cancel-0000001");
       expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
-      expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(EXPLORER.name));
+      expect(host.querySelector('[role="status"]')?.textContent).toBe(askDeclined(DRIVE.name));
       expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-cancel-0000001" });
     }
 
@@ -238,9 +242,9 @@ describe("FramedAppScreen step-up flow", () => {
         address: OTHER_ADDRESS,
         openkey: { signMessage: async () => ({ signature: "0xsig" }) },
       });
-      const { posted, hello, requestPublic } = mountFrame(connect);
+      const { posted, hello, requestAgents } = mountFrame(connect);
       await hello();
-      await requestPublic("nonce-wrong-00000001");
+      await requestAgents("nonce-wrong-00000001");
       expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
       expect(host.querySelector('[role="status"]')?.textContent).toBe(FEATURE_ACCESS_WRONG_ACCOUNT);
       expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-wrong-00000001" });
@@ -253,12 +257,151 @@ describe("FramedAppScreen step-up flow", () => {
       const connect: StepUpConnect = async () => {
         throw { code: "TIMEOUT", message: "Timed out" };
       };
-      const { posted, hello, requestPublic } = mountFrame(connect);
+      const { posted, hello, requestAgents } = mountFrame(connect);
       await hello();
-      await requestPublic("nonce-failed-0000001");
+      await requestAgents("nonce-failed-0000001");
       expect(host.querySelector('[data-testid="one-app-popup-blocked"]')).toBeNull();
       expect(host.querySelector('[role="status"]')?.textContent).toBe(FEATURE_ACCESS_FAILED);
       expect(posted.at(-1)?.message).toEqual({ v: 1, type: "tc-embed/denied", nonce: "nonce-failed-0000001" });
+    }
+  });
+});
+
+describe("FramedAppScreen loading, offline and slow-load UX", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  let savedOnLine: PropertyDescriptor | undefined;
+  const noopConnect: StepUpConnect = async () => ({
+    address: OWNER_ADDRESS,
+    openkey: { signMessage: async () => ({ signature: "0xsig" }) },
+  });
+
+  beforeEach(() => {
+    const win = window as unknown as HappyWindow;
+    win.happyDOM.settings.disableIframePageLoading = true;
+    win.happyDOM.setURL("https://tinycloud.one/chat/apps/xyz.tinycloud.tinydrive");
+    savedOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    (window as unknown as HappyWindow).happyDOM.settings.disableIframePageLoading = false;
+    if (savedOnLine) Object.defineProperty(navigator, "onLine", savedOnLine);
+    else Reflect.deleteProperty(navigator, "onLine");
+  });
+
+  test("shows a non-blocking loading indicator until iframe load or first embed message", async () => {
+    act(() => {
+      root.render(<FramedAppScreen appId={DRIVE.id} tcw={createMockTcw()} connect={noopConnect} fallback={<p>fallback</p>} />);
+    });
+
+    const loading = host.querySelector('[data-testid="one-app-loading"]');
+    expect(loading).not.toBeNull();
+    expect(loading?.textContent).toContain(loadingApp(DRIVE.name));
+    expect(loading?.className).toContain("pointer-events-none");
+    expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
+
+    const iframe = host.querySelector("iframe")!;
+    await act(async () => {
+      iframe.dispatchEvent(new window.Event("load"));
+    });
+    expect(host.querySelector('[data-testid="one-app-loading"]')).toBeNull();
+
+    // Remount and clear via first valid embed message before load fires.
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => {
+      root.render(<FramedAppScreen appId={DRIVE.id} tcw={createMockTcw()} connect={noopConnect} fallback={<p>fallback</p>} />);
+    });
+    expect(host.querySelector('[data-testid="one-app-loading"]')).not.toBeNull();
+
+    const frameWindow = { postMessage: () => {} };
+    Object.defineProperty(host.querySelector("iframe")!, "contentWindow", { configurable: true, value: frameWindow });
+    await act(async () => {
+      const event = new window.Event("message");
+      Object.defineProperties(event, {
+        origin: { value: DRIVE.origin },
+        source: { value: frameWindow },
+        data: { value: { v: 1, type: "tc-embed/hello", appId: DRIVE.id, sessionDid: SESSION_DID, nonce: "nonce-ready-00000001" } },
+      });
+      window.dispatchEvent(event);
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="one-app-loading"]')).toBeNull();
+  });
+
+  test("surfaces an offline notice when navigator.onLine is false and clears it on reconnect", async () => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    act(() => {
+      root.render(<FramedAppScreen appId={DRIVE.id} tcw={createMockTcw()} connect={noopConnect} fallback={<p>fallback</p>} />);
+    });
+    expect(host.querySelector('[data-testid="one-app-offline"]')?.textContent).toBe(frameOffline(DRIVE.name));
+
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: true });
+    await act(async () => {
+      window.dispatchEvent(new window.Event("online"));
+    });
+    expect(host.querySelector('[data-testid="one-app-offline"]')).toBeNull();
+
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    await act(async () => {
+      window.dispatchEvent(new window.Event("offline"));
+    });
+    expect(host.querySelector('[data-testid="one-app-offline"]')?.textContent).toBe(frameOffline(DRIVE.name));
+  });
+
+  test("shows a slow-load helper bar with Open in new tab after 8 seconds without load, wired to openLinkInApp", async () => {
+    const realSetTimeout = globalThis.setTimeout;
+    let fireSlowTimer: (() => void) | null = null;
+    let recordedDelay: number | undefined;
+    const timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((cb: TimerHandler, ms?: number, ...args: unknown[]) => {
+      if (ms === FRAME_SLOW_MS && typeof cb === "function") {
+        recordedDelay = ms;
+        fireSlowTimer = () => { (cb as (...a: unknown[]) => void)(...args); };
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return realSetTimeout(cb, ms, ...(args as []));
+    }) as typeof setTimeout);
+
+    try {
+      const invoke = mock((_cmd: string, _args?: Record<string, unknown>) => Promise.resolve());
+      (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+
+      act(() => {
+        root.render(<FramedAppScreen appId={DRIVE.id} tcw={createMockTcw()} connect={noopConnect} fallback={<p>fallback</p>} />);
+      });
+      expect(recordedDelay).toBe(8_000);
+      expect(fireSlowTimer).not.toBeNull();
+      expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
+
+      act(() => {
+        fireSlowTimer!();
+      });
+      const slowBar = host.querySelector('[data-testid="one-app-slow-load"]');
+      expect(slowBar).not.toBeNull();
+      expect(slowBar?.textContent).toContain(frameSlowHint(DRIVE.name));
+
+      const link = slowBar!.querySelector("a")!;
+      expect(link.getAttribute("href")).toBe(appUrl(DRIVE));
+      expect(link.textContent).toContain(openAppInNewTab(DRIVE.name));
+
+      await act(async () => {
+        link.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }) as unknown as Event);
+      });
+      expect(invoke.mock.calls).toEqual([["plugin:opener|open_url", { url: appUrl(DRIVE) }]]);
+
+      await act(async () => {
+        host.querySelector("iframe")!.dispatchEvent(new window.Event("load"));
+      });
+      expect(host.querySelector('[data-testid="one-app-slow-load"]')).toBeNull();
+    } finally {
+      timerSpy.mockRestore();
     }
   });
 });

@@ -14,7 +14,18 @@ import { DESKTOP_CARD_CLOSE } from "./desktopCardStrings";
 
 const FOCUSABLE = "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex='-1'])";
 /** What a layer opened from inside the card (a sheet, a menu, or pending send pills) may take focus into, which the trap must leave alone. */
-const OTHER_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper],[data-send-pills]";
+const OTHER_LAYER = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[data-radix-popper-content-wrapper],[data-radix-focus-guard],[data-send-pills]";
+
+function hasTopDialogOver(shell: HTMLElement | null): boolean {
+  return [...document.querySelectorAll<HTMLElement>("[role=dialog],[role=alertdialog]")].some(
+    (dialog) =>
+      dialog !== shell &&
+      !shell?.contains(dialog) &&
+      !dialog.hidden &&
+      dialog.getAttribute("data-state") !== "closed" &&
+      !dialog.closest("[inert],[hidden],[aria-hidden='true']"),
+  );
+}
 
 /** The X: the card's header carries it where the in-place card carries its fold button. */
 export function DesktopCardClose({ onClick, ref }: { onClick: () => void; ref?: Ref<HTMLButtonElement> }) {
@@ -62,12 +73,15 @@ export function DesktopCard({ label, rowKey, open, onClose, id, footer, children
     if (!active) return;
     const escape = (event: KeyboardEvent) => {
       // A layer inside the card (a sheet, a menu) takes its own Escape first.
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target as Element | null;
+      const inOtherLayer = !!target && !shell.current?.contains(target) && !!target.closest?.(OTHER_LAYER);
+      if (event.key !== "Escape" || event.defaultPrevented || inOtherLayer || hasTopDialogOver(shell.current)) return;
       event.preventDefault();
       onClose();
     };
     // Focus that lands outside the card (and outside a layer opened from it) comes back to the card.
     const keep = (event: FocusEvent) => {
+      if (hasTopDialogOver(shell.current)) return;
       const target = event.target as Element | null;
       if (!target || shell.current?.contains(target) || target.closest?.(OTHER_LAYER)) return;
       shell.current?.querySelector<HTMLElement>("[data-desktop-close]")?.focus();
@@ -78,7 +92,9 @@ export function DesktopCard({ label, rowKey, open, onClose, id, footer, children
   }, [active, onClose]);
 
   function trap(event: ReactKeyboardEvent) {
-    if (event.key !== "Tab" || !shell.current) return;
+    const target = event.target as Element | null;
+    const inOtherLayer = !!target && !shell.current?.contains(target) && !!target.closest?.(OTHER_LAYER);
+    if (event.key !== "Tab" || !shell.current || inOtherLayer || hasTopDialogOver(shell.current)) return;
     const stops = [...shell.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((stop) => !stop.closest("[inert],[hidden]"));
     if (!stops.length) return;
     const first = stops[0]!, last = stops[stops.length - 1]!;
@@ -95,9 +111,9 @@ export function DesktopCard({ label, rowKey, open, onClose, id, footer, children
         {...(reduce
           ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: 0.12 } }
           : { initial: { opacity: 0, scale: 0.92, ...from }, animate: { opacity: 1, scale: 1, x: 0, y: 0 }, exit: { opacity: 0, scale: 0.92, ...from }, transition: { duration: 0.35, ease: [0.2, 0, 0, 1] } })}
-        className="max-h-full w-full max-w-[600px] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card text-card-foreground shadow-float">
-        {children}
-        {footer}
+        className="flex max-h-full w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-float">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
+        {footer && <div className="shrink-0">{footer}</div>}
       </m.div>
     </m.div>,
     document.body,

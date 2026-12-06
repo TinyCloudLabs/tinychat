@@ -26,7 +26,11 @@ export function SidebarLiveCardView(props: { recorder: RecorderValue; className?
             <>
               <span className={cn("size-2.5 shrink-0 rounded-full", paused ? "bg-muted-foreground" : warning ? "bg-warning" : "bg-live motion-safe:animate-live-pulse")} aria-hidden="true" />
               <RecorderTimer audioMs={recorder.audioMs} running={!paused && recorder.phase === "recording"} className="font-semibold" />
-              <span className="sr-only">{paused ? "Paused" : warning ? "Recording, mic problem" : "Recording"}</span>
+              {paused ? (
+                <span className="truncate text-muted-foreground">· Paused</span>
+              ) : (
+                <span className="sr-only">{warning ? "Recording, mic problem" : "Recording"}</span>
+              )}
             </>
           )}
           {state === "saving" && (

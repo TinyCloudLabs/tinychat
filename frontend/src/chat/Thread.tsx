@@ -117,7 +117,7 @@ export const Thread: FC<ThreadProps> = ({ tcw, selection, onRetrySelection, onRe
         <ThreadPrimitive.Root className="flex h-full flex-col bg-background">
           {/* data-bottom-chrome="self": under One Apps' pill the composer, not the scroller, keeps clear of it (index.css). */}
           <ThreadPrimitive.Viewport ref={viewportRef} autoScroll={!isEmpty} data-scroll-root data-bottom-chrome="self" className="relative flex flex-1 flex-col items-center overflow-y-auto scroll-smooth px-4">
-            <div className="flex w-full max-w-[46rem] flex-1 flex-col gap-6 pt-8">
+            <div className="flex w-full min-w-0 max-w-[46rem] flex-1 flex-col gap-6 pt-8">
               <CompactionIndicator />
               {!selection.canSend && selection.message && (
                 <div role="status" className="flex items-center justify-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
@@ -616,7 +616,7 @@ const Composer: FC<{ selection: SelectionView; toolbar?: ReactNode; isEmpty: boo
 };
 
 const UserMessage: FC = () => (
-  <MessagePrimitive.Root className="flex w-full flex-col items-end gap-1">
+  <MessagePrimitive.Root className="flex w-full min-w-0 flex-col items-end gap-1">
     <div className="max-w-[80%] overflow-hidden break-words rounded-3xl bg-muted px-5 py-2.5 text-sm leading-relaxed text-foreground">
       <MessagePrimitive.Parts />
     </div>
@@ -628,14 +628,14 @@ export const AssistantMessage: FC = () => {
   // Messages are keyed by position, so a component can be reused for another message: its images get a fresh budget.
   const messageId = useMessage((message) => message.id);
   return (
-    <MessagePrimitive.Root className="group flex w-full flex-col gap-1">
+    <MessagePrimitive.Root className="group flex w-full min-w-0 flex-col gap-1">
       <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
         <span className="flex size-5 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
           T
         </span>
         <span>TinyCloud One</span>
       </div>
-      <div className="pl-7 text-sm leading-relaxed text-foreground">
+      <div className="min-w-0 pl-7 text-sm leading-relaxed text-foreground">
         <ImageBudgetScope messageId={messageId}>
           <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
         </ImageBudgetScope>

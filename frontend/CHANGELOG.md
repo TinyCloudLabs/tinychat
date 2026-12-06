@@ -16,6 +16,284 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.18-beta.0
+
+### Patch Changes
+
+- 23d4918: Show a themed boot screen immediately on iOS, defer the app bundle and TinyCloud SDK WebAssembly, and reconcile durable preferences while the interface loads.
+
+## 0.23.17
+
+### Patch Changes
+
+- a11b3c1: The Feed opens and updates much faster with many cards: a typed card's payload is checked once instead of once per card per render, and plain cards no longer trigger that check for the whole feed. At 120 cards the longest freeze drops from about 1.9 s to about 0.14 s.
+
+## 0.23.17-beta.0
+
+### Patch Changes
+
+- a11b3c1: The Feed opens and updates much faster with many cards: a typed card's payload is checked once instead of once per card per render, and plain cards no longer trigger that check for the whole feed. At 120 cards the longest freeze drops from about 1.9 s to about 0.14 s.
+
+## 0.23.16
+
+### Patch Changes
+
+- 668261e: The Notetaker transcript grant follows a session restored through its renewal lease: it is accepted up to the renewed end, stored with that renewal and re-issued by the browser when the end moves out. A meeting that cannot be delivered for lack of a grant is marked undelivered with the reason, and the Meetings list asks the user to sign in when the session cannot issue a new grant.
+
+## 0.23.16-beta.0
+
+### Patch Changes
+
+- 668261e: The Notetaker transcript grant follows a session restored through its renewal lease: it is accepted up to the renewed end, stored with that renewal and re-issued by the browser when the end moves out. A meeting that cannot be delivered for lack of a grant is marked undelivered with the reason, and the Meetings list asks the user to sign in when the session cannot issue a new grant.
+
+## 0.23.15
+
+### Patch Changes
+
+- 59f2738: The web sign-in grant leaves out Calendar linking's two entries, a secrets entry and its encryption key, which brought the signed sign-in message past the backend's size limit for the transcript delegation. Calendar linking asks for them in an OpenKey approval when a user links a calendar, unlinks it or links existing notes, with the same description text. Reads in the background never prompt. A test builds the sign-in message with the SDK and keeps it at the size of the 0.23.12 sign-in.
+
+## 0.23.15-beta.0
+
+### Patch Changes
+
+- 59f2738: The web sign-in grant leaves out Calendar linking's two entries, a secrets entry and its encryption key, which brought the signed sign-in message past the backend's size limit for the transcript delegation. Calendar linking asks for them in an OpenKey approval when a user links a calendar, unlinks it or links existing notes, with the same description text. Reads in the background never prompt. A test builds the sign-in message with the SDK and keeps it at the size of the 0.23.12 sign-in.
+
+## 0.23.14
+
+### Patch Changes
+
+- 90cb30f: External links and unframed apps in the Mac desktop app now open directly in your default browser on both plain click and Cmd-click, including billing links, Feed links, and One Apps tiles. On the web, passkey and account links open in a browser tab rather than the Feed link sheet, and subdomain framing checks cover Tailscale (`ts.net`) and common workspace hosts.
+
+  Embedded One Apps screens now show a non-blocking loading state while an app starts, an offline notice when your connection drops, and an option to open the app in its own tab if loading takes longer than eight seconds.
+
+  Desktop update checks now read the repository's recent releases list rather than `/releases/latest`, so stable update checks still find the highest SemVer `exo-desktop@...` release when backend or frontend tags were published more recently.
+
+- d197b52: Improve feed keyboard shortcuts, overlays, card layouts, and bot/chat UX:
+  - Guard global feed shortcuts when the feed is inert or hidden, when a modal, alert dialog, or recorder sheet is open above it, or when focus is inside an editable field; keep `j`/`k` navigation clear of the sticky feed header and hide stream filter/sort controls while viewing an agent profile.
+  - Keep the desktop card header and `Next decision` footer pinned while long cards scroll internally, and yield the card's `Tab` focus trap when a nested sheet or dialog opens above it.
+  - Deduplicate redundant `Reference` vs `Card ID` labels in card details, add desktop `1`–`4` key hints and `aria-keyshortcuts` on answer options without altering button text, enlarge coarse-pointer touch targets on pending send pills, cap filter popover height with readable type labels, and prevent card action buttons from overflowing narrow viewports.
+  - Prevent Vaul drag-dismiss conflicts inside link sheets (`data-vaul-no-drag`) and show a slow-frame hint after 8 seconds, use `--tc-app-height` and safe-area bottom spacing on post pages, and update standing-reads product copy to TinyCloud One.
+  - Forward `className`, `onCloseAutoFocus`, and `bare` across both branches of `ResponsiveSheet`, keep mobile `AlertDialogContent` inset and scrollable, clear the phone `PillTabBar` in `BotView` and make the mobile bot panel sheet scrollable, open chat markdown links safely in-app or in a new tab while wrapping wide tables in horizontal scroll containers, preserve scroll position when loading older `MainChat` messages, only auto-scroll streaming replies when near the bottom, keep `HomeAskBox` drafts synced with `MainChat` and `BotView`, and keep thread actions keyboard-visible.
+
+- fd0b9da: Clean up duplicate Recording and Connectors chrome under One navigation, render meeting sources directly inline on Connectors, polish shell/library/note accessibility and active-recording sign-out protection, and resolve remaining Exo UI touch-target, text-size, and contrast findings so the legacy screen allowlist is empty.
+
+## 0.23.14-beta.2
+
+### Patch Changes
+
+- fd0b9da: Clean up duplicate Recording and Connectors chrome under One navigation, render meeting sources directly inline on Connectors, polish shell/library/note accessibility and active-recording sign-out protection, and resolve remaining Exo UI touch-target, text-size, and contrast findings so the legacy screen allowlist is empty.
+
+## 0.23.14-beta.1
+
+### Patch Changes
+
+- 90cb30f: External links and unframed apps in the Mac desktop app now open directly in your default browser on both plain click and Cmd-click, including billing links, Feed links, and One Apps tiles. On the web, passkey and account links open in a browser tab rather than the Feed link sheet, and subdomain framing checks cover Tailscale (`ts.net`) and common workspace hosts.
+
+  Embedded One Apps screens now show a non-blocking loading state while an app starts, an offline notice when your connection drops, and an option to open the app in its own tab if loading takes longer than eight seconds.
+
+  Desktop update checks now read the repository's recent releases list rather than `/releases/latest`, so stable update checks still find the highest SemVer `exo-desktop@...` release when backend or frontend tags were published more recently.
+
+## 0.23.14-beta.0
+
+### Patch Changes
+
+- d197b52: Improve feed keyboard shortcuts, overlays, card layouts, and bot/chat UX:
+  - Guard global feed shortcuts when the feed is inert or hidden, when a modal, alert dialog, or recorder sheet is open above it, or when focus is inside an editable field; keep `j`/`k` navigation clear of the sticky feed header and hide stream filter/sort controls while viewing an agent profile.
+  - Keep the desktop card header and `Next decision` footer pinned while long cards scroll internally, and yield the card's `Tab` focus trap when a nested sheet or dialog opens above it.
+  - Deduplicate redundant `Reference` vs `Card ID` labels in card details, add desktop `1`–`4` key hints and `aria-keyshortcuts` on answer options without altering button text, enlarge coarse-pointer touch targets on pending send pills, cap filter popover height with readable type labels, and prevent card action buttons from overflowing narrow viewports.
+  - Prevent Vaul drag-dismiss conflicts inside link sheets (`data-vaul-no-drag`) and show a slow-frame hint after 8 seconds, use `--tc-app-height` and safe-area bottom spacing on post pages, and update standing-reads product copy to TinyCloud One.
+  - Forward `className`, `onCloseAutoFocus`, and `bare` across both branches of `ResponsiveSheet`, keep mobile `AlertDialogContent` inset and scrollable, clear the phone `PillTabBar` in `BotView` and make the mobile bot panel sheet scrollable, open chat markdown links safely in-app or in a new tab while wrapping wide tables in horizontal scroll containers, preserve scroll position when loading older `MainChat` messages, only auto-scroll streaming replies when near the bottom, keep `HomeAskBox` drafts synced with `MainChat` and `BotView`, and keep thread actions keyboard-visible.
+
+## 0.23.13
+
+### Patch Changes
+
+- 549c96b: Recordings and imported meetings can show which Google Calendar event they belong to. Link Google Calendar is its own read-only connection, separate from Calendar autojoin and from the Google Meet connector: it never joins a meeting, sends a notetaker or changes your calendar, and its token stays in your space. A note links to one event when both share a meeting code, or when it clearly overlaps one event in time; otherwise the note asks "Which meeting was this?" and you pick, or choose None of these. Every link can be changed or removed from the note. The event's guests are kept on the note as invited people, apart from the names seen in the call and the names you gave: they can be offered as a suggestion ("Invited to this meeting") and as spelling help for suggested speaker names, and nothing is renamed until you choose Use. No guest's email address is read or stored.
+
+  Unlinking stops the calendar reads at once and deletes the token. Google access itself is removed only when no other TinyCloud One Google feature uses it; the same now holds when you disconnect Google Meet while your calendar is linked.
+
+  This is behind a build flag (`VITE_CALENDAR_LINKING`) that is off in production, so released builds do not change yet.
+
+- a517dbb: Drive replaces Explorer in One Apps. explorer.tinycloud.xyz now serves Drive (TinyDrive): your TinyCloud as drives, folders and files. One frames it there and hands it one drive at a time, when you open it: the data your apps keep, the files in your own space (to read and add files), or what your agents keep. Drive gets no delete, no SQL, no secrets and not the list of your grants. The phone app does not frame Drive yet: its tile opens Drive's own page. The phone app's Explorer step-up ceiling is removed (OpenKey's pinned copy keeps it until OpenKey updates its pin).
+- 1c89dbb: Fix iOS Record a Voice Note shortcut failing from the Action Button with an unknown error by broadening background-to-foreground retry, guarding optional audio session hints, ensuring Live Activity setup, and surfacing readable shortcut errors.
+- 549c96b: Voice notes can suggest who is speaking. Beside a speaker such as "Them 2" the note offers a name ("Alice Chen?") with the words of the transcript it rests on; Use makes it that speaker's name and can be undone, Dismiss removes the suggestion, and with several suggestions Use all takes them together. Nothing is renamed until you choose Use. Suggestions are made for notes transcribed by Private or Powerful, never for on-device or pasted transcripts, from the transcript and the names already in your meetings. A new setting, Suggest speaker names, turns the automatic suggestions off; a note's transcript menu then still has Suggest names.
+
+  This is behind a build flag (`VITE_SPEAKER_NAME_SUGGESTIONS`) that is off in production, so released builds do not change yet.
+
+- 549c96b: Powerful transcripts of Mac recordings tell apart the people on the other side of a call. A call with several remote speakers shows them as Them 1, Them 2 and so on in place of one "Them"; your own side stays "Me", and a call with one other person still reads "Me" and "Them". Recordings made with Identify speakers off are unchanged.
+
+  A recording on Powerful keeps Identify speakers when Private transcription is unreachable or cannot tell speakers apart; before, that switched it off for every engine.
+
+  When a note is transcribed again by another engine, or its new transcript has a different set of speakers, a name given to one of several speakers ("Them 2", or "Speaker 2" in a one-channel note) comes off, because that label may now be another person. Names for "Me" and "Them" stay, and the names taken off are kept with the note.
+
+## 0.23.13-beta.2
+
+### Patch Changes
+
+- 549c96b: Recordings and imported meetings can show which Google Calendar event they belong to. Link Google Calendar is its own read-only connection, separate from Calendar autojoin and from the Google Meet connector: it never joins a meeting, sends a notetaker or changes your calendar, and its token stays in your space. A note links to one event when both share a meeting code, or when it clearly overlaps one event in time; otherwise the note asks "Which meeting was this?" and you pick, or choose None of these. Every link can be changed or removed from the note. The event's guests are kept on the note as invited people, apart from the names seen in the call and the names you gave: they can be offered as a suggestion ("Invited to this meeting") and as spelling help for suggested speaker names, and nothing is renamed until you choose Use. No guest's email address is read or stored.
+
+  Unlinking stops the calendar reads at once and deletes the token. Google access itself is removed only when no other TinyCloud One Google feature uses it; the same now holds when you disconnect Google Meet while your calendar is linked.
+
+  This is behind a build flag (`VITE_CALENDAR_LINKING`) that is off in production, so released builds do not change yet.
+
+- 549c96b: Voice notes can suggest who is speaking. Beside a speaker such as "Them 2" the note offers a name ("Alice Chen?") with the words of the transcript it rests on; Use makes it that speaker's name and can be undone, Dismiss removes the suggestion, and with several suggestions Use all takes them together. Nothing is renamed until you choose Use. Suggestions are made for notes transcribed by Private or Powerful, never for on-device or pasted transcripts, from the transcript and the names already in your meetings. A new setting, Suggest speaker names, turns the automatic suggestions off; a note's transcript menu then still has Suggest names.
+
+  This is behind a build flag (`VITE_SPEAKER_NAME_SUGGESTIONS`) that is off in production, so released builds do not change yet.
+
+- 549c96b: Powerful transcripts of Mac recordings tell apart the people on the other side of a call. A call with several remote speakers shows them as Them 1, Them 2 and so on in place of one "Them"; your own side stays "Me", and a call with one other person still reads "Me" and "Them". Recordings made with Identify speakers off are unchanged.
+
+  A recording on Powerful keeps Identify speakers when Private transcription is unreachable or cannot tell speakers apart; before, that switched it off for every engine.
+
+  When a note is transcribed again by another engine, or its new transcript has a different set of speakers, a name given to one of several speakers ("Them 2", or "Speaker 2" in a one-channel note) comes off, because that label may now be another person. Names for "Me" and "Them" stay, and the names taken off are kept with the note.
+
+## 0.23.13-beta.1
+
+### Patch Changes
+
+- a517dbb: Drive replaces Explorer in One Apps. explorer.tinycloud.xyz now serves Drive (TinyDrive): your TinyCloud as drives, folders and files. One frames it there and hands it one drive at a time, when you open it: the data your apps keep, the files in your own space (to read and add files), or what your agents keep. Drive gets no delete, no SQL, no secrets and not the list of your grants. The phone app does not frame Drive yet: its tile opens Drive's own page. The phone app's Explorer step-up ceiling is removed (OpenKey's pinned copy keeps it until OpenKey updates its pin).
+
+## 0.23.13-beta.0
+
+### Patch Changes
+
+- 1c89dbb: Fix iOS Record a Voice Note shortcut failing from the Action Button with an unknown error by broadening background-to-foreground retry, guarding optional audio session hints, ensuring Live Activity setup, and surfacing readable shortcut errors.
+
+## 0.23.12
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.23.12-beta.0
+
+### Patch Changes
+
+- 7c097e2: Recover saved voice notes that never finished transcribing. On open, each overdue note with verified stored audio gets one automatic attempt, up to 5 per open, and a note that cannot be recovered shows Not transcribed with a retry button. Stored-audio uploads from the browser get a timeout sized to the file. Add an authenticated private job lookup by idempotency key.
+
+## 0.23.11
+
+### Patch Changes
+
+- 39223bb: Feed cards turn inline Markdown links, web links and TinyCloud or tailnet addresses in card text, replies and post questions into clickable links, and Read the brief opens in a full-height reading sheet on desktop and Mac without collapsing its body or closing the card behind it on Escape.
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.23.11-beta.1
+
+### Patch Changes
+
+- 8ff0e36: Add on-device macOS channel-1 speaker diarization (pyannote Community-1 CoreML) for private-cloud and local stereo recordings, plus backend and frontend support for PTX server-side stereo channel diarization (`diarize_channel`).
+
+## 0.23.11-beta.0
+
+### Patch Changes
+
+- 39223bb: Feed cards turn inline Markdown links, web links and TinyCloud or tailnet addresses in card text, replies and post questions into clickable links, and Read the brief opens in a full-height reading sheet on desktop and Mac without collapsing its body or closing the card behind it on Escape.
+
+## 0.23.10
+
+### Patch Changes
+
+- 4110364: A saved recording opened after a reload loads its note and saves the text typed into it when the account counter advances for the same account, with no false "could not be loaded" or "account changed" error.
+- 9724a58: The sign-out dialog for voice notes names the recording as the thing that is only on this device, not in TinyCloud.
+
+## 0.23.10-beta.1
+
+### Patch Changes
+
+- 4110364: A saved recording opened after a reload loads its note and saves the text typed into it when the account counter advances for the same account, with no false "could not be loaded" or "account changed" error.
+
+## 0.23.10-beta.0
+
+### Patch Changes
+
+- 9724a58: The sign-out dialog for voice notes names the recording as the thing that is only on this device, not in TinyCloud.
+
+## 0.23.9
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
+## 0.23.9-beta.0
+
+### Patch Changes
+
+- ec7c34e: Improve iOS responsiveness and audio capture performance, make background sync aware of low-data and constrained network conditions, and allow switching the transcription method (Local, Private, Powerful, or Audio only) on pending recordings.
+
+## 0.23.8
+
+### Patch Changes
+
+- 40f2251: The background check on Home opens no sign window. Ending a replaced read grant takes the owner's own click on Turn on or Turn off. The check clears the backend's note of a replaced grant without a signature, and a revoke left unfinished is not retried in the background.
+
+## 0.23.8-beta.1
+
+### Patch Changes
+
+- 40f2251: The background check on Home opens no sign window. Ending a replaced read grant takes the owner's own click on Turn on or Turn off. The check clears the backend's note of a replaced grant without a signature, and a revoke left unfinished is not retried in the background.
+
+## 0.23.8-beta.0
+
+No changes in this release.
+
+## 0.23.7
+
+### Patch Changes
+
+- faef3bc: Gate bot chat history loading and OpenKey authorization in `BotView` on `active` so hidden chat panes mounted behind Feed do not trigger history permission prompts until a bot is opened.
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+- cc8b677: When the default reads for Main cannot be turned on, the console names the reason by code.
+
+## 0.23.7-beta.2
+
+### Patch Changes
+
+- faef3bc: Gate bot chat history loading and OpenKey authorization in `BotView` on `active` so hidden chat panes mounted behind Feed do not trigger history permission prompts until a bot is opened.
+
+## 0.23.7-beta.1
+
+### Patch Changes
+
+- 7b00f50: Add double-click (and Shift+Enter) update checks on the build info footer for web and macOS desktop, switch the default feed sort to Most recent with an inline Sort control next to Filter, and hide expired feed cards from default views behind a dedicated Expired filter with live expiry handling.
+
+  Details: TC-2206
+
+## 0.23.7-beta.0
+
+### Patch Changes
+
+- cc8b677: When the default reads for Main cannot be turned on, the console names the reason by code.
+
+## 0.23.6
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.23.6-beta.0
+
+### Patch Changes
+
+- 770895e: Update cross-spawn and react-router workspace dependencies.
+
+## 0.23.5
+
+### Patch Changes
+
+- 702a3b9: Limit the TrustBot working ring indicator to the active working message row so navigation, header pill, sheet title, side panel, and AskBox avatars stay static while a turn runs.
+- 3adf039: Restore OpenKey runtime signer parity so OpenKey always handles runtime permission approval prompts across all OpenKey key types (`MANAGED`, `EXTERNAL`, and omitted `keyType`) without showing an extra SDK permission dialog beforehand, and tag `OpenKeyEIP1193Provider` with `isOpenKey = true`.
+- 51871da: Enable default-on TrustBot read scopes for Meetings and Feed/chats with persistent opt-out in Settings, 90-day renewable primary read grants (keeping Telegram at 7 days), in-chat one-tap permission offers with single-shot continuation, and per-call confirmation cards for mutating secret-backed requests after private or outside reads.
+- 25a73cf: Use `@tinycloud/web-sdk` 3.19.1 so runtime permission requests skip the extra SDK permission dialog across OpenKey sessions.
+
+## 0.23.5-beta.2
+
+### Patch Changes
+
+- 25a73cf: Use `@tinycloud/web-sdk` 3.19.1 so runtime permission requests skip the extra SDK permission dialog across OpenKey sessions.
+
 ## 0.23.5-beta.1
 
 ### Patch Changes

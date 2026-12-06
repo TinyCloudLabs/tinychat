@@ -266,6 +266,7 @@ export function parseCapabilities(body: unknown) {
       admission: oneOf(o.admission, ADMISSION_MODES),
       // Absent on a PTX without the diarization stage: it cannot diarize.
       diarization: o.diarization === undefined ? false : bool(o.diarization),
+      ...(o.stereo_diarization === true ? { stereo_diarization: true as const } : {}),
     };
   });
 }
@@ -291,7 +292,7 @@ export function parseCreated(body: unknown, requestedBytes: number) {
   });
 }
 
-export function parseJob(body: unknown, expectedId: string): PublicJob | null {
+export function parseJob(body: unknown, expectedId?: string): PublicJob | null {
   return parseOrNull(() => job(body, expectedId));
 }
 
@@ -323,20 +324,33 @@ export function parseResultPending(body: unknown, expectedId: string) {
 }
 
 /**
- * The speakers of a completed result. Diarized: `speaker_<n>` (n 0-31) voices of the mono downmix,
- * all on channel 0. Otherwise one speaker per transcribed channel, `channel_<n>` on channel n.
+ * The speakers of a completed result.
+ * - Mono diarized (`channels === 1 && diarized`): `speaker_<n>` (n 0-31) on channel 0.
+ * - Stereo diarized (`channels === 2 && diarized`): non-diarized channel carries `channel_<n>`; diarized channel
+ *   carries `speaker_<n>` voices (or `channel_<n>` if silent), with at least one `speaker_<n>` voice.
+ * - Otherwise one speaker per transcribed channel, `channel_<n>` on channel n.
  */
 function resultSpeakers(raw: unknown, channels: number, diarized: boolean) {
-  check(Array.isArray(raw) && raw.length >= 1 && raw.length <= (diarized ? MAX_DIARIZED_SPEAKERS : channels));
+  const maxSpeakers = diarized ? (channels === 2 ? MAX_DIARIZED_SPEAKERS + 1 : MAX_DIARIZED_SPEAKERS) : channels;
+  check(Array.isArray(raw) && raw.length >= 1 && raw.length <= maxSpeakers);
   const speakers = (raw as unknown[]).map((value) => {
     const s = obj(value);
     const channel = int(s.channel, 0, channels - 1);
-    const id = str(s.id, diarized ? DIARIZED_SPEAKER_ID_RE : CHANNEL_SPEAKER_ID_RE);
-    check(diarized ? channel === 0 : id === `channel_${channel}`);
+    const id = typeof s.id === "string" ? s.id : "";
+    if (!diarized) {
+      check(CHANNEL_SPEAKER_ID_RE.test(id) && id === `channel_${channel}`);
+    } else if (channels === 1) {
+      check(DIARIZED_SPEAKER_ID_RE.test(id) && channel === 0);
+    } else {
+      check(DIARIZED_SPEAKER_ID_RE.test(id) || (CHANNEL_SPEAKER_ID_RE.test(id) && id === `channel_${channel}`));
+    }
     const name = text(s.name, MAX_LABEL_LENGTH);
     check(name.trim().length > 0);
     return { id, name, channel };
   });
+  if (diarized && channels === 2) {
+    check(speakers.some((s) => DIARIZED_SPEAKER_ID_RE.test(s.id)));
+  }
   check(new Set(speakers.map((s) => s.id)).size === speakers.length);
   return speakers;
 }

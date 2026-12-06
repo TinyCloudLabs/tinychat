@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   DURABLE_KEYS_RECONCILED,
+  durableKeyReady,
   hydrateDurableKeys,
   resetDurableKeysForTest,
   writeDurableKey,
@@ -67,6 +68,21 @@ describe("hydrateDurableKeys", () => {
     resetDurableKeysForTest();
     await hydrateDurableKeys([KEY], preferences({ [KEY]: "on" }).store, web);
     expect(web.values.get(KEY)).toBe("on");
+  });
+
+  test("a removal during hydration is not undone by a stale native read", async () => {
+    const native = preferences({ [KEY]: "on" });
+    const web = webStorage();
+    let completeRead!: (value: string) => void;
+    native.store.get = () => new Promise((resolve) => { completeRead = resolve; });
+    const hydrated = hydrateDurableKeys([KEY], native.store, web);
+    const ready = durableKeyReady(KEY);
+    writeDurableKey(KEY, null, web);
+    completeRead("on");
+    expect(await ready).toBe(true);
+    await hydrated;
+    expect(web.values.has(KEY)).toBe(false);
+    expect(native.values.has(KEY)).toBe(false);
   });
 });
 

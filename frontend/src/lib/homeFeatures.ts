@@ -2,6 +2,7 @@ import { APP_ID, type RequiredManifestEntry } from "@tinyboilerplate/core";
 import { composeManifestRequest, type Manifest, type PermissionEntry, type TinyCloudWeb } from "@tinycloud/web-sdk";
 import { botHistoryOwnerPermissions } from "../bots/historyAuthorization";
 import {
+  CALENDAR_LINK_KV_DESCRIPTION,
   connectorKeyDecryptGrants,
   connectorNetworkSetupPermission,
   withConnectorKeyGrants,
@@ -58,12 +59,15 @@ export function rememberHomeFeature(store: Pick<Storage, "getItem" | "setItem"> 
  * meeting storage Connectors writes. The sign-in asks for them through the manifest itself; this list is only what a
  * session must cover for Connectors to open.
  */
+const KV_RW = ["get", "put", "del"] as const;
+const SECRET_KV = (path: string): RequiredManifestEntry => ({ service: "tinycloud.kv", space: "secrets", path, actions: [...KV_RW], skipPrefix: true });
+
 const CONNECTORS_ENTRIES: readonly RequiredManifestEntry[] = [
   { service: "tinycloud.sql", path: "connectors", actions: ["read", "write", "schema"] },
   { service: "tinycloud.kv", path: "connectors/", actions: ["get", "put", "del", "list"] },
-  { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/FIREFLIES_API_KEY", actions: ["get", "put", "del"], skipPrefix: true },
-  { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/GRANOLA_API_KEY", actions: ["get", "put", "del"], skipPrefix: true },
-  { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/scoped/google-meet/REFRESH_TOKEN", actions: ["get", "put", "del"], skipPrefix: true },
+  SECRET_KV("vault/secrets/FIREFLIES_API_KEY"),
+  SECRET_KV("vault/secrets/GRANOLA_API_KEY"),
+  SECRET_KV("vault/secrets/scoped/google-meet/REFRESH_TOKEN"),
 ];
 
 /**
@@ -86,12 +90,34 @@ function manifestCoversCanvas(permissions: readonly PermissionEntry[]): boolean 
 
 /**
  * TinyCloud One's single sign-in manifest for web and desktop: manifest.json's storage (including Conversation Canvas
- * SQL), the 3 exact connector KV secrets and their 3 exact named-key decrypt/create grants (never whole-network
+ * SQL), the exact connector KV secrets and their exact named-key decrypt/create grants (never whole-network
  * decrypt), the single named Bot History key, and `network.create` on the default encryption network so new accounts
  * can initialize encryption without a second prompt. Telegram read consent stays separate as explicit opt-in.
+ * Calendar linking's key is not part of it (`includeCalendarLink` is false at every sign-in call): the grant's signed
+ * message must stay within the backend's size limit for the transcript delegation, so linking asks for its own key
+ * when the owner links (`calendarLinkStepUp.ts`).
  */
-export function baseSignInManifest(base: Manifest, address: string, chainId = 1): Manifest {
-  const withConnectors = withConnectorKeyGrants(base, address, chainId);
+export function baseSignInManifest(
+  base: Manifest,
+  address: string,
+  chainId = 1,
+  includeCalendarLink = false,
+): Manifest {
+  const withSecrets: Manifest = includeCalendarLink
+    ? {
+        ...base,
+        secrets: {
+          ...base.secrets,
+          GOOGLE_CALENDAR_LINK_REFRESH_TOKEN: {
+            name: "REFRESH_TOKEN",
+            scope: "google-calendar-link",
+            actions: ["read", "write", "delete"],
+            description: CALENDAR_LINK_KV_DESCRIPTION,
+          },
+        },
+      }
+    : base;
+  const withConnectors = withConnectorKeyGrants(withSecrets, address, chainId, includeCalendarLink);
   const existing = (withConnectors.permissions ?? []) as PermissionEntry[];
   const extras: PermissionEntry[] = [
     ...botHistoryOwnerPermissions(address, chainId),
@@ -111,21 +137,33 @@ export function baseSignInManifest(base: Manifest, address: string, chainId = 1)
  * The web sign-in grant: always includes Connectors' exact keys, Bot History's single named key, `network.create`
  * on the default encryption network, and Canvas SQL in one OpenKey approval (zero whole-network decrypt).
  */
-export function webSignInManifest(base: Manifest, _flags: readonly HomeFeature[], address: string): Manifest {
-  return baseSignInManifest(base, address);
+export function webSignInManifest(
+  base: Manifest,
+  _flags: readonly HomeFeature[],
+  address: string,
+  includeCalendarLink = false,
+): Manifest {
+  return baseSignInManifest(base, address, 1, includeCalendarLink);
 }
 
 /**
  * Connectors' set and its decrypt grants, resolved the way the SDK checks a manifest against a session before it reuses
  * one at sign-in: the resources of the composed request.
  */
-export function homeFeatureCoverageEntries(_feature: HomeFeature, address: string): PermissionEntry[] {
+export function homeFeatureCoverageEntries(
+  _feature: HomeFeature,
+  address: string,
+  includeCalendarLink = false,
+): PermissionEntry[] {
+  const entries = includeCalendarLink
+    ? [...CONNECTORS_ENTRIES, SECRET_KV("vault/secrets/scoped/google-calendar-link/REFRESH_TOKEN")]
+    : CONNECTORS_ENTRIES;
   const request = composeManifestRequest([{
     manifest_version: 1,
     app_id: APP_ID,
     name: "TinyCloud One",
     defaults: false,
-    permissions: [...CONNECTORS_ENTRIES, ...connectorKeyDecryptGrants(address)],
+    permissions: [...entries, ...connectorKeyDecryptGrants(address, 1, includeCalendarLink)],
   } as Manifest], { includeAccountRegistryPermissions: false });
   return request.resources as PermissionEntry[];
 }

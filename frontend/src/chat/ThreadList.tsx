@@ -88,7 +88,7 @@ const ThreadListItem: FC = () => {
         <AlertDialogTrigger asChild>
           <TooltipIconButton
             tooltip="Delete chat"
-            className="size-11 shrink-0 opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 data-[active]:opacity-100 md:size-7 [@media(hover:none)]:opacity-60"
+            className="size-11 shrink-0 opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 data-[active]:opacity-100 md:size-7 [@media(hover:none)]:opacity-60"
           >
             <Trash2Icon className="size-4" />
           </TooltipIconButton>
