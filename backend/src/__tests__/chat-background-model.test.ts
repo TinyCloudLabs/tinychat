@@ -145,7 +145,7 @@ describe("POST /api/chat with a background model", () => {
         messages: MESSAGES,
         max_tokens: 4096,
         reasoning: { effort: "low" },
-        provider: { aci_verified: true },
+        provider: { aci_verified: true, allow_fallbacks: false },
       });
     } finally {
       upstream.restore();

@@ -1899,7 +1899,8 @@ paths:
       summary: Whether AssemblyAI under TinyCloud's account is available, and its limits
       description: >-
         Always mounted. `hosted` is false when the server key or the handle key is not
-        configured; the hosted route then answers unavailable.
+        configured, or when the operator set `ALLOW_NON_PRIVATE_TRANSCRIPTION=false`
+        (then `reason` is `private_only_policy`); the hosted route then answers unavailable.
         `daily_bytes_remaining` is this account's allowance left today (UTC), null when
         hosted mode is off. The allowance is in memory: a backend restart resets it.
       security:
@@ -1929,6 +1930,17 @@ paths:
         Requires `X-Requested-With: XMLHttpRequest`.
       security:
         - bearerAuth: []
+      parameters:
+        - name: X-TinyCloud-NonPrivate-OptIn
+          in: header
+          required: false
+          description: >-
+            `assemblyai-explicit-v1`, sent only after the user explicitly chose Powerful (AssemblyAI is not
+            private: audio leaves TinyCloud's enclave). Missing, the request is logged and served; with
+            `REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true` it is refused 403 `non_private_opt_in_required`.
+          schema:
+            type: string
+            enum: [assemblyai-explicit-v1]
       requestBody:
         required: true
         content:
@@ -2139,6 +2151,17 @@ paths:
         Idempotent: a repeat answers the upload's current state and starts nothing new.
       security:
         - bearerAuth: []
+      parameters:
+        - name: X-TinyCloud-NonPrivate-OptIn
+          in: header
+          required: false
+          description: >-
+            `assemblyai-explicit-v1`, sent only after the user explicitly chose Powerful (AssemblyAI is not
+            private: audio leaves TinyCloud's enclave). Missing, the request is logged and served; with
+            `REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true` it is refused 403 `non_private_opt_in_required`.
+          schema:
+            type: string
+            enum: [assemblyai-explicit-v1]
       requestBody:
         required: true
         content:
@@ -2754,6 +2777,10 @@ components:
       properties:
         hosted:
           type: boolean
+        reason:
+          type: string
+          enum: [private_only_policy]
+          description: Present when hosted mode is off by operator policy (`ALLOW_NON_PRIVATE_TRANSCRIPTION=false`).
         max_bytes:
           type: integer
           const: 120960000
@@ -2841,6 +2868,7 @@ components:
             - assemblyai_hosted_unavailable
             - assemblyai_job_uncertain
             - assemblyai_needs_reconciliation
+            - non_private_opt_in_required
         message:
           type: string
         retry_after_seconds:

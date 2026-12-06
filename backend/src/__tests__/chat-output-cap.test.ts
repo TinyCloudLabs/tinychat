@@ -101,7 +101,7 @@ describe("POST /api/chat optional max_output_tokens", () => {
       await res.text();
       expect(upstream.bodies).toHaveLength(1);
       expect(upstream.bodies[0]).toEqual({
-        provider: { aci_verified: true },
+        provider: { aci_verified: true, allow_fallbacks: false },
         model: OFFERED_MODEL,
         messages: MESSAGES,
         stream: true,
@@ -159,7 +159,7 @@ describe("POST /api/chat optional max_output_tokens", () => {
         expect(res.status).toBe(200);
         await res.text();
         expect(upstream.bodies[0]).toEqual({
-          provider: { aci_verified: true },
+          provider: { aci_verified: true, allow_fallbacks: false },
           model: OFFERED_MODEL,
           messages: MESSAGES,
           stream: true,

@@ -95,6 +95,7 @@ import {
   HostedProviderMonitor,
   HostedUploadStore,
   assemblyAiHostedConfigFromEnv,
+  nonPrivateOptInRequired,
   type AssemblyAiHostedConfig,
 } from "./services/assemblyai-hosted.js";
 import { createPrivateCloudTranscriptionRouter } from "./routes/private-cloud-transcription.js";
@@ -385,6 +386,14 @@ async function main() {
   }
   if (!assemblyAiHosted.hosted) {
     console.warn(`[startup] hosted AssemblyAI is off (${assemblyAiHosted.reason}); clients can still use their own key.`);
+  }
+  let requireNonPrivateOptIn: boolean;
+  try {
+    requireNonPrivateOptIn = nonPrivateOptInRequired(process.env);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+    return;
   }
 
   if (connectorWebhooksEnabled()) {
@@ -1211,7 +1220,7 @@ async function main() {
     setInterval(() => assemblyAiMonitor.heartbeat(), HEARTBEAT_INTERVAL_MS).unref();
     console.log("[startup] hosted AssemblyAI enabled.");
   }
-  app.use(ASSEMBLYAI_HOSTED_MOUNT, authMiddleware, createAssemblyAiHostedRouter({ config: assemblyAiHosted, store: hostedUploads, monitor: assemblyAiMonitor }));
+  app.use(ASSEMBLYAI_HOSTED_MOUNT, authMiddleware, createAssemblyAiHostedRouter({ config: assemblyAiHosted, store: hostedUploads, monitor: assemblyAiMonitor, requireNonPrivateOptIn }));
 
   // Exo private cloud transcription (routes/private-cloud-transcription.ts). A different PTX
   // deployment (`ptx-batch`) and key from the meeting transcriber above.

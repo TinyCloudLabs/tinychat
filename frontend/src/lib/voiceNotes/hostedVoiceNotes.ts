@@ -83,7 +83,8 @@ export function createHostedVoiceNoteTrack(tcw: () => TinyCloudWeb, backendUrl: 
     readCommit?: typeof readTranscriptCommit; createRow?: typeof createVoiceNoteRow;
     save?: typeof saveVoiceNoteTranscript; readNote?: typeof readVoiceNoteForTranscription;
     loadAudio?: typeof loadVoiceNoteAudio; preserveHistory?: typeof preserveVoiceNoteTranscriptHistory; reconciliationDelayMs?: number } = {}) {
-  const client = services.client ?? createHostedAssemblyAiClient({ backendUrl, sessionStore });
+  // The opt-in header goes only with this account's explicit Powerful consent (TC-1441); `consented` is read per call.
+  const client = services.client ?? createHostedAssemblyAiClient({ backendUrl, sessionStore, nonPrivateOptIn: () => consented() });
   const native = services.native ?? VoiceNotes;
   const readCommit = services.readCommit ?? readTranscriptCommit;
   const preserveHistory = services.preserveHistory ?? preserveVoiceNoteTranscriptHistory;
