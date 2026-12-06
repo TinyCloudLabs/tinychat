@@ -16,6 +16,7 @@ import {
 } from "./services/connector-drain.js";
 import { CORRUPT_KEY_PREFIX, DEAD_KEY_PREFIX, PENDING_KEY_PREFIX } from "./services/connector-queue.js";
 import { CREDENTIAL_KEY_PREFIX } from "./services/credential-store.js";
+import { ERASED_KEY_PREFIX, ERASE_PENDING_KEY_PREFIX, ERASE_RECEIPT_KEY_PREFIX } from "./services/erase-store.js";
 import { FIREFLIES_IMPORT_GRANT_KEY_PREFIX } from "./services/fireflies-grant-store.js";
 import { TRANSCRIBER_INDEX_KEY_PREFIX } from "./services/transcriber-index.js";
 import { TRANSCRIPT_DELIVERY_KEY_PREFIX } from "./services/transcript-delivery.js";
@@ -57,4 +58,7 @@ export const BACKEND_KV_ROOTS: readonly string[] = [
   EXO_LEDGER_KEY_PREFIX,
   EXO_SOURCE_LOCK_KEY_PREFIX,
   EXO_HELD_KEY_PREFIX,
+  ERASED_KEY_PREFIX,
+  ERASE_PENDING_KEY_PREFIX,
+  ERASE_RECEIPT_KEY_PREFIX,
 ];

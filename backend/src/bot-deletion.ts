@@ -12,6 +12,8 @@ export interface DeletionPorts {
   forgetGrant(address: string, key: string): Promise<void>;
   /** Revokes a delegation at the node. */
   revoke(cid: string): Promise<void>;
+  /** TC-4416: stops a sweep's calls for an address that is being erased or was erased since the sweep began. */
+  gate?: { enter(address: string, since?: number): (() => void) | undefined };
 }
 
 /** `deleted`: the bot is in the deleted list. `waiting` and `failed`: try again later. `not_deleting`: nothing to do. */
@@ -122,6 +124,7 @@ export class BotDeletions {
     }
     let ran = 0;
     let skipped = 0;
+    const began = Date.now();
     for (const address of owners) {
       let keys: string[];
       try {
@@ -132,9 +135,18 @@ export class BotDeletions {
         skipped += 1;
         continue;
       }
-      for (const key of keys) {
-        await this.run(address, key);
-        ran += 1;
+      const release = this.#ports.gate?.enter(address, began);
+      if (this.#ports.gate && !release) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        for (const key of keys) {
+          await this.run(address, key);
+          ran += 1;
+        }
+      } finally {
+        release?.();
       }
     }
     return { listed: true, ran, skipped };

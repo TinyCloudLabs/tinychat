@@ -150,6 +150,8 @@ export interface CalendarAutojoinStore {
   getStatusSummaryOrLegacy(tenant: string, deadline?: number, metrics?: CalendarAutojoinReadMetrics): Promise<CalendarAutojoinStatusSummary>;
   putStatusSummary(tenant: string, summary: CalendarAutojoinStatusSummary): Promise<void>;
   forgetStatusSummaryDigest(tenant: string): void;
+  /** Account erase: removes every row this tenant has here (connection, status, occurrences, sent markers) through the store, so its caches stay coherent. */
+  eraseTenant(tenant: string): Promise<void>;
   getOccurrence(tenant: string, id: string): Promise<CalendarOccurrence | null>;
   /** Written only on the version `row` was built from (see putConnection); CalendarRowChanged otherwise. */
   putOccurrence(row: CalendarOccurrence): Promise<void>;
@@ -400,8 +402,25 @@ const connectionKey = (tenant: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}connec
 const statusKey = (tenant: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}status/${tenantKey(tenant)}`;
 const occurrencePrefix = (tenant: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}occurrences/${tenantKey(tenant)}/`;
 const markerKey = (tenant: string, id: string) => `${CALENDAR_AUTOJOIN_KEY_PREFIX}sent/${tenantKey(tenant)}/${id}`;
+/** Every key prefix under which this tenant has rows; the erase read-back lists each. */
+export const calendarAutojoinTenantPrefixes = (tenant: string): string[] => [
+  connectionKey(tenant), statusKey(tenant), occurrencePrefix(tenant), markerKey(tenant, ""),
+];
+const capturesPrefix = `${CALENDAR_AUTOJOIN_KEY_PREFIX}captures/`;
 const captureKey = (meetingUrl: string) =>
-  `${CALENDAR_AUTOJOIN_KEY_PREFIX}captures/${createHash("sha256").update(normalizeGoogleMeetUrl(meetingUrl) ?? meetingUrl).digest("hex")}`;
+  `${capturesPrefix}${createHash("sha256").update(normalizeGoogleMeetUrl(meetingUrl) ?? meetingUrl).digest("hex")}`;
+const isClaimOf = (claim: CaptureClaim, tenant: string) => typeof claim?.tenant === "string" && claim.tenant.toLowerCase() === tenant.toLowerCase();
+const holdsClaimOf = (doc: { claims?: CaptureClaim[] } | null, tenant: string) => Array.isArray(doc?.claims) && doc.claims.some(claim => isClaimOf(claim, tenant));
+/**
+ * Whether any capture document still lists a claim of this tenant. Capture documents are keyed by meeting-URL hash, so the erase's
+ * read-back (and its step, when the calendar service is off) scans them: a few small rows, read only during an erase.
+ */
+export async function capturesHoldClaimOf(kv: { list(prefix: string): Promise<string[]>; get(key: string): Promise<unknown | null> }, tenant: string): Promise<boolean> {
+  for (const key of await kv.list(capturesPrefix)) {
+    if (holdsClaimOf((await kv.get(key)) as { claims?: CaptureClaim[] } | null, tenant)) return true;
+  }
+  return false;
+}
 const CLAIM_RETENTION_MS = 86_400_000;
 // The three stores already share a cache identity. Keep committed summary digests coherent across
 // worker publication and user teardown without extra KV reads, with the same bounded tenant cap.
@@ -529,6 +548,40 @@ class JsonCalendarAutojoinStore implements CalendarAutojoinStore {
     }
   }
   forgetStatusSummaryDigest(tenant: string): void { this.summaryDigests.delete(tenant.toLowerCase()); }
+  /**
+   * Account erase: deletes the tenant's connection, status summary, occurrence and sent-marker rows, each with If-Match on its
+   * ETag (read again when it changed meanwhile), and takes the tenant's claims out of every capture document: those are keyed by
+   * meeting-URL hash, so each is read, and a document left with no claim is deleted. Other tenants' claims are kept.
+   */
+  async eraseTenant(tenant: string): Promise<void> {
+    const markers = `${CALENDAR_AUTOJOIN_KEY_PREFIX}sent/${tenantKey(tenant)}/`;
+    await this.run(async () => {
+      const keys = [connectionKey(tenant), statusKey(tenant), ...(await this.json.keys(occurrencePrefix(tenant))), ...(await this.json.keys(markers))];
+      for (const key of keys) {
+        for (let attempt = 1; ; attempt++) {
+          const stored = await this.json.read<unknown>(key);
+          if (stored === null) break;
+          if (stored.etag === undefined) throw new CalendarRowUnversioned();
+          try { await this.json.remove(key, { ifMatch: stored.etag }); break; }
+          catch (error) { if (!(error instanceof CalendarRowChanged) || attempt >= CONNECTION_WRITE_ATTEMPTS) throw error; }
+        }
+      }
+      for (const key of await this.json.keys(capturesPrefix)) {
+        for (let attempt = 1; ; attempt++) {
+          const stored = await this.json.read<{ claims?: CaptureClaim[] }>(key);
+          if (stored === null || !holdsClaimOf(stored.value, tenant)) break;
+          if (stored.etag === undefined) throw new CalendarRowUnversioned();
+          const rest = (stored.value.claims ?? []).filter(claim => !isClaimOf(claim, tenant));
+          try {
+            if (rest.length === 0) await this.json.remove(key, { ifMatch: stored.etag });
+            else await this.json.put(key, { ...stored.value, claims: rest }, { ifMatch: stored.etag });
+            break;
+          } catch (error) { if (!(error instanceof CalendarRowChanged) || attempt >= CONNECTION_WRITE_ATTEMPTS) throw error; }
+        }
+      }
+    });
+    this.forgetStatusSummaryDigest(tenant);
+  }
   putStatusSummary(tenant: string, summary: CalendarAutojoinStatusSummary) {
     const digest = createHash("sha256").update(JSON.stringify(summary)).digest("hex");
     if (this.summaryDigests.get(tenant.toLowerCase()) === digest) {
