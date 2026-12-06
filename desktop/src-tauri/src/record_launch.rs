@@ -111,7 +111,7 @@ fn launch<R: Runtime>(app: &AppHandle<R>, launch: Launch) {
 
 /// Brings the main window forward. Also used by the call prompt when a start needs the user.
 pub(crate) fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_window("main") {
         for (operation, result) in [
             ("show", window.show()),
             ("unminimize", window.unminimize()),

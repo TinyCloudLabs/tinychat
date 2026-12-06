@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
@@ -15,7 +15,7 @@ import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
-import { AnsweredPanel, AnswerFailedLine, CardBody, cardClass, disconnectedCopy, displayOptions, ErrorLine, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { AnsweredPanel, AnswerFailedLine, CardBody, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { AnswerOptions, EditAnswerBox, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
 import type { BatchItem, BatchResult } from "./BatchApprove";
@@ -56,7 +56,8 @@ import { SendPills, type PillItem } from "./SendPills";
 import { HeldDrafts } from "./heldDrafts";
 import { BriefButton, LazyBriefSheet } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
-import { briefOf } from "./brief";
+import { openHtmlInApp, plainClick } from "./inAppLink";
+import { briefOf, isSafeKvKey } from "./brief";
 import { shortTime } from "./ShortTime";
 import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAnnounce, APPROVE_SEVERAL, approveSeveralLabel } from "./updatesStrings";
 import { PostPreview } from "./PostPreview";
@@ -212,12 +213,24 @@ function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
     ...(courierMessage(entry.source, payload) ? { courier: courierMessage(entry.source, payload)! } : {}),
   };
 }
-function ReportLink({ entry }: { entry: HomeFeedEntry }) {
+const reportLinkClass = `inline-flex min-h-11 max-w-full items-center rounded-sm break-all text-left text-sm underline underline-offset-[3px] ${focusRing}`;
+function ReportLink({ entry, readBody }: { entry: HomeFeedEntry; readBody?: (key: string, signal: AbortSignal) => Promise<string> }) {
   const report = entry.state.card.payload?.report;
   if (!report || typeof report !== "object") return null;
-  const { url, label } = report as Record<string, unknown>;
-  if (!safeUrl(url) || !clean(url)) return null;
-  return <FeedLink href={url} className="inline-flex min-h-11 max-w-full items-center break-all text-sm underline underline-offset-[3px]">{typeof label === "string" ? label : "Full report"}</FeedLink>;
+  const { url, label, html, kvKey, baseUrl } = report as Record<string, unknown>;
+  const textLabel = typeof label === "string" && label.trim() ? label : "Full report";
+  const safeHref = safeUrl(url) && clean(url) ? url : undefined;
+  const hasHtml = typeof html === "string" && html.trim().length > 0;
+  const kv = !hasHtml && typeof kvKey === "string" && readBody && isSafeKvKey(kvKey.trim()) ? kvKey.trim() : undefined;
+  if (!hasHtml && !kv) return safeHref ? <FeedLink href={safeHref} className={reportLinkClass}>{textLabel}</FeedLink> : null;
+  const onClick = (e: ReactMouseEvent<HTMLElement>) => {
+    if (safeHref && !plainClick(e)) return;
+    e.preventDefault();
+    openHtmlInApp({ title: textLabel, ...(hasHtml ? { html } : { htmlKey: kv, readBody }), url: safeHref, baseUrl: typeof baseUrl === "string" ? baseUrl : safeHref, opener: e.currentTarget });
+  };
+  return safeHref
+    ? <a href={safeHref} target="_blank" rel="noopener noreferrer" onClick={onClick} className={reportLinkClass}>{textLabel}</a>
+    : <button type="button" onClick={onClick} className={reportLinkClass}>{textLabel}</button>;
 }
 
 /** The saved answer in words: the option label, never its id; "got it" only once the agent acknowledged. */
@@ -1887,8 +1900,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
       {held?.outcome === "held" && <div role="status" className="mt-3 text-[13px]"><AnswerFailedLine held />{words && <p className="mt-1 text-foreground"><b className="font-semibold" {...(words.full ? { title: words.full, "aria-label": `“${words.full}”` } : {})}>{words.label}</b></p>}</div>}
       {/* The agent's one-page brief, read in the app beside the decision. */}
-      {!draft && brief && <BriefButton brief={brief} className="mt-3" />}
-      {!draft && <ReportLink entry={entry} />}
+      {!draft && brief && <BriefButton brief={brief} readBody={source.readBody} className="mt-3" />}
+      {!draft && <ReportLink entry={entry} readBody={source.readBody} />}
       {adaptiveOn && (
         <AdaptiveBlocks
           payload={entry.state.card.payload}
@@ -1934,7 +1947,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
-              below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} />}<ReportLink entry={entry} /></div>,
+              below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
             } } : {})} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
