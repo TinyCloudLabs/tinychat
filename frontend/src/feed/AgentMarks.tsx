@@ -11,7 +11,7 @@ export function StackedMarks({ agents, size = "md" }: { agents: readonly { key: 
 /** The way into the agent view, at the right of Home's title line: the agents' marks, and a dot for unseen replies. */
 export function AgentsPill({ agents, unread, open, onOpen }: { agents: readonly { key: string; name: string }[]; unread: boolean; open: boolean; onOpen: () => void }) {
   return <button type="button" onClick={onOpen} aria-pressed={open} aria-label={unread ? "Agents, new replies" : "Agents"}
-    className="relative flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-border px-1.5 pr-3 text-sm font-medium aria-pressed:border-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    className="relative flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-[var(--af-border-subtle,hsl(var(--border)))] bg-[var(--af-bg-surface,transparent)] px-1.5 pr-3 text-sm font-medium transition-colors hover:border-[var(--af-border-hover,hsl(var(--border)))] hover:bg-[var(--af-bg-track,hsl(var(--muted)))] aria-pressed:border-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9">
     <StackedMarks agents={agents} />
     <span>Agents</span>
     {unread && <span aria-hidden className="absolute right-1 top-1 size-2 rounded-full bg-foreground ring-2 ring-background" />}

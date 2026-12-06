@@ -246,8 +246,8 @@ interface FootActions {
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, rankReason, stale = false, expired = false, onRefused, onSaved, foot }: {
-  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string;
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, onRefused, onSaved, foot }: {
+  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean;
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
    * unmounts) keeps what was typed, and a new source (another owner) starts empty.
@@ -373,11 +373,18 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   }, [wait]);
   useAnnounceWait(setupChoice ? null : countdown.pending, undo, !setupChoice && saving, setupChoice ? undefined : countdown.flush);
   const timing = cardTiming(entry);
-  const timingLine = [timing.deadline && `Due ${shortTime(timing.deadline, now)}`, timing.expiresAt && (expired ? `Expired ${shortTime(timing.expiresAt, now)}` : `Matters until ${shortTime(timing.expiresAt, now)}`), timing.priority !== undefined && `Priority P${timing.priority}`].filter(Boolean).join(" · ");
+  const timingLine = [
+    timing.deadline && `Due ${shortTime(timing.deadline, now)}`,
+    timing.expiresAt && (expired ? `Expired ${shortTime(timing.expiresAt, now)}` : `Matters until ${shortTime(timing.expiresAt, now)}`),
+    !adaptiveQuiet && timing.priority !== undefined && `Priority P${timing.priority}`,
+  ].filter(Boolean).join(" · ");
+  const quietFootBtn = adaptiveQuiet
+    ? "inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)] disabled:opacity-50"
+    : footActionClass;
   const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage ? entry.source.label : undefined} stale={locked}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
-  return <div className="mt-4 space-y-4">
+  return <div className={adaptiveQuiet ? "mt-3 space-y-3" : "mt-4 space-y-4"}>
     {timingLine && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
     {asking && followup && <p className="text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {entry.source.label} already did.</p>}
@@ -390,14 +397,14 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     {/* The card's foot, one row, Details alone in the bottom-right corner: a decision has Ask me later and Drop this
         card; an update has Acknowledge and Show me later, then Comment beside Details. Drop, Acknowledge and the later
         times take the card away with the undo bar at the bottom. */}
-    <div className="border-t border-border pt-2"><CardDetails card={entry.state.card} agent={entry.source.label} publisher={entry.source}
+    <div className={adaptiveQuiet ? "border-t border-[var(--af-border-subtle)] pt-2" : "border-t border-border pt-2"}><CardDetails compactFooter={adaptiveQuiet} card={entry.state.card} agent={entry.source.label} publisher={entry.source}
       close={closed || locked ? undefined : info ? { kind: "acknowledge", onTap: () => foot.onClose("acknowledge") } : attention ? { kind: "drop", onTap: () => foot.onClose("drop") } : undefined}
       actions={<>
-        {!locked && !setupChoice && !info && saved && !asking && <button type="button" className={footActionClass} onClick={() => setFollowup(true)}>Change answer</button>}
-        {followup && <button type="button" className={footActionClass} disabled={saving} onClick={() => { setFollowup(false); setText(""); setOwnOpen(false); }}>Keep my answer</button>}
-        {!locked && (foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={footActionClass}>{laterWord}</button>))}
+        {!locked && !setupChoice && !info && saved && !asking && <button type="button" className={quietFootBtn} onClick={() => setFollowup(true)}>Change answer</button>}
+        {followup && <button type="button" className={quietFootBtn} disabled={saving} onClick={() => { setFollowup(false); setText(""); setOwnOpen(false); }}>Keep my answer</button>}
+        {!locked && (foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={quietFootBtn}>{laterWord}</button>))}
       </>}
-      secondary={!locked && info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={footActionClass}>Comment</button> : undefined}>
+      secondary={!locked && info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={quietFootBtn}>Comment</button> : undefined}>
       <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} />
     </CardDetails></div>
     {!locked && later && <section aria-label={laterWord} className="space-y-2 rounded-xl border border-border p-3 text-sm"><p className="font-medium">{info ? "Show me again" : "Ask me again"}</p>
@@ -1637,7 +1644,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
             </CardDetails></div></>
           : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
-            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} reference={plainReference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
+            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
@@ -1940,7 +1947,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (!root) return;
     const sync = () => {
       const line = root.getBoundingClientRect().top + STREAM_STICKY_TOP + 8;
-      let current: StreamSection = "needs";
+      const firstStream = root.querySelector<HTMLElement>("[data-stream]")?.dataset.stream as StreamSection | undefined;
+      let current: StreamSection = firstStream ?? "needs";
       for (const node of root.querySelectorAll<HTMLElement>("[data-stream]")) if (node.getBoundingClientRect().top <= line) current = node.dataset.stream as StreamSection;
       setSection((previous) => (previous === current ? previous : current));
     };
@@ -1960,7 +1968,31 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     };
   }, [listed.length, snoozedOnly, expiredOnly]);
   const sectionNode = ([id, heading, list]: StreamPart) => {
-    if (!list.length && !(id === "needs" && listed.length)) return null;
+    if (!list.length && !(id === "needs" && listed.length && !adaptiveOn)) return null;
+    if (adaptiveOn) {
+      return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
+        {heading && (
+          <div className="mb-3 flex items-center justify-between gap-2 px-1">
+            <h2 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--af-ink-meta)]">
+              <span>{heading}</span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{countOf(list)}</span>
+            </h2>
+            {id === "updates" && !!acknowledgeable.length && (
+              <button
+                type="button"
+                aria-label={acknowledgeAllLabel(acknowledgeable.length)}
+                onClick={() => acknowledgeAll(acknowledgeable)}
+                className="inline-flex min-h-8 items-center rounded-full px-2.5 text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {ACKNOWLEDGE_ALL}
+              </button>
+            )}
+          </div>
+        )}
+        {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
+      </section>;
+    }
     return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
       {id === "updates" && !!acknowledgeable.length && <div className="sticky top-[55px] z-[6] h-0">
         <button type="button" aria-label={acknowledgeAllLabel(acknowledgeable.length)} onClick={() => acknowledgeAll(acknowledgeable)} className="absolute -top-1.5 right-1 inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:top-0">{ACKNOWLEDGE_ALL}</button>
@@ -1977,8 +2009,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           Filter. Scrolled, the row stays at the top over the cards; the title comes back on scroll up. */}
       <FloatingHeader scrollRef={mainRef} inert={!!pageEntry || !!liftedShown} className="-mx-3 mb-3 px-3 pb-2 pt-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
         <header ref={headerRef} className="scroll-mt-4">
-          <div className="flex min-w-0 items-baseline gap-2.5">
-            <h1 className="font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
+          <div className="flex min-w-0 items-baseline gap-3">
+            <h1 className={adaptiveOn ? "text-[24px] font-medium leading-[30px] tracking-[-0.5px] text-[var(--af-ink-primary)]" : "font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]"}>{NAV_LABEL_HOME}</h1>
             {activeWindowDef && (
               <span data-active-window="" className="tnum truncate text-[13px] leading-[18px] text-[var(--af-ink-meta)]">
                 {activeWindowDef.label} · {activeWindowDef.start}–{activeWindowDef.end}
@@ -1989,35 +2021,39 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setPanel(null); setAgentPage("list"); }} />}
             {!snapshot && !error && <span aria-hidden className="h-11 w-28 shrink-0 rounded-full bg-muted" />}
           </div>
-          <p className="mt-0.5 text-sm leading-[1.45] text-muted-foreground">{snapshot && !bare
-            ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
+          <p className={adaptiveOn ? "mt-1 text-[14px] leading-[20px] text-[var(--af-ink-secondary)]" : "mt-0.5 text-sm leading-[1.45] text-muted-foreground"}>{snapshot && !bare
+            ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : adaptiveOn ? <span>Nothing needs you.</span> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
             : "Updates and decisions from your agents."}</p>
         </header>
         {/* Sort and Filter open popovers over the cards, so the list never moves under them. */}
-        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className="relative mt-3.5 flex min-w-0 items-center gap-1.5" onKeyDown={(event) => {
+        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className={`relative mt-3.5 flex min-w-0 items-center ${adaptiveOn ? "flex-wrap gap-2 min-[560px]:flex-nowrap min-[560px]:gap-1.5" : "gap-1.5"}`} onKeyDown={(event) => {
           if (event.key !== "Escape" || !panel) return;
           event.preventDefault();
           const activePanel = panel;
           setPanel(null);
           (activePanel === "sort" ? sortButton.current : filterButton.current)?.focus();
         }}>
-          <FeedMap className="min-w-0 flex-1" value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
-            present={{ needs: !snoozedOnly && !expiredOnly, updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !!historyRows.length }} />
+          <FeedMap className={adaptiveOn ? "min-w-0 basis-full min-[560px]:basis-0 min-[560px]:flex-1" : "min-w-0 flex-1"} value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
+            present={{ needs: !snoozedOnly && !expiredOnly && (needsCount > 0 || !adaptiveOn), updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !!historyRows.length }} />
           <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
-            className={`relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
+            className={adaptiveOn
+              ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
+              : `relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
             <ArrowUpDownIcon aria-hidden className="size-4 shrink-0" />
-            <span className="hidden min-[600px]:inline">{sortLabel}</span>
+            <span className={adaptiveOn ? "inline" : "hidden min-[600px]:inline"}>{sortLabel}</span>
           </button>
           <button ref={filterButton} type="button" aria-expanded={panel === "filter"} aria-controls="home-feed-filters" aria-label={filtersOn ? `Filter, ${filtersOn} on` : undefined} onClick={() => setPanel(panel === "filter" ? null : "filter")}
-            className={`relative flex size-11 shrink-0 items-center justify-center rounded-full border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${filtersOn ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
-            <SlidersHorizontalIcon aria-hidden className="size-5" /><span className="sr-only">Filter</span>
+            className={adaptiveOn
+              ? `relative flex size-10 shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:size-9 ${filtersOn ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] text-[var(--af-ink-primary)]" : "border-transparent bg-transparent text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
+              : `relative flex size-11 shrink-0 items-center justify-center rounded-full border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${filtersOn ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
+            <SlidersHorizontalIcon aria-hidden className={adaptiveOn ? "size-[18px]" : "size-5"} /><span className="sr-only">Filter</span>
             {!!filtersOn && <span aria-hidden className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-foreground px-1 text-[11px] font-bold text-background ring-2 ring-background">{filtersOn}</span>}
           </button>
           {adaptiveOn && (
             <button
               type="button"
               onClick={() => { setPanel(null); setTuneOpen(true); }}
-              className="af-pill-btn af-pill-btn--tune h-11 shrink-0 px-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="af-pill-btn af-pill-btn--tune ml-auto min-h-10 shrink-0 px-3.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-[560px]:ml-0 fine:h-9 fine:min-h-9"
             >
               Tune feed
             </button>
@@ -2084,43 +2120,47 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         </div>)}
       {agentPage === null && (!!listed.length || !!pendingEntries.length || !!adaptiveEvaluation?.laterToday.length || !!adaptiveEvaluation?.seenEarlier.length) && <div className="mb-4 space-y-6">
         {sections.filter(([id]) => id !== "history").map(sectionNode)}
-        {adaptiveEvaluation && adaptiveEvaluation.laterToday.length > 0 && (
-          <LaterTodayDrawer
-            urgentOverride={activePolicy?.urgentOverride}
-            items={adaptiveEvaluation.laterToday.map((ranked): LaterTodayItem => ({
-              key: ranked.key,
-              title: postOf(ranked.item) ?? ranked.item.state.card.title,
-              author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
-              reason: ranked.reason,
-              onOpen: () => {
-                setRevealedLater((current) => new Set(current).add(ranked.key));
-                openCard(ranked.item);
-              },
-            }))}
-          />
-        )}
-        {adaptiveEvaluation && adaptiveEvaluation.seenEarlier.length > 0 && (
-          <LaterTodayDrawer
-            variant="seen-earlier"
-            title="Seen earlier"
-            subtitle="Hidden from your active feed once seen · Click the seen mark to bring any card back"
-            items={adaptiveEvaluation.seenEarlier.map((ranked): LaterTodayItem => ({
-              key: ranked.key,
-              title: postOf(ranked.item) ?? ranked.item.state.card.title,
-              author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
-              reason: ranked.reason,
-              onOpen: () => {
-                toggleSeen(ranked.item);
-                openCard(ranked.item);
-              },
-              trailingControl: (
-                <SeenIndicator
-                  seen
-                  onToggle={() => toggleSeen(ranked.item)}
-                />
-              ),
-            }))}
-          />
+        {adaptiveEvaluation && (adaptiveEvaluation.laterToday.length > 0 || adaptiveEvaluation.seenEarlier.length > 0) && (
+          <div className="space-y-3">
+            {adaptiveEvaluation.laterToday.length > 0 && (
+              <LaterTodayDrawer
+                urgentOverride={activePolicy?.urgentOverride}
+                items={adaptiveEvaluation.laterToday.map((ranked): LaterTodayItem => ({
+                  key: ranked.key,
+                  title: postOf(ranked.item) ?? ranked.item.state.card.title,
+                  author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
+                  reason: ranked.reason,
+                  onOpen: () => {
+                    setRevealedLater((current) => new Set(current).add(ranked.key));
+                    openCard(ranked.item);
+                  },
+                }))}
+              />
+            )}
+            {adaptiveEvaluation.seenEarlier.length > 0 && (
+              <LaterTodayDrawer
+                variant="seen-earlier"
+                title="Seen earlier"
+                subtitle="Hidden once seen · Click the iris mark to bring a card back"
+                items={adaptiveEvaluation.seenEarlier.map((ranked): LaterTodayItem => ({
+                  key: ranked.key,
+                  title: postOf(ranked.item) ?? ranked.item.state.card.title,
+                  author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
+                  reason: ranked.reason,
+                  onOpen: () => {
+                    toggleSeen(ranked.item);
+                    openCard(ranked.item);
+                  },
+                  trailingControl: (
+                    <SeenIndicator
+                      seen
+                      onToggle={() => toggleSeen(ranked.item)}
+                    />
+                  ),
+                }))}
+              />
+            )}
+          </div>
         )}
         {!!pendingEntries.length && <PendingCard items={pendingEntries.map((entry): PendingItem => {
           const record = contextFor(entry)?.record;

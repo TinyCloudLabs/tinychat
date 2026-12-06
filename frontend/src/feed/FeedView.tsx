@@ -230,7 +230,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
     ? "min-w-0 text-foreground [overflow-wrap:anywhere]"
     : inline
       ? adaptiveSurface
-        ? (stickyHeader ? "min-w-0 px-5 pb-5 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-6" : "min-w-0 px-5 py-5 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:py-6")
+        ? (stickyHeader ? "min-w-0 px-5 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-5" : "min-w-0 px-5 pb-4 pt-5 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-5 cq:pt-5")
         : (stickyHeader ? "min-w-0 px-4 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5")
       : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`;
   // Long unbroken tokens (commit hashes, file paths, URLs) wrap instead of running past the card's edge: overflow-wrap is
@@ -261,8 +261,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           <span data-agent-line className="flex min-w-0 max-w-[60%] shrink-0 items-center gap-1.5">
             {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
             {onAuthor
-              ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className="-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left font-semibold text-foreground fine:my-0 fine:min-h-6 fine:min-w-0"><span className="truncate underline decoration-border underline-offset-2">{card.author.name}</span></button>
-              : <span className="max-w-full shrink-0 truncate font-semibold text-foreground">{card.author.name}</span>}
+              ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className={`-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left text-foreground fine:my-0 fine:min-h-6 fine:min-w-0 ${adaptiveSurface ? "font-medium" : "font-semibold"}`}><span className={`truncate decoration-border underline-offset-2 ${adaptiveSurface ? "hover:underline" : "underline"}`}>{card.author.name}</span></button>
+              : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
             {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
           </span>
           {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}

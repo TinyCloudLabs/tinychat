@@ -33,8 +33,8 @@ export function LaterTodayDrawer({
   const defaultNote = !urgentOverride?.enabled
     ? "Held for their windows"
     : urgentOverride.maxPriority === 0
-      ? "Held for their windows · Only P0 urgent alerts break through quiet windows"
-      : `Held for their windows · P0–P${urgentOverride.maxPriority} alerts break through quiet windows`;
+      ? "Held for their windows · Only P0 urgent alerts break through"
+      : `Held for their windows · P0–P${urgentOverride.maxPriority} alerts break through`;
 
   const note = subtitle ?? defaultNote;
   const dataAttr =
@@ -46,33 +46,41 @@ export function LaterTodayDrawer({
     <section
       {...dataAttr}
       aria-labelledby={`${bodyId}-heading`}
-      className="overflow-hidden rounded-[24px] bg-[var(--af-bg-surface)] px-5 py-2 sm:rounded-[28px] sm:px-8 sm:py-3"
+      className="overflow-hidden rounded-[18px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-drawer)] px-[18px] sm:rounded-[20px] sm:px-6"
     >
       <button
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen((current) => !current)}
-        className={`flex min-h-[72px] w-full items-center justify-between gap-4 text-left sm:min-h-[80px] ${focusRing}`}
+        className={`flex min-h-[64px] w-full items-center justify-between gap-4 py-3.5 text-left ${focusRing}`}
       >
         <div className="min-w-0">
-          <h2
-            id={`${bodyId}-heading`}
-            className="text-[20px] font-medium leading-[26px] tracking-[-0.5px] text-[var(--af-ink-drawer)] sm:text-[24px] sm:leading-[30px] sm:tracking-[-0.6px]"
-          >
-            {title} ({items.length})
-          </h2>
-          <p className="mt-1 text-[13px] leading-[18px] text-[var(--af-ink-drawer-note)]">
+          <div className="flex items-center gap-2">
+            <h2
+              id={`${bodyId}-heading`}
+              className="text-[16px] font-medium leading-[22px] tracking-[-0.25px] text-[var(--af-ink-drawer)]"
+            >
+              {title}
+            </h2>
+            <span
+              aria-label={`(${items.length})`}
+              className="inline-flex items-center rounded-full bg-[var(--af-bg-track)] px-2 py-0.5 text-[12px] font-medium leading-[16px] tabular-nums text-[var(--af-ink-meta)]"
+            >
+              {items.length}
+            </span>
+          </div>
+          <p className="mt-[3px] text-[12px] leading-[17px] text-[var(--af-ink-drawer-note)]">
             {note}
           </p>
         </div>
 
         <svg
-          className={`size-6 shrink-0 text-[var(--af-ink-drawer)] transition-transform duration-200 ${open ? "rotate-90" : ""}`}
+          className={`size-[18px] shrink-0 text-[var(--af-ink-meta)] transition-transform duration-200 ${open ? "rotate-90" : ""}`}
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.6"
+          strokeWidth="1.75"
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
@@ -82,8 +90,8 @@ export function LaterTodayDrawer({
       </button>
 
       {open && (
-        <div id={bodyId} className="border-t border-[var(--af-border-subtle)] pb-4 pt-4">
-          <ul className="flex flex-col gap-3.5">
+        <div id={bodyId} className="border-t border-[var(--af-border-subtle)] pb-4 pt-3.5">
+          <ul className="flex flex-col gap-3">
             {items.map((item) => (
               <li key={item.key} className="flex items-center gap-2">
                 <button
@@ -92,14 +100,14 @@ export function LaterTodayDrawer({
                   className={`flex min-w-0 flex-1 items-baseline justify-between gap-4 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--af-bg-surface-hover)] ${focusRing}`}
                 >
                   <span className="min-w-0">
-                    <span className="block truncate text-[15px] font-medium leading-[21px] text-[var(--af-ink-primary)]">
+                    <span className="block truncate text-[14px] font-medium leading-[20px] text-[var(--af-ink-primary)]">
                       {item.title}
                     </span>
-                    <span className="block text-[12.5px] leading-[17px] text-[var(--af-ink-meta)]">
+                    <span className="block text-[12px] leading-[16px] text-[var(--af-ink-meta)]">
                       {item.author}
                     </span>
                   </span>
-                  <span className="shrink-0 whitespace-nowrap text-[13px] leading-[18px] text-[var(--af-ink-meta)]">
+                  <span className="shrink-0 whitespace-nowrap text-[12px] leading-[16px] text-[var(--af-ink-meta)]">
                     {item.reason}
                   </span>
                 </button>

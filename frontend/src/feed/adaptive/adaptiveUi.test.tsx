@@ -59,8 +59,9 @@ test("LaterTodayDrawer expands to reveal held cards and opens one on tap", async
     />,
   );
 
-  expect(host.textContent).toContain("Later today (2)");
-  expect(host.textContent).toContain("Only P0 urgent alerts break through quiet windows");
+  expect(host.textContent).toContain("Later today");
+  expect(host.querySelector("[aria-label='(2)']")?.textContent).toBe("2");
+  expect(host.textContent).toContain("Only P0 urgent alerts break through");
   expect(host.textContent).not.toContain("Evening wind-down");
 
   const trigger = host.querySelector<HTMLButtonElement>("button[aria-expanded='false']")!;
@@ -165,7 +166,8 @@ test("Seen earlier drawer expands and unmarks a previously seen card", async () 
   );
 
   expect(host.querySelector("[data-seen-earlier-drawer]")).toBeTruthy();
-  expect(host.textContent).toContain("Seen earlier (1)");
+  expect(host.textContent).toContain("Seen earlier");
+  expect(host.querySelector("[aria-label='(1)']")?.textContent).toBe("1");
   const trigger = host.querySelector<HTMLButtonElement>("button[aria-expanded='false']")!;
   await act(async () => { trigger.click(); });
   expect(host.textContent).toContain("v2.14 deploy summary");
