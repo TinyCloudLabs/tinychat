@@ -257,3 +257,105 @@ test("TuneFeedSheet assigns an existing Courier peer as Curator or opens Private
   expect(savedPolicy.curator?.mode).toBe("courier_peer");
   expect(savedPolicy.curator?.peerHandle).toBe("luo-ji");
 });
+
+test("TuneFeedSheet picks a manual view window and launches Preview feed", async () => {
+  const onPreviewFeed = mock(() => {});
+  const onOpenChange = mock(() => {});
+  const host = await mount(
+    <TuneFeedSheet
+      open
+      onOpenChange={onOpenChange}
+      policy={compileFeedPromptLocal("Morning meetings and evening wind-down")}
+      promptText="Morning meetings and evening wind-down"
+      nowMs={Date.parse("2026-12-06T08:00:00Z")}
+      onPreviewFeed={onPreviewFeed}
+      onApply={async () => {}}
+    />,
+  );
+
+  const eveningChip = host.querySelector<HTMLButtonElement>("[data-preview-window-chip='evening']")!;
+  expect(eveningChip).toBeTruthy();
+  await act(async () => { eveningChip.click(); });
+  expect(eveningChip.getAttribute("aria-pressed")).toBe("true");
+
+  const previewFeedBtn = host.querySelector<HTMLButtonElement>("[data-preview-feed-btn]")!;
+  await act(async () => { previewFeedBtn.click(); });
+
+  expect(onPreviewFeed).toHaveBeenCalledTimes(1);
+  const arg = (onPreviewFeed.mock.calls[0] as unknown[])[0] as { windowId: string; isDraft: boolean };
+  expect(arg.windowId).toBe("evening");
+  expect(arg.isDraft).toBe(false);
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+test("TuneFeedSheet shows copy-paste agent onboarding when no Courier agents are paired and supports role splitting", async () => {
+  const copiedTexts: string[] = [];
+  const emptyPeersApi: CourierPeersApi = {
+    async listPeers() { return { peers: [] }; },
+    async pairPeer() { throw new Error("unused"); },
+    async unpairPeer() {},
+  };
+  const emptyThreadsApi: CourierThreadsApi = {
+    async list() { return []; },
+    async read() { throw new Error("unused"); },
+    async remove() {},
+    async unpair() {},
+  };
+
+  const host = await mount(
+    <TuneFeedSheet
+      open
+      onOpenChange={() => {}}
+      policy={compileFeedPromptLocal("Morning meetings and Gene Keys")}
+      promptText="Morning meetings and Gene Keys"
+      courierPeersApi={emptyPeersApi}
+      courierThreadsApi={emptyThreadsApi}
+      onApply={async () => {}}
+    />,
+  );
+
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copiedTexts.push(text);
+      },
+    },
+  });
+
+  const courierTab = findButton(host, "Your Agent (Courier)")!;
+  await act(async () => { courierTab.click(); });
+  await act(async () => { await Promise.resolve(); });
+
+  // Empty peers auto-opens the copy-paste onboarding panel with both roles checked by default.
+  expect(host.querySelector("[data-agent-onboarding]")).toBeTruthy();
+  expect(host.textContent).toContain("No agents paired yet");
+
+  const tunerBox = host.querySelector<HTMLInputElement>("[data-role-checkbox='tuner']")!;
+  const curatorBox = host.querySelector<HTMLInputElement>("[data-role-checkbox='curator']")!;
+  expect(tunerBox.checked).toBe(true);
+  expect(curatorBox.checked).toBe(true);
+
+  const copyBtn = host.querySelector<HTMLButtonElement>("[data-copy-onboarding-btn]")!;
+  await act(async () => { copyBtn.click(); });
+  expect(copiedTexts[0]).toContain("Algorithm & Tuning + Daily Context Curation");
+  expect(copiedTexts[0]).toContain("https://agents.tinycloud.xyz/feed");
+
+  // Unchecking Daily context curation switches to split mode (algorithm agent + more private context agent).
+  await act(async () => { curatorBox.click(); });
+  expect(tunerBox.checked).toBe(true);
+  expect(curatorBox.checked).toBe(false);
+  expect(host.querySelector("[data-split-role-panel]")).toBeTruthy();
+
+  await act(async () => { copyBtn.click(); });
+  expect(copiedTexts[1]).toContain("Feed Tuner (Algorithm & Tuning only)");
+  expect(copiedTexts[1]).toContain("TinyCloud One's Private Agent");
+
+  // Switching the second role to Another Courier agent exposes separate onboarding targets.
+  const anotherCourierBtn = findButton(host, "Another Courier agent")!;
+  await act(async () => { anotherCourierBtn.click(); });
+  const curatorTargetBtn = findButton(host, "Context curation agent")!;
+  await act(async () => { curatorTargetBtn.click(); });
+  await act(async () => { copyBtn.click(); });
+  expect(copiedTexts[2]).toContain("Context Curator (Daily Context Curation only)");
+});

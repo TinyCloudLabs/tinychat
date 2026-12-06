@@ -461,11 +461,21 @@ export function diffPolicies(next: FeedPolicyV1, prev?: FeedPolicyV1 | null): st
     lines.push("Seen cards: stay in feed");
   }
   if (next.curator) {
-    lines.push(
+    const baseLine =
       next.curator.mode === "courier_peer" && next.curator.peerHandle
         ? `Curator: @${next.curator.peerHandle} via Courier (${next.curator.threadSubject || "Feed Tuning & Curation"})`
-        : "Curator: Private Agent (in-app tuning chat)",
-    );
+        : "Curator: Private Agent (in-app tuning chat)";
+    if (next.curator.roles?.length === 1) {
+      const primaryRoleLabel = next.curator.roles[0] === "tuner" ? "algorithm & tuning" : "daily context curation";
+      const otherRoleLabel = next.curator.roles[0] === "tuner" ? "daily context curation" : "algorithm & tuning";
+      const companionLabel =
+        next.curator.companion?.mode === "courier_peer" && next.curator.companion.peerHandle
+          ? `@${next.curator.companion.peerHandle} via Courier`
+          : "Private Agent";
+      lines.push(`${baseLine} — ${primaryRoleLabel}; ${otherRoleLabel}: ${companionLabel}`);
+    } else {
+      lines.push(baseLine);
+    }
   }
   if (next.recipes.length) {
     lines.push(`${next.recipes.length} curator ${next.recipes.length === 1 ? "recipe" : "recipes"} ready`);
