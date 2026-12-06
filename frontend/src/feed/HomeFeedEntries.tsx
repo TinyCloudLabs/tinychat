@@ -84,9 +84,29 @@ function SeenAfterUndo({ onSeen, children }: { onSeen: () => void; children: Rea
   return <>{children}</>;
 }
 
+// Entries are replaced, never edited in place, so a card's key is computed once per entry object: sorting, Set
+// lookups and the stream's derived lists call keyOf many times per render on every card.
+const entryKeys = new WeakMap<HomeFeedEntry, string>();
 function keyOf(entry: HomeFeedEntry): string {
+  const cached = entryKeys.get(entry);
+  if (cached !== undefined) return cached;
   const card = entry.state.card;
-  return JSON.stringify([entry.source.sourceId, card.cardId, card.revision, card.issuanceId]);
+  const key = JSON.stringify([entry.source.sourceId, card.cardId, card.revision, card.issuanceId]);
+  entryKeys.set(entry, key);
+  return key;
+}
+/**
+ * The newest revision of each lineage, by lineage key: one pass, so opening a post's page is a Map lookup instead of a
+ * scan of every card against every other card (O(n²)). Of equal newest revisions the first in `entries` order wins.
+ */
+export function newestByLineage(entries: readonly HomeFeedEntry[], lineageKey: (entry: HomeFeedEntry) => string): Map<string, HomeFeedEntry> {
+  const newest = new Map<string, HomeFeedEntry>();
+  for (const entry of entries) {
+    const lineage = lineageKey(entry);
+    const current = newest.get(lineage);
+    if (!current || entry.state.card.revision > current.state.card.revision) newest.set(lineage, entry);
+  }
+  return newest;
 }
 function isTypedPayload(entry: HomeFeedEntry): boolean {
   return entry.state.card.payload?.sitrep !== undefined || entry.state.card.payload?.sitrepThread !== undefined;
@@ -621,6 +641,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     let dirty = false;
     let loaded = false;
     let flushed = false;
+    // One held-answer flush at a time: an `online` event during a flush asks for one more after it, never a second
+    // flush beside it (two would read the same held entry and could send it twice).
+    let flushing = false;
+    let flushAgain = false;
     committed.current.clear();
     activeRef.current = null;
     setNetworkLoaded(false);
@@ -658,16 +682,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
           // The first load registered the agents: answers held when the page last closed go now.
           if (!flushed && source.flushHeldAnswers) {
             flushed = true;
-            void source.flushHeldAnswers().then((outcomes) => {
-              if (!alive || !outcomes.length) return;
-              const outcomeKey = (outcome: HeldAnswerOutcome) => JSON.stringify([outcome.sourceId, outcome.cardId]);
-              setHeldOutcomes(new Map(outcomes.filter((outcome) => outcome.outcome !== "disconnected").map((outcome) => [outcomeKey(outcome), outcome])));
-              setLostAnswers(new Map(outcomes.filter((outcome) => outcome.outcome === "disconnected").map((outcome) => [outcomeKey(outcome), outcome])));
-              // A replaced card's answer stays on screen with its refusal, as when a countdown is refused.
-              const replaced = outcomes.find((outcome) => outcome.answered)?.answered;
-              if (replaced) setActive(replaced);
-              void refresh();
-            }).catch(() => { /* Held answers stay held for the next launch. */ });
+            flushHeld();
           }
         } catch {
           if (alive) setError({ lead: `${NAV_LABEL_HOME} didn't load.`, text: "Check your connection, then try again." });
@@ -676,6 +691,31 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       } while (alive && dirty);
       running = false;
     };
+    function flushHeld(): void {
+      if (!alive || !source.flushHeldAnswers) return;
+      if (flushing) { flushAgain = true; return; }
+      flushing = true;
+      void source.flushHeldAnswers().then((outcomes) => {
+        if (!alive || !outcomes.length) return;
+        const outcomeKey = (outcome: HeldAnswerOutcome) => JSON.stringify([outcome.sourceId, outcome.cardId]);
+        const kept = outcomes.filter((outcome) => outcome.outcome !== "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
+        const lost = outcomes.filter((outcome) => outcome.outcome === "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
+        // A later flush (back online) adds to what this launch already showed; the first starts from empty maps.
+        if (kept.length) setHeldOutcomes((current) => new Map([...current, ...kept]));
+        if (lost.length) setLostAnswers((current) => new Map([...current, ...lost]));
+        // A replaced card's answer stays on screen with its refusal, as when a countdown is refused.
+        const replaced = outcomes.find((outcome) => outcome.answered)?.answered;
+        if (replaced) setActive(replaced);
+        void refresh();
+      }).catch(() => { /* Held answers stay held for the next flush (back online) or the next launch. */ }).finally(() => {
+        flushing = false;
+        if (flushAgain && alive) { flushAgain = false; flushHeld(); }
+      });
+    }
+    // Back online (Soren C6): answers held while offline go now, not only at the next launch. Only after a load has
+    // registered the agents (the "ready" flush above covers the first one).
+    const onOnline = () => { if (loaded) flushHeld(); };
+    window.addEventListener("online", onOnline);
     refreshRef.current = () => { void refresh(); };
     // The device's last copy of the feed shows at once; the network load below
     // replaces it, reading every agent the copy names beside the registry. The
@@ -687,7 +727,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     }).catch(() => {});
     const unsubscribe = source.subscribe(refreshRef.current);
     void refresh();
-    return () => { alive = false; unsubscribe(); refreshRef.current = () => {}; };
+    return () => { alive = false; unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; };
   }, [source]);
 
   /**
@@ -964,7 +1004,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // answered card has nothing left to work on: its successor is in Pending, so it keeps no place in the list.
   // An expired card promotes cleanly to any newer revision (updated or revived), and a live-expired open card stays
   // mounted until closed.
-  if (selected && !pendingKeys.has(keyOf(selected)) && !historyList.some((entry) => keyOf(entry) === keyOf(selected!)) && !rows.some((row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => keyOf(entry) === keyOf(selected!)))) {
+  const selectedRowKey = selected ? keyOf(selected) : null;
+  if (selected && selectedRowKey !== null && !pendingKeys.has(selectedRowKey) && !historyList.some((entry) => keyOf(entry) === selectedRowKey) && !rows.some((row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => keyOf(entry) === selectedRowKey))) {
     const current = selected;
     const successor = rows.findIndex((row) => row.kind === "card" && row.item.source.sourceId === current.source.sourceId && row.item.state.card.cardId === current.state.card.cardId);
     const next = successor >= 0 ? rows[successor] : undefined;
@@ -979,7 +1020,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     else if (expired(current) && !expiredOnly && (opened.has(lineageKey(current)) || waits.has(lineageKey(current)) || (viewMode === "expanded" && !labPageOf(current))) && !undoBar.hidden(lineageKey(current))) {
       rows.unshift({ kind: "card", item: current, expiredRetained: true });
     }
-    else if (!entries.some((entry) => keyOf(entry) === keyOf(current)) && !undoBar.hidden(lineageKey(current))) rows.unshift({ kind: "card", item: current, retained: true });
+    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows.unshift({ kind: "card", item: current, retained: true });
   }
   const selectedKey = selected ? keyOf(selected) : null;
   const selectedLineage = selected ? lineageKey(selected) : null;
@@ -1556,7 +1597,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     () => (snapshot?.entries ?? []).some((entry) => (repliesOf(entry)?.unread ?? 0) > 0),
     [snapshot, contextFor, revisionsOf],
   );
-  const pageEntry = pageKey ? all.find((entry) => lineageKey(entry) === pageKey && !all.some((other) => other !== entry && other.state.card.revision > entry.state.card.revision && lineageKey(other) === pageKey)) : undefined;
+  const newestOfLineage = useMemo(() => newestByLineage(all, lineageKey), [all, lineageKey]);
+  const pageEntry = pageKey ? newestOfLineage.get(pageKey) : undefined;
   const pageOpen = pageEntry && labPageOf(pageEntry);
   // Cards lifted over the stream (a wide screen): one at a time shows, the rest wait out an answer's countdown, mounted and hidden.
   const retainedKeys = new Set(rows.flatMap((row) => row.kind === "card" && row.retained ? [lineageKey(row.item)] : []));
