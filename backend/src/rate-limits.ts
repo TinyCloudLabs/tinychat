@@ -220,6 +220,11 @@ export const ASSEMBLYAI_STATUS_PATHS = ["/api/internal/assemblyai-status"] as co
 /** TC-916: the calendar auto-join connection counts (routes/calendar-autojoin-counts.ts) use the credential count's limits. */
 export const CALENDAR_AUTOJOIN_COUNTS_PATHS = ["/api/internal/calendar-autojoin-counts"] as const;
 
+/** Operator bots telemetry proxy (routes/bots-telemetry.ts): split hourly failure (5/h) and success (120/h) buckets. */
+export const BOTS_TELEMETRY_FAILURE_LIMIT = 5;
+export const BOTS_TELEMETRY_SUCCESS_LIMIT = 120;
+export const BOTS_TELEMETRY_PATHS = ["/api/internal/bots/telemetry"] as const;
+
 /** Liveness probes, matched exactly (`/health` or `/health/`). Exempt from every bucket: the
  *  handler only serializes in-memory state, and a drained bucket must never make monitors report
  *  the backend down. */
@@ -260,6 +265,7 @@ const PREFIX_BUCKETS: ReadonlyArray<readonly [readonly string[], Bucket]> = [
   [CREDENTIAL_COUNT_PATHS, "credentialCount"],
   [ASSEMBLYAI_STATUS_PATHS, "credentialCount"],
   [CALENDAR_AUTOJOIN_COUNTS_PATHS, "credentialCount"],
+  [BOTS_TELEMETRY_PATHS, "credentialCount"],
 ];
 
 function matchesMountPath(path: string, mount: string): boolean {
@@ -480,6 +486,11 @@ export function createCredentialCountLimiters(): CredentialCountLimiters {
 /** The AssemblyAI status probe's two buckets (see `ASSEMBLYAI_STATUS_SUCCESS_LIMIT`), fresh stores per call. */
 export function createAssemblyAiStatusLimiters(): CredentialCountLimiters {
   return createAdminProbeLimiters(ASSEMBLYAI_STATUS_FAILURE_LIMIT, ASSEMBLYAI_STATUS_SUCCESS_LIMIT, "assemblyai-status");
+}
+
+/** The bots telemetry proxy's two buckets (see `BOTS_TELEMETRY_SUCCESS_LIMIT`), fresh stores per call. */
+export function createBotsTelemetryLimiters(): CredentialCountLimiters {
+  return createAdminProbeLimiters(BOTS_TELEMETRY_FAILURE_LIMIT, BOTS_TELEMETRY_SUCCESS_LIMIT, "bots-telemetry");
 }
 
 function createAdminProbeLimiters(failureLimit: number, successLimit: number, key: string): CredentialCountLimiters {

@@ -3313,7 +3313,7 @@ describe("Settings → Stop recording after reaches VoiceNotes.start", () => {
 
   beforeEach(() => {
     previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    values = new Map();
+    values = new Map([["exo.voiceNotes.autoStop", "1"]]);
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => { values.set(key, value); },
@@ -3424,11 +3424,11 @@ describe("Stop recordings automatically reaches VoiceNotes.start (TC-2081)", () 
     expect(state).toMatchObject({ maxDurationMs: SAFETY_CAP, autoStop: false });
   });
 
-  test("the desktop layout defaults to on: Stop recording after, as before", async () => {
+  test("the desktop layout defaults to off: the silent 8-hour cap, and the recording is not an automatic-stop recording", async () => {
     widthIs(1280);
     const state = await recordOnce();
-    expect(requested).toEqual([HOUR]);
-    expect(state).toMatchObject({ maxDurationMs: HOUR, autoStop: true });
+    expect(requested).toEqual([SAFETY_CAP]);
+    expect(state).toMatchObject({ maxDurationMs: SAFETY_CAP, autoStop: false });
   });
 
   test("turning it on at the phone layout restores today's limit; turning it off on desktop gives the cap", async () => {
@@ -3443,6 +3443,7 @@ describe("Stop recordings automatically reaches VoiceNotes.start (TC-2081)", () 
 
   test("Keep going raises the running limit by one hour through the plugin and the state follows", async () => {
     widthIs(1280);
+    values.set("exo.voiceNotes.autoStop", "1");
     const { recorder, detach } = await attached();
     await recorder.record();
     expect(typeof recorder.extendLimit).toBe("function");

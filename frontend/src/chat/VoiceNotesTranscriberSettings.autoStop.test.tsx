@@ -1,9 +1,9 @@
-// Settings → Stop recordings automatically (TC-2081): a device-local choice whose default follows the layout.
+// Settings → Stop recordings automatically (TC-2081): a device-local choice, off by default across all layouts.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-import { AUTO_STOP_OFF_HINT_PHONE } from "@/capture/recorder/recorderCopy";
+import { AUTO_STOP_OFF_HINT } from "@/capture/recorder/recorderCopy";
 import { StaticRecorderProvider } from "@/capture/recorder/RecorderProvider";
 import { createFakeVoiceNotes } from "@/harness/fakeVoiceNotes";
 import { PlatformContext } from "@/lib/platform";
@@ -69,13 +69,13 @@ async function setWidth(width: number) {
   await act(async () => { window.dispatchEvent(new Event("resize")); });
 }
 
-test("on desktop it starts on, says how long, and shows the duration choice", async () => {
+test("on desktop it starts off with the run-until-you-stop hint and no duration choice", async () => {
   await setWidth(1280);
   await render();
   expect(host.querySelector('label[for="stop-recordings-automatically"]:not(:has(input))')?.textContent).toBe("Stop recordings automatically");
-  expect(box().checked).toBe(true);
-  expect(hint()).toBe("Recordings stop after 1 hour.");
-  expect(select()).not.toBeNull();
+  expect(box().checked).toBe(false);
+  expect(hint()).toBe(AUTO_STOP_OFF_HINT);
+  expect(select()).toBeNull();
   expect(readAutoStopChoice()).toBeNull();
 });
 
@@ -83,7 +83,7 @@ test("on a phone it starts off with the run-until-you-stop hint and no duration 
   await setWidth(390);
   await render();
   expect(box().checked).toBe(false);
-  expect(hint()).toBe(AUTO_STOP_OFF_HINT_PHONE);
+  expect(hint()).toBe(AUTO_STOP_OFF_HINT);
   expect(select()).toBeNull();
 });
 
@@ -103,16 +103,16 @@ test("turning it on at a phone, and off on desktop, is stored on this device and
   await act(async () => { box().click(); });
   expect(values.get("exo.voiceNotes.autoStop")).toBe("0");
   expect(readAutoStopChoice()).toBe(false);
-  expect(hint()).toBe(AUTO_STOP_OFF_HINT_PHONE);
+  expect(hint()).toBe(AUTO_STOP_OFF_HINT);
 });
 
-test("a stored choice beats the layout default, in both directions", async () => {
-  values.set("exo.voiceNotes.autoStop", "0");
+test("a stored choice beats the default, in both directions", async () => {
+  values.set("exo.voiceNotes.autoStop", "1");
   await setWidth(1280);
   await render();
-  expect(box().checked).toBe(false);
-  await act(async () => { setAutoStopPreference(true); });
+  expect(box().checked).toBe(true);
+  await act(async () => { setAutoStopPreference(false); });
   await setWidth(390);
   await act(async () => { await Promise.resolve(); });
-  expect(box().checked).toBe(true);
+  expect(box().checked).toBe(false);
 });

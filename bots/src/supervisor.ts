@@ -9,7 +9,8 @@ import { createAdmissionClient } from "./bot-admission";
 import { supervisorConfig } from "./config";
 import { OwnerManifests } from "./manifest";
 import { RunscHost } from "./sandbox";
-import { createApp } from "./server";
+import { createApp, MAX_QUEUED_BYTES } from "./server";
+import { readCgroupTelemetry, readDiskTelemetry, type SupervisorTelemetry } from "./telemetry";
 
 const DAY_MS = 24 * 60 * 60_000;
 const SWEEP_MS = 6 * 60 * 60_000;
@@ -32,6 +33,81 @@ const bots = new BotManager(
   cfg.maxRunning,
 );
 
+const startedAt = Date.now();
+const courierEnabled = process.env.BOTS_COURIER_ENABLED === "true";
+
+async function collectTelemetry(serverStats: { sseSlowReaderDrops: number; invalidErrors: number }): Promise<SupervisorTelemetry> {
+  const botStats = bots.telemetrySnapshot();
+  const hostStats = host.telemetrySnapshot();
+  const gateway = await host.fetchGatewayTelemetry();
+  return {
+    collectedAt: new Date().toISOString(),
+    environment: "private",
+    uptimeSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+    model: cfg.model,
+    featureFlags: {
+      historyEnabled: cfg.history !== undefined,
+      courierEnabled,
+      admissionEnabled: cfg.admissionControlKey !== undefined,
+      legacyOwnerHeaderAccepted: cfg.acceptLegacyOwnerHeader,
+      allowlistMode: cfg.accounts === "*" ? "wildcard" : "allowlist",
+      allowlistCount: cfg.accounts === "*" ? null : cfg.accounts.size,
+    },
+    capacity: {
+      ...botStats.capacity,
+      leftoverPinned: hostStats.leftoverPinned,
+      copierLeftover: hostStats.copierLeftover,
+      activeStateCopies: hostStats.activeStateCopies,
+    },
+    cgroup: readCgroupTelemetry("/sys/fs/cgroup/bots"),
+    disk: {
+      data: readDiskTelemetry(cfg.dataRoot),
+      run: readDiskTelemetry(cfg.runRoot),
+      egress: readDiskTelemetry(cfg.egressRoot),
+    },
+    limits: {
+      memoryMb: cfg.limits.memoryMb,
+      cpus: cfg.limits.cpus,
+      pids: cfg.limits.pids,
+      overlayMb: cfg.limits.overlayMb,
+      tmpMb: cfg.limits.tmpMb,
+      stateMb: cfg.limits.stateMb,
+      perBotMb: cfg.limits.memoryMb + cfg.limits.stateMb,
+      totalMemoryMb: cfg.totalMemoryMb,
+      totalPids: cfg.totalPids,
+      maxRunning: cfg.maxRunning,
+      maxBotsPerOwner: cfg.maxBotsPerOwner,
+      idleMs: cfg.idleMs,
+      turnTimeoutMs: cfg.turnTimeoutMs,
+      stateCopyTimeoutMs: cfg.stateCopyTimeoutMs,
+      maxTurnBytes: cfg.maxTurnBytes,
+      maxQueuedBytes: MAX_QUEUED_BYTES,
+      retentionDays: cfg.retentionDays,
+    },
+    counters: {
+      errors: {
+        ...botStats.counters.errors,
+        invalid: botStats.counters.errors.invalid + serverStats.invalidErrors,
+      },
+      startFailed: botStats.counters.startFailed,
+      stopFailed: botStats.counters.stopFailed,
+      snapshotFailed: hostStats.snapshotFailed,
+      snapshotSkipped: hostStats.snapshotSkipped,
+      teardownUnconfirmed: hostStats.teardownUnconfirmed,
+      stateDeleteSkipped: botStats.counters.stateDeleteSkipped,
+      historyFull: botStats.counters.historyFull,
+      turnTooLong: botStats.counters.turnTooLong,
+      sseSlowReaderDrops: serverStats.sseSlowReaderDrops,
+    },
+    latencies: {
+      coldStartMs: botStats.latencies.coldStartMs,
+      turnMs: botStats.latencies.turnMs,
+      stateCopyMs: hostStats.stateCopyMs,
+    },
+    gateway,
+  };
+}
+
 Bun.serve({
   port: cfg.port,
   // Cold starts can take a while before the first byte of a list response.
@@ -41,7 +117,8 @@ Bun.serve({
     secret: cfg.serviceSecret, accounts: cfg.accounts, environment: "private", acceptLegacyOwnerHeader: cfg.acceptLegacyOwnerHeader,
     bots, manifest: new OwnerManifests(manifestRoot, cfg.maxBotsPerOwner),
     admit: cfg.admissionControlKey ? createAdmissionClient(cfg.egressRoot, cfg.admissionControlKey) : undefined,
-    courierControlSocket: process.env.BOTS_COURIER_ENABLED === "true" ? join(cfg.egressRoot, "control.sock") : undefined,
+    courierControlSocket: courierEnabled ? join(cfg.egressRoot, "control.sock") : undefined,
+    telemetry: collectTelemetry,
   }),
 });
 console.log(
