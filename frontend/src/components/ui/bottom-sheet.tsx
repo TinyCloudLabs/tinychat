@@ -16,6 +16,8 @@ export interface BottomSheetProps {
   onOpenChange: (open: boolean) => void;
   /** False while busy: no drag, scrim or Escape closes it, and there is no close button. */
   dismissible?: boolean;
+  /** False when hosting a native child overlay so Vaul skips slide transform and drag movement. */
+  draggable?: boolean;
   /** Yield modal focus/aria isolation while a caller-owned external dialog is active. */
   modal?: boolean;
   onOpenAutoFocus?: (event: Event) => void;
@@ -42,6 +44,7 @@ export function BottomSheet({
   open,
   onOpenChange,
   dismissible = true,
+  draggable = true,
   modal = true,
   onOpenAutoFocus,
   onCloseAutoFocus,
@@ -72,7 +75,7 @@ export function BottomSheet({
           className,
         )}
       >
-        <div aria-hidden className="mx-auto mt-2 h-1.5 w-9 shrink-0 rounded-full bg-muted-foreground/40" />
+        {draggable && <div aria-hidden className="mx-auto mt-2 h-1.5 w-9 shrink-0 rounded-full bg-muted-foreground/40" />}
         {bare ? (
           <Drawer.Title className="sr-only">{title}</Drawer.Title>
         ) : (
@@ -101,6 +104,7 @@ export function BottomSheet({
       open={open}
       onOpenChange={onOpenChange}
       dismissible={dismissible}
+      handleOnly={!draggable}
       modal={modal}
       shouldScaleBackground={false}
       repositionInputs

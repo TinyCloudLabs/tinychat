@@ -181,16 +181,33 @@ export function isPrivateOrReservedIp(rawIp: string): boolean {
   if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0 && (h5 === 0xffff || h5 === 0)) {
     return isPrivateIpv4Int(trailingV4);
   }
-  // 64:ff9b::/96 (NAT64 well-known) and 64:ff9b:1::/48 (NAT64 local-use)
-  if (h0 === 0x0064 && h1 === 0xff9b && ((h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) || h2 === 0x0001)) {
+  // ::ffff:0:0:0/96 (SIIT IPv4-translated addresses)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+    return true;
+  }
+  // 64:ff9b:1::/48 (NAT64 local-use)
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) {
+    return true;
+  }
+  // 64:ff9b::/96 (NAT64 well-known)
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
     return isPrivateIpv4Int(trailingV4);
   }
   // 100::/64 (discard-only)
   if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true;
-  // 2001::/32 (Teredo tunneling) & 2001:db8::/32 (documentation)
-  if (h0 === 0x2001 && (h1 === 0x0000 || h1 === 0x0db8)) return true;
+  // 2001::/32 (Teredo), 2001:db8::/32 (documentation), and ORCHID (2001:10::/28, 2001:20::/28)
+  if (
+    h0 === 0x2001 &&
+    (h1 === 0x0000 || h1 === 0x0db8 || (h1 & 0xfff0) === 0x0010 || (h1 & 0xfff0) === 0x0020)
+  ) {
+    return true;
+  }
   // 2002::/16 (deprecated 6to4 tunneling)
   if (h0 === 0x2002) return true;
+  // 3fff::/20 (RFC 9637 documentation prefix)
+  if (h0 === 0x3fff && (h1 & 0xf000) === 0) return true;
+  // 5f00::/16 (SRv6 SIDs)
+  if (h0 === 0x5f00) return true;
   // fc00::/7 (Unique Local Address, includes AWS IPv6 IMDS fd00:ec2::254)
   if ((h0 & 0xfe00) === 0xfc00) return true;
   // fe80::/10 (Link-local) and fec0::/10 (deprecated site-local)
@@ -267,15 +284,27 @@ function pinnedHttpsRequest(opts: {
   maxBytes: number;
 }): Promise<TransportResponse> {
   const pinnedLookup: LookupFunction = (_hostname, options, callback) => {
-    if (options.all) {
+    if (typeof options === "object" && options !== null && options.all) {
       callback(null, [{ address: opts.pinned.address, family: opts.pinned.family }]);
     } else {
       callback(null, opts.pinned.address, opts.pinned.family);
     }
   };
 
-  const cleanHost = opts.url.hostname.replace(/^\[|\]$/g, "");
+  const cleanHost = opts.url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishResolve = (value: TransportResponse) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
     const req = httpsRequest(
       {
         protocol: opts.url.protocol,
@@ -283,6 +312,7 @@ function pinnedHttpsRequest(opts: {
         port: 443,
         path: `${opts.url.pathname}${opts.url.search}`,
         method: "GET",
+        agent: false,
         ...(isIP(cleanHost) === 0 ? { servername: cleanHost } : {}),
         rejectUnauthorized: true,
         headers: {
@@ -291,6 +321,7 @@ function pinnedHttpsRequest(opts: {
           "Accept-Encoding": "identity",
           "Accept-Language": "en-US,en;q=0.9",
           "Cache-Control": "no-store",
+          Connection: "close",
         },
         // Connect ONLY to the pre-validated IP address (defeats DNS rebinding).
         lookup: pinnedLookup,
@@ -302,7 +333,7 @@ function pinnedHttpsRequest(opts: {
         if (Number.isFinite(declaredLen) && declaredLen > opts.maxBytes) {
           res.destroy();
           req.destroy();
-          reject(new LinkPreviewError(413, "payload_too_large", "Page exceeds preview size limit."));
+          finishReject(new LinkPreviewError(413, "payload_too_large", "Page exceeds preview size limit."));
           return;
         }
 
@@ -310,30 +341,33 @@ function pinnedHttpsRequest(opts: {
         let totalBytes = 0;
 
         res.on("data", (chunk: Buffer) => {
+          if (settled) return;
           totalBytes += chunk.byteLength;
           if (totalBytes > opts.maxBytes) {
             res.destroy();
             req.destroy();
-            reject(new LinkPreviewError(413, "payload_too_large", "Page exceeds preview size limit."));
+            finishReject(new LinkPreviewError(413, "payload_too_large", "Page exceeds preview size limit."));
             return;
           }
           chunks.push(chunk);
         });
 
         res.on("end", () => {
-          resolve({
+          finishResolve({
             statusCode,
             headers: res.headers as Record<string, string | string[] | undefined>,
             body: Buffer.concat(chunks),
           });
         });
 
-        res.on("error", (err) => reject(err));
+        res.on("error", (err) => finishReject(err));
       },
     );
 
     const onAbort = () => {
-      req.destroy(new LinkPreviewError(504, "upstream_timeout", "Preview request timed out."));
+      const err = new LinkPreviewError(504, "upstream_timeout", "Preview request timed out.");
+      req.destroy(err);
+      finishReject(err);
     };
     if (opts.signal.aborted) {
       onAbort();
@@ -343,7 +377,7 @@ function pinnedHttpsRequest(opts: {
 
     req.on("error", (err) => {
       opts.signal.removeEventListener("abort", onAbort);
-      reject(err);
+      finishReject(err);
     });
     req.on("close", () => {
       opts.signal.removeEventListener("abort", onAbort);
@@ -374,6 +408,34 @@ function decodeHtmlBody(body: Buffer, contentTypeHeader: string): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(body);
 }
 
+async function lookupHostWithAbort(
+  lookupHost: (hostname: string) => Promise<DnsAddress[]>,
+  hostname: string,
+  signal: AbortSignal,
+): Promise<DnsAddress[]> {
+  if (signal.aborted) {
+    throw new LinkPreviewError(504, "upstream_timeout", "Preview request timed out.");
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      reject(new LinkPreviewError(504, "upstream_timeout", "Preview request timed out."));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([
+      lookupHost(hostname).catch((err: unknown) => {
+        if (err instanceof LinkPreviewError) throw err;
+        throw new LinkPreviewError(502, "dns_failed", "Could not resolve target hostname.");
+      }),
+      abortPromise,
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /**
  * Fetch and extract a sanitized readable preview for a public HTTPS URL.
  * Performs strict SSRF checks, pins resolved non-private DNS IPs, re-validates
@@ -381,23 +443,18 @@ function decodeHtmlBody(body: Buffer, contentTypeHeader: string): string {
  */
 export async function fetchLinkPreview(
   rawUrl: string,
-  deps: LinkPreviewDeps = {},
+  deps: LinkPreviewDeps & { timeoutMs?: number } = {},
 ): Promise<LinkPreviewResponse> {
   const lookupHost = deps.lookupHost ?? defaultLookupHost;
   const requestPage = deps.requestPage ?? pinnedHttpsRequest;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LINK_PREVIEW_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? LINK_PREVIEW_TIMEOUT_MS);
 
   try {
     let currentUrl = validatePublicTargetUrl(rawUrl);
 
     for (let hop = 0; hop <= LINK_PREVIEW_MAX_REDIRECTS; hop++) {
-      let addresses: DnsAddress[];
-      try {
-        addresses = await lookupHost(currentUrl.hostname);
-      } catch {
-        throw new LinkPreviewError(502, "dns_failed", "Could not resolve target hostname.");
-      }
+      const addresses = await lookupHostWithAbort(lookupHost, currentUrl.hostname, controller.signal);
       if (!addresses.length || addresses.some((entry) => isPrivateOrReservedIp(entry.address))) {
         throw new LinkPreviewError(422, "blocked_host", "Resolved target IP is private or reserved.");
       }

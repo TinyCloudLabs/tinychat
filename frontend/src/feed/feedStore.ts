@@ -833,6 +833,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     snooze: (entry, until) => appendView(entry, "snoozed", until),
     async setDefaultSelector(selector) { assertAccount(); await setSetting(tcw, HOME_FEED_DEFAULT_KEY, selector); },
     reconnect,
+    readBody: (key, signal) => import("./readFeedBody").then((m) => m.readFeedBody(tcw, space, key, signal)),
     subscribe(listener) {
       listeners.add(listener);
       if (listeners.size === 1) {

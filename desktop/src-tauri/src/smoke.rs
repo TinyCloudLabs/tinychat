@@ -70,7 +70,7 @@ async fn collect(app: &tauri::AppHandle) -> SmokeReport {
 pub const SMOKE_CAPABILITY: &str = r#"{
   "identifier": "debug-smoke",
   "description": "Debug builds only: the exo_desktop_smoke diagnostic command.",
-  "windows": ["main"],
+  "webviews": ["main"],
   "permissions": ["allow-exo-desktop-smoke"]
 }"#;
 

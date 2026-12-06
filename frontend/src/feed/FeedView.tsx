@@ -5,7 +5,6 @@ import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
 import { HomeFeedEntries } from "./HomeFeedEntries";
-import { RegistryStatusBanner } from "./RegistryStatusBanner";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
@@ -21,6 +20,7 @@ import { FeedLink, LinkSheetHost } from "./FeedLink";
 // Home's ask box, Main's chat and its question cards are a chunk of their own, out of the entry chunk (TC-2882). The box
 // shows nothing until the bots service has answered anyway, so loading it after boot shows nothing later than before.
 const HomeAskBox = lazy(() => import("@/bots/HomeAskBox").then((m) => ({ default: m.HomeAskBox })));
+const RegistryStatusBanner = lazy(() => import("./RegistryStatusBanner").then((m) => ({ default: m.RegistryStatusBanner })));
 
 /** How often a change in the Feed may re-run the card.md check (cardMd.ts syncCardMd); an open always runs it. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
@@ -375,6 +375,6 @@ export function FeedView({ tcw, backendUrl, sessionStore, onReconnect, calendar 
     return source.subscribe(sync);
   }, [tcw, source]);
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} ask={<Suspense fallback={null}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<RegistryStatusBanner tcw={tcw} /></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} ask={<Suspense fallback={null}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

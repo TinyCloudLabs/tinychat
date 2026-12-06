@@ -231,6 +231,16 @@ describe("fetchLinkPreview SSRF, redirects, pinning, and sanitization", () => {
     expect(res.html).toContain("<h1>GitHub Issue</h1>");
     expect(MAX_HTML_INPUT_BYTES).toBe(1_048_576);
   });
+
+  test("blocks SIIT ::ffff:0:0:0/96, NAT64 local-use 64:ff9b:1::/48, 3fff::/20, 5f00::/16 and aborts slow DNS lookups", async () => {
+    for (const addr of ["::ffff:0:127.0.0.1", "64:ff9b:1::8.8.8.8", "3fff::1", "5f00::1"]) {
+      expect(isPrivateOrReservedIp(addr)).toBe(true);
+    }
+    const neverResolves: LinkPreviewDeps["lookupHost"] = () => new Promise(() => {});
+    await expect(
+      fetchLinkPreview("https://example.com/slow-dns", { lookupHost: neverResolves, timeoutMs: 25 }),
+    ).rejects.toMatchObject({ statusCode: 504, code: "upstream_timeout" });
+  });
 });
 
 describe("POST /api/link-preview route", () => {

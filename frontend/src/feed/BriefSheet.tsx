@@ -11,15 +11,16 @@ import { useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { XIcon } from "lucide-react";
 import { buildSanitizedSrcdoc } from "@tinyboilerplate/core/html-sanitizer";
-import { briefPage, MAX_BRIEF_HTML, MAX_MARKDOWN, type Brief } from "./brief";
+import { briefPage, isSafeKvKey, MAX_BRIEF_HTML, MAX_MARKDOWN, type Brief } from "./brief";
 import { BriefMarkdown } from "./BriefMarkdown";
 import { FeedLink } from "./FeedLink";
 
 // A brief page is read only this far, and only for this long; the rest is cancelled unread (Bobbie's review, #680).
 const MAX_PAGE_BYTES = 1_000_000;
 const PAGE_DEADLINE_MS = 10_000;
+const UTF8_ENCODER = new TextEncoder();
 
-async function readBriefPage(href: string, signal: AbortSignal, allowHtml = false): Promise<string> {
+async function readBriefPage(href: string, signal: AbortSignal): Promise<string> {
   const deadline = new AbortController();
   const stop = () => deadline.abort();
   const timer = setTimeout(stop, PAGE_DEADLINE_MS);
@@ -29,7 +30,7 @@ async function readBriefPage(href: string, signal: AbortSignal, allowHtml = fals
     const response = await fetch(href, { cache: "no-cache", redirect: "error", signal: deadline.signal });
     const contentType = response.headers.get("content-type") ?? "";
     // A missing file on a single-page host comes back as the app's own index.html, with a 200.
-    if (!response.ok || (!allowHtml && contentType.includes("text/html")) || !response.body) {
+    if (!response.ok || contentType.includes("text/html") || !response.body) {
       throw new Error("Brief unavailable");
     }
     const reader = response.body.getReader();
@@ -46,8 +47,7 @@ async function readBriefPage(href: string, signal: AbortSignal, allowHtml = fals
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
     const text = new TextDecoder().decode(bytes);
-    const maxLen = allowHtml ? MAX_BRIEF_HTML : MAX_MARKDOWN;
-    if (text.length > maxLen) throw new Error("Brief too long");
+    if (text.length > MAX_MARKDOWN) throw new Error("Brief too long");
     return text;
   } finally {
     clearTimeout(timer);
@@ -60,18 +60,33 @@ function resolveRawHtml(
   signal: AbortSignal,
   readBody?: (key: string, signal: AbortSignal) => Promise<string>,
 ): Promise<string> {
-  if (readBody && !key.startsWith("http:") && !key.startsWith("https:") && !key.startsWith("/")) {
-    return readBody(key, signal);
+  if (!readBody || !isSafeKvKey(key)) {
+    return Promise.reject(new Error("Brief unavailable"));
   }
-  return readBriefPage(key, signal, true);
+  return readBody(key, signal);
 }
 
-function Unavailable({ href }: { href?: string }) {
+function currentTheme(): "light" | "dark" {
+  return typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light";
+}
+
+function Unavailable({ href, message, onRetry }: { href?: string; message?: string; onRetry?: () => void }) {
   return <div className="space-y-3 text-callout text-muted-foreground">
-    <p>This brief couldn’t be opened.</p>
+    <p>{message ?? "This brief couldn’t be opened."}</p>
     {/* The one way out of the app: only when the page itself could not be read here. A brief page is on this app's
         own origin, so FeedLink leaves it a new-tab link. */}
-    {href && <FeedLink href={href} className="inline-flex min-h-11 items-center rounded-lg border border-border px-3 text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-10">Open it in a new tab</FeedLink>}
+    <div className="flex flex-wrap items-center gap-2">
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex min-h-11 items-center rounded-lg border border-border px-3 text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-10"
+        >
+          Try again
+        </button>
+      )}
+      {href && <FeedLink href={href} className="inline-flex min-h-11 items-center rounded-lg border border-border px-3 text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-10">Open it in a new tab</FeedLink>}
+    </div>
   </div>;
 }
 
@@ -80,41 +95,64 @@ function BriefHtmlReader({
   rawHtml,
   htmlKey,
   readBody,
+  open,
 }: {
   title: string;
   rawHtml?: string;
   htmlKey?: string;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
+  open: boolean;
 }) {
-  const [loaded, setLoaded] = useState<{ key: string; html?: string }>();
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [loaded, setLoaded] = useState<{ key: string; nonce: number; html?: string; tooLarge?: boolean }>();
 
   useEffect(() => {
+    if (!open) {
+      setLoaded(undefined);
+      return;
+    }
     if (rawHtml !== undefined || !htmlKey) return;
     const stop = new AbortController();
     resolveRawHtml(htmlKey, stop.signal, readBody)
       .then((html) => {
-        if (!stop.signal.aborted) setLoaded({ key: htmlKey, html });
+        if (!stop.signal.aborted) {
+          const tooLarge = UTF8_ENCODER.encode(html).length > MAX_BRIEF_HTML;
+          setLoaded({ key: htmlKey, nonce: retryNonce, ...(tooLarge ? { tooLarge: true } : { html }) });
+        }
       })
-      .catch(() => {
-        if (!stop.signal.aborted) setLoaded({ key: htmlKey });
+      .catch((err: unknown) => {
+        if (!stop.signal.aborted) {
+          const tooLarge = err instanceof Error && err.name === "FeedBodyTooLargeError";
+          setLoaded({ key: htmlKey, nonce: retryNonce, tooLarge });
+        }
       });
     return () => stop.abort();
-  }, [rawHtml, htmlKey, readBody]);
+  }, [open, rawHtml, htmlKey, readBody, retryNonce]);
 
-  const effectiveHtml = rawHtml !== undefined ? rawHtml : htmlKey && loaded?.key === htmlKey ? loaded.html : undefined;
+  const inlineTooLarge = rawHtml !== undefined && UTF8_ENCODER.encode(rawHtml).length > MAX_BRIEF_HTML;
+  const currentLoaded = htmlKey && loaded?.key === htmlKey && loaded.nonce === retryNonce ? loaded : undefined;
+  const effectiveHtml = rawHtml !== undefined ? (inlineTooLarge ? undefined : rawHtml) : currentLoaded?.html;
   const srcDoc = useMemo(
     () =>
       effectiveHtml !== undefined
-        ? buildSanitizedSrcdoc(effectiveHtml, { allowStyleTags: true, allowInlineStyle: true, title })
+        ? buildSanitizedSrcdoc(effectiveHtml, { allowStyleTags: true, allowInlineStyle: true, title, theme: currentTheme() })
         : undefined,
     [effectiveHtml, title],
   );
 
-  if (rawHtml === undefined && htmlKey && loaded?.key !== htmlKey) {
+  if (rawHtml === undefined && htmlKey && !currentLoaded) {
     return <p role="status" className="p-4 text-callout text-muted-foreground sm:px-6">Loading the brief…</p>;
   }
   if (!srcDoc) {
-    return <div className="px-4 py-4 sm:px-8 sm:py-6"><Unavailable /></div>;
+    const tooLarge = inlineTooLarge || Boolean(currentLoaded?.tooLarge);
+    return (
+      <div className="px-4 py-4 sm:px-8 sm:py-6">
+        <Unavailable
+          message={tooLarge ? "This brief is too large to preview here." : undefined}
+          onRetry={rawHtml === undefined && htmlKey && !tooLarge && readBody ? () => setRetryNonce((n) => n + 1) : undefined}
+        />
+      </div>
+    );
   }
 
   return (
@@ -125,7 +163,8 @@ function BriefHtmlReader({
         title={title}
         sandbox="allow-popups allow-popups-to-escape-sandbox"
         referrerPolicy="no-referrer"
-        className="min-h-0 w-full flex-1 rounded-lg border border-border bg-white"
+        allow=""
+        className="min-h-0 w-full flex-1 rounded-lg border border-border bg-card"
       />
     </div>
   );
@@ -189,7 +228,7 @@ export function BriefSheet({ brief, readBody, open, onOpenChange }: {
           </Dialog.Close>
         </div>
         {hasSanitizedHtml
-          ? <BriefHtmlReader title={brief.title} rawHtml={brief.html} htmlKey={brief.htmlKey} readBody={readBody} />
+          ? <BriefHtmlReader title={brief.title} rawHtml={brief.html} htmlKey={brief.htmlKey} readBody={readBody} open={open} />
           : frame
           ? <div className="flex min-h-0 flex-1 flex-col p-2 sm:p-3">
             {/* No scripts, forms or access to the app; its links may open new tabs. White behind it, as a page

@@ -1,4 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::OnceLock;
+use tauri::async_runtime::Mutex;
 use tauri::webview::NewWindowResponse;
 use tauri::{
     AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Runtime,
@@ -70,17 +72,31 @@ fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0 && (h5 == 0xffff || h5 == 0) {
         return is_private_ipv4(trailing_v4); // IPv4-mapped / IPv4-compatible
     }
-    if h0 == 0x0064 && h1 == 0xff9b && ((h2 == 0 && h3 == 0 && h4 == 0 && h5 == 0) || h2 == 0x0001) {
-        return is_private_ipv4(trailing_v4); // NAT64
+    if h0 == 0 && h1 == 0 && h2 == 0 && h3 == 0 && h4 == 0xffff && h5 == 0 {
+        return true; // ::ffff:0:0:0/96 (SIIT IPv4-translated)
+    }
+    if h0 == 0x0064 && h1 == 0xff9b && h2 == 0x0001 {
+        return true; // 64:ff9b:1::/48 (NAT64 local-use)
+    }
+    if h0 == 0x0064 && h1 == 0xff9b && h2 == 0 && h3 == 0 && h4 == 0 && h5 == 0 {
+        return is_private_ipv4(trailing_v4); // 64:ff9b::/96 (NAT64 well-known)
     }
     if h0 == 0x0100 && h1 == 0 && h2 == 0 && h3 == 0 {
         return true; // discard prefix
     }
-    if h0 == 0x2001 && (h1 == 0 || h1 == 0x0db8) {
-        return true; // Teredo & documentation
+    if h0 == 0x2001
+        && (h1 == 0 || h1 == 0x0db8 || (h1 & 0xfff0) == 0x0010 || (h1 & 0xfff0) == 0x0020)
+    {
+        return true; // Teredo, documentation, ORCHID
     }
     if h0 == 0x2002 {
         return true; // 6to4
+    }
+    if h0 == 0x3fff && (h1 & 0xf000) == 0 {
+        return true; // 3fff::/20 (RFC 9637 documentation)
+    }
+    if h0 == 0x5f00 {
+        return true; // 5f00::/16 (SRv6)
     }
     if (h0 & 0xfe00) == 0xfc00 || (h0 & 0xffc0) == 0xfe80 || (h0 & 0xffc0) == 0xfec0 || (h0 & 0xff00) == 0xff00 {
         return true; // ULA (includes AWS IPv6 IMDS fd00:ec2::254), link-local, site-local, multicast
@@ -164,6 +180,38 @@ pub fn validate_bounds(x: f64, y: f64, width: f64, height: f64) -> Result<(f64, 
     Ok((x, y, width, height))
 }
 
+/// Pure navigation policy for `on_navigation` (which fires for both main frames and `<iframe>` subframes
+/// in wry 0.55.1). Performs ZERO IPC emits or external launches so subframes cannot spoof the header URL
+/// or auto-open the system browser; inert `about:srcdoc` / `blob:` subframes remain functional.
+pub fn allow_child_navigation(target_url: &url::Url) -> bool {
+    let as_str = target_url.as_str();
+    if as_str == "about:blank" || as_str == "about:srcdoc" {
+        return true;
+    }
+    if target_url.scheme() == "blob" {
+        let rest = as_str.strip_prefix("blob:").unwrap_or("");
+        return url::Url::parse(rest)
+            .map(|inner| validate_non_private_https(&inner).is_ok())
+            .unwrap_or(false);
+    }
+    if validate_non_private_https(target_url).is_err() {
+        return false;
+    }
+    !target_url.host_str().is_some_and(is_passkey_host)
+}
+
+/// Main-frame page load filter (`on_page_load` fires exclusively for top-level navigation in wry 0.55.1).
+pub fn allow_main_frame_page_load(target_url: &url::Url) -> bool {
+    validate_non_private_https(target_url).is_ok()
+        && !target_url.host_str().is_some_and(is_passkey_host)
+}
+
+static LIFECYCLE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lifecycle_lock() -> &'static Mutex<()> {
+    LIFECYCLE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
 pub fn close_in_app_webview<R: Runtime>(app: &AppHandle<R>) {
     if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
         let _ = webview.close();
@@ -179,63 +227,49 @@ pub async fn in_app_webview_open<R: Runtime>(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
     let parsed = validate_in_app_url(&url)?;
     let (x, y, width, height) = validate_bounds(x, y, width, height)?;
 
-    if let Some(existing) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
-        existing
-            .set_position(LogicalPosition::new(x, y))
-            .map_err(|e| e.to_string())?;
-        existing
-            .set_size(LogicalSize::new(width, height))
-            .map_err(|e| e.to_string())?;
-        existing.navigate(parsed).map_err(|e| e.to_string())?;
-        existing.show().map_err(|e| e.to_string())?;
-        return Ok(());
-    }
+    // Always close and recreate so each opened URL gets a fresh ephemeral `.incognito(true)` store.
+    close_in_app_webview(&app);
 
     let main_window = app
         .get_window("main")
         .ok_or_else(|| "Main window unavailable.".to_owned())?;
 
-    let app_nav = app.clone();
+    let app_load = app.clone();
     let app_popup = app.clone();
 
     // Ephemeral incognito WebView with zero Tauri IPC capabilities (capabilities scope to
     // `"webviews": ["main"]` only) and downloads/new-windows restricted.
     let builder = WebviewBuilder::new(IN_APP_WEBVIEW_LABEL, WebviewUrl::External(parsed))
         .incognito(true)
-        .on_navigation(move |target_url| {
-            let as_str = target_url.as_str();
-            if as_str == "about:blank" {
-                return true;
-            }
-            if validate_non_private_https(target_url).is_err() {
-                return false;
-            }
-            if target_url.host_str().is_some_and(is_passkey_host) {
-                let _ = app_nav.opener().open_url(as_str, None::<&str>);
-                let _ = app_nav.emit_to(
+        .on_navigation(|target_url| allow_child_navigation(target_url))
+        .on_page_load(move |_webview, payload| {
+            let url = payload.url();
+            if allow_main_frame_page_load(url) {
+                let _ = app_load.emit_to(
                     EventTarget::Webview {
                         label: "main".to_owned(),
                     },
-                    "exo://in-app-webview-opened-external",
-                    as_str,
+                    "exo://in-app-webview-navigated",
+                    url.as_str(),
                 );
-                return false;
             }
-            let _ = app_nav.emit_to(
-                EventTarget::Webview {
-                    label: "main".to_owned(),
-                },
-                "exo://in-app-webview-navigated",
-                as_str,
-            );
-            true
         })
         .on_new_window(move |target_url, _features| {
             if validate_non_private_https(&target_url).is_ok() {
                 let _ = app_popup.opener().open_url(target_url.as_str(), None::<&str>);
+                if target_url.host_str().is_some_and(is_passkey_host) {
+                    let _ = app_popup.emit_to(
+                        EventTarget::Webview {
+                            label: "main".to_owned(),
+                        },
+                        "exo://in-app-webview-opened-external",
+                        target_url.as_str(),
+                    );
+                }
             }
             NewWindowResponse::Deny
         })
@@ -260,6 +294,7 @@ pub async fn in_app_webview_resize<R: Runtime>(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
     let (x, y, width, height) = validate_bounds(x, y, width, height)?;
     if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
         webview
@@ -277,6 +312,7 @@ pub async fn in_app_webview_set_visible<R: Runtime>(
     app: AppHandle<R>,
     visible: bool,
 ) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
     if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
         if visible {
             webview.show().map_err(|e| e.to_string())?;
@@ -289,6 +325,7 @@ pub async fn in_app_webview_set_visible<R: Runtime>(
 
 #[tauri::command]
 pub async fn in_app_webview_close<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
     close_in_app_webview(&app);
     Ok(())
 }
@@ -322,6 +359,11 @@ mod tests {
             "https://[::1]/",
             "https://[fd00:ec2::254]/",
             "https://[::ffff:127.0.0.1]/",
+            "https://[::ffff:0:127.0.0.1]/",
+            "https://[64:ff9b:1::1]/",
+            "https://[64:ff9b:1::8.8.8.8]/",
+            "https://[3fff::1]/",
+            "https://[5f00::1]/",
             "https://openkey.so/delegate",
             "https://app.openkey.so/login",
             "https://account.tinycloud.xyz/billing",
@@ -331,6 +373,18 @@ mod tests {
                 "expected URL to be rejected: {bad}"
             );
         }
+
+        assert!(allow_child_navigation(&url::Url::parse("about:blank").unwrap()));
+        assert!(allow_child_navigation(&url::Url::parse("about:srcdoc").unwrap()));
+        assert!(allow_child_navigation(&url::Url::parse("blob:https://example.com/123").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("blob:http://example.com/123").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("blob:https://127.0.0.1/123").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("https://openkey.so/login").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("https://127.0.0.1/").unwrap()));
+        assert!(allow_child_navigation(&url::Url::parse("https://example.com/doc").unwrap()));
+        assert!(allow_main_frame_page_load(&url::Url::parse("https://example.com/doc").unwrap()));
+        assert!(!allow_main_frame_page_load(&url::Url::parse("about:srcdoc").unwrap()));
+        assert!(!allow_main_frame_page_load(&url::Url::parse("https://openkey.so/login").unwrap()));
     }
 
     #[test]

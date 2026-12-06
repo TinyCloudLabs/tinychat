@@ -247,3 +247,114 @@ test("desktop LinkSheet opens, resizes, and closes native child WebView while Op
     HTMLElement.prototype.getBoundingClientRect = origGetRect;
   }
 });
+
+test("briefOf rejects URL-like htmlKey and BriefSheet never fetches external URLs or missing readBody via HTTP", async () => {
+  expect(briefOf({ brief: { title: "Bad", htmlKey: "https://evil.test/steal.html" } })).toBeUndefined();
+  expect(briefOf({ brief: { title: "Bad", htmlKey: "/index.html" } })).toBeUndefined();
+  expect(briefOf({ brief: { title: "Bad", htmlKey: "../secret" } })).toBeUndefined();
+
+  const host = setupDom();
+  const fetchSpy = mock(() => { throw new Error("unexpected fetch"); });
+  globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+  await act(async () => root!.render(<BriefButton brief={{ title: "Missing KV", htmlKey: "briefs/only-kv.html" }} />));
+  await act(async () => { host.querySelector("button")!.click(); });
+  await settle();
+
+  expect(fetchSpy).not.toHaveBeenCalled();
+  expect(document.querySelector("[data-brief-dialog]")?.textContent).toContain("This brief couldn’t be opened.");
+});
+
+test("LinkSheet clears failed reader/desktop errors across reopens, adds Try live view, and handles desktop http:// safely", async () => {
+  setupDom();
+  const { readFeedBody } = await import("./readFeedBody");
+  const kvMock = {
+    kv: {
+      get: mock(async (key: string) => ({ ok: true, data: { data: key === "ok.html" ? "<p>KV body</p>" : new Uint8Array([60, 112, 62, 66, 60, 47, 112, 62]) } })),
+    },
+    spaceId: "space-1",
+  } as never;
+  const ctrl = new AbortController();
+  expect(await readFeedBody(kvMock, "space-1", "ok.html", ctrl.signal)).toBe("<p>KV body</p>");
+  expect(await readFeedBody(kvMock, "space-1", "bin.html", ctrl.signal)).toBe("<p>B</p>");
+  await expect(readFeedBody(kvMock, "space-1", "https://evil.test/x", ctrl.signal)).rejects.toThrow();
+
+  expect(openHtmlInApp({ title: "X", html: "<p>Hi</p>" })).toBe(false);
+
+  let failFirst = true;
+  const fetchMock = mock(async () => {
+    if (failFirst) {
+      failFirst = false;
+      return new Response(JSON.stringify({ message: "Too many link preview requests. Please wait a moment." }), {
+        status: 429,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({
+      url: "https://example.org/post",
+      title: "Recovered Title",
+      html: "<p>Live preview works now.</p>",
+      partial: false,
+      contentType: "text/html",
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+  await act(async () => root!.render(
+    <>
+      <FeedLink href="https://example.org/post">Post</FeedLink>
+      <LinkSheetHost backendUrl="https://api.example.test" sessionStore={makeSessionStore()} />
+    </>,
+  ));
+
+  await act(async () => {
+    expect(openHtmlInApp({ title: "SafeDoc", html: "<p>Hi</p>", url: "javascript:alert(1)" })).toBe(true);
+  });
+  await settle();
+  expect(document.querySelector("[data-link-sheet] a[href*='javascript']")).toBeNull();
+  await act(async () => { (document.querySelector("[data-link-sheet] button[aria-label='Close']") as HTMLButtonElement).click(); });
+  await settle();
+
+  const link = document.querySelector("a")!;
+  await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+  await settle();
+
+  let sheet = document.querySelector("[data-link-sheet]")!;
+  const frame = sheet.querySelector("iframe")!;
+  await act(async () => { frame.dispatchEvent(new Event("load")); });
+  const tryReader = [...sheet.querySelectorAll("button")].find((b) => b.textContent?.includes("Try reader preview"))!;
+  await act(async () => { tryReader.click(); });
+  await settle();
+
+  expect(sheet.textContent).toContain("Too many link preview requests.");
+  expect([...sheet.querySelectorAll("button")].some((b) => b.textContent?.includes("Try live view"))).toBe(true);
+
+  await act(async () => { (sheet.querySelector("button[aria-label='Close']") as HTMLButtonElement).click(); });
+  await settle();
+
+  // Reopen resets reader override & failed state cleanly back to live iframe.
+  await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+  await settle();
+  sheet = document.querySelector("[data-link-sheet]")!;
+  expect(sheet.querySelector("iframe")?.getAttribute("src")).toBe("https://example.org/post");
+  await act(async () => { (sheet.querySelector("button[aria-label='Close']") as HTMLButtonElement).click(); });
+  await settle();
+
+  // Desktop http:// uses Copy link instead of calling openExternalInTauri
+  const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = () => ({
+    x: 0, y: 0, left: 0, top: 0, right: 500, bottom: 500, width: 500, height: 500, toJSON: () => ({}),
+  });
+  const invoke = mock(async () => null);
+  (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+  try {
+    await act(async () => {
+      expect(openHtmlInApp({ title: "Legacy Report", html: "<p>Body</p>", url: "http://legacy.example.com/r" })).toBe(true);
+    });
+    await settle();
+    sheet = document.querySelector("[data-link-sheet]")!;
+    expect([...sheet.querySelectorAll("button")].some((b) => b.textContent?.includes("Copy link"))).toBe(true);
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = origGetRect;
+  }
+});
