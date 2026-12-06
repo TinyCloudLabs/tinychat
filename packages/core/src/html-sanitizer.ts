@@ -352,6 +352,15 @@ function parsedBaseUrl(baseUrl?: string): URL | undefined {
   return undefined;
 }
 
+/** Linear equivalent of `/^mailto:[^\s<>"']+@[^\s<>"']+$/i` (no backtracking on runs of `@`). */
+function isMailtoAddress(value: string): boolean {
+  if (value.slice(0, 7).toLowerCase() !== "mailto:") return false;
+  const rest = value.slice(7);
+  if (/[\s<>"']/.test(rest)) return false;
+  const at = rest.indexOf("@", 1);
+  return at !== -1 && at <= rest.length - 2;
+}
+
 /**
  * Validate and normalize an untrusted href/cite URL.
  * Allows https:, http:, optional mailto:, and safe in-document fragment anchors.
@@ -371,7 +380,7 @@ export function sanitizeExternalUrl(raw: string, baseUrl?: string, allowMailto =
     const scheme = schemeMatch[1]!.toLowerCase();
     if (scheme === "mailto") {
       if (!allowMailto) return null;
-      return /^mailto:[^\s<>"']+@[^\s<>"']+$/i.test(cleaned) ? cleaned : null;
+      return isMailtoAddress(cleaned) ? cleaned : null;
     }
     if (scheme !== "https" && scheme !== "http") return null;
   } else if (!parsedBaseUrl(baseUrl)) {
@@ -452,8 +461,15 @@ function hasUnsafeCssToken(value: string): boolean {
   );
 }
 
+/** Linear equivalent of `value.replace(/\s*!important\s*$/i, "")` (the regex backtracks on long whitespace runs). */
+function stripImportant(value: string): string {
+  const trimmed = value.trimEnd();
+  if (trimmed.length < 10 || trimmed.slice(-10).toLowerCase() !== "!important") return value;
+  return trimmed.slice(0, -10).trimEnd();
+}
+
 function isHidingDeclaration(prop: string, rawVal: string): boolean {
-  const clean = rawVal.replace(/\s*!important\s*$/i, "").trim().toLowerCase();
+  const clean = stripImportant(rawVal).trim().toLowerCase();
   if (prop === "display" && clean === "none") return true;
   if (prop === "visibility" && clean === "hidden") return true;
   if (prop === "opacity") {
@@ -484,12 +500,17 @@ function sanitizeCssStylesheet(rawCss: string): string {
     .replace(/[<>]/g, "");
   const out: string[] = [];
   let i = 0;
+  let openIdx = -2;
+  let semiIdx = -2;
 
   while (i < stripped.length) {
     while (i < stripped.length && (stripped[i] === ";" || /\s/.test(stripped[i]!))) i++;
     if (i >= stripped.length) break;
-    const open = stripped.indexOf("{", i);
-    const semi = stripped.indexOf(";", i);
+    // Cached: an index already behind `i` is searched again; -1 stays -1 (nothing later can match).
+    if (openIdx !== -1 && openIdx < i) openIdx = stripped.indexOf("{", i);
+    if (semiIdx !== -1 && semiIdx < i) semiIdx = stripped.indexOf(";", i);
+    const open = openIdx;
+    const semi = semiIdx;
     // Top-level at-rules without braces (e.g. `@import ...;`, `@charset ...;`) end at ';'.
     if (semi !== -1 && (open === -1 || semi < open)) {
       i = semi + 1;
@@ -557,6 +578,10 @@ function tokenizeHtml(input: string): RawToken[] {
     }
   };
 
+  // Next "-->" / "--!>" positions; -1 means none remain, so later comments never rescan to the end.
+  let endArrowIdx = -2;
+  let bangArrowIdx = -2;
+
   while (i < len) {
     if (rawTextTag) {
       const closeStart = input.indexOf("</", i);
@@ -602,8 +627,10 @@ function tokenizeHtml(input: string): RawToken[] {
       if (input.startsWith("<!--", lt)) {
         // HTML5 comment ends at first "-->" or "--!>" (handles both).
         const pos = lt + 4;
-        const endArrow = input.indexOf("-->", pos);
-        const bangArrow = input.indexOf("--!>", pos);
+        if (endArrowIdx !== -1 && endArrowIdx < pos) endArrowIdx = input.indexOf("-->", pos);
+        if (bangArrowIdx !== -1 && bangArrowIdx < pos) bangArrowIdx = input.indexOf("--!>", pos);
+        const endArrow = endArrowIdx;
+        const bangArrow = bangArrowIdx;
         if (endArrow !== -1 && (bangArrow === -1 || endArrow <= bangArrow)) {
           i = endArrow + 3;
         } else if (bangArrow !== -1) {
@@ -762,7 +789,7 @@ interface ElementNode {
 type AstNode = TextNode | ElementNode;
 
 function isSmallCssDimension(value: string): boolean {
-  const clean = value.replace(/\s*!important\s*$/i, "").trim().toLowerCase();
+  const clean = stripImportant(value).trim().toLowerCase();
   return /^(0(\.0+)?(px|rem|em|pt|%)?|1(\.0+)?px)$/.test(clean);
 }
 
@@ -788,8 +815,8 @@ function isTrackingPixel(attrs: Map<string, string>): boolean {
     if (prop === "width") cssWidth = val;
     else if (prop === "height") cssHeight = val;
   }
-  if ((cssWidth && /^0(\.0+)?(px)?$/.test(cssWidth.replace(/\s*!important\s*$/i, "").trim())) ||
-      (cssHeight && /^0(\.0+)?(px)?$/.test(cssHeight.replace(/\s*!important\s*$/i, "").trim()))) {
+  if ((cssWidth && /^0(\.0+)?(px)?$/.test(stripImportant(cssWidth).trim())) ||
+      (cssHeight && /^0(\.0+)?(px)?$/.test(stripImportant(cssHeight).trim()))) {
     return true;
   }
   if (cssWidth && cssHeight && isSmallCssDimension(cssWidth) && isSmallCssDimension(cssHeight)) {
