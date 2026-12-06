@@ -57,7 +57,7 @@ import { addressToEntityId, TINYCHAT_AGENT_ID } from "./entity-id.js";
 import { createSignatureRouter } from "./routes/signature.js";
 import { createNrasProxyRouter } from "./routes/nras-proxy.js";
 import { createPhalaVerifyRouter } from "./routes/phala-verify.js";
-import { createLinkPreviewUnavailableRouter } from "./routes/link-preview.js";
+import { createLinkPreviewRouter } from "./routes/link-preview.js";
 import { createAttestationSelfRouter } from "./routes/attestation-self.js";
 import { createDstackKeyClient } from "./attestation/dstackClient.js";
 import { deriveFirefliesImportKeys, type FirefliesImportKeys } from "./fireflies-import-identity.js";
@@ -1152,10 +1152,7 @@ async function main() {
   app.use("/api/signature", authMiddleware, createSignatureRouter());
   app.use("/api/nras-proxy", authMiddleware, express.json({ limit: "4mb" }), createNrasProxyRouter());
   app.use("/api/phala-verify", authMiddleware, createPhalaVerifyRouter());
-  // Link preview is switched off: the sanitizer behind it has input shapes that cost seconds of CPU. The route stays
-  // registered (request-log templates and rate limits list it) and answers 503 without reading the body, so the reader
-  // shows its "Open in browser" fallback. Mount createLinkPreviewRouter() here again once the sanitizer is bounded.
-  app.use("/api/link-preview", authMiddleware, createLinkPreviewUnavailableRouter());
+  app.use("/api/link-preview", authMiddleware, createLinkPreviewRouter());
   app.use(
     "/api/attestation/self",
     authMiddleware,

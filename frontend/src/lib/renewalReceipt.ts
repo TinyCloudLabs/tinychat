@@ -64,7 +64,12 @@ export function webSignInGrantWindow(manifest: Manifest): number {
  * includes decrypt on a whole encryption network is asked without the renewal lease: OpenKey is not asked to offer
  * one, and nothing it returns about renewal is kept.
  */
-export function webSignInRenewal(openkey: ConnectWalletResult["openkey"], manifest: Manifest) {
+export function webSignInRenewal(
+  openkey: ConnectWalletResult["openkey"],
+  manifest: Manifest,
+  /** Wraps the client the SDK signs through, to see each signed result (webSignInEarlyVerify.ts). */
+  observeClient: <C extends { authorizeTinyCloud(request: never, options?: never): Promise<unknown> }>(client: C) => C = (client) => client,
+) {
   const sessionExpirationMs = webSignInGrantWindow(manifest);
   let renewal: unknown;
   let arrivedAt: number | undefined;
@@ -72,11 +77,11 @@ export function webSignInRenewal(openkey: ConnectWalletResult["openkey"], manife
     sessionExpirationMs,
     openkey: {
       client: carriesWholeNetworkDecrypt(manifest)
-        ? openkey
-        : openKeyRenewalClient(openkey, SIGN_IN_RENEWAL_ASK, (outcome) => {
+        ? observeClient(openkey)
+        : observeClient(openKeyRenewalClient(openkey, SIGN_IN_RENEWAL_ASK, (outcome) => {
           renewal = outcome.renewal;
           arrivedAt = performance.now();
-        }),
+        })),
       mode: "iframe",
       expiryChangeable: true,
       maxExpiresAt: () => Date.now() + sessionExpirationMs,

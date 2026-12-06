@@ -1,5 +1,19 @@
 # @tinychat/backend
 
+## 0.15.2
+
+### Patch Changes
+
+- bbdef61: Link previews and in-app HTML rendering stay fast on pages with very large numbers of unclosed or stray tags, comments, mailto links or style values, and the backend rejects oversized pages up front and falls back to a plain link when a page takes too long to process
+- bbdef61: The link preview endpoint is switched back on, with a time limit on processing each page and a plain link when a page takes too long
+
+## 0.15.2-beta.0
+
+### Patch Changes
+
+- bbdef61: Link previews and in-app HTML rendering stay fast on pages with very large numbers of unclosed or stray tags, comments, mailto links or style values, and the backend rejects oversized pages up front and falls back to a plain link when a page takes too long to process
+- bbdef61: The link preview endpoint is switched back on, with a time limit on processing each page and a plain link when a page takes too long
+
 ## 0.15.1
 
 ### Patch Changes

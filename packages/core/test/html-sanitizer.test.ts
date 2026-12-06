@@ -241,3 +241,73 @@ describe("extractReadablePreview & buildSanitizedSrcdoc", () => {
     expect(preview.html).toContain("https://linear.app/tinycloud/issue/TC-42");
   });
 });
+
+describe("sanitizer is linear on adversarial 1 MiB inputs", () => {
+  const MIB = 1 << 20;
+  const rep = (unit: string, bytes: number) => unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);
+  const half = (open: string, close: string) => rep(open, MIB / 2) + rep(close, MIB / 2);
+  const shapes: Record<string, string> = {
+    "many <svg> opens then stray </b> closes": half("<svg>", "</b>"),
+    "nested <script> opens then stray closes": half("<script>", "</i>"),
+    "nested template opens then stray closes": half("<template>", "</i>"),
+    "title then svg opens then stray closes": half("<title><svg>", "</s>"),
+    "nested <svg><style> opens then stray closes": half("<svg><style>", "</b>"),
+    "alternating svg/b opens and closes": rep("<svg></b><svg></svg>", MIB),
+    "nested article/main then stray closes": half("<article><main>", "</div>"),
+    "mailto href with a 1 MiB run of @ ending in a rejected character": `<a href="mailto:${rep("@", MIB - 64)}&lt;">x</a>`,
+    "img style with a 1 MiB whitespace run": `<img src="https://example.com/x.png" style="width:a${rep(" ", MIB - 128)}b">`,
+    "img style with a long whitespace run before !important": `<img src="https://example.com/x.png" style="width:0${rep(" ", MIB - 128)}!important x">`,
+    "img style made of unclosed comment openers": `<img src="https://example.com/x.png" style="${rep("/*a", MIB - 128)}">`,
+    "p style made of unclosed comment openers": `<p style="${rep("/*a", MIB - 64)}">x</p>`,
+    "empty comments": rep("<!---->", MIB),
+    "bang-terminated empty comments": rep("<!----!>", MIB),
+    "unterminated-looking comments closed by --!>": rep("<!--a--!>", MIB),
+    "stylesheet with a million semicolon rules": `<style>${rep("a;", MIB - 16)}</style>`,
+    "stylesheet with a million brace-free rules": `<style>${rep("a{color:red}", MIB - 16)}</style>`,
+  };
+  const options = { baseUrl: "https://example.com/", allowStyleTags: true, allowInlineStyle: true };
+
+  for (const [name, html] of Object.entries(shapes)) {
+    test(`${name}`, () => {
+      const start = performance.now();
+      sanitizeHtml(html, options);
+      extractReadablePreview(html, "https://example.com/");
+      expect(performance.now() - start).toBeLessThan(1000);
+    });
+  }
+
+  test("deeply nested articles around one large text run pick the richest candidate quickly", () => {
+    // The old sort comparator re-measured the whole text run for every comparison (about 2 s here).
+    const html = "<article>".repeat(90) + rep("a ", MIB - 900);
+    const start = performance.now();
+    const preview = extractReadablePreview(html, "https://example.com/");
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(preview.textLength).toBeGreaterThan(400_000);
+  });
+
+  test("linear rewrites keep the mailto, !important and comment rules", () => {
+    for (const ok of ["mailto:a@b.c", "MAILTO:a@b", "mailto:@@@", "mailto:a@@"]) expect(sanitizeExternalUrl(ok)).toBe(ok);
+    for (const bad of ["mailto:", "mailto:@", "mailto:@@", "mailto:a@", "mailto:ab", "mailto:a @b", "mailto:a@b<", "mailto:a@b'"]) {
+      expect(sanitizeExternalUrl(bad)).toBeNull();
+    }
+    expect(sanitizeExternalUrl("mailto:a@b.c", undefined, false)).toBeNull();
+    const img = (style: string) => `<img src="https://example.com/x.png" style="${style}">`;
+    for (const hidden of ["display:none !important", "opacity:0   !IMPORTANT  ", "width:0px!important", "width:1px !important;height:1px"]) {
+      expect(sanitizeHtml(img(hidden), { baseUrl: "https://example.com/" }).html).toBe("");
+    }
+    for (const kept of ["width:10px !important", "display:block ! important", "width:0 !importan"]) {
+      expect(sanitizeHtml(img(kept), { baseUrl: "https://example.com/" }).html).toContain("<img");
+    }
+    expect(sanitizeHtml("<p>a</p><!---->b<!----!>c<!--x--!>d<!-- y -->e<!--unterminated").html).toBe("<p>a</p>bcde");
+    expect(sanitizeHtml("<p>a</p><!--x-->b<!--y--!>c<!--z-->d").html).toBe("<p>a</p>bcd");
+  });
+
+  test("close tags still end only the matching dropped element", () => {
+    const { html } = sanitizeHtml("<p>a</p><svg><g><svg></svg><b>hidden</b></g></svg><p>b</p><script><i>x</i></script><u>c</u>");
+    expect(html).toBe("<p>a</p><p>b</p><u>c</u>");
+    const nested = sanitizeHtml("<svg><svg>x</svg>y</svg><p>z</p>");
+    expect(nested.html).toBe("<p>z</p>");
+    const stray = sanitizeHtml("<svg></b>q</b></svg><p>z</p>");
+    expect(stray.html).toBe("<p>z</p>");
+  });
+});
