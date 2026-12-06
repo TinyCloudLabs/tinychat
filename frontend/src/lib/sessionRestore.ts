@@ -1,5 +1,7 @@
 import type { SessionStore } from "@tinyboilerplate/client";
 
+import { withDeadline } from "./abortTimeout";
+
 /**
  * TC-514 — restoring a persisted session must survive launching offline.
  *
@@ -47,19 +49,33 @@ export interface RestoreDeps<M, T> {
   restore: (address: string, manifest: M) => Promise<RestoreAttempt<T>>;
   /** Explicit lease bootstrap verifies one live read before publishing its client. Details: TC-2872 */
   renewalVerification?: {
-    read: (tcw: T) => Promise<void>;
+    /** Runs under RENEWAL_READ_DEADLINE_MS; pass `signal` to the read. A hang returns `unavailable`. */
+    read: (tcw: T, signal: AbortSignal) => Promise<void>;
     signOut: (tcw: T) => Promise<void>;
     cleanup: (tcw: T) => void;
     /**
      * D2: the bearer has lapsed (or is gone), but a verified renewal receipt can carry `address`'s session. After the
      * live read, `bearer` exchanges the lease-restored session for a new bearer and stores it; it throws an error
-     * carrying `status` like `read`. Without it, a lapsed bearer signs out as before.
+     * carrying `status` like `read`. Without it, a lapsed bearer signs out as before. Runs under
+     * RENEWAL_REISSUE_DEADLINE_MS (nonce + proof + verify-renewal); pass `signal` to both fetches.
      */
-    reissue?: { address: string; bearer: (tcw: T) => Promise<void> };
+    reissue?: { address: string; bearer: (tcw: T, signal: AbortSignal) => Promise<void> };
   };
   /** True when the browser reports no connectivity (`navigator.onLine`). */
   isOffline: () => boolean;
+  /** Tests only: override the renewal deadlines. */
+  deadlines?: { readMs: number; reissueMs: number };
 }
+
+/**
+ * Deadlines on the day-30 renewal path (S3). A hanging network used to leave restore on
+ * "booting" forever; past these it is `unavailable` and the app's online/visibility retries
+ * take over. Generous on purpose: a slow link must not read as a failure. A timeout is never
+ * a verdict about the session, so it never signs out (only 401/403 do).
+ */
+export const RENEWAL_READ_DEADLINE_MS = 15_000;
+/** Nonce, renewal proof and verify-renewal together. */
+export const RENEWAL_REISSUE_DEADLINE_MS = 20_000;
 
 export type RestoreOutcome<T> =
   | { kind: "restored"; address: string; tcw: T }
@@ -201,8 +217,12 @@ export async function restorePersistedSession<M, T>(
   if (restored.status === "restored" && restored.tcw) {
     if (renewal) {
       try {
-        await renewal.read(restored.tcw);
-        if (lapsed) await renewal.reissue!.bearer(restored.tcw);
+        const tcw = restored.tcw;
+        await withDeadline(deps.deadlines?.readMs ?? RENEWAL_READ_DEADLINE_MS, (signal) => renewal.read(tcw, signal));
+        if (lapsed) {
+          await withDeadline(deps.deadlines?.reissueMs ?? RENEWAL_REISSUE_DEADLINE_MS,
+            (signal) => renewal.reissue!.bearer(tcw, signal));
+        }
       } catch (error) {
         const refusal = error as { status?: number; meta?: { status?: number } } | null;
         const status = refusal?.meta?.status ?? refusal?.status;

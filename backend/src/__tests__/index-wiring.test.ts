@@ -35,9 +35,13 @@ if (!build.success) throw new Error("Cannot compile backend startup test fixture
 const compiled = await build.outputs[0]!.text();
 const AGENT_ENV = {
   BACKEND_PRIVATE_KEY: "synthetic-private-key",
-  AGENT_DID: "synthetic-agent-did",
-  ELIZA_SERVICE_URL: "https://tools.invalid",
-  ELIZA_SERVICE_SECRET: "synthetic-tool-secret",
+  MCP_CHAT_ENABLED: "true",
+  MCP_CHAT_TEST_ACCOUNTS: "0x1111111111111111111111111111111111111111",
+  MCP_CHAT_URL: "https://mcp.example/mcp",
+  MCP_CHAT_SERVICE_DID: "did:service",
+  MCP_CHAT_SERVICE_CREDENTIAL: "synthetic-mcp-secret",
+  MCP_CHAT_SERVICE_CREDENTIAL_HEADER: "X-Service-Credential",
+  MCP_CHAT_OWNER_DID_HEADER: "X-Owner-DID",
   REDPILL_API_KEY: "synthetic-provider-key",
 };
 const STREAM_ENV = {
@@ -217,9 +221,19 @@ describe("agent stream startup policy wiring", () => {
     expect(result.agentConfig.chat).toBeUndefined();
   });
 
-  test("leaves the plain-chat startup path available when the agent is disabled", async () => {
-    for (const missing of ["AGENT_DID", "ELIZA_SERVICE_URL", "ELIZA_SERVICE_SECRET"]) {
-      const result = await runIsolatedStartup({ ...AGENT_ENV, [missing]: undefined });
+  test("leaves the plain-chat startup path available when MCP chat is disabled, even if legacy Eliza vars are set", async () => {
+    for (const patch of [
+      { MCP_CHAT_ENABLED: "false" },
+      { MCP_CHAT_TEST_ACCOUNTS: "" },
+      { MCP_CHAT_SERVICE_CREDENTIAL: undefined },
+      {
+        MCP_CHAT_ENABLED: "false",
+        AGENT_DID: "synthetic-agent-did",
+        ELIZA_SERVICE_URL: "https://tools.invalid",
+        ELIZA_SERVICE_SECRET: "synthetic-tool-secret",
+      },
+    ]) {
+      const result = await runIsolatedStartup({ ...AGENT_ENV, ...patch });
       expect(result.logs).toEqual([]);
       expect(result.calls).toContain("plain-router");
       expect(result.calls).not.toContain("agent-router");
