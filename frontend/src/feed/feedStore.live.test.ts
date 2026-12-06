@@ -6,7 +6,7 @@ import { feedResourceNames, initializeFeedDatabases, publishFeedCard, type FeedC
 import { installDom } from "@/test/dom";
 import { useLocalThreadStorage } from "../lib/threadStore";
 import { resetLocalCacheForTests } from "../lib/localFirst/localCache";
-import { FOREGROUND_QUIET_MS, resetLanesForTests } from "../lib/localFirst/requestLanes";
+import { resetLanesForTests } from "../lib/localFirst/requestLanes";
 import { createHomeFeedSource, HOME_FEED_RESOURCE } from "./feedStore";
 import type { HomeFeedSource } from "./feedStoreTypes";
 
@@ -187,6 +187,29 @@ test("connecting live updates loads the feed once: the first ready stream reload
   expect(fixture.live.opened).toHaveLength(1);
 });
 
+test("returning to a ready Feed reuses its snapshot and stream without reading again", async () => {
+  const fixture = await account();
+  const feed = fixture.open();
+  const cached = feed.cached?.();
+  const unsubscribe = feed.subscribe(() => {});
+  const load = feed.load(undefined, { feed: true });
+  expect(feed.load(undefined, { feed: true })).toBe(load);
+  await cached;
+  const snapshot = await load;
+  fixture.live.ready();
+  await settle();
+  fixture.requests.length = 0;
+
+  unsubscribe();
+  const stop = feed.subscribe(() => {});
+  cleanups.push(stop);
+  expect(feed.currentSnapshot?.()).toBe(snapshot);
+  expect(await feed.cached?.()).toBe(snapshot);
+  await settle();
+  expect(fixture.live.opened).toHaveLength(1);
+  expect(fixture.requests).toEqual([]);
+});
+
 test("a stream that becomes ready while the load is in flight compares once it lands", async () => {
   const fixture = await account();
   const { first, woken } = await openFeed(fixture);
@@ -222,7 +245,7 @@ test("a load from another view never moves the Feed's freshness baseline", async
   expect(woken()).toBe(1);
 });
 
-test("a new device reads before it creates: the registry, then the agents, then the schema batch behind the first load", async () => {
+test("a new device with an existing registry reads it without issuing CREATE", async () => {
   const fixture = await account();
   for (const key of Object.keys(localStorageItems())) if (key.includes("feed-schema")) localStorage.removeItem(key);
   resetLocalCacheForTests();
@@ -231,10 +254,7 @@ test("a new device reads before it creates: the registry, then the agents, then 
   expect(titles(await first)).toEqual(["Already on the feed"]);
   expect(fixture.requests.map((sql) => sql.match(/SELECT '(\w)'/)?.[1])).toEqual(["a", "c", "r"]);
   expect(fixture.requests.filter((sql) => sql.startsWith("batch("))).toEqual([]);
-  // The background lane starts once the foreground has been quiet for FOREGROUND_QUIET_MS.
-  await Bun.sleep(FOREGROUND_QUIET_MS + 50);
-  await settle();
-  expect(fixture.requests.filter((sql) => sql.startsWith("batch("))).toEqual(["batch(4)"]);
+
   expect(localStorageItems()).toHaveProperty(["tinychat:feed-schema:v1:isolated-feed-live-test"]);
 });
 

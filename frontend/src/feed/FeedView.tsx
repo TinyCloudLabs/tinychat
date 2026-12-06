@@ -36,8 +36,9 @@ function HomeAskBoxSkeleton() {
   );
 }
 
-/** How often a change in the Feed may re-run the card.md check (cardMd.ts syncCardMd); an open always runs it. */
+/** How often this account checks whether its agents need a copy of card.md. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
+const cardMdCheckedAt = new Map<string, number>();
 
 // These keys belong to the bundled sample only. A real card's media key is never a web URL.
 const sampleAssets: Record<string, string> = {
@@ -410,7 +411,7 @@ export function FeedView(props: { tcw: TinyCloudWeb | null; onReconnect?: () => 
 }
 
 function FeedViewInner({ tcw, onReconnect, calendar, discussWithMain }: { tcw: TinyCloudWeb | null; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void }): JSX.Element {
-  const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw]);
+  const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
@@ -418,13 +419,20 @@ function FeedViewInner({ tcw, onReconnect, calendar, discussWithMain }: { tcw: T
   // differs from it is rewritten: on open, and on a change at most every five minutes, behind the Feed's own reads.
   useEffect(() => {
     if (!tcw || !source) return;
-    let last = Number.NEGATIVE_INFINITY;
+    const did = tcw.did;
+    const space = tcw.spaceId;
+    const account = JSON.stringify([did, space]);
     const sync = () => {
-      if (Date.now() - last < CARD_MD_SYNC_MS) return;
-      last = Date.now();
-      void inBackground(async () => syncCardMd(tcw)).catch((error: unknown) => console.error("Giving agents card.md failed", error));
+      const now = Date.now();
+      if (now - (cardMdCheckedAt.get(account) ?? Number.NEGATIVE_INFINITY) < CARD_MD_SYNC_MS) return;
+      cardMdCheckedAt.set(account, now);
+      void inBackground(async () => {
+        if (tcw.did === did && tcw.spaceId === space) await syncCardMd(tcw);
+      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
       if (adaptiveOn) {
-        void inBackground(async () => syncFeedPolicy(tcw)).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
+        void inBackground(async () => {
+          if (tcw.did === did && tcw.spaceId === space) await syncFeedPolicy(tcw);
+        }).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
       }
     };
     sync();

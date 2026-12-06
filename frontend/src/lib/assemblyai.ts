@@ -1,6 +1,7 @@
 // Hosted AssemblyAI: authenticated Exo server proxy; the server keeps the key.
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { FirefliesSentence } from "./connectors/firefliesClient";
+import { dedupedRequest } from "./dedupedFetch";
 import { splitLongTimedSegment } from "./voiceNotes/timedSegments";
 import {
   cloudStatusIntervalMs,
@@ -11,6 +12,9 @@ import {
   REAL_CLOCK,
   type CloudClock,
 } from "./privateCloud";
+
+/** How long a capabilities answer is reused for the same account. */
+const CAPABILITIES_TTL_MS = 60_000;
 
 export type AssemblyAiErrorKind = "invalid-key" | "network" | "rate-limited" | "rejected" | "failed" | "not-found" | "needs-reconciliation";
 
@@ -236,7 +240,11 @@ export function createHostedAssemblyAiClient(config: {
 
   return {
     async capabilities() {
-      return (await request("/capabilities").then((r) => r.json())) as HostedAssemblyAiCapabilities;
+      // Non-secret and per account: concurrent and back-to-back checks share one request.
+      const token = config.sessionStore.getToken();
+      const load = async () => (await request("/capabilities").then((r) => r.json())) as HostedAssemblyAiCapabilities;
+      if (!token) return load();
+      return dedupedRequest(`assemblyai-capabilities\u0000${base}\u0000${token}`, load, { ttlMs: CAPABILITIES_TTL_MS });
     },
 
     async createUpload(size, contentType, sourceId) {

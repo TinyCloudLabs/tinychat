@@ -69,6 +69,8 @@ export interface HomeFeedSnapshot {
   settings: FeedOwnerSettings;
   focusedEntry?: HomeFeedEntry;
   historicalEntries?: HomeFeedEntry[];
+  /** A recent-first snapshot is visible while older pages are loading. */
+  historyPending?: boolean;
   relatedEntries?: HomeFeedEntry[];
   connectionError?: string;
   sitrep?: SitrepOwnerData;
@@ -112,6 +114,8 @@ export interface HomeFeedLoadOptions {
 
 export interface HomeFeedSource {
   load(focused?: HomeFeedEntry, options?: HomeFeedLoadOptions): Promise<HomeFeedSnapshot>;
+  /** The session's last network snapshot, available synchronously on tab return. */
+  currentSnapshot?: () => HomeFeedSnapshot | null;
   /** Load the server snapshot before the initial local cache read, so a prior miss cannot mask a new answer. */
   cached?: () => Promise<HomeFeedSnapshot | null>;
   saveResponse(entry: HomeFeedEntry, response: NewFeedResponse, payload?: FeedResponsePayload, options?: HomeFeedSaveOptions): Promise<FeedResponse>;

@@ -79,6 +79,8 @@ export class OwnerArchiveCache {
 
   /** The projection of `feed_owner_imports` metadata rows (source_space_id, namespace, snapshot_id, created_at, length(bundle_json)). */
   async project(metadata: readonly unknown[][], sources: readonly FeedSource[]): Promise<OwnerArchiveProjection> {
+    const projectionKey = JSON.stringify([metadata, sources.map((source) => [source.sourceId, source.agentDid, source.output, source.responses])]);
+    if (this.previous?.key === projectionKey) return this.previous.projection;
     // Archives this session has not validated yet are read together, not one after another.
     const bundles = new Map(await Promise.all(metadata.flatMap((row) => {
       const [spaceId, namespace, snapshotId] = row;
@@ -87,8 +89,6 @@ export class OwnerArchiveCache {
       return [this.database.query("SELECT bundle_json FROM feed_owner_imports WHERE source_space_id=? AND namespace=? AND snapshot_id=?", [String(spaceId), String(namespace), String(snapshotId)])
         .then((result) => [key, unwrap(result).rows[0]?.[0]] as const)];
     })));
-    const projectionKey = JSON.stringify([metadata, sources.map((source) => [source.sourceId, source.agentDid, source.output, source.responses])]);
-    if (this.previous?.key === projectionKey) return this.previous.projection;
     const scopes = new Map<string, Map<string, CachedArchive>>();
     const present = new Set<string>();
     for (const row of metadata) {
