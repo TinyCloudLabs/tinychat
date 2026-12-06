@@ -1,3 +1,4 @@
+import { afterFeedFirst } from "./localFirst/requestLanes";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { checkDelegationStatus, sendDelegation, type SessionStore } from "@tinyboilerplate/client";
 import type { DelegationResponse } from "@tinyboilerplate/core";
@@ -262,7 +263,11 @@ export async function ensureTranscriptWriterDelegation(options: Options): Promis
   if (ongoing) return ongoing;
   beginTranscriptConsentStatus(address);
   let observed = false;
-  const run = (async (): Promise<EnsureResult> => {
+  // Sign-in can ask before React has committed the Feed and registered its first-screen gate.
+  const rendered = typeof requestAnimationFrame === "function" && typeof document !== "undefined" && !document.hidden
+    ? new Promise<void>((resolve) => requestAnimationFrame(() => { setTimeout(resolve, 0); }))
+    : Promise.resolve();
+  const run = rendered.then(() => afterFeedFirst(async (): Promise<EnsureResult> => {
     try {
       const session = options.tcw.session();
       const token = options.sessionStore.getToken();
@@ -295,7 +300,7 @@ export async function ensureTranscriptWriterDelegation(options: Options): Promis
       recordFailure(key, options, true);
       return "unavailable";
     }
-  })();
+  }));
   pending.set(key, run);
   try { return await run; }
   finally { if (pending.get(key) === run) pending.delete(key); }

@@ -141,10 +141,13 @@ export function BotsChat<Bot extends ControllerBot>({
       return true;
     };
     const listConversation = async (signal?: AbortSignal) => {
+      // The service can read its journal without waking the sandbox once the history grant arrives.
+      const canReadArchive = await authorize();
+      signal?.throwIfAborted();
       const local = chatApi.listConversation
         ? await chatApi.listConversation(key, signal)
         : { messages: await chatApi.listMessages(key, signal), activity: [] };
-      if (!(await authorize())) return local;
+      if (!canReadArchive) return local;
       const archived = await history!.read(key, signal);
       return { ...local, messages: [...new Map([...archived, ...local.messages].map((message) => [message.id, message])).values()] };
     };

@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, memo, startTransition, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { NotePlaybackContext } from "@/lib/audio/notePlayback";
 import { formatClockDuration } from "./formatters";
@@ -8,6 +8,7 @@ import { sentenceTime } from "./transcriptSegments";
 
 export interface TranscriptGap { start: number; end: number; speaker_name: string | null }
 const NO_GAPS: readonly TranscriptGap[] = [];
+const ROWS_PER_CHUNK = 32;
 
 /** Only the rows crossing the active boundary need a new render on a clock tick. */
 class ActiveRowStore {
@@ -107,14 +108,15 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
   const speakerNames = useContext(SpeakerNamesContext);
   const renamable = speakerNames !== undefined;
   const names = speakerNames?.names ?? NO_SPEAKER_NAMES;
-  const rowElements = useMemo(() => {
+  const transcriptRows = useMemo(() => {
     // Speakers are told apart by the name shown for them: two labels given the same name read as one speaker.
     const shown = (sentence: FirefliesSentence | undefined) => sentence === undefined ? undefined : speakerDisplayName(names, sentence.speaker_name ?? null);
-    const speakers = new Set(sentences.map(shown).filter(Boolean));
+    const displayNames = sentences.map(shown);
+    const speakers = new Set(displayNames.filter(Boolean));
+    const firstNamedRow = renamable && speakers.size === 1 ? sentences.findIndex((sentence) => sentence.speaker_name !== null) : -1;
     const labels = sentences.map((sentence, rowIndex) => {
       // A lone speaker is labelled only where the label can be tapped to rename them, on their first line.
-      const onlySpeaker = renamable && speakers.size === 1 && sentence.speaker_name !== null && sentences.findIndex((other) => other.speaker_name !== null) === rowIndex;
-      return onlySpeaker || (speakers.size > 1 && shown(sentence) !== shown(sentences[rowIndex - 1])) ? sentence.speaker_name : null;
+      return rowIndex === firstNamedRow || (speakers.size > 1 && displayNames[rowIndex] !== displayNames[rowIndex - 1]) ? sentence.speaker_name : null;
     });
     // Each speaker's first label as the page is read: the rows are in start order once gaps are woven in (below).
     const reading = sentences.map((_, rowIndex) => rowIndex);
@@ -127,17 +129,63 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
       labelled.add(label);
       firstLabels.add(rowIndex);
     }
-    const sentenceRows = sentences.map((sentence, rowIndex) =>
-      <TranscriptRow key={`${sentence.index}-${rowIndex}`} sentence={sentence} index={rowIndex} speaker={labels[rowIndex] ?? null} firstOfSpeaker={firstLabels.has(rowIndex)}
-        start={sentenceTime(sentence, isPrivateCloud)} hasAudio={hasAudio} store={store} onSeek={onSeek} registerRow={registerRow} onRowRender={onRowRender} />);
-    if (gaps.length === 0) return sentenceRows;
-    return [
-      ...sentenceRows.map((element, rowIndex) => ({ start: sentences[rowIndex]!.start_time, element })),
-      ...gaps.map((gap, gapIndex) => ({ start: gap.start, element: <p key={`gap-${gapIndex}`} data-testid="transcript-gap" className="rounded-md px-2 py-1 text-meta text-muted-foreground">
-        {formatClockDuration(Math.floor(gap.start))}–{formatClockDuration(Math.floor(gap.end))} could not be transcribed{gap.speaker_name ? ` — ${gap.speaker_name}` : ""}
-      </p> })),
-    ].sort((a, b) => a.start - b.start).map(({ element }) => element);
-  }, [sentences, gaps, hasAudio, isPrivateCloud, renamable, names, store, onSeek, registerRow, onRowRender]);
+    const sequence = [
+      ...reading.map((rowIndex) => ({ start: sentences[rowIndex]!.start_time, rowIndex })),
+      ...gaps.map((gap, gapIndex) => ({ start: gap.start, gapIndex })),
+    ];
+    if (gaps.length > 0) sequence.sort((a, b) => a.start - b.start);
+    const positions = new Map<number, number>();
+    const chunks: (typeof sequence)[] = [];
+    sequence.forEach((row, position) => {
+      const chunk = Math.floor(position / ROWS_PER_CHUNK);
+      (chunks[chunk] ??= []).push(row);
+      if ("rowIndex" in row) positions.set(row.rowIndex, chunk);
+    });
+    return { chunks, positions, labels, firstLabels };
+  }, [sentences, gaps, renamable, names]);
+
+  const [progress, setProgress] = useState({ sentences, gaps, count: 1 });
+  const chunkCount = progress.sentences === sentences && progress.gaps === gaps ? progress.count : 1;
+  const followChunk = transcriptRows.positions.get(followRow) ?? -1;
+  const followReady = followChunk >= 0 && followChunk < chunkCount;
+  useEffect(() => {
+    if (chunkCount >= transcriptRows.chunks.length) return;
+    // Keep the DOM continuous for native text selection and browser find. Add a chunk per
+    // frame, or bring in the prefix needed to follow a seek into an unmounted part.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        startTransition(() => setProgress({
+          sentences, gaps, count: Math.max(chunkCount + 1, following ? followChunk + 1 : 0),
+        }));
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [chunkCount, followChunk, following, gaps, sentences, transcriptRows]);
+
+  const renderChunk = useMemo(() => {
+    const rendered = new Map<number, ReactElement>();
+    return (chunkIndex: number) => {
+      const existing = rendered.get(chunkIndex);
+      if (existing) return existing;
+      const element = <Fragment key={chunkIndex}>{transcriptRows.chunks[chunkIndex]!.map((row) => {
+        if ("gapIndex" in row) {
+          const gap = gaps[row.gapIndex]!;
+          return <p key={`gap-${row.gapIndex}`} data-testid="transcript-gap" className="rounded-md px-2 py-1 text-meta text-muted-foreground">
+            {formatClockDuration(Math.floor(gap.start))}–{formatClockDuration(Math.floor(gap.end))} could not be transcribed{gap.speaker_name ? ` — ${gap.speaker_name}` : ""}
+          </p>;
+        }
+        const rowIndex = row.rowIndex;
+        const sentence = sentences[rowIndex]!;
+        return <TranscriptRow key={`${sentence.index}-${rowIndex}`} sentence={sentence} index={rowIndex} speaker={transcriptRows.labels[rowIndex] ?? null} firstOfSpeaker={transcriptRows.firstLabels.has(rowIndex)}
+          start={sentenceTime(sentence, isPrivateCloud)} hasAudio={hasAudio} store={store} onSeek={onSeek} registerRow={registerRow} onRowRender={onRowRender} />;
+      })}</Fragment>;
+      rendered.set(chunkIndex, element);
+      return element;
+    };
+  }, [transcriptRows, sentences, gaps, isPrivateCloud, hasAudio, store, onSeek, registerRow, onRowRender]);
+  const rowElements = useMemo(() =>
+    Array.from({ length: Math.min(chunkCount, transcriptRows.chunks.length) }, (_, index) => renderChunk(index)),
+  [chunkCount, transcriptRows, renderChunk]);
 
   useEffect(() => { store.setActive(active); }, [store, active]);
 
@@ -157,7 +205,7 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
   }, []);
 
   useEffect(() => {
-    if (!following || followRow < 0) return;
+    if (!following || !followReady) return;
     const row = rows.current[followRow];
     if (!row) return;
     const rect = row.getBoundingClientRect();
@@ -166,7 +214,7 @@ export function TimestampedTranscript({ sentences, gaps = NO_GAPS, hasAudio, isP
     if (rect.top < upper || rect.bottom > lower) {
       row.scrollIntoView({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     }
-  }, [followRow, following]);
+  }, [followRow, followReady, following]);
 
   return (
     <div className="relative max-w-[68ch] select-text" onPointerDownCapture={(event) => {

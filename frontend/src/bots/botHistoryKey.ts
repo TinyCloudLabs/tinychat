@@ -145,6 +145,7 @@ interface PublishedRecord {
 }
 
 let lastPublished: PublishedRecord | undefined;
+const publishing = new Map<string, Promise<SignedBotHistoryKeyEnvelope>>();
 
 /**
  * Signs and posts a fresh key descriptor on every new SIWE session,
@@ -174,18 +175,27 @@ export async function publishBotHistoryKeyDescriptor(
   if (same) return null;
 
   const post = options?.post ?? postBotHistoryKeyDescriptor;
-  const envelope = await signBotHistoryKeyDescriptor(tcw, descriptor, session, nowMs);
-  if (!isCurrentHistorySession(tcw, session)) throw new Error("history_session_changed");
-  await post(envelope);
-  const lifetimeMs = envelope.descriptor.exp * 1000 - nowMs;
-  lastPublished = {
-    owner,
-    siwe,
-    keyVersion: descriptor.keyVersion,
-    publicEncryptionKey: descriptor.publicEncryptionKey,
-    renewAfterMs: nowMs + Math.min(lifetimeMs / 2, 3_600_000),
+  const key = JSON.stringify([owner, siwe, descriptor.keyVersion, descriptor.publicEncryptionKey]);
+  const pending = options?.post ? undefined : publishing.get(key);
+  if (pending) return pending;
+  const publish = async () => {
+    const envelope = await signBotHistoryKeyDescriptor(tcw, descriptor, session, nowMs);
+    if (!isCurrentHistorySession(tcw, session)) throw new Error("history_session_changed");
+    await post(envelope);
+    const lifetimeMs = envelope.descriptor.exp * 1000 - nowMs;
+    lastPublished = {
+      owner,
+      siwe,
+      keyVersion: descriptor.keyVersion,
+      publicEncryptionKey: descriptor.publicEncryptionKey,
+      renewAfterMs: nowMs + Math.min(lifetimeMs / 2, 3_600_000),
+    };
+    return envelope;
   };
-  return envelope;
+  if (options?.post) return publish();
+  const run = publish().finally(() => publishing.delete(key));
+  publishing.set(key, run);
+  return run;
 }
 
 export function isCurrentHistorySession(tcw: TinyCloudWeb, session: ClientSession): boolean {

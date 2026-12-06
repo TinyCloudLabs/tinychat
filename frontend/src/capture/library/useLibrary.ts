@@ -3,11 +3,10 @@
 //
 // Every storage call goes through the per-space queue (scheduledSpace), so it
 // takes turns with an upload's and never overlaps another (TinyCloud drops
-// concurrent responses on one space). The list and the note's reads also wait
-// on one chain here, so they run in the order they were asked for. A stored
-// audio file is read part by part through the queue alone, so other reads go
-// in between its parts, and closing the note's player cancels it. No
-// Promise.all over storage.
+// concurrent responses on one space). Background enrichment yields between
+// individual storage calls so an open note can finish its reads first. A stored
+// audio file is read part by part through the queue and closing the player cancels it.
+//
 //
 // The list is read on the first mount, when something lands
 // (`library-changed`, which a voice note's saved transcript also sends), from
@@ -46,6 +45,7 @@ import {
   listMeetingsRead,
   memberKey,
   meetingAudioFrom,
+  mergeFirefliesKvMeetings,
   readMeetingMetadata,
   readTranscript,
   type MeetingMetadataRead,
@@ -54,7 +54,7 @@ import {
 import { scheduledSpace } from "@/lib/spaceQueue";
 import { loadNote } from "@/lib/voiceNotes/recordingNotes";
 import { wasDiscarded, type PendingNote } from "@/lib/voiceNotes/recorderSaves";
-import { nativeVoiceNotesAvailable, VoiceNotes } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { invalidateRecordingInventory, nativeVoiceNotesAvailable, readRecordingInventory, subscribeRecordingInventory, VoiceNotes } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { captureEngineAvailable, captureEngineKind, subscribeCaptureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import { loadVoiceNoteAudioBlob, voiceNoteAudioKvKey, VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 import { cachedSpaceAudio, cachedSpaceAudioOffline, hasVerifiedSpaceCopy, isMissingLocalAudio, isVerifiedSpaceReceipt, latestSpaceAudioIdentity, localPlaybackUrl,
@@ -211,6 +211,18 @@ const isServerImportedItem = (entry: Pick<LibraryItem, "importSource" | "metadat
 const withoutServerImported = (entries: readonly LibraryItem[]): LibraryItem[] =>
   entries.filter((entry) => !isServerImportedItem(entry));
 const noop = () => undefined;
+const afterPaint = () => new Promise<void>((resolve) => {
+  if (typeof requestAnimationFrame === "function" && typeof document !== "undefined" && document.visibilityState !== "hidden") {
+    requestAnimationFrame(() => { setTimeout(resolve, 0); });
+  } else {
+    queueMicrotask(resolve);
+  }
+});
+
+interface SqlList {
+  items: LibraryItem[];
+  hasCommitTable?: boolean;
+}
 
 export function useLibrary(
   tcw: TinyCloudWeb,
@@ -259,6 +271,7 @@ export function useLibrary(
     previews: new Map(),
   });
   const [listing, setListing] = useState(false);
+  const [sqlList, setSqlList] = useState<SqlList | null>(null);
   const [localAudioIds, setLocalAudioIds] = useState<ReadonlySet<string>>(new Set());
   const [localAudioReadyIds, setLocalAudioReadyIds] = useState<ReadonlySet<string>>(new Set());
   // The subset whose space copy is not verified: the phone's copy is the only audio to play. Each entry keeps the note's channel count.
@@ -299,6 +312,7 @@ export function useLibrary(
     activeScopeRef.current = { scope: accountScope, space };
     loadedFromNetwork.current = false;
     listRun.current = { out: false, again: false };
+    chain.current = Promise.resolve();
     reads.current.clear();
     reading.current.clear();
     readVersions.current.clear();
@@ -310,6 +324,7 @@ export function useLibrary(
   if (list.scope !== accountScope || scopeChanged) {
     currentList = { scope: accountScope, status: "loading", items: [], previews: new Map() };
     setList(currentList);
+    setSqlList(null);
   }
 
   useEffect(() => {
@@ -325,13 +340,6 @@ export function useLibrary(
     chain.current = run.then(noop, noop);
     return run;
   }, []);
-
-  const firefliesListOptionsRef = useRef<
-    { includeFirefliesKv: true; isFirefliesPurged: typeof firefliesPurgeChecker } | undefined
-  >(undefined);
-  firefliesListOptionsRef.current = firefliesKvAllowed
-    ? { includeFirefliesKv: true, isFirefliesPurged: firefliesPurgeChecker }
-    : undefined;
 
   const refresh = useCallback(() => {
     const startedScope = accountScope;
@@ -354,28 +362,20 @@ export function useLibrary(
         : current,
     );
     const readList = async (): Promise<void> => {
+      if (reading.current.size > 0) await chain.current;
+      if (!stillCurrent()) return;
       const started = ++readsStarted.current;
-      const read = await listMeetingsRead(
-        startedSpace,
-        undefined,
-        firefliesListOptionsRef.current,
-      );
-      let previews: ReadonlyMap<string, string> | null = null;
-      if (read.status === "ok" && stillCurrent()) {
-        try {
-          previews = await readTranscriptPreviews(startedSpace);
-        } catch (caught) {
-          // Sign-out (or a replaced session) cuts the read off; the list keeps the previews it has.
-          if (!(caught instanceof TranscriptPreviewsAbortedError)) {
-            console.error("Library: could not read transcript previews; voice notes without a moment keep the generic title", caught);
-          }
-        }
-      }
+      let hasCommitTable: boolean | undefined;
+      const read = await listMeetingsRead(startedSpace, undefined, {
+        includeFirefliesKv: false,
+        onTranscriptCommitTable: (present) => { hasCommitTable = present; },
+      });
       if (!stillCurrent()) return;
       if (read.status === "ok") loadedFromNetwork.current = true;
+      setSqlList(read.status === "ok" ? { items: read.meetings, hasCommitTable } : null);
       setList((current) =>
         read.status === "ok"
-          ? { scope: startedScope, status: "ready", items: read.meetings, previews: previews ?? current.previews }
+          ? { scope: startedScope, status: "ready", items: read.meetings, previews: current.previews }
           : { scope: startedScope, status: "failed", items: withoutServerImported(current.items), previews: current.previews },
       );
       if (read.status === "ok") {
@@ -386,17 +386,65 @@ export function useLibrary(
       }
       if (listRun.current.again) {
         listRun.current.again = false;
-        void enqueue(readList);
+        void readList();
         return;
       }
       listRun.current.out = false;
       setListing(false);
     };
-    void enqueue(readList);
-  }, [accountScope, enqueue, firefliesKvAllowed, firefliesPurgeChecker, space]);
+    void readList();
+  }, [accountScope, space]);
+
+  const previewed = useRef<SqlList | null>(null);
+  useEffect(() => {
+    if (!sqlList || !options.visible || previewed.current === sqlList
+        || !sqlList.items.some((entry) => entry.source === VOICE_NOTE_SOURCE)) return;
+    let live = true;
+    const current = () => live && activeScopeRef.current.space === space && activeScopeRef.current.scope === accountScope;
+    void (async () => {
+      await afterPaint();
+      await chain.current;
+      if (!current()) return;
+      try {
+        const previews = await readTranscriptPreviews(space, sqlList.hasCommitTable);
+        if (current()) {
+          previewed.current = sqlList;
+          setList((last) => ({ ...last, previews }));
+        }
+      } catch (caught) {
+        if (current() && !(caught instanceof TranscriptPreviewsAbortedError)) {
+          console.error("Library: could not read transcript previews; voice notes without a moment keep the generic title", caught);
+        }
+      }
+    })();
+    return () => { live = false; };
+  }, [accountScope, options.visible, space, sqlList]);
+
+  useEffect(() => {
+    if (!sqlList || listing || !options.visible || !firefliesKvAllowed || !firefliesPurgeChecker) return;
+    let live = true;
+    const beforeFirefliesRead = async () => {
+      await chain.current;
+      if (!live || activeScopeRef.current.space !== space || activeScopeRef.current.scope !== accountScope) {
+        throw new DOMException("Library list changed", "AbortError");
+      }
+    };
+    void (async () => {
+      await afterPaint();
+      if (!live) return;
+      const items = await mergeFirefliesKvMeetings(space, sqlList.items, { isFirefliesPurged: firefliesPurgeChecker, beforeFirefliesRead });
+      if (live && !listRun.current.out && activeScopeRef.current.space === space && activeScopeRef.current.scope === accountScope) {
+        setList((current) => ({ ...current, items }));
+      }
+    })();
+    return () => { live = false; };
+  }, [accountScope, firefliesKvAllowed, firefliesPurgeChecker, listing, options.visible, space, sqlList]);
 
   // A purge from this page (Meeting sources, disconnect) clears Fireflies rows at once, not on the next focus.
-  useEffect(() => onConnectorPurged("fireflies", refresh), [refresh]);
+  useEffect(() => onConnectorPurged("fireflies", () => {
+    setList((current) => ({ ...current, items: withoutServerImported(current.items) }));
+    refresh();
+  }), [refresh]);
 
   // The device's last copy of the list shows at once; the read below replaces it.
   // Server-imported rows require the active flag and a fresh purge verdict, so they are never restored from cache.
@@ -462,20 +510,7 @@ export function useLibrary(
     };
   }, [hasServerImported, options.visible, refresh]);
   // The open note as the sheet resolved it: a stand-in route (`on-phone:<id>`) and its saved row are one note.
-  const openItemId = useRef<string | null>(null);
-  // Only the saved row's reads are stale. A list-only change never interrupts
-  // the open note's audio or transcript.
-  useEffect(() => captureEvents.on("library-changed", (detail) => {
-    // A receipt for a saved note's audio lands without a row change; the local-audio list must read again.
-    if (detail?.source === VOICE_NOTE_SOURCE) setListingRevision((n) => n + 1);
-    const saved = detail && itemsRef.current.find((entry) => entry.source === detail.source && entry.sourceId === detail.sourceId);
-    if (saved) {
-      invalidated.current.add(saved.id);
-      readVersions.current.set(saved.id, (readVersions.current.get(saved.id) ?? 0) + 1);
-      if (saved.id === openItemId.current) setInvalidationRevision((n) => n + 1);
-    }
-    refresh();
-  }), [refresh]);
+  const selectedNote = useRef<LibraryItem | null>(null);
 
   // Each note that leaves the phone asks for one list read to catch up.
   useEffect(() => {
@@ -528,7 +563,7 @@ export function useLibrary(
     const recordingId = recordingIdOfOnPhoneId(options.noteId);
     return recordingId === null ? null : (everyItem.find((entry) => entry.source === VOICE_NOTE_SOURCE && entry.sourceId === recordingId) ?? null);
   }, [everyItem, options.noteId]);
-  openItemId.current = item?.id ?? null;
+  selectedNote.current = item;
 
   // The open voice note, by recording: a stand-in and its row are one note.
   const openRecordingId = item?.source === VOICE_NOTE_SOURCE ? item.sourceId : null;
@@ -543,7 +578,7 @@ export function useLibrary(
       return;
     }
     let live = true;
-    void Promise.resolve().then(() => VoiceNotes.listPending()).then(({ recordings }) => {
+    void readRecordingInventory().then(({ recordings }) => {
       if (!live) return;
       const owned = recordings.filter((note) => note.owner === tcw.did);
       setLocalAudioIds(new Set(owned.map((note) => note.id)));
@@ -558,7 +593,11 @@ export function useLibrary(
       setPhoneOnlyAudio(new Map());
     });
     return () => { live = false; };
-  }, [options.visible, tcw.did, listingRevision, onPhoneNotes, engineReady]);
+  }, [options.visible, tcw.did, listingRevision, engineReady]);
+  useEffect(() => {
+    if (!deviceRecordingsAvailable()) return;
+    return subscribeRecordingInventory(() => setListingRevision((n) => n + 1));
+  }, [engineReady]);
   // The open note's own file on this device, probed by id: the pending list may not carry a saved note,
   // but a readable file there is the audio whatever the list says.
   const [deviceFileId, setDeviceFileId] = useState<string | null>(null);
@@ -649,6 +688,7 @@ export function useLibrary(
         activeScopeRef.current.space === startedSpace;
       void enqueue(async () => {
         try {
+          if (!stillCurrent() || selectedNote.current?.id !== note.id) return;
           const locator = note.source === VOICE_NOTE_SOURCE
             ? await voiceNoteTranscriptLocator(startedSpace, note.sourceId) : null;
           if (!stillCurrent()) return;
@@ -737,11 +777,27 @@ export function useLibrary(
     [accountScope, bump, enqueue, firefliesKvAllowed, firefliesPurgeChecker, space],
   );
 
+  // Only the saved row's reads are stale. A list-only change never interrupts
+  // the open note's audio or transcript.
+  useEffect(() => captureEvents.on("library-changed", (detail) => {
+    // A receipt for a saved note's audio lands without a row change; the local-audio list must read again.
+    if (detail?.source === VOICE_NOTE_SOURCE && deviceRecordingsAvailable()) invalidateRecordingInventory();
+    const saved = detail && itemsRef.current.find((entry) => entry.source === detail.source && entry.sourceId === detail.sourceId);
+    if (saved) {
+      invalidated.current.add(saved.id);
+      readVersions.current.set(saved.id, (readVersions.current.get(saved.id) ?? 0) + 1);
+      if (saved.id === selectedNote.current?.id) readNote(saved);
+    }
+    refresh();
+  }), [readNote, refresh]);
+
+
   // An invalidation that arrives during an in-flight read is retried once that
   // read settles; otherwise opening a cached note reads only when needed.
+  const selection = item && (isServerImportedItem(item) ? item : JSON.stringify([item.id, item.source, item.sourceId, !!item.onPhone]));
   useEffect(() => {
-    if (item) readNote(item);
-  }, [item, readNote, invalidationRevision]);
+    if (selectedNote.current) readNote(selectedNote.current);
+  }, [selection, readNote, invalidationRevision]);
 
   const noteReads: NoteReads = item?.onPhone
     ? { metadata: { status: "ok", metadata: {} }, transcript: { transcript: { status: "absent" }, provenance: null } }
@@ -752,6 +808,7 @@ export function useLibrary(
   const voiceSourceId = item?.source === VOICE_NOTE_SOURCE ? item.sourceId : null;
   const pendingAudioRow = voiceSourceId !== null && meta !== null && Object.keys(meta).length === 0;
   const metadataLoaded = meta !== null;
+  const pastedRow = voiceSourceId !== null && item?.metadata?.capture === "pasted";
   // While the space does not verifiably hold the audio (the row is made before upload, and a local-only
   // note never uploads), the phone's own copy is the audio. A verified saved copy is read from the space.
   const onThisPhone = voiceSourceId !== null && (item?.onPhone === true || phoneOnlyAudio.has(voiceSourceId));
@@ -830,11 +887,10 @@ export function useLibrary(
     if (voiceSourceId !== null && phoneFirst) return phoneFirstAudio(voiceSourceId,
       phoneChannels, space.did, spaceLoad(voiceSourceId), localOnlyAudio);
     // A pasted transcript never had audio: it is the only voice note with no space load.
-    const pastedRow = voiceSourceId !== null && item?.metadata?.capture === "pasted";
     if (voiceSourceId !== null && !pastedRow && metadataLoaded && !pendingAudioRow && !localOnlyAudio) return { load: spaceLoad(voiceSourceId) };
     if (audioBase !== null && !localOnlyAudio) return { load: (signal, onProgress) => getAudio(space.kv, audioBase, { signal, onProgress }) };
     return null;
-  }, [audioBase, item?.saving, item?.metadata, phoneFirst, phoneChannels, localOnlyAudio, metadataLoaded, pendingAudioRow, space, voiceSourceId]);
+  }, [audioBase, item?.saving, pastedRow, phoneFirst, phoneChannels, localOnlyAudio, metadataLoaded, pendingAudioRow, space, voiceSourceId]);
 
   const retry = useCallback(() => {
     if (currentList.status === "failed") refresh();

@@ -156,7 +156,7 @@ describe("bot-history active gate", () => {
     // Flip active false -> true while authorize() stays pending ("loading").
     await draw(true);
     await flush();
-    expect(listConversation).toHaveBeenCalledTimes(1);
+    expect(listConversation).not.toHaveBeenCalled();
     expect(authorize).toHaveBeenCalledTimes(1);
     expect(viewCalls.at(-1)).toBe("main");
 
@@ -167,6 +167,34 @@ describe("bot-history active gate", () => {
     expect(listConversation).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain("Archived greeting");
+  });
+
+  test("first open waits for TrustBot's history grant before requesting its conversation", async () => {
+    restoreDom = installDom();
+    const { chatApi, history, grant, listConversation } = makeSpies();
+    const renewal = Promise.withResolvers<void>();
+    let historyReady = false;
+    grant.mockImplementation(() => renewal.promise);
+    listConversation.mockImplementation(async () => {
+      if (!historyReady) throw new Error("The bot's cold sandbox is unavailable");
+      return { messages: [], activity: [] };
+    });
+
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.add(root);
+    await act(async () => root.render(
+      <BotsChat controller={READY} selected="main" faceOf={() => MAIN_BOT} history={history} active chatApi={chatApi} />,
+    ));
+    await flush();
+    expect(grant).toHaveBeenCalled();
+    expect(listConversation).not.toHaveBeenCalled();
+    historyReady = true;
+    renewal.resolve();
+    await flush();
+    expect(listConversation).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Archived greeting");
+    expect(host.textContent).not.toContain("Couldn't load your earlier messages");
   });
 
   test("toggling active true -> false -> true calls chats.view(null) when inactive and reloads history on return", async () => {

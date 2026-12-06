@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import type { FeedResponse, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
@@ -434,6 +434,9 @@ function updateSnapshotEntry(snapshot: HomeFeedSnapshot | null, key: string, upd
   };
 }
 
+const scrollBySource = new WeakMap<HomeFeedSource, number>();
+const NO_ENTRIES: HomeFeedEntry[] = [];
+
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
 /**
@@ -447,7 +450,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     void LazyAgentView.preload().catch(() => {});
     void LazyFilterPanel.preload().catch(() => {});
   }, []);
-  const [snapshot, setSnapshot] = useState<HomeFeedSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<HomeFeedSnapshot | null>(() => source.currentSnapshot?.() ?? null);
   // Once the feed has loaded, the parts only a tap opens (a post's page, a brief) load too, so a tap never waits.
   const feedShown = snapshot !== null;
   useEffect(() => {
@@ -485,8 +488,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const [lostAnswers, setLostAnswers] = useState<ReadonlyMap<string, HeldAnswerOutcome>>(() => new Map());
   const [agent, setAgent] = useState("");
   // Set by a network load (not the device's earlier copy): only that can say a linked card is missing.
-  const [networkLoaded, setNetworkLoaded] = useState(false);
-  // The link's visit that found no card (the note), and the card it opened (outlined for a moment). A visit is handled once.
+  const [networkLoaded, setNetworkLoaded] = useState(() => snapshot !== null && !snapshot.historyPending);
+  useEffect(() => {
+    if (networkLoaded || snapshot?.historyPending) markFeedFresh();
+  }, [networkLoaded, snapshot?.historyPending]);
   const handledVisit = useRef<string | null>(null);
   const [missedVisit, setMissedVisit] = useState<string | null>(null);
   const [outlined, setOutlined] = useState<string | null>(null);
@@ -523,6 +528,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   useEffect(() => () => ownDrafts.current.clear(), []);
   currentSource.current = source;
   const mainRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const root = mainRef.current;
+    if (!root || !feedShown) return;
+    root.scrollTop = scrollBySource.get(source) ?? 0;
+    const remember = () => {
+      if (!root.closest("[hidden],[inert]")) scrollBySource.set(source, root.scrollTop);
+    };
+    root.addEventListener("scroll", remember, { passive: true });
+    return () => {
+      if (root.isConnected) remember();
+      root.removeEventListener("scroll", remember);
+    };
+  }, [source, feedShown]);
   const headerRef = useRef<HTMLElement>(null);
   // The card to bring into view once the list has laid out: one just opened (to just under the sticky heading), or one just folded from its foot.
   const scrollTo = useRef<{ key: string; fold: boolean } | null>(null);
@@ -639,7 +657,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     let alive = true;
     let running = false;
     let dirty = false;
-    let loaded = false;
+    const warm = source.currentSnapshot?.() ?? null;
+    let loaded = warm !== null;
+    let displayed = warm;
     let flushed = false;
     // One held-answer flush at a time: an `online` event during a flush asks for one more after it, never a second
     // flush beside it (two would read the same held entry and could send it twice).
@@ -647,8 +667,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     let flushAgain = false;
     committed.current.clear();
     activeRef.current = null;
-    setNetworkLoaded(false);
-    setSnapshot(null); setActive(null); setError(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
+    setNetworkLoaded(warm !== null && !warm.historyPending);
+    setSnapshot(warm); setActive(null); setError(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
     setExpandedGroups(new Set()); setAgentPage(null); ownDrafts.current.clear();
     const refresh = async () => {
       if (running) { dirty = true; return; }
@@ -656,7 +676,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       do {
         dirty = false;
         try {
-          const next = await source.load(activeRef.current ?? undefined, { feed: true });
+          const loadedSnapshot = await source.load(activeRef.current ?? undefined, { feed: true });
           if (!alive) return;
           const reconcile = (stored: HomeFeedEntry): HomeFeedEntry => {
             const key = keyOf(stored);
@@ -672,18 +692,23 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
             }
             return { ...entry, state: { ...entry.state, response: local, acknowledgement: null, outcome: null } };
           };
-          next.entries = next.entries.map(reconcile);
-          if (next.focusedEntry) next.focusedEntry = reconcile(next.focusedEntry);
-          if (next.relatedEntries) next.relatedEntries = next.relatedEntries.map(reconcile);
-          if (next.historicalEntries) next.historicalEntries = next.historicalEntries.map(reconcile);
+          const next = committed.current.size || savedActions.current.size ? {
+            ...loadedSnapshot,
+            entries: loadedSnapshot.entries.map(reconcile),
+            focusedEntry: loadedSnapshot.focusedEntry && reconcile(loadedSnapshot.focusedEntry),
+            relatedEntries: loadedSnapshot.relatedEntries?.map(reconcile),
+            historicalEntries: loadedSnapshot.historicalEntries?.map(reconcile),
+          } : loadedSnapshot;
           loaded = true;
-          setSnapshot(next); setNetworkLoaded(true); setClock(Date.now()); setError(next.connectionError ? liveUpdatesOff(navigator.onLine !== false) : null);
-          markFeedFresh();
-          // The first load registered the agents: answers held when the page last closed go now.
-          if (!flushed && source.flushHeldAnswers) {
-            flushed = true;
-            flushHeld();
+          if (displayed !== next) {
+            displayed = next;
+            setSnapshot(next);
+            setClock(Date.now());
           }
+          setNetworkLoaded(!next.historyPending);
+          setError(next.connectionError ? liveUpdatesOff(navigator.onLine !== false) : null);
+          markFeedFresh();
+          flush();
         } catch {
           if (alive) setError({ lead: `${NAV_LABEL_HOME} didn't load.`, text: "Check your connection, then try again." });
           markFeedFresh();
@@ -712,6 +737,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
         if (flushAgain && alive) { flushAgain = false; flushHeld(); }
       });
     }
+    function flush() {
+      // The first load registered the agents: answers held when the page last closed go now.
+      if (!flushed && source.flushHeldAnswers) {
+        flushed = true;
+        flushHeld();
+      }
+    }
     // Back online (Soren C6): answers held while offline go now, not only at the next launch. Only after a load has
     // registered the agents (the "ready" flush above covers the first one).
     const onOnline = () => { if (loaded) flushHeld(); };
@@ -721,12 +753,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     // replaces it, reading every agent the copy names beside the registry. The
     // live-update stream opens beside it, and its first ready compares the
     // load's fingerprint instead of loading again.
-    void (source.cached?.() ?? Promise.resolve(null)).then((local) => {
+    if (!warm) void (source.cached?.() ?? Promise.resolve(null)).then((local) => {
       if (!alive || loaded || !local) return;
+      displayed = local;
       setSnapshot(local); setClock(Date.now());
     }).catch(() => {});
     const unsubscribe = source.subscribe(refreshRef.current);
-    void refresh();
+    if (!warm) void refresh();
+    else {
+      if (warm.connectionError) setError(liveUpdatesOff(navigator.onLine !== false));
+      markFeedFresh();
+      flush();
+    }
     return () => { alive = false; unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; };
   }, [source]);
 
@@ -834,21 +872,34 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       retained.set(key, context); return context;
     };
   }, [snapshot, clock]);
-  const timingOf = (entry: HomeFeedEntry) => cardTiming(entry, contextFor(entry));
-  const expired = (entry: HomeFeedEntry) => {
+  const timingOf = useMemo(() => {
+    const timings = new WeakMap<HomeFeedEntry, ReturnType<typeof cardTiming>>();
+    return (entry: HomeFeedEntry) => {
+      let timing = timings.get(entry);
+      if (!timing) { timing = cardTiming(entry, contextFor(entry)); timings.set(entry, timing); }
+      return timing;
+    };
+  }, [contextFor]);
+  const expired = useCallback((entry: HomeFeedEntry) => {
     const at = timingOf(entry).expiresAt;
     if (at && Date.parse(at) <= clock) return true;
     const context = contextFor(entry);
     if (context?.projection.attention === "expired") return true;
     const record = context?.record as { status?: unknown } | undefined;
     return record?.status === "expired";
-  };
+  }, [clock, contextFor, timingOf]);
   /**
    * Dropped or acknowledged by the owner, on any revision of the run (a reply-only revision doesn't reopen it). A typed
    * ask is dropped by its answer: "Drop this card" sends the agent a drop, and the card leaves with it.
    */
-  const closureOf = (entry: HomeFeedEntry) => ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
-    ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" as const : undefined);
+  const closureOf = useMemo(() => {
+    const closures = new WeakMap<HomeFeedEntry, ReturnType<typeof ownerClosure>>();
+    return (entry: HomeFeedEntry) => {
+      if (!closures.has(entry)) closures.set(entry, ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
+        ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" : undefined));
+      return closures.get(entry);
+    };
+  }, [contextFor, replyChain]);
   const all = useMemo(
     () => [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()],
     [snapshot],
@@ -864,28 +915,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       if (list) list.push(entry);
       else groups.set(cardKey, [entry]);
     }
-    const isExpired = (entry: HomeFeedEntry) => {
-      const at = cardTiming(entry, contextFor(entry)).expiresAt;
-      if (at && Date.parse(at) <= clock) return true;
-      const context = contextFor(entry);
-      if (context?.projection.attention === "expired") return true;
-      const record = context?.record as { status?: unknown } | undefined;
-      return record?.status === "expired";
-    };
     const replaces = (newer: HomeFeedEntry, older: HomeFeedEntry) => {
       if (newer === older || newer.state.card.revision <= older.state.card.revision) return false;
       return lineageKey(newer) === lineageKey(older)
-        || isExpired(older)
+        || expired(older)
         || (isTypedPayload(older) && closesRecord(newer));
     };
     return all.filter((entry) => {
       const peers = groups.get(`${entry.source.sourceId}\0${entry.state.card.cardId}`);
       return !peers || peers.length <= 1 || !peers.some((other) => replaces(other, entry));
     });
-  }, [all, lineageKey, contextFor, clock]);
+  }, [all, lineageKey, expired]);
   const entries = snoozedOnly || expiredOnly
     ? deduplicatedAll
-    : snapshot?.entries ?? [];
+    : snapshot?.entries ?? NO_ENTRIES;
   // The clock moves on when something on screen changes with time: a snooze ends, a card expires or falls due.
   useEffect(() => {
     let next = Infinity;
@@ -952,33 +995,37 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const outcome = heldOutcomes.get(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]))?.outcome;
     return outcome === "closed" || outcome === "refused";
   };
-  const pendingEntries = showsPending ? entries.filter((entry) => visible(entry) && !snoozedNow(entry, clock) && !expired(entry) && !closureOf(entry) && !agentClosed(entry) && !attention(entry) && !keepsNeeds(entry) && !heldHere(entry) && !!pendingStatus(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare) : [];
-  const pendingKeys = new Set(pendingEntries.map(keyOf));
-  const compareNeeds = (a: HomeFeedEntry, b: HomeFeedEntry) => {
-    const timingA = timingOf(a);
-    const timingB = timingOf(b);
-    return compareNeedsKeys(
-      { priority: timingA.priority, deadline: timingA.deadline, urgency: a.state.card.urgency, createdAt: a.state.card.createdAt, tieBreak: keyOf(a) },
-      { priority: timingB.priority, deadline: timingB.deadline, urgency: b.state.card.urgency, createdAt: b.state.card.createdAt, tieBreak: keyOf(b) },
-    );
-  };
-  const compareMatching = (a: HomeFeedEntry, b: HomeFeedEntry) => {
-    if (sortBy === "recent") return compareCreatedDesc(a, b);
-    if (sortBy === "priority") return needing(a) && needing(b) ? compareNeeds(a, b) : compare(a, b);
-    return compareCreatedDesc(a, b);
-  };
-  const matching = entries.filter((entry) => {
-    if (!visible(entry) || pendingKeys.has(keyOf(entry))) return false;
-    if (expiredOnly) return expired(entry);
-    // A snoozed card is out of every view until its time comes, except the Filter's "Snoozed" list.
-    if (snoozedOnly) return snoozedNow(entry, clock) && !expired(entry);
-    // Dropped, acknowledged, expired, or closed by its agent: out of the default live stream (unless carrying an unsent held answer).
-    return !(snoozedNow(entry, clock) || (expired(entry) && !heldUnsent(entry)) || closureOf(entry) || agentClosed(entry));
-  }).sort(compareMatching);
-  // History, the stream's last section: what is done, answered or snoozed, and is not already a row above, in Pending, or expired.
-  const shownAbove = new Set([...matching.map(keyOf), ...pendingKeys]);
-  const historyList = snoozedOnly || expiredOnly ? [] : deduplicatedAll.filter((entry) => visible(entry) && !shownAbove.has(keyOf(entry)) && !expired(entry) && inDone(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare);
-  const rowsOf = (list: HomeFeedEntry[]): Row[] => {
+  const { pendingEntries, pendingKeys, matching, historyList } = useMemo(() => {
+    const pendingEntries = showsPending ? entries.filter((entry) => visible(entry) && !snoozedNow(entry, clock) && !expired(entry) && !closureOf(entry) && !agentClosed(entry) && !attention(entry) && !keepsNeeds(entry) && !heldHere(entry) && !!pendingStatus(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare) : [];
+    const pendingKeys = new Set(pendingEntries.map(keyOf));
+    const compareNeeds = (a: HomeFeedEntry, b: HomeFeedEntry) => {
+      const timingA = timingOf(a);
+      const timingB = timingOf(b);
+      return compareNeedsKeys(
+        { priority: timingA.priority, deadline: timingA.deadline, urgency: a.state.card.urgency, createdAt: a.state.card.createdAt, tieBreak: keyOf(a) },
+        { priority: timingB.priority, deadline: timingB.deadline, urgency: b.state.card.urgency, createdAt: b.state.card.createdAt, tieBreak: keyOf(b) },
+      );
+    };
+    const compareMatching = (a: HomeFeedEntry, b: HomeFeedEntry) => {
+      if (sortBy === "recent") return compareCreatedDesc(a, b);
+      if (sortBy === "priority") return needing(a) && needing(b) ? compareNeeds(a, b) : compare(a, b);
+      return compareCreatedDesc(a, b);
+    };
+    const matching = entries.filter((entry) => {
+      if (!visible(entry) || pendingKeys.has(keyOf(entry))) return false;
+      if (expiredOnly) return expired(entry);
+      // A snoozed card is out of every view until its time comes, except the Filter's "Snoozed" list.
+      if (snoozedOnly) return snoozedNow(entry, clock) && !expired(entry);
+      // Dropped, acknowledged, expired, or closed by its agent: out of the default live stream (unless carrying an unsent held answer).
+      return !(snoozedNow(entry, clock) || (expired(entry) && !heldUnsent(entry)) || closureOf(entry) || agentClosed(entry));
+    }).sort(compareMatching);
+    // History, the stream's last section: what is done, answered or snoozed, and is not already a row above, in Pending, or expired.
+    const shownAbove = new Set([...matching.map(keyOf), ...pendingKeys]);
+    const historyList = snoozedOnly || expiredOnly ? [] : deduplicatedAll.filter((entry) => visible(entry) && !shownAbove.has(keyOf(entry)) && !expired(entry) && inDone(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare);
+    return { pendingEntries, pendingKeys, matching, historyList };
+  }, [entries, deduplicatedAll, agent, kind, taskType, project, priorityMax, undoBar.hidden, lineageKey,
+    clock, contextFor, timingOf, expired, closureOf, answeredIn, sortBy, snoozedOnly, expiredOnly, sticky, heldOutcomes]);
+  const rowsOf = useCallback((list: HomeFeedEntry[]): Row[] => {
     const grouped = groupCards(list, (entry) => {
       const record = contextFor(entry)?.record;
       const group = record && cardGroup(record);
@@ -993,8 +1040,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       return { value: row, flagged, blocker: members.some((entry) => { const context = contextFor(entry); return !!context && (!!context.record.blocks || !!context.waiting?.unblockWeight); }) };
     }));
     return [...priority.priority, ...priority.rest];
-  };
-  const rows = rowsOf(matching);
+  }, [contextFor, sortBy]);
+  const groupedRows = useMemo(() => rowsOf(matching), [matching, rowsOf]);
+  let rows = groupedRows;
   const activeKey = active ? keyOf(active) : null;
   let selected = entries.find((entry) => keyOf(entry) === activeKey)
     ?? (snapshot?.focusedEntry && keyOf(snapshot.focusedEntry) === activeKey ? snapshot.focusedEntry : active);
@@ -1016,11 +1064,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       selected = next.item;
     }
     else if (next?.kind === "card" && !isTypedPayload(current) && isReplyOnlyRevision(current, next.item)) selected = next.item;
-    else if (successor >= 0) rows[successor] = { kind: "card", item: current, retained: true };
-    else if (expired(current) && !expiredOnly && (opened.has(lineageKey(current)) || waits.has(lineageKey(current)) || (viewMode === "expanded" && !labPageOf(current))) && !undoBar.hidden(lineageKey(current))) {
-      rows.unshift({ kind: "card", item: current, expiredRetained: true });
+    else if (successor >= 0) {
+      rows = groupedRows.slice();
+      rows[successor] = { kind: "card", item: current, retained: true };
     }
-    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows.unshift({ kind: "card", item: current, retained: true });
+    else if (expired(current) && !expiredOnly && (opened.has(lineageKey(current)) || waits.has(lineageKey(current)) || (viewMode === "expanded" && !labPageOf(current))) && !undoBar.hidden(lineageKey(current))) {
+      rows = [{ kind: "card", item: current, expiredRetained: true }, ...groupedRows];
+    }
+    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = [{ kind: "card", item: current, retained: true }, ...groupedRows];
   }
   const selectedKey = selected ? keyOf(selected) : null;
   const selectedLineage = selected ? lineageKey(selected) : null;
@@ -1053,19 +1104,23 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const timing = timingOf(entry);
     return sortBy === "priority" ? timing.priority ?? Number.POSITIVE_INFINITY : sortBy === "due" ? deadlineSortMs(timing.deadline) : deadlineSortMs(timing.expiresAt);
   }));
-  const ordered = (list: Row[]) => {
-    if (sortBy === "recent") return [...list].sort((first, second) => newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
-    if (sortBy === "priority") return [...list].sort((first, second) => sortValue(first) - sortValue(second));
-    return [...list].sort((first, second) => sortValue(first) - sortValue(second) || newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
-  };
-  const historyRows = ordered(rowsOf(historyList).sort((first, second) => newest(second) - newest(first)));
-  const needsRows = ordered(rows.filter(rowNeeds));
-  const updateRows = ordered(rows.filter((row) => !rowNeeds(row)).sort((first, second) => newest(second) - newest(first)));
   const countOf = (list: Row[]) => list.reduce((count, row) => count + (row.kind === "card" ? 1 : row.items.length), 0);
   type StreamPart = readonly [StreamSection | "", string, Row[]];
-  const sections: StreamPart[] = snoozedOnly || expiredOnly
-    ? [["", "", ordered([...rows].sort((first, second) => newest(second) - newest(first)))]]
-    : [["needs", "Needs you", needsRows], ["updates", "Updates", updateRows], ["history", "History", historyRows]];
+  const { sections, needsRows, updateRows, historyRows } = useMemo(() => {
+    const ordered = (list: Row[]) => {
+      if (sortBy === "recent") return [...list].sort((first, second) => newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
+      if (sortBy === "priority") return [...list].sort((first, second) => sortValue(first) - sortValue(second));
+      return [...list].sort((first, second) => sortValue(first) - sortValue(second) || newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
+    };
+    const historyRows = ordered(rowsOf(historyList).sort((first, second) => newest(second) - newest(first)));
+    const needsRows = ordered(rows.filter(rowNeeds));
+    const updateRows = ordered(rows.filter((row) => !rowNeeds(row)).sort((first, second) => newest(second) - newest(first)));
+    const sections: StreamPart[] = snoozedOnly || expiredOnly
+      ? [["", "", ordered([...rows].sort((first, second) => newest(second) - newest(first)))]]
+      : [["needs", "Needs you", needsRows], ["updates", "Updates", updateRows], ["history", "History", historyRows]];
+    return { sections, needsRows, updateRows, historyRows };
+  }, [rows, rowsOf, historyList, snoozedOnly, expiredOnly, sortBy, timingOf, sticky, lineageKey,
+    agent, kind, taskType, project, priorityMax, expired, contextFor, clock, answeredIn, closureOf]);
   // The cards in the order the stream shows them, top to bottom (where focus goes when one is taken away), Pending before History.
   const listed = sections.flatMap(([, , list]) => list.flatMap((row) => row.kind === "card" ? [row.item] : row.items));
   const shown = [...listed, ...pendingEntries];
@@ -1189,7 +1244,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // it lives in, scrolled into view). Not found (removed, never mirrored, or another account's: all alike) is a
   // note, but only after a network load that reached the feed: the device's earlier copy or a failed load decides nothing.
   useEffect(() => {
-    if (!linked || !snapshot || handledVisit.current === linked.visit) return;
+    if (!linked || !snapshot || snapshot.historyPending || handledVisit.current === linked.visit) return;
     if (linked.setupChoice && (!networkLoaded || snapshot.connectionError)) return;
     const matches = deduplicatedAll.filter((candidate) => candidate.state.card.cardId.toLowerCase() === linked.cardId
       && (!linked.setupChoice || isSetupChoiceIssuance(candidate)));

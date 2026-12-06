@@ -33,7 +33,7 @@ import { hasPrivateCloudTimingProvenance, transcriptMarkdown, transcriptWithTime
 const saved = { window: (globalThis as { window?: unknown }).window, act: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT };
 beforeAll(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  (globalThis as { window?: unknown }).window = { setTimeout, clearTimeout, event: undefined, HTMLIFrameElement: class {} };
+  (globalThis as { window?: unknown }).window = { setTimeout, clearTimeout, event: undefined, location: { href: "https://tinycloud.one/capture" }, HTMLIFrameElement: class {} };
 });
 afterAll(() => {
   (globalThis as { window?: unknown }).window = saved.window;
@@ -57,6 +57,7 @@ function fakeSpace(options: {
   const out: Array<{ kind: string; answer: (value: unknown) => void }> = [];
   const kinds: string[] = [];
   let commitReadCount = 0;
+  let schemaChecks = 0;
   const transcriptKeys: string[] = [];
   let inFlight = 0;
   let most = 0;
@@ -78,7 +79,10 @@ function fakeSpace(options: {
     did: `did:test:library-${spaces}`,
     spaceId: `library-${spaces}`,
     sql: { db: () => ({ query: (sql: string) => {
-      if (sql.includes("sqlite_schema")) return Promise.resolve({ ok: true, data: { rows: options.voiceCommit || previews.length > 0 ? [[1]] : [] } });
+      if (sql.includes("sqlite_schema")) {
+        schemaChecks++;
+        return Promise.resolve({ ok: true, data: { rows: options.voiceCommit || previews.length > 0 ? [[1]] : [] } });
+      }
       if (sql.includes("WHERE source IN")) return call("list");
       if (sql.includes("SELECT metadata FROM connector_meeting WHERE id = ?")) return call("metadata");
       if (sql.includes("SELECT source_id, preview FROM voice_note_transcript")) return Promise.resolve({ ok: true, data: { rows: previews } });
@@ -104,6 +108,7 @@ function fakeSpace(options: {
     tcw,
     kinds,
     transcriptKeys,
+    schemaChecks: () => schemaChecks,
     most: () => most,
     outstanding: () => out.length,
     /** Answers the oldest read still out (it must be of `kind`). */
@@ -275,7 +280,7 @@ describe("useLibrary, mounted", () => {
     expect(space.outstanding()).toBe(0);
   });
 
-  test("a matching save re-reads an already open note even when the list fails", async () => {
+  test("a matching save updates the selected note before a failed background relist", async () => {
     const space = fakeSpace();
     const seen: Library[] = [];
     await render({ tcw: space.tcw, visible: true, noteId: "a", now: () => 0, seen });
@@ -284,10 +289,9 @@ describe("useLibrary, mounted", () => {
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "Old" }]) } });
 
     await act(async () => captureEvents.emit("library-changed", { source: SOURCE, sourceId: "rec-a" }));
-    await space.answer("list", { ok: false, error: { code: "NETWORK", message: "offline" } });
-    expect(space.kinds).toEqual(["list", "metadata", "transcript", "list", "metadata"]);
     await space.answer("metadata", { ok: true, data: { rows: [["{}"]] } });
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "New" }]) } });
+    await space.answer("list", { ok: false, error: { code: "NETWORK", message: "offline" } });
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({ transcript: { status: "ok", sentences: [{ text: "New" }] } });
     expect(space.outstanding()).toBe(0);
   });
@@ -302,11 +306,11 @@ describe("useLibrary, mounted", () => {
     expect(seen.at(-1)!.note.reads.transcript?.transcript.status).toBe("absent");
 
     await act(async () => captureEvents.emit("library-changed", { source: SOURCE, sourceId: "rec-a" }));
-    await space.answer("list", listed("a"));
     await space.answer("metadata", { ok: true, data: { rows: [["{}"]] } });
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "New transcript" }]) } });
+    await space.answer("list", listed("a"));
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({ transcript: { status: "ok", sentences: [{ text: "New transcript" }] } });
-    expect(space.kinds).toEqual(["list", "metadata", "transcript", "list", "metadata", "transcript"]);
+    expect(space.kinds).toEqual(["list", "metadata", "transcript", "metadata", "transcript", "list"]);
   });
 
   test("voice-note revalidation follows the committed transcript locator", async () => {
@@ -326,9 +330,9 @@ describe("useLibrary, mounted", () => {
 
     await act(async () => captureEvents.emit("library-changed", { source: "exo-voice-note", sourceId: "rec-a" }));
     expect(seen.at(-1)!.note.reads.transcript).toBe(before);
-    await space.answer("list", voiceList);
     await space.answer("metadata", { ok: true, data: { rows: [["{}"]] } });
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "Committed" }]) } });
+    await space.answer("list", voiceList);
     expect(space.transcriptKeys).toEqual(["committed/transcript", "committed/transcript"]);
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({ transcript: { status: "ok", sentences: [{ text: "Committed" }] } });
   });
@@ -464,9 +468,9 @@ describe("useLibrary, mounted", () => {
 
       assertSelectedBody(initiallyPrivate);
       await act(async () => captureEvents.emit("library-changed", { source: "exo-voice-note", sourceId: "rec-a" }));
-      await space.answer("list", voiceList);
       await space.answer("metadata", voiceMetadata(!initiallyPrivate));
       await space.answer("transcript", failure);
+      await space.answer("list", voiceList);
       assertSelectedBody(initiallyPrivate);
 
       await act(async () => seen.at(-1)!.retry());
@@ -542,10 +546,10 @@ describe("useLibrary, mounted", () => {
     await act(async () => captureEvents.emit("library-changed", { source: SOURCE, sourceId: "rec-a" }));
     expect(seen.at(-1)!.note.reads).toBe(before.reads);
     expect(seen.at(-1)!.note.audio).toBe(before.audio);
-    await space.answer("list", listed("a"));
     await space.answer("metadata", { ok: true, data: { rows: [[JSON.stringify({ audio: { stored: true, base: "audio/a" } })]] } });
     expect(seen.at(-1)!.note.audio).toBe(before.audio);
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "Updated" }]) } });
+    await space.answer("list", listed("a"));
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({ transcript: { status: "ok", sentences: [{ text: "Updated" }] } });
     expect(seen.at(-1)!.note.audio).toBe(before.audio);
   });
@@ -559,18 +563,18 @@ describe("useLibrary, mounted", () => {
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "Still playing" }]) } });
     const before = seen.at(-1)!.note;
     await act(async () => captureEvents.emit("library-changed", { source: SOURCE, sourceId: "rec-a" }));
-    await space.answer("list", listed("a"));
     await space.answer("metadata", { ok: false, error: { code: "NETWORK", message: "offline" } });
     expect(seen.at(-1)!.note.reads.metadata).toBe(before.reads.metadata);
     expect(seen.at(-1)!.note.audio).toBe(before.audio);
     await space.answer("transcript", { ok: false, error: { code: "NETWORK", message: "offline" } });
+    await space.answer("list", listed("a"));
     expect(seen.at(-1)!.note.reads.transcript).toBe(before.reads.transcript);
     expect(seen.at(-1)!.note.audio).toBe(before.audio);
-    expect(space.kinds).toEqual(["list", "metadata", "transcript", "list", "metadata", "transcript"]);
+    expect(space.kinds).toEqual(["list", "metadata", "transcript", "metadata", "transcript", "list"]);
     expect(space.outstanding()).toBe(0); // Failure does not start a busy retry loop.
 
     await act(async () => seen.at(-1)!.retry());
-    expect(space.kinds).toEqual(["list", "metadata", "transcript", "list", "metadata", "transcript", "metadata"]);
+    expect(space.kinds).toEqual(["list", "metadata", "transcript", "metadata", "transcript", "list", "metadata"]);
     await space.answer("metadata", { ok: true, data: { rows: [[JSON.stringify({ audio: { stored: true, base: "audio/a" } })]] } });
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "Recovered" }]) } });
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({
@@ -590,16 +594,16 @@ describe("useLibrary, mounted", () => {
     const oldMeta = seen.at(-1)!.note.reads.metadata;
     const audio = seen.at(-1)!.note.audio;
     await act(async () => captureEvents.emit("library-changed", { source: SOURCE, sourceId: "rec-a" }));
-    await space.answer("list", listed("a"));
     await space.answer("metadata", { ok: false, error: { code: "NETWORK", message: "offline" } });
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "New" }]) } });
+    await space.answer("list", listed("a"));
     const newTranscript = seen.at(-1)!.note.reads.transcript;
     expect(seen.at(-1)!.note.reads.metadata).toBe(oldMeta);
     expect(seen.at(-1)!.note.audio).toBe(audio);
     expect(space.outstanding()).toBe(0);
 
     await act(async () => seen.at(-1)!.retry());
-    expect(space.kinds).toEqual(["list", "metadata", "transcript", "list", "metadata", "transcript", "metadata"]);
+    expect(space.kinds).toEqual(["list", "metadata", "transcript", "metadata", "transcript", "list", "metadata"]);
     await space.answer("metadata", { ok: true, data: { rows: [[JSON.stringify({ audio: { stored: true, base: "audio/a" }, revision: 2 })]] } });
     expect(seen.at(-1)!.note.reads.metadata).toMatchObject({ status: "ok", metadata: { revision: 2 } });
     expect(seen.at(-1)!.note.reads.transcript).toBe(newTranscript);
@@ -617,11 +621,11 @@ describe("useLibrary, mounted", () => {
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "Old" }]) } });
     const oldTranscript = seen.at(-1)!.note.reads.transcript;
     await act(async () => captureEvents.emit("library-changed", { source: SOURCE, sourceId: "rec-a" }));
-    await space.answer("list", listed("a"));
     await space.answer("metadata", { ok: true, data: { rows: [[JSON.stringify({ audio: { stored: true, base: "audio/a" }, revision: 2 })]] } });
     const newMeta = seen.at(-1)!.note.reads.metadata;
     const audio = seen.at(-1)!.note.audio;
     await space.answer("transcript", { ok: false, error: { code: "NETWORK", message: "offline" } });
+    await space.answer("list", listed("a"));
     expect(seen.at(-1)!.note.reads.transcript).toBe(oldTranscript);
     expect(seen.at(-1)!.note.reads.metadata).toBe(newMeta);
     expect(seen.at(-1)!.note.audio).toBe(audio);
@@ -629,7 +633,7 @@ describe("useLibrary, mounted", () => {
 
     await render({ ...props, noteId: null });
     await render({ ...props, noteId: "a" });
-    expect(space.kinds).toEqual(["list", "metadata", "transcript", "list", "metadata", "transcript", "transcript"]);
+    expect(space.kinds).toEqual(["list", "metadata", "transcript", "metadata", "transcript", "list", "transcript"]);
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "New" }]) } });
     expect(seen.at(-1)!.note.reads.metadata).toBe(newMeta);
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({ transcript: { status: "ok", sentences: [{ text: "New" }] } });
@@ -650,9 +654,9 @@ describe("useLibrary, mounted", () => {
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({ transcript: { status: "ok", sentences: [{ text: "Old" }] } });
 
     await act(async () => captureEvents.emit("library-changed", { source: "exo-voice-note", sourceId: "rec-a" }));
-    await space.answer("list", { ok: false, error: { code: "NETWORK", message: "offline" } });
     await space.answer("metadata", { ok: true, data: { rows: [["{}"]] } });
     await space.answer("transcript", { ok: true, data: { data: JSON.stringify([{ text: "New" }]) } });
+    await space.answer("list", { ok: false, error: { code: "NETWORK", message: "offline" } });
     expect(seen.at(-1)!.note.reads.transcript).toMatchObject({ transcript: { status: "ok", sentences: [{ text: "New" }] } });
     expect(seen.at(-1)!.note.item?.id).toBe("a");
   });
@@ -751,10 +755,12 @@ describe("useLibrary, notes still on this browser", () => {
     await render(props(space, seen, { onPhone: [phoneNote("rec-p1")] }));
     await space.answer("list", listedVoice("a", "b"));
     await act(async () => {});
+    expect(seen.some((library) => library.status === "ready" && library.items.some((item) => item.id === "a" && !item.snippet))).toBe(true);
     const byId = Object.fromEntries(seen.at(-1)!.items.map((item) => [item.id, item.snippet]));
     expect(byId["on-phone:rec-p1"]).toBe("Call the landlord");
     expect(byId.a).toBe("The quarterly numbers look good this time and we should send them to…");
     expect(byId.b).toBeUndefined();
+    expect(space.schemaChecks()).toBe(1);
   });
 
   test("a departure never commits a render without the note: the stand-in is kept in the very render that drops it", async () => {
@@ -1110,8 +1116,8 @@ describe("useLibrary, which audio a note on the phone plays", () => {
       counts.land();
       counts.replace();
       await act(async () => captureEvents.emit("library-changed", { source: "exo-voice-note", sourceId: "rec-play" }));
-      await space.answer("list", listedVoice("play"));
       await space.answer("metadata", { ok: true, data: { rows: [["{\"audio\":{\"stored\":true,\"base\":\"audio/play\"}}"]] } });
+      await space.answer("list", listedVoice("play"));
       const localBefore = counts.local();
       expect(await (await playFromSpace(seen.at(-1)!))?.text()).toBe("newer bytes");
       expect(counts.local() - localBefore).toBe(0);
