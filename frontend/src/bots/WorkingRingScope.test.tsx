@@ -113,7 +113,7 @@ test("while TrustBot is working, [data-bot-working] renders only inside [data-bo
   await act(async () => host.querySelector<HTMLButtonElement>("h1 button")!.click());
   await flush();
   expect(host.querySelector("[data-bot-panel]")).not.toBeNull();
-  expect(host.querySelector("[data-bot-environment]")!.textContent).toBe("Private · asleep");
+  expect(host.querySelector("[data-bot-environment]")!.textContent).toBe("TinyCloud TEE · asleep");
 
   // Start a turn on main and emit a working command step.
   await act(async () => { void chats.send("main", "Run diagnostics"); });
@@ -141,7 +141,7 @@ test("while TrustBot is working, [data-bot-working] renders only inside [data-bo
   expect(host.querySelector("[data-bot-panel] [data-bot-working]")).toBeNull();
 
   // Panel text status still reflects awake state.
-  expect(host.querySelector("[data-bot-environment]")!.textContent).toBe("Private · awake");
+  expect(host.querySelector("[data-bot-environment]")!.textContent).toBe("TinyCloud TEE · awake");
 
   // Background bot finishing a reply still marks the nav avatar with the unseen dot, without any working ring.
   await act(async () => { void chats.send(researchKey, "Check notes"); });

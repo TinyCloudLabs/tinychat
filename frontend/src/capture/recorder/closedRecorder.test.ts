@@ -8,7 +8,7 @@ import { VoiceNotes, __setVoiceNotesForTests, type VoiceNotesPlugin } from "@/li
 import { __resetCaptureEngineForTests, __setInstalledEngineForTests, type CaptureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import { __resetHomeWorkForTests } from "@/lib/homeReauthorizing";
 import { isDiscarded, unmarkDiscarded } from "@/lib/voiceNotes/recorderSaves";
-import { readTranscriberPreference, setDefaultIdentifySpeakers, setDefaultTranscriber } from "@/lib/voiceNotes/transcriberPreference";
+import { readTranscriberPreference, setAutoStopPreference, setDefaultIdentifySpeakers, setDefaultTranscriber } from "@/lib/voiceNotes/transcriberPreference";
 import type { VoiceNotePipeline } from "@/lib/voiceNotes/voiceNotePipeline";
 import {
   clearPartialAudioIssue, partialAudioDismissed, partialAudioScope, pendingAudioLossIds, savedPartialAudioIssues, savePartialAudioIssue,
@@ -279,16 +279,21 @@ test("dismissing the shortcut recovery, waiting on its status read when the reco
 });
 
 test("Keep going (the limit) does nothing once the recorder closed", async () => {
-  const { recorder, detach, calls } = await recordingOnLocal();
-  expect(recorder.getState().autoStop).toBe(true);
-  const extend = recorder.extendLimit;
-  expect(extend).toBeDefined();
-  detach();
-  const closedAt = calls.length;
-  await extend!();
-  await recorder.extendLimit?.("none");
-  await flush();
-  expect(after(calls, closedAt)).toEqual([]);
+  setAutoStopPreference(true);
+  try {
+    const { recorder, detach, calls } = await recordingOnLocal();
+    expect(recorder.getState().autoStop).toBe(true);
+    const extend = recorder.extendLimit;
+    expect(extend).toBeDefined();
+    detach();
+    const closedAt = calls.length;
+    await extend!();
+    await recorder.extendLimit?.("none");
+    await flush();
+    expect(after(calls, closedAt)).toEqual([]);
+  } finally {
+    setAutoStopPreference(null);
+  }
 });
 
 test("Open settings and Save now do nothing once the recorder closed", async () => {

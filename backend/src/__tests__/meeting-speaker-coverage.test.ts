@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { orchestrateToolCalling, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 import type { MeetingOutcome, PackedMeetingEvidence } from "../transcripts/meeting-evidence.js";
 
 const question = "Read its transcript and explain the detailed security discussion. What did Ava and Ben actually say?";
@@ -45,8 +46,8 @@ async function run(bodyState: "present" | "unavailable") {
   const frames: string[] = [];
   const fetchImpl = (async (input, init) => {
     const url = String(input);
-    if (url === "https://eliza.test/capabilities") return Response.json({ meetingRetrieval: { contractVersion: 2 }, buildRevision: "fixture-v2" });
-    if (url.startsWith("https://eliza.test/tools/")) {
+    if (url === "https://mcp-tools.test/capabilities") return Response.json({ meetingRetrieval: { contractVersion: 2 }, buildRevision: "fixture-v2" });
+    if (url.startsWith("https://mcp-tools.test/tools/")) {
       const body = JSON.parse(String(init?.body));
       const name = url.split("/").at(-1)!;
       tools.push({ name, args: body.args, context: body.context });
@@ -60,7 +61,7 @@ async function run(bodyState: "present" | "unavailable") {
     return modelResponse({ claims });
   }) as typeof fetch;
   const config: AgentChatConfig = {
-    agentId: "agent", entityIdFor: () => "entity", elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "test",
+    agentId: "agent", entityIdFor: () => "entity", ...mockMcpFromFetch(fetchImpl, { withCapability: true }),
     redpillApiKey: "test", redpillBaseUrl: "https://model.test", defaultModel: () => "test-model", isModelOffered: () => true,
     redpillFetch: fetchImpl, fetchImpl, meetingTrace: () => {}, meetingContentRetrievalEnabled: true,
     streamPolicy: { heartbeatMs: 100, turnTimeoutMs: 30_000, drainGraceMs: 100 },

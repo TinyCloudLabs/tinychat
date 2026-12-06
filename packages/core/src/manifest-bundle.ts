@@ -21,10 +21,10 @@ export const SIGN_IN_BUNDLE_ENTRIES: readonly RequiredManifestEntry[] = [
   { service: "tinycloud.hooks", space: "applications", path: "sql/xyz.tinycloud.tinychat/feed/", actions: ["subscribe"], skipPrefix: true },
   { service: "tinycloud.hooks", space: "applications", path: "sql/xyz.tinycloud.tinychat/home_feed", actions: ["subscribe"], skipPrefix: true },
   { service: "tinycloud.hooks", space: "applications", path: "sql/xyz.tinycloud.tinychat/threads", actions: ["subscribe"], skipPrefix: true },
-  { service: "tinycloud.kv", space: "applications", path: "", actions: ["get", "put", "del", "list", "metadata"], skipPrefix: true },
   { service: "tinycloud.space", path: "", actions: ["info"], skipPrefix: true },
   { service: "tinycloud.kv", path: "exo/v1/requests/", actions: ["get", "list", "del"] },
   { service: "tinycloud.kv", path: "exo/v1/jobs/", actions: ["get", "put", "del"] },
+  { service: "tinycloud.kv", path: "exo/voiceNotes/hostedJobs/", actions: ["get", "put", "del", "list"] },
 ];
 
 interface ManifestLike {

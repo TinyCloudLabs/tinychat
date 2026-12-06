@@ -14,8 +14,8 @@ import OpenKey from "@openkey/sdk";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { NativeSession, OpenKeyNative } from "@openkey/sdk-capacitor";
 import { logSession } from "./lib/debugLog";
+import { getAppSessionStore } from "./lib/androidSessionStore";
 import {
-  SessionStore,
   clearPersistedSession,
   connectWallet,
   createAndSignIn,
@@ -116,6 +116,7 @@ import {
   shouldRefetch,
   type RefetchTrigger,
 } from "./lib/billingConfigPolicy";
+import { afterFirstPaint } from "./lib/afterFirstPaint";
 import { Button } from "@/components/ui/button";
 import { FeedView } from "./feed/FeedView";
 import { ChatSlot } from "./bots/ChatSlot";
@@ -157,7 +158,7 @@ import { WordFixesSync } from "./lib/wordFixes/WordFixesSync";
 import { useAudioCacheBoot } from "./lib/voiceNotes/audioReceiptUpgrade";
 import { PendingVoiceNotesSaver } from "./chat/PendingVoiceNotesSaver";
 import { VoiceNotes } from "./lib/voiceNotes/nativeVoiceNotes";
-import { captureCapabilities, captureEngineAvailable, subscribeCaptureCapabilities } from "./lib/voiceNotes/captureEngine";
+import { captureCapabilities, captureEngineAvailable, captureEngineSettled, subscribeCaptureCapabilities } from "./lib/voiceNotes/captureEngine";
 import { deletePendingRecordings, savePendingRecordings } from "./lib/voiceNotes/recorderSaves";
 import { clearPlaybackCacheForSignOut, hasVerifiedSpaceCopy } from "./lib/voiceNotes/audioPlaybackCache";
 import { PendingVoiceNoteSignOutDialog } from "./chat/PendingVoiceNoteSignOutDialog";
@@ -180,7 +181,8 @@ import { clearVaultSecretCache } from "./lib/connectors/connectorSecrets";
 import { isSignInCancelled, UserFacingError } from "./lib/authErrors";
 import { signOutOpenKeySession } from "./lib/openkeySignOut";
 import { registryPublishConfig } from "./lib/registryConsent/config";
-import { FinishSetupLinkHost } from "./shell/FinishSetupNotice";
+import { RoutedFinishSetupLinkHost } from "./shell/FinishSetupNotice";
+import { appDialogOpen } from "./shell/modalOpen";
 import { clearSessionAfterHandoff, registerSessionSignedOutHook } from "./lib/sessionSignedOut";
 import {
   describeAuthFailure, isNativeOpenKeySession, isNativeOpenKeySignIn, isNativeStorageError, logNativeOpenKeyError,
@@ -193,6 +195,7 @@ import { NativeRenewal, guardNativeTinyCloudCalls, NATIVE_SESSION_ENDED_MESSAGE,
 import { isAuthSettledSignedOut } from "./lib/authRouting";
 import { clearSendIntentsForOwner } from "./chat/notetakerSendIntents";
 import { browserIsOffline, restorePersistedSession } from "./lib/sessionRestore";
+import { useSessionEndedNotice } from "./lib/useSessionEndedNotice";
 import { applyManifestRevisionGate, browserRevisionStore, createResignPromptGuard, MANIFEST_RESIGN_NOTICE, recordManifestRevisionIfSigned } from "./lib/manifestRevision";
 import { clearTranscriptDelegationSchedule, ensureTranscriptWriterDelegation } from "./lib/transcriptDelegation";
 import { onAgentPaywallError, onAgentModelSelectionError } from "./lib/agentChatApi";
@@ -264,7 +267,7 @@ export function App() {
   // instead of letting it cover the composer (iOS Safari `100dvh` does not).
   useVisualViewportFit();
   const initialShareToken = useMemo(() => readShareTokenFromLocation(), []);
-  const sessionStoreRef = useRef(new SessionStore("xyz.tinycloud.tinychat:session"));
+  const sessionStoreRef = useRef(getAppSessionStore());
   const openkeyRef = useRef<OpenKey | null>(null);
   const signOutInFlightRef = useRef(false);
   const restoredRef = useRef(false);
@@ -283,6 +286,7 @@ export function App() {
   const memoryRef = useRef<string | null>(null);
 
   const [state, setState] = useState<AppState>("booting");
+  const [classicChatActive, setClassicChatActive] = useState(LOCAL_VALIDATION);
   const [address, setAddress] = useState<string | null>(null);
   const [did, setDid] = useState<string | null>(null);
   const [spaceId, setSpaceId] = useState<string | null>(null);
@@ -394,6 +398,8 @@ export function App() {
       const clearLocalResults = async () => {
         await Promise.all([clearSignedOutHeldResults(scope, signingOutDid), clearPlaybackCacheForSignOut()]);
       };
+      // The shell paints before the engine install finishes (CaptureEngineGate): read the engine once it has.
+      await captureEngineSettled();
       if (!captureEngineAvailable()) {
         if (signingOutDid) {
           const { openWebStore, memoryLocks } = await import("./lib/voiceNotes/web/webStore");
@@ -600,6 +606,9 @@ export function App() {
   const [billingNotice, setBillingNotice] = useState<string | null>(null);
   const [shareToken, setShareToken] = useState<string | null>(initialShareToken);
   const paywallEnabled = billingConfig?.paywallEnabled === true;
+  // TC-4416: the server runs the account erase. Unknown (config not loaded) reads as off.
+  const accountEraseEnabled = billingConfig?.accountEraseEnabled === true;
+  const markSessionEnded = useSessionEndedNotice({ signedOut: state === "unauthenticated", enabled: accountEraseEnabled, show: setError });
   const canUpgrade = useStorageFreePlan() && paywallEnabled;
   // The iOS and Android apps open no purchase page: no pricing dialog, Manage storage or Upgrade (App Store 3.1.1, Play Payments).
   const billingLinks = billingLinksAllowed(platform);
@@ -718,6 +727,16 @@ export function App() {
     if (signOutInFlightRef.current) return;
     const restoreEpoch = sessionEpochRef.current;
     const mayCommitRestore = () => !signOutInFlightRef.current && sessionEpochRef.current === restoreEpoch;
+    if (!sessionStoreRef.current.isHydrated()) {
+      const hydrated = await sessionStoreRef.current.hydrate();
+      if (!mayCommitRestore()) return;
+      if (hydrated === "unavailable") {
+        logSession("restore", "failed");
+        setError(NATIVE_STORAGE_MESSAGE);
+        setState("recoverableError");
+        return;
+      }
+    }
     // Replication OFF for the stored account + a leftover local copy (or a pending wipe): shred its
     // keys, then erase it (once per page load, not awaited, no-op without a marker). An ON sign-in or
     // restore waits for it before building a replica. See lib/replication/replicationOffPurge.ts.
@@ -866,6 +885,7 @@ export function App() {
         logSession("restore", "manifest_revision");
         return;
       }
+      const hadSession = sessionStoreRef.current.hasSession();
       const restored = await restorePersistedSession(sessionStoreRef.current, {
         beforeClear: async () => {
           if (!mayCommitRestore()) return;
@@ -903,14 +923,15 @@ export function App() {
             cleanup: (client: TinyCloudWeb) => client.cleanup(),
             reissue: {
               address: renewalRestore.address,
-              bearer: async (client: TinyCloudWeb) => {
-                const nonce = await requestNonce(BACKEND_URL, renewalRestore.address);
+              // The deadline's signal (sessionRestore.ts) cancels a hung nonce or verify-renewal request.
+              bearer: async (client: TinyCloudWeb, signal: AbortSignal) => {
+                const nonce = await requestNonce(BACKEND_URL, renewalRestore.address, { signal });
                 const proof = await renewalVerifyProof({
                   tcw: client, backendOrigin: new URL(BACKEND_URL).origin, address: renewalRestore.address, nonce,
                 });
                 const verified = await verifyRenewedSession(BACKEND_URL, {
                   ...proof, address: renewalRestore.address, nonce, leaseAuthorization: renewalRestore.leaseAuthorization,
-                });
+                }, { signal });
                 if (!mayCommitRestore()) throw new Error("Restore superseded");
                 sessionStoreRef.current.setSession(verified.token, verified.expiresIn, renewalRestore.address);
               },
@@ -949,6 +970,8 @@ export function App() {
           if (!mayCommitRestore()) return;
           if (!await captureHandoff()) { setState("recoverableError"); return; }
           endStorageAccountSession();
+          // A first visit has no session to explain; a refused or lapsed one is told so.
+          if (hadSession) markSessionEnded();
           setState("unauthenticated");
           logSession("restore", "signed_out");
           return;
@@ -1087,21 +1110,26 @@ export function App() {
   // session. Cached on success. If every attempt still fails we record that and
   // keep the current "treat the paywall as off" behavior — the trigger refetches
   // (settings entry / 402 / focus) below can still recover it later.
+  // The first screen does not need it, so it waits until that screen has painted.
   useEffect(() => {
     let cancelled = false;
     configFetchInFlightRef.current = true;
-    (async () => {
-      const cfg = await fetchConfigWithRetry(() => billingRef.current.getConfig());
-      configFetchInFlightRef.current = false;
-      if (cancelled) return;
-      if (cfg) {
-        setBillingConfig(cfg);
-      } else {
-        initialFetchFailedRef.current = true;
-      }
-    })();
+    const cancelWait = afterFirstPaint(() => {
+      void (async () => {
+        const cfg = await fetchConfigWithRetry(() => billingRef.current.getConfig());
+        configFetchInFlightRef.current = false;
+        if (cancelled) return;
+        if (cfg) {
+          setBillingConfig(cfg);
+        } else {
+          initialFetchFailedRef.current = true;
+        }
+      })();
+    });
     return () => {
       cancelled = true;
+      cancelWait();
+      configFetchInFlightRef.current = false;
     };
   }, []);
 
@@ -1431,6 +1459,7 @@ export function App() {
         let pending: Awaited<ReturnType<typeof VoiceNotes.listPending>>["recordings"] = [];
         try {
           // The boot install normally left an engine; if it did not, install it now so notes kept only here are found.
+          await captureEngineSettled();
           if (!captureEngineAvailable()) await enableWebCaptureEngine();
           if (captureEngineAvailable()) ({ recordings: pending } = await VoiceNotes.listPending());
         } catch {
@@ -1761,7 +1790,8 @@ export function App() {
           <ShareLinkSurface tcw={isReady ? tcw : null} state={state} error={error} onSignIn={authAction} />
         ) : isReady && tcw ? (
           <AgentAccessProvider tcw={tcw} sessionStore={sessionStoreRef.current} backendUrl={BACKEND_URL}
-            appName={APP_NAME} openkeyHost={OPENKEY_HOST} tinycloudHosts={tcw.hosts}>
+            appName={APP_NAME} openkeyHost={OPENKEY_HOST} tinycloudHosts={tcw.hosts}
+            active={screen.id === "settings" || (screen.destination === "chat" && classicChatActive)}>
             <TranscriberLibrarySyncProvider enabled={!LOCAL_VALIDATION} tcw={tcw} backendUrl={BACKEND_URL} sessionStore={sessionStoreRef.current}>
             {/* The shell keeps ChatWorkspace mounted while another surface is
                 shown — a visibility toggle (not a <Routes> swap) preserves the
@@ -1775,7 +1805,7 @@ export function App() {
               pendingMeetings={pendingMeetings}
               accountDid={did}
               chat={
-                <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={authAction} classic={
+                <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={authAction} onClassicActiveChange={setClassicChatActive} classic={
                 <ChatWorkspace
                   key={importRefreshKey}
                   tcw={tcw}
@@ -1841,6 +1871,7 @@ export function App() {
                 onSignOut={signOut}
                 signingOut={signingOut}
                 paywallEnabled={paywallEnabled}
+                accountEraseEnabled={accountEraseEnabled}
                 onBack={onBack}
                 tcw={tcw}
                 memoryRef={memoryRef}
@@ -1926,7 +1957,8 @@ export function App() {
         />
       )}
       <StorageFullDialog open={storageDialogOpen} onOpenChange={setStorageDialogOpen} paywallEnabled={paywallEnabled} />
-      <FinishSetupLinkHost tcw={tcw} ready={state === "ready"} searchKey={location.search} />
+      <RoutedFinishSetupLinkHost tcw={tcw} ready={state === "ready"}
+        blocked={appDialogOpen({ storageFull: storageDialogOpen, pendingVoiceNoteSignOut: pendingVoiceNoteSignOut !== null, pricing: pricingOpen, rates: ratesOpen })} />
       <PendingVoiceNoteSignOutDialog
         open={pendingVoiceNoteSignOut !== null}
         count={pendingVoiceNoteSignOut?.count ?? 0}

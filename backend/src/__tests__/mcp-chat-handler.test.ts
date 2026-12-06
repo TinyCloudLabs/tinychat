@@ -85,7 +85,7 @@ function setup(options: { grant: "active" | "none"; mcpAccounts?: string; elizaS
   }, fetchImpl);
   const config: AgentChatConfig = {
     agentId: "agent", streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 10000, drainGraceMs: 100 }, entityIdFor: () => "entity-1",
-    elizaServiceUrl: options.elizaServiceUrl ?? "", elizaServiceSecret: "", redpillApiKey: "rp", redpillBaseUrl: "https://redpill.test/v1",
+    redpillApiKey: "rp", redpillBaseUrl: "https://redpill.test/v1",
     defaultModel: () => "phala/gpt-oss-120b", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, maxRounds: 3, ...mcp,
   };
   return { calls, config };
@@ -121,19 +121,12 @@ describe("chat for an MCP account without eliza-service", () => {
     expect(offered).toEqual(["web_search"]);
   });
 
-  it("says eliza-service is unavailable, instead of falling back, for an account that is not on the MCP when eliza is not configured", async () => {
+  it("answers 503 agent_unavailable, never calling eliza-service or MCP, for an account not on the MCP list", async () => {
     const { calls, config } = setup({ grant: "active", mcpAccounts: OTHER });
     const { req, res } = makeReqRes(ADDRESS);
     await createAgentChatHandler(config, undefined)(req, res);
-    expect(res.lastJson).toEqual({ status: 503, body: { error: "eliza_unavailable" } });
+    expect(res.lastJson).toEqual({ status: 503, body: { error: "agent_unavailable" } });
     expect(calls.mcpTools).toEqual([]);
-  });
-
-  it("keeps the eliza path for accounts the operator did not list (rollback)", async () => {
-    const { calls, config } = setup({ grant: "active", mcpAccounts: OTHER, elizaServiceUrl: "https://eliza.test" });
-    const { req, res } = makeReqRes(ADDRESS);
-    await createAgentChatHandler(config, { capture: () => ({ isCurrent: () => true, onInvalidate: () => () => {} }), status: async () => ({ status: "active", transcriptStatus: "active", revision: "r1" }) })(req, res);
-    expect(calls.mcpTools).toEqual([]);
-    expect(calls.eliza.length).toBeGreaterThan(0);
+    expect(calls.eliza).toEqual([]);
   });
 });
