@@ -57,14 +57,6 @@ export function resizeTauriChildWebview(bounds: InAppWebviewBounds): Promise<voi
   });
 }
 
-export function setTauriChildWebviewVisible(visible: boolean): Promise<void> {
-  return serializeLifecycle(async () => {
-    const internals = getTauriInternals();
-    if (typeof internals?.invoke !== "function") return;
-    await internals.invoke("in_app_webview_set_visible", { visible });
-  });
-}
-
 export function closeTauriChildWebview(): Promise<void> {
   return serializeLifecycle(async () => {
     const internals = getTauriInternals();

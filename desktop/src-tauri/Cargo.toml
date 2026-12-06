@@ -147,6 +147,8 @@ optional = true
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication", "libc"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSString"] }
+# The in-app child WebView's media guard calls WKWebView's decision-handler block (src/in_app_media_guard.rs).
+block2 = "0.6"
 # The call prompt's tile is an NSPanel (src/call_prompt/panel.rs). Already in the graph through
 # anarlog's tauri-plugin-windows: same source and branch, so the lock keeps one copy.
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }

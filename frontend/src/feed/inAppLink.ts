@@ -14,12 +14,6 @@ export const nativeBrowser = { open: (url: string): Promise<void> => Browser.ope
 
 type TauriInternals = { invoke?: (cmd: string, args?: Record<string, unknown>) => unknown };
 
-/**
- * Off: desktop links open in the system browser. The embedded child WebView (LinkSheet) stays unreachable until the
- * native side denies camera and microphone capture for it.
- */
-export const DESKTOP_CHILD_WEBVIEW_ENABLED = false;
-
 export function isTauriDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -154,7 +148,7 @@ export function openLinkInApp(href: string, click: LinkClick, { sheet = true, op
   if (isTauriDesktop()) {
     if (!tauriClick(click) || !url.startsWith("https:")) return "browser";
     click.preventDefault();
-    if (DESKTOP_CHILD_WEBVIEW_ENABLED && sheet && !click.metaKey && !isPasskeyDomain(url) && hosts > 0) {
+    if (sheet && !click.metaKey && !isPasskeyDomain(url) && hosts > 0) {
       publish({ url, open: true, opener });
       return "sheet";
     }
