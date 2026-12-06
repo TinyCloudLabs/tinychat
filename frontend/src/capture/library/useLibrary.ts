@@ -61,7 +61,7 @@ import { cachedSpaceAudio, cachedSpaceAudioOffline, hasVerifiedSpaceCopy, isMiss
   observeSpaceAudioIdentity } from "@/lib/voiceNotes/audioPlaybackCache";
 import { readTranscriptPreviews, TranscriptPreviewsAbortedError, voiceNoteTranscriptLocator, type TranscriptProvenance } from "@/lib/voiceNotes/voiceNoteCommits";
 import { TRANSCRIPT_HASH_KEY } from "@/lib/speakerNaming/nameSuggestions";
-import { accountCacheKey, readLocal, writeLocal } from "@/lib/localFirst/localCache";
+import { accountCacheKey, readLocalProjection, writeLocalProjection } from "@/lib/localFirst/localCache";
 import { captureEvents } from "../captureEvents";
 import type { LibraryFilter } from "./libraryKinds";
 import type { LibraryStatus } from "./LibraryListView";
@@ -181,7 +181,8 @@ function handoffAfter(previous: Handoff, space: unknown, notes: readonly Pending
 /** What the device keeps of the Library list between opens. */
 interface LocalLibrary {
   items: LibraryItem[];
-  previews: ReadonlyMap<string, string>;
+  /** Older IndexedDB entries stored a Map directly. Native projections use JSON pairs. */
+  previews: ReadonlyMap<string, string> | [string, string][];
 }
 
 const settled = (read: { status: string } | undefined) => read !== undefined && read.status !== "failed";
@@ -383,23 +384,23 @@ export function useLibrary(
     if (!localKey) return;
     const startedScope = accountScope;
     let alive = true;
-    void readLocal<LocalLibrary>(localKey).then((local) => {
+    void readLocalProjection<LocalLibrary>(tcw, "library", localKey).then((local) => {
       if (!alive || !local || loadedFromNetwork.current || activeScopeRef.current.scope !== startedScope) return;
       const safeItems = withoutServerImported(local.value.items);
       setList((current) =>
         current.scope === startedScope && current.status === "loading"
-          ? { scope: startedScope, status: "ready", items: safeItems, previews: local.value.previews }
+          ? { scope: startedScope, status: "ready", items: safeItems, previews: new Map(local.value.previews) }
           : current,
       );
     });
     return () => { alive = false; };
-  }, [accountScope, localKey]);
+  }, [accountScope, localKey, tcw]);
   // Every list the network answered becomes the device's copy for the next open (excluding server-imported rows).
   useEffect(() => {
     if (localKey && loadedFromNetwork.current && currentList.scope === accountScope && currentList.status === "ready") {
-      void writeLocal<LocalLibrary>(localKey, { items: withoutServerImported(currentList.items), previews: currentList.previews });
+      void writeLocalProjection<LocalLibrary>(tcw, "library", localKey, { items: withoutServerImported(currentList.items), previews: [...currentList.previews] });
     }
-  }, [accountScope, currentList, localKey]);
+  }, [accountScope, currentList, localKey, tcw]);
 
   // The first mount (Capture's first visit).
   useEffect(() => {

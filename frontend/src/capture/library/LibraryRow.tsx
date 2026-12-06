@@ -45,13 +45,17 @@ export function libraryRowTitle(item: LibraryItem): string {
   return isVoiceNote(item) && !isPasted(item) ? (item.snippet ?? HOME_COPY.voiceNoteTitle) : (item.title ?? "Untitled");
 }
 
-/** "Fireflies · 2:00 PM"; a voice note's is "7:16 PM · 0:14" (the mic says what it is). */
-export function libraryRowMeta(item: LibraryItem, now: Date, grouped: boolean): string {
+function libraryRowMetaParts(item: LibraryItem, now: Date, grouped: boolean): string[] {
   const when = rowWhen(item.startedAt, now, grouped);
   const parts = isPasted(item) ? ["Pasted transcript", when] : isVoiceNote(item)
     ? [when, item.durationSecs !== null ? formatClockDuration(item.durationSecs) : null]
     : [librarySourceLabel(item.source), when];
-  return parts.filter((part): part is string => !!part).join(" · ");
+  return parts.filter((part): part is string => !!part);
+}
+
+/** "Fireflies · 2:00 PM"; a voice note's is "7:16 PM · 0:14" (the mic says what it is). */
+export function libraryRowMeta(item: LibraryItem, now: Date, grouped: boolean): string {
+  return libraryRowMetaParts(item, now, grouped).join(" · ");
 }
 
 /** A local note names its device; pending work is described by the shared Activity selector. */
@@ -82,7 +86,15 @@ function LibraryRowContent(props: LibraryRowProps & { activityStatus: string | n
   const shared = useRecordingShared(item.id);
   const badge = status ? null : (libraryRowBadge(item) ?? (shared ? "Shared" : null));
   const transcriptStatus = props.pipeline ? pipelineTranscriptStatus(props.pipeline) : null;
-  const title = useUserTitle(item) ?? libraryRowTitle(item);
+  const userTitle = useUserTitle(item);
+  const title = userTitle ?? libraryRowTitle(item);
+  const clampPreview = userTitle === null && voiceNote && !!item.snippet && !isPasted(item);
+  const metaParts = libraryRowMetaParts(item, props.now, props.grouped);
+  const meta = metaParts.join(" · ");
+  // Keep the separator attached to the duration when the row wraps.
+  const timeAndDuration = isVoiceNote(item) && !isPasted(item) && item.durationSecs !== null
+    ? metaParts.join("\u00a0·\u00a0")
+    : meta;
   const edit = useRecordingTitleEdit(item, title);
   if (soft) {
     const issue = issueForItem(item, soft.issues);
@@ -91,7 +103,9 @@ function LibraryRowContent(props: LibraryRowProps & { activityStatus: string | n
       <SoftRow
         icon={Icon}
         title={title}
-        meta={libraryRowMeta(item, props.now, props.grouped)}
+        meta={meta}
+        metaContent={timeAndDuration !== meta ? <span>{timeAndDuration}</span> : undefined}
+        clampTitle={clampPreview}
         badge={lineReplaced || (isVoiceNote(item) && item.metadata?.audio_stored !== 0) ? undefined : (badge ?? undefined)}
         pipeline={status ? undefined : isVoiceNote(item) ? props.pipeline : undefined}
         activityStatus={status}
@@ -119,21 +133,24 @@ function LibraryRowContent(props: LibraryRowProps & { activityStatus: string | n
       href={notePath(item.id)}
       leading={<Icon />}
       title={title}
+      titleLines={clampPreview ? 2 : undefined}
+      metaLines={badge ? 2 : undefined}
       selected={props.selected}
       meta={
         <>
           {badge && <RowBadge>{badge}</RowBadge>}
-          {libraryRowMeta(item, props.now, props.grouped)}
+          {badge && " "}
+          <span>{timeAndDuration}</span>
           {!status && transcriptStatus && ` · ${transcriptStatus}`}
         </>
       }
-      aside={
+      aside={status || !edit || (item.durationSecs !== null && !isVoiceNote(item)) ? (
         <span className="flex shrink-0 items-center gap-1 text-meta text-muted-foreground">
           {status && <span className={status.startsWith("Needs attention") ? "max-w-40 text-right text-amber-700 [overflow-wrap:anywhere] dark:text-amber-300" : "max-w-40 text-right [overflow-wrap:anywhere]"} data-testid="library-note-status">{status}</span>}
           {item.durationSecs !== null && !isVoiceNote(item) && <span className="tnum">{formatClockDuration(item.durationSecs)}</span>}
-          <ChevronRightIcon aria-hidden="true" className="size-4" />
+          {!edit && <ChevronRightIcon aria-hidden="true" className="size-4" />}
         </span>
-      }
+      ) : undefined}
       data-testid={props.testId ?? (voiceNote ? "voice-note-item" : "library-item")}
       data-source-id={voiceNote ? item.sourceId : undefined}
     />
