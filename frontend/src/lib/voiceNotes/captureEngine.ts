@@ -100,7 +100,7 @@ export function captureEngineAvailable(): boolean {
   return installed !== null || nativeVoiceNotesAvailable();
 }
 
-/** Web and Tauri must install before rendering; native can paint while Private checks its uploader. */
+/** Web and Tauri have not installed yet: the shell paints, but the recorder controls stay off until they do. */
 export function captureEngineInstallPending(): boolean {
   const kind = captureEngineKind();
   return (kind === "web" || kind === "tauri") && installed === null;
@@ -180,6 +180,9 @@ export function installCaptureEngine(): Promise<void> {
   const attempt = factory().then((engine) => {
     installVoiceNotesEngine(engine);
     installed = { kind, capabilities: engine.capabilities };
+    // The shell painted before this resolved (CaptureEngineGate no longer holds it back): the recorder
+    // controls subscribed to capabilities enable now, after the engine's recovery has finished.
+    notifyCaptureCapabilitiesChanged();
   });
   installing = attempt;
   void attempt.then(
@@ -187,6 +190,16 @@ export function installCaptureEngine(): Promise<void> {
     () => { installing = null; },
   );
   return attempt;
+}
+
+/**
+ * Settles once a web or Tauri install under way has finished (either way); at once when none is.
+ * Work that must see the installed engine (the sign-out handoff) waits here instead of
+ * reading "no engine" while the shell paints ahead of the install.
+ */
+export function captureEngineSettled(): Promise<void> {
+  const pending = installing ?? (captureEngineInstallPending() ? installCaptureEngine() : null);
+  return pending ? pending.then(() => undefined, () => undefined) : Promise.resolve();
 }
 
 /** Harness and tests: stand in for an installed engine of this kind, with no factory. */
