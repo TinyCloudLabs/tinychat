@@ -18,3 +18,16 @@ export function saveFeedViewMode(mode: FeedViewMode): void {
   try { window.localStorage.setItem(FEED_VIEW_MODE_KEY, mode); }
   catch { /* localStorage full or disabled: the choice lasts while the page is open. */ }
 }
+
+/** The Decide view (decisions only, ranked), on or off on this device. */
+export const FEED_DECIDE_KEY = "tinychat:feed-decide:v1";
+
+export function readDecideView(): boolean {
+  try { return typeof window !== "undefined" && window.localStorage?.getItem(FEED_DECIDE_KEY) === "1"; }
+  catch { return false; }
+}
+
+export function saveDecideView(on: boolean): void {
+  try { if (on) window.localStorage.setItem(FEED_DECIDE_KEY, "1"); else window.localStorage.removeItem(FEED_DECIDE_KEY); }
+  catch { /* storage unavailable: the choice lasts while the page is open. */ }
+}
