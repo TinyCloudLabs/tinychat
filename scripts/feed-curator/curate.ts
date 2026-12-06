@@ -88,6 +88,26 @@ interface RecentMeeting {
   summary?: string;
 }
 
+export interface UpcomingMeetingItem {
+  id: string;
+  title: string;
+  start: string;
+  end?: string;
+  joinUrl?: string;
+  attendeeCount?: number;
+  allDay?: boolean;
+}
+
+export interface HealthDailySnapshot {
+  date: string;
+  sleepMinutes?: number | null;
+  deepSleepMinutes?: number | null;
+  remSleepMinutes?: number | null;
+  hrvMs?: number | null;
+  restingHeartRateBpm?: number | null;
+  steps?: number | null;
+}
+
 export interface SynthesizedFeedCard {
   cardId: string;
   revision: number;
@@ -103,6 +123,7 @@ export interface SynthesizedFeedCard {
 
 const CALM_TWILIGHT_IMAGE = "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/0.jpg";
 const CALM_ARCHES_IMAGE = "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/1.jpg";
+const CALM_SUNRISE_IMAGE = "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/3.jpg";
 const CALM_WATER_IMAGE = "https://images.tryjuice.ai/assets/gen_l1oPCfcRtDRuKhtzYGxZWA6_/4.jpg";
 
 function parseArgs(argv: string[]): CliOptions {
@@ -317,6 +338,172 @@ export function synthesizeOvernightDigestCard(
   };
 }
 
+export function synthesizeScheduleCard(
+  events: readonly UpcomingMeetingItem[],
+  dateStamp: string,
+  nowIso: string,
+): SynthesizedFeedCard | null {
+  if (events.length === 0) return null;
+  const items = events.slice(0, 8).map((ev) => {
+    const startMs = Date.parse(ev.start);
+    const endMs = ev.end ? Date.parse(ev.end) : NaN;
+    const durMin = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs
+      ? Math.round((endMs - startMs) / 60_000)
+      : undefined;
+    const metaParts = [
+      "Calendar",
+      durMin ? `${durMin}m` : undefined,
+      ev.attendeeCount && ev.attendeeCount > 1 ? `${ev.attendeeCount} people` : undefined,
+      ev.joinUrl ? "Video" : undefined,
+    ].filter(Boolean);
+
+    return {
+      start: ev.start,
+      ...(ev.end ? { end: ev.end } : {}),
+      title: ev.title,
+      ...(metaParts.length ? { meta: metaParts.join(" · ") } : {}),
+      ...(ev.joinUrl ? { joinUrl: ev.joinUrl } : {}),
+    };
+  });
+
+  const built = adaptiveCardBuilder()
+    .windows("morning", "workday")
+    .topic("meetings")
+    .slot("meetings")
+    .dedupe(`meetings:${dateStamp}`)
+    .schedule({
+      title: "Today's meetings",
+      items,
+    })
+    .build();
+
+  return {
+    cardId: `curator-meetings-${dateStamp}`,
+    revision: 1,
+    issuanceId: `curator-meetings-${dateStamp}-r1`,
+    kind: "update",
+    needsResponse: false,
+    title: "Today's meetings",
+    body: "",
+    urgency: 1,
+    createdAt: nowIso,
+    payload: { priority: 2, ...built },
+  };
+}
+
+function formatHoursMinutes(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  return h > 0 ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}m`;
+}
+
+export function synthesizeHealthMetricsCard(
+  days: readonly HealthDailySnapshot[],
+  dateStamp: string,
+  nowIso: string,
+): SynthesizedFeedCard | null {
+  const ordered = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  const latest = ordered[ordered.length - 1];
+  if (!latest) return null;
+
+  const sleepSeries = ordered.map((d) => d.sleepMinutes).filter((v): v is number => typeof v === "number" && v > 0);
+  const hrvSeries = ordered.map((d) => d.hrvMs).filter((v): v is number => typeof v === "number" && v > 0);
+  const rhrSeries = ordered.map((d) => d.restingHeartRateBpm).filter((v): v is number => typeof v === "number" && v > 0);
+  const stepsSeries = ordered.map((d) => d.steps).filter((v): v is number => typeof v === "number" && v >= 0);
+
+  const items: Array<{ label: string; value: string; delta?: string; tone?: "good" | "warn" | "neutral"; sparkline?: number[] }> = [];
+
+  if (typeof latest.sleepMinutes === "number" && latest.sleepMinutes > 0) {
+    const avgSleep = sleepSeries.length > 1
+      ? sleepSeries.slice(0, -1).reduce((a, b) => a + b, 0) / (sleepSeries.length - 1)
+      : latest.sleepMinutes;
+    const diffMin = Math.round(latest.sleepMinutes - avgSleep);
+    items.push({
+      label: "Sleep",
+      value: formatHoursMinutes(latest.sleepMinutes),
+      ...(sleepSeries.length > 1 ? { delta: `${diffMin >= 0 ? "+" : ""}${diffMin}m vs ${sleepSeries.length - 1}d` } : {}),
+      tone: latest.sleepMinutes >= 420 ? "good" : latest.sleepMinutes >= 360 ? "neutral" : "warn",
+      ...(sleepSeries.length >= 2 ? { sparkline: sleepSeries.map((m) => Math.round((m / 60) * 10) / 10) } : {}),
+    });
+  }
+
+  if (typeof latest.hrvMs === "number" && latest.hrvMs > 0) {
+    const avgHrv = hrvSeries.length > 1
+      ? hrvSeries.slice(0, -1).reduce((a, b) => a + b, 0) / (hrvSeries.length - 1)
+      : latest.hrvMs;
+    const diffHrv = Math.round(latest.hrvMs - avgHrv);
+    items.push({
+      label: "HRV",
+      value: `${Math.round(latest.hrvMs)} ms`,
+      ...(hrvSeries.length > 1 ? { delta: `${diffHrv >= 0 ? "+" : ""}${diffHrv} ms` } : {}),
+      tone: diffHrv >= -2 ? "good" : "warn",
+      ...(hrvSeries.length >= 2 ? { sparkline: hrvSeries } : {}),
+    });
+  }
+
+  if (typeof latest.restingHeartRateBpm === "number" && latest.restingHeartRateBpm > 0) {
+    items.push({
+      label: "Resting HR",
+      value: `${Math.round(latest.restingHeartRateBpm)} bpm`,
+      tone: latest.restingHeartRateBpm <= 62 ? "good" : "neutral",
+      ...(rhrSeries.length >= 2 ? { sparkline: rhrSeries } : {}),
+    });
+  } else if (typeof latest.steps === "number") {
+    items.push({
+      label: "Steps",
+      value: Math.round(latest.steps).toLocaleString("en-US"),
+      tone: latest.steps >= 7000 ? "good" : "neutral",
+      ...(stepsSeries.length >= 2 ? { sparkline: stepsSeries } : {}),
+    });
+  }
+
+  if (items.length === 0) return null;
+
+  const summaryParts: string[] = [];
+  if (typeof latest.sleepMinutes === "number" && latest.sleepMinutes > 0) {
+    summaryParts.push(`Logged ${formatHoursMinutes(latest.sleepMinutes)} of sleep`);
+    if (typeof latest.deepSleepMinutes === "number" && latest.deepSleepMinutes > 0) {
+      summaryParts[0] += ` (${formatHoursMinutes(latest.deepSleepMinutes)} deep)`;
+    }
+  }
+  if (typeof latest.hrvMs === "number" && latest.hrvMs > 0) {
+    summaryParts.push(`HRV steady at ${Math.round(latest.hrvMs)} ms`);
+  }
+  if (typeof latest.restingHeartRateBpm === "number" && latest.restingHeartRateBpm > 0) {
+    summaryParts.push(`resting HR ${Math.round(latest.restingHeartRateBpm)} bpm`);
+  }
+
+  const built = adaptiveCardBuilder()
+    .windows("morning", "workday")
+    .topic("health")
+    .slot("health")
+    .dedupe(`health-morning:${dateStamp}`)
+    .metrics({
+      title: "Sleep & morning brief",
+      ...(summaryParts.length ? { summary: `${summaryParts.join(" · ")}.` } : {}),
+      image: {
+        url: CALM_SUNRISE_IMAGE,
+        alt: "Calm morning light over misty hills",
+        caption: "Morning Brief · Health Sync",
+      },
+      items: items.slice(0, 6),
+    })
+    .build();
+
+  return {
+    cardId: `curator-health-${dateStamp}`,
+    revision: 1,
+    issuanceId: `curator-health-${dateStamp}-r1`,
+    kind: "update",
+    needsResponse: false,
+    title: "Sleep & morning brief",
+    body: "",
+    urgency: 1,
+    createdAt: nowIso,
+    payload: { priority: 3, ...built },
+  };
+}
+
 export function synthesizeEveningMeditationCard(
   durationSec: number,
   dateStamp: string,
@@ -425,6 +612,76 @@ function loadGeneKeysSphere(
   return { sphere, book };
 }
 
+function loadUpcomingCalendar(tcBin: string, profile: string, space: string): UpcomingMeetingItem[] {
+  const res = tryTcJson<{ data?: unknown }>(tcBin, profile, [
+    "kv",
+    "get",
+    "xyz.tinycloud.tinychat/calendar/upcoming",
+    "--space",
+    space,
+  ]);
+  if (!res?.data) return [];
+  let parsed: unknown = res.data;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return [];
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return [];
+  const events = (parsed as { events?: unknown }).events;
+  if (!Array.isArray(events)) return [];
+  return events.filter(
+    (e): e is UpcomingMeetingItem =>
+      Boolean(e && typeof e === "object" && typeof (e as UpcomingMeetingItem).id === "string" && typeof (e as UpcomingMeetingItem).title === "string" && typeof (e as UpcomingMeetingItem).start === "string"),
+  );
+}
+
+function loadRecentHealthDays(tcBin: string, profile: string, space: string): HealthDailySnapshot[] {
+  // Check graduated dedicated `health/` namespace first, then fall back to legacy `connectors/exo-health/`.
+  const prefixes = [
+    "xyz.tinycloud.tinychat/health/healthkit/daily/",
+    "xyz.tinycloud.tinychat/health/health_connect/daily/",
+    "xyz.tinycloud.tinychat/connectors/exo-health/healthkit/daily/",
+    "xyz.tinycloud.tinychat/connectors/exo-health/health_connect/daily/",
+  ];
+
+  for (const prefix of prefixes) {
+    const listed = tryTcJson<{ keys: string[] }>(tcBin, profile, [
+      "kv",
+      "list",
+      "--space",
+      space,
+      "--prefix",
+      prefix,
+      "--all",
+    ]);
+    const keys = (listed?.keys ?? []).sort().slice(-7);
+    if (keys.length === 0) continue;
+
+    const days: HealthDailySnapshot[] = [];
+    for (const key of keys) {
+      const got = tryTcJson<{ data?: unknown }>(tcBin, profile, ["kv", "get", key, "--space", space]);
+      if (!got?.data) continue;
+      let parsed: unknown = got.data;
+      if (typeof parsed === "string") {
+        try {
+          parsed = JSON.parse(parsed);
+        } catch {
+          continue;
+        }
+      }
+      if (parsed && typeof parsed === "object" && typeof (parsed as HealthDailySnapshot).date === "string") {
+        days.push(parsed as HealthDailySnapshot);
+      }
+    }
+    if (days.length > 0) return days;
+  }
+
+  return [];
+}
+
 function loadRecentMeetings(tcBin: string, profile: string, space: string): RecentMeeting[] {
   const res = sqlQuery(
     tcBin,
@@ -516,9 +773,13 @@ function publishCards(
   profile: string,
   space: string,
   sourceId: string,
+  sessionDid: string,
   cards: readonly SynthesizedFeedCard[],
-): void {
+): { published: Array<{ cardId: string; revision: number }>; registeredAgent: boolean } {
   const outputDb = `xyz.tinycloud.tinychat/feed/feed_output_${sourceId}`;
+  const responseDb = `xyz.tinycloud.tinychat/feed/feed_responses_${sourceId}`;
+
+  // Ensure exact TinyCloud Feed output & response table schemas (matching feedRead.ts).
   sqlQuery(
     tcBin,
     profile,
@@ -526,25 +787,74 @@ function publishCards(
     outputDb,
     "CREATE TABLE IF NOT EXISTS feed_cards (sequence INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL, revision INTEGER NOT NULL, issuance_id TEXT NOT NULL, card_json TEXT NOT NULL)",
   );
+  sqlQuery(
+    tcBin,
+    profile,
+    space,
+    outputDb,
+    "CREATE TABLE IF NOT EXISTS feed_handling (sequence INTEGER PRIMARY KEY AUTOINCREMENT, response_id TEXT NOT NULL, card_id TEXT NOT NULL, revision INTEGER NOT NULL, issuance_id TEXT NOT NULL, handling_json TEXT NOT NULL)",
+  );
+  sqlQuery(
+    tcBin,
+    profile,
+    space,
+    responseDb,
+    "CREATE TABLE IF NOT EXISTS feed_responses (sequence INTEGER PRIMARY KEY AUTOINCREMENT, response_id TEXT NOT NULL, card_id TEXT NOT NULL, revision INTEGER NOT NULL, issuance_id TEXT NOT NULL, response_json TEXT NOT NULL)",
+  );
+  sqlQuery(
+    tcBin,
+    profile,
+    space,
+    responseDb,
+    "CREATE TABLE IF NOT EXISTS feed_response_payloads (response_id TEXT PRIMARY KEY, payload_type TEXT NOT NULL, payload_version INTEGER NOT NULL, payload_json TEXT NOT NULL)",
+  );
+
+  // Register curator source in home_feed.feed_agents if not yet present so TinyCloud One reads it immediately.
+  const reg = sqlQuery(
+    tcBin,
+    profile,
+    space,
+    "xyz.tinycloud.tinychat/home_feed",
+    "INSERT OR IGNORE INTO feed_agents (agent_id, agent_did, label, output_resource, response_resource, authorization_json) VALUES (?, ?, ?, ?, ?, ?)",
+    [sourceId, sessionDid || `did:key:adaptive-${sourceId}`, "Curator", outputDb, responseDb, "{}"],
+  );
+
+  const published: Array<{ cardId: string; revision: number }> = [];
   for (const card of cards) {
+    const existing = sqlQuery(
+      tcBin,
+      profile,
+      space,
+      outputDb,
+      "SELECT MAX(revision) FROM feed_cards WHERE card_id = ?",
+      [card.cardId],
+    );
+    const prevRev = Number(existing?.rows?.[0]?.[0] ?? 0);
+    const nextRev = Number.isFinite(prevRev) && prevRev > 0 ? prevRev + 1 : 1;
+    const issuanceId = `${card.cardId}-r${nextRev}`;
+    const stamped: SynthesizedFeedCard = { ...card, revision: nextRev, issuanceId };
+
     const res = sqlQuery(
       tcBin,
       profile,
       space,
       outputDb,
       "INSERT INTO feed_cards (card_id, revision, issuance_id, card_json) VALUES (?, ?, ?, ?)",
-      [card.cardId, card.revision, card.issuanceId, JSON.stringify(card)],
+      [stamped.cardId, stamped.revision, stamped.issuanceId, JSON.stringify(stamped)],
     );
     if (!res) {
-      throw new Error(`Failed to publish card ${card.cardId} to ${outputDb}`);
+      throw new Error(`Failed to publish card ${stamped.cardId} to ${outputDb}`);
     }
+    published.push({ cardId: stamped.cardId, revision: stamped.revision });
   }
+
+  return { published, registeredAgent: reg !== null };
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const tcBin = resolveTinyCloudBin();
-  const ctx = runTcJson<{ ownerDid: string; spaceId: string; host: string }>(tcBin, opts.profile, ["context"]);
+  const ctx = runTcJson<{ ownerDid: string; sessionDid?: string; spaceId: string; host: string }>(tcBin, opts.profile, ["context"]);
   const space = ctx.spaceId;
   const now = new Date();
   const dateStamp = now.toISOString().slice(0, 10);
@@ -552,10 +862,16 @@ async function main() {
 
   const { policy, source: policySource } = loadLivePolicy(tcBin, opts.profile, space);
   const geneKeys = loadGeneKeysSphere(tcBin, opts.profile, space, opts.person, opts.sphere);
+  const upcomingEvents = loadUpcomingCalendar(tcBin, opts.profile, space);
+  const healthDays = loadRecentHealthDays(tcBin, opts.profile, space);
   const meetings = loadRecentMeetings(tcBin, opts.profile, space);
   const agentDigests = loadAgentDigests(tcBin, opts.profile, space);
 
   const cards: SynthesizedFeedCard[] = [];
+  const scheduleCard = synthesizeScheduleCard(upcomingEvents, dateStamp, nowIso);
+  if (scheduleCard) cards.push(scheduleCard);
+  const healthCard = synthesizeHealthMetricsCard(healthDays, dateStamp, nowIso);
+  if (healthCard) cards.push(healthCard);
   if (geneKeys) {
     cards.push(synthesizeGeneKeysCarouselCard(geneKeys.sphere, geneKeys.book, meetings, dateStamp, nowIso));
   }
@@ -574,8 +890,16 @@ async function main() {
     process.exit(1);
   }
 
+  let publishSummary: { published: Array<{ cardId: string; revision: number }>; registeredAgent: boolean } | undefined;
   if (opts.publish) {
-    publishCards(tcBin, opts.profile, space, opts.sourceId, cards);
+    publishSummary = publishCards(
+      tcBin,
+      opts.profile,
+      space,
+      opts.sourceId,
+      ctx.sessionDid ?? ctx.ownerDid,
+      cards,
+    );
   }
 
   const report = {
@@ -584,7 +908,10 @@ async function main() {
     policyName: policy.name,
     policySource,
     curator: policy.curator ?? { mode: "private_agent" },
+    ...(publishSummary ? { publishSummary } : {}),
     sourcesRead: {
+      upcomingCalendarEvents: upcomingEvents.length,
+      healthDailyRecords: healthDays.length,
       geneKeysSphere: geneKeys ? `Key ${geneKeys.sphere.key}.${geneKeys.sphere.line} (${geneKeys.sphere.sphere})` : null,
       meetingsCount: meetings.length,
       feedAgentsSummarized: agentDigests.length,
