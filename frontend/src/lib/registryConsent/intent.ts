@@ -1,6 +1,6 @@
 // TC-3547: the `finish-setup=registry` link, and the Home card that navigates to it. The SDK publishes only from TinyCloud
 // One and Home (an exact origin match) and signs nothing elsewhere, so the host asks every time and acts on the verdict.
-import { ensureRegistryRecord, type RegistryPublishClient, type RegistryPublishOutcome } from "./adapter";
+import { ensureRegistryRecord, type OwnerMessageSigner, type RegistryPublishClient, type RegistryPublishOutcome } from "./adapter";
 import { registryDismissedStore, type DismissedStore } from "./dismissed";
 import { finishSetupRegistryPublishEnabled } from "./publishFlag";
 import { openRegistrySetupLink } from "./setupLink";
@@ -50,18 +50,20 @@ export function arrivedFromFinishSetupCard(historyState: unknown): boolean {
 /**
  * Ask the SDK to publish. On "published" or "already-current" the account's flag is written (dismissed.ts), so the card
  * stays hidden for it on this device. On "needs-one" the owner is sent to TinyCloud One to finish there (setupLink.ts).
- * A refused signature, "unavailable" or a thrown error writes nothing, so the card keeps showing.
+ * A refused signature, "unavailable" or a thrown error writes nothing, so the card keeps showing. `signer` is for a
+ * restored session (ownerSigner.ts); the guard below is per client, so a second tap joins the first, whoever signs.
  */
 export function publishRegistryRecord(
   tcw: RegistryPublishClient,
   currentOrigin: string,
   openSetupLink: (currentOrigin: string) => Promise<void> = openRegistrySetupLink,
   dismissed: DismissedStore = registryDismissedStore,
+  signer?: OwnerMessageSigner,
 ): Promise<RegistryPublishOutcome> {
   // A second tap on the Home card while the first is still asking the SDK joins it: one signature prompt, not two.
   const running = publishing.get(tcw);
   if (running) return running;
-  const run = publishOnce(tcw, currentOrigin, openSetupLink, dismissed).finally(() => publishing.delete(tcw));
+  const run = publishOnce(tcw, currentOrigin, openSetupLink, dismissed, signer).finally(() => publishing.delete(tcw));
   publishing.set(tcw, run);
   return run;
 }
@@ -73,8 +75,9 @@ async function publishOnce(
   currentOrigin: string,
   openSetupLink: (currentOrigin: string) => Promise<void>,
   dismissed: DismissedStore,
+  signer: OwnerMessageSigner | undefined,
 ): Promise<RegistryPublishOutcome> {
-  const outcome = await ensureRegistryRecord(tcw);
+  const outcome = await ensureRegistryRecord(tcw, undefined, signer);
   if ((outcome === "published" || outcome === "already-current") && tcw.did) dismissed.write(tcw.did);
   if (outcome === "needs-one") await openSetupLink(currentOrigin);
   return outcome;
@@ -93,10 +96,11 @@ export async function runFinishSetupIntent(
   openSetupLink: (currentOrigin: string) => Promise<void> = openRegistrySetupLink,
   dismissed: DismissedStore = registryDismissedStore,
   enabled: () => boolean = finishSetupRegistryPublishEnabled,
+  signer?: OwnerMessageSigner,
 ): Promise<FinishSetupOutcome> {
   if (!hasFinishSetupRegistryIntent(env.location.search)) return "no-intent";
   env.history.replaceState(env.history.state, "", withoutFinishSetupIntent(env.location));
   if (!enabled()) return "disabled";
   if (!arrivedFromFinishSetupCard(env.history.state)) return "notice";
-  return publishRegistryRecord(tcw, env.location.origin, openSetupLink, dismissed);
+  return publishRegistryRecord(tcw, env.location.origin, openSetupLink, dismissed, signer);
 }

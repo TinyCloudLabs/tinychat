@@ -1,5 +1,24 @@
 # @tinychat/backend
 
+## 0.15.1
+
+### Patch Changes
+
+- 754ffbd: The finish setup card publishes the storage settings after a page reload, and the TinyCloud SDK packages move to 3.20.0
+- 7f8650e: The link preview endpoint is switched off, and the reader opens links in the browser
+
+## 0.15.1-beta.1
+
+### Patch Changes
+
+- 7f8650e: The link preview endpoint is switched off, and the reader opens links in the browser
+
+## 0.15.1-beta.0
+
+### Patch Changes
+
+- 754ffbd: The finish setup card publishes the storage settings after a page reload, and the TinyCloud SDK packages move to 3.20.0
+
 ## 0.15.0
 
 ### Minor Changes
