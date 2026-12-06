@@ -7,8 +7,7 @@ import { homePlace, placeWhere } from "@/capture/home/desktop/desktopCopy";
 import { CHECK_AGAIN, FINAL_COPY, privateNotOffered, TRANSCRIBER_NAME } from "@/capture/recorder/final/finalCopy";
 import { SIGNED_OUT } from "@/capture/recorder/final/useTranscriptionChoice";
 import { useRecorder } from "@/capture/recorder/RecorderProvider";
-import { useRecorderLayout } from "@/capture/recorder/useRecorderLayout";
-import { AUTO_STOP_LABEL, AUTO_STOP_OFF_HINT_PHONE, STOP_AFTER_HINT, STOP_AFTER_LABEL, STOP_AFTER_OPTIONS, autoStopOnHint } from "@/capture/recorder/recorderCopy";
+import { AUTO_STOP_LABEL, AUTO_STOP_OFF_HINT, STOP_AFTER_HINT, STOP_AFTER_LABEL, STOP_AFTER_OPTIONS, autoStopOnHint } from "@/capture/recorder/recorderCopy";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -89,7 +88,7 @@ export function VoiceNotesTranscriberSettings() {
   const uploadAudio = useSyncExternalStore(subscribeTranscriberPreference, readUploadAudioPreference, readUploadAudioPreference);
   const stopAfter = useSyncExternalStore(subscribeTranscriberPreference, readStopAfterPreference, readStopAfterPreference);
   const autoStopChoice = useSyncExternalStore(subscribeTranscriberPreference, readAutoStopChoice, readAutoStopChoice);
-  const autoStop = autoStopEnabled(useRecorderLayout() === "phone", autoStopChoice);
+  const autoStop = autoStopEnabled(autoStopChoice);
   const storageFull = useStorageReadOnly();
   const [uploadError, setUploadError] = useState<string | null>(null);
   const { transcription, signedIn } = useRecorder();
@@ -125,7 +124,7 @@ export function VoiceNotesTranscriberSettings() {
       <p className="text-xs text-muted-foreground">{STOP_AFTER_HINT}</p>
     </div>
   );
-  // A device that never chose gets the layout's default: on at the desktop layouts, off at the phone layout.
+  // Off by default across all layouts; turning it on reveals the duration choices.
   const stopAfterSetting = (
     <>
       <div className="flex flex-col gap-1" data-testid="voice-notes-auto-stop">
@@ -137,7 +136,7 @@ export function VoiceNotesTranscriberSettings() {
           <label htmlFor="stop-recordings-automatically" className="-ml-1.5 cursor-pointer text-sm">{AUTO_STOP_LABEL}</label>
         </div>
         <p className="pl-6 text-xs text-muted-foreground" data-testid="voice-notes-auto-stop-hint">
-          {autoStop ? autoStopOnHint(stopAfterMs(stopAfter)) : AUTO_STOP_OFF_HINT_PHONE}
+          {autoStop ? autoStopOnHint(stopAfterMs(stopAfter)) : AUTO_STOP_OFF_HINT}
         </p>
       </div>
       {autoStop ? stopAfterSelect : null}

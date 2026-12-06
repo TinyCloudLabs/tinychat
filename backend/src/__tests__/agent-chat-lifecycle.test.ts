@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { Request, Response } from "express";
 import { createAgentChatHandler, orchestrateToolCalling, parseSseJson, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 
 const encoder = new TextEncoder();
 const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
@@ -38,8 +39,9 @@ function response() {
   });
   return { req, res };
 }
-function config(fetchImpl: typeof fetch, runtime = clock()): AgentChatConfig {
-  return { agentId: "sentinel-agent", entityIdFor: () => "sentinel-entity", elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "sentinel-secret", redpillApiKey: "sentinel-key", redpillBaseUrl: "https://provider.test", defaultModel: () => "phala/test", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, maxRounds: 3,
+function config(fetchImpl: typeof fetch, runtime = clock(), mcpStatus?: () => Promise<any>): AgentChatConfig {
+  return { agentId: "sentinel-agent", entityIdFor: () => "sentinel-entity", redpillApiKey: "sentinel-key", redpillBaseUrl: "https://provider.test", defaultModel: () => "phala/test", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, maxRounds: 3,
+    ...mockMcpFromFetch(fetchImpl, mcpStatus ? { status: mcpStatus } : {}),
     streamPolicy: { heartbeatMs: 10, turnTimeoutMs: 100, drainGraceMs: 20 }, streamRuntime: runtime,
   } as AgentChatConfig;
 }
@@ -328,7 +330,8 @@ describe("private access lifecycle", () => {
   }
   it("offers only public search while private access is inactive", async () => {
     const offered: string[][] = [];
-    const cfg = { ...config((async (_url, init) => { const body = JSON.parse(String(init?.body)); offered.push(body.tools.map((t: any) => t.function.name)); return provider(answer() + done); }) as typeof fetch), access: access(false) };
+    const controller = access(false);
+    const cfg = { ...config((async (_url, init) => { const body = JSON.parse(String(init?.body)); offered.push(body.tools.map((t: any) => t.function.name)); return provider(answer() + done); }) as typeof fetch, clock(), controller.status), access: controller };
     const turn = run(cfg); await turn.finished;
     expect(offered).toEqual([["web_search"]]);
     expect(turn.res.text()).toContain("safe answer");
@@ -340,7 +343,7 @@ describe("private access lifecycle", () => {
   ] as const) it(`legacy loop signals ${code} for ${label} before the public answer`, async () => {
     const prompts: string[] = [];
     const controller = { ...access(), status };
-    const cfg = { ...config((async (_url, init) => { prompts.push(JSON.parse(String(init?.body)).messages[0].content); return provider(answer() + done); }) as typeof fetch), access: controller };
+    const cfg = { ...config((async (_url, init) => { prompts.push(JSON.parse(String(init?.body)).messages[0].content); return provider(answer() + done); }) as typeof fetch, clock(), status), access: controller };
     const turn = run(cfg); await turn.finished;
     const text = turn.res.text();
     const signal = text.indexOf(`"delegation_error":{"code":"${code}"}`);
@@ -351,14 +354,15 @@ describe("private access lifecycle", () => {
     expect(prompts[0]).toContain("Settings > Agent access");
   });
   it("an active grant sends no access signal", async () => {
-    const turn = run({ ...config((async () => provider(answer() + done)) as typeof fetch), access: access(true) }); await turn.finished;
+    const controller = access(true);
+    const turn = run({ ...config((async () => provider(answer() + done)) as typeof fetch, clock(), controller.status), access: controller }); await turn.finished;
     expect(turn.res.text()).toContain("safe answer");
     expect(turn.res.text()).not.toContain("delegation_error");
   });
   it("disconnect cancels an active turn before any late private answer is delivered", async () => {
     const pending = deferred<globalThis.Response>(); const started = deferred<void>();
     const controller = access(); let signal: AbortSignal | undefined;
-    const turn = run({ ...config((async (_url, init) => { signal = init?.signal as AbortSignal; started.resolve(); return pending.promise; }) as typeof fetch), access: controller });
+    const turn = run({ ...config((async (_url, init) => { signal = init?.signal as AbortSignal; started.resolve(); return pending.promise; }) as typeof fetch, clock(), controller.status), access: controller });
     await started.promise; const before = turn.res.text(); controller.disconnect();
     pending.resolve(provider(answer("LATE PRIVATE CONTENT") + done)); await turn.finished;
     expect(signal?.aborted).toBe(true);

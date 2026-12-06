@@ -1,5 +1,6 @@
 // The owner's per-chat exclusions, separate from the Feed and chats area grant.
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 import { BotsError, BotsRouteMissing } from "./botsApi";
 
 export interface ChatReadChat {
@@ -17,7 +18,7 @@ export interface ChatReadAccessApi {
 const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
 
 async function request(method: "GET" | "PUT", path: string, body?: { denied: boolean }): Promise<Set<string>> {
-  const token = new SessionStore("xyz.tinycloud.tinychat:session").getToken();
+  const token = getAppSessionStore().getToken();
   if (!token) throw new BotsError("signed_out");
   let response: Response;
   try {

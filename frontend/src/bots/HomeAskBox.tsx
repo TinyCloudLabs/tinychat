@@ -1,18 +1,19 @@
 // The ask box on Home, for accounts the backend has turned tiny bots on for, and only once Main's chat works: the
 // status says the account has bots, and a read of Main's messages comes back (Sam, 11-13: "hide this bar until chat
-// is working"). Until then, and for everyone else, Home shows no box at all. A failed read is tried again each minute.
+// is working"). The Feed can reserve the space while this check runs. A failed read is tried again each minute.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
 import { AskBox } from "./AskBox";
 import { botPath } from "./botPath";
-import { botsApi, type BotsApi } from "./botsApi";
+import { botsApi, BotsError, type BotsApi } from "./botsApi";
+import { botsErrorText } from "./botsStrings";
 import { botRosterApi } from "./botChatApi";
 import type { BotRosterApi } from "./botRosterApi";
 import { useBotsNav } from "./botsNav";
@@ -90,8 +91,9 @@ function MainAskHandoff({ account }: { account: string }) {
 }
 
 /** `roster` reads the main bot's icon. Without it only the real client reads one, so a stand-in `api` makes no other call. */
-export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
-  const [working, setWorking] = useState(false);
+export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect, loading = null }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void; loading?: ReactNode }) {
+  const [working, setWorking] = useState<boolean | null>(null);
+  const [erasing, setErasing] = useState(false);
   const inRouter = useInRouterContext();
   const account = tcw?.did ?? null;
   const [savedView] = useSavedChatView(account);
@@ -100,17 +102,25 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
       try {
-        if (!(await api.getBotsStatus(controller.signal)).enabled) return;
+        if (!(await api.getBotsStatus(controller.signal)).enabled) {
+          if (!controller.signal.aborted) setWorking(false);
+          return;
+        }
         await api.listMainMessages(controller.signal);
         if (!controller.signal.aborted) setWorking(true);
-      } catch {
-        if (!controller.signal.aborted) timer = setTimeout(() => void check(), RETRY_MS);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setErasing(error instanceof BotsError && error.code === "account_erasing");
+          setWorking(false);
+          timer = setTimeout(() => void check(), RETRY_MS);
+        }
       }
     };
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
-  if (!working) return null;
+  if (working === null) return loading;
+  if (!working) return erasing ? <p role="status" className="text-sm text-muted-foreground">{botsErrorText("account_erasing")}</p> : null;
   if (inRouter && account !== null && savedView !== "classic") return <MainAskHandoff account={account} />;
   return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;
 }
@@ -118,10 +128,14 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
 function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
   const face = useMainFace(roster);
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
+    const canReadArchive = await botHistoryEnabled();
+    if (canReadArchive) {
+      await authorizeBotHistory(tcw);
+      await ensureBotHistoryGrant(tcw);
+    }
+    signal?.throwIfAborted();
     const local = await api.listMainMessages(signal);
-    if (!(await botHistoryEnabled())) return local;
-    await authorizeBotHistory(tcw);
-    await ensureBotHistoryGrant(tcw);
+    if (!canReadArchive) return local;
     const archived = await readBotHistory(tcw, signal, { reseal: true });
     return [...new Map([...archived, ...local].map(message => [message.id, message])).values()];
   } }, [api, tcw]);

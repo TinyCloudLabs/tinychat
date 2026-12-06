@@ -1,6 +1,7 @@
 // The owner's "Start a new chat" with Main: the service clears Main's conversation and the questions it is waiting on,
 // and keeps the owner's settings and saved history. Only the owner's tap calls this. Details: TC-3808
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 
 import { BotsError, BotsRouteMissing } from "./botsApi";
 
@@ -11,7 +12,7 @@ const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protoco
 
 /** Resolves with the outcome; throws BotsError for anything else and BotsRouteMissing when the account has no such route. */
 export async function newMainChat(fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init)): Promise<NewChatOutcome> {
-  const token = new SessionStore("xyz.tinycloud.tinychat:session").getToken();
+  const token = getAppSessionStore().getToken();
   if (!token) throw new BotsError("signed_out");
   let response: Response;
   try {

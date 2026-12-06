@@ -38,6 +38,7 @@ export interface SavedNoteProps {
   transcript: ReactNode;
   footer?: ReactNode;
   activityControl?: ReactNode;
+  shareControl?: ReactNode;
 }
 
 /** The note's header line: where the note stands. The Transcript section says where the transcript stands. */
@@ -57,6 +58,7 @@ function SavedNoteContent({
   transcript,
   footer,
   activityControl,
+  shareControl,
   pipeline,
 }: SavedNoteProps & { pipeline: NotePipelineView | null }) {
   const recorder = useRecorder();
@@ -97,7 +99,7 @@ function SavedNoteContent({
     durationSecs: item.durationSecs,
     channels: (rowMetadata?.capture as { channels?: number } | undefined)?.channels === 2 || audio?.channels === 2 ? 2 : 1,
     title: item.title ?? voiceNoteTitle(Date.parse(item.startedAt ?? "") || Date.now()),
-    meta: savedNoteMeta(item, rowMetadata, platform, pipeline?.pipeline.done === true),
+    meta: savedNoteMeta(item, rowMetadata ?? item.metadata ?? null, platform, pipeline?.pipeline.done === true),
     stepper: status ? <div className="flex flex-wrap items-center gap-3" data-testid="note-detail-status"><p className={status.startsWith("Needs attention") ? "sn-hint text-amber-700 dark:text-amber-300" : "sn-hint"}>{status}</p>{actions.map((action, index) => <button key={`${action.label}:${index}`} type="button" className="min-h-11 text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={action.run}>{action.label}</button>)}{cloudFailedWithoutRetry && <TranscribeAction noteId={item.sourceId} transcription={recorder.transcription} durationSecs={item.durationSecs} privateAudioSource={privateAudioSource} label="Try again" />}{pipeline?.actionError && <p role="alert" className="text-callout text-destructive">{pipeline.actionError}</p>}</div> : null,
     audio,
     audioStorage: localOnly ? (hasLocalAudio ? (
@@ -114,6 +116,7 @@ function SavedNoteContent({
     // metadata read is not a route: the footer's "Try again" is the only way to read it again, so it stays.
     footer: stepperShown && metadata?.status !== "failed" ? null : footer,
     activityControl,
+    shareControl,
     renameTitle: (heading: ReactNode) => <TitleWithRename edit={titleEdit} heading={heading} />,
     partialAudio:
       recorder.captureIssues[item.sourceId]?.kind === "partial_audio",
@@ -133,10 +136,14 @@ function SavedNoteContent({
 const MemoSavedNoteContent = memo(SavedNoteContent);
 
 export default function SavedNote(props: SavedNoteProps) {
-  const pipelineMetadata = props.metadata?.status === "ok" ? props.metadata.metadata : undefined;
+  const { item, metadata, tcw } = props;
+  const pipelineMetadata = metadata?.status === "ok" ? metadata.metadata : undefined;
+  const listedAudio = pipelineMetadata ?? item.metadata;
+  const rowExists = item.onPhone !== true;
+  const audioSaved = rowExists && (rowHasCommittedAudio(listedAudio) || listedAudio?.audio_stored === 0);
   const pipelineSource = useMemo<NotePipelineSource>(
-    () => ({ tcw: props.tcw, rowExists: props.item.onPhone !== true, audioSaved: props.item.onPhone !== true && rowHasCommittedAudio(pipelineMetadata), metadata: pipelineMetadata, durationSecs: props.item.durationSecs }),
-    [props.tcw, props.item.onPhone, props.item.durationSecs, pipelineMetadata],
+    () => ({ tcw, rowExists, audioSaved, metadata: pipelineMetadata, durationSecs: item.durationSecs }),
+    [tcw, rowExists, audioSaved, pipelineMetadata, item.durationSecs],
   );
   const live = useNotePipeline(props.item.sourceId, pipelineSource);
   const [visible, setVisible] = useState<NotePipelineView | null>(live);
@@ -148,5 +155,7 @@ export default function SavedNote(props: SavedNoteProps) {
     if (timer.current === null) timer.current = setTimeout(() => { timer.current = null; setVisible(latest.current); }, 250);
   }, [live]);
   useEffect(() => () => { if (timer.current !== null) clearTimeout(timer.current); }, []);
-  return <MemoSavedNoteContent {...props} pipeline={visible} />;
+  // Positive space evidence takes effect immediately, even during a throttled progress update.
+  const pipeline = live?.input?.space.saved && !visible?.input?.space.saved ? live : visible;
+  return <MemoSavedNoteContent {...props} pipeline={pipeline} />;
 }

@@ -85,7 +85,7 @@ describe("native renewal", () => {
     };
     let live: typeof old | typeof next = old;
     const raw = { get kv() { return live.kv; }, get sql() { return live.sql; } } as unknown as TinyCloudWeb;
-    const guarded = guardNativeTinyCloudCalls(raw, { check: async () => {} } as NativeRenewal);
+    const guarded = guardNativeTinyCloudCalls(raw, { beforeInvocation: async () => {} } as unknown as NativeRenewal);
     const part = guarded.kv.put("audio/one/p/0", new Uint8Array([1]));
     const batch = guarded.sql.db("notes").batch([{ sql: "INSERT INTO messages ..." }]);
     await Promise.all([atPart, atBatch]);
@@ -120,6 +120,31 @@ describe("native renewal", () => {
     expect(h.calls).toEqual(["new", "new", "new"]);
     h.renewal.stop();
     await expect(heldKv.put("key", "after sign-out")).rejects.toThrow("signed out");
+  });
+
+  test("a live grant serves reads while background renewal is still pending", async () => {
+    const h = harness(issue + 225_000);
+    const renewing = Promise.withResolvers<NativeSession>();
+    h.openkey.renew = () => renewing.promise;
+    const guarded = guardNativeTinyCloudCalls(h.raw, h.renewal);
+    const db = guarded.sql.db("notes") as unknown as { query(sql: string): Promise<string> };
+    expect(await db.query("SELECT * FROM notes")).toBe("old");
+    h.setTime(issue + 301_000);
+    const nextRead = db.query("SELECT * FROM notes");
+    renewing.resolve(session("new", issue + 225_000));
+    expect(await nextRead).toBe("new");
+    h.renewal.stop();
+  });
+
+  test("a renewed grant for a different space never swaps the account graph", async () => {
+    const h = harness(issue + 225_000);
+    h.openkey.renew = async () => {
+      const next = session("new");
+      return { ...next, delegation: { ...next.delegation, spaceId: "another-space" } };
+    };
+    await h.renewal.check();
+    expect(h.events).toEqual(["terminal"]);
+    await expect(h.renewal.beforeInvocation(true)).rejects.toThrow("signed out");
   });
 
   test("waits for a save, and a forced swap retries after its guard settles", async () => {

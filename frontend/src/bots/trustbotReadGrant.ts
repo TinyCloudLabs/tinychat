@@ -1,6 +1,7 @@
 // Main's read access to the owner's data: the settings API and the delegation the owner's browser signs for it.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 import { serializePortableDelegation, toPortableDelegation } from "../lib/agentDelegation";
 import { PRIMARY_READ_GRANT_MAX_MS, primaryReadGrantLifetime } from "./botGrantLifetime";
 
@@ -49,7 +50,7 @@ const RENEWAL_MAX_LIFETIME_MS = PRIMARY_READ_GRANT_MAX_MS - 60_000;
 const STATES: readonly ReadAreaState[] = ["off", "on", "ended"];
 
 const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
-const currentSession = () => new SessionStore("xyz.tinycloud.tinychat:session");
+const currentSession = () => getAppSessionStore();
 
 function renewalLifetime(siwe: string, bearer: string | null, now = Date.now()): number {
   return Math.min(RENEWAL_MAX_LIFETIME_MS, primaryReadGrantLifetime(siwe, bearer, now));
