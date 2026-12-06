@@ -27,7 +27,9 @@ export interface FakeDesktopCaptureExtrasOptions {
      */
     speaking?: Record<string, unknown> };
   /** The call prompt's setting (on by default, supported by default). Without it the fake has no `callPrompt`. */
-  callPrompt?: { enabled?: boolean; supported?: boolean };
+  callPrompt?: { enabled?: boolean; supported?: boolean;
+    /** "Stop when a call ends". Without it the fake answers no `stopOnEnd` (an older native side). */
+    stopOnEnd?: boolean };
   /** Lists Parakeet after the Whisper models, as the app does. Off by default. */
   parakeet?: boolean;
 }
@@ -48,7 +50,8 @@ export type FakeCall =
   | "callNames.clear"
   | "callNames.readSpeaking"
   | "callPrompt.get"
-  | "callPrompt.set";
+  | "callPrompt.set"
+  | "callPrompt.setStopOnEnd";
 
 export interface FakeDesktopCaptureExtras {
   extras: DesktopCaptureExtras;
@@ -81,6 +84,7 @@ export function createFakeDesktopCaptureExtras(
   let callNamesPermission: CallNamesPermission = options.callNames?.permission ?? "missing";
   let callPromptEnabled = options.callPrompt?.enabled ?? true;
   const callPromptSupported = options.callPrompt?.supported ?? true;
+  let callPromptStopOnEnd = options.callPrompt?.stopOnEnd;
   const callNamesStored = new Map<string, unknown>(Object.entries(options.callNames?.read ?? {}));
   const speakingStored = new Map<string, unknown>(Object.entries(options.callNames?.speaking ?? {}));
   const calls: string[] = [];
@@ -211,11 +215,16 @@ export function createFakeDesktopCaptureExtras(
       callPrompt: {
         async get() {
           enter("callPrompt.get");
-          return { enabled: callPromptEnabled, supported: callPromptSupported };
+          return { enabled: callPromptEnabled, supported: callPromptSupported,
+            ...(callPromptStopOnEnd === undefined ? {} : { stopOnEnd: callPromptStopOnEnd }) };
         },
         async set(enabled: boolean) {
           enter("callPrompt.set", enabled);
           callPromptEnabled = enabled;
+        },
+        async setStopOnEnd(enabled: boolean) {
+          enter("callPrompt.setStopOnEnd", enabled);
+          callPromptStopOnEnd = enabled;
         },
       },
     }),

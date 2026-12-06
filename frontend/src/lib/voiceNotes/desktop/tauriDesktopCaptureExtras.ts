@@ -90,6 +90,7 @@ export function createTauriDesktopCaptureExtras(bridge: DesktopBridge): DesktopC
   const callPrompt: CallPrompt = {
     get: () => callPromptInvoke<unknown>("call_prompt_get"),
     set: (enabled) => callPromptInvoke<void>("call_prompt_set", { enabled }),
+    setStopOnEnd: (stopOnEnd) => callPromptInvoke<void>("call_prompt_set", { stopOnEnd }),
   };
 
   return {

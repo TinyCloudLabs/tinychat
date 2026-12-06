@@ -14,11 +14,12 @@
 //!   caught and logged.
 //!
 //! The page (`call-prompt.html`) is transparent and fills the window, so the window is the tile:
-//! 200 x 150 for the offer, and the 180 x 52 bar while the tile shows a recording ([`compact`]),
-//! docked at the same place.
+//! 200 x 150 for the offer, the 180 x 52 bar while the tile shows a recording ([`compact`]), and
+//! the 220 x 136 "Call ended?" card ([`ending`]), each docked at the same place. A resize never
+//! shows, orders front or focuses the panel: only [`show`] orders it in, still without the key.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use call_prompt::tile::{self, Area};
 use tauri::Monitor;
@@ -42,45 +43,62 @@ mod class {
 
 use class::CallPromptPanel;
 
-/// The window is the bar now (or has been asked to become it).
-static COMPACT: AtomicBool = AtomicBool::new(false);
+/// The tile's shapes.
+const OFFER: u8 = 0;
+const BAR: u8 = 1;
+const ENDING: u8 = 2;
+
+/// The shape the window is now (or has been asked to become).
+static SHAPE: AtomicU8 = AtomicU8::new(OFFER);
+
+fn shape_size(shape: u8) -> (f64, f64) {
+    match shape {
+        BAR => (tile::BAR_WIDTH, tile::BAR_HEIGHT),
+        ENDING => (tile::ENDING_WIDTH, tile::ENDING_HEIGHT),
+        _ => (tile::WIDTH, tile::HEIGHT),
+    }
+}
 
 /// Shows the tile, without focus, docked on the screen that holds the mouse, at its current
-/// shape: the offer (200 x 150), or the bar after [`compact`]. Builds it the first time.
+/// shape: the offer (200 x 150), the bar after [`compact`], or "Call ended?" after [`ending`].
+/// Builds it the first time.
 pub fn show(app: &AppHandle) {
-    let bar = COMPACT.load(Ordering::SeqCst);
+    let (width, height) = shape_size(SHAPE.load(Ordering::SeqCst));
     on_main(app, "show", move |app| {
         let Some(panel) = panel(app) else {
             return;
         };
-        if bar {
-            resize_and_dock(app, tile::BAR_WIDTH, tile::BAR_HEIGHT, false);
-        } else {
-            resize_and_dock(app, tile::WIDTH, tile::HEIGHT, false);
-        }
+        resize_and_dock(app, width, height, false);
         panel.show();
     });
 }
 
-/// Gives the tile back its offer size, docked at the same place on the same screen, when it is
-/// the bar. Later calls do nothing.
+/// Gives the tile back its offer size, docked at the same place on the same screen. Later calls
+/// do nothing until the shape changes again.
 pub fn expand(app: &AppHandle) {
-    if !COMPACT.swap(false, Ordering::SeqCst) {
-        return;
-    }
-    on_main(app, "expand", |app| {
-        resize_and_dock(app, tile::WIDTH, tile::HEIGHT, true);
-    });
+    reshape(app, OFFER, "expand");
 }
 
 /// Makes the tile the bar of a recording, docked at the same place on the same screen. Later
-/// calls do nothing until [`expand`].
+/// calls do nothing until the shape changes again.
 pub fn compact(app: &AppHandle) {
-    if COMPACT.swap(true, Ordering::SeqCst) {
+    reshape(app, BAR, "compact");
+}
+
+/// Makes the tile "Call ended?" (220 x 136), docked at the same place on the same screen, without
+/// taking the keyboard from the window in front. Later calls do nothing until the shape changes
+/// again.
+pub fn ending(app: &AppHandle) {
+    reshape(app, ENDING, "ending");
+}
+
+fn reshape(app: &AppHandle, shape: u8, operation: &'static str) {
+    if SHAPE.swap(shape, Ordering::SeqCst) == shape {
         return;
     }
-    on_main(app, "compact", |app| {
-        resize_and_dock(app, tile::BAR_WIDTH, tile::BAR_HEIGHT, true);
+    let (width, height) = shape_size(shape);
+    on_main(app, operation, move |app| {
+        resize_and_dock(app, width, height, true);
     });
 }
 

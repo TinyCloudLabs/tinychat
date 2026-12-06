@@ -139,7 +139,8 @@ export interface VoiceNoteRecorderController {
   /** Adds the plugin's listeners and picks up a running recording; returns their teardown. */
   attach(): () => void;
   record(): Promise<void>;
-  stop(): Promise<void>;
+  /** `notice`: why the recording stops, for the receipt; absent for the user's own Stop. */
+  stop(options?: { notice?: string }): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
   /** Stop the live recording and delete it from the phone; nothing is saved. */
@@ -1233,7 +1234,7 @@ export function createVoiceNoteRecorderController({ tcw, available, transcriber,
       }
       send({ type: "PERMISSION_GRANTED" });
     },
-    async stop() {
+    async stop(options?: { notice?: string }) {
       // Stop waits for STARTED: the plugin cannot cancel a start in flight.
       if (closed) return;
       if (state.phase === "stopping" && state.error) {
@@ -1243,7 +1244,7 @@ export function createVoiceNoteRecorderController({ tcw, available, transcriber,
       if (state.phase !== "recording") return;
       ++controlOperationId;
       nativeStopPending = true;
-      send({ type: "STOP_REQUESTED", at: Date.now() });
+      send({ type: "STOP_REQUESTED", at: Date.now(), ...(options?.notice === undefined ? {} : { notice: options.notice }) });
       let recording: VoiceNoteRecording;
       try {
         recording = await VoiceNotes.stop();

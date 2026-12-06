@@ -14,6 +14,24 @@
 //!   tile is hidden and the main window shows what is needed. A recording that comes gets its
 //!   bar.
 //! - [`Stage::Dismissed`]: "Not now", or [`UNANSWERED`] without an answer; the tile is hidden.
+//! - [`Stage::Ending`]: the call of a recording in progress has ended and "Stop when a call ends"
+//!   is on: the tile shows "Call ended?", a countdown of [`CALL_END_GRACE`], "Keep recording" and
+//!   "Stop now". When the countdown runs out (or on "Stop now") the recording is stopped through
+//!   the app's own Stop ([`Action::StopAfterCall`]).
+//!
+//! "Stop when a call ends" ([`Session::set_stop_on_end`]) enters [`Stage::Ending`] only when all
+//! of these hold, at the moment the call is seen to end:
+//! - a call app owns the call and its rule held while it did ([`crate::apps`]): a recording made
+//!   while no call was followed, or while a browser only captured (dictation), is never stopped;
+//! - the recording the tile follows exists and is not paused: a paused recording is never
+//!   stopped;
+//! - "Keep recording" was not pressed for this recording before: once pressed, the recording is
+//!   never offered to stop again;
+//! - "Stop" was not already sent for it.
+//!
+//! During the countdown, the call's app capturing again (a rejoin, a dropped connection back)
+//! cancels it at once and the recording goes on as before. So does a pause, the recording ending
+//! by itself, or the setting turned off.
 //!
 //! The bar, whatever started the recording (the tile, the app's button, the menu-bar item, the
 //! shortcut):
@@ -50,6 +68,9 @@ pub const TICK: Duration = Duration::from_secs(2);
 pub const STARTING_TICK: Duration = Duration::from_millis(500);
 /// A call ends when its app has not captured for this long, or when no tick came for this long.
 pub const CALL_END: Duration = Duration::from_secs(30);
+/// After the call of a recording ended, how long "Call ended?" counts down before the recording is
+/// stopped. With [`CALL_END`], a recording stops 50 s after the call's app went quiet.
+pub const CALL_END_GRACE: Duration = Duration::from_secs(20);
 /// An offer without an answer hides after this long and counts as "Not now".
 pub const UNANSWERED: Duration = Duration::from_secs(120);
 /// How long "Start" waits for the recorder to capture before it brings the main window forward.
@@ -69,6 +90,8 @@ pub enum Phase {
     Starting,
     /// The recording started from the tile runs: a bar with its time and "Stop".
     Recording,
+    /// The call of a recording ended: "Call ended?", a countdown, "Keep recording" and "Stop now".
+    Ending,
 }
 
 /// The recording the tile shows, from the recorder's own clock.
@@ -107,6 +130,9 @@ pub enum Stage {
     Recording,
     Started,
     Dismissed,
+    /// The call ended while a recording went on: the countdown to its stop runs
+    /// ([`Session::ending_deadline`]).
+    Ending,
 }
 
 impl Stage {
@@ -120,6 +146,7 @@ impl Stage {
             Stage::Recording => "recording",
             Stage::Started => "started",
             Stage::Dismissed => "dismissed",
+            Stage::Ending => "ending",
         }
     }
 }
@@ -146,6 +173,12 @@ pub enum Action {
     Recording(RecordingState),
     /// Ask the web app to stop the recording through its own Stop.
     Stop,
+    /// Tell the tile the call ended: "Call ended?" with the time left before the recording stops,
+    /// in ms. The first one makes the tile the call-ended card.
+    Ending(u64),
+    /// As [`Action::Stop`], because the call ended: the countdown ran out or "Stop now" was
+    /// pressed on "Call ended?". The note's receipt says so.
+    StopAfterCall,
 }
 
 /// What the watcher saw in one tick.
@@ -198,6 +231,20 @@ pub struct Session {
     /// back (the setting turned off and on, a new call).
     stopped: Option<String>,
     last_tick: Option<Duration>,
+    /// "Offer to record when a call starts": the offer, and the bar while recording during a call.
+    /// Off, the session still follows calls for "Stop when a call ends", without a tile until
+    /// "Call ended?".
+    offer: bool,
+    /// "Stop when a call ends".
+    stop_on_end: bool,
+    /// The call's app's rule held while it owned the call: a real call, not a browser that only
+    /// captured (dictation).
+    owner_held: bool,
+    /// While [`Stage::Ending`]: when the recording stops.
+    deadline: Option<Duration>,
+    /// The recording "Keep recording" was pressed for: never offered to stop again. Kept in
+    /// memory only, across calls and resets.
+    keep_recording_for: Option<String>,
 }
 
 impl Default for Session {
@@ -234,7 +281,54 @@ impl Session {
             },
             stopped: None,
             last_tick: None,
+            offer: true,
+            stop_on_end: false,
+            owner_held: false,
+            deadline: None,
+            keep_recording_for: None,
         }
+    }
+
+    /// A session with the two settings given.
+    pub fn with_settings(offer: bool, stop_on_end: bool) -> Self {
+        let mut session = Session::new();
+        session.offer = offer;
+        session.stop_on_end = stop_on_end;
+        session
+    }
+
+    /// "Offer to record when a call starts". A change forgets the call (as turning the watcher off
+    /// did), so the tile never shows what the other setting would.
+    pub fn set_offer(&mut self, offer: bool) -> Vec<Action> {
+        if self.offer == offer {
+            return Vec::new();
+        }
+        self.offer = offer;
+        self.reset_because("setting")
+    }
+
+    pub fn offer(&self) -> bool {
+        self.offer
+    }
+
+    /// "Stop when a call ends". Turned off during "Call ended?", the countdown is cancelled and the
+    /// recording goes on.
+    pub fn set_stop_on_end(&mut self, now: Duration, stop_on_end: bool) -> Vec<Action> {
+        let mut actions = Vec::new();
+        self.stop_on_end = stop_on_end;
+        if !stop_on_end && self.stage == Stage::Ending {
+            self.leave_ending(now, "setting", &mut actions);
+        }
+        actions
+    }
+
+    pub fn stop_on_end(&self) -> bool {
+        self.stop_on_end
+    }
+
+    /// While [`Stage::Ending`]: when the recording stops.
+    pub fn ending_deadline(&self) -> Option<Duration> {
+        self.deadline.filter(|_| self.stage == Stage::Ending)
     }
 
     pub fn stage(&self) -> Stage {
@@ -259,18 +353,37 @@ impl Session {
 
     /// What the tile shows now, with the recording's time in the `recording` phase.
     pub fn tile(&self) -> TileState {
+        self.tile_at(self.last_tick.unwrap_or(Duration::ZERO))
+    }
+
+    /// As [`Session::tile`], with the countdown of "Call ended?" read at `now`.
+    pub fn tile_at(&self, now: Duration) -> TileState {
         match self.phase {
             Phase::Recording => TileState::recording(self.clock),
+            Phase::Ending => TileState::ending(self.remaining_ms(now)),
             phase => TileState::of(phase),
         }
     }
 
     /// The action that tells the tile what it shows now.
     pub fn tile_action(&self) -> Action {
+        self.tile_action_at(self.last_tick.unwrap_or(Duration::ZERO))
+    }
+
+    /// As [`Session::tile_action`], with the countdown read at `now`.
+    pub fn tile_action_at(&self, now: Duration) -> Action {
         match self.phase {
             Phase::Recording => Action::Recording(self.clock),
+            Phase::Ending => Action::Ending(self.remaining_ms(now)),
             phase => Action::Phase(phase),
         }
+    }
+
+    /// What is left of the countdown at `now`, in ms; 0 outside it.
+    fn remaining_ms(&self, now: Duration) -> u64 {
+        self.deadline.map_or(0, |deadline| {
+            deadline.saturating_sub(now).as_millis() as u64
+        })
     }
 
     /// The call's app, once an app owns the call. A table entry, never a process's own id.
@@ -292,7 +405,7 @@ impl Session {
     pub fn next_tick(&self, _now: Duration) -> Duration {
         match self.stage {
             Stage::Starting => STARTING_TICK,
-            Stage::Recording => RECORDING_TICK,
+            Stage::Recording | Stage::Ending => RECORDING_TICK,
             _ => TICK,
         }
     }
@@ -307,15 +420,34 @@ impl Session {
             .is_some_and(|last| now.saturating_sub(last) >= CALL_END);
         self.last_tick = Some(now);
         let mut quiet = false;
+        // The call's app captures on this tick (a real scan, not a skipped one).
+        let mut owner_heard = false;
+        // The call's app is known not to capture on this tick.
+        let mut owner_silent = false;
         if let (Some(owner), Some(heard)) = (self.owner, seen.heard) {
-            if heard.iter().any(|entry| entry.app == owner) {
+            if let Some(entry) = heard.iter().find(|entry| entry.app == owner) {
                 self.owner_last_heard = now;
+                owner_heard = true;
+                if rule_holds(owner.kind(), entry) {
+                    self.owner_held = true;
+                }
             } else {
+                owner_silent = true;
                 quiet = now.saturating_sub(self.owner_last_heard) >= CALL_END;
             }
         }
+        if self.stage == Stage::Ending {
+            self.follow_ending(now, seen.capture, owner_heard, &mut actions);
+            return actions;
+        }
         if gap || quiet {
             let reason = if gap { "sleep" } else { "call_ended" };
+            // After a sleep, only a scan that does not hear the call's app says the call is over.
+            let ended_now = quiet || (gap && owner_silent);
+            if self.stage == Stage::Recording && ended_now && self.may_end(seen.capture) {
+                self.enter_ending(now, &mut actions);
+                return actions;
+            }
             if self.stage == Stage::Recording && self.from_tile {
                 self.call_ended = true;
             } else if self.stage != Stage::Idle {
@@ -356,6 +488,141 @@ impl Session {
                 }
             }
             Stage::Recording => self.follow_recording(now, seen.capture, &mut actions),
+            // Handled above.
+            Stage::Ending => {}
+        }
+        actions
+    }
+
+    /// The four guards of "Stop when a call ends", for the recording the tile follows.
+    fn may_end(&self, capture: Option<&Capture>) -> bool {
+        let Some(capture) = capture else {
+            return false;
+        };
+        let id = Some(capture.id.as_str());
+        self.stop_on_end
+            && !self.call_ended
+            // A real call: owned by an app whose rule held, never dictation without a call.
+            && self.owner.is_some()
+            && self.owner_held
+            // The recording the tile follows, live.
+            && self.recording_id.as_deref() == id
+            && !capture.paused
+            // Not kept by "Keep recording", not already stopped.
+            && self.keep_recording_for.as_deref() != id
+            && self.stopped.as_deref() != id
+    }
+
+    /// The call of the recording ended: "Call ended?" and the countdown.
+    fn enter_ending(&mut self, now: Duration, actions: &mut Vec<Action>) {
+        self.enter(Stage::Ending, now, "call_ended");
+        self.deadline = Some(now + CALL_END_GRACE);
+        let was_visible = self.phase != Phase::Hidden;
+        self.phase = Phase::Ending;
+        actions.push(Action::Ending(self.remaining_ms(now)));
+        if !was_visible {
+            actions.push(Action::Show);
+        }
+    }
+
+    /// One tick of "Call ended?": a rejoin, a pause or the recording's end cancel it; at the
+    /// deadline the recording stops.
+    fn follow_ending(
+        &mut self,
+        now: Duration,
+        capture: Option<&Capture>,
+        owner_heard: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let current = capture.filter(|capture| self.recording_id.as_deref() == Some(&capture.id));
+        let Some(capture) = current else {
+            // Stopped or discarded in the app, or another recording: the call is over.
+            self.deadline = None;
+            self.recording_id = None;
+            self.end_call("recording_over", actions);
+            return;
+        };
+        self.clock = capture.state();
+        if owner_heard {
+            // The call's app captures again: the same call goes on.
+            self.deadline = None;
+            self.call_ended = false;
+            self.enter(Stage::Recording, now, "rejoined");
+            self.show_recording(actions);
+            return;
+        }
+        if capture.paused {
+            self.leave_ending(now, "paused", actions);
+            return;
+        }
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
+            self.stop_after_call(now, "grace_over", actions);
+            return;
+        }
+        actions.push(Action::Ending(self.remaining_ms(now)));
+    }
+
+    /// "Call ended?" is withdrawn and the recording goes on, as when a call ended before "Stop
+    /// when a call ends": a recording started from the tile keeps its bar until it is over, any
+    /// other one loses its tile.
+    fn leave_ending(&mut self, now: Duration, reason: &'static str, actions: &mut Vec<Action>) {
+        self.deadline = None;
+        if self.from_tile && self.offer {
+            self.call_ended = true;
+            self.enter(Stage::Recording, now, reason);
+            self.show_recording(actions);
+        } else {
+            self.end_call(reason, actions);
+        }
+    }
+
+    /// Stop the recording because its call ended. The tile goes back to the bar (with the offer
+    /// on) until the recorder has no recording, then hides: the call is over.
+    fn stop_after_call(&mut self, now: Duration, reason: &'static str, actions: &mut Vec<Action>) {
+        self.deadline = None;
+        self.call_ended = true;
+        self.stopped = self.recording_id.clone();
+        self.enter(Stage::Recording, now, reason);
+        if self.offer {
+            self.show_recording(actions);
+        } else {
+            self.show(Phase::Hidden, actions);
+        }
+        actions.push(Action::StopAfterCall);
+    }
+
+    /// The tile as the bar of the recording, with the offer on; hidden without it.
+    fn show_recording(&mut self, actions: &mut Vec<Action>) {
+        if !self.offer {
+            self.show(Phase::Hidden, actions);
+            return;
+        }
+        let was_visible = self.phase != Phase::Hidden;
+        self.phase = Phase::Recording;
+        actions.push(Action::Recording(self.clock));
+        if !was_visible {
+            actions.push(Action::Show);
+        }
+    }
+
+    /// "Call ended?" could not be shown (its page never asked for its state): the countdown is
+    /// cancelled and the recording goes on, never stopped unseen. Not a "Keep recording": a later
+    /// call may ask again.
+    pub fn cancel_ending(&mut self, now: Duration, reason: &'static str) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.stage == Stage::Ending {
+            self.leave_ending(now, reason, &mut actions);
+        }
+        actions
+    }
+
+    /// "Keep recording" on "Call ended?": the recording goes on and is never offered to stop
+    /// again.
+    pub fn keep_recording(&mut self, now: Duration) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if self.stage == Stage::Ending {
+            self.keep_recording_for = self.recording_id.clone();
+            self.leave_ending(now, "keep_recording", &mut actions);
         }
         actions
     }
@@ -371,8 +638,14 @@ impl Session {
         actions
     }
 
-    /// "Stop" on the tile: one request to stop, for the recording it shows.
-    pub fn stop(&mut self, _now: Duration) -> Vec<Action> {
+    /// "Stop" on the tile: one request to stop, for the recording it shows. On "Call ended?" it
+    /// is "Stop now".
+    pub fn stop(&mut self, now: Duration) -> Vec<Action> {
+        if self.stage == Stage::Ending && self.recording_id.is_some() {
+            let mut actions = Vec::new();
+            self.stop_after_call(now, "stop_now", &mut actions);
+            return actions;
+        }
         if self.stage == Stage::Recording
             && self.recording_id.is_some()
             && self.stopped != self.recording_id
@@ -462,12 +735,7 @@ impl Session {
         self.from_tile = from_tile;
         self.call_ended = false;
         self.clock = capture.state();
-        let was_visible = self.phase != Phase::Hidden;
-        self.phase = Phase::Recording;
-        actions.push(Action::Recording(self.clock));
-        if !was_visible {
-            actions.push(Action::Show);
-        }
+        self.show_recording(actions);
     }
 
     /// While the tile shows a recording: its time, or what follows when it is over.
@@ -480,7 +748,9 @@ impl Session {
         match capture {
             Some(capture) if self.recording_id.as_deref() == Some(capture.id.as_str()) => {
                 self.clock = capture.state();
-                actions.push(Action::Recording(self.clock));
+                if self.phase == Phase::Recording {
+                    actions.push(Action::Recording(self.clock));
+                }
             }
             // Another recording, between two ticks. With the call on, the bar shows it; after the
             // call ended (the bar stayed for a recording started from the tile), it gets none.
@@ -489,14 +759,16 @@ impl Session {
                 self.recording_id = Some(capture.id.clone());
                 self.from_tile = false;
                 self.clock = capture.state();
-                actions.push(Action::Recording(self.clock));
+                if self.phase == Phase::Recording {
+                    actions.push(Action::Recording(self.clock));
+                }
             }
             // Over: stopped from the tile or in the app, stopped by its limit, or discarded.
             _ => {
                 self.recording_id = None;
                 if self.call_ended {
                     self.end_call("recording_over", actions);
-                } else if self.not_now {
+                } else if self.not_now || !self.offer {
                     self.enter(Stage::Dismissed, now, "recording_over");
                     self.show(Phase::Hidden, actions);
                 } else {
@@ -519,12 +791,15 @@ impl Session {
         self.recording_id = None;
         self.from_tile = false;
         self.call_ended = false;
+        self.owner_held = false;
+        self.deadline = None;
         self.show(Phase::Hidden, actions);
     }
 
-    fn take_call(&mut self, app: AppId, last_heard: Duration) {
+    fn take_call(&mut self, app: AppId, last_heard: Duration, held: bool) {
         self.owner = Some(app);
         self.owner_last_heard = last_heard;
+        self.owner_held = held;
         self.candidates.clear();
     }
 
@@ -575,7 +850,7 @@ impl Session {
                 .min_by_key(|candidate| (candidate.first_heard, candidate.app))
                 .copied()
             {
-                self.take_call(first.app, first.last_heard);
+                self.take_call(first.app, first.last_heard, first.held_since.is_some());
                 self.enter_recording(capture, false, now, actions);
             }
             return;
@@ -590,8 +865,8 @@ impl Session {
                     .then_some((held_since, candidate.app))
             })
             .min();
-        if let Some((_, app)) = qualified {
-            self.take_call(app, now);
+        if let (Some((_, app)), true) = (qualified, self.offer) {
+            self.take_call(app, now, true);
             self.enter(Stage::Offered, now, "offer");
             self.show(Phase::Offered, actions);
         }

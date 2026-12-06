@@ -8,7 +8,8 @@
 //! - [`mic`]: which of those apps capture audio now, read from CoreAudio's process objects. On
 //!   other platforms a stub that reports "unsupported".
 //! - [`session`]: the state machine of one call: when to show the tile, when to hide it, what
-//!   "Start" and "Not now" do.
+//!   "Start" and "Not now" do, and "Stop when a call ends": "Call ended?" with a 20 s countdown
+//!   after the call of a recording ends, "Keep recording" and "Stop now".
 //! - [`service`]: the watcher thread that looks at the microphone every two seconds (a cheap
 //!   gate, then a process scan only when needed) and drives the session.
 //! - [`tile`]: the contract with the tile's page (window label, event, phases) and where the tile
