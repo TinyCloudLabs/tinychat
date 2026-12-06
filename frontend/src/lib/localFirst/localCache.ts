@@ -11,6 +11,8 @@
  * the network as before. Writes are best effort for the same reason.
  */
 
+import { nativeProjectionStoreFor } from "../replication/nativeReplicaStore";
+
 const DB_NAME = "tinycloud-home-local";
 const STORE_NAME = "entries";
 
@@ -65,6 +67,24 @@ export async function readLocal<T>(key: string): Promise<LocalEntry<T> | null> {
   } catch {
     return null;
   }
+}
+
+/** Native iOS sessions use the encrypted bridge. Existing IndexedDB copies seed upgrades and other platforms. */
+export async function readLocalProjection<T>(
+  client: object, kind: "home-feed" | "library", key: string,
+): Promise<LocalEntry<T> | null> {
+  const store = nativeProjectionStoreFor(client);
+  const native = await store?.read<T>(kind);
+  const entry = native ?? (store?.isCurrent() === false ? null : await readLocal<T>(key));
+  return store?.isCurrent() === false ? null : entry;
+}
+
+export async function writeLocalProjection<T>(
+  client: object, kind: "home-feed" | "library", key: string, value: T,
+): Promise<void> {
+  const store = nativeProjectionStoreFor(client);
+  if (!store) return writeLocal(key, value);
+  if (await store.write(kind, value)) await deleteLocal(key);
 }
 
 /** Every entry of one kind for an account, keyed by its id. */

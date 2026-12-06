@@ -6,9 +6,9 @@ import { appPlatform, type AppPlatform } from "../platform";
  * (mobile/ios/Packages/ReplicaStore, mobile/android/.../replica) in SQLite outside the WebView, so iOS can't evict it.
  *
  * `createNativeReplicaStorage` is the KV half of the proposed SDK `ReplicaStorage` contract: IndexedDB-like object
- * stores (the SDK's kv-storage `meta`, `entries`, `blobs`, `pending`, …) with atomic multi-op writes. Nothing reads or
- * writes it until the SDK adapter consumes it; `VITE_EXO_NATIVE_REPLICA=true` is the switch for that. The sign-out
- * wipe (`wipeNativeReplicaOnSignOut`) runs whenever the plugin exists, flag or not, so no build strands a copy.
+ * stores with atomic multi-op writes. The app uses it for Feed and Library projections. The SDK's
+ * KV read-through replica has its own lifecycle and grant requirements. Sign-out wipes the native
+ * store whenever the plugin exists.
  *
  * Native contract (iOS and Android are identical):
  * - One SQLCipher file and one 256-bit secret per account (file named by SHA-256 of the account, never the account).
@@ -92,7 +92,7 @@ export function nativeReplicaPlugin(
   return registered;
 }
 
-/** Off unless the build sets `VITE_EXO_NATIVE_REPLICA=true` and the shell has the plugin. */
+/** Build switch for SDK replica experiments. Home projections use plugin availability. */
 export function isNativeReplicaEnabled(inputs: {
   buildFlag?: string | undefined;
   plugin?: TinyCloudReplicaStorePlugin | null;
@@ -206,6 +206,73 @@ export function createNativeReplicaStorage(plugin: TinyCloudReplicaStorePlugin):
   };
 }
 
+const PROJECTION_STORE = "home-projections-v1";
+const MAX_PROJECTION_BYTES = 8 * 1024 * 1024;
+type Projection = "home-feed" | "library";
+type ProjectionEntry<T> = { savedAt: number; value: T };
+
+export interface NativeProjectionStore {
+  isCurrent(): boolean;
+  read<T>(kind: Projection): Promise<ProjectionEntry<T> | null>;
+  write<T>(kind: Projection, value: T): Promise<boolean>;
+}
+
+let projectionEpoch = 0;
+let projectionQueue = Promise.resolve();
+
+function queueProjection<T>(run: () => Promise<T>): Promise<T> {
+  const result = projectionQueue.then(run);
+  projectionQueue = result.then(() => {}, () => {});
+  return result;
+}
+
+/** All projection operations share the bridge's single account binding and the sign-out fence. */
+export function createNativeProjectionStore(
+  plugin: TinyCloudReplicaStorePlugin, account: string, space: string,
+): NativeProjectionStore {
+  const storage = createNativeReplicaStorage(plugin);
+  const epoch = projectionEpoch;
+  const isCurrent = () => epoch === projectionEpoch;
+  const useStore = <T>(run: (handle: ReplicaStorageHandle) => Promise<T>, fallback: T) =>
+    queueProjection(async () => {
+      if (!isCurrent()) return fallback;
+      try {
+        const handle = await storage.open({ account });
+        if (!isCurrent()) return fallback;
+        const result = await run(handle);
+        return isCurrent() ? result : fallback;
+      } catch {
+        return fallback;
+      }
+    });
+  const key = (kind: Projection) => JSON.stringify([space, kind]);
+  return {
+    isCurrent,
+    read: <T>(kind: Projection) => useStore<ProjectionEntry<T> | null>(async (handle) => {
+      const bytes = await handle.get(PROJECTION_STORE, key(kind));
+      if (!bytes) return null;
+      const entry = JSON.parse(new TextDecoder().decode(bytes)) as ProjectionEntry<T> | null;
+      return entry && Number.isFinite(entry.savedAt) && entry.value != null ? entry : null;
+    }, null),
+    write: <T>(kind: Projection, value: T) => useStore(async (handle) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ savedAt: Date.now(), value }));
+      if (bytes.length > MAX_PROJECTION_BYTES) return false;
+      await handle.write([{ op: "put", store: PROJECTION_STORE, key: key(kind), value: bytes }]);
+      return true;
+    }, false),
+  };
+}
+
+const projectionStores = new WeakMap<object, NativeProjectionStore>();
+
+export function bindNativeProjectionStore(client: object, store: NativeProjectionStore): void {
+  projectionStores.set(client, store);
+}
+
+export function nativeProjectionStoreFor(client: object): NativeProjectionStore | undefined {
+  return projectionStores.get(client);
+}
+
 export type NativeReplicaWipeResult = { ok: true; skipped: boolean } | { ok: false; code: ReplicaStorageErrorCode };
 
 /**
@@ -220,9 +287,12 @@ export async function wipeNativeReplicaOnSignOut(
   try {
     const target = plugin === undefined ? nativeReplicaPlugin() : plugin;
     if (!target) return { ok: true, skipped: true };
+    projectionEpoch++;
     activeBinding = null;
-    if (account) await target.wipe({ account });
-    await target.wipeAll();
+    await queueProjection(async () => {
+      if (account) await target.wipe({ account });
+      await target.wipeAll();
+    });
     return { ok: true, skipped: false };
   } catch (caught) {
     return { ok: false, code: storageError(caught).code };
