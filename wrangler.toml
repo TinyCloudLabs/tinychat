@@ -33,7 +33,8 @@ VITE_CONNECTOR_NAMED_KEY_WRITES = "true"
 # Suggested speaker names and Google Calendar linking in voice notes.
 VITE_SPEAKER_NAME_SUGGESTIONS = "true"
 VITE_CALENDAR_LINKING = "true"
-# Home offers to publish the owner's registry record so apps outside One can find the space (SDK 3.19.1 lists every space and the encryption node). Production only: previews leave it off.
-VITE_FINISH_SETUP_REGISTRY_PUBLISH = "true"
+# VITE_FINISH_SETUP_REGISTRY_PUBLISH stays unset: OpenKey now publishes the Location Registry record (TC-4593 / TC-4594), so
+# FinishSetupCard and FinishSetupNotice stay off. RepairStorageCard still shows for incomplete records, and the
+# onAccountSetupPending listener still keeps web-sdk's own setup toast away.
 # Adaptive, agent-programmable Feed (Phases 1 & 2).
 VITE_ADAPTIVE_FEED = "true"
