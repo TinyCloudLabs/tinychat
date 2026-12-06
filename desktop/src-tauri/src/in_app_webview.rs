@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use tauri::async_runtime::Mutex;
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Runtime,
+    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Runtime, Webview,
     WebviewBuilder, WebviewUrl,
 };
 use tauri_plugin_opener::OpenerExt;
@@ -215,24 +215,24 @@ fn lifecycle_lock() -> &'static Mutex<()> {
 pub fn close_in_app_webview<R: Runtime>(app: &AppHandle<R>) {
     if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
         let _ = webview.close();
+        // Queued behind the close, so the address is forgotten only once the WebView is gone.
+        let _ = app.run_on_main_thread(crate::in_app_media_guard::forget_child);
     }
 }
 
-#[tauri::command]
-pub async fn in_app_webview_open<R: Runtime>(
-    app: AppHandle<R>,
-    url: String,
+/// Creates the child WebView on `about:blank`, denies camera and microphone capture for it, and only
+/// then navigates to `target`. The page therefore never runs before the guard is in place. When the
+/// guard cannot be installed the child is closed without having loaded `target`.
+async fn open_guarded_child<R: Runtime>(
+    app: &AppHandle<R>,
+    target: url::Url,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
-) -> Result<(), String> {
-    let _guard = lifecycle_lock().lock().await;
-    let parsed = validate_in_app_url(&url)?;
-    let (x, y, width, height) = validate_bounds(x, y, width, height)?;
-
+) -> Result<Webview<R>, String> {
     // Always close and recreate so each opened URL gets a fresh ephemeral `.incognito(true)` store.
-    close_in_app_webview(&app);
+    close_in_app_webview(app);
 
     let main_window = app
         .get_window("main")
@@ -240,10 +240,11 @@ pub async fn in_app_webview_open<R: Runtime>(
 
     let app_load = app.clone();
     let app_popup = app.clone();
+    let blank = url::Url::parse("about:blank").map_err(|e| e.to_string())?;
 
     // Ephemeral incognito WebView with zero Tauri IPC capabilities (capabilities scope to
     // `"webviews": ["main"]` only) and downloads/new-windows restricted.
-    let builder = WebviewBuilder::new(IN_APP_WEBVIEW_LABEL, WebviewUrl::External(parsed))
+    let builder = WebviewBuilder::new(IN_APP_WEBVIEW_LABEL, WebviewUrl::External(blank))
         .incognito(true)
         .on_navigation(|target_url| allow_child_navigation(target_url))
         .on_page_load(move |_webview, payload| {
@@ -275,7 +276,7 @@ pub async fn in_app_webview_open<R: Runtime>(
         })
         .on_download(|_webview, _event| false);
 
-    main_window
+    let webview = main_window
         .add_child(
             builder,
             LogicalPosition::new(x, y),
@@ -283,7 +284,107 @@ pub async fn in_app_webview_open<R: Runtime>(
         )
         .map_err(|e| e.to_string())?;
 
+    if let Err(error) = crate::in_app_media_guard::install(&webview).await {
+        close_in_app_webview(app);
+        return Err(error);
+    }
+    if let Err(error) = webview.navigate(target) {
+        close_in_app_webview(app);
+        return Err(error.to_string());
+    }
+    Ok(webview)
+}
+
+#[tauri::command]
+pub async fn in_app_webview_open<R: Runtime>(
+    app: AppHandle<R>,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let _guard = lifecycle_lock().lock().await;
+    let parsed = validate_in_app_url(&url)?;
+    let (x, y, width, height) = validate_bounds(x, y, width, height)?;
+    open_guarded_child(&app, parsed, x, y, width, height).await?;
     Ok(())
+}
+
+/// CI self-test: a remote page in the child WebView asks for the microphone and must be refused by
+/// the guard, not by the system. Compiled out of ordinary release builds. Not run on Linux or in
+/// this repository's unit tests: it needs the macOS app and a public HTTPS page.
+// `test` keeps release-profile library tests compiling: they build ipc_selftest.rs as `ipc_selftest_probes`, which calls this.
+#[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
+#[cfg_attr(not(feature = "transcription"), allow(dead_code))]
+pub async fn selftest_child_media_denied<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    const PAGE: &str = "https://example.com/";
+    const PROBE: &str = r#"(() => {
+  window.__exoChildMedia = null;
+  const done = (name) => { window.__exoChildMedia = { name }; };
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { done("Unavailable"); return; }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(
+    (stream) => { stream.getTracks().forEach((track) => track.stop()); done("Granted"); },
+    (error) => done(error && error.name ? error.name : "Rejected"),
+  );
+})()"#;
+
+    async fn pause() {
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100))
+        })
+        .await;
+    }
+
+    async fn read<R: Runtime>(webview: &Webview<R>, expression: &str) -> Result<serde_json::Value, String> {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let writer = slot.clone();
+        webview
+            .eval_with_callback(expression, move |raw| {
+                *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(raw);
+            })
+            .map_err(|e| e.to_string())?;
+        pause().await;
+        let raw = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok(raw
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or(serde_json::Value::Null))
+    }
+
+    let _guard = lifecycle_lock().lock().await;
+    let page = validate_in_app_url(PAGE)?;
+    let webview = open_guarded_child(app, page, 0.0, 0.0, 400.0, 300.0).await?;
+    let outcome = async {
+        let mut loaded = false;
+        for _ in 0..300 {
+            let state = read(&webview, "location.href + ' ' + document.readyState").await?;
+            if state.as_str() == Some("https://example.com/ complete") {
+                loaded = true;
+                break;
+            }
+        }
+        if !loaded {
+            return Err("The child WebView did not finish loading the page.".to_owned());
+        }
+        webview.eval(PROBE).map_err(|e| e.to_string())?;
+        for _ in 0..100 {
+            let result = read(&webview, "window.__exoChildMedia ?? null").await?;
+            if let Some(name) = result.get("name").and_then(|name| name.as_str()) {
+                let denied = crate::in_app_media_guard::denied_requests();
+                return if name == "NotAllowedError" && denied > 0 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "getUserMedia in the child WebView ended with {name}; the guard denied {denied} request(s)."
+                    ))
+                };
+            }
+        }
+        Err("getUserMedia in the child WebView did not settle.".to_owned())
+    }
+    .await;
+    close_in_app_webview(app);
+    outcome
 }
 
 #[tauri::command]
@@ -307,18 +408,16 @@ pub async fn in_app_webview_resize<R: Runtime>(
     Ok(())
 }
 
+/// The child WebView is never hidden: a hidden remote page would keep running. Hiding it closes it;
+/// showing is a no-op, and the frontend opens a fresh one instead.
 #[tauri::command]
 pub async fn in_app_webview_set_visible<R: Runtime>(
     app: AppHandle<R>,
     visible: bool,
 ) -> Result<(), String> {
     let _guard = lifecycle_lock().lock().await;
-    if let Some(webview) = app.get_webview(IN_APP_WEBVIEW_LABEL) {
-        if visible {
-            webview.show().map_err(|e| e.to_string())?;
-        } else {
-            webview.hide().map_err(|e| e.to_string())?;
-        }
+    if !visible {
+        close_in_app_webview(&app);
     }
     Ok(())
 }

@@ -2,12 +2,16 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import {
-  extractReadablePreview,
+  buildLinkOnlyPreview,
   MAX_HTML_INPUT_BYTES,
   type ReadablePreviewResult,
 } from "@tinyboilerplate/core/html-sanitizer";
 
 export const LINK_PREVIEW_TIMEOUT_MS = 8_000;
+/** Hard CPU deadline for sanitizing one page; past it the preview degrades to a link-only result. */
+export const LINK_PREVIEW_PARSE_DEADLINE_MS = 2_000;
+/** Concurrent sanitizing workers; requests beyond this get the link-only preview immediately. */
+export const LINK_PREVIEW_MAX_PARSE_WORKERS = 3;
 export const LINK_PREVIEW_MAX_REDIRECTS = 3;
 export const LINK_PREVIEW_MAX_URL_LENGTH = 2_048;
 
@@ -39,6 +43,10 @@ export interface TransportResponse {
 }
 
 export interface LinkPreviewDeps {
+  /** Overrides the sanitizing deadline (tests). */
+  parseDeadlineMs?: number;
+  /** Overrides the worker entry that sanitizes the page (tests). */
+  parseWorkerUrl?: URL;
   lookupHost?: (hostname: string) => Promise<DnsAddress[]>;
   requestPage?: (opts: {
     url: URL;
@@ -408,6 +416,52 @@ function decodeHtmlBody(body: Buffer, contentTypeHeader: string): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(body);
 }
 
+let activeParseWorkers = 0;
+
+/**
+ * Sanitize in a worker with a hard deadline. A page that takes longer (or crashes the worker) gets the
+ * link-only preview, and the worker is terminated so page content can never block the event loop.
+ *
+ * The deadline protects latency, not CPU: on Bun 1.4.0 `Worker.terminate()` stops a worker running
+ * JavaScript but not a native regex already in flight, so a super-linear regex in the sanitizer keeps
+ * its thread busy after the response. CPU safety comes from the sanitizer being linear. The worker
+ * count is capped (overflow gets the link-only preview at once, no queue) to bound memory and threads.
+ */
+function extractPreviewWithDeadline(
+  rawHtml: string,
+  baseUrl: string,
+  deadlineMs: number,
+  workerUrl: URL,
+): Promise<ReadablePreviewResult> {
+  if (activeParseWorkers >= LINK_PREVIEW_MAX_PARSE_WORKERS) {
+    return Promise.resolve(buildLinkOnlyPreview(baseUrl));
+  }
+  activeParseWorkers++;
+  // The backend tsconfig library predates Promise.withResolvers, so the executor form is required here.
+  return new Promise((resolve) => {
+    let worker: Worker | undefined;
+    let settled = false;
+    const finish = (result: ReadablePreviewResult) => {
+      if (settled) return;
+      settled = true;
+      activeParseWorkers--;
+      clearTimeout(timer);
+      worker?.terminate();
+      resolve(result);
+    };
+    const fallback = () => finish(buildLinkOnlyPreview(baseUrl));
+    const timer = setTimeout(fallback, deadlineMs);
+    try {
+      worker = new Worker(workerUrl);
+      worker.onmessage = (event: MessageEvent<ReadablePreviewResult>) => finish(event.data);
+      worker.onerror = fallback;
+      worker.postMessage({ html: rawHtml, baseUrl });
+    } catch {
+      fallback();
+    }
+  });
+}
+
 async function lookupHostWithAbort(
   lookupHost: (hostname: string) => Promise<DnsAddress[]>,
   hostname: string,
@@ -500,8 +554,17 @@ export async function fetchLinkPreview(
         throw new LinkPreviewError(415, "unsupported_content_type", "Link does not serve an HTML document.");
       }
 
+      // The pinned transport already caps reads; re-check here so no transport can feed the sanitizer more than the cap.
+      if (response.body.byteLength > MAX_HTML_INPUT_BYTES) {
+        throw new LinkPreviewError(413, "payload_too_large", "Page exceeds preview size limit.");
+      }
       const rawHtml = decodeHtmlBody(response.body, contentType);
-      const preview = extractReadablePreview(rawHtml, currentUrl.toString());
+      const preview = await extractPreviewWithDeadline(
+        rawHtml,
+        currentUrl.toString(),
+        deps.parseDeadlineMs ?? LINK_PREVIEW_PARSE_DEADLINE_MS,
+        deps.parseWorkerUrl ?? new URL("./link-preview-worker.ts", import.meta.url),
+      );
       return {
         ...preview,
         url: currentUrl.toString(),

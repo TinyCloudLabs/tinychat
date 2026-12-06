@@ -227,8 +227,18 @@ pub fn maybe_run(app: &tauri::App) {
             {
                 if !value.is_null() {
                     if assert_results(&value) {
-                        eprintln!("[EXO_IPC_SELFTEST] ALL PASSED");
-                        std::process::exit(0);
+                        // A remote page in the child WebView must not get the microphone.
+                        match crate::in_app_webview::selftest_child_media_denied(&app).await {
+                            Ok(()) => {
+                                eprintln!("[EXO_IPC_SELFTEST] PASS child webview getUserMedia denied");
+                                eprintln!("[EXO_IPC_SELFTEST] ALL PASSED");
+                                std::process::exit(0);
+                            }
+                            Err(error) => {
+                                eprintln!("[EXO_IPC_SELFTEST] FAIL child webview getUserMedia: {error}");
+                                std::process::exit(1);
+                            }
+                        }
                     }
                     std::process::exit(1);
                 }

@@ -16,6 +16,7 @@ mod channel_diarizer;
 #[cfg(debug_assertions)]
 mod dev_log;
 mod google_oauth;
+mod in_app_media_guard;
 mod in_app_webview;
 mod manage_storage;
 mod privacy_policy;

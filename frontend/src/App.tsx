@@ -64,6 +64,7 @@ import {
 import { openkeyPasskeysSupported } from "./lib/openkeyPasskeys";
 import { useVisualViewportFit } from "./lib/useVisualViewport";
 import { createWebSignInPrefetch, WEB_APP_MANIFEST, type WebSignInPrefetch } from "./lib/webSignInPrefetch";
+import { createEarlyVerify, type EarlyVerify } from "./lib/webSignInEarlyVerify";
 import { ModelPicker, type ModelOption } from "./chat/ModelPicker";
 import { UsageIndicator } from "./chat/UsageIndicator";
 import { AgentAccessProvider } from "./chat/useAgentEnablement";
@@ -1282,6 +1283,7 @@ export function App() {
       return;
     }
     let prefetch: WebSignInPrefetch | undefined;
+    let earlyVerify: EarlyVerify | undefined;
     sessionEpochRef.current += 1;
     setError(null);
     // Each tab's remembered place belongs to the account that left it.
@@ -1325,14 +1327,12 @@ export function App() {
 
       const manifest = await prefetch.manifest();
 
-      const nonce = await prefetch.nonceForSigning(connectedAddress);
       setState("signing");
       // setupSpaceSession + ensureSpaceExists happen inside the SDK when
       // autoCreateSpace is true; the manifest grants tinycloud.kv on the space.
       const platform = appPlatform();
       const signInConfig = {
         address: connectedAddress,
-        nonce,
         autoCreateSpace: !LOCAL_VALIDATION,
         includeAccountRegistryPermissions: false as const,
         ...registryPublishConfig(),
@@ -1350,33 +1350,41 @@ export function App() {
         // replica prefixes at this sign-in; see lib/replication/replicationClient.ts.
         ...(LOCAL_VALIDATION ? {} : await replicationConfigPatch(replicationPrincipalFor(connectedAddress))),
       };
+      // The nonce is single-use and short-lived, and the SDK signs it into the SIWE: fetched last, so the steps above
+      // (OpenKey connect, manifest, replication config) cannot age it.
+      const nonce = await prefetch.nonceForSigning(connectedAddress);
+      // After the signature the SDK can run past the nonce's life; the signed bytes are verified once, in time (lib/webSignInEarlyVerify.ts).
+      earlyVerify = createEarlyVerify(
+        { verify: (message, signature) => verifySession(BACKEND_URL, message, signature) },
+        prefetch.nonceIssuedAt?.() ?? Date.now(),
+      );
       // OpenKey offers renewal alongside sign-in on web and desktop.
       const renewal = !LOCAL_VALIDATION && (platform === "web" || platform === "tauri")
-        ? webSignInRenewal(openkey, signInConfig.manifest)
+        ? webSignInRenewal(openkey, signInConfig.manifest, platform === "web" ? earlyVerify.observe : undefined)
         : undefined;
       const signingProvider = prefetch.guardSigning(web3Provider);
       const { tcw: signedTcw, session } = LOCAL_VALIDATION
         ? await (async () => {
-            const localTcw = createTinyCloudWeb(signingProvider, { ...signInConfig, siweConfig: { nonce } });
+            const localTcw = createTinyCloudWeb(signingProvider, { ...signInConfig, nonce, siweConfig: { nonce } });
             await prepareLocalSignIn(localTcw);
             await localTcw.clearPersistedSession(connectedAddress);
             return { tcw: localTcw, session: await localTcw.signIn({ nonce }) };
           })()
         : platform === "tauri" && renewal
           ? await desktopSignInWithRenewal(renewal.config, async (config) => {
-              if (config) return createAndSignIn(signingProvider, { ...signInConfig, ...config });
+              if (config) return createAndSignIn(signingProvider, { ...signInConfig, nonce, ...config });
               prefetch?.cancel();
               prefetch = createWebSignInPrefetch(BACKEND_URL, {
                 requestNonce: (url) => requestNonce(url, connectedAddress),
               });
-              const nonce = await prefetch.nonceForSigning(connectedAddress);
-              return createAndSignIn(prefetch.guardSigning(web3Provider), { ...signInConfig, nonce });
+              const retryNonce = await prefetch.nonceForSigning(connectedAddress);
+              return createAndSignIn(prefetch.guardSigning(web3Provider), { ...signInConfig, nonce: retryNonce });
             })
-          : await createAndSignIn(signingProvider, { ...signInConfig, ...renewal?.config });
+          : await createAndSignIn(signingProvider, { ...signInConfig, nonce, ...renewal?.config });
 
       rememberReplicationPrincipal(signedTcw);
       // Exchange the SIWE message for a backend Bearer token (for /api/chat).
-      const verified = await verifySession(BACKEND_URL, session.siwe, session.signature);
+      const verified = await earlyVerify.settle(session, () => verifySession(BACKEND_URL, session.siwe, session.signature));
       if (!clearWebSignOutPending(connectedAddress)) {
         throw new UserFacingError("Sign-out didn't finish on this device. Sign in again, then sign out.");
       }
@@ -1417,9 +1425,8 @@ export function App() {
       setState("recoverableError");
     } finally {
       releaseOriginMove();
-      if (prefetch) {
-        prefetch.cancel();
-      }
+      earlyVerify?.dispose();
+      prefetch?.cancel();
     }
   }, []);
 
