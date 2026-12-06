@@ -16,6 +16,15 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.26.2
+
+### Patch Changes
+
+- 4205308: Add manual feed view preview ("Preview feed") and role-based copy-paste agent onboarding with optional algorithm/context role splitting to the Adaptive Feed.
+- bbdef61: Link previews and in-app HTML rendering stay fast on pages with very large numbers of unclosed or stray tags, comments, mailto links or style values, and the backend rejects oversized pages up front and falls back to a plain link when a page takes too long to process
+- 8acd367: Deny camera and microphone access to pages opened inside the desktop app and close them when the window hides; desktop links keep opening in the system browser
+- 94600b9: Web sign-in fetches its nonce last and verifies the signed grant in time when account setup runs long.
+
 ## 0.26.2-beta.3
 
 ### Patch Changes

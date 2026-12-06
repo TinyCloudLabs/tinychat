@@ -2916,7 +2916,7 @@ dependencies = [
 
 [[package]]
 name = "exo-desktop"
-version = "0.26.2-beta.3"
+version = "0.26.2"
 dependencies = [
  "audio-actual",
  "block2",
