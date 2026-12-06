@@ -78,10 +78,13 @@ export function createEraseRoots(
       name: "trustbot-grants",
       prefixes: () => [],
       keys: (address) => trustbotGrants.map((grants) => grants.recordKey(address)),
-      // With TrustBot reads off the stores are not running; the read-back reaches them the way the step does.
+      // With TrustBot reads off the stores are not running; the read-back reaches them the way the step does. Stores that cannot be
+      // started count as holding data: the grants cannot be shown gone.
       ...(loadTrustbotGrants && trustbotGrants.length === 0 && {
         held: async (address: string, kv: EraseKv) => {
-          for (const grants of (await loadTrustbotGrants()) ?? []) if ((await kv.get(grants.recordKey(address))) !== null) return true;
+          const loaded = await loadTrustbotGrants();
+          if (!loaded) return true;
+          for (const grants of loaded) if ((await kv.get(grants.recordKey(address))) !== null) return true;
           return false;
         },
       }),
@@ -275,7 +278,12 @@ export function createEraseSteps(ports: EraseStepPorts): EraseStep[] {
       name: "trustbot",
       async run(address) {
         let grants = ports.trustbotGrants ?? [];
-        if (grants.length === 0 && ports.loadTrustbotGrants) grants = (await ports.loadTrustbotGrants()) ?? [];
+        if (grants.length === 0 && ports.loadTrustbotGrants) {
+          const loaded = await ports.loadTrustbotGrants();
+          // The stores could not be started, so a grant stored while reads were on cannot be shown gone: stay pending and retry.
+          if (!loaded) return { status: "failed", code: "trustbot_grants_unavailable" };
+          grants = loaded;
+        }
         for (const store of grants) await store.erase(address);
         await rows("trustbot-standing", address);
       },
