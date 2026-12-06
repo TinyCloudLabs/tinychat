@@ -1,5 +1,6 @@
 import type { SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
 import type { HomeFeedEntry } from "./feedStoreTypes";
+import { RESOLUTION_WORD, resolutionOf } from "./cardLifecycle";
 
 /** The latest answer's handling, of the given phase, once its agent records it; an earlier answer's never counts. */
 function latestHandling(entry: HomeFeedEntry, handling: "acknowledgement" | "outcome") {
@@ -17,8 +18,8 @@ function outcomeWord(entry: HomeFeedEntry): string | undefined {
 
 /**
  * One plain word for where a card stands, the same on the card and in the list: "Needs you", "Waiting on <agent>",
- * "Answered" (the agent acknowledged the answer), "Done", or the state it is in (Snoozed, Expired, Closed, Not needed,
- * Information). A closed ask says what came of it on the board: "Answered" or "Dropped". `typed` is a typed card's
+ * "Answered" (the agent acknowledged the answer), "Done", or the state it is in (Snoozed, Expired, Resolved, Superseded,
+ * Closed, Not needed, Information). A closed ask says what came of it on the board: "Answered" or "Dropped". `typed` is a typed card's
  * projection; a plain card goes by its answer and its agent's report.
  */
 export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undefined, now: number, agent: string): string {
@@ -44,6 +45,9 @@ export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undef
       default: return "Information";
     }
   }
+  // The agent's own word that the card is over (cardLifecycle.ts): Resolved, Superseded or Expired.
+  const resolution = resolutionOf(entry.state.card);
+  if (resolution) return RESOLUTION_WORD[resolution.state];
   if (payloadExpired) return "Expired";
   if (snoozed) return "Snoozed";
   if (!entry.state.card.needsResponse) return "Information";

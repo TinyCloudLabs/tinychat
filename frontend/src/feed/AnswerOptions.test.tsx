@@ -2,7 +2,7 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
-import { AnswerOptions, OwnAnswerBox, OWN_OPTION } from "./AnswerOptions";
+import { AnswerOptions, EditAnswerBox, OwnAnswerBox, OWN_OPTION } from "./AnswerOptions";
 import { UNDO_SECONDS } from "./cardKit";
 
 const OPTIONS = [{ id: "a", label: "Raise the limit" }, { id: "b", label: "Keep the limit" }];
@@ -70,4 +70,33 @@ test("a written answer's wait and Undo lie over the same slot the field was in",
   expect(view.fieldset.querySelectorAll("textarea")).toHaveLength(1);
   await act(async () => buttonIn(view.slots()[2]!, "Undo")!.click());
   expect(undo).toHaveBeenCalledTimes(1);
+});
+
+function EditHarness() {
+  const [editing, setEditing] = useState(false);
+  const [own, setOwn] = useState(false);
+  return <AnswerOptions options={[{ id: "edit", label: "Request edits", editable: true }, { id: "ok", label: "Approve" }]} pending={null}
+    onChoose={(id) => { if (id === "edit") setEditing(true); }} onUndo={() => undefined}
+    editor={editing ? { choiceId: "edit", box: <EditAnswerBox label="Request edits" text="Draft" maxLength={100} disabled={false} onText={() => undefined} onSend={() => undefined} onCancel={() => setEditing(false)} /> } : undefined}
+    own={{ open: own, onOpen: setOwn, box: <OwnAnswerBox text="" disabled={false} onText={() => undefined} onSend={() => undefined} onCancel={() => setOwn(false)} /> }} />;
+}
+
+test("Cancel in a text box gives focus back to the option button it replaced, not the page", async () => {
+  restore ??= installDom();
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host); roots.add({ root, host });
+  await act(async () => root.render(<EditHarness />));
+  const cancel = () => host.querySelector<HTMLButtonElement>('button[aria-label="Cancel"]')!;
+
+  await act(async () => buttonIn(host, "Request edits")!.click());
+  expect(host.querySelector("textarea")).not.toBeNull();
+  cancel().focus();
+  await act(async () => cancel().click());
+  expect(host.querySelector("textarea")).toBeNull();
+  expect(document.activeElement).toBe(buttonIn(host, "Request edits")!);
+
+  await act(async () => buttonIn(host, "Your own answer")!.click());
+  cancel().focus();
+  await act(async () => cancel().click());
+  expect(document.activeElement).toBe(buttonIn(host, "Your own answer")!);
 });
