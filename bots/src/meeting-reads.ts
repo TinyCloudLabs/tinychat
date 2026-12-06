@@ -132,6 +132,8 @@ export class MeetingDesk {
   readonly #today = new Map<string, { day: string; count: number }>();
   readonly #auditToday = new Map<string, { day: string; count: number; capped: boolean }>();
   readonly #courierToday = new Map<string, { day: string; count: number }>();
+  /** Bots erased with their account: a read still in flight for one leaves no mark behind (a push clears it). */
+  readonly #erased = new Set<string>();
   #onRefusal: ((botId: string, area: PrimaryReadArea, reason: "off" | "ended") => void) | undefined;
 
   constructor(options: MeetingDeskOptions) {
@@ -149,12 +151,35 @@ export class MeetingDesk {
   /** The supervisor's push. Refused (false) unless the owner it names is this Main's owner. */
   push(botId: string, push: ReadsPush): boolean {
     if (push.owner !== undefined && botIdFor(push.owner) !== botId) return false;
+    this.#erased.delete(botId);
     this.#settings.set(botId, push);
     return true;
   }
 
   drop(botId: string): void {
     this.#settings.delete(botId);
+  }
+
+  /**
+   * Account erase: the bots' settings, marks and counts go, and the marks file is saved without them (also when nothing
+   * changed, so a save that failed before is retried). False when it cannot be saved.
+   */
+  erase(botIds: ReadonlySet<string>): boolean {
+    for (const botId of botIds) {
+      this.#erased.add(botId);
+      this.#settings.delete(botId);
+      this.#marks.delete(botId);
+      this.#today.delete(botId);
+      this.#courierToday.delete(botId);
+      this.#auditToday.delete(botId);
+      this.#auditToday.delete(`courier:${botId}`);
+    }
+    try {
+      this.#options.store?.save(Object.fromEntries(this.#marks));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** The tools of each area the owner's setting has on: a Courier turn's list, and any bot's but Main's. */
@@ -228,6 +253,8 @@ export class MeetingDesk {
     if (courier) this.#courierToday.set(botId, { day, count: courierUsed + 1 });
     try {
       const answer = await this.#ask(setting.owner, name, args);
+      // The account was erased while the read ran: its answer reaches no one and leaves no mark.
+      if (this.#erased.has(botId)) return refuseLocally("unavailable");
       if (!answer.ok) return answer.unanswered ? refuseLocally("unavailable") : refuse(answer.error);
       // Main's conversation is marked before the result reaches it; a mark that cannot be kept withholds the result.
       // A Courier turn has no action, ask or secret tool, so nothing consults a mark for it: it adds none.

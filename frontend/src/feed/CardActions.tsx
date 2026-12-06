@@ -41,9 +41,11 @@ export interface CardClose { kind: "drop" | "acknowledge"; onTap: () => void }
  * board record when it is a typed card (with no record when the app could not read it), and `agent` who sent it.
  * `publisher` is the registered source the card was read through: only Courier's draws the Courier mark.
  */
-export function CardDetails({ children, actions, secondary, close, card, typed, agent, publisher }: {
+export function CardDetails({ children, actions, secondary, close, card, typed, agent, publisher, compactFooter = false }: {
   children: ReactNode; actions?: ReactNode; secondary?: ReactNode; close?: CardClose;
   card: FeedCard; typed?: { record?: BoardRecord }; agent: string; publisher?: Pick<FeedSource, "sourceId" | "output">;
+  /** Single quiet text utility row for adaptive update cards where the Seen iris mark carries primary status. */
+  compactFooter?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const lists = useDetailsModule();
@@ -54,16 +56,21 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
   const count = unshown.filter((field) => !field.quiet).length;
   const details = <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
     {...(count ? { "aria-label": `Details, ${count} ${count === 1 ? "field" : "fields"} not shown on the card` } : {})}
-    className={`ml-auto inline-flex min-h-11 max-w-full flex-wrap items-center gap-1 rounded-[10px] pl-2 pr-1 text-left text-sm transition-colors fine:min-h-9 ${open ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>
+    className={compactFooter
+      ? `ml-auto inline-flex min-h-9 max-w-full flex-wrap items-center gap-1 rounded-lg px-1.5 text-left text-[12px] font-medium transition-colors ${open ? "bg-muted text-foreground" : "text-[var(--af-ink-meta)] hover:text-[var(--af-ink-primary)]"}`
+      : `ml-auto inline-flex min-h-11 max-w-full flex-wrap items-center gap-1 rounded-[10px] pl-2 pr-1 text-left text-sm transition-colors fine:min-h-9 ${open ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>
     Details
     {count > 0 && <span aria-hidden className="inline-flex h-5 items-center rounded-full border border-muted-foreground/50 px-[7px] text-[11px] font-semibold tabular-nums text-foreground">+{count}</span>}
     {/* On phones the "+N", the pressed state and aria-expanded carry the disclosure, so the foot keeps one line at 375. */}
-    <ChevronDownIcon aria-hidden className={`size-4 transition-transform motion-reduce:transition-none max-sm:hidden ${open ? "rotate-180" : ""}`} />
+    <ChevronDownIcon aria-hidden className={`${compactFooter ? "size-3.5" : "size-4"} transition-transform motion-reduce:transition-none max-sm:hidden ${open ? "rotate-180" : ""}`} />
   </button>;
   // An update's Acknowledge is quiet and outlined (the dark pill is the page's undo pill). It stands alone on its row;
-  // under it, one line: the card's later action, its comment, and Details.
+  // under it, one line: the card's later action, its comment, and Details. In compactFooter (adaptive updates), it
+  // sits inline on one calm text utility row beside Show me later, Comment, and Details.
   const acknowledge = close?.kind === "acknowledge"
-    ? <button type="button" onClick={close.onTap} className="ml-1.5 mr-1 inline-flex min-h-11 max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border pl-3 pr-3.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-surface-2 active:scale-[.97] motion-reduce:transform-none fine:min-h-9"><CheckIcon aria-hidden className="size-4 shrink-0" />Acknowledge</button>
+    ? compactFooter
+      ? <button type="button" onClick={close.onTap} className="inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)]">Acknowledge</button>
+      : <button type="button" onClick={close.onTap} className="ml-1.5 mr-1 inline-flex min-h-11 max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border pl-3 pr-3.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-surface-2 active:scale-[.97] motion-reduce:transform-none fine:min-h-9"><CheckIcon aria-hidden className="size-4 shrink-0" />Acknowledge</button>
     : undefined;
   const leading = <>
     {actions}
@@ -71,11 +78,13 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
   </>;
   return <div className="min-w-0 text-sm [container-type:inline-size]">
     <div aria-label="Card actions" className="-mx-1.5 min-w-0">
-      {acknowledge
-        ? <><div className="flex flex-wrap">{acknowledge}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{details}</div></>
-        : secondary
-          ? <><div className="flex flex-wrap items-center gap-0.5">{leading}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{secondary}{details}</div></>
-          : <div className="flex flex-wrap items-center gap-0.5">{leading}{details}</div>}
+      {compactFooter
+        ? <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">{acknowledge}{actions}{secondary}{details}</div>
+        : acknowledge
+          ? <><div className="flex flex-wrap">{acknowledge}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{details}</div></>
+          : secondary
+            ? <><div className="flex flex-wrap items-center gap-0.5">{leading}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{secondary}{details}</div></>
+            : <div className="flex flex-wrap items-center gap-0.5">{leading}{details}</div>}
     </div>
     {/* Not shown on the card (only when there is any), then This card with its history, then the feed's folded
         bookkeeping, then the card as sent. From 900px the list sits right of a 240px rail holding the rest. Long tokens

@@ -1,20 +1,20 @@
-// /api/agent/chat — tool-calling orchestration around the RedPill relay (Milestone E, §4).
+// /api/agent/chat — tool-calling orchestration around the RedPill relay.
 //
-// Integration model (DECIDED): RedPill stays the conversational responder; Eliza is
-// the agent's TOOL layer. This route enables function-calling on the RedPill request;
-// when the model emits a tool call, we dispatch it to eliza-service POST /tools/:name,
-// feed the result back into the conversation, and let RedPill produce the final answer.
+// RedPill stays the conversational responder; the hosted TinyCloud MCP and
+// in-process Tavily web_search serve tool calls. This route enables
+// function-calling on the RedPill request; when the model emits a tool call, we
+// dispatch it through the MCP tool wrapper, feed the result back into the
+// conversation, and let RedPill produce the final answer.
 //
-// The RedPill RELAY itself (routes/chat.ts) is UNCHANGED — this is the new orchestration
-// LAYER the handoff calls for (§4.4): same upstream, plus tools + a bounded tool→result
-// loop. SSE frames are re-emitted in OpenAI delta shape so the existing frontend
-// consumer (lib/chatApi.ts streamChat) works unchanged; tool activity is surfaced on
-// extra `tool_activity` frames the consumer safely ignores.
+// The RedPill RELAY itself (routes/chat.ts) is UNCHANGED — this is the
+// orchestration LAYER: same upstream, plus tools + a bounded tool→result loop.
+// SSE frames are re-emitted in OpenAI delta shape so the existing frontend
+// consumer (lib/chatApi.ts streamChat) works unchanged; tool activity is surfaced
+// on extra `tool_activity` frames the consumer safely ignores.
 
-import type { McpMeetingTools } from "../mcp-meetings/dispatch.js";
+import type { McpMeetingTools, McpToolResponse } from "../mcp-meetings/dispatch.js";
 import type { RetrievalContext } from "../mcp-meetings/evidence.js";
 import type { Request, RequestHandler, Response } from "express";
-import { createAgentTaskClient } from "../agent-task-client.js";
 import { clientContextFrom } from "../client-context.js";
 import { validateAgentStreamPolicy, type AgentStreamPolicy } from "../agent-stream-policy.js";
 import { TINYCLOUD_MEETING_TOOLS } from "../transcripts/tool-contract.js";
@@ -42,7 +42,7 @@ import {
   hasMissingWeeklyLedgerAnchor,
   logCreditGateDeny,
 } from "../billing/ledger-gate.js";
-import { createTurnBudgetMonitor, minTurnCredits, parseBudgetPreflightMode, parseBudgetStopMode } from "../billing/turn-budget.js";
+import { minTurnCredits, parseBudgetPreflightMode } from "../billing/turn-budget.js";
 import { noteRequestRecord, recordAfterHandler, recordAgentChatBudgetPreflight, recordAgentTurnSettled, type AgentChatBudgetSource, type StreamOutcome } from "../request-context.js";
 
 import { RECEIPT_AUDIT_TIMEOUT_MS, RedPillAciError, RedPillAttestationError, RedPillResponseLimitError, STREAMED_RESPONSE_UNVERIFIED_MESSAGE, redPillAciFetch } from "../redpill-aci.js";
@@ -109,8 +109,6 @@ export interface AgentChatConfig {
   streamPolicy: AgentStreamPolicy;
   streamRuntime?: AgentStreamRuntime;
   entityIdFor: (address: string) => string;
-  elizaServiceUrl: string;
-  elizaServiceSecret: string;
   redpillApiKey: string;
   redpillBaseUrl: string;
   /** Resolve the default model when the request omits one. */
@@ -122,25 +120,21 @@ export interface AgentChatConfig {
   /** Injectable fetch for tool/service requests in tests. */
   fetchImpl?: typeof fetch;
   maxRounds?: number;
-  /** Selected once after admission; task mode takes precedence over legacy controllers. */
-  elizaTasksEnabled?: boolean;
-  elizaTasksAccountAllowed?: (address: string) => boolean;
   /** Dedicated staged rollout gate; disabled unless explicitly configured. */
   meetingContentRetrievalEnabled?: boolean;
   meetingContentAccountAllowed?: (address: string) => boolean;
   meetingContentModelAllowed?: (model: string) => boolean;
-  /** The same gates for MCP-served turns only (`*` account entry, empty model list = all offered models); they replace the two above on those turns. */
-  meetingContentMcpAccountAllowed?: (address: string) => boolean;
-  meetingContentMcpModelAllowed?: (model: string) => boolean;
   backendRevision?: string;
   meetingTrace?: (trace: Record<string, unknown>) => void;
+  /** Optional capability override for tests; production uses the in-process v2 MCP contract. */
+  meetingCapability?: (signal?: AbortSignal) => Promise<unknown>;
   /** §E.6 — shadow-push outbox (disabled when absent). */
   flusher?: LedgerFlusher;
   /** §E.7 — lazy rehydrator (disabled when absent). */
   rehydrator?: LedgerRehydrator;
-  /** Read-only meeting tools over the hosted MCP (MCP_CHAT_ENABLED); absent keeps eliza-service as the data path. */
+  /** Read-only meeting tools and web_search over the hosted MCP (MCP_CHAT_ENABLED). */
   mcpMeetings?: McpMeetingTools;
-  /** Must name an account for the MCP path to apply to it; an empty or absent gate admits nobody. */
+  /** Must name an account (or `*`) for the MCP path to apply to it; an empty or absent gate admits nobody. */
   mcpChatAccountAllowed?: (address: string) => boolean;
   /** Owner DID for an authenticated session address (derived server-side, never from the request). */
   mcpOwnerDidFor?: (address: string) => string;
@@ -433,7 +427,7 @@ function expandUnambiguousMeetingCitations(content: string, supplied: string[]):
   });
 }
 
-/** Stable eliza-service codes meaning "this user's grant is missing or unusable". */
+/** Stable tool error codes meaning "this user's grant is missing or unusable". */
 const DELEGATION_ERROR_CODES = new Set(["delegation_required", "delegation_expired", "delegation_revoked"]);
 
 /** Largest tool result, in characters, handed back to the loop. */
@@ -461,14 +455,14 @@ export interface ToolDispatchOutcome {
 }
 
 /**
- * Dispatch one tool call to eliza-service POST /tools/:name and return its result.
- * web_search needs no delegation; entityId/roomId are passed for tools that do.
+ * Dispatch one tool call through the MCP tool wrapper (meeting tools + in-process web_search).
+ * web_search needs no delegation; meeting tools use the authenticated session's owner DID.
  */
 async function dispatchTool(
   config: AgentChatConfig,
-  fetchImpl: typeof fetch,
+  _fetchImpl: typeof fetch,
   call: AccumulatedToolCall,
-  entityId: string,
+  _entityId: string,
   roomId: string | undefined,
   turnContext?: AgentTurnContext | MeetingToolContext,
   signal?: AbortSignal,
@@ -483,19 +477,24 @@ async function dispatchTool(
     throw new StreamFailure("upstream_incomplete", "model");
   }
   throwIfAborted(signal);
-  // An MCP turn never falls back to eliza-service: a name the wrapper does not serve (invented or injected) is refused here.
-  if (config.mcpOwner && !config.mcpMeetings?.handles(call.name)) return toolNotFound(call.name);
-  const mcpMeeting = config.mcpMeetings && config.mcpOwner && config.mcpMeetings.handles(call.name)
-    ? await config.mcpMeetings.run({ name: call.name, args, owner: config.mcpOwner, ...(roomId ? { roomId } : {}), ...(turnContext ? { context: turnContext as unknown as RetrievalContext } : {}), ...(signal ? { signal } : {}) })
-    : undefined;
-  const res = mcpMeeting ? new Response(JSON.stringify(mcpMeeting.body), { status: mcpMeeting.status, headers: { "content-type": "application/json" } }) : await fetchForTurn(fetchImpl, `${config.elizaServiceUrl}/tools/${encodeURIComponent(call.name)}`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${config.elizaServiceSecret}`,
-    },
-    body: JSON.stringify({ args, entityId, ...(config.privateAccessRevision ? { accessRevision: config.privateAccessRevision } : {}), ...(roomId ? { roomId } : {}), ...(turnContext ? { context: turnContext } : {}) }),
-  }, signal);
+  if (!config.mcpMeetings || !config.mcpMeetings.handles(call.name)) return toolNotFound(call.name);
+  const owner = config.mcpOwner ?? _entityId;
+  let mcpMeeting: McpToolResponse;
+  try {
+    mcpMeeting = await withAbort(config.mcpMeetings.run({
+      name: call.name,
+      args,
+      owner,
+      ...(roomId ? { roomId } : {}),
+      ...(turnContext ? { context: turnContext as unknown as RetrievalContext } : {}),
+      ...(signal ? { signal } : {}),
+    }), signal);
+  } catch (error) {
+    throwIfAborted(signal);
+    if (error instanceof StreamFailure) throw error;
+    throw new StreamFailure("upstream_failed");
+  }
+  const res = new Response(JSON.stringify(mcpMeeting.body), { status: mcpMeeting.status, headers: { "content-type": "application/json" } });
   // Own the JSON reader so cancellation can release a pending body read, even
   // when a supplied fetch implementation does not wire its response to signal.
   const reader = res.body?.getReader();
@@ -656,18 +655,7 @@ export async function orchestrateToolCalling(input: OrchestrateParams): Promise<
     modelCall: request => bufferedMeetingModelCall({ ...params, onUsage: checkpoint() }, request),
     dispatch: (name, args, context, signal, id) => dispatchTool(params.config, fetchImpl, { name, args: JSON.stringify(args), id }, params.entityId, params.roomId, context, signal),
     // MCP turns read through the in-process wrapper, which emits contract v2 by construction; there is no remote reader to probe.
-    capability: params.config.mcpOwner ? async () => ({ meetingRetrieval: { contractVersion: 2 }, buildRevision: params.config.backendRevision ?? "unknown" }) : async signal => {
-      const response = await fetchForTurn(fetchImpl, `${params.config.elizaServiceUrl}/capabilities`, { headers: { authorization: `Bearer ${params.config.elizaServiceSecret}` } }, signal);
-      if (!response.ok) { if (response.body) ignoreCleanup(() => response.body!.cancel()); return null; }
-      // This content-free response has a small independent transport bound.
-      const reader = response.body?.getReader();
-      if (!reader) return null;
-      let bytes = 0; let text = ""; const decoder = new TextDecoder();
-      try {
-        for (;;) { const chunk = await withAbort(reader.read(), signal); if (chunk.done) break; bytes += chunk.value.byteLength; if (bytes > 4096) return null; text += decoder.decode(chunk.value, { stream: true }); }
-        return JSON.parse(text + decoder.decode());
-      } finally { ignoreCleanup(() => reader.cancel()); try { reader.releaseLock(); } catch { /* Preserve the capability outcome. */ } }
-    },
+    capability: params.config.meetingCapability ?? (async () => ({ meetingRetrieval: { contractVersion: 2 }, buildRevision: params.config.backendRevision ?? "unknown" })),
     runGeneral: maxRounds => orchestrateExistingLoop({ ...params, onUsage: checkpoint(), config: { ...params.config, maxRounds: Math.min(params.config.maxRounds ?? 3, maxRounds) } }, true),
     contentFrame, toolActivityFrame, delegationErrorFrame,
   });
@@ -1074,10 +1062,8 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
 export type StreamErrorCode = "turn_timeout" | "upstream_incomplete" | "upstream_failed" | "private_response_unverified" | "private_response_unverified_streamed" | "agent_failed" | "routing_mismatch" | "interpretation_failed" | "interpretation_timeout" | "meeting_feature_unavailable" | "result_size_limit" | "budget_exhausted";
 type StreamPhase = "model" | "tool" | "synthesis" | "repair" | "terminal";
 
-/** Eliza final codes that only the model's own output produces; its other failure codes also cover provider and tool causes. */
-const MODEL_CAUSED_TASK_CODES: Record<string, true> = { routing_mismatch: true, tool_attempt_limit: true };
 /** `failureCause` "model": the model's own output broke the reply (charged). Everything else is ours (free). */
-class StreamFailure extends Error {
+export class StreamFailure extends Error {
   constructor(readonly code: StreamErrorCode, readonly failureCause: FailureCause = "ours") { super(code); }
 }
 
@@ -1357,8 +1343,6 @@ class AgentStreamOwner {
 
 export function createAgentChatHandler(config: AgentChatConfig, accessControl = config.access): RequestHandler {
   const policy = validateAgentStreamPolicy(config.streamPolicy);
-  const taskClient = createAgentTaskClient({ baseUrl: config.elizaServiceUrl, apiKey: config.elizaServiceSecret, fetch: config.fetchImpl });
-  const budgetStopMode = parseBudgetStopMode(process.env.AGENT_CHAT_BUDGET_STOP_MODE);
   const budgetPreflightMode = parseBudgetPreflightMode(process.env.AGENT_CHAT_BUDGET_PREFLIGHT);
   return recordAfterHandler(async (req: Request, res: Response) => {
     if (!req.user) {
@@ -1553,33 +1537,22 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
 
     // Resolve synchronous setup before opening the transport.
     const mcpSelected = config.mcpMeetings !== undefined && config.mcpChatAccountAllowed?.(address) === true && Boolean(config.mcpOwnerDidFor);
-    if (!mcpSelected && !config.elizaServiceUrl) {
-      // eliza-service is not configured and this account is not on the MCP: say so rather than fall back silently.
-      res.status(503).json({ error: "eliza_unavailable" });
+    if (!mcpSelected) {
+      // Only accounts admitted to MCP chat use /api/agent/chat.
+      res.status(503).json({ error: "agent_unavailable" });
       return;
     }
     const allowance = budgetRemaining === null ? null : Math.max(0, budgetRemaining);
-    const taskSelected = !mcpSelected && config.elizaTasksEnabled === true &&
-      (!config.elizaTasksAccountAllowed || config.elizaTasksAccountAllowed(address));
     owner = new AgentStreamOwner(req, res, policy, config.streamRuntime ?? streamRuntime);
     if (access && !access.isCurrent()) { owner.disconnect(); return; }
     let privateStatus: Awaited<ReturnType<AgentChatAccess["status"]>> | undefined;
-    if (mcpSelected) {
-      // The owner's grant lives on the MCP, so admission asks the MCP, never eliza-service.
-      try { privateStatus = await config.mcpMeetings!.status(config.mcpOwnerDidFor!(address)); } catch { /* Unknown access admits public tools only and is reported below. */ }
-      if (access && !access.isCurrent()) { owner.disconnect(); return; }
-    } else if (accessControl) {
-      try { privateStatus = await accessControl.status(entityId); } catch { /* Unknown access admits public tools only and is reported below. */ }
-      if (!access!.isCurrent()) { owner.disconnect(); return; }
-    }
-    const accessIssue = accessControl || mcpSelected ? privateAccessIssue(privateStatus) : undefined;
+    // The owner's grant lives on the MCP, so admission asks the MCP.
+    try { privateStatus = await config.mcpMeetings!.status(config.mcpOwnerDidFor!(address)); } catch { /* Unknown access admits public tools only and is reported below. */ }
+    if (access && !access.isCurrent()) { owner.disconnect(); return; }
+    const accessIssue = privateAccessIssue(privateStatus);
     const privateAccessActive = accessIssue === undefined;
     const turnConfig: AgentChatConfig = { ...config, privateAccessActive,
-      ...(mcpSelected ? {
-        mcpOwner: config.mcpOwnerDidFor!(address),
-        ...(config.meetingContentMcpAccountAllowed ? { meetingContentAccountAllowed: config.meetingContentMcpAccountAllowed } : {}),
-        ...(config.meetingContentMcpModelAllowed ? { meetingContentModelAllowed: config.meetingContentMcpModelAllowed } : {}),
-      } : {}),
+      mcpOwner: config.mcpOwnerDidFor!(address),
       ...(accessIssue ? { privateAccessIssue: accessIssue } : {}),
       privateAccessRevision: privateAccessActive && typeof privateStatus?.revision === "string" ? privateStatus.revision : undefined };
     // A public-only turn still answers; it also tells the browser to offer
@@ -1587,91 +1560,6 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     const accessFrame = accessIssue ? delegationErrorFrame(accessIssue) : undefined;
     // Keep a nonoptional owner inside callbacks after synchronous setup.
     const streamOwner = owner;
-    if (taskSelected) {
-      if (!await streamOwner.open()) return;
-      // Bound browser delivery independently of the sole accounting reader.
-      let pendingBytes = 0;
-      let pendingFrames = 0;
-      let streamedContent = false;
-      let delivery = Promise.resolve();
-      const enqueue = (frame: string, optional = false): boolean => {
-        if (!streamOwner.isOpen()) return false;
-        const bytes = Buffer.byteLength(frame);
-        if (pendingBytes + bytes > 128 * 1024 || pendingFrames >= 1024) {
-          if (optional) return true;
-          void streamOwner.fail(new StreamFailure("result_size_limit"));
-          return false;
-        }
-        pendingBytes += bytes; pendingFrames++;
-        delivery = delivery.then(async () => {
-          if (streamOwner.isOpen()) await streamOwner.write(frame);
-        }).catch(error => { void streamOwner.fail(error); }).finally(() => {
-          pendingBytes -= bytes; pendingFrames--;
-        });
-        return true;
-      };
-      if (accessFrame && !enqueue(accessFrame)) return;
-      const executionId = crypto.randomUUID();
-      const budgetMonitor = budgetRemaining !== null && budgetStopMode !== "off"
-        ? createTurnBudgetMonitor({ mode: budgetStopMode, remaining: budgetRemaining, rates: rates ?? FALLBACK_MODEL_RATES })
-        : undefined;
-      const result = await taskClient.run({
-        version: 1, executionId, entityId,
-        ...(roomId !== undefined ? { roomId: roomId as string } : {}),
-        model: { id: resolvedModel, contextWindowTokens: contextLengthFor(resolvedModel) },
-        // Eliza's planner prompt assumes meeting tools exist; say why they don't.
-        messages: accessIssue
-          ? [{ role: "system", content: privateAccessGuidance(accessIssue) }, ...messages as ChatMsg[]]
-          : messages as ChatMsg[],
-        ...(turnContext ? { calendar: turnContext } : {}),
-        allowedTools: privateAccessActive ? ["web_search", "tinycloud_find_meetings", "tinycloud_read_meeting", "tinycloud_search_transcripts", "tinycloud_list_meeting_actions"] : ["web_search"],
-        ...(turnConfig.privateAccessRevision ? { accessRevision: turnConfig.privateAccessRevision } : {}),
-        deadlineAt: Math.floor(Date.now() + streamOwner.remainingMs()),
-      }, {
-        signal: streamOwner.signal,
-        cancelReason: () => streamOwner.signal.reason instanceof StreamFailure && streamOwner.signal.reason.code === "turn_timeout"
-          ? "turn_timeout" : streamOwner.deliveryException ? "transport_failed" : "client_cancelled",
-        onContent: (text: string) => { streamedContent ||= text.length > 0; return enqueue(contentFrame(text)); },
-        onActivity: (event: { tool: string; status: "running" | "done" | "error"; callId: string }) => enqueue(toolActivityFrame(event.tool, event.status, event.callId), true),
-        onDelegationError: (code: string) => { enqueue(delegationErrorFrame(code)); },
-        onUsage: budgetMonitor,
-      });
-      const final = result.final;
-      const code = result.errorCode ?? final?.code;
-      const completed = !result.cancelled && !result.errorCode && final && ["success", "partial", "clarification"].includes(final.outcome);
-      // Only eliza's own final code can name a model-caused failure; the client's codes are transport and our limits.
-      const failureCause: FailureCause = !result.errorCode && final?.code && MODEL_CAUSED_TASK_CODES[final.code] === true ? "model" : "ours";
-      // Accounting has settled even if the browser failed or cancelled. Never
-      // erase it because a subsequent content/write/end/enqueue operation fails.
-      if (paywallEnabled() && address && allowance !== null) {
-        const outcome: ReplyOutcome = completed ? "success"
-          : code === "budget_exhausted" ? "limit_stop"
-            : code === "turn_timeout" || final?.outcome === "timed_out" ? "timed_out"
-              : result.cancelled ? "cancelled" : "failed";
-        const settled = settleReply({ address, tier: TIERS[gatedTier], anchor, startedAt, allowance, model: resolvedModel, usage: result.usage, rates, outcome, failureCause, deliveredOutput: streamedContent, executionId, flusher: config.flusher });
-        recordAgentTurnSettled({ rawCredits: settled.rawCredits, charged: settled.charged, windowKind: settled.windowKind, outcome, startedAttempts: result.usage.startedAttempts });
-        noteRequestRecord(res, { credits: settled.charged });
-      }
-      console.info("[agent-chat] task accounting", {
-        executionId, model: resolvedModel, complete: result.observationComplete,
-        outcome: result.final?.outcome ?? result.errorCode ?? "cancelled",
-        ...(result.final?.code || result.errorCode ? { code: result.final?.code ?? result.errorCode } : {}),
-        startedAttempts: result.usage.startedAttempts, reportedAttempts: result.usage.reportedAttempts,
-        finalizedAttempts: result.usage.finalizedAttempts,
-      });
-      if (completed) {
-        const compositeAnswer = streamedContent && final.answer?.delivery === "buffered";
-        if (final.answer?.delivery === "buffered") enqueue(contentFrame((compositeAnswer ? "\n\n" : "") + final.answer.text!));
-        await delivery;
-        await streamOwner.complete({ promptTokens: result.usage.promptTokens, completionTokens: result.usage.completionTokens,
-          completionId: final.answerIsProviderVerbatim && !compositeAnswer ? final.finalProviderCompletionId ?? "" : "" });
-      } else {
-        const code = result.errorCode ?? final?.code;
-        const safeCodes: StreamErrorCode[] = ["upstream_failed", "upstream_incomplete", "private_response_unverified", "private_response_unverified_streamed", "agent_failed", "routing_mismatch", "result_size_limit", "turn_timeout", "budget_exhausted"];
-        await streamOwner.fail(new StreamFailure(safeCodes.includes(code as StreamErrorCode) ? code as StreamErrorCode : "agent_failed", failureCause));
-      }
-      return;
-    }
     const executionId = crypto.randomUUID();
     const replyBudget = allowance === null ? undefined : createReplyBudget(allowance, rates ?? FALLBACK_MODEL_RATES, contextLengthFor(resolvedModel));
     // Logged with the settlement: whether answer content (not an error notice or tool activity) reached the user.

@@ -140,7 +140,7 @@ describe("PhoneRecorder", () => {
   });
 
   test("from the start of a recording, the stop time sits under the timer", () => {
-    const html = render({ elapsedMs: 12_000, audioMs: 12_000, maxDurationMs: 60 * 60_000 });
+    const html = render({ elapsedMs: 12_000, audioMs: 12_000, maxDurationMs: 60 * 60_000, autoStop: true });
     expect(html).toMatch(/class="pr-countdown">Stops at [^<]+</);
   });
 

@@ -38,6 +38,7 @@ const running = (elapsedMs: number, elapsedAt = Date.now()): Partial<RecorderVal
   elapsedMs,
   elapsedAt,
   maxDurationMs: LIMIT,
+  autoStop: true,
 });
 const paused = (elapsedMs: number): Partial<RecorderValue> => ({
   ...running(elapsedMs),

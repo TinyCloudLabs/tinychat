@@ -46,6 +46,7 @@ afterEach(async () => {
 });
 
 test("on a phone the Stop recording after row sits above the default transcriber, and a choice is stored for this device", async () => {
+  values.set("exo.voiceNotes.autoStop", "1");
   values.set("exo.voiceNotes.stopAfter", "not-a-choice");
   await act(async () => root.render(
     <PlatformContext.Provider value="ios">
@@ -64,7 +65,7 @@ test("on a phone the Stop recording after row sits above the default transcriber
   expect(select.value).toBe("60");
   expect(stopAfter.querySelector('label[for="stop-recording-after"]')?.textContent).toBe("Stop recording after");
   expect(select.id).toBe("stop-recording-after");
-  expect([...select.options].map((option) => option.textContent)).toEqual(["15 min", "30 min", "1 h", "2 h", "Off (3-hour limit)"]);
+  expect([...select.options].map((option) => option.textContent)).toEqual(["15 min", "30 min", "1 h", "2 h", "3 h"]);
 
   await act(async () => {
     select.value = "15";

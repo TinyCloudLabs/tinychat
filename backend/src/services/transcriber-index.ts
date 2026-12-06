@@ -141,7 +141,7 @@ export class KvJsonKv implements JsonKv {
     });
   }
 
-  // The backend manifest grants no del on transcriber/; a first caller must add it (the startup check covers roots, not actions).
+  // Needs `del` on transcriber/ in the backend manifest (startup.ts); the sweeper's index removal and the account erase use it.
   async remove(key: string): Promise<void> {
     await withSessionRefresh(this.node, async () => {
       const response = await this.node.kv.delete(key);
@@ -320,6 +320,16 @@ export class JsonTranscriberIndexStore implements TranscriberIndexStore {
     return this.lane.run(async () => (await this.json.keys(TRANSCRIBER_INDEX_KEY_PREFIX))
       .filter(key => key.startsWith(TRANSCRIBER_INDEX_KEY_PREFIX))
       .map(key => key.slice(TRANSCRIBER_INDEX_KEY_PREFIX.length)));
+  }
+
+  /** Account erase: deletes the address's index row and drops its cached copy, so a cached document cannot be written back. */
+  async forget(address: string): Promise<void> {
+    const key = indexKey(address);
+    this.cache.delete(key);
+    await this.lane.run(async () => {
+      await this.json.remove(key);
+      this.cache.delete(key);
+    });
   }
 
   add(address: string, meetingId: string): Promise<void> {
