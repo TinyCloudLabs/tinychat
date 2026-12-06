@@ -1,0 +1,14 @@
+{
+  "versions": {
+    "exo-desktop": "0.26.2",
+    "@tinychat/frontend": "0.26.2",
+    "@tinychat/backend": "0.15.2"
+  },
+  "changesets": [
+    ".changeset/pre/adaptive-feed-preview-and-agent-onboarding.md",
+    ".changeset/pre/bounded-html-sanitizer.md",
+    ".changeset/pre/desktop-child-webview-media.md",
+    ".changeset/pre/link-preview-back-on.md",
+    ".changeset/pre/sign-in-nonce-late.md"
+  ]
+}
