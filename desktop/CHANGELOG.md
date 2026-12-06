@@ -1,5 +1,11 @@
 # exo-desktop
 
+## 0.26.2-beta.2
+
+### Patch Changes
+
+- 8acd367: Deny camera and microphone access to pages opened inside the desktop app and close them when the window hides; desktop links keep opening in the system browser
+
 ## 0.26.2-beta.1
 
 No changes in this release.
