@@ -356,6 +356,8 @@ export interface AcknowledgeResult {
 export interface ConnectorQueueOptions {
   /** Checked inside the same owner lock as clear, immediately before a batch can write. */
   isDisabled?: (address: string) => Promise<boolean>;
+  /** TC-4416: true when the address was erased at or after `receivedAtMs`. Checked beside `isDisabled`; answered from memory. */
+  isErased?: (address: string, receivedAtMs: number) => boolean;
   maxItems?: number;
   maxDeadItems?: number;
   ttlMs?: number;
@@ -437,6 +439,7 @@ export class ConnectorQueue {
    */
   private readonly storageLane: BackendStorageLane;
   private readonly isDisabled: ConnectorQueueOptions["isDisabled"];
+  private readonly isErased: ConnectorQueueOptions["isErased"];
   private readonly retentionKeys?: ConnectorRetentionKeys;
 
   constructor(
@@ -444,6 +447,7 @@ export class ConnectorQueue {
     options: ConnectorQueueOptions = {},
   ) {
     this.isDisabled = options.isDisabled;
+    this.isErased = options.isErased;
     this.retentionKeys = options.retentionKeys;
     this.maxItems = options.maxItems ?? PENDING_CAP;
     this.maxDeadItems = options.maxDeadItems ?? DEAD_CAP;
@@ -928,6 +932,16 @@ export class ConnectorQueue {
     if (await this.isDisabled?.(normalizeWebhookAddress(address))) {
       logQueueWarn(`op=flush-disabled source=${source} dropped=${batch.entries.length} aid=${hashed(address)}`);
       return batch.entries.map(() => ({ status: "dropped", depth: 0 }));
+    }
+    // TC-4416: a delivery received at or before the address's erase is not written, so an enqueue that was already in flight cannot
+    // put an erased account's meeting back. A delivery received after it (a fresh sign-up) is.
+    const erased = batch.entries.map((entry) => this.isErased?.(normalizeWebhookAddress(address), Date.parse(entry.receivedAt)) === true);
+    if (erased.some(Boolean)) {
+      logQueueWarn(`op=flush-erased source=${source} dropped=${erased.filter(Boolean).length} aid=${hashed(address)}`);
+      const kept = batch.entries.filter((_, i) => !erased[i]);
+      const written = kept.length > 0 ? await this.flush(source, address, kept) : [];
+      let next = 0;
+      return erased.map((gone): EnqueueResult => (gone ? { status: "dropped", depth: 0 } : written[next++]!));
     }
     return this.flush(source, address, batch.entries);
   }

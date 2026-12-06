@@ -6,8 +6,6 @@ interface ImportMetaEnv {
   readonly VITE_OPENKEY_HOST?: string;
   readonly VITE_BACKEND_URL?: string;
   readonly VITE_TINYCLOUD_HOST?: string;
-  /** Agent DID override for a local joint-stack smoke; production uses the frozen default. */
-  readonly VITE_AGENT_DID?: string;
   /** Browser-e2e lane only — retargets the Fireflies client at the mock upstream. */
   readonly VITE_FIREFLIES_API_URL?: string;
   /** Browser-e2e lane only — collapses the client's inter-request pacing. */
@@ -79,6 +77,11 @@ interface ImportMetaEnv {
    * Unset = off: the web-sdk's first registry record lists only one space (incident 2026-11-30; registryConsent/publishFlag.ts).
    */
   readonly VITE_FINISH_SETUP_REGISTRY_PUBLISH?: string;
+  /**
+   * Adaptive Feed (Phase 1): "true" turns on `feed_policy` time-aware ranking ("For you"), Adaptive Card Blocks v1,
+   * and the "Tune feed" conversational compiler. Unset = off.
+   */
+  readonly VITE_ADAPTIVE_FEED?: string;
 }
 
 interface ImportMeta {

@@ -38,14 +38,18 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
 
     static let allTypes = ["steps", "sleep", "heartRate"]
+    static let supportedTypes = ["steps", "sleep", "heartRate", "hrv", "restingHeartRate"]
     private static let maxDays = 30
     /// HKCategoryValueSleepAnalysis raw values that mean asleep: asleepUnspecified (iOS 15's `asleep`), asleepCore,
-    /// asleepDeep, asleepREM. inBed (0) and awake (2) are not sleep.
+    /// asleepDeep (4), asleepREM (5). inBed (0) and awake (2) are not sleep.
     private static let asleepValues: Set<Int> = [1, 3, 4, 5]
+    private static let deepSleepValue = 4
+    private static let remSleepValue = 5
     /// A sleep interval counts for day D when it ends between 18:00 on D-1 and 18:00 on D (the night of the 3rd to
     /// the 4th is the 4th; an afternoon nap is its own day). Android uses the same rule.
     private static let sleepDayStartHour = 18
     private static let bpm = HKUnit.count().unitDivided(by: HKUnit.minute())
+    private static let ms = HKUnit.secondUnit(with: .milli)
 
     private let store = HKHealthStore()
     private var observers: [HKObserverQuery] = []
@@ -54,6 +58,8 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         switch type {
         case "steps": return HKObjectType.quantityType(forIdentifier: .stepCount)
         case "heartRate": return HKObjectType.quantityType(forIdentifier: .heartRate)
+        case "restingHeartRate": return HKObjectType.quantityType(forIdentifier: .restingHeartRate)
+        case "hrv": return HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN)
         case "sleep": return HKObjectType.categoryType(forIdentifier: .sleepAnalysis)
         default: return nil
         }
@@ -64,7 +70,7 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let requested = call.getArray("types", String.self) else { return Self.allTypes }
         var types: [String] = []
         for type in requested {
-            guard Self.allTypes.contains(type) else {
+            guard Self.supportedTypes.contains(type) else {
                 call.reject("Unknown health data type: \(type)", "invalid_type")
                 return nil
             }
@@ -207,9 +213,13 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
     private struct Day {
         var steps: Double?
         var sleep: [(Date, Date)] = []
+        var deepSleep: [(Date, Date)] = []
+        var remSleep: [(Date, Date)] = []
         var heartRateMin: Double?
         var heartRateAvg: Double?
         var heartRateMax: Double?
+        var restingHeartRateAvg: Double?
+        var hrvAvgMs: Double?
         var sources = Set<String>()
     }
 
@@ -296,6 +306,38 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
 
+        if asked.contains("restingHeartRate"), let type = HKObjectType.quantityType(forIdentifier: .restingHeartRate) {
+            group.enter()
+            statistics(type, options: [.discreteAverage, .separateBySource], from: first, to: end) { collection, error in
+                lock.lock()
+                record(error)
+                collection?.enumerateStatistics(from: first, to: end) { stats, _ in
+                    let day = calendar.startOfDay(for: stats.startDate)
+                    guard byDay[day] != nil, let avg = stats.averageQuantity() else { return }
+                    byDay[day]?.restingHeartRateAvg = avg.doubleValue(for: Self.bpm)
+                    for source in stats.sources ?? [] { byDay[day]?.sources.insert(source.bundleIdentifier) }
+                }
+                lock.unlock()
+                group.leave()
+            }
+        }
+
+        if asked.contains("hrv"), let type = HKObjectType.quantityType(forIdentifier: .heartRateVariabilitySDNN) {
+            group.enter()
+            statistics(type, options: [.discreteAverage, .separateBySource], from: first, to: end) { collection, error in
+                lock.lock()
+                record(error)
+                collection?.enumerateStatistics(from: first, to: end) { stats, _ in
+                    let day = calendar.startOfDay(for: stats.startDate)
+                    guard byDay[day] != nil, let avg = stats.averageQuantity() else { return }
+                    byDay[day]?.hrvAvgMs = avg.doubleValue(for: Self.ms)
+                    for source in stats.sources ?? [] { byDay[day]?.sources.insert(source.bundleIdentifier) }
+                }
+                lock.unlock()
+                group.leave()
+            }
+        }
+
         if asked.contains("sleep"), let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis),
            let windowStart = calendar.date(byAdding: .hour, value: Self.sleepDayStartHour - 24, to: first),
            let windowEnd = calendar.date(byAdding: .hour, value: Self.sleepDayStartHour, to: today) {
@@ -307,7 +349,10 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
                 for case let sample as HKCategorySample in samples ?? [] where Self.asleepValues.contains(sample.value) {
                     let day = Self.sleepDay(for: sample.endDate, calendar: calendar)
                     guard byDay[day] != nil else { continue }
-                    byDay[day]?.sleep.append((sample.startDate, sample.endDate))
+                    let interval = (sample.startDate, sample.endDate)
+                    byDay[day]?.sleep.append(interval)
+                    if sample.value == Self.deepSleepValue { byDay[day]?.deepSleep.append(interval) }
+                    else if sample.value == Self.remSleepValue { byDay[day]?.remSleep.append(interval) }
                     byDay[day]?.sources.insert(sample.sourceRevision.source.bundleIdentifier)
                 }
                 lock.unlock()
@@ -340,6 +385,10 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
                         json["sleepMinutes"] = NSNull()
                     }
                     json["sleepBlocks"] = blocks
+                    let (deepMinutes, deepBlocks) = Self.asleep(day.deepSleep)
+                    if deepBlocks > 0 { json["deepSleepMinutes"] = deepMinutes }
+                    let (remMinutes, remBlocks) = Self.asleep(day.remSleep)
+                    if remBlocks > 0 { json["remSleepMinutes"] = remMinutes }
                 }
                 if types.contains("heartRate") {
                     if let avg = day.heartRateAvg {
@@ -350,6 +399,20 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
                         ]
                     } else {
                         json["heartRate"] = NSNull()
+                    }
+                }
+                if types.contains("restingHeartRate") {
+                    if let rhr = day.restingHeartRateAvg {
+                        json["restingHeartRateBpm"] = Int(rhr.rounded())
+                    } else {
+                        json["restingHeartRateBpm"] = NSNull()
+                    }
+                }
+                if types.contains("hrv") {
+                    if let hrv = day.hrvAvgMs {
+                        json["hrvMs"] = Int(hrv.rounded())
+                    } else {
+                        json["hrvMs"] = NSNull()
                     }
                 }
                 json["sources"] = day.sources.sorted()

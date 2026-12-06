@@ -49,6 +49,7 @@ test("backend boot delegates audit retention without a timer in the startup VM",
     "./services/assemblyai-hosted.js": load("./services/assemblyai-hosted.ts"),
     "./services/private-cloud-transcription.js": load("./services/private-cloud-transcription.ts"),
     "./mcp-meetings/config.js": { mcpChatFromEnv },
+    "./services/erase-wiring.js": { createEraseState: () => ({ kv: {}, store: { async loadTombstones() {}, async listPending() {}, erasedSince: () => false, isPending: () => false } }), createAccountEraseService: () => ({ start() {}, stop() {} }) },
     "./trustbot-reads/audit.js": auditImports,
     "./routes/chat.js": { defaultModel: "synthetic-model", createChatRouter: () => { events.push("chat"); throw stop; } },
   };

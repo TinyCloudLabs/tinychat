@@ -92,33 +92,23 @@ final class TranscriptionCore {
         controlQueue = DispatchQueue(label: "\(label).control")
     }
 
-    func reconcile() {
+    func reconcile(atLaunch: Bool = false) {
         controlQueue.async { [self] in
             let scanStartedAt = state.scanStarted()
             guard let notes = try? library.listCommitted() else { return }
             for note in notes {
-                guard let id = note["id"] as? String, ResumableWork.owed(note) else { continue }
-                if (try? library.transcript(id)) != nil { continue }
+                guard let id = note["id"] as? String else { continue }
+                if atLaunch, let stt = note["stt"] as? [String: Any], stt["rerunRev"] as? Int != nil,
+                   let status = stt["state"] as? String,
+                   ["queued", "running", "waiting_for_model"].contains(status) {
+                    try? library.updateStt(id, patch: ["state": "cancelled", "rerunRev": NSNull(),
+                        "rerunBaseRev": NSNull(), "rerunBaseHash": NSNull()])
+                    continue
+                }
+                guard ResumableWork.owed(note), (try? library.transcript(id)) == nil else { continue }
                 state.addScanned(id, scanStartedAt: scanStartedAt)
             }
             kickWorker()
-        }
-    }
-
-    /// Cancels reruns interrupted by process death. Called only once from app launch; reruns are
-    /// deliberately not reconciled into the queue.
-    func recoverInterruptedReruns() {
-        controlQueue.async { [self] in
-            guard let notes = try? library.listCommitted() else { return }
-            for note in notes {
-                guard let id = note["id"] as? String,
-                      let stt = note["stt"] as? [String: Any],
-                      stt["rerunRev"] as? Int != nil,
-                      let status = stt["state"] as? String,
-                      ["queued", "running", "waiting_for_model"].contains(status) else { continue }
-                try? library.updateStt(id, patch: ["state": "cancelled", "rerunRev": NSNull(),
-                    "rerunBaseRev": NSNull(), "rerunBaseHash": NSNull()])
-            }
         }
     }
 

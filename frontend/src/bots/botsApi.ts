@@ -1,7 +1,9 @@
 // Client for the tiny bots routes (TC-2808, docs/plans/tiny-bots-slice1.md): the backend proxies them
 // to the bots service with the owner taken from the session, so these calls carry only the session bearer.
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 
+import { deadlineSignal } from "../lib/abortTimeout";
 import { currentAgentClientContext } from "../lib/agentChatApi";
 
 import type { BotsErrorCode } from "./botsStrings";
@@ -463,12 +465,27 @@ export interface BotsApiOptions {
   baseUrl: string;
   getToken: () => string | null;
   fetch?: typeof fetch;
+  /** Tests only: the per-call deadline. */
+  deadlineMs?: number;
+  /** Tests only: the clock the status cache reads. */
+  now?: () => number;
 }
 
-export function createBotsApi({ baseUrl, getToken, fetch: fetchImpl = (input, init) => globalThis.fetch(input, init) }: BotsApiOptions): BotsApi {
+/**
+ * Each bots call answers within this, or fails as `failed` (the caller's retry path). A JSON call is bounded
+ * end to end; a reply stream only until its response starts, since a long answer streams for minutes.
+ */
+export const BOTS_CALL_DEADLINE_MS = 15_000;
+/** A successful `bots/status` is reused for this long per session token; failures are never kept. */
+export const BOTS_STATUS_TTL_MS = 30_000;
+
+export function createBotsApi({
+  baseUrl, getToken, fetch: fetchImpl = (input, init) => globalThis.fetch(input, init), deadlineMs = BOTS_CALL_DEADLINE_MS, now = Date.now,
+}: BotsApiOptions): BotsApi {
   const base = baseUrl.replace(/\/$/, "");
 
-  async function request(method: "GET" | "POST" | "PUT", path: string, signal?: AbortSignal, body?: string): Promise<Response> {
+  /** `signal` already carries the deadline; `caller` is the caller's own, which decides abort vs. failure. */
+  async function request(method: "GET" | "POST" | "PUT", path: string, signal: AbortSignal, caller?: AbortSignal, body?: string): Promise<Response> {
     const token = getToken();
     if (!token) throw new BotsError("signed_out");
     let response: Response;
@@ -484,12 +501,13 @@ export function createBotsApi({ baseUrl, getToken, fetch: fetchImpl = (input, in
         signal,
       });
     } catch {
-      signal?.throwIfAborted();
+      caller?.throwIfAborted();
       throw new BotsError("failed");
     }
     if (response.status === 401) throw new BotsError("signed_out");
     if (response.status === 400) throw new BotsError("invalid");
     if (response.status === 404) throw new BotsRouteMissing();
+    if (response.status === 503 && fields(await response.json().catch(() => null)).error === "account_erasing") throw new BotsError("account_erasing");
     // The service refuses an app reply for a request that has nothing to deliver (already sent, or not decided).
     if (response.status === 409) {
       const refusal = fields(await response.json().catch(() => null)).error;
@@ -500,48 +518,117 @@ export function createBotsApi({ baseUrl, getToken, fetch: fetchImpl = (input, in
     return response;
   }
 
-  async function readJson(response: Response): Promise<unknown> {
+  async function readJson(response: Response, caller?: AbortSignal): Promise<unknown> {
     try {
       return await response.json();
     } catch {
+      caller?.throwIfAborted();
       throw new BotsError("failed");
     }
   }
 
+  /**
+   * Settle `work` no later than `signal` aborting, even when the fetch ignores its signal: as the caller's abort
+   * when the caller left, otherwise (the deadline) as `failed`, the callers' retry path.
+   */
+  async function untilAborted<T>(work: Promise<T>, signal: AbortSignal, caller?: AbortSignal): Promise<T> {
+    let onAbort = () => {};
+    const stopped = new Promise<never>((_, reject) => {
+      onAbort = () => reject(caller?.aborted ? caller.reason : new BotsError("failed"));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+    stopped.catch(() => {});
+    work.catch(() => {});
+    try {
+      return await Promise.race([work, stopped]);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /** One JSON call, request and body, under the deadline. A hung call fails as `failed`; a caller's abort still aborts. */
+  async function json(method: "GET" | "POST" | "PUT", path: string, caller?: AbortSignal, body?: string): Promise<unknown> {
+    const deadline = deadlineSignal(deadlineMs, caller);
+    try {
+      return await untilAborted((async () => readJson(await request(method, path, deadline.signal, caller, body), caller))(),
+        deadline.signal, caller);
+    } finally {
+      deadline.clear();
+    }
+  }
+
+  // bots/status per session token: concurrent callers share one request, and a success is reused briefly.
+  // Memory only; a new token (sign-in, account switch) is a different key, and the last entry is all that is kept.
+  let status: { token: string; at: number; value?: { enabled: boolean }; pending?: Promise<{ enabled: boolean }> } | null = null;
+  function sharedStatus(token: string): Promise<{ enabled: boolean }> {
+    if (status?.token === token) {
+      if (status.value && now() - status.at < BOTS_STATUS_TTL_MS) return Promise.resolve(status.value);
+      if (status.pending) return status.pending;
+    }
+    const entry: NonNullable<typeof status> = { token, at: now() };
+    entry.pending = json("GET", "/api/bots/status").then((payload) => ({ enabled: fields(payload).enabled === true })).then(
+      (value) => {
+        if (status === entry) { entry.value = value; entry.at = now(); entry.pending = undefined; }
+        return value;
+      },
+      (error: unknown) => {
+        if (status === entry) status = null;
+        throw error;
+      },
+    );
+    status = entry;
+    return entry.pending;
+  }
+
   return {
     async getBotsStatus(signal) {
-      if (!getToken()) return { enabled: false };
-      const payload = await readJson(await request("GET", "/api/bots/status", signal));
-      return { enabled: fields(payload).enabled === true };
+      const token = getToken();
+      if (!token) return { enabled: false };
+      signal?.throwIfAborted();
+      const shared = sharedStatus(token);
+      if (!signal) return shared;
+      // One caller leaving does not cancel the request the others share.
+      let onAbort = () => {};
+      const left = new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      left.catch(() => {});
+      try {
+        return await Promise.race([shared, left]);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
     },
 
     async listMainMessages(signal) {
-      return toMessages(await readJson(await request("GET", "/api/bots/main/messages", signal)));
+      return toMessages(await json("GET", "/api/bots/main/messages", signal));
     },
 
     async getMainWeb(signal) {
-      return toWebSettings(await readJson(await request("GET", "/api/bots/main/web", signal)));
+      return toWebSettings(await json("GET", "/api/bots/main/web", signal));
     },
 
     async setMainWeb({ mode, hosts }, signal) {
-      return toWebSettings(await readJson(await request("PUT", "/api/bots/main/web", signal, JSON.stringify({ mode, hosts }))));
+      return toWebSettings(await json("PUT", "/api/bots/main/web", signal, JSON.stringify({ mode, hosts })));
     },
 
     async getAsks(signal) {
-      return toAsks(await readJson(await request("GET", "/api/bots/main/asks", signal)));
+      return toAsks(await json("GET", "/api/bots/main/asks", signal));
     },
 
     async setAsks({ enabled }, signal) {
-      return toAsks(await readJson(await request("PUT", "/api/bots/main/asks", signal, JSON.stringify({ enabled }))));
+      return toAsks(await json("PUT", "/api/bots/main/asks", signal, JSON.stringify({ enabled })));
     },
 
     async listRequests(signal) {
-      return toRequests(await readJson(await request("GET", "/api/bots/main/requests", signal)));
+      return toRequests(await json("GET", "/api/bots/main/requests", signal));
     },
 
     async answerRequest(id, decision, signal) {
       const path = `/api/bots/main/requests/${encodeURIComponent(id)}/answer`;
-      return toRequest(await readJson(await request("POST", path, signal, JSON.stringify(decision))));
+      return toRequest(await json("POST", path, signal, JSON.stringify(decision)));
     },
 
     async sendToMain(text, onEvent, signal, options) {
@@ -552,43 +639,56 @@ export function createBotsApi({ baseUrl, getToken, fetch: fetchImpl = (input, in
         : options?.continuation
           ? { continuation: true }
           : { text, clientContext: currentAgentClientContext() };
-      const response = await request("POST", "/api/bots/main/messages", signal, JSON.stringify(body));
-      if (!response.body) throw new BotsError("failed");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let ended = false;
-      const push = createMainEventParser((event) => {
-        if (ended) return;
-        if (event.type === "done" || event.type === "error") ended = true;
-        onEvent(event);
-      });
+      // The deadline covers the wait for the reply to start; the stream itself runs as long as the answer does,
+      // and the caller's own abort still cancels it at any point.
+      const controller = new AbortController();
+      const onCallerAbort = () => controller.abort(signal?.reason);
+      if (signal?.aborted) controller.abort(signal.reason);
+      else signal?.addEventListener("abort", onCallerAbort, { once: true });
+      const startTimer = setTimeout(() => controller.abort(new BotsError("failed")), deadlineMs);
       try {
-        while (!ended) {
-          const { done, value } = await reader.read();
-          if (done) {
-            push(decoder.decode());
-            break;
+        const response = await untilAborted(
+          request("POST", "/api/bots/main/messages", controller.signal, signal, JSON.stringify(body)), controller.signal, signal);
+        clearTimeout(startTimer);
+        if (!response.body) throw new BotsError("failed");
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let ended = false;
+        const push = createMainEventParser((event) => {
+          if (ended) return;
+          if (event.type === "done" || event.type === "error") ended = true;
+          onEvent(event);
+        });
+        try {
+          while (!ended) {
+            const { done, value } = await reader.read();
+            if (done) {
+              push(decoder.decode());
+              break;
+            }
+            push(decoder.decode(value, { stream: true }));
           }
-          push(decoder.decode(value, { stream: true }));
+        } catch (cause) {
+          signal?.throwIfAborted();
+          throw cause instanceof BotsError ? cause : new BotsError("failed");
+        } finally {
+          void reader.cancel().catch(() => {});
         }
-      } catch (cause) {
-        signal?.throwIfAborted();
-        throw cause instanceof BotsError ? cause : new BotsError("failed");
+        if (!ended) throw new BotsError("failed");
       } finally {
-        void reader.cancel().catch(() => {});
+        clearTimeout(startTimer);
+        signal?.removeEventListener("abort", onCallerAbort);
       }
-      if (!ended) throw new BotsError("failed");
     },
   };
 }
 
 // Same backend origin and session store that App.tsx gives the chat (see lib/signatureClient.ts).
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
-const SESSION_STORE_KEY = "xyz.tinycloud.tinychat:session";
 
 export const botsApi: BotsApi = createBotsApi({
   baseUrl: BACKEND_URL,
-  getToken: () => new SessionStore(SESSION_STORE_KEY).getToken(),
+  getToken: () => getAppSessionStore().getToken(),
 });
 
 export const { getBotsStatus, listMainMessages, getMainWeb, setMainWeb, getAsks, setAsks, listRequests, answerRequest, sendToMain } = botsApi;

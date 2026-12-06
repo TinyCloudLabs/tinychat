@@ -60,12 +60,12 @@ describe("captureShareLinkFromLocation", () => {
     for (const path of ["/s/", "/s/abc/def", "/share/abc", "/s/abc.def", `/s/${"a".repeat(65)}`]) expect(isShareLinkPath(path)).toBe(false);
   });
 
-  test("main.tsx runs it before anything renders", () => {
+  test("main.tsx captures the link before rendering or loading the app", () => {
     const main = readFileSync(join(import.meta.dir, "../../main.tsx"), "utf8");
     const capture = main.indexOf("\ncaptureShareLinkFromLocation();");
     expect(capture).toBeGreaterThan(0);
     expect(capture).toBeLessThan(main.indexOf("createRoot(document"));
-    expect(capture).toBeLessThan(main.indexOf("installDebugLog("));
+    expect(capture).toBeLessThan(main.indexOf('import("./AppRoot")'));
   });
 });
 

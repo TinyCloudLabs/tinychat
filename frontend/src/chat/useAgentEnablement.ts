@@ -3,10 +3,10 @@ import type React from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { SessionStore } from "@tinyboilerplate/client";
 import {
-  AgentOwnerMismatchError, AgentSessionError, clearAgentSessionCache, disconnectAgentSession, ensureAgentSession,
+  AgentOwnerMismatchError, AgentSessionError, clearAgentSessionCache, ensureAgentSession,
   revokeMcpGrants,
-  isActiveAgentBundle, mintAgentSessionViaFreshSignIn, mintMcpSessionViaFreshSignIn,
-  type AgentSessionStatus, type AgentSessionEnvelope, type AgentSessionSnapshot,
+  isActiveAgentBundle, mintMcpSessionViaFreshSignIn,
+  type AgentSessionStatus, type AgentSessionSnapshot, type McpSessionGrant,
 } from "../lib/agentDelegation";
 import type { AgentDelegationErrorCode } from "../lib/agentChatApi";
 
@@ -56,7 +56,12 @@ export interface UseAgentEnablementOptions {
   appName: string;
   openkeyHost: string;
   tinycloudHosts?: string[];
-  _mint?: () => Promise<string | AgentSessionEnvelope>;
+  /**
+   * When false, the provider stays idle and makes zero GET /api/agent/session calls
+   * (e.g. while the user is on Feed, Capture, Bots, or Apps). Defaults to true.
+   */
+  active?: boolean;
+  _mint?: (tcw: TinyCloudWeb, snapshot?: AgentSessionSnapshot) => Promise<McpSessionGrant>;
 }
 
 export async function probeAgentSession(backendUrl: string, token: string): Promise<AgentSessionProbe> {
@@ -97,6 +102,7 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
   const agentEnabledRef = { current: false }; // Route availability, including public-only access.
   const activeThreadIdRef = { current: null as string | null };
   const privateAccessRef = { current: { active: false, revision: null, generation: 0 } as PrivateAgentAccess };
+  let active = opts.active ?? true;
   let state: AgentAccessState = { capability: "probing", status: null, revision: null, probeFailed: false, enableError: null,
     enabling: false, disconnecting: false, reconnectReason: null, silentlyEnabled: false };
   const listeners = new Set<() => void>();
@@ -104,6 +110,7 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
   let probeSequence = 0;
   let disposed = false;
   let initialProbeSettled = false;
+  let routeDisabled = false;
   let ceremony: Promise<void> | null = null;
   let stopping: Promise<void> | null = null;
   let replacementPending = false;
@@ -130,7 +137,8 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
   };
   const scheduleProbe = (probeFailed?: boolean) => {
     clearPollTimer();
-    if (!listening || !isVisible() || !isOnline()) return;
+    // Do not poll in the background when inactive, hidden, offline, or when /api/agent/session returned 404.
+    if (!active || !listening || !isVisible() || !isOnline() || routeDisabled) return;
     if (probeFailed !== undefined) consecutiveProbeFailures = probeFailed ? consecutiveProbeFailures + 1 : 0;
     const delay = consecutiveProbeFailures === 1 ? AGENT_PROBE_FIRST_RETRY_MS
       : consecutiveProbeFailures > 1
@@ -138,19 +146,20 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
         : AGENT_PROBE_INTERVAL_MS;
     pollTimer = window.setTimeout(() => {
       pollTimer = undefined;
-      if (isVisible() && isOnline()) void refresh();
+      if (active && isVisible() && isOnline() && !routeDisabled) void refresh();
     }, delay);
   };
-  const access = (active: boolean, revision: string | null) => {
+  const access = (enabled: boolean, revision: string | null) => {
     const old = privateAccessRef.current;
-    if (old.active !== active || old.revision !== revision) {
-      privateAccessRef.current = { active, revision, generation: old.generation + 1 };
+    if (old.active !== enabled || old.revision !== revision) {
+      privateAccessRef.current = { active: enabled, revision, generation: old.generation + 1 };
     }
   };
   const apply = (result: AgentSessionProbe) => {
     access(result.capability === "enabled", result.revision);
     agentEnabledRef.current = result.capability === "enabled" || result.capability === "available";
     initialProbeSettled = true;
+    routeDisabled = result.capability === "unavailable" && !result.probeFailed;
     update({ ...result, reconnectReason: result.status === "expired" ? "delegation_expired"
       : result.status === "stale" ? "delegation_stale" : null });
   };
@@ -164,8 +173,18 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
       : { capability: "unavailable" as const, status: null, revision: null, probeFailed: false };
     if (!disposed && currentOperation === operation && sequence === probeSequence) {
       apply(result);
-      scheduleProbe(result.probeFailed);
+      if (token && !routeDisabled) scheduleProbe(result.probeFailed);
+      else clearPollTimer();
     }
+  };
+  const setActive = (next: boolean) => {
+    if (disposed || active === next) return;
+    active = next;
+    if (!active) {
+      clearPollTimer();
+      return;
+    }
+    if (!routeDisabled && listening) void refresh();
   };
   const waitForInitialProbe = (signal: AbortSignal): Promise<void> => {
     if (initialProbeSettled || signal.aborted) return Promise.resolve();
@@ -194,12 +213,13 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
     if (stopping || disposed) return stopping ?? Promise.resolve();
     const currentOperation = ++operation;
     const isCurrent = () => !disposed && currentOperation === operation;
+    routeDisabled = false;
     update({ enabling: true, enableError: null });
     ceremony = (async () => {
       try {
         await ensureAgentSession({
           tcw: opts.tcw, backendUrl: opts.backendUrl, getToken: () => opts.sessionStore.getToken(),
-          roomId: activeThreadIdRef.current ?? undefined, force: true, isCurrent,
+          force: true, isCurrent,
           beforeReplace: () => {
             replacementPending = true;
             probeSequence++;
@@ -207,12 +227,14 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
             update({ capability: "available", status: null, revision: null, probeFailed: false });
             signalChange();
           },
-          _mint: opts._mint ?? ((_tcw, snapshot) => snapshot?.mcp?.serviceDid
-            ? mintMcpSessionViaFreshSignIn({ appName: opts.appName, openkeyHost: opts.openkeyHost, tinycloudHosts: opts.tinycloudHosts,
-              sessionAddress: opts.tcw.address(), serviceDid: snapshot.mcp.serviceDid })
-            : mintAgentSessionViaFreshSignIn({ appName: opts.appName,
-              openkeyHost: opts.openkeyHost, tinycloudHosts: opts.tinycloudHosts, sessionAddress: opts.tcw.address(),
-              roomId: activeThreadIdRef.current ?? undefined })),
+          _mint: opts._mint ?? ((_tcw, snapshot) => {
+            const serviceDid = snapshot?.mcp?.serviceDid;
+            if (!serviceDid) throw new Error("Private agent access is not configured for this account.");
+            return mintMcpSessionViaFreshSignIn({
+              appName: opts.appName, openkeyHost: opts.openkeyHost, tinycloudHosts: opts.tinycloudHosts,
+              sessionAddress: opts.tcw.address(), serviceDid,
+            });
+          }),
         });
         replacementPending = false;
         if (isCurrent()) { signalChange(); await refresh(); }
@@ -241,24 +263,23 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
       try {
         const token = opts.sessionStore.getToken();
         if (!token) { failure = "You're signed out, so we couldn't confirm the disconnect. Sign in and try again."; throw new Error(failure); }
-        if (state.mcpServiceDid) {
-          // The MCP cannot revoke a grant itself; the owner revokes it on the node from this session, and the status below is
-          // read back from the MCP, so "Disconnected" is only shown once the MCP can no longer use the grant.
-          // A connect whose grant is already on the wire cannot be cancelled: let it land first so it gets revoked too. Before that
-          // point an invalidated connect posts nothing, and waiting on a sign-in popup could hang Disconnect.
-          if (ceremony && replacementPending) await ceremony.catch(() => {});
-          const revoked = await revokeMcpGrants(opts.tcw, state.mcpServiceDid);
-          // Access that was connected but matched no grant means the match missed it: not a disconnect.
-          if (revoked === 0 && wasEnabled) throw new Error("Couldn't confirm the disconnect. Try again.");
-          const readBack = await probeAgentSession(opts.backendUrl, token);
-          if (readBack.capability === "enabled" || readBack.status === null) throw new Error("Couldn't confirm the disconnect. Try again.");
-          if (!disposed && operation === currentOperation) apply(readBack);
-        } else {
-          const body = await disconnectAgentSession(opts.backendUrl, token);
-          if (!disposed && operation === currentOperation) {
-            apply({ capability: "available", status: "none", revision: body.revision!, probeFailed: false });
-          }
+        let serviceDid = state.mcpServiceDid;
+        if (!serviceDid) {
+          const probed = await probeAgentSession(opts.backendUrl, token);
+          serviceDid = probed.mcpServiceDid;
         }
+        if (!serviceDid) throw new Error(failure);
+        // The MCP cannot revoke a grant itself; the owner revokes it on the node from this session, and the status below is
+        // read back from the MCP, so "Disconnected" is only shown once the MCP can no longer use the grant.
+        // A connect whose grant is already on the wire cannot be cancelled: let it land first so it gets revoked too. Before that
+        // point an invalidated connect posts nothing, and waiting on a sign-in popup could hang Disconnect.
+        if (ceremony && replacementPending) await ceremony.catch(() => {});
+        const revoked = await revokeMcpGrants(opts.tcw, serviceDid);
+        // Access that was connected but matched no grant means the match missed it: not a disconnect.
+        if (revoked === 0 && wasEnabled) throw new Error(failure);
+        const readBack = await probeAgentSession(opts.backendUrl, token);
+        if (readBack.capability === "enabled" || readBack.status === null) throw new Error(failure);
+        if (!disposed && operation === currentOperation) apply(readBack);
       } catch {
         if (operation === currentOperation) update({ status: null, enableError: failure });
       } finally {
@@ -277,6 +298,7 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
     const knownOff = state.capability === "available" && state.status === "none";
     if (knownOff && (code === "delegation_required" || code === "delegation_unverified")) return;
     invalidate();
+    routeDisabled = false;
     update({
       capability: "available",
       // A failed check is unknown, not stale: Settings shows "could not be verified".
@@ -287,7 +309,7 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
     scheduleProbe();
   };
   return {
-    agentEnabledRef, activeThreadIdRef, privateAccessRef, refresh, waitForInitialProbe, onEnable, onDisconnect, onDelegationError,
+    agentEnabledRef, activeThreadIdRef, privateAccessRef, refresh, setActive, waitForInitialProbe, onEnable, onDisconnect, onDelegationError,
     getSnapshot: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     /** Notification carries no grants or state; receiving tabs always ask the server. */
@@ -301,14 +323,22 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
         channel?.postMessage("changed");
         if (!channel) window.localStorage.setItem(key, `${Date.now()}:${Math.random()}`);
       };
-      const changed = () => { invalidate(); update({ status: null, capability: "available", probeFailed: false }); void refresh(); };
+      const changed = () => {
+        invalidate();
+        routeDisabled = false;
+        update({ status: null, capability: "available", probeFailed: false });
+        if (active) void refresh();
+      };
       const storage = (event: StorageEvent) => { if (event.key === key) changed(); };
-      const focus = () => { void refresh(); };
-      const online = () => { void refresh(); };
+      const focus = () => { if (active && !routeDisabled) void refresh(); };
+      const online = () => { routeDisabled = false; if (active) void refresh(); };
       const offline = () => { markOffline(); };
       const visible = () => {
-        if (document.visibilityState === "visible") void refresh();
-        else clearPollTimer();
+        if (document.visibilityState === "visible") {
+          if (active && !routeDisabled) void refresh();
+        } else {
+          clearPollTimer();
+        }
       };
       if (channel) channel.onmessage = changed;
       window.addEventListener("storage", storage);
@@ -349,12 +379,16 @@ const AgentAccessContext = createContext<AgentAccessController | null>(null);
 
 export function AgentAccessProvider(props: UseAgentEnablementOptions & { children: React.ReactNode }) {
   const account = props.tcw.address()?.toLowerCase();
-  const controller = useMemo(() => createAgentAccessController(props), [props.tcw, props.backendUrl, props.sessionStore, account]);
+  const isActive = props.active ?? true;
+  const controller = useMemo(() => createAgentAccessController({ ...props, active: isActive }), [props.tcw, props.backendUrl, props.sessionStore, account]);
   useEffect(() => {
     const unlisten = controller.listen();
-    void controller.refresh();
+    if (isActive) void controller.refresh();
     return () => { unlisten(); controller.dispose(); };
   }, [controller]);
+  useEffect(() => {
+    controller.setActive(isActive);
+  }, [controller, isActive]);
   return createElement(AgentAccessContext.Provider, { value: controller }, props.children);
 }
 export function useAgentAccess() {
