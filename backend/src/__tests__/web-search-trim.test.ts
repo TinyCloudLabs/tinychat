@@ -2,15 +2,18 @@
 // and meeting reads still fail on overflow (their JSON feeds the evidence packer, where a cut would not validate).
 import { describe, expect, test } from "bun:test";
 import { orchestrateToolCalling, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 
 const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
 const toolJson = (chars: number) => JSON.stringify({ result: { text: "w".repeat(chars) } });
 
 function config(fetchImpl: typeof fetch): AgentChatConfig {
   return {
-    agentId: "agent", entityIdFor: () => "entity", elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "test",
+    agentId: "agent", entityIdFor: () => "entity",
+    streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 10000, drainGraceMs: 100 },
     redpillApiKey: "test", redpillBaseUrl: "https://model.test", defaultModel: () => "test-model", isModelOffered: () => true,
     redpillFetch: fetchImpl, fetchImpl,
+    ...mockMcpFromFetch(fetchImpl),
   };
 }
 

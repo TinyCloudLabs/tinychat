@@ -52,7 +52,7 @@ async function run(options: { elizaUrl?: string; replies: Array<() => Response>;
     return reply();
   }) as typeof fetch;
   const config: AgentChatConfig = {
-    agentId: "agent", entityIdFor: () => "entity", elizaServiceUrl: options.elizaUrl ?? "", elizaServiceSecret: options.elizaUrl ? "eliza-secret" : "", redpillApiKey: "test", redpillBaseUrl: "https://model.test",
+    agentId: "agent", entityIdFor: () => "entity", redpillApiKey: "test", redpillBaseUrl: "https://model.test",
     defaultModel: () => "test-model", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, meetingTrace: trace => { traces.push(trace); },
     streamPolicy: { heartbeatMs: 100, turnTimeoutMs: 30000, drainGraceMs: 100 }, maxRounds: 3,
     mcpMeetings: mcpTools(options.body, toolCalls), mcpOwner: OWNER,
@@ -185,7 +185,7 @@ describe("validated pipeline over the real MCP wrapper (SQLite stand-in for the 
     }) as typeof fetch;
     const frames: string[] = [];
     const config: AgentChatConfig = {
-      agentId: "agent", entityIdFor: () => "entity", elizaServiceUrl: "", elizaServiceSecret: "", redpillApiKey: "test", redpillBaseUrl: "https://model.test",
+      agentId: "agent", entityIdFor: () => "entity", redpillApiKey: "test", redpillBaseUrl: "https://model.test",
       defaultModel: () => "test-model", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, meetingTrace: () => {}, meetingContentRetrievalEnabled: true, meetingContentModelAllowed: () => true, backendRevision: "rev-1",
       streamPolicy: { heartbeatMs: 100, turnTimeoutMs: 30000, drainGraceMs: 100 }, mcpMeetings: createMcpMeetingTools(() => port), mcpOwner: OWNER,
     };

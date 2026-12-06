@@ -65,6 +65,7 @@ import type { RegistryChangeClientLike } from "@/lib/registryEditor/adapter";
 import { AppLockSettings } from "./AppLockSettings";
 import { LegacyDataLinks } from "./LegacyDataLinks";
 import { CardMdSettings } from "@/feed/CardMdSettings";
+import { adaptiveFeedEnabled, FeedPolicySettings } from "@/feed/adaptive";
 import { ReportBugSettings } from "./ReportBugSettings";
 
 /** An InfoTip beside a card title: a 44 px target on touch that doesn't push the title row taller. */
@@ -264,6 +265,7 @@ export function SettingsPage({
             <AgentAccessControls {...agentAccess} />
           </SectionCard>
           <CardMdSettings tcw={tcw} />
+          {adaptiveFeedEnabled() && <FeedPolicySettings tcw={tcw} />}
           <AgentSetupCard />
           <SectionCard icon={BrainIcon} title="Memory">
             <MemoryPanel

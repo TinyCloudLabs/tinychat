@@ -29,7 +29,7 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { CONNECTORS_SQL_DB_NAME, transcriptKvKey } from "./connectorStore";
-import { normalizeTranscriptText } from "../voiceNotes/voiceNoteCommits";
+import { hasTranscriptCommitTable, normalizeTranscriptText } from "../voiceNotes/voiceNoteCommits";
 import {
   EXO_MERGED_SOURCE,
   FIREFLIES_KV_LIST_MAX_PAGES,
@@ -132,6 +132,10 @@ export interface ListMeetingsOptions {
   maxFirefliesKvRecords?: number;
   /** Max KV list pages per discovery pass (defaults to FIREFLIES_KV_LIST_MAX_PAGES). */
   maxFirefliesKvPages?: number;
+  /** Reuse the list's schema verdict when loading voice-note previews. */
+  onTranscriptCommitTable?: (present: boolean) => void;
+  /** Yield before each background KV call so an open note can read first. */
+  beforeFirefliesRead?: () => Promise<void>;
 }
 
 /** Exact identity of a capture, `(source, source_id)`, never normalised: the key hiding and Feed share. */
@@ -281,6 +285,7 @@ export async function discoverFirefliesKvMeetings(
     maxRecords?: number;
     maxPages?: number;
     concurrency?: number;
+    beforeRead?: () => Promise<void>;
   } = {},
 ): Promise<{ items: MeetingListItem[]; stats: FirefliesKvDiscoveryStats }> {
   const stats = emptyFirefliesKvDiscoveryStats();
@@ -303,9 +308,10 @@ export async function discoverFirefliesKvMeetings(
   let cursor: string | undefined;
 
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-    const page = await tolerate(() =>
-      kv.list!({ path: FIREFLIES_MEETING_KV_PREFIX, ...(cursor === undefined ? {} : { cursor }) }),
-    );
+    const page = await tolerate(async () => {
+      await options.beforeRead?.();
+      return kv.list!({ path: FIREFLIES_MEETING_KV_PREFIX, ...(cursor === undefined ? {} : { cursor }) });
+    });
     if (!page || !page.ok || !Array.isArray(page.data?.keys)) {
       return { items: [], stats };
     }
@@ -349,12 +355,25 @@ export async function discoverFirefliesKvMeetings(
     | { kind: "promoted"; item: MeetingListItem }
     | { kind: "shadowed" | "purged" | "garbled" | "oversize" | "missing" };
 
+  // Only enqueue one background KV get at a time when the Library supplies a yield.
+  // Purge verdicts can still run in parallel across these workers using the node's timestamps.
+  let getTail = Promise.resolve();
+  const get = (key: string) => {
+    if (!options.beforeRead) return kv.get!(key);
+    const read = getTail.then(async () => {
+      await options.beforeRead!();
+      return kv.get!(key);
+    });
+    getTail = read.then(() => undefined, () => undefined);
+    return read;
+  };
+
   const outcomes = await mapWithConcurrency(keys, concurrency, async (key): Promise<KeyOutcome> => {
     const sourceId = extractFirefliesMeetingSourceId(key);
     if (!sourceId) return { kind: "garbled" };
     if (options.existingFirefliesSourceIds?.has(sourceId)) return { kind: "shadowed" };
 
-    const read = await tolerate(() => kv.get!(key));
+    const read = await tolerate(() => get(key));
     if (!read || !read.ok) {
       if (read && /NOT_FOUND/i.test(errorCode(read))) return { kind: "missing" };
       if (read && /TOO_LARGE/i.test(errorCode(read))) return { kind: "oversize" };
@@ -450,19 +469,14 @@ export async function listMeetingsRead(
   let sqlAbsent = false;
   const listsVoiceNotes = sources.includes(VOICE_NOTE_SOURCE);
   if (listsVoiceNotes) {
-    const schema = await tolerate(() => tcw.sql.db(CONNECTORS_SQL_DB_NAME).query(
-      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'voice_note_transcript'",
-      [],
-    ));
-    if (!schema) return { status: "failed" };
-    if (!schema.ok) {
-      if (!notStoredYet(schema)) return { status: "failed" };
-      if (!includeFirefliesKv) return { status: "ok", meetings: [] };
+    try {
+      hasCommitTable = await hasTranscriptCommitTable(tcw);
+    } catch (error) {
+      if (!notStoredYet({ error })) return { status: "failed" };
       sqlAbsent = true;
-    } else {
-      hasCommitTable = Array.isArray(schema.data?.rows) && schema.data.rows.length > 0;
     }
   }
+  options?.onTranscriptCommitTable?.(hasCommitTable);
   const commitOutcome = hasCommitTable
     ? "(SELECT t.outcome FROM voice_note_transcript t WHERE t.source_id = c.source_id LIMIT 1)"
     : "NULL";
@@ -582,10 +596,13 @@ export async function listMeetingsRead(
     }
   }
 
-  if (!includeFirefliesKv) {
-    return { status: "ok", meetings };
-  }
+  return { status: "ok", meetings: includeFirefliesKv ? await mergeFirefliesKvMeetings(tcw, meetings, options) : meetings };
+}
 
+/** Enrich a list already read from SQL, including when server capability arrives later. */
+export async function mergeFirefliesKvMeetings(
+  tcw: TinyCloudWeb, meetings: MeetingListItem[], options?: ListMeetingsOptions,
+): Promise<MeetingListItem[]> {
   const existingFirefliesSourceIds = new Set(
     meetings.filter((row) => row.source === FIREFLIES_MEETING_SOURCE).map((row) => row.sourceId),
   );
@@ -597,13 +614,10 @@ export async function listMeetingsRead(
     maxRecordBytes: options?.maxFirefliesKvRecordBytes,
     maxRecords: options?.maxFirefliesKvRecords,
     maxPages: options?.maxFirefliesKvPages,
+    beforeRead: options?.beforeFirefliesRead,
   });
   options?.onFirefliesKvStats?.(kv.stats);
-  if (kv.items.length === 0) {
-    return { status: "ok", meetings };
-  }
-  const merged = [...meetings, ...kv.items].sort(compareStartedAtDesc);
-  return { status: "ok", meetings: merged };
+  return kv.items.length === 0 ? meetings : [...meetings, ...kv.items].sort(compareStartedAtDesc);
 }
 
 /**
