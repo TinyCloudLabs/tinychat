@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.15.1-beta.0
+
+### Patch Changes
+
+- 754ffbd: The finish setup card publishes the storage settings after a page reload, and the TinyCloud SDK packages move to 3.20.0
+
 ## 0.15.0
 
 ### Minor Changes
