@@ -2,6 +2,8 @@ import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
+import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
+import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
 import { LaterTodayDrawer } from "./LaterTodayDrawer";
 import { SeenIndicator } from "./SeenIndicator";
 import { compileFeedPromptLocal } from "./compiler";
@@ -176,4 +178,82 @@ test("Seen earlier drawer expands and unmarks a previously seen card", async () 
   await act(async () => { unmarkBtn.click(); });
   expect(onUnmark).toHaveBeenCalledTimes(1);
   expect(onOpen).toHaveBeenCalledTimes(0);
+});
+
+test("TuneFeedSheet assigns an existing Courier peer as Curator or opens Private Agent tuning chat", async () => {
+  const onApply = mock(async () => {});
+  const onDiscuss = mock(() => {});
+  const peersApi: CourierPeersApi = {
+    async listPeers() {
+      return {
+        peers: [
+          {
+            handle: "luo-ji",
+            peerDid: "did:key:z6MkLuoJi",
+            status: "paired",
+            pairedAt: Date.now() - 86_400_000,
+            delegationExpiresAt: Date.now() + 20 * 86_400_000,
+          },
+        ],
+      };
+    },
+    async pairPeer() {
+      throw new Error("unused");
+    },
+    async unpairPeer() {},
+  };
+  const threadsApi: CourierThreadsApi = {
+    async list() {
+      return [
+        {
+          id: "a".repeat(64),
+          peer: "luo-ji",
+          title: "Feed Tuning & Curation",
+          updatedAt: Date.now() - 3600_000,
+        },
+      ];
+    },
+    async read(id) {
+      return { id, peer: "luo-ji", title: "Feed Tuning & Curation", messages: [] };
+    },
+    async remove() {},
+    async unpair() {},
+  };
+
+  const host = await mount(
+    <TuneFeedSheet
+      open
+      onOpenChange={() => {}}
+      policy={compileFeedPromptLocal("Morning meetings and Gene Keys")}
+      promptText="Morning meetings and Gene Keys"
+      connectedSources={["gene-keys"]}
+      courierPeersApi={peersApi}
+      courierThreadsApi={threadsApi}
+      onDiscussWithMain={onDiscuss}
+      onApply={onApply}
+    />,
+  );
+
+  // 1. Default mode is Private Agent with direct tuning chat trigger.
+  expect(host.querySelector("[data-curator-mode='private_agent']")).toBeTruthy();
+  const privateChatBtn = findButton(host, "Start tuning chat with Private Agent")!;
+  await act(async () => { privateChatBtn.click(); });
+  expect(onDiscuss).toHaveBeenCalledTimes(1);
+
+  // 2. Switch to Your Agent (Courier), pick paired @luo-ji peer, see active tuning thread, and apply.
+  const courierTab = findButton(host, "Your Agent (Courier)")!;
+  await act(async () => { courierTab.click(); });
+  await act(async () => { await Promise.resolve(); });
+
+  expect(host.querySelector("[data-curator-mode='courier_peer']")).toBeTruthy();
+  const peerBtn = findButton(host, "@luo-ji")!;
+  await act(async () => { peerBtn.click(); });
+  expect(host.textContent).toContain("Feed Tuning & Curation");
+
+  const applyBtn = findButton(host, "Apply feed")!;
+  await act(async () => { applyBtn.click(); });
+  expect(onApply).toHaveBeenCalledTimes(1);
+  const savedPolicy = (onApply.mock.calls[0] as unknown[])[0] as { curator?: { mode: string; peerHandle?: string } };
+  expect(savedPolicy.curator?.mode).toBe("courier_peer");
+  expect(savedPolicy.curator?.peerHandle).toBe("luo-ji");
 });

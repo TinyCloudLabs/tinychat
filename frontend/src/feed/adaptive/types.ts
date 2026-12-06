@@ -37,6 +37,27 @@ export interface WindowSlotRule {
 
 export type SeenBehavior = "hide_on_return" | "demote" | "keep";
 
+export type CuratorMode = "private_agent" | "courier_peer";
+
+/**
+ * Which agent holds the owner's conversational feed-tuning chats and curates adaptive cards.
+ * - "private_agent": TinyCloud One's built-in Private Agent (Main / TrustBot).
+ * - "courier_peer": An existing agent the owner already uses, connected via a dedicated Courier thread.
+ */
+export interface CuratorBinding {
+  mode: CuratorMode;
+  /** Courier peer handle when mode === "courier_peer" (e.g. "luo-ji", "holden"). */
+  peerHandle?: string;
+  /** Optional verified Courier peer DID. */
+  peerDid?: string;
+  /** Dedicated Courier thread subject for feed-tuning chats (default: "Feed Tuning & Curation"). */
+  threadSubject?: string;
+  /** Optional active Courier thread ID linked to feed tuning. */
+  threadId?: string;
+  /** Standing tuning prompt / job instructions given to the Curator agent. */
+  curatorPrompt?: string;
+}
+
 export const ADAPTIVE_BLOCK_TYPES = ["carousel", "timer", "metrics", "schedule", "excerpt", "digest"] as const;
 export type AdaptiveBlockType = (typeof ADAPTIVE_BLOCK_TYPES)[number];
 
@@ -77,6 +98,8 @@ export interface FeedPolicyV1 {
   mutedTopics: string[];
   /** How cards marked seen on a prior visit behave (default: "hide_on_return" unless a rule sets keepWhenSeen). */
   seenBehavior?: SeenBehavior;
+  /** Assigned live Curator agent (built-in Private Agent or existing agent paired over Courier). */
+  curator?: CuratorBinding;
   /** Declarative synthesis jobs for the Curator agent. */
   recipes: CuratorRecipe[];
 }

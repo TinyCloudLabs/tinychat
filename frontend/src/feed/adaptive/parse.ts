@@ -13,6 +13,8 @@ import {
   type CarouselBlock,
   type CarouselPointItem,
   type CarouselSlide,
+  type CuratorBinding,
+  type CuratorMode,
   type CuratorRecipe,
   type DigestBlock,
   type DigestItem,
@@ -226,6 +228,32 @@ function parseRecipe(raw: unknown): CuratorRecipe | null {
   };
 }
 
+const PEER_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const THREAD_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+export function parseCuratorBinding(raw: unknown): CuratorBinding | undefined {
+  if (!isRec(raw)) return undefined;
+  const mode: CuratorMode | undefined =
+    raw.mode === "private_agent" || raw.mode === "courier_peer" ? raw.mode : undefined;
+  if (!mode) return undefined;
+  const rawHandle = typeof raw.peerHandle === "string" ? raw.peerHandle.trim() : "";
+  const peerHandle = rawHandle && PEER_HANDLE_RE.test(rawHandle) ? rawHandle : undefined;
+  if (mode === "courier_peer" && !peerHandle) return undefined;
+  const peerDid = nonEmpty(raw.peerDid, 180);
+  const threadSubject = nonEmpty(raw.threadSubject, 120);
+  const rawThreadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
+  const threadId = rawThreadId && THREAD_ID_RE.test(rawThreadId) ? rawThreadId : undefined;
+  const curatorPrompt = nonEmpty(raw.curatorPrompt, 2000);
+  return {
+    mode,
+    ...(peerHandle ? { peerHandle } : {}),
+    ...(peerDid ? { peerDid } : {}),
+    ...(threadSubject ? { threadSubject } : {}),
+    ...(threadId ? { threadId } : {}),
+    ...(curatorPrompt ? { curatorPrompt } : {}),
+  };
+}
+
 /** Validates an untrusted object or JSON string into a `FeedPolicyV1`, returning `null` if invalid. */
 export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
   let raw = input;
@@ -301,6 +329,7 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
   const seenBehavior: SeenBehavior = typeof raw.seenBehavior === "string" && SEEN_BEHAVIORS.has(raw.seenBehavior as SeenBehavior)
     ? (raw.seenBehavior as SeenBehavior)
     : "hide_on_return";
+  const curator = parseCuratorBinding(raw.curator);
   const recipes: CuratorRecipe[] = [];
   if (Array.isArray(raw.recipes)) {
     for (const item of raw.recipes.slice(0, 24)) {
@@ -319,6 +348,7 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
     sourceWeights,
     mutedTopics,
     seenBehavior,
+    ...(curator ? { curator } : {}),
     recipes,
   };
 }
