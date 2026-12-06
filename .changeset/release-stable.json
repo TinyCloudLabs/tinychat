@@ -1,0 +1,14 @@
+{
+  "versions": {
+    "exo-desktop": "0.26.1",
+    "@tinychat/frontend": "0.26.1",
+    "@tinychat/backend": "0.15.1"
+  },
+  "changesets": [
+    ".changeset/pre/desktop-link-system-browser.md",
+    ".changeset/pre/ios-post-merge-frame-probe-and-copy.md",
+    ".changeset/pre/quiet-cards-sign.md",
+    ".changeset/pre/sign-in-setup-declined.md",
+    ".changeset/pre/unmount-link-preview.md"
+  ]
+}
