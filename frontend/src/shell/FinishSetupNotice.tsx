@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { readRegistryUnregistered, type RegistryPublishClient } from "@/lib/registryConsent/adapter";
+import { readRegistryUnregistered, type OwnerMessageSigner, type RegistryPublishClient } from "@/lib/registryConsent/adapter";
 import { finishSetupBannerVisible } from "@/lib/registryConsent/bannerGate";
 import { FINISH_SETUP_NOTICE_COPY } from "@/lib/registryConsent/copy";
 import { registryDismissedStore, type DismissedStore } from "@/lib/registryConsent/dismissed";
@@ -12,6 +12,7 @@ import { registryNudgedStore, type NudgedStore } from "@/lib/registryConsent/nud
 import { canOpenRegistrySetupLink } from "@/lib/registryConsent/setupLink";
 import { appPlatform, type AppPlatform } from "@/lib/platform";
 import { setupPendingStore, type SetupPendingStore } from "@/lib/registryConsent/setupPending";
+import { ownerSignerFor } from "@/lib/registryConsent/ownerSigner";
 import { anotherModalOpen } from "./modalOpen";
 
 export const FINISH_SETUP_PUBLISH_FAILED = "Couldn't publish your storage settings. Try again.";
@@ -81,7 +82,7 @@ export function FinishSetupNotice({
 export function FinishSetupLinkHost({
   tcw, ready, searchKey, env = { location: window.location, history: window.history }, dismissed = registryDismissedStore,
   pending = setupPendingStore, nudged = registryNudgedStore, unregistered = readRegistryUnregistered, platform = appPlatform(),
-  blocked = false,
+  blocked = false, ownerSigner = ownerSignerFor,
 }: {
   tcw: RegistryPublishClient | null;
   ready: boolean;
@@ -95,6 +96,11 @@ export function FinishSetupLinkHost({
   platform?: AppPlatform;
   /** True while one of the App's own dialogs is open (modalOpen.ts appDialogOpen): the one-time prompt waits. */
   blocked?: boolean;
+  /**
+   * The signer for the record's one message, or undefined when the client's own wallet signs. A restored session's wallet
+   * cannot sign (ownerSigner.ts). Asked at the owner's tap, and it prompts only when the SDK asks for the signature.
+   */
+  ownerSigner?: (client: RegistryPublishClient) => OwnerMessageSigner | undefined;
 }) {
   const requested = useSyncExternalStore(pending.subscribe, pending.current);
   const [noticeFor, setNoticeFor] = useState<RegistryPublishClient | null>(null);
@@ -123,7 +129,7 @@ export function FinishSetupLinkHost({
     const client = tcw;
     // A finish-setup link is this owner's one ask, whether it publishes at once (card) or shows the notice (pasted link).
     if (client.did && finishSetupRegistryPublishEnabled() && hasFinishSetupRegistryIntent(env.location.search)) nudged.write(client.did);
-    void runFinishSetupIntent(client, env, undefined, dismissed).then(
+    void runFinishSetupIntent(client, env, undefined, dismissed, undefined, ownerSigner(client)).then(
       (outcome) => {
         if (outcome === "notice") setNoticeFor(client);
         else if (outcome === "published" || outcome === "already-current") pending.clear();
@@ -184,7 +190,7 @@ export function FinishSetupLinkHost({
         const client = tcw;
         setPublishingFor(client);
         setErrorFor(null);
-        void publishRegistryRecord(client, env.location.origin, undefined, dismissed)
+        void publishRegistryRecord(client, env.location.origin, undefined, dismissed, ownerSigner(client))
           .then(
             (outcome) => {
               if (outcome === "unavailable") {

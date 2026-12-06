@@ -98,7 +98,7 @@ final class FrameProbe: NSObject {
     private static let setupScript = """
         const cap = window.Capacitor;
         const root = document.getElementById("root");
-        if (!cap || !cap.nativePromise || !location.href.startsWith("capacitor://localhost") || !root || root.childElementCount === 0) return "not-ready";
+        if (!cap || !cap.nativePromise || !location.href.startsWith("capacitor://localhost") || !root || root.childElementCount === 0 || root.querySelector(".boot-status")) return "not-ready";
         if (window.__exoFrameProbe) return "not-ready";
         const state = { marker, answers: [] };
         window.__exoFrameProbe = state;
@@ -215,9 +215,11 @@ final class FrameProbe: NSObject {
         while Date().timeIntervalSince(framesAdded) < 30, !Self.frameIds.allSatisfy({ frames[$0] != nil }) {
             try? await Task.sleep(for: .milliseconds(500))
         }
-        // Let any bridge message a frame posted be dispatched and answered.
+        // Let any bridge message a frame posted and any initial client-side route redirect settle.
         try? await Task.sleep(for: .seconds(2))
 
+        let beforeActionsHref = (try? await webView.callAsyncJavaScript("return location.href;", arguments: [:], in: nil, contentWorld: .page)) as? String
+        let settledStartURL = webView.url?.absoluteString ?? startURL
         holdingOpens = true
         navigation.recording = true
         var results: [String: [String: String]] = [:]
@@ -259,9 +261,9 @@ final class FrameProbe: NSObject {
             entry["topHanded"] = handed.contains(Self.actionURL(frame: id, action: "top"))
             frameOut[id] = entry
         }
-        let mainHref = setup["href"] as? String ?? ""
+        let mainHref = beforeActionsHref ?? (setup["href"] as? String ?? "")
         let unchanged = (verify["href"] as? String) == mainHref && (verify["marker"] as? Bool) == true
-            && webView.url?.absoluteString == startURL
+            && webView.url?.absoluteString == settledStartURL
         #if DEBUG
         let configuration = "Debug"
         #else

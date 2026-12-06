@@ -12,16 +12,18 @@ export interface OpenKeySignerConnection {
   openkey: { signMessage(input: { message: string }): Promise<{ signature: string }> };
 }
 
+/** The byte-exact EIP-191 signer of `connected`'s OpenKey: one OpenKey approval per message. */
+export function ownerMessageSigner(connected: OpenKeySignerConnection): (message: string) => Promise<string> {
+  return async (message) => (await connected.openkey.signMessage({ message })).signature;
+}
+
 /**
  * Binds `connected`'s OpenKey signer for `tcw`'s permission grants and always declares `{ openKey: true }` regardless
  * of `keyType` (`MANAGED`, `EXTERNAL`, or omitted), so OpenKey handles the approval prompt without an extra SDK
  * permission dialog beforehand. The pinned OpenKey client takes no presentation, so none is forwarded.
  */
 export function bindRuntimeSigner(tcw: TinyCloudWeb, connected: OpenKeySignerConnection): boolean {
-  tcw.setRuntimePermissionSigner(
-    { signMessage: async (message) => (await connected.openkey.signMessage({ message })).signature },
-    { openKey: true },
-  );
+  tcw.setRuntimePermissionSigner({ signMessage: ownerMessageSigner(connected) }, { openKey: true });
   return true;
 }
 

@@ -46,3 +46,18 @@ export function readOnlyAccountProvider(storedAddress: string): EIP1193Provider 
     removeListener: () => undefined,
   };
 }
+
+// The clients a web restore built with the provider above: their wallet cannot sign, so a flow that needs one signature
+// (the registry publish, registryConsent/ownerSigner.ts) brings its own signer for that call. A client from a sign-in is
+// never in this set.
+const readOnlyClients = new WeakSet<object>();
+
+/** Record that `client` was restored with `readOnlyAccountProvider`. */
+export function markReadOnlySession(client: object): void {
+  readOnlyClients.add(client);
+}
+
+/** Whether `client` was restored with `readOnlyAccountProvider` (a wallet that cannot sign). */
+export function isReadOnlySession(client: object): boolean {
+  return readOnlyClients.has(client);
+}

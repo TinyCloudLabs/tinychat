@@ -47,7 +47,7 @@ import { rememberReplicationPrincipal, replicationCopyMayExist } from "./lib/rep
 import { isReplicationBindPaused } from "./lib/replication/replicationFlag";
 import { purgeReplicaCopyWhenOffOnce } from "./lib/replication/replicationOffPurge";
 import { replicationRestorePatch } from "./lib/replication/replicationRestore";
-import { readOnlyAccountProvider } from "./lib/replication/readOnlyAccountProvider";
+import { markReadOnlySession, readOnlyAccountProvider } from "./lib/replication/readOnlyAccountProvider";
 import { replicationPrincipalFor } from "./lib/replication/replicationOptIn";
 import { clientHasReplication, REPLICA_PURGE_FAILED_WARNING, signOutReplicaAware } from "./lib/replication/replicationSignOut";
 import { bindNativeProjectionStore, nativeProjectionStoreFor, wipeNativeReplicaOnSignOut } from "./lib/replication/nativeReplicaStore";
@@ -179,6 +179,7 @@ import type {
 import { clearAgentSessionCache } from "./lib/agentDelegation";
 import { clearVaultSecretCache } from "./lib/connectors/connectorSecrets";
 import { isSignInCancelled, UserFacingError } from "./lib/authErrors";
+import { ACCOUNT_SETUP_DECLINED_MESSAGE, isAccountSetupRequired } from "./lib/accountSetup";
 import { signOutOpenKeySession } from "./lib/openkeySignOut";
 import { registryPublishConfig } from "./lib/registryConsent/config";
 import { RoutedFinishSetupLinkHost } from "./shell/FinishSetupNotice";
@@ -950,6 +951,9 @@ export function App() {
           // Nothing else starts the first sync (our transcript reads are network reads); ON only.
           startReplicationFill(restored.tcw);
           const restoredTcw = LOCAL_VALIDATION ? useLocalCanvasStorage(useLocalThreadStorage(restored.tcw)) : restored.tcw;
+          // Its wallet cannot sign; the finish-setup publish brings OpenKey's signer for its one message (registryConsent/ownerSigner.ts).
+          markReadOnlySession(restored.tcw);
+          markReadOnlySession(restoredTcw);
           const accountDid = restored.tcw.did ?? `did:pkh:eip155:1:${restored.address}`;
           beginStorageAccountSession(restoredTcw, accountDid, restored.tcw.spaceId ?? null);
           associateStorageAccountClient(restored.tcw, storageScopeFor(restoredTcw)!);
@@ -1397,6 +1401,13 @@ export function App() {
       void ensureTranscriptWriterDelegation({ tcw: signedTcw, backendUrl: BACKEND_URL, sessionStore: sessionStoreRef.current });
       setState("ready");
     } catch (caught) {
+      // The SDK's own code for a sign-in that ends with the account setup declined or closed (it is rethrown as is).
+      // Native sign-in words its own account refusal, so only the web path reads it here.
+      if (!isNativeOpenKeySignIn() && isAccountSetupRequired(caught)) {
+        setError(ACCOUNT_SETUP_DECLINED_MESSAGE);
+        setState("recoverableError");
+        return;
+      }
       if (isSignInCancelled(caught)) {
         setError(null);
         setState("unauthenticated");

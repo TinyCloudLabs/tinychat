@@ -1,5 +1,29 @@
 # exo-desktop
 
+## 0.26.1
+
+### Patch Changes
+
+- 4fb7f5f: Open links from the desktop app in the system browser
+
+## 0.26.1-beta.3
+
+No changes in this release.
+
+## 0.26.1-beta.2
+
+No changes in this release.
+
+## 0.26.1-beta.1
+
+### Patch Changes
+
+- 4fb7f5f: Open links from the desktop app in the system browser
+
+## 0.26.1-beta.0
+
+No changes in this release.
+
 ## 0.26.0
 
 ### Minor Changes
