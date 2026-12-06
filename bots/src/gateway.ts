@@ -2,6 +2,8 @@
 // only process holding the model key. Each bot gets one Unix socket; a request is forwarded only when it carries
 // that bot's own token, hits one of two routes, names an allowed model, and fits the budgets. The request body is
 // rebuilt from an allowlist, so nothing the bot adds reaches the upstream, and the upstream origin is fixed.
+// Which upstream is set once at start (providers/, TC-4558): TinyCloud's hosted one by default, else the owner's own
+// provider or a loopback-only local model. Each speaks the same OpenAI-compatible contract back to the sandbox.
 // A bot holds at most one request slot at a time, taken before its body is read, so it cannot pile up bodies.
 
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
@@ -16,6 +18,8 @@ import type { ReadsPush } from "./reads";
 import type { GatewayConfig } from "./config";
 import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
+import { createProvider, DEFAULT_PROVIDER, type InferenceProvider } from "./providers";
+import type { UpstreamRequest } from "./providers/types";
 import { courierBotId } from "./courier/bot-id";
 import { bearerMatches, OWNER_DID } from "./owner";
 import { PLACEHOLDER, SECRET_TOOLS } from "./secret-call";
@@ -368,6 +372,7 @@ interface TurnMeter {
 export class Gateway {
   readonly #cfg: GatewayConfig;
   readonly #fetch: UpstreamFetch;
+  readonly #provider: InferenceProvider;
   readonly #verifiedFetch: GatewayDeps["verifiedFetch"];
   readonly #now: () => number;
   readonly #store: BudgetStore | undefined;
@@ -424,6 +429,12 @@ export class Gateway {
   constructor(cfg: GatewayConfig, deps: GatewayDeps = {}) {
     this.#cfg = cfg;
     this.#fetch = deps.fetch ?? fetch;
+    this.#provider = createProvider({
+      kind: cfg.inference?.kind ?? DEFAULT_PROVIDER,
+      upstream: cfg.upstream,
+      baseUrl: cfg.inference?.baseUrl,
+      apiKey: cfg.modelKey,
+    });
     this.#verifiedFetch = deps.verifiedFetch;
     this.#now = deps.now ?? Date.now;
     this.#startedAt = this.#now();
@@ -825,17 +836,23 @@ export class Gateway {
     return this.#persist();
   }
 
-  /** fetch against the pinned origin with connect and total deadlines; redirects are refused. */
-  async #upstream(path: string, init: RequestInit, botId?: string): Promise<UpstreamCall> {
+  /**
+   * fetch against the provider's pinned origin with connect and total deadlines; redirects are refused. Only the
+   * attested provider (TinyCloud's hosted upstream) goes through the attested fetch.
+   */
+  async #upstream(request: UpstreamRequest, botId?: string): Promise<UpstreamCall> {
     const controller = new AbortController();
     const total = setTimeout(() => controller.abort(), this.#cfg.totalTimeoutMs);
     const connect = setTimeout(() => controller.abort(), this.#cfg.connectTimeoutMs);
     const done = () => clearTimeout(total);
     try {
-      const call = botId && this.#verifiedFetch ? (url: string, options: RequestInit) => this.#verifiedFetch!(botId, url, options) : this.#fetch;
-      const response = await call(`${this.#cfg.upstream}${path}`, {
-        ...init,
-        headers: { authorization: `Bearer ${this.#cfg.modelKey}`, "content-type": "application/json" },
+      const call = botId && this.#verifiedFetch && this.#provider.attested
+        ? (url: string, options: RequestInit) => this.#verifiedFetch!(botId, url, options)
+        : this.#fetch;
+      const response = await call(request.url, {
+        method: request.method,
+        ...(request.body === undefined ? {} : { body: request.body }),
+        headers: request.headers,
         redirect: "error",
         signal: controller.signal,
       });
@@ -1107,7 +1124,7 @@ export class Gateway {
   async #models(botId: string): Promise<Response> {
     let upstream: UpstreamCall;
     try {
-      upstream = await this.#upstream(MODELS_PATH, { method: "GET" });
+      upstream = await this.#upstream(this.#provider.modelsRequest());
     } catch {
       this.#upstreamErrors++;
       return failure(502, "Model list unavailable.");
@@ -1115,12 +1132,12 @@ export class Gateway {
     try {
       if (!upstream.response.ok) this.#upstreamErrors++;
       const text = upstream.response.ok ? await readCapped(upstream.response, this.#cfg.maxResponseBytes) : null;
-      const parsed: unknown = text === null ? null : JSON.parse(text);
-      if (!isRecord(parsed) || !Array.isArray(parsed.data)) {
+      const entries = this.#provider.modelEntries(text === null ? null : JSON.parse(text));
+      if (!entries) {
         if (upstream.response.ok) this.#upstreamErrors++;
         return failure(502, "Model list unavailable.");
       }
-      const data = parsed.data.filter(model => isRecord(model) && typeof model.id === "string" && this.#cfg.models.includes(model.id));
+      const data = entries.filter(model => typeof model.id === "string" && this.#cfg.models.includes(model.id));
       console.log(JSON.stringify({ gateway: "allow", bot: botId.slice(0, 12), route: `GET ${MODELS_PATH}` }));
       return Response.json({ object: "list", data });
     } catch {
@@ -1181,7 +1198,8 @@ export class Gateway {
       let upstream: UpstreamCall;
       try {
         attempted = true;
-        upstream = await this.#upstream(CHAT_PATH, { method: "POST", body: JSON.stringify(body) }, botId);
+        upstream = await this.#upstream(this.#provider.chatRequest(body), botId);
+        upstream.response = this.#provider.chatResponse(upstream.response, body.stream === true, body.model as string);
       } catch {
         this.#upstreamErrors++;
         this.#charge(botId, -reservation, day);
