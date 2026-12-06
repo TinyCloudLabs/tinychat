@@ -189,6 +189,21 @@ function sqlQuery(
   return tryTcJson<{ columns: string[]; rows: unknown[][] }>(tcBin, profile, args);
 }
 
+function sqlExecute(
+  tcBin: string,
+  profile: string,
+  space: string,
+  db: string,
+  sql: string,
+  params?: unknown[],
+): Record<string, unknown> {
+  const args = ["sql", "execute", sql, "--space", space, "--db", db];
+  if (params && params.length > 0) {
+    args.push("--params", JSON.stringify(params));
+  }
+  return runTcJson<Record<string, unknown>>(tcBin, profile, args);
+}
+
 function dslQuote(text: string): string {
   return text.replace(/[\r\n]+/g, " ").replace(/"/g, "'").replace(/\s+/g, " ").trim();
 }
@@ -780,28 +795,28 @@ function publishCards(
   const responseDb = `xyz.tinycloud.tinychat/feed/feed_responses_${sourceId}`;
 
   // Ensure exact TinyCloud Feed output & response table schemas (matching feedRead.ts).
-  sqlQuery(
+  sqlExecute(
     tcBin,
     profile,
     space,
     outputDb,
     "CREATE TABLE IF NOT EXISTS feed_cards (sequence INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL, revision INTEGER NOT NULL, issuance_id TEXT NOT NULL, card_json TEXT NOT NULL)",
   );
-  sqlQuery(
+  sqlExecute(
     tcBin,
     profile,
     space,
     outputDb,
     "CREATE TABLE IF NOT EXISTS feed_handling (sequence INTEGER PRIMARY KEY AUTOINCREMENT, response_id TEXT NOT NULL, card_id TEXT NOT NULL, revision INTEGER NOT NULL, issuance_id TEXT NOT NULL, handling_json TEXT NOT NULL)",
   );
-  sqlQuery(
+  sqlExecute(
     tcBin,
     profile,
     space,
     responseDb,
     "CREATE TABLE IF NOT EXISTS feed_responses (sequence INTEGER PRIMARY KEY AUTOINCREMENT, response_id TEXT NOT NULL, card_id TEXT NOT NULL, revision INTEGER NOT NULL, issuance_id TEXT NOT NULL, response_json TEXT NOT NULL)",
   );
-  sqlQuery(
+  sqlExecute(
     tcBin,
     profile,
     space,
@@ -810,7 +825,7 @@ function publishCards(
   );
 
   // Register curator source in home_feed.feed_agents if not yet present so TinyCloud One reads it immediately.
-  const reg = sqlQuery(
+  sqlExecute(
     tcBin,
     profile,
     space,
@@ -834,7 +849,7 @@ function publishCards(
     const issuanceId = `${card.cardId}-r${nextRev}`;
     const stamped: SynthesizedFeedCard = { ...card, revision: nextRev, issuanceId };
 
-    const res = sqlQuery(
+    sqlExecute(
       tcBin,
       profile,
       space,
@@ -842,13 +857,10 @@ function publishCards(
       "INSERT INTO feed_cards (card_id, revision, issuance_id, card_json) VALUES (?, ?, ?, ?)",
       [stamped.cardId, stamped.revision, stamped.issuanceId, JSON.stringify(stamped)],
     );
-    if (!res) {
-      throw new Error(`Failed to publish card ${stamped.cardId} to ${outputDb}`);
-    }
     published.push({ cardId: stamped.cardId, revision: stamped.revision });
   }
 
-  return { published, registeredAgent: reg !== null };
+  return { published, registeredAgent: true };
 }
 
 async function main() {
