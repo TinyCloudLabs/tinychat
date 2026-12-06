@@ -1,12 +1,13 @@
 // Owner-only title picker for C5's per-chat exclusions. This is not a bot read endpoint.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 import { BotsError, BotsRouteMissing } from "./botsApi";
 import type { ChatReadChat } from "./chatReadAccessApi";
 const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
 export async function listTelegramChats(tcw: TinyCloudWeb): Promise<ChatReadChat[]> {
   const session = tcw.session();
-  const stored = new SessionStore("xyz.tinycloud.tinychat:session");
+  const stored = getAppSessionStore();
   const token = stored.getToken();
   if (!session || !token || stored.getAddress()?.toLowerCase() !== session.address.toLowerCase()) throw new BotsError("signed_out");
   const response = await fetch(`${base}/api/bots/main/reads/telegram/chats`, {
