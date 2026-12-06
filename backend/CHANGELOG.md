@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.15.1-beta.1
+
+### Patch Changes
+
+- 7f8650e: The link preview endpoint is switched off, and the reader opens links in the browser
+
 ## 0.15.1-beta.0
 
 ### Patch Changes

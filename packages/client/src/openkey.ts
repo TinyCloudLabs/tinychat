@@ -98,12 +98,18 @@ type OpenKeySignInClient = NonNullable<TinyCloudWebSdkConfig["openkey"]>["client
 /**
  * The OpenKey client the SDK's sign-in calls, adding the renewal ask to OpenKey's request and handing what
  * comes back about renewal to `onOutcome` before the SDK builds the session from the signed result.
+ *
+ * The SDK opens OpenKey's one-time account setup for a new owner only through a client that has `setupAccount`
+ * and shows the connected key as `lastAuth`, so both are passed on from `openkey` (`setupAccount` only when it has one).
  */
 export function openKeyRenewalClient(
   openkey: OpenKey,
   renewal: OpenKeyRenewalAsk,
   onOutcome: (outcome: OpenKeyRenewalOutcome) => void,
 ): OpenKeySignInClient {
+  const setup = typeof openkey.setupAccount === "function"
+    ? { setupAccount: (opts?: Parameters<OpenKey["setupAccount"]>[0]) => openkey.setupAccount(opts) }
+    : {};
   return {
     authorizeTinyCloud: async (request, opts) => {
       const result = await openkey.authorizeTinyCloud(
@@ -114,7 +120,11 @@ export function openKeyRenewalClient(
       onOutcome({ renewalChoice, renewal: receipt });
       return result;
     },
-  };
+    ...setup,
+    get lastAuth() {
+      return (openkey as unknown as { lastAuth?: unknown }).lastAuth;
+    },
+  } as OpenKeySignInClient;
 }
 
 // ── Connect Wallet ──────────────────────────────────────────────────
