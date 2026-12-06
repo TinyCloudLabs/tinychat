@@ -23,6 +23,8 @@ export interface BillingTier {
 
 export interface BillingConfig {
   paywallEnabled: boolean;
+  /** TC-4416: the server runs the account erase. Absent on a server that predates it, which reads as off. */
+  accountEraseEnabled?: boolean;
   tiers: BillingTier[];
   /**
    * Base URL of the account app, where checkout + subscription management now

@@ -506,6 +506,7 @@ export function createBotsApi({
     if (response.status === 401) throw new BotsError("signed_out");
     if (response.status === 400) throw new BotsError("invalid");
     if (response.status === 404) throw new BotsRouteMissing();
+    if (response.status === 503 && fields(await response.json().catch(() => null)).error === "account_erasing") throw new BotsError("account_erasing");
     // The service refuses an app reply for a request that has nothing to deliver (already sent, or not decided).
     if (response.status === 409) {
       const refusal = fields(await response.json().catch(() => null)).error;
