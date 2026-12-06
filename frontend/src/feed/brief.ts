@@ -1,15 +1,19 @@
 // A card's brief, as the feed reads it from `payload.brief` (card guide v2). Only what an open card needs to decide
 // whether it has a brief lives here; the sheet that shows one (BriefSheet.tsx) loads from its own chunk (TC-2882).
 
-/** A card's brief: `markdown` carried inline, or `url`, a .md or .html page on this app's own origin. */
+/** A card's brief: `markdown`, sanitized `html` (or TinyCloud `htmlKey`), or `url`, a .md or .html page on this app's own origin. */
 export interface Brief {
   title: string;
   markdown?: string;
+  html?: string;
+  htmlKey?: string;
   url?: string;
 }
 
 // Past this a brief is no longer one page, and rendering it would stall the sheet.
 export const MAX_MARKDOWN = 100_000;
+export const MAX_BRIEF_HTML = 262_144;
+const MAX_BRIEF_HTML_KEY = 512;
 
 /**
  * The page a brief's `url` names, when the sheet can open it: a page on this app's own origin (a path, or an absolute
@@ -35,13 +39,25 @@ export function briefPage(value: string): { href: string; format: "markdown" | "
   return format && { href: here ? url.href : value, format };
 }
 
+function trimmed(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string" || value.length > max) return undefined;
+  const s = value.trim();
+  return s || undefined;
+}
+
 /** A card payload's brief, if it carries a well-formed one (`payload.brief`). Markdown wins when both are given. */
 export function briefOf(payload: Record<string, unknown> | undefined): Brief | undefined {
   const value = payload?.brief;
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { title, markdown, url } = value as Record<string, unknown>;
-  if (typeof title !== "string" || !title.trim() || title.length > 200) return undefined;
-  if (typeof markdown === "string" && markdown.trim() && markdown.length <= MAX_MARKDOWN) return { title: title.trim(), markdown };
-  if (typeof url === "string" && briefPage(url)) return { title: title.trim(), url };
+  const { title, markdown, html, htmlKey, url } = value as Record<string, unknown>;
+  const t = trimmed(title, 200);
+  if (!t) return undefined;
+  const md = trimmed(markdown, MAX_MARKDOWN);
+  if (md) return { title: t, markdown: typeof markdown === "string" ? markdown : md };
+  const h = trimmed(html, MAX_BRIEF_HTML);
+  if (h) return { title: t, html: typeof html === "string" ? html : h };
+  const hk = trimmed(htmlKey, MAX_BRIEF_HTML_KEY);
+  if (hk) return { title: t, htmlKey: hk };
+  if (typeof url === "string" && briefPage(url)) return { title: t, url };
   return undefined;
 }

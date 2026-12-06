@@ -16,6 +16,7 @@ mod channel_diarizer;
 #[cfg(debug_assertions)]
 mod dev_log;
 mod google_oauth;
+mod in_app_webview;
 mod manage_storage;
 mod privacy_policy;
 mod update_check;
@@ -78,6 +79,10 @@ pub fn run() {
         privacy_policy::open_privacy_policy,
         update_check::check_desktop_update,
         update_check::open_desktop_release,
+        in_app_webview::in_app_webview_open,
+        in_app_webview::in_app_webview_resize,
+        in_app_webview::in_app_webview_close,
+        in_app_webview::in_app_webview_set_visible,
     ]);
 
     // anarlog (MIT) transcription stack: local capture + on-device Whisper.
@@ -131,6 +136,10 @@ pub fn run() {
             privacy_policy::open_privacy_policy,
             update_check::check_desktop_update,
             update_check::open_desktop_release,
+            in_app_webview::in_app_webview_open,
+            in_app_webview::in_app_webview_resize,
+            in_app_webview::in_app_webview_close,
+            in_app_webview::in_app_webview_set_visible,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -199,6 +208,10 @@ pub fn run() {
             privacy_policy::open_privacy_policy,
             update_check::check_desktop_update,
             update_check::open_desktop_release,
+            in_app_webview::in_app_webview_open,
+            in_app_webview::in_app_webview_resize,
+            in_app_webview::in_app_webview_close,
+            in_app_webview::in_app_webview_set_visible,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -318,21 +331,39 @@ pub fn run() {
                         let _ = app.emit("exo://recorder-exit-requested", ());
                     }
                 }
+                // The call prompt's tile and child webviews must close with the main window.
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { .. },
+                    ..
+                } if label == "main" => in_app_webview::close_in_app_webview(app),
                 // The call prompt's tile must not keep the app open without its main window.
                 tauri::RunEvent::WindowEvent {
                     label,
                     event: tauri::WindowEvent::Destroyed,
                     ..
-                } if label == "main" => call_prompt::main_window_destroyed(app),
+                } if label == "main" => {
+                    call_prompt::main_window_destroyed(app);
+                    in_app_webview::close_in_app_webview(app);
+                }
                 // The call-names reader puts back what it changed in a browser.
                 tauri::RunEvent::Exit => {
+                    in_app_webview::close_in_app_webview(app);
                     call_prompt::stop(app);
                     call_names::stop(app);
                 }
                 _ => {}
             }
             #[cfg(not(feature = "transcription"))]
-            let _ = (app, event);
+            match event {
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed,
+                    ..
+                } if label == "main" => in_app_webview::close_in_app_webview(app),
+                tauri::RunEvent::Exit => in_app_webview::close_in_app_webview(app),
+                _ => {}
+            }
         });
 }
 
