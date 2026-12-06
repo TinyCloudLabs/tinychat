@@ -14,31 +14,28 @@ const ORIGINAL_ENV = { ...process.env };
 describe("meeting rollout flags", () => {
   const on = { MEETING_CONTENT_RETRIEVAL_ENABLED: "true" };
 
-  it("a * account entry admits every MCP account, and only MCP accounts", () => {
+  it("a * account entry admits every MCP account", () => {
     const rollout = meetingRolloutFromEnv({ ...on, MEETING_CONTENT_TEST_ACCOUNTS: "*" });
-    expect(rollout.mcpAccountAllowed(ADDRESS)).toBe(true);
-    expect(rollout.accountAllowed(ADDRESS)).toBe(false);
+    expect(rollout.accountAllowed(ADDRESS)).toBe(true);
   });
 
-  it("an empty account list still admits nobody, on either path", () => {
+  it("an empty account list still admits nobody", () => {
     const rollout = meetingRolloutFromEnv({ ...on, MEETING_CONTENT_TEST_ACCOUNTS: "" });
-    expect(rollout.mcpAccountAllowed(ADDRESS)).toBe(false);
     expect(rollout.accountAllowed(ADDRESS)).toBe(false);
   });
 
-  it("named accounts are matched case-insensitively on the MCP path as before", () => {
+  it("named accounts are matched case-insensitively", () => {
     const rollout = meetingRolloutFromEnv({ ...on, MEETING_CONTENT_TEST_ACCOUNTS: ` ${ADDRESS.toUpperCase().replace("0X", "0x")} ` });
-    expect(rollout.mcpAccountAllowed(ADDRESS)).toBe(true);
-    expect(rollout.mcpAccountAllowed("0xdef0000000000000000000000000000000000002")).toBe(false);
+    expect(rollout.accountAllowed(ADDRESS)).toBe(true);
+    expect(rollout.accountAllowed("0xdef0000000000000000000000000000000000002")).toBe(false);
   });
 
-  it("an empty model list means every offered model for MCP turns and none for the Eliza path; a named list is exact for both", () => {
+  it("an empty model list means every offered model; a named list is exact", () => {
     const empty = meetingRolloutFromEnv({ ...on, MEETING_CONTENT_MODELS: "" });
-    expect(empty.mcpModelAllowed("any/model")).toBe(true);
-    expect(empty.modelAllowed("any/model")).toBe(false);
+    expect(empty.modelAllowed("any/model")).toBe(true);
     const named = meetingRolloutFromEnv({ ...on, MEETING_CONTENT_MODELS: "a/one, b/two" });
-    expect(named.mcpModelAllowed("a/one")).toBe(true);
-    expect(named.mcpModelAllowed("c/three")).toBe(false);
+    expect(named.modelAllowed("a/one")).toBe(true);
+    expect(named.modelAllowed("c/three")).toBe(false);
     expect(named.modelAllowed("b/two")).toBe(true);
   });
 });
@@ -104,11 +101,10 @@ function setup(env: Record<string, string>, mcpSelected = true) {
   };
   const config: AgentChatConfig = {
     agentId: "agent", streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 10000, drainGraceMs: 100 }, entityIdFor: () => "entity-1",
-    elizaServiceUrl: mcpSelected ? "" : "https://eliza.test", elizaServiceSecret: mcpSelected ? "" : "s", redpillApiKey: "rp", redpillBaseUrl: "https://redpill.test/v1",
+    redpillApiKey: "rp", redpillBaseUrl: "https://redpill.test/v1",
     defaultModel: () => "phala/some-model", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, maxRounds: 3, backendRevision: "rev-1", meetingTrace: () => {},
     mcpMeetings, mcpChatAccountAllowed: () => mcpSelected, mcpOwnerDidFor: address => `did:pkh:eip155:1:${address.toLowerCase()}`,
     meetingContentRetrievalEnabled: rollout.enabled, meetingContentAccountAllowed: rollout.accountAllowed, meetingContentModelAllowed: rollout.modelAllowed,
-    meetingContentMcpAccountAllowed: rollout.mcpAccountAllowed, meetingContentMcpModelAllowed: rollout.mcpModelAllowed,
   };
   return { config, modelBodies };
 }
@@ -132,11 +128,11 @@ describe("MCP chat turn admitted to the validated pipeline by the rollout flags"
     expect(text).toContain("Coverage");
   });
 
-  it("leaves an account served by eliza-service on the plain tool loop even with * and an empty model list", async () => {
-    const { modelBodies } = await ask({ MEETING_CONTENT_RETRIEVAL_ENABLED: "true", MEETING_CONTENT_TEST_ACCOUNTS: "*", MEETING_CONTENT_MODELS: "" }, false);
-    const offered = modelBodies[0]!.tools?.map(tool => tool.function.name) ?? [];
-    expect(offered).not.toContain("prepare_meeting_turn");
-    expect(offered).toContain("tinycloud_find_meetings");
+  it("refuses a non-MCP account with 503 agent_unavailable instead of calling eliza-service", async () => {
+    const { config } = setup({ MEETING_CONTENT_RETRIEVAL_ENABLED: "true", MEETING_CONTENT_TEST_ACCOUNTS: "*", MEETING_CONTENT_MODELS: "" }, false);
+    const { req, res } = makeReqRes(ADDRESS);
+    await createAgentChatHandler(config, undefined)(req, res);
+    expect(res.statusCode).toBe(503);
   });
 
   it("keeps the plain tool loop for an MCP account the list does not name", async () => {

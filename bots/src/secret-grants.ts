@@ -401,6 +401,11 @@ export class SecretGrants {
     return true;
   }
 
+  /** Account erase: every request of the bot goes, keys and sealed file with it. Throws if a file cannot be removed. */
+  removeBot(botId: string): void {
+    for (const [id, record] of [...this.#records]) if (record.botId === botId) this.remove(botId, id);
+  }
+
   #rememberRedactor(botId: string, id: string, value: string): void {
     let byGrant = this.#redactors.get(botId);
     if (!byGrant) this.#redactors.set(botId, (byGrant = new Map()));
@@ -495,6 +500,8 @@ export class SecretGrants {
       const read = await this.#reader.read(id, record.keys.session, name);
       if (read === "missing") return { result: refusal("missing", { name }), outcome: "missing" };
       if (read === "unavailable") return { result: refusal("unavailable", { name }), outcome: "unavailable" };
+      // A request removed while its value was being read (an account erase) makes no call and keeps nothing in memory.
+      if (this.#records.get(id) !== record) return { result: refusal("notAsked", { name }), outcome: "not_asked" };
       this.#rememberRedactor(botId, id, read.value);
       // Counted before the call: a call that fails or times out was still made with the value.
       record.calls = { ...today, count: today.count + 1 };
@@ -543,7 +550,9 @@ export class SecretGrants {
     return best;
   }
 
+  /** Saves a request this object still holds: one removed meanwhile (an account erase) is never written back. */
   #save(id: string, record: GrantRecord): boolean {
+    if (this.#records.get(id) !== record) return false;
     try {
       this.#store.save(id, record.botId, record);
       return true;

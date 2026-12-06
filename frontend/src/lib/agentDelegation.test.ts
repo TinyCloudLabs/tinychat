@@ -3,20 +3,19 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 import {
   actionsFromAuthJwt,
-  AGENT_CONSENT_MANIFEST,
-  AGENT_DID,
   AGENT_DELEGATION_EXPIRY_MS,
   AgentOwnerMismatchError,
   AgentSessionError,
   assertAgentOwner,
   clearAgentSessionCache,
   ensureAgentSession,
-  mintAgentSessionDelegations,
-  mintAgentSessionViaFreshSignIn,
+  MCP_CONSENT_MANIFEST,
+  mintMcpSessionViaFreshSignIn,
   TRANSCRIPT_PERMISSIONS,
 } from "./agentDelegation.js";
 
 const realFetch = globalThis.fetch;
+const SERVICE_DID = "did:key:z6MkServiceDidForTests";
 
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -55,21 +54,21 @@ describe("ensureAgentSession", () => {
     let posted = false;
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       if (init?.method === "POST") posted = true;
-      return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 });
+      return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "mcp", mcp: { serviceDid: SERVICE_DID } }), { status: 200 });
     }) as typeof fetch;
 
     const status = await ensureAgentSession({
       tcw: fakeTcw(),
       backendUrl: "https://api.test",
       getToken: () => "tok",
-      _mint: async () => "should-not-be-called",
+      _mint: async () => ({ mcp: { delegation: "should-not-be-called" } }),
     });
 
     expect(status).toBe("active");
     expect(posted).toBe(false);
   });
 
-  it("mints and couriers the serialized delegation when no live session exists", async () => {
+  it("mints and couriers the serialized MCP delegation when no live session exists", async () => {
     const calls: Array<{ method: string; url: string; auth: string | null; body: unknown }> = [];
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       calls.push({
@@ -79,32 +78,33 @@ describe("ensureAgentSession", () => {
         body: init?.body ? JSON.parse(init.body as string) : undefined,
       });
       if (init?.method === "POST") {
-        return new Response(JSON.stringify({ entityId: "e", status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 });
+        return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "mcp" }), { status: 200 });
       }
-      return new Response(JSON.stringify({ status: "none", revision: "instance:0" }), { status: 200 });
+      return new Response(JSON.stringify({ status: "none", revision: "mcp", mcp: { serviceDid: SERVICE_DID } }), { status: 200 });
     }) as typeof fetch;
 
     const status = await ensureAgentSession({
       tcw: fakeTcw(),
       backendUrl: "https://api.test",
       getToken: () => "tok",
-      roomId: "thread-9",
-      _mint: async () => "SERIALIZED_DELEGATION",
+      _mint: async () => ({ mcp: { delegation: "SERIALIZED_DELEGATION" } }),
     });
 
     expect(status).toBe("active");
     const post = calls.find((c) => c.method === "POST");
     expect(post?.url).toBe("https://api.test/api/agent/session");
     expect(post?.auth).toBe("Bearer tok");
-    expect(post?.body).toEqual({ serialized: "SERIALIZED_DELEGATION", roomId: "thread-9", revision: "instance:0" });
+    expect(post?.body).toEqual({ mcp: { delegation: "SERIALIZED_DELEGATION" }, revision: "mcp" });
   });
 
   it("re-probes an active session without minting again", async () => {
     let mints = 0;
     globalThis.fetch = (async (_url: string, init?: RequestInit) =>
       init?.method === "POST"
-        ? new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 })
-        : new Response(JSON.stringify(mints ? { status: "active", transcriptStatus: "active", revision: "instance:1" } : { status: "none", revision: "instance:0" }), { status: 200 })) as typeof fetch;
+        ? new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "mcp" }), { status: 200 })
+        : new Response(JSON.stringify(mints
+          ? { status: "active", transcriptStatus: "active", revision: "mcp", mcp: { serviceDid: SERVICE_DID } }
+          : { status: "none", revision: "mcp", mcp: { serviceDid: SERVICE_DID } }), { status: 200 })) as typeof fetch;
 
     const deps = {
       tcw: fakeTcw("0xCACHE"),
@@ -112,7 +112,7 @@ describe("ensureAgentSession", () => {
       getToken: () => "tok",
       _mint: async () => {
         mints += 1;
-        return "S";
+        return { mcp: { delegation: "S" } };
       },
     };
 
@@ -126,10 +126,10 @@ describe("ensureAgentSession", () => {
     let mints = 0;
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       if (init?.method === "POST") {
-        return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 });
+        return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "mcp" }), { status: 200 });
       }
       gets += 1;
-      return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 });
+      return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "mcp", mcp: { serviceDid: SERVICE_DID } }), { status: 200 });
     }) as typeof fetch;
 
     await ensureAgentSession({
@@ -139,7 +139,7 @@ describe("ensureAgentSession", () => {
       force: true,
       _mint: async () => {
         mints += 1;
-        return "S";
+        return { mcp: { delegation: "S" } };
       },
     });
 
@@ -152,10 +152,10 @@ describe("ensureAgentSession", () => {
     let mints = 0;
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       if (init?.method === "POST") {
-        return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 });
+        return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "mcp" }), { status: 200 });
       }
       gets += 1;
-      return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 });
+      return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "mcp", mcp: { serviceDid: SERVICE_DID } }), { status: 200 });
     }) as typeof fetch;
 
     const tcw = fakeTcw("0xSTALE_CACHE");
@@ -163,7 +163,7 @@ describe("ensureAgentSession", () => {
       tcw,
       backendUrl: "https://api.test",
       getToken: () => "tok",
-      _mint: async () => "unused",
+      _mint: async () => ({ mcp: { delegation: "unused" } }),
     });
     await ensureAgentSession({
       tcw,
@@ -172,7 +172,7 @@ describe("ensureAgentSession", () => {
       force: true,
       _mint: async () => {
         mints += 1;
-        return "renewed";
+        return { mcp: { delegation: "renewed" } };
       },
     });
 
@@ -186,12 +186,16 @@ describe("ensureAgentSession", () => {
     ).rejects.toThrow("Not authenticated");
   });
 
-  it("exposes the frozen agent DID", () => {
-    expect(AGENT_DID).toBe("did:pkh:eip155:1:0x83cD9777d4128012F878376aCbd6a092DcdDE01c");
+  it("fails closed when the backend snapshot omits mcp.serviceDid", async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: "none", revision: "r0" }), { status: 200 })) as typeof fetch;
+    await expect(
+      ensureAgentSession({ tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "tok" }),
+    ).rejects.toThrow("not configured");
   });
 });
 
-describe("two-grant session envelope", () => {
+describe("MCP transcript delegation contract", () => {
   it("scopes the transcript permissions to exactly read-only connector metadata and bodies", () => {
     expect(TRANSCRIPT_PERMISSIONS).toEqual([
       { service: "tinycloud.sql", space: "applications", path: "xyz.tinycloud.tinychat/connectors", actions: ["read"], skipPrefix: true },
@@ -204,137 +208,26 @@ describe("two-grant session envelope", () => {
     }
   });
 
-  it("consents to memory schema creation while keeping transcripts read-only", () => {
-    expect(AGENT_CONSENT_MANIFEST).toMatchObject({
-      defaults: false,
-      includePublicSpace: false,
-      space: "applications",
-      prefix: "",
-      expiry: "30d",
-      permissions: [
-        {
-          service: "tinycloud.sql",
-          space: "default",
-          path: "xyz.tinycloud.eliza/memory",
-          actions: ["read", "write", "admin", "schema"],
-          skipPrefix: true,
-        },
-        ...TRANSCRIPT_PERMISSIONS,
-      ],
-    });
-  });
-
-  it("mints memory and transcripts as separate grants, sequentially, for 29 days", async () => {
-    // serializeDelegation is dynamically imported from the DOM-bound web-sdk;
-    // supply the one global its custom-element registration touches.
-    const shims = globalThis as { HTMLElement?: unknown; customElements?: unknown; window?: unknown };
-    shims.HTMLElement ??= class {};
-    shims.customElements ??= { define: () => undefined, get: () => undefined };
-    const order: string[] = [];
-    let inFlight = 0;
-    let memoryArgs: unknown;
-    let memorySpace: string | undefined;
-    let delegateArgs: { did: string; permissions: unknown; options: { expiry?: number } } | null = null;
-    const tcw = {
-      address: () => "0xUSER",
-      chainId: () => 1,
-      hosts: ["https://node.tinycloud.xyz"],
-      space: (name: string) => {
-        memorySpace = name;
-        return {
-          delegations: {
-            // Memory mint path (mintAgentDelegation).
-            async create(args: unknown) {
-              memoryArgs = args;
-              order.push("memory:start");
-              inFlight += 1;
-              await Promise.resolve();
-              inFlight -= 1;
-              order.push("memory:end");
-              return { ok: true, data: { cid: "memory", delegateDID: AGENT_DID, expiry: new Date() } };
-            },
-          },
-        };
-      },
-      async delegateTo(did: string, permissions: unknown, options: { expiry?: number }) {
-        order.push("transcripts:start");
-        // A concurrent mint would observe the memory derivation still running.
-        expect(inFlight).toBe(0);
-        delegateArgs = { did, permissions, options };
-        order.push("transcripts:end");
-        return { delegation: { cid: "transcripts", delegateDID: AGENT_DID, expiry: new Date() } };
-      },
-    } as unknown as TinyCloudWeb;
-
-    const mintedAt = Date.now();
-    const envelope = await mintAgentSessionDelegations(tcw, { roomId: "thread-1" });
-
-    expect(order).toEqual(["memory:start", "memory:end", "transcripts:start", "transcripts:end"]);
-    expect(envelope.version).toBe(2);
-    expect(envelope.roomId).toBe("thread-1");
-    expect(envelope.delegations.memory).not.toBe(envelope.delegations.transcripts);
-    expect(memorySpace).toBe("default");
-    expect(memoryArgs).toEqual({
-      delegateDID: AGENT_DID,
-      path: "xyz.tinycloud.eliza/memory",
-      actions: ["tinycloud.sql/read", "tinycloud.sql/write", "tinycloud.sql/admin", "tinycloud.sql/schema", "tinycloud.capabilities/read"],
-      expiry: expect.any(Date),
-    });
-    expect(delegateArgs!.did).toBe(AGENT_DID);
-    expect(delegateArgs!.permissions).toEqual(TRANSCRIPT_PERMISSIONS);
-    expect(delegateArgs!.options.expiry).toBe(AGENT_DELEGATION_EXPIRY_MS);
-    const memoryExpiry = (memoryArgs as { expiry: Date }).expiry.getTime();
-    expect(memoryExpiry - mintedAt).toBeGreaterThanOrEqual(AGENT_DELEGATION_EXPIRY_MS);
-    expect(memoryExpiry - mintedAt).toBeLessThan(AGENT_DELEGATION_EXPIRY_MS + 60_000);
-  });
-
   it("mints a day inside the 30-day ceiling and the parent consent session", () => {
     const day = 24 * 60 * 60 * 1000;
     expect(AGENT_DELEGATION_EXPIRY_MS).toBe(29 * day);
-    // Backend courier and eliza-service reject grants longer than this on their clock.
     expect(SESSION_EXPIRATION_MS).toBe(30 * day);
     expect(SESSION_EXPIRATION_MS - AGENT_DELEGATION_EXPIRY_MS).toBe(day);
-    expect(AGENT_CONSENT_MANIFEST.expiry).toBe("30d");
+    expect(MCP_CONSENT_MANIFEST.expiry).toBe("30d");
   });
 
   it("reports the server's error code when the courier rejects a grant", async () => {
     globalThis.fetch = (async (_url: string, init?: RequestInit) => init?.method === "POST"
       ? new Response(JSON.stringify({ error: "delegation_expiry_too_long" }), { status: 400 })
-      : new Response(JSON.stringify({ status: "none", revision: "instance:0" }), { status: 200 })) as typeof fetch;
+      : new Response(JSON.stringify({ status: "none", revision: "mcp", mcp: { serviceDid: SERVICE_DID } }), { status: 200 })) as typeof fetch;
     const error = await ensureAgentSession({
       tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "tok",
-      _mint: async () => ({ version: 2, delegations: { memory: "m", transcripts: "t" } }),
+      _mint: async () => ({ mcp: { delegation: "t" } }),
     }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(AgentSessionError);
     expect(error).toMatchObject({ status: 400, code: "delegation_expiry_too_long" });
   });
-
-  it("couriers a minted envelope under `session`, and a legacy string under `serialized`", async () => {
-    const bodies: unknown[] = [];
-    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
-      if (init?.method === "POST") {
-        bodies.push(JSON.parse(init.body as string));
-        return new Response(JSON.stringify({ status: "active", transcriptStatus: "active", revision: "instance:1" }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ status: "none", revision: "instance:0" }), { status: 200 });
-    }) as typeof fetch;
-
-    const envelope = { version: 2 as const, delegations: { memory: "M", transcripts: "T" } };
-    await ensureAgentSession({
-      tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "tok",
-      roomId: "thread-9", _mint: async () => envelope,
-    });
-    clearAgentSessionCache();
-    await ensureAgentSession({
-      tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "tok",
-      roomId: "thread-9", _mint: async () => "LEGACY",
-    });
-
-    expect(bodies[0]).toEqual({ session: envelope, roomId: "thread-9", revision: "instance:0" });
-    expect(bodies[1]).toEqual({ serialized: "LEGACY", roomId: "thread-9", revision: "instance:0" });
-  });
 });
-
 
 describe("access replacement contract", () => {
   it("captures the revision before minting and posts it without rebasing", async () => {
@@ -346,23 +239,23 @@ describe("access replacement contract", () => {
         posted = JSON.parse(String(init.body));
         return Response.json({ status: "active", transcriptStatus: "active", revision: "new" });
       }
-      return Response.json({ status: "active", transcriptStatus: "active", revision: "before-mint" });
+      return Response.json({ status: "active", transcriptStatus: "active", revision: "before-mint", mcp: { serviceDid: SERVICE_DID } });
     }) as typeof fetch;
     await ensureAgentSession({ tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "token", force: true,
-      _mint: async () => { order.push("mint"); return "grant"; } });
+      _mint: async () => { order.push("mint"); return { mcp: { delegation: "grant" } }; } });
     expect(order).toEqual(["GET", "mint", "POST"]);
     expect(posted.revision).toBe("before-mint");
   });
 
   it.each([{}, { status: "active" }, { status: "active", transcriptStatus: "none" }])("rejects a partial or absent activation status %j", async (result) => {
-    globalThis.fetch = (async (_url, init) => Response.json(init?.method === "POST" ? result : { status: "none", revision: "r" })) as typeof fetch;
-    await expect(ensureAgentSession({ tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "token", force: true, _mint: async () => "grant" })).rejects.toThrow();
+    globalThis.fetch = (async (_url, init) => Response.json(init?.method === "POST" ? result : { status: "none", revision: "r", mcp: { serviceDid: SERVICE_DID } })) as typeof fetch;
+    await expect(ensureAgentSession({ tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "token", force: true, _mint: async () => ({ mcp: { delegation: "grant" } }) })).rejects.toThrow();
   });
 
   it("does not start a ceremony without an authoritative revision", async () => {
     let mints = 0;
     globalThis.fetch = (async () => Response.json({ status: "none" })) as typeof fetch;
-    await expect(ensureAgentSession({ tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "token", force: true, _mint: async () => { mints++; return "grant"; } })).rejects.toThrow();
+    await expect(ensureAgentSession({ tcw: fakeTcw(), backendUrl: "https://api.test", getToken: () => "token", force: true, _mint: async () => { mints++; return { mcp: { delegation: "grant" } }; } })).rejects.toThrow();
     expect(mints).toBe(0);
   });
 });
@@ -373,8 +266,8 @@ describe("Connect agent owner check (TC-706)", () => {
   const MISMATCH = "You picked a different OpenKey key (0xfB69…d359) than the one you're signed in with (0x5aAe…eAed). "
     + "To connect the agent, choose 0x5aAe…eAed in OpenKey.";
   const provider = { on() {}, removeListener() {}, request: async () => { throw new Error("no signing in tests"); } };
-  const fresh = (connected: string, sessionAddress: string | undefined = SESSION) => () => mintAgentSessionViaFreshSignIn({
-    appName: "test", openkeyHost: "https://openkey.test", sessionAddress,
+  const fresh = (connected: string, sessionAddress: string | undefined = SESSION) => () => mintMcpSessionViaFreshSignIn({
+    appName: "test", openkeyHost: "https://openkey.test", sessionAddress, serviceDid: SERVICE_DID,
     _connect: async () => ({ address: connected, web3Provider: provider }),
   });
 
@@ -403,7 +296,7 @@ describe("Connect agent owner check (TC-706)", () => {
     const methods: string[] = [];
     globalThis.fetch = (async (_url: string, init?: RequestInit) => {
       methods.push(init?.method ?? "GET");
-      return Response.json({ status: "none", revision: "instance:0" });
+      return Response.json({ status: "none", revision: "mcp", mcp: { serviceDid: SERVICE_DID } });
     }) as typeof fetch;
     const error = await ensureAgentSession({
       tcw: fakeTcw(SESSION), backendUrl: "https://api.test", getToken: () => "tok", force: true,
@@ -429,8 +322,8 @@ describe("Connect agent passkey support", () => {
 
   async function passkeysSupportedSentToOpenKey(): Promise<boolean | undefined> {
     let sent: boolean | undefined;
-    await mintAgentSessionViaFreshSignIn({
-      appName: "test", openkeyHost: "https://openkey.test", sessionAddress: SESSION,
+    await mintMcpSessionViaFreshSignIn({
+      appName: "test", openkeyHost: "https://openkey.test", sessionAddress: SESSION, serviceDid: SERVICE_DID,
       _connect: async (config) => { sent = config.passkeysSupported; return { address: SESSION, web3Provider: provider }; },
     }).catch(() => undefined); // Sign-in itself cannot run under bun test.
     return sent;

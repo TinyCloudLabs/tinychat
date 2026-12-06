@@ -6,7 +6,7 @@
 // which deletes the recording instead.
 // `useVoiceNoteRecorder` turns the plugin's answers and events into these
 // events; every view reads the result through RecorderProvider.
-import { VOICE_NOTE_MAX_DURATION_MS, type AudioInput, type MicState, type MicStateReason } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { VOICE_NOTE_SAFETY_CAP_MS, type AudioInput, type MicState, type MicStateReason } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { FINALIZATION_PENDING } from "./recorderCopy";
 
 export type RecorderPhase = "idle" | "starting" | "recording" | "stopping" | "saving" | "discarding";
@@ -150,8 +150,8 @@ export const initialRecorderState: RecorderState = {
   elapsedAt: null,
   captureIssues: {},
   recoveryScanFailure: null,
-  maxDurationMs: VOICE_NOTE_MAX_DURATION_MS,
-  autoStop: true,
+  maxDurationMs: VOICE_NOTE_SAFETY_CAP_MS,
+  autoStop: false,
   mic: IDLE_MIC,
   captureSourceUnconfirmed: false,
   controlPending: null,

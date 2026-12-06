@@ -385,6 +385,7 @@ Repository **variables** (all optional — defaults shown):
 | `REDPILL_BASE_URL` | `https://tee.redpill.ai/v1` |
 | `REDPILL_DEFAULT_MODEL` | `z-ai/glm-5.2` (must stay an offered model — a non-offered value warns and falls back at runtime; `backend/src/routes/chat.ts` ST11) |
 | `CONNECTOR_WEBHOOKS_ENABLED` | `false` (ships dark: route unmounted, maintenance timer off, section hidden) |
+| `ACCOUNT_ERASE_ENABLED` | `false` (ships dark: `POST /api/account/erase` is unrouted and answers 404, the erase service and its timer never start, the 91 day renewal lease cap is not applied and the app keeps the earlier delete flow. The erase rows (tombstones and unfinished erases) are read at boot with the switch off too, read only, so a session or renewal of an erased address stays refused; rows that cannot be read are logged as `[erase] rows_unreadable_switch_off` and boot continues with an empty set, while with the switch on boot is refused. Only the exact value `true` turns it on. `GET /api/billing/config` reports it as `accountEraseEnabled`, which is how the app picks its flow.) |
 | `CONNECTOR_WEBHOOK_PUBLIC_ORIGIN` | _(empty — the minted callback host falls back to the request's `Host` header, with the scheme forced to `https`)_. Set it to `https://api.tinycloud.chat` before enabling the flag: this is the origin of the URL users paste into their provider dashboard, and a wrong host mints a webhook that silently never delivers. Origin only — `https`, no path, no trailing slash — or the companion router refuses to build. |
 | `CONNECTOR_DRAIN_INTERVAL_MS` | `300000` (paces the queue-maintenance TTL/dead-letter sweep — under Option C nothing drains in the background) |
 | `CONNECTOR_A_FETCH_CEILING_PER_HOUR` | `20` (per address, rolling hour) |
@@ -639,13 +640,31 @@ nothing below may be reported as done on its behalf.
 - **Home manifest (TC-2043):** deploy the backend that serves revision 3's
   manifest before the frontend revision gate. Existing web sessions re-sign
   once per device after the served bundle is available; native (mobile)
-  sessions keep their previous grant until their next explicit sign-in. The broad `applications`
-  KV grant covers app folders; SQL covers Home's six databases. The Health Log
+  sessions keep their previous grant until their next explicit sign-in. The `applications`
+  KV grant is narrowed (next bullet); SQL covers Home's six databases. The Health Log
   and Recipes databases are no longer requested at sign-in: Home never opens
   them, and Share signs in on its own. Sessions made before that change still
   carry them. Notes has no runnable beta bundle.
   Adding a catalog database requires a manifest bump and another one-time
   sign-in. The `secrets` grants and backend delegation policy are unchanged.
+- **Home manifest, narrowed KV:** the broad `applications` KV root
+  entry is gone, with no revision bump. The manifest and the served bundle
+  carry One's own folders and the voice-note job folder
+  (`exo/voiceNotes/hostedJobs/`: get, put, del, list), and no other app's
+  folder. Order: first the OpenKey Home native ceiling must list the
+  voice-note job path, because the phone request carries every applications
+  KV entry of the manifest and OpenKey refuses a path outside the ceiling
+  (the `native-ceiling` check stays red until it does). Then the backend,
+  which serves the manifest and keeps accepting the old root in its native
+  sign-in check, so sessions signed on the earlier grant keep verifying. Then
+  the web app and the phone app. No device is asked to sign in a second time:
+  a session keeps the grant it was signed with until its next fresh sign-in
+  (renewal does not change it), and a new sign-in asks for the narrow grant.
+  The Ledger tile is listed only when Home can read the Ledger's listing key
+  (`xyz.tinycloud.rocinante/board/release-relay.json`), so it is hidden for new
+  sign-ins; the app opens by its URL and asks for its own read then. Drive's
+  all-apps KV read is no longer in the sign-in grant either: on the web it
+  asks when first needed (step-up), and Drive is not in the phone app.
 - **SIWE audience (TC-1201):** `/api/auth/verify` checks the signed domain
   and URI before consuming the nonce. The web SDK signs the page host,
   including any port, and a canonical `did:key` session verification-method
