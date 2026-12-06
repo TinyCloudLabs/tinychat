@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main Exo window: only the core APIs used by the webview; no menu, tray, or image file paths.",
-  "windows": ["main"],
+  "description": "Main Exo webview: only the core APIs used by the main webview; child in-app-link webviews get zero IPC privileges.",
+  "webviews": ["main"],
   "permissions": [
     "core:path:default",
     "core:event:default",
@@ -12,8 +12,14 @@
     "core:image:default",
     "core:resources:default",
     "core:window:allow-set-title",
-    "opener:allow-open-url",
-    "opener:allow-default-urls",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://*" }, { "url": "mailto:*" }]
+    },
+    "allow-in-app-webview-open",
+    "allow-in-app-webview-resize",
+    "allow-in-app-webview-close",
+    "allow-in-app-webview-set-visible",
     "allow-google-oauth-listen",
     "allow-google-oauth-wait",
     "allow-google-oauth-cancel",

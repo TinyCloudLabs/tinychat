@@ -1,5 +1,6 @@
 import { clearPersistedSession } from "@tinyboilerplate/client";
 
+import { clearDismissedSuggestions } from "../feed/ruleDismissedStore";
 import { clearAllHeldAnswers, clearHeldAnswers } from "../feed/answerOutbox";
 import { clearAllPostDrafts, clearPostDrafts } from "../feed/postAnswers";
 import { clearAccountSignOutStorage } from "./accountSignOutStorage";
@@ -30,6 +31,8 @@ export function clearSignedOutAccountStorage(scope: SignOutScope, account: Signe
     // A sign-out that finds no client and no space (a restart with a sign-out still pending) clears the answers device-wide.
     if (account.space) { clearHeldAnswers(account.space); clearPostDrafts(account.space); } else { clearAllHeldAnswers(); clearAllPostDrafts(); }
   }
+  // Not scoped to an account (agent ids and project names): it goes with every sign-out, an expired session included.
+  clearDismissedSuggestions();
   if (account.address) clearPersistedSession(account.address);
   if (account.did && account.address) {
     clearAccountSignOutStorage(account.did, account.address, undefined, { keepUnsentWork: scope === "credentials" });

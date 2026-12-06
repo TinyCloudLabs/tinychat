@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
+import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
@@ -8,7 +9,6 @@ import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
 import { adaptiveFeedEnabled, syncFeedPolicy, useFeedPolicy } from "./adaptive";
 import { botPath } from "@/bots/botPath";
 import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
-import { RegistryStatusBanner } from "./RegistryStatusBanner";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
@@ -23,6 +23,7 @@ import { FeedLink, LinkSheetHost } from "./FeedLink";
 
 // Home's ask box, Main's chat and its question cards are a chunk of their own (TC-2882).
 const HomeAskBox = lazy(() => import("@/bots/HomeAskBox").then((m) => ({ default: m.HomeAskBox })));
+const RegistryStatusBanner = lazy(() => import("./RegistryStatusBanner").then((m) => ({ default: m.RegistryStatusBanner })));
 
 function HomeAskBoxSkeleton() {
   return (
@@ -380,11 +381,11 @@ function SampleFeedEntries({ realEntries }: { realEntries: unknown }): JSX.Eleme
   </main>;
 }
 
-export function FeedViewEntries({ realEntries, source, ask, linked, finishSetup, adaptive }: { realEntries: unknown; source?: HomeFeedSource; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig }): JSX.Element {
+export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup, adaptive }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig }): JSX.Element {
   // One sheet for every link in the Feed, its cards, briefs and pages included.
   return <>
     {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} adaptive={adaptive} /> : <SampleFeedEntries realEntries={realEntries} />}
-    <LinkSheetHost />
+    <LinkSheetHost backendUrl={backendUrl} sessionStore={sessionStore} />
   </>;
 }
 
@@ -405,12 +406,12 @@ function RouterFeedView(props: ComponentProps<typeof FeedView>) {
   return <FeedViewInner {...props} discussWithMain={discussWithMain} />;
 }
 
-export function FeedView(props: { tcw: TinyCloudWeb | null; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
+export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
   const inRouter = useInRouterContext();
   return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
 }
 
-function FeedViewInner({ tcw, onReconnect, calendar, discussWithMain }: { tcw: TinyCloudWeb | null; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void }): JSX.Element {
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
@@ -449,6 +450,6 @@ function FeedViewInner({ tcw, onReconnect, calendar, discussWithMain }: { tcw: T
       }
     : undefined;
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<RegistryStatusBanner tcw={tcw} /></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

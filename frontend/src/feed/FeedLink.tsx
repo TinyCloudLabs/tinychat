@@ -1,4 +1,5 @@
 import type { AnchorHTMLAttributes } from "react";
+import type { SessionStore } from "@tinyboilerplate/client";
 import { lazyTab } from "@/shell/lazyTab";
 import { closeLinkSheet, openLinkInApp, useLinkSheet, useLinkSheetHost } from "./inAppLink";
 
@@ -17,9 +18,16 @@ export function FeedLink({ href, sheet = true, onClick, children, ...props }: Om
 /** The sheet and its frame, in a chunk of their own: loaded on the first link opened. */
 const LazyLinkSheet = lazyTab("the page", () => import("./LinkSheet").then((module) => module.LinkSheet));
 
-/** The Feed's one web sheet for links (mounted once per Feed). Without it, Feed links stay plain links. */
-export function LinkSheetHost() {
+/** The Feed's one in-app sheet for links and HTML reports (mounted once per Feed). Without it, Feed links stay plain links. */
+export function LinkSheetHost({ backendUrl, sessionStore }: { backendUrl?: string; sessionStore?: SessionStore } = {}) {
   useLinkSheetHost();
-  const { url, open, opener } = useLinkSheet();
-  return url ? <LazyLinkSheet url={url} open={open} opener={opener} onOpenChange={(next) => { if (!next) closeLinkSheet(); }} /> : null;
+  const sheet = useLinkSheet();
+  return sheet.url || sheet.html || sheet.htmlKey ? (
+    <LazyLinkSheet
+      {...sheet}
+      backendUrl={backendUrl}
+      sessionStore={sessionStore}
+      onOpenChange={(next) => { if (!next) closeLinkSheet(); }}
+    />
+  ) : null;
 }

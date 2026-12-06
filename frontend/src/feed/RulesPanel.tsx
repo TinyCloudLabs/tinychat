@@ -8,6 +8,7 @@ import { autoApprovalMatched, autoApprovalRef, dismissSuggestion, newRuleMessage
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { reasonChipsOf } from "./feedRules";
 import { shortTime } from "./ShortTime";
+import { feedRuleApprovalEnabled } from "./ruleApprovalFeature";
 
 const pill = "inline-flex min-h-11 items-center rounded-full border border-border px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-9";
 const primary = "inline-flex min-h-11 items-center rounded-full bg-foreground px-4 text-[13px] font-semibold text-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 fine:min-h-9";
@@ -230,14 +231,17 @@ export function RuleCenter({ part = "both", records, open, onOpen, entries, curr
   const [dismissed, setDismissed] = useState(readDismissedSuggestions);
   // Kept while the owner reviews it, even if the feed changes under it.
   const [pinned, setPinned] = useState<RuleSuggestion | null>(null);
+  // Approving a rule is off unless the build opts in: with it off no suggestion is built, so nothing offers or reaches the save.
+  const approvalEnabled = feedRuleApprovalEnabled();
   const suggestion = useMemo(() => {
-    if (!records || !send) return undefined;
+    if (!approvalEnabled || !records || !send) return undefined;
     const answered = entries.map((entry) => ({ sourceId: entry.source.sourceId, agent: entry.source.label, card: entry.state.card, response: entry.state.response }));
     return ruleSuggestion(answered, views, dismissed);
-  }, [records, send, entries, views, dismissed]);
-  const shown = pinned ?? suggestion;
+  }, [approvalEnabled, records, send, entries, views, dismissed]);
+  const shown = approvalEnabled ? pinned ?? suggestion : undefined;
 
   async function approve(chosen: RuleSuggestion, untilRevoked: boolean) {
+    if (!approvalEnabled) throw new Error("Rules can't be approved here");
     const entry = entries.find((candidate) => candidate.source.sourceId === chosen.sourceId && sameCard(candidate.state.card, chosen.anchor));
     if (!entry || !send) throw new Error("The card this rule comes from is no longer here");
     const { message, payload } = newRuleMessage(chosen, { untilRevoked, now: new Date() });

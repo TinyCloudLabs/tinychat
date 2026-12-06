@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "transcription",
-  "description": "Desktop recorder: guarded batch capture and identifier-only local Whisper; plugin capture/transcription starts are not granted.",
-  "windows": ["main"],
+  "description": "Desktop recorder: guarded batch capture and identifier-only local Whisper; plugin capture/transcription starts are not granted, and scoped to main webview only.",
+  "webviews": ["main"],
   "permissions": [
     "transcription:allow-stop-transcription",
     "local-stt:allow-start-server",
