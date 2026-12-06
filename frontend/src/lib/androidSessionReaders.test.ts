@@ -11,6 +11,8 @@ import { fetchSignatureProxy } from "./signatureClient";
 import { botsApi } from "../bots/botsApi";
 import { courierPeersApi } from "../bots/courier/courierPeersApi";
 import { readBackendSession } from "../bots/botHistoryKey";
+import { verify } from "./vendor/redpill-verifier/verify";
+import { checkTdxQuote } from "./vendor/redpill-verifier/verifiers/cloud-api";
 
 // TC-4554: on Android the bearer lives only in the Keystore-backed store. Every backend reader must read it from
 // there; a localStorage-backed store sees nothing and the call goes out with no Authorization header.
@@ -106,5 +108,21 @@ describe("backend readers on Android take the bearer from the Keystore-backed st
 
   test("the bot history reader sees the signed-in account", () => {
     expect(readBackendSession()).toEqual({ token: BEARER, address: ADDRESS });
+  });
+
+  test("the verifier signature fetch sends the bearer", async () => {
+    await verify("chatcmpl-1", { apiKey: "unused" }).catch(() => undefined);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toContain("/api/signature/chatcmpl-1");
+    expect(sent[0]?.authorization).toBe(`Bearer ${BEARER}`);
+    expect(mockLocal.size).toBe(0);
+  });
+
+  test("the verifier quote check sends the bearer", async () => {
+    await checkTdxQuote("abcd");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.url).toContain("/api/phala-verify");
+    expect(sent[0]?.authorization).toBe(`Bearer ${BEARER}`);
+    expect(mockLocal.size).toBe(0);
   });
 });
