@@ -7,6 +7,8 @@ export const WEB_APP_MANIFEST: Manifest = validateManifest(appManifest);
 
 // Server nonces expire at five minutes; leave one minute for SDK setup and verification.
 const MAX_NONCE_AGE_MS = 4 * 60_000;
+// A prefetched nonce is reused only while young: the SDK signs it into the SIWE, then OpenKey's steps take minutes.
+const MAX_PREFETCH_REUSE_MS = 3 * 60_000;
 
 type Services = {
   requestNonce: typeof requestNonce;
@@ -18,6 +20,8 @@ export interface WebSignInPrefetch {
   complete(): void;
   manifest(): Promise<Manifest>;
   nonceForSigning(address: string): Promise<string>;
+  /** When the backend issued the nonce `nonceForSigning` returned (the clock of `now`). */
+  nonceIssuedAt?(): number | undefined;
   guardSigning(provider: EIP1193Provider): EIP1193Provider;
 }
 /** Each call owns one nonce/signing attempt; the manifest belongs to the deployed client build. */
@@ -40,6 +44,7 @@ export function createWebSignInPrefetch(backendUrl: string, services: Services):
 
   return {
     cancel() { cancelled = true; },
+    nonceIssuedAt() { return signingNonceAt; },
     complete() { assertActive(); completed = true; },
     async manifest() {
       assertActive();
@@ -52,7 +57,7 @@ export function createWebSignInPrefetch(backendUrl: string, services: Services):
       const result = await prefetchedNonce;
       assertActive();
       if ("error" in result) throw result.error;
-      if (now() - result.requestedAt >= MAX_NONCE_AGE_MS) {
+      if (now() - result.requestedAt >= MAX_PREFETCH_REUSE_MS) {
         // A stale/unbound nonce is discarded; the replacement is bound to this signer.
         const freshAt = now();
         const nonce = await services.requestNonce(backendUrl, address);
