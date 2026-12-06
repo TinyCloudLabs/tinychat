@@ -217,7 +217,15 @@ export interface StreamChatOptions {
   onCompletionId?: (id: string) => void;
   /** Called only after the backend verifies this reply's receipt. */
   onReceiptVerification?: (status: "verified") => void;
+  /**
+   * Called with the `status` of every `tinycloud.receipt-verification` event that is not `verified` (or is malformed:
+   * `undefined`). `completeChat` uses it to fail closed; the visible reply path leaves it out.
+   */
+  onReceiptRejected?: (status: unknown) => void;
 }
+
+/** `completeChat`'s refusal of a reply the backend did not verify came from the private enclave (TC-1441). */
+export const PRIVATE_RESPONSE_UNVERIFIED = "private_response_unverified";
 
 /**
  * Raw streaming fetch against the backend chat proxy.
@@ -232,7 +240,7 @@ export interface StreamChatOptions {
 export async function* streamChat(options: StreamChatOptions): AsyncGenerator<string, void, unknown> {
   const {
     backendUrl, sessionStore, model, messages, maxTokens, maxOutputTokens,
-    reasoning, abortSignal, onUsage, onCompletionId, onReceiptVerification,
+    reasoning, abortSignal, onUsage, onCompletionId, onReceiptVerification, onReceiptRejected,
   } = options;
 
   const token = sessionStore.getToken();
@@ -342,12 +350,16 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<st
             .filter((line) => line.trimStart().startsWith("data:"))
             .map((line) => line.trimStart().slice(5).trimStart())
             .join("\n");
+          let status: unknown;
           try {
-            if (JSON.parse(data)?.status === "verified") {
-              try { onReceiptVerification?.("verified"); } catch { /* Listener failures never break the stream. */ }
-            }
+            status = JSON.parse(data)?.status;
           } catch {
             // A malformed verification event cannot mark a reply verified.
+          }
+          if (status === "verified") {
+            try { onReceiptVerification?.("verified"); } catch { /* Listener failures never break the stream. */ }
+          } else {
+            try { onReceiptRejected?.(status); } catch { /* Listener failures never break the stream. */ }
           }
           continue;
         }
@@ -415,11 +427,29 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<st
  * model + tight max-output should be passed via `model`.
  *
  * No backend/route change: this reuses the existing `/api/chat` proxy.
+ *
+ * Fails closed (TC-1441): its text is saved without anyone reading it first (summaries, speaker names, memory,
+ * compaction), so it returns only a reply whose receipt the backend verified (`tinycloud.receipt-verification`,
+ * `status: "verified"`). A stream that ends without that event, or carries a failed/malformed one, rejects with
+ * `private_response_unverified` and nothing is returned. A caller's own `onReceiptVerification` still runs.
  */
 export async function completeChat(options: StreamChatOptions): Promise<string> {
+  let verified = false;
+  let rejected = false;
   let final = "";
-  for await (const text of streamChat(options)) {
+  for await (const text of streamChat({
+    ...options,
+    onReceiptVerification: (status) => {
+      verified = true;
+      options.onReceiptVerification?.(status);
+    },
+    onReceiptRejected: (status) => {
+      rejected = true;
+      options.onReceiptRejected?.(status);
+    },
+  })) {
     final = text; // streamChat yields the cumulative text-so-far per delta
   }
+  if (!verified || rejected) throw new Error(PRIVATE_RESPONSE_UNVERIFIED);
   return final;
 }

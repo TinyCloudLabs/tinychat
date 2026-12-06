@@ -2,7 +2,7 @@
 // /bots/<botId>/v1/..., and the control API on BOTS_REGULAR_GATEWAY_CONTROL_SOCKET.
 
 import { chmodSync, rmSync } from "node:fs";
-import { BotAci } from "../../bots/src/aci";
+import { gatewayAci } from "../../bots/src/aci";
 import { gatewayConfig } from "../../bots/src/config";
 import { fileBudgetStore, fileOwnerStore, Gateway } from "../../bots/src/gateway";
 import { controlFetch, sandboxFetch } from "./gateway-front";
@@ -10,7 +10,8 @@ import { controlFetch, sandboxFetch } from "./gateway-front";
 const cfg = gatewayConfig(process.env);
 const port = Number(process.env.BOTS_REGULAR_GATEWAY_PORT ?? 8081);
 const controlSocket = process.env.BOTS_REGULAR_GATEWAY_CONTROL_SOCKET ?? "/run/gateway/control.sock";
-const aci = process.env.BOTS_HISTORY_ENABLED === "true" ? new BotAci(cfg.upstream) : undefined;
+// Attested whenever the model is RedPill, not only with history on (TC-1441); receipts are kept for history only.
+const aci = gatewayAci(cfg.upstream, { history: process.env.BOTS_HISTORY_ENABLED === "true" });
 
 let gateway: Gateway;
 try {

@@ -1613,7 +1613,9 @@ describe("desktop recorder adapter", () => {
     const unsubscribeUnavailable = absent.whisper!.onFailed((failedId) => unavailableFailures.push(failedId));
     missing.files.set(missingId, Uint8Array.of(1));
     await absent.plugin.stop();
-    await waitFor(() => absent.whisper?.snapshot().get(missingId)?.state === "failed");
+    // TC-1441: a missing model is waiting_for_model, never failed, both on the job and on the stored note.
+    await waitFor(() => absent.whisper?.snapshot().get(missingId)?.state === "waiting_for_model");
+    expect((await absent.plugin.listPending()).recordings.find((note) => note.id === missingId)?.stt?.state).toBe("waiting_for_model");
     expect(unavailableFailures).toEqual([]);
     unsubscribeUnavailable();
     expect(absent.whisper?.snapshot().get(missingId)?.error).toContain("unavailable");

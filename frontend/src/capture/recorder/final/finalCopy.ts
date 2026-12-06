@@ -13,8 +13,16 @@ export const PRIVATE_CONSENT_TITLE = "Use Private transcription?";
 export const PRIVATE_CONSENT_ACTION = "Use Private transcription";
 export const POWERFUL_CONSENT_TITLE = "Use Powerful transcription?";
 export const POWERFUL_CONSENT_ACTION = "Use Powerful transcription";
-/** The Powerful provider's name. The ONE place it is written: it appears only in the consent small print and About; change a provider here. */
+/**
+ * The Powerful provider's name. The ONE place it is written: it appears only in the consent small print, About and
+ * the privacy-contrast clause below (where a Private failure offers Powerful); change a provider here.
+ */
 export const POWERFUL_PROVIDER_NAME = "AssemblyAI";
+/**
+ * Where a Private (or file) problem mentions Powerful as a way forward, it says plainly what that costs (TC-1441):
+ * never a bare "use Powerful" nudge. The user still has to switch engines and confirm Powerful's consent.
+ */
+export const POWERFUL_SWITCH_CONTRAST = `explicitly switch to Powerful (not private: it sends your audio to ${POWERFUL_PROVIDER_NAME}, which processes it outside TinyCloud's private enclave)`;
 /** The one "not private" line every Powerful explanation uses: recorder mode scale, upload route text, Settings. */
 export const POWERFUL_NOT_PRIVATE_LINE = "Not private: Powerful sends your audio through TinyCloud One's server to an outside transcription service. TinyCloud One deletes the service's copy once the transcript is saved.";
 function powerfulConsentBody(audio: string): string {

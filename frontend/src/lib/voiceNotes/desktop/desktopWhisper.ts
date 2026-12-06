@@ -77,21 +77,33 @@ export async function loadDesktopWhisperBridge(): Promise<DesktopWhisperBridge> 
   };
 }
 
-export type DesktopWhisperJob = { id: string; state: "queued" | "transcribing" | "done" | "failed";
+export type DesktopWhisperJob = { id: string; state: "queued" | "transcribing" | "done" | "failed" | "waiting_for_model";
   error: string | null; progress: number | null; explicitRerun?: boolean; position?: number | null; inLine?: number;
   /** Queued while the recording's audio is still being finished on this Mac: the job starts once it is ready. */
   audio?: "preparing";
   /** Stopped because no Whisper model is selected or downloaded: it waits for a model (`modelAvailable` requeues it). */
   model?: "missing" };
 
-/** A job that waits for a Whisper model: it did not fail, and Get model is its action. */
+/**
+ * A job that waits for a local model: it did not fail, and Get model is its action. `waiting_for_model` is its own
+ * state (TC-1441), never `failed`: the note stays Local and transcribes on this Mac once a model is ready, never in
+ * the cloud. A note stored as failed for want of a model by an older build reads the same.
+ */
 export function whisperJobNeedsModel(job: Pick<DesktopWhisperJob, "state" | "model"> | null | undefined): boolean {
-  return job?.state === "failed" && job.model === "missing";
+  return job?.state === "waiting_for_model" || (job?.state === "failed" && job.model === "missing");
 }
 
 /** The queue's own refusal when no downloaded Whisper model is selected (`selectedModel`), as stored in the note's stt error. */
 const modelMissing = (error: string | null | undefined): boolean =>
   error?.startsWith("unavailable:") === true && /\bmodel\b/i.test(error);
+
+/** States `drain` never starts: finished, failed, cancelled, or waiting for a model (`modelAvailable` requeues those). */
+const NOT_STARTABLE: readonly string[] = ["done", "failed", "cancelled", "waiting_for_model"];
+
+/** A first (not rerun) Local note that waits for a model, or one an older build stored as failed for that reason. */
+const waitsForModel = (note: VoiceNoteRecording): boolean =>
+  note.options?.transcriber === "on-device" && note.stt?.rerunRev == null
+  && (note.stt?.state === "waiting_for_model" || (note.stt?.state === "failed" && modelMissing(note.stt.error)));
 
 export interface DesktopWhisperRerun { id: string; rev: number; baseRev: number; baseHash: string }
 
@@ -221,7 +233,8 @@ export function createDesktopWhisperQueue(args: {
   const publish = (id: string, state: DesktopWhisperJob["state"], error: string | null = null,
     progress: number | null = null, audio?: "preparing") => {
     jobs.set(id, { id, state, error, progress, explicitRerun: reruns.has(id) || failedReruns.has(id), ...(audio ? { audio } : {}),
-      ...(state === "failed" && !reruns.has(id) && !failedReruns.has(id) && modelMissing(error) ? { model: "missing" as const } : {}) });
+      ...(state === "waiting_for_model" || (state === "failed" && !reruns.has(id) && !failedReruns.has(id) && modelMissing(error))
+        ? { model: "missing" as const } : {}) });
     derivedSnapshot = null;
     for (const listener of listeners) {
       try { listener(); } catch (error) { console.error("[desktopWhisper] Status listener failed", error); }
@@ -236,8 +249,7 @@ export function createDesktopWhisperQueue(args: {
   const mark = async (id: string, state: NoteSttState["state"], error: string | null = null, progress = 0,
     rerun: DesktopWhisperRerun | null = reruns.get(id) ?? failedReruns.get(id) ?? null) => {
     await store.updateStt(id, stt(state, error, rerun, jobEngines.get(id) ?? "whisper"));
-    publish(id, state === "running" ? "transcribing" : state === "waiting_for_model" ? "failed"
-      : state === "cancelled" ? "queued" : state, error,
+    publish(id, state === "running" ? "transcribing" : state === "cancelled" ? "queued" : state, error,
       state === "running" ? progress : null);
   };
   const selectedModel = async (): Promise<LocalSttModel> => {
@@ -363,6 +375,9 @@ export function createDesktopWhisperQueue(args: {
       if (stopping || captureLive() || message.includes("capture_has_priority")) {
         yieldedForCapture = rerun !== null;
         await mark(id, "queued");
+      } else if (!rerun && modelMissing(message)) {
+        // No local model yet (a first-run Mac): the note waits for one, Local, and is never sent to the cloud.
+        await mark(id, "waiting_for_model", message);
       } else {
         if (rerun) failedReruns.set(id, rerun);
         await mark(id, "failed", message);
@@ -385,9 +400,10 @@ export function createDesktopWhisperQueue(args: {
     const notes = (await store.listPending()).recordings;
     // Two drains can overlap (a resume and a model change): only one may start a job.
     if (disposed || activeRun || captureLive() || stopping) return;
+    // A note waiting for a model is skipped: starting it would only stop again, and the next drain would spin on it.
     const next = notes.find((note) => (!note.ledger?.localAudio || note.ledger.localAudio.state === "ready")
       && (reruns.has(note.id) || note.options?.transcriber === "on-device"
-        && !["done", "failed", "cancelled"].includes(note.stt?.state ?? "queued")));
+        && !NOT_STARTABLE.includes(note.stt?.state ?? "queued")));
     if (!next) { serverLease?.release(); return; }
     active = next.id;
     activeRun = one(next).catch((error: unknown) => {
@@ -482,6 +498,11 @@ export function createDesktopWhisperQueue(args: {
           try { await whisper.stopTranscription(note.id); } catch { /* No native task survived. */ }
           await mark(note.id, "queued");
         }
+        else if (waitsForModel(note)) {
+          // One attempt per launch: a model may have finished downloading while the app was closed. Still missing,
+          // the attempt puts it back to waiting_for_model, which drain skips.
+          await mark(note.id, "queued");
+        }
         else if (note.stt?.state === "done") {
           let transcript;
           try { transcript = (await store.getTranscript({ id: note.id })).transcript; }
@@ -525,6 +546,7 @@ export function createDesktopWhisperQueue(args: {
         if (audio === "failed") continue;
         const state = note.stt?.state ?? "queued";
         if (state === "done") publish(note.id, "done");
+        else if (state === "waiting_for_model" && note.stt?.error) publish(note.id, "waiting_for_model", note.stt.error);
         else if (state === "failed") publish(note.id, "failed", note.stt?.error ?? null);
         else publish(note.id, "queued", null, null, audio === "preparing" ? "preparing" : undefined);
       }
@@ -555,10 +577,8 @@ export function createDesktopWhisperQueue(args: {
     },
     async modelAvailable() {
       const notes = (await store.listPending()).recordings;
-      for (const note of notes) {
-        if (note.options?.transcriber === "on-device" && note.stt?.rerunRev == null && note.stt?.state === "failed"
-          && note.stt.error?.startsWith("unavailable:") && note.stt.error.includes("model")) await mark(note.id, "queued");
-      }
+      // Every Local note waiting for a model goes back in line, so it transcribes on this Mac now.
+      for (const note of notes) if (waitsForModel(note)) await mark(note.id, "queued");
       await drain();
     },
     captureEnded() {
