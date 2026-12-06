@@ -13,6 +13,7 @@ import type {
 } from "@tinycloud/sdk-services/feed";
 import type { PreparedRecipient, SamState, SitrepMessageDelivery, SitrepOwnerData, SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
 import type { OwnerAction } from "./ownerActions";
+import type { FeedRuleRecord } from "./feedRules";
 
 export interface HomeFeedViewEvent {
   sequence: number;
@@ -133,6 +134,8 @@ export interface HomeFeedSource {
   /** The owner has seen "Not sent" on this card, or answered it again: it is not shown again. */
   dismissUnsentAnswer?(sourceId: string, cardId: string): void;
   sendMessage?: (entry: HomeFeedEntry, message: HomeFeedMessageDraft, payload?: FeedResponsePayload) => Promise<FeedResponse>;
+  /** The owner's rules from every agent's response database (feedRules.ts). */
+  listRules?(): Promise<FeedRuleRecord[]>;
   saveOwnerState?: (entry: HomeFeedEntry, event: HomeFeedOwnerEvent) => Promise<void>;
   saveHeldNote?: (entry: HomeFeedEntry, note: SitrepHeldNote) => Promise<void>;
   setGroupPriority?: (entry: HomeFeedEntry, group: string, on: boolean) => Promise<void>;
