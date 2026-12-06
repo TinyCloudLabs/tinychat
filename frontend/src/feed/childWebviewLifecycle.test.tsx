@@ -1,14 +1,21 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Window as HappyWindow } from "happy-dom";
 import { installDom } from "@/test/dom";
 
 const actualSheet = { ...(await import("../components/ui/bottom-sheet")) };
 
+const actualInAppLink = { ...(await import("./inAppLink")) };
+
 afterAll(() => {
   mock.module("../components/ui/bottom-sheet", () => actualSheet);
+  mock.module("./inAppLink", () => actualInAppLink);
 });
+
+// The shipped flag is false (desktop links open in the system browser). The close-not-hide lifecycle below is what the
+// sheet does once the flag is on, so it is exercised with the flag on.
+mock.module("./inAppLink", () => ({ ...actualInAppLink, DESKTOP_CHILD_WEBVIEW_ENABLED: true }));
 
 mock.module("../components/ui/bottom-sheet", () => ({
   ...actualSheet,
@@ -16,7 +23,12 @@ mock.module("../components/ui/bottom-sheet", () => ({
     props.open ? <div role="dialog" aria-label={String(props.title)} {...props.contentProps}>{props.children}</div> : null,
 }));
 
-const { FeedLink, LinkSheetHost } = await import("./FeedLink");
+const { LinkSheet } = await import("./LinkSheet");
+
+function Harness() {
+  const [open, setOpen] = useState(true);
+  return <LinkSheet url="https://github.com/TinyCloudLabs/tinychat" open={open} onOpenChange={setOpen} />;
+}
 
 let restore: (() => void) | undefined;
 let root: Root | undefined;
@@ -55,14 +67,7 @@ test("the desktop child WebView is closed, never hidden, when the page hides, an
   const commands = () => invoke.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd.startsWith("in_app_webview"));
 
   try {
-    await act(async () => root!.render(
-      <>
-        <FeedLink href="https://github.com/TinyCloudLabs/tinychat">Repo</FeedLink>
-        <LinkSheetHost />
-      </>,
-    ));
-    const link = document.querySelector("a")!;
-    await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+    await act(async () => root!.render(<Harness />));
     await settle();
     expect(commands().filter((cmd) => cmd === "in_app_webview_open")).toHaveLength(1);
     const openedAt = commands().length;
