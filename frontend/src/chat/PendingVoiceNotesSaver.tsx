@@ -10,7 +10,7 @@
 // account). Headless, like the app's other once-per-session lanes.
 
 import { useEffect } from "react";
-import { Capacitor } from "@capacitor/core";
+import { subscribeToForeground } from "@/lib/foreground";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
@@ -137,7 +137,6 @@ export function PendingVoiceNotesSaver({
     let runInFlight: Promise<void> | null = null;
     let dirty = false;
     let disposed = false;
-    let appStateHandle: { remove(): Promise<void> } | undefined;
     // Held storage work keeps its own single-flight, so a long audio reconcile cannot delay it.
     let heldRecovery: Promise<void> | null = null;
     const recoverHeld = (): Promise<void> => {
@@ -207,35 +206,17 @@ export function PendingVoiceNotesSaver({
     };
     const onOffline = () => pendingStore.setOnline(false);
     const windowTarget = typeof window !== "undefined" && typeof window.addEventListener === "function" ? window : undefined;
-    const documentTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : undefined;
     windowTarget?.addEventListener("online", onOnline);
     windowTarget?.addEventListener("offline", onOffline);
-    const onVisible = () => {
-      if (documentTarget?.visibilityState !== "visible") return;
+    const unsubscribeForeground = subscribeToForeground(() => {
       if (transcriber) void recheckVoiceNoteAvailabilityAutomatically(transcriber, isAccountCurrent);
       void foreground();
-    };
-    documentTarget?.addEventListener("visibilitychange", onVisible);
-    const onFocus = () => void foreground();
-    windowTarget?.addEventListener("focus", onFocus);
-    if (Capacitor.isNativePlatform()) {
-      void import("@capacitor/app").then(({ App }) => App.addListener("appStateChange", ({ isActive }) => {
-        if (isActive) {
-          if (transcriber) void recheckVoiceNoteAvailabilityAutomatically(transcriber, isAccountCurrent);
-          void foreground();
-        }
-      })).then((handle) => {
-        if (disposed) void handle.remove();
-        else appStateHandle = handle;
-      }).catch((error: unknown) => console.warn("[VoiceNotes] Could not listen for foreground recovery", error));
-    }
+    });
     return () => {
       disposed = true;
       windowTarget?.removeEventListener("online", onOnline);
       windowTarget?.removeEventListener("offline", onOffline);
-      documentTarget?.removeEventListener("visibilitychange", onVisible);
-      windowTarget?.removeEventListener("focus", onFocus);
-      if (appStateHandle) void appStateHandle.remove();
+      unsubscribeForeground();
       unsubscribeWake();
       stopTranscriptRetries();
       unregister(); unmountAccount(); pipeline.cancelAll(); pendingStore.setAccount(null);

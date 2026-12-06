@@ -106,8 +106,8 @@ describe("the sign-in surface", () => {
   });
 });
 
-describe("main.tsx", () => {
-  const main = readFileSync(join(import.meta.dir, "..", "main.tsx"), "utf8");
+describe("AppRoot.tsx", () => {
+  const main = readFileSync(join(import.meta.dir, "..", "AppRoot.tsx"), "utf8");
   test("registers /about as a redirect to the product page and keeps /chat/* mounted as App", () => {
     expect(main).toContain('<Route path="/about" element={<AboutRedirect />} />');
   });
