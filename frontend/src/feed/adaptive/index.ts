@@ -15,6 +15,8 @@ export {
   type CarouselPointsSlide,
   type CarouselQuoteSlide,
   type CarouselSlide,
+  type CuratorBinding,
+  type CuratorMode,
   type CuratorRecipe,
   type DigestBlock,
   type DigestItem,
@@ -45,6 +47,7 @@ export {
   parseAdaptiveBlocks,
   parseAdaptiveImage,
   parseCardDisplay,
+  parseCuratorBinding,
   parseFeedPolicy,
 } from "./parse";
 export {
@@ -87,6 +90,14 @@ export {
   type StarterFeedPrompt,
   type WindowSummaryLine,
 } from "./compiler";
+export {
+  buildCourierCuratorPrompt,
+  buildPrivateAgentTuningPrompt,
+  DEFAULT_CURATOR_PROMPT,
+  DEFAULT_TUNING_THREAD_SUBJECT,
+  matchCourierTuningThreads,
+} from "./curatorHandoff";
+export { CuratorAssignmentCard, type CuratorAssignmentCardProps } from "./CuratorAssignmentCard";
 export { LaterTodayDrawer, type LaterTodayItem } from "./LaterTodayDrawer";
 export { SeenIndicator, type SeenIndicatorProps } from "./SeenIndicator";
 export { readUnmarkedSeen, saveUnmarkedSeen } from "./seenOverride";

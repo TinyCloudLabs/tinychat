@@ -30,6 +30,8 @@ import { FeedMap } from "./FeedMap";
 import { STREAM_COVER_PX, STREAM_HEADING_CLASS, STREAM_ROOM_CLASS, STREAM_STICKY_TOP, type StreamSection } from "./feedStream";
 import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
+import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
+import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
 import { activeTimeWindow, adaptiveFeedEnabled, evaluateAdaptiveFeed, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, readUnmarkedSeen, saveUnmarkedSeen, SeenIndicator, TuneFeedSheet, type FeedCompilerComplete, type FeedPolicyV1, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
@@ -432,6 +434,8 @@ export interface AdaptiveFeedConfig {
   promptText?: string;
   connectedSources?: readonly string[];
   complete?: FeedCompilerComplete;
+  courierPeersApi?: CourierPeersApi;
+  courierThreadsApi?: CourierThreadsApi;
   defaultSort?: FeedSortBy;
   onSavePolicy?: (policy: FeedPolicyV1, promptText: string) => Promise<void> | void;
   onClearPolicy?: () => Promise<void> | void;
@@ -2219,6 +2223,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         nowMs={clock}
         connectedSources={adaptive?.connectedSources ?? (agents.length > 0 ? ["feed-overnight"] : [])}
         complete={adaptive?.complete}
+        courierPeersApi={adaptive?.courierPeersApi}
+        courierThreadsApi={adaptive?.courierThreadsApi}
+        onDiscussWithMain={adaptive?.onDiscussWithMain}
         onApply={async (nextPolicy, nextPrompt) => {
           if (adaptive?.onSavePolicy) {
             await adaptive.onSavePolicy(nextPolicy, nextPrompt);
