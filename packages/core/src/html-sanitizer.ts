@@ -423,31 +423,44 @@ export function sanitizeImageSrc(raw: string, baseUrl?: string): string | null {
   }
 }
 
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\*|\*\//g, " ");
+}
+
 function hasUnsafeCssToken(value: string): boolean {
-  const compact = value.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, "").toLowerCase();
+  if (value.includes("<") || value.includes(">") || value.includes("\\") || value.includes("/*") || value.includes("*/")) {
+    return true;
+  }
+  const compact = stripCssComments(value).replace(/\s+/g, "").toLowerCase();
   return (
     compact.includes("url(") ||
+    compact.includes("image-set(") ||
+    compact.includes("-webkit-image-set(") ||
+    compact.includes("cross-fade(") ||
+    compact.includes("src(") ||
+    compact.includes("element(") ||
+    compact.includes("image(") ||
     compact.includes("expression(") ||
     compact.includes("javascript:") ||
     compact.includes("vbscript:") ||
     compact.includes("data:") ||
+    compact.includes("http:") ||
+    compact.includes("https:") ||
     compact.includes("@import") ||
     compact.includes("-moz-binding") ||
-    compact.includes("behavior") ||
-    value.includes("<") ||
-    value.includes(">") ||
-    value.includes("\\")
+    compact.includes("behavior")
   );
 }
 
-function stripCssComments(css: string): string {
-  let prev = css;
-  let next = prev.replace(/\/\*[\s\S]*?\*\//g, " ");
-  while (next !== prev) {
-    prev = next;
-    next = prev.replace(/\/\*[\s\S]*?\*\//g, " ");
+function isHidingDeclaration(prop: string, rawVal: string): boolean {
+  const clean = rawVal.replace(/\s*!important\s*$/i, "").trim().toLowerCase();
+  if (prop === "display" && clean === "none") return true;
+  if (prop === "visibility" && clean === "hidden") return true;
+  if (prop === "opacity") {
+    const n = Number(clean);
+    if (Number.isFinite(n) && n === 0) return true;
   }
-  return next;
+  return false;
 }
 
 function sanitizeDeclarations(block: string): string {
@@ -459,7 +472,7 @@ function sanitizeDeclarations(block: string): string {
     const rawVal = decl.slice(colon + 1).trim();
     if (!SAFE_CSS_PROPERTIES.has(prop)) continue;
     if (!rawVal || rawVal.length > 240 || hasUnsafeCssToken(rawVal)) continue;
-    if (prop === "display" && rawVal.toLowerCase() === "none") continue;
+    if (isHidingDeclaration(prop, rawVal)) continue;
     safe.push(`${prop}: ${rawVal}`);
   }
   return safe.join("; ");
@@ -501,7 +514,7 @@ function sanitizeCssStylesheet(rawCss: string): string {
     ) {
       continue;
     }
-    if (selectorRaw.includes("{") || !/^[A-Za-z0-9\s.,#:>+~[\]="'*_-]+$/.test(selectorRaw)) {
+    if (selectorRaw.includes("{") || !/^[A-Za-z0-9\s.,#:>+~*_-]+$/.test(selectorRaw)) {
       continue;
     }
     const cleanDecls = sanitizeDeclarations(body);
@@ -723,10 +736,10 @@ function tokenizeHtml(input: string): RawToken[] {
       }
     }
 
-    tokens.push({ kind: "start", name: tagName, attrs, selfClosing });
+    tokens.push({ kind: "start", name: tagName, attrs, selfClosing: VOID_ELEMENTS.has(tagName) ? selfClosing : false });
     textStart = pos;
     i = pos;
-    if (!selfClosing && RAWTEXT_ELEMENTS.has(tagName)) {
+    if (RAWTEXT_ELEMENTS.has(tagName)) {
       rawTextTag = tagName;
     }
   }
@@ -748,20 +761,38 @@ interface ElementNode {
 
 type AstNode = TextNode | ElementNode;
 
+function isSmallCssDimension(value: string): boolean {
+  const clean = value.replace(/\s*!important\s*$/i, "").trim().toLowerCase();
+  return /^(0(\.0+)?(px|rem|em|pt|%)?|1(\.0+)?px)$/.test(clean);
+}
+
 function isTrackingPixel(attrs: Map<string, string>): boolean {
-  const widthAttr = attrs.get("width")?.trim();
-  const heightAttr = attrs.get("height")?.trim();
+  const widthAttr = decodeHtmlEntities(attrs.get("width") ?? "").trim();
+  const heightAttr = decodeHtmlEntities(attrs.get("height") ?? "").trim();
   const w = widthAttr ? Number.parseInt(widthAttr, 10) : NaN;
   const h = heightAttr ? Number.parseInt(heightAttr, 10) : NaN;
   if ((Number.isFinite(w) && w <= 1) || (Number.isFinite(h) && h <= 1)) {
     // Reject 1x1 and 0px beacons; keep valid single-dimension omission unless paired <= 1x1 or explicit 0.
     if (w === 0 || h === 0 || (w <= 1 && h <= 1)) return true;
   }
-  const style = attrs.get("style")?.toLowerCase() ?? "";
-  if (
-    /display\s*:\s*none|visibility\s*:\s*hidden/.test(style) ||
-    (/(?:^|;)\s*width\s*:\s*[01]px/.test(style) && /(?:^|;)\s*height\s*:\s*[01]px/.test(style))
-  ) {
+  const style = stripCssComments(decodeHtmlEntities(attrs.get("style") ?? ""));
+  let cssWidth: string | undefined;
+  let cssHeight: string | undefined;
+  for (const decl of style.split(";")) {
+    const colon = decl.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+    if (!val) continue;
+    if (isHidingDeclaration(prop, val)) return true;
+    if (prop === "width") cssWidth = val;
+    else if (prop === "height") cssHeight = val;
+  }
+  if ((cssWidth && /^0(\.0+)?(px)?$/.test(cssWidth.replace(/\s*!important\s*$/i, "").trim())) ||
+      (cssHeight && /^0(\.0+)?(px)?$/.test(cssHeight.replace(/\s*!important\s*$/i, "").trim()))) {
+    return true;
+  }
+  if (cssWidth && cssHeight && isSmallCssDimension(cssWidth) && isSmallCssDimension(cssHeight)) {
     return true;
   }
   return false;
@@ -831,10 +862,6 @@ function filterElementAttrs(
     if (dt && dt.length <= 64 && !/[<>]/.test(dt)) out.push(["datetime", decodeHtmlEntities(dt)]);
   } else if (tag === "details") {
     if (rawAttrs.has("open")) out.push(["open", ""]);
-  } else if (tag === "source" && rawAttrs.has("src")) {
-    const safeSrc = sanitizeImageSrc(rawAttrs.get("src")!, options.baseUrl);
-    if (!safeSrc) return null;
-    out.push(["src", safeSrc]);
   }
 
   // Safe global attributes
@@ -1163,14 +1190,21 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
 }
 
 const DEFAULT_READER_CSS = `:root { color-scheme: light dark; }
+html.light { color-scheme: light; }
+html.dark { color-scheme: dark; }
 html, body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 16px; line-height: 1.6; color: #18181b; background: #ffffff; word-wrap: break-word; overflow-wrap: anywhere; }
 @media (prefers-color-scheme: dark) {
-  html, body { color: #f4f4f5; background: #141417; }
-  a { color: #93c5fd; }
-  blockquote, pre, code, th, td { border-color: #2e2e36; }
-  pre, code { background: #1f1f24; }
-  blockquote { color: #d4d4d8; }
+  html:not(.light), html:not(.light) body { color: #f4f4f5; background: #141417; }
+  html:not(.light) a { color: #93c5fd; }
+  html:not(.light) blockquote, html:not(.light) pre, html:not(.light) code, html:not(.light) th, html:not(.light) td { border-color: #2e2e36; }
+  html:not(.light) pre, html:not(.light) code { background: #1f1f24; }
+  html:not(.light) blockquote { color: #d4d4d8; }
 }
+html.dark, html.dark body { color: #f4f4f5; background: #141417; }
+html.dark a { color: #93c5fd; }
+html.dark blockquote, html.dark pre, html.dark code, html.dark th, html.dark td { border-color: #2e2e36; }
+html.dark pre, html.dark code { background: #1f1f24; }
+html.dark blockquote { color: #d4d4d8; }
 body { max-width: 720px; margin: 0 auto; padding: 24px 20px 40px; box-sizing: border-box; }
 h1, h2, h3, h4, h5, h6 { line-height: 1.3; margin: 1.4em 0 0.6em; font-weight: 600; }
 h1:first-child, p:first-child { margin-top: 0; }
@@ -1192,20 +1226,22 @@ hr { border: 0; border-top: 1px solid #e4e4e7; margin: 1.5em 0; }`;
  */
 export function buildSanitizedSrcdoc(
   input: string | SanitizeHtmlResult,
-  options: SanitizeHtmlOptions & { title?: string } = {},
+  options: SanitizeHtmlOptions & { title?: string; theme?: "light" | "dark" } = {},
 ): string {
   const sanitized = typeof input === "string" ? sanitizeHtml(input, options) : input;
   const titleText = escapeHtmlText(options.title || sanitized.title || "In-app view");
   const styles = [DEFAULT_READER_CSS, ...sanitized.styles]
     .map((block) => block.replace(/<\/style/gi, "<\\/style"))
     .join("\n");
+  const htmlClassAttr = options.theme ? ` class="${options.theme}"` : "";
 
   return [
     "<!DOCTYPE html>",
-    '<html lang="en">',
+    `<html lang="en"${htmlClassAttr}>`,
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<meta name="referrer" content="no-referrer">',
     '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src https: data:; script-src \'none\'; connect-src \'none\'; form-action \'none\'; object-src \'none\'; base-uri \'none\';">',
     `<title>${titleText}</title>`,
     `<style>${styles}</style>`,

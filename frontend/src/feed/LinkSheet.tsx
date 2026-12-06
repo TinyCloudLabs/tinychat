@@ -17,21 +17,43 @@ import {
   listenTauriChildWebviewEvents,
   openTauriChildWebview,
   resizeTauriChildWebview,
+  setTauriChildWebviewVisible,
   type InAppWebviewBounds,
 } from "@/lib/tauriInAppWebview";
 import { displayHost, isPasskeyDomain, isTauriDesktop, openExternalInTauri } from "./inAppLink";
+import { isSafeKvKey } from "./brief";
 import { safeUrl } from "./feedData";
 import { refusesFraming } from "./refusesFraming";
 
 const SLOW_FRAME_MS = 8_000;
+const MAX_INLINE_HTML_BYTES = 524_288;
+const UTF8_ENCODER = new TextEncoder();
 const buttonClass = "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 text-sm text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-surface-2 fine:min-h-10";
 const subtleButtonClass = "inline-flex min-h-9 items-center rounded-md px-2 text-meta font-medium text-foreground underline underline-offset-[3px] transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
+function currentTheme(): "light" | "dark" {
+  return typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light";
+}
+
 function OpenInBrowser({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+  if (isTauriDesktop() && !url.startsWith("https:")) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          void navigator.clipboard?.writeText(url).then(() => setCopied(true)).catch(() => {});
+        }}
+        className={buttonClass}
+      >
+        {copied ? "Copied" : "Copy link"}
+      </button>
+    );
+  }
   return <a href={url} target="_blank" rel="noopener noreferrer" onClick={(event) => {
     if (isTauriDesktop()) {
+      if (!openExternalInTauri(url)) return;
       event.preventDefault();
-      openExternalInTauri(url);
     }
   }} className={buttonClass}>
     Open in browser<ArrowUpRightIcon aria-hidden className="size-4" />
@@ -81,29 +103,52 @@ export function LinkSheet({
   const [navigatedUrl, setNavigatedUrl] = useState<string | null>(null);
   const activeUrl = navigatedUrl ?? url;
   const host = activeUrl ? displayHost(activeUrl) : title || "Document";
-  const headerTitle = title || host;
   const headerSubtitle = activeUrl || "In-app view";
   const tauri = isTauriDesktop();
-  const useTauriChildWebview = Boolean(!isHtmlMode && activeUrl && tauri && !isPasskeyDomain(activeUrl));
+  const useTauriChildWebview = Boolean(
+    !isHtmlMode && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
+  );
 
   // Part 1: load KV HTML content when htmlKey is supplied instead of inline html.
-  const [kvHtmlState, setKvHtmlState] = useState<{ key: string; html?: string; failed?: boolean }>();
+  const [kvHtmlState, setKvHtmlState] = useState<{
+    key: string;
+    nonce: number;
+    html?: string;
+    failed?: boolean;
+    tooLarge?: boolean;
+  }>();
+  const [kvRetryNonce, setKvRetryNonce] = useState(0);
   useEffect(() => {
-    if (!open || html !== undefined || !htmlKey || !readBody) return;
+    if (!open || html !== undefined || !htmlKey || !readBody || !isSafeKvKey(htmlKey.trim())) return;
     const stop = new AbortController();
-    readBody(htmlKey, stop.signal)
+    readBody(htmlKey.trim(), stop.signal)
       .then((text) => {
-        if (!stop.signal.aborted) setKvHtmlState({ key: htmlKey, html: text });
+        if (!stop.signal.aborted) {
+          const tooLarge = UTF8_ENCODER.encode(text).length > MAX_INLINE_HTML_BYTES;
+          setKvHtmlState({
+            key: htmlKey,
+            nonce: kvRetryNonce,
+            ...(tooLarge ? { tooLarge: true } : { html: text }),
+          });
+        }
       })
-      .catch(() => {
-        if (!stop.signal.aborted) setKvHtmlState({ key: htmlKey, failed: true });
+      .catch((err: unknown) => {
+        if (!stop.signal.aborted) {
+          const tooLarge = err instanceof Error && err.name === "FeedBodyTooLargeError";
+          setKvHtmlState({ key: htmlKey, nonce: kvRetryNonce, ...(tooLarge ? { tooLarge: true } : { failed: true }) });
+        }
       });
     return () => stop.abort();
-  }, [open, html, htmlKey, readBody]);
+  }, [open, html, htmlKey, readBody, kvRetryNonce]);
 
-  const rawHtml = html !== undefined ? html : htmlKey && kvHtmlState?.key === htmlKey ? kvHtmlState.html : undefined;
-  const boundedHtml = rawHtml !== undefined && rawHtml.length <= 524_288 ? rawHtml : undefined;
+  const currentKvState =
+    htmlKey && kvHtmlState?.key === htmlKey && kvHtmlState.nonce === kvRetryNonce ? kvHtmlState : undefined;
+  const rawHtml = html !== undefined ? html : currentKvState?.html;
+  const inlineTooLarge = html !== undefined && UTF8_ENCODER.encode(html).length > MAX_INLINE_HTML_BYTES;
+  const htmlTooLarge = inlineTooLarge || Boolean(currentKvState?.tooLarge);
+  const boundedHtml = rawHtml !== undefined && !htmlTooLarge ? rawHtml : undefined;
   const sanitizedBaseUrl = baseUrl && safeUrl(baseUrl) ? baseUrl : url ?? undefined;
+  const theme = currentTheme();
   const sanitizedHtmlDoc = useMemo(
     () =>
       isHtmlMode && boundedHtml !== undefined
@@ -111,19 +156,53 @@ export function LinkSheet({
             allowStyleTags: true,
             allowInlineStyle: true,
             baseUrl: sanitizedBaseUrl,
-            title: headerTitle,
+            title: title || host,
+            theme,
           })
         : undefined,
-    [isHtmlMode, boundedHtml, sanitizedBaseUrl, headerTitle],
+    [isHtmlMode, boundedHtml, sanitizedBaseUrl, title, host, theme],
   );
 
-  // Part 2: Tauri native child WebView lifecycle + ResizeObserver synchronization.
+  // Part 2: Tauri native child WebView lifecycle + ResizeObserver & visibility synchronization.
   const childContainerRef = useRef<HTMLDivElement>(null);
   const [childReadyUrl, setChildReadyUrl] = useState<string>();
   const [childFailedUrl, setChildFailedUrl] = useState<string>();
+  const [childRetryNonce, setChildRetryNonce] = useState(0);
+  const [externalHandoffNotice, setExternalHandoffNotice] = useState(false);
+
+  // Part 3: Web iframe & authenticated reader preview fallback for frame-blocked domains.
+  const blocked = Boolean(!isHtmlMode && url && refusesFraming(url));
+  const [readerOverrideUrl, setReaderOverrideUrl] = useState<string>();
+  const [readerRetryNonce, setReaderRetryNonce] = useState(0);
+  const [loaded, setLoaded] = useState<string>();
+  const [slow, setSlow] = useState<string>();
+
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    const opening = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!opening) return;
+    setNavigatedUrl(null);
+    setChildReadyUrl(undefined);
+    setChildFailedUrl(undefined);
+    setChildRetryNonce(0);
+    setExternalHandoffNotice(false);
+    setReaderOverrideUrl(undefined);
+    setReaderRetryNonce((n) => n + 1);
+    setKvRetryNonce((n) => n + 1);
+    setLoaded(undefined);
+    setSlow(undefined);
+    setKvHtmlState((s) => (s?.failed || s?.tooLarge ? undefined : s));
+  }, [open]);
 
   useEffect(() => {
     setNavigatedUrl(null);
+    setChildReadyUrl(undefined);
+    setChildFailedUrl(undefined);
+    setExternalHandoffNotice(false);
+    setReaderOverrideUrl(undefined);
+    setLoaded(undefined);
+    setSlow(undefined);
   }, [url]);
 
   useEffect(() => {
@@ -134,8 +213,10 @@ export function LinkSheet({
 
     let cancelled = false;
     let opened = false;
+    let visible = true;
+    let lastBounds: InAppWebviewBounds | undefined;
     let unlisten: (() => void) | undefined;
-    let rafId: number | undefined;
+    let settleRafId: number | undefined;
     let observer: ResizeObserver | undefined;
 
     listenTauriChildWebviewEvents({
@@ -143,7 +224,7 @@ export function LinkSheet({
         if (!cancelled) setNavigatedUrl(nextUrl);
       },
       onOpenedExternal: () => {
-        // Navigation to a passkey domain handed off to the system browser.
+        if (!cancelled) setExternalHandoffNotice(true);
       },
     }).then((fn) => {
       if (cancelled) fn();
@@ -153,9 +234,17 @@ export function LinkSheet({
     const syncChildBounds = () => {
       if (cancelled) return;
       const bounds = validContainerBounds(childContainerRef.current);
-      if (!bounds) return;
+      if (document.hidden || !bounds) {
+        if (opened && visible) {
+          visible = false;
+          void setTauriChildWebviewVisible(false);
+        }
+        return;
+      }
       if (!opened) {
         opened = true;
+        visible = true;
+        lastBounds = bounds;
         openTauriChildWebview(url, bounds)
           .then((ok) => {
             if (!cancelled && ok) setChildReadyUrl(url);
@@ -164,14 +253,35 @@ export function LinkSheet({
           .catch(() => {
             if (!cancelled) setChildFailedUrl(url);
           });
-      } else {
+        return;
+      }
+      if (!visible) {
+        visible = true;
+        void setTauriChildWebviewVisible(true);
+      }
+      if (
+        !lastBounds ||
+        lastBounds.x !== bounds.x ||
+        lastBounds.y !== bounds.y ||
+        lastBounds.width !== bounds.width ||
+        lastBounds.height !== bounds.height
+      ) {
+        lastBounds = bounds;
         void resizeTauriChildWebview(bounds);
       }
     };
 
     syncChildBounds();
-    if (!opened && typeof window.requestAnimationFrame === "function") {
-      rafId = window.requestAnimationFrame(syncChildBounds);
+    let remainingSettleFrames = 6;
+    const settleLoop = () => {
+      if (cancelled) return;
+      syncChildBounds();
+      if (--remainingSettleFrames > 0 && typeof window.requestAnimationFrame === "function") {
+        settleRafId = window.requestAnimationFrame(settleLoop);
+      }
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      settleRafId = window.requestAnimationFrame(settleLoop);
     }
 
     if (typeof ResizeObserver !== "undefined" && childContainerRef.current) {
@@ -179,23 +289,21 @@ export function LinkSheet({
       observer.observe(childContainerRef.current);
     }
     window.addEventListener("resize", syncChildBounds);
+    document.addEventListener("visibilitychange", syncChildBounds);
 
     return () => {
       cancelled = true;
-      if (rafId !== undefined && typeof window.cancelAnimationFrame === "function") {
-        window.cancelAnimationFrame(rafId);
+      if (settleRafId !== undefined && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(settleRafId);
       }
       observer?.disconnect();
       window.removeEventListener("resize", syncChildBounds);
+      document.removeEventListener("visibilitychange", syncChildBounds);
       unlisten?.();
       void closeTauriChildWebview();
     };
-  }, [open, useTauriChildWebview, url, childFailedUrl]);
+  }, [open, useTauriChildWebview, url, childFailedUrl, childRetryNonce]);
 
-  // Part 3: Web iframe & authenticated reader preview fallback for frame-blocked domains.
-  const blocked = Boolean(!isHtmlMode && url && refusesFraming(url));
-  const [readerOverrideUrl, setReaderOverrideUrl] = useState<string>();
-  const [readerRetryNonce, setReaderRetryNonce] = useState(0);
   const canFetchPreview = Boolean(backendUrl && sessionStore);
   const wantsReader = Boolean(
     !isHtmlMode &&
@@ -231,6 +339,7 @@ export function LinkSheet({
 
   const currentPreview =
     previewState?.url === url && previewState.nonce === readerRetryNonce ? previewState : undefined;
+  const headerTitle = title || currentPreview?.result?.title || host;
   const readerSrcdoc = useMemo(
     () =>
       currentPreview?.result
@@ -238,14 +347,13 @@ export function LinkSheet({
             allowStyleTags: false,
             allowInlineStyle: false,
             title: currentPreview.result.title || host,
+            theme,
           })
         : undefined,
-    [currentPreview?.result, host],
+    [currentPreview?.result, host, theme],
   );
 
   // Web direct-iframe slow-load hint.
-  const [loaded, setLoaded] = useState<string>();
-  const [slow, setSlow] = useState<string>();
   const directIframeActive = Boolean(
     !isHtmlMode && !useTauriChildWebview && url && !blocked && !wantsReader,
   );
@@ -260,7 +368,7 @@ export function LinkSheet({
   const renderBody = () => {
     // 1. Inline / TinyCloud sanitized HTML view (srcDoc)
     if (isHtmlMode) {
-      if (html === undefined && htmlKey && kvHtmlState?.key !== htmlKey) {
+      if (html === undefined && htmlKey && readBody && isSafeKvKey(htmlKey.trim()) && !currentKvState) {
         return (
           <div role="status" className="flex min-h-0 flex-1 items-center justify-center p-6 text-callout text-muted-foreground">
             Loading document…
@@ -270,13 +378,22 @@ export function LinkSheet({
       if (!sanitizedHtmlDoc) {
         return (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-            <p className="text-callout font-medium">This document isn’t available right now.</p>
-            {url && <OpenInBrowser url={url} />}
+            <p className="text-callout font-medium">
+              {htmlTooLarge ? "This document is too large to preview here." : "This document isn’t available right now."}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {html === undefined && htmlKey && readBody && isSafeKvKey(htmlKey.trim()) && !htmlTooLarge && (
+                <button type="button" onClick={() => setKvRetryNonce((n) => n + 1)} className={buttonClass}>
+                  Try again
+                </button>
+              )}
+              {url && <OpenInBrowser url={url} />}
+            </div>
           </div>
         );
       }
       return (
-        <div data-vaul-no-drag="" className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-white">
+        <div data-vaul-no-drag="" className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-card">
           <iframe
             key={htmlKey ?? title ?? "inline-html"}
             srcDoc={sanitizedHtmlDoc}
@@ -298,7 +415,19 @@ export function LinkSheet({
         return (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
             <p className="text-callout font-medium">{host} couldn’t open inside the app.</p>
-            <OpenInBrowser url={activeUrl ?? url} />
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setChildFailedUrl(undefined);
+                  setChildRetryNonce((n) => n + 1);
+                }}
+                className={buttonClass}
+              >
+                Try again
+              </button>
+              <OpenInBrowser url={activeUrl ?? url} />
+            </div>
           </div>
         );
       }
@@ -308,7 +437,7 @@ export function LinkSheet({
             ref={childContainerRef}
             data-vaul-no-drag=""
             data-tauri-child-webview=""
-            className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-white"
+            className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-card"
           >
             {childReadyUrl !== url && (
               <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-card px-6 text-center text-callout text-muted-foreground">
@@ -316,7 +445,10 @@ export function LinkSheet({
               </div>
             )}
           </div>
-          <p className="shrink-0 px-4 pb-2 text-meta text-muted-foreground">Browsing in private desktop view · Isolated from your TinyCloud session.</p>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-2 text-meta text-muted-foreground">
+            <p>Private view · Separate from your TinyCloud sign-in.</p>
+            {externalHandoffNotice && <p role="status">Opened in your browser.</p>}
+          </div>
         </>
       );
     }
@@ -333,8 +465,22 @@ export function LinkSheet({
       if (currentPreview.error || !readerSrcdoc || !currentPreview.result) {
         return (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-            <p className="text-callout font-medium">{host} only opens in a browser.</p>
+            <p className="text-callout font-medium">
+              {blocked ? `${host} only opens in a browser.` : `Couldn’t load a reader preview for ${host}.`}
+            </p>
+            {currentPreview.error && (
+              <p className="max-w-md text-meta text-muted-foreground">{currentPreview.error}</p>
+            )}
             <div className="flex flex-wrap items-center justify-center gap-2">
+              {!blocked && (
+                <button
+                  type="button"
+                  onClick={() => setReaderOverrideUrl(undefined)}
+                  className={buttonClass}
+                >
+                  Try live view
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setReaderRetryNonce((n) => n + 1)}
@@ -350,7 +496,7 @@ export function LinkSheet({
       const { partial } = currentPreview.result;
       return (
         <>
-          <div data-vaul-no-drag="" className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-white">
+          <div data-vaul-no-drag="" className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-card">
             <iframe
               key={`preview:${currentPreview.result.url}`}
               srcDoc={readerSrcdoc}
@@ -362,7 +508,7 @@ export function LinkSheet({
             />
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-2 text-meta text-muted-foreground">
-            <p>{partial ? "Summary preview · Open in browser for the full page." : "Reader preview · Stripped for safe viewing."}</p>
+            <p>{partial ? "Summary preview · Open in browser for the full page." : "Reader preview · Simplified for in-app reading."}</p>
             {!blocked && (
               <button type="button" onClick={() => setReaderOverrideUrl(undefined)} className={subtleButtonClass}>
                 Try live view
@@ -386,7 +532,7 @@ export function LinkSheet({
     // 5. Web direct iframe for frameable external URLs
     return (
       <>
-        <div data-vaul-no-drag="" className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-white">
+        <div data-vaul-no-drag="" className="relative m-2 min-h-0 flex-1 overflow-hidden rounded-lg border border-border bg-card">
           <iframe
             key={url}
             src={url}
@@ -413,23 +559,25 @@ export function LinkSheet({
             </div>
           )}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-2 text-meta text-muted-foreground">
-          <p>Page not showing? Some sites only open in a browser.</p>
-          {canFetchPreview && (
-            <button type="button" onClick={() => setReaderOverrideUrl(url)} className={subtleButtonClass}>
-              Try reader preview
-            </button>
-          )}
-        </div>
+        {loaded === url && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-2 text-meta text-muted-foreground">
+            <p>Page not showing? Some sites only open in a browser.</p>
+            {canFetchPreview && (
+              <button type="button" onClick={() => setReaderOverrideUrl(url)} className={subtleButtonClass}>
+                Try reader preview
+              </button>
+            )}
+          </div>
+        )}
       </>
     );
   };
 
-  return <BottomSheet open={open} onOpenChange={onOpenChange} height="full" bare title={headerTitle}
+  return <BottomSheet open={open} onOpenChange={onOpenChange} draggable={!useTauriChildWebview} height="full" bare title={headerTitle}
     onOpenAutoFocus={(event) => { event.preventDefault(); closeRef.current?.focus({ preventScroll: true }); }}
     onCloseAutoFocus={(event) => { if (opener?.isConnected) { event.preventDefault(); opener.focus({ preventScroll: true }); } }}
     overlayClassName="z-[60]"
-    className="z-[60] sm:mx-auto sm:w-[calc(100%-2rem)] sm:max-w-4xl" contentProps={{ "data-link-sheet": "" }}>
+    className={`z-[60] sm:mx-auto sm:w-[calc(100%-2rem)] sm:max-w-4xl${useTauriChildWebview ? " !animate-none !transition-none" : ""}`} contentProps={{ "data-link-sheet": "" }}>
     <div className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pl-4 pr-2">
       <div className="min-w-0 flex-1">
         <p aria-hidden className="truncate font-display text-headline">{headerTitle}</p>

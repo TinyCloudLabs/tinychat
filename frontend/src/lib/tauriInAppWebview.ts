@@ -18,43 +18,59 @@ function getTauriInternals(): TauriInternals | null {
   return (window as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__ ?? null;
 }
 
-export async function openTauriChildWebview(
+let lifecycleQueue: Promise<unknown> = Promise.resolve();
+
+function serializeLifecycle<T>(op: () => Promise<T>): Promise<T> {
+  const next = lifecycleQueue.then(op, op);
+  lifecycleQueue = next.catch(() => {});
+  return next;
+}
+
+export function openTauriChildWebview(
   url: string,
   bounds: InAppWebviewBounds,
 ): Promise<boolean> {
-  const internals = getTauriInternals();
-  if (typeof internals?.invoke !== "function") return false;
-  await internals.invoke("in_app_webview_open", {
-    url,
-    x: bounds.x,
-    y: bounds.y,
-    width: bounds.width,
-    height: bounds.height,
-  });
-  return true;
-}
-
-export async function resizeTauriChildWebview(bounds: InAppWebviewBounds): Promise<void> {
-  const internals = getTauriInternals();
-  if (typeof internals?.invoke !== "function") return;
-  await internals.invoke("in_app_webview_resize", {
-    x: bounds.x,
-    y: bounds.y,
-    width: bounds.width,
-    height: bounds.height,
+  return serializeLifecycle(async () => {
+    const internals = getTauriInternals();
+    if (typeof internals?.invoke !== "function") return false;
+    await internals.invoke("in_app_webview_open", {
+      url,
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+    });
+    return true;
   });
 }
 
-export async function setTauriChildWebviewVisible(visible: boolean): Promise<void> {
-  const internals = getTauriInternals();
-  if (typeof internals?.invoke !== "function") return;
-  await internals.invoke("in_app_webview_set_visible", { visible });
+export function resizeTauriChildWebview(bounds: InAppWebviewBounds): Promise<void> {
+  return serializeLifecycle(async () => {
+    const internals = getTauriInternals();
+    if (typeof internals?.invoke !== "function") return;
+    await internals.invoke("in_app_webview_resize", {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+    });
+  });
 }
 
-export async function closeTauriChildWebview(): Promise<void> {
-  const internals = getTauriInternals();
-  if (typeof internals?.invoke !== "function") return;
-  await Promise.resolve(internals.invoke("in_app_webview_close", {})).catch(() => {});
+export function setTauriChildWebviewVisible(visible: boolean): Promise<void> {
+  return serializeLifecycle(async () => {
+    const internals = getTauriInternals();
+    if (typeof internals?.invoke !== "function") return;
+    await internals.invoke("in_app_webview_set_visible", { visible });
+  });
+}
+
+export function closeTauriChildWebview(): Promise<void> {
+  return serializeLifecycle(async () => {
+    const internals = getTauriInternals();
+    if (typeof internals?.invoke !== "function") return;
+    await Promise.resolve(internals.invoke("in_app_webview_close", {})).catch(() => {});
+  });
 }
 
 export async function listenTauriChildWebviewEvents(handlers: {

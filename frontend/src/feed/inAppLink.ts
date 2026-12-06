@@ -18,37 +18,30 @@ export function isTauriDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+function parseHttpUrl(raw: string): URL | undefined {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || u.protocol === "http:" ? u : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Opens an external https: address in the system browser when running in the Tauri desktop app.
  * Restricted strictly to https: to match the desktop capability opener scope (`https://*`).
  */
 export function openExternalInTauri(url: string): boolean {
-  if (!isTauriDesktop()) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol !== "https:") return false;
-  const internals = (window as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
-  if (typeof internals?.invoke === "function") {
-    Promise.resolve(internals.invoke("plugin:opener|open_url", { url })).catch(() => {});
-  }
+  if (!isTauriDesktop() || parseHttpUrl(url)?.protocol !== "https:") return false;
+  const invoke = (window as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__?.invoke;
+  if (typeof invoke === "function") Promise.resolve(invoke("plugin:opener|open_url", { url })).catch(() => {});
   return true;
 }
 
 /** The address a link opens inside the app: an absolute http(s) address on another origin, else undefined. */
 export function inAppTarget(href: string, here: string = window.location.href): string | undefined {
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return undefined;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-  // This app's own pages run the app; a frame or a second browser would run it without the owner's session.
-  if (url.origin === new URL(here).origin) return undefined;
+  const url = parseHttpUrl(href);
+  if (!url || url.origin === new URL(here).origin) return undefined;
   return url.href;
 }
 
@@ -114,7 +107,7 @@ function subscribe(listener: () => void) {
 /** Opens raw or TinyCloud-stored HTML directly in LinkSheet without hitting an external host. */
 export function openHtmlInApp(next: Omit<LinkSheetState, "open" | "url"> & { url?: string }): boolean {
   if (hosts === 0 || (!next.html?.trim() && (!next.htmlKey?.trim() || !next.readBody))) return false;
-  publish({ ...next, url: next.url ?? null, open: true });
+  publish({ ...next, url: next.url ? (parseHttpUrl(next.url)?.href ?? null) : null, open: true });
   return true;
 }
 

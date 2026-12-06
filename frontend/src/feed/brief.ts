@@ -45,6 +45,13 @@ function trimmed(value: unknown, max: number): string | undefined {
   return s || undefined;
 }
 
+/** Reject URL schemes, leading slashes, path traversal, backslashes, or control/whitespace in KV keys. */
+export const isSafeKvKey = (key: string): boolean =>
+  key.length > 0 &&
+  key.length <= MAX_BRIEF_HTML_KEY &&
+  !/^\/|\.\.|\\|:/.test(key) &&
+  ![...key].some((ch) => ch <= " ");
+
 /** A card payload's brief, if it carries a well-formed one (`payload.brief`). Markdown wins when both are given. */
 export function briefOf(payload: Record<string, unknown> | undefined): Brief | undefined {
   const value = payload?.brief;
@@ -57,7 +64,7 @@ export function briefOf(payload: Record<string, unknown> | undefined): Brief | u
   const h = trimmed(html, MAX_BRIEF_HTML);
   if (h) return { title: t, html: typeof html === "string" ? html : h };
   const hk = trimmed(htmlKey, MAX_BRIEF_HTML_KEY);
-  if (hk) return { title: t, htmlKey: hk };
+  if (hk && isSafeKvKey(hk)) return { title: t, htmlKey: hk };
   if (typeof url === "string" && briefPage(url)) return { title: t, url };
   return undefined;
 }

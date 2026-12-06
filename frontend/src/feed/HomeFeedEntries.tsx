@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import type { FeedResponse, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
@@ -15,7 +15,7 @@ import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
-import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { AnsweredPanel, AnswerFailedLine, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { AnswerOptions, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
@@ -46,8 +46,8 @@ import { SendPills, type PillItem } from "./SendPills";
 import { HeldDrafts } from "./heldDrafts";
 import { BriefButton, LazyBriefSheet } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
-import { openHtmlInApp } from "./inAppLink";
-import { briefOf } from "./brief";
+import { openHtmlInApp, plainClick } from "./inAppLink";
+import { briefOf, isSafeKvKey } from "./brief";
 import { shortTime } from "./ShortTime";
 import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAnnounce } from "./updatesStrings";
 import { PostPreview } from "./PostPreview";
@@ -172,7 +172,7 @@ function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
     ...(courierMessage(entry.source, payload) ? { courier: courierMessage(entry.source, payload)! } : {}),
   };
 }
-const reportLinkClass = "inline-flex min-h-11 max-w-full items-center break-all text-left text-sm underline underline-offset-[3px]";
+const reportLinkClass = `inline-flex min-h-11 max-w-full items-center rounded-sm break-all text-left text-sm underline underline-offset-[3px] ${focusRing}`;
 function ReportLink({ entry, readBody }: { entry: HomeFeedEntry; readBody?: (key: string, signal: AbortSignal) => Promise<string> }) {
   const report = entry.state.card.payload?.report;
   if (!report || typeof report !== "object") return null;
@@ -180,26 +180,16 @@ function ReportLink({ entry, readBody }: { entry: HomeFeedEntry; readBody?: (key
   const textLabel = typeof label === "string" && label.trim() ? label : "Full report";
   const safeHref = safeUrl(url) && clean(url) ? url : undefined;
   const hasHtml = typeof html === "string" && html.trim().length > 0;
-  if (hasHtml || (typeof kvKey === "string" && kvKey.trim() && readBody)) {
-    return (
-      <button
-        type="button"
-        onClick={(e) => {
-          openHtmlInApp({
-            title: textLabel,
-            ...(hasHtml ? { html } : { htmlKey: String(kvKey), readBody }),
-            url: safeHref,
-            baseUrl: typeof baseUrl === "string" ? baseUrl : safeHref,
-            opener: e.currentTarget,
-          });
-        }}
-        className={reportLinkClass}
-      >
-        {textLabel}
-      </button>
-    );
-  }
-  return safeHref ? <FeedLink href={safeHref} className={reportLinkClass}>{textLabel}</FeedLink> : null;
+  const kv = !hasHtml && typeof kvKey === "string" && readBody && isSafeKvKey(kvKey.trim()) ? kvKey.trim() : undefined;
+  if (!hasHtml && !kv) return safeHref ? <FeedLink href={safeHref} className={reportLinkClass}>{textLabel}</FeedLink> : null;
+  const onClick = (e: ReactMouseEvent<HTMLElement>) => {
+    if (safeHref && !plainClick(e)) return;
+    e.preventDefault();
+    openHtmlInApp({ title: textLabel, ...(hasHtml ? { html } : { htmlKey: kv, readBody }), url: safeHref, baseUrl: typeof baseUrl === "string" ? baseUrl : safeHref, opener: e.currentTarget });
+  };
+  return safeHref
+    ? <a href={safeHref} target="_blank" rel="noopener noreferrer" onClick={onClick} className={reportLinkClass}>{textLabel}</a>
+    : <button type="button" onClick={onClick} className={reportLinkClass}>{textLabel}</button>;
 }
 
 /** The saved answer in words: the option label, never its id; "got it" only once the agent acknowledged. */
