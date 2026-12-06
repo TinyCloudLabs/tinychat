@@ -36,6 +36,7 @@ import { backendStandingMetadataStore } from "./trustbot-reads/standing-store.js
 import { isStandingArea } from "./trustbot-reads/standing-types.js";
 import { RetainedReadAudit } from "./trustbot-reads/audit.js";
 import { startTrustBotReads, trustbotReadsFromEnv } from "./trustbot-reads/setup.js";
+import { startEraseTrustbotStores } from "./services/erase-trustbot-stores.js";
 import { botAdmissionSecret, mountBotAdmissionRoute } from "./routes/bot-admission.js";
 import { capModeFromEnv, planFor } from "./bot-caps.js";
 import { BotsRegistry, turnListHook, turnNameHook } from "./bots-registry.js";
@@ -1209,7 +1210,7 @@ async function main() {
   // and no erase service exists to start. Mounted behind its own session check ON PURPOSE: the retry after a first attempt uses the same
   // session, which the tombstone it wrote refuses everywhere else, so it passes while the erase is unfinished and not after. It is
   // authenticated, CSRF-checked and rate-limited, and it acts on the session's address only.
-  let erasureTrustbotReads: typeof trustbotReads;
+  let erasureTrustbotStores: Awaited<ReturnType<typeof startEraseTrustbotStores>>;
   const eraseService = !accountEraseOn ? null : createAccountEraseService({
     node,
     lane: transcriberStorageLane,
@@ -1251,8 +1252,8 @@ async function main() {
     // stores for itself (once they start). Only where the enclave key socket exists, as for TrustBot's own reads; a process
     // without it has no such stores. Where it exists and the start fails, the erase stays pending and retries.
     loadTrustbotGrants: trustbotReads || localValidation || !existsSync("/var/run/dstack.sock") ? undefined : async () => {
-      erasureTrustbotReads ??= await startTrustBotReads({ backendNode: node, backendDid: did, host: TINYCLOUD_HOST, otherDelegateDids: [process.env.MCP_CHAT_SERVICE_DID] });
-      return erasureTrustbotReads ? [erasureTrustbotReads, erasureTrustbotReads.telegram] : undefined;
+      erasureTrustbotStores ??= await startEraseTrustbotStores(startTrustBotReads, { backendNode: node, backendDid: did, host: TINYCLOUD_HOST }, process.env);
+      return erasureTrustbotStores;
     },
   });
   if (eraseService) {
