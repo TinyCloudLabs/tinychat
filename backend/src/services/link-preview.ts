@@ -500,6 +500,10 @@ export async function fetchLinkPreview(
         throw new LinkPreviewError(415, "unsupported_content_type", "Link does not serve an HTML document.");
       }
 
+      // The pinned transport already caps reads; re-check here so no transport can feed the sanitizer more than the cap.
+      if (response.body.byteLength > MAX_HTML_INPUT_BYTES) {
+        throw new LinkPreviewError(413, "payload_too_large", "Page exceeds preview size limit.");
+      }
       const rawHtml = decodeHtmlBody(response.body, contentType);
       const preview = extractReadablePreview(rawHtml, currentUrl.toString());
       return {

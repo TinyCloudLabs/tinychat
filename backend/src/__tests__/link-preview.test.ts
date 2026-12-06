@@ -232,6 +232,34 @@ describe("fetchLinkPreview SSRF, redirects, pinning, and sanitization", () => {
     expect(MAX_HTML_INPUT_BYTES).toBe(1_048_576);
   });
 
+  test("rejects an oversized body from any transport and sanitizes adversarial markup quickly", async () => {
+    const tooBig: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({
+        statusCode: 200,
+        headers: { "content-type": "text/html" },
+        body: Buffer.alloc(MAX_HTML_INPUT_BYTES + 1, "a"),
+      }),
+    };
+    await expect(fetchLinkPreview("https://example.com/big", tooBig)).rejects.toMatchObject({
+      statusCode: 413,
+      code: "payload_too_large",
+    });
+
+    const adversarial = "<svg>".repeat(MAX_HTML_INPUT_BYTES / 10) + "</b>".repeat(Math.floor(MAX_HTML_INPUT_BYTES / 8));
+    const hostile: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({
+        statusCode: 200,
+        headers: { "content-type": "text/html" },
+        body: Buffer.from(adversarial.slice(0, MAX_HTML_INPUT_BYTES)),
+      }),
+    };
+    const start = performance.now();
+    await fetchLinkPreview("https://example.com/hostile", hostile);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   test("blocks SIIT ::ffff:0:0:0/96, NAT64 local-use 64:ff9b:1::/48, 3fff::/20, 5f00::/16 and aborts slow DNS lookups", async () => {
     for (const addr of ["::ffff:0:127.0.0.1", "64:ff9b:1::8.8.8.8", "3fff::1", "5f00::1"]) {
       expect(isPrivateOrReservedIp(addr)).toBe(true);
