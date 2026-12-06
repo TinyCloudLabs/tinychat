@@ -37,6 +37,7 @@ describe("TinyChat backend sign-in manifest", () => {
       "credentials/",
       "delegations/",
       "erased/",
+      "erasure/feed/",
       "erasure/pending/",
       "erasure/receipts/",
       "transcriber/",
