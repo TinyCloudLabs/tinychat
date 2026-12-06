@@ -584,7 +584,7 @@ describe("config", () => {
   });
 
   test("local validation refuses to run with either AssemblyAI server secret set", () => {
-    const local = { TINYCHAT_LOCAL_VALIDATION: "true", NODE_ENV: "development", FRONTEND_URL: "http://localhost:5173", ELIZA_SERVICE_URL: "http://localhost:9" };
+    const local = { TINYCHAT_LOCAL_VALIDATION: "true", NODE_ENV: "development", FRONTEND_URL: "http://localhost:5173" };
     expect(localValidationFromEnv(local)).toBe(true);
     expect(() => localValidationFromEnv({ ...local, ASSEMBLYAI_API_KEY: API_KEY })).toThrow("ASSEMBLYAI_API_KEY unset");
     expect(() => localValidationFromEnv({ ...local, ASSEMBLYAI_HOSTED_HANDLE_KEY: HANDLE_KEY })).toThrow("ASSEMBLYAI_HOSTED_HANDLE_KEY unset");

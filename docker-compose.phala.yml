@@ -17,15 +17,6 @@ services:
       REDPILL_API_KEY: ${REDPILL_API_KEY:-}
       REDPILL_BASE_URL: ${REDPILL_BASE_URL:-https://tee.redpill.ai/v1}
       REDPILL_DEFAULT_MODEL: ${REDPILL_DEFAULT_MODEL:-z-ai/glm-5.2}
-      # Per-user delegated agent tools (Milestone E). All three must be set for
-      # the agent/tool-calling path to turn on; unset = agent path stays off and
-      # only plain chat is served (see backend/src/index.ts).
-      AGENT_DID: ${AGENT_DID:-}
-      ELIZA_SERVICE_URL: ${ELIZA_SERVICE_URL:-}
-      ELIZA_SERVICE_SECRET: ${ELIZA_SERVICE_SECRET:-}
-      # Task routing defaults off; enabled with an empty list admits all accounts.
-      ELIZA_TASKS_ENABLED: ${ELIZA_TASKS_ENABLED:-false}
-      ELIZA_TASKS_TEST_ACCOUNTS: ${ELIZA_TASKS_TEST_ACCOUNTS:-}
       # MCP chat (read-only meeting tools and web_search through the hosted TinyCloud MCP); off unless enabled and the account is listed.
       MCP_CHAT_ENABLED: ${MCP_CHAT_ENABLED:-false}
       MCP_CHAT_TEST_ACCOUNTS: ${MCP_CHAT_TEST_ACCOUNTS:-}

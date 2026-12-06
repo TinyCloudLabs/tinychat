@@ -16,6 +16,25 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.23.18-beta.6
+
+### Patch Changes
+
+- 44adf7e: Harden Android data-at-rest (TC-4554): exclude `app_webview/`, `files/voice-notes/`, and `files/models/` from Android backup and device-transfer rules, and move the Android backend session bearer token into Android Keystore (`noBackupFilesDir`) with one-time verified migration from `localStorage`.
+- 3be86f5: Decouple TinyChat backend, frontend, and Phala deployment workflows from `eliza-service`. Classic chat tool dispatch, meeting retrieval, and `/api/agent/session` now run strictly through the hosted MCP integration (and in-process Tavily `web_search`) without proxying to or requiring `eliza-service`, and the frontend stops polling `GET /api/agent/session` on non-classic-chat screens or after receiving `404`.
+
+## 0.23.18-beta.5
+
+### Patch Changes
+
+- 86340ff: Keep Feed ready between visits, show Recording and Library rows before loading transcript previews and imported meetings, open long transcripts in chunks, and prepare TrustBot history access before the first conversation read.
+
+## 0.23.18-beta.4
+
+### Patch Changes
+
+- bdce7c7: Paint Home before the Mac and web recorder finish starting, and keep only the recorder controls off until interrupted recordings are recovered. Show the Library's saved copy when the first read fails. Add deadlines to session renewal, Feed reads and bots calls so a hanging network ends in "can't reach" instead of loading forever. Send queued Feed answers when the connection comes back. Share repeated capability, billing and registry-status requests, and make the Feed list faster to render at scale.
+
 ## 0.23.18-beta.3
 
 ### Patch Changes

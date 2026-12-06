@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -127,14 +127,33 @@ test("timestamp controls keep a 44 px coarse-pointer target", () => {
   expect(html).toContain("[@media(pointer:fine)]:min-h-0");
 });
 
-test("a single speaker has no repeated label; an hour of segments keeps its final timestamp", () => {
-  const hour = Array.from({ length: 121 }, (_, index) => ({
-    index, speaker_name: "You", text: `Sentence ${index}.`, start_time: index * 30, end_time: index * 30 + 2,
-  }));
-  const html = renderToStaticMarkup(<TimestampedTranscript sentences={hour} hasAudio />);
-  expect(html).toContain('aria-label="Play from 1:00:00"');
-  expect(html).not.toContain('>You</p>');
-  expect((html.match(/data-testid="transcript-segment"/g) ?? [])).toHaveLength(121);
+test("the first frame mounts one chunk, and an hour of segments keeps its final timestamp and selection", async () => {
+  cleanup = installDom();
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const frames: FrameRequestCallback[] = [];
+  const animation = spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
+  try {
+    const hour = Array.from({ length: 121 }, (_, index) => ({
+      index, speaker_name: "You", text: `Sentence ${index}.`, start_time: index * 30, end_time: index * 30 + 2,
+    }));
+    await act(async () => root!.render(<TimestampedTranscript sentences={hour} hasAudio />));
+    const segments = () => host.querySelectorAll('[data-testid="transcript-segment"]');
+    expect(segments()).toHaveLength(32);
+    expect(host.querySelector('[aria-label="Play from 1:00:00"]')).toBeNull();
+
+    for (let frame = 0; frame < 6; frame++) {
+      await act(async () => { frames.shift()?.(frame * 16); });
+    }
+    expect(segments()).toHaveLength(121);
+    expect(host.querySelector('[aria-label="Play from 1:00:00"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("You");
+    const range = document.createRange();
+    range.selectNodeContents(host.querySelector('[data-testid="timed-transcript"]')!);
+    expect(range.toString()).toContain("Sentence 120.");
+  } finally {
+    animation.mockRestore();
+  }
 });
 
 let cleanup: (() => void) | undefined;
@@ -237,10 +256,11 @@ test("repeated clock ticks render no unchanged rows in a 2,000-segment note", as
     </NotePlaybackContext.Provider>,
   ));
   await render(0.25);
-  const initial = [...renders.values()].reduce((sum, count) => sum + count, 0);
+  const rendersInFirstChunk = () => [...renders].reduce((sum, [index, count]) => index < 32 ? sum + count : sum, 0);
+  const initial = rendersInFirstChunk();
   for (const elapsed of [0.5, 0.75, 1, 1.5]) await render(elapsed);
-  expect([...renders.values()].reduce((sum, count) => sum + count, 0)).toBe(initial);
+  expect(rendersInFirstChunk()).toBe(initial);
   await render(2.25);
-  expect([...renders.values()].reduce((sum, count) => sum + count, 0)).toBe(initial + 2);
+  expect(rendersInFirstChunk()).toBe(initial + 2);
   expect(host.querySelectorAll('[data-active="true"]')).toHaveLength(1);
 });

@@ -168,6 +168,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
 
   const loadHistory = (key: string): Promise<void> => {
     const target = entry(key);
+    if (target.history && target.state.history === "loading") return target.history;
     const signal = lifetime.signal;
     const generation = target.cleared;
     const run = (async () => {

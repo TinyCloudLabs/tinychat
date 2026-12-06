@@ -5,8 +5,8 @@
 // extra `tool_activity` frames the orchestration emits (web search running/done) via
 // an onToolActivity callback — the plain streamChat consumer ignores those frames.
 //
-// Eliza-tool note: the agent path needs a registered delegation only for tools that
-// touch the user's own space; web_search needs none. Callers should still run
+// Agent-tool note: the agent path needs a registered MCP delegation only for tools
+// that touch the user's own space; web_search needs none. Callers should still run
 // ensureAgentSession() (lib/agentDelegation.ts) before the first agent turn so
 // per-user-data tools work and the session is live.
 
