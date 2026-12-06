@@ -44,7 +44,7 @@ function Probe(props: { state: RecorderState }) {
 
 /** A recording `msBeforeWarning` short of the warning for its limit, checkpointed now. */
 function recording(limitMs: number, msBeforeWarning: number, patch: Partial<RecorderState> = {}): RecorderState {
-  return { ...initialRecorderState, phase: "recording", recordingId: "rec-1", maxDurationMs: limitMs,
+  return { ...initialRecorderState, phase: "recording", recordingId: "rec-1", maxDurationMs: limitMs, autoStop: true,
     elapsedMs: limitMs - 5 * 60_000 - msBeforeWarning, elapsedAt: Date.now(), mic: { state: "recording", reason: null }, ...patch };
 }
 
