@@ -29,6 +29,12 @@ describe("pushed screens", () => {
     expect(back(notePath("n1"), { historyIdx: 1 })).toEqual({ kind: "history-back" });
   });
 
+  test("Back from an open app or its Library returns to the Apps grid", () => {
+    for (const path of [PATHS.capture, PATHS.library, `${PATHS.apps}/an-app`]) {
+      expect(back(path, { appsActive: true, historyIdx: 3 })).toEqual({ kind: "navigate", to: PATHS.apps, replace: true });
+    }
+  });
+
   test("without history, Back goes up to the parent", () => {
     expect(back(PATHS.library)).toEqual({ kind: "navigate", to: PATHS.capture, replace: true });
     expect(back(notePath("n1"))).toEqual({ kind: "navigate", to: PATHS.library, replace: true });

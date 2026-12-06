@@ -90,7 +90,7 @@ export function navItems(pendingMeetings: number, options?: NavPinOptions): NavI
   const items: NavItem[] = [
     options.oneNav ? { ...feed, label: MAIN_TAB_LABEL } : feed,
     chat,
-    options.oneNav ? { ...apps, icon: LayoutGridIcon, fixed: true } : { ...apps, fixed: true },
+    options.oneNav ? { ...apps, icon: LayoutGridIcon } : apps,
   ];
   for (const pin of options.pins) {
     if (pin === "capture") items.push(options.oneNav ? { ...capture, icon: GLYPH_ICONS.recording } : capture);
@@ -135,7 +135,6 @@ export function pillItems(pendingMeetings: number, pinned: readonly NavItem[] = 
     {
       id: "apps",
       destination: "apps",
-      fixed: true,
       label: PILL_LABELS.apps,
       icon: LayoutGridIcon,
       href: PATHS.apps,
@@ -162,7 +161,7 @@ export function currentItemId(destination: Destination | null, screen: Screen & 
   return destination;
 }
 
-/** Where tapping an item leads: where it was left, or its own root for Apps and pinned apps. */
+/** Where tapping an item leads: where it was left, or its own root for a reselected tab or pinned app. */
 export function navTarget(item: NavItem, current: boolean): string {
   return item.fixed ? item.href : tabTarget(item.destination, current);
 }

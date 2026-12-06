@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { runMeetingTurn } from "../transcripts/meeting-turn.js";
 import { orchestrateToolCalling, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 
 function modelResponse(value: unknown, tool = false) {
   const delta = tool ? { content: "Do not deliver this early prose.", tool_calls: [{ index: 0, id: "plan", function: { name: "prepare_meeting_turn", arguments: JSON.stringify(value) } }] } : { content: typeof value === "string" ? value : JSON.stringify(value) };
@@ -17,7 +18,7 @@ function outcome(ref = "meeting-a", state = "read") {
     coverage: { purpose: state === "metadata" ? "metadata" : "summary", overviewPresent: state !== "metadata", actionsPresent: false, bodyAttempted: false, bodyRequired: false, evidenceRetained: 1, omittedEvidenceCount: 0, omissionReasons: [], support: "sufficient" } };
 }
 function config(fetchImpl: typeof fetch): AgentChatConfig {
-  return { agentId: "agent", entityIdFor: () => "entity", elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "test", redpillApiKey: "test", redpillBaseUrl: "https://model.test", defaultModel: () => "test-model", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, meetingTrace: () => {}, meetingContentRetrievalEnabled: true, streamPolicy: { heartbeatMs: 100, turnTimeoutMs: 30000, drainGraceMs: 100 } };
+  return { agentId: "agent", entityIdFor: () => "entity", ...mockMcpFromFetch(fetchImpl, { withCapability: true }), redpillApiKey: "test", redpillBaseUrl: "https://model.test", defaultModel: () => "test-model", isModelOffered: () => true, redpillFetch: fetchImpl, fetchImpl, meetingTrace: () => {}, meetingContentRetrievalEnabled: true, streamPolicy: { heartbeatMs: 100, turnTimeoutMs: 30000, drainGraceMs: 100 } };
 }
 function output(frames: string[]) { return frames.flatMap(frame => { try { return JSON.parse(frame.slice(6)).choices?.[0]?.delta?.content ?? ""; } catch { return ""; } }).join(""); }
 async function scenario(plan: unknown, service: (name: string, body: any, signal?: AbortSignal | null) => Promise<Response> | Response, options: { capability?: unknown; signal?: AbortSignal; remainingMs?: () => number; noPlan?: boolean } = {}) {

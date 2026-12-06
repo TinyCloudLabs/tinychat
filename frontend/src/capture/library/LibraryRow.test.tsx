@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { SoftHomeProvider } from "../home/softHome";
 import { LibraryRow, libraryRowAsideDuration, libraryRowBadge, libraryRowMeta, libraryRowTitle, type LibraryItem } from "./LibraryRow";
+import { RecordingRenameProvider } from "./rename/RecordingRename";
 import type { NotePipeline } from "@/lib/voiceNotes/notePipeline";
 
 const NOW = new Date(2026, 9, 10, 19, 30);
@@ -18,8 +19,9 @@ const meeting: LibraryItem = {
   id: "row-2", source: "fireflies", sourceId: "mtg-2", title: "Weekly sync", startedAt: new Date(2026, 9, 10, 14, 0).toISOString(), durationSecs: 1880,
 };
 
-function render(item: LibraryItem, options: { grouped?: boolean; soft?: boolean; pipeline?: NotePipeline; onRecentOpen?: (id: string) => void } = {}) {
-  const row = <LibraryRow item={item} now={NOW} grouped={options.grouped ?? false} pipeline={options.pipeline} onRecentOpen={options.onRecentOpen} />;
+function render(item: LibraryItem, options: { grouped?: boolean; soft?: boolean; pipeline?: NotePipeline; onRecentOpen?: (id: string) => void; renamable?: boolean } = {}) {
+  const entry = <LibraryRow item={item} now={NOW} grouped={options.grouped ?? false} pipeline={options.pipeline} onRecentOpen={options.onRecentOpen} />;
+  const row = options.renamable ? <RecordingRenameProvider tcw={null as never}>{entry}</RecordingRenameProvider> : entry;
   return renderToStaticMarkup(
     <MemoryRouter>
       {options.soft === false ? <ul>{row}</ul> : <SoftHomeProvider enabled issues={{}} onDismissIssue={() => true}>{row}</SoftHomeProvider>}
@@ -42,7 +44,7 @@ describe("a voice note's row", () => {
     expect(libraryRowMeta(meeting, NOW, true)).toBe("Fireflies · 2:00 PM");
   });
 
-  test("keeps its length in its line, not beside the chevron; other kinds keep theirs there", () => {
+  test("keeps voice-note durations with the time and other durations in the aside", () => {
     expect(libraryRowAsideDuration(voice(), false)).toBeNull();
     expect(libraryRowAsideDuration(voice(), true)).toBe(14);
     expect(libraryRowAsideDuration(meeting, false)).toBe(1880);
@@ -52,17 +54,30 @@ describe("a voice note's row", () => {
     const a = render(voice({ snippet: "Call the landlord" }), { grouped: true });
     const b = render(voice({ id: "row-3", sourceId: "rec-3", startedAt: new Date(2026, 9, 10, 19, 21).toISOString(), durationSecs: 61 }), { grouped: true });
     expect(a).toContain(">Call the landlord</b>");
-    expect(a).toContain(">7:16 PM · 0:14<");
+    expect(a).toContain(">7:16 PM\u00a0·\u00a00:14<");
     expect(b).toContain(">Voice note</b>");
-    expect(b).toContain(">7:21 PM · 1:01<");
+    expect(b).toContain(">7:21 PM\u00a0·\u00a01:01<");
     expect(a).toContain('aria-label="Call the landlord. 7:16 PM · 0:14"');
     expect(a).not.toContain("Oct 10");
+  });
+
+  test("keeps the row link and rename pencil, clamps the preview, and groups the time with its duration", () => {
+    const item = voice({ snippet: "No. Yeah. Of course.", durationSecs: 2691, metadata: { audio_stored: 0, audio_device_platform: "tauri" } });
+    for (const soft of [true, false]) {
+      const html = render(item, { grouped: true, soft, renamable: true });
+      expect(html).toContain('href="/chat/capture/library/row-1"');
+      expect(html).toContain('data-testid="recording-rename"');
+      expect(html).not.toContain("lucide-chevron-right");
+      expect(html).toContain("line-clamp-2");
+      expect(html).toContain("Audio is on your Mac");
+      expect(html).toContain("7:16 PM\u00a0·\u00a044:51");
+    }
   });
 
   test("reads the same on the plain list", () => {
     const html = render(voice({ snippet: "Call the landlord" }), { grouped: true, soft: false });
     expect(html).toContain("Call the landlord");
-    expect(html).toContain("7:16 PM · 0:14");
+    expect(html).toContain("7:16 PM\u00a0·\u00a00:14");
     expect(html).not.toContain("Oct 10");
     expect(html).not.toContain('<span class="tnum">0:14</span>');
   });

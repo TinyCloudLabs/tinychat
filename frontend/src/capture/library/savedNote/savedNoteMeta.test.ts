@@ -26,6 +26,14 @@ describe("savedNoteMeta", () => {
     expect(meta.endsWith("saved to your space")).toBe(true);
   });
 
+  test("calls a Mac recording your Mac on a phone or the web, and this Mac in Tauri", () => {
+    const metadata = { capture: { platform: "tauri" } };
+    for (const viewer of ["ios", "android", "web"] as const) {
+      expect(savedNoteMeta(item, metadata, viewer, true)).toContain("recorded on your Mac");
+    }
+    expect(savedNoteMeta(item, metadata, "tauri", true)).toContain("recorded on this Mac");
+  });
+
   test("says nothing about the space until the note's pipeline is done (the stepper says where it is)", () => {
     const meta = savedNoteMeta({ ...item, onPhone: true }, {}, "ios", false);
     expect(meta).not.toContain("space");

@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
+import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { StaticRecorderProvider } from "@/capture/recorder/RecorderProvider";
 import { PlatformContext, appPlatform, type AppPlatform } from "@/lib/platform";
 import { registerDesktopWhisperQueue } from "@/lib/voiceNotes/desktop/desktopWhisper";
@@ -95,6 +96,46 @@ async function mount(options: { metadata?: MeetingMetadataRead; layout?: "page" 
   for (let turn = 0; turn < 10; turn++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   return container;
 }
+
+test("a space-saved note checks its status during hydration without saying it is waiting to upload", async () => {
+  recordings = [];
+  let deliverRow!: (response: { ok: true; data: { rows: string[][] } }) => void;
+  const delayedRow = new Promise<{ ok: true; data: { rows: string[][] } }>((resolve) => { deliverRow = resolve; });
+  const tcw = {
+    did: "did:test:1",
+    spaceId: "test-space",
+    sql: { db: () => ({ query: async (sql: string) => sql.includes("FROM connector_meeting") ? delayedRow : { ok: true, data: { rows: [] } } }) },
+  } as unknown as TinyCloudWeb;
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  __setVoiceNotesForTests(
+    {
+      getCaptureDefaults: async () => ({ status: "signed_out" }),
+      listPending: async () => ({ recordings }),
+      listQuarantine: async () => ({ items: [] }),
+    } as unknown as VoiceNotesPlugin,
+    { available: true },
+  );
+  __setOnDeviceSttForTests(createFakeOnDeviceStt().plugin);
+  await act(async () => root!.render(
+    <PlatformContext.Provider value="ios">
+      <StaticRecorderProvider value={{ tcw: null, signIn: null, transcription: undefined }}>
+        <SavedNote item={ITEM} metadata={undefined} audio={null} tcw={tcw} store={store} layout="page" onBack={() => {}} transcript={null} />
+      </StaticRecorderProvider>
+    </PlatformContext.Provider>,
+  ));
+  expect(container.textContent).toContain("Checking your space");
+  expect(container.textContent).not.toContain("Waiting to upload");
+  await act(async () => {
+    deliverRow({ ok: true, data: { rows: [[ITEM.id, ITEM.sourceId, ITEM.source, JSON.stringify({
+      capture: { platform: "tauri" }, audio: { stored: true }, transcription_outcome: "skipped",
+    }), ITEM.startedAt!]] } });
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 275)); });
+  expect(container.textContent).toContain("saved to your space");
+  expect(container.textContent).not.toContain("Waiting to upload");
+});
 
 describe("the saved note's footer", () => {
   test("a queued transcription is the Transcript section's status, not the header's, and the legacy route line is not drawn", async () => {

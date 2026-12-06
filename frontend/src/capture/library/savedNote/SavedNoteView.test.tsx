@@ -1,9 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement, ReactNode } from "react";
-import { Children, isValidElement } from "react";
+import { act, Children, isValidElement } from "react";
 import { MeetingAudioPlayer } from "@/chat/MeetingAudioPlayer";
-import { SavedNoteBody, SavedNotePage } from "./SavedNoteView";
+import { createRoot } from "react-dom/client";
+import { installDom } from "@/test/dom";
+import { SavedNoteBody, SavedNotePage, SavedNoteSheet } from "./SavedNoteView";
 import { editedLabel } from "./savedNoteMeta";
 import { PipelineStepper } from "@/capture/pipeline/PipelineStepper";
 import { allDone, signedOut, uploading, waitingForModel } from "@/capture/pipeline/pipelineFixtures";
@@ -242,4 +244,42 @@ describe("the pipeline under the meta line", () => {
       expect(out).toContain("1 min · saved to your space");
     }
   });
+});
+
+test("the sheet's Close is the last header action before and after Share becomes available", async () => {
+  // Radix decides whether the portal can mount before happy-dom is installed.
+  const dialog = { ...(await import("@radix-ui/react-dialog")) };
+  mock.module("@radix-ui/react-dialog", () => ({
+    ...dialog,
+    Portal: ({ children }: { children?: ReactNode }) => <>{children}</>,
+    Content: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    Overlay: () => null,
+  }));
+  const restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (shareControl?: ReactNode) => <SavedNoteSheet {...props(screenOf({}), {
+    layout: "sheet",
+    shareControl,
+    renameTitle: (heading) => <>{heading}<button type="button" aria-label="Rename">Edit</button></>,
+  })} />;
+  try {
+    await act(async () => root.render(render()));
+    const header = document.querySelector(".sn-sheet-head")!;
+    const close = header.querySelector('button[aria-label="Close"]');
+    const shareSlot = header.querySelector(".sn-share-slot");
+    expect(close !== null && header.lastElementChild === close).toBe(true);
+    expect(shareSlot !== null && shareSlot.childElementCount === 0).toBe(true);
+
+    await act(async () => root.render(render(<button type="button" aria-label="Share" />)));
+    expect(header.querySelector(".sn-share-slot") === shareSlot).toBe(true);
+    expect(header.lastElementChild === close).toBe(true);
+    expect([...header.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")))
+      .toEqual(["Rename", "Share", "Close"]);
+  } finally {
+    await act(async () => root.unmount());
+    restore();
+    mock.module("@radix-ui/react-dialog", () => dialog);
+  }
 });

@@ -188,10 +188,10 @@ export function createAppLock(deps: AppLockDeps): AppLock {
   };
   const listeners = new Set<() => void>();
   let unlockWaiters: Array<() => void> = [];
-  let started = false;
+  let starting: Promise<void> | null = null;
   let coverEnabled: boolean | null = null;
   // A session restored at launch before the device's authentication was known.
-  let lockOnStart = false;
+  let lockOnStart = signedIn;
 
   const required = () => !!native && signedIn && prefs.enabled === true && device?.deviceSecure === true;
 
@@ -238,6 +238,36 @@ export function createAppLock(deps: AppLockDeps): AppLock {
     if (snapshot.state.locked) void authenticate();
   }
 
+  async function start(): Promise<void> {
+    if (!native) return;
+    await native.addListener("foreground", ({ backgroundMs }) => onForeground(backgroundMs)).catch(() => {});
+    if (deps.settingsLoaded) {
+      await deps.settingsLoaded();
+      prefs = readPrefs(storage);
+      // Loaded late: a signed-in record that arrived after the first render locks as the cold launch would have.
+      if (!signedIn && deps.signedInRecord?.()) {
+        signedIn = true;
+        lockOnStart = true;
+      }
+    }
+    try {
+      device = await native.status();
+    } catch {
+      device = { biometry: "none", biometryEnrolled: false, deviceSecure: false };
+    }
+    if (prefs.enabled === null) {
+      prefs = { ...prefs, enabled: device.biometryEnrolled };
+      writePrefs(storage, prefs);
+    }
+    if (!required()) dispatch({ type: "release" });
+    else if (lockOnStart) dispatch({ type: "launch", required: true });
+    else publish(snapshot.state);
+    lockOnStart = false;
+    // A cover left from before a WebView reload.
+    void native.reveal().catch(() => {});
+    if (snapshot.state.locked) await authenticate();
+  }
+
   return {
     subscribe(listener: () => void) {
       listeners.add(listener);
@@ -248,35 +278,8 @@ export function createAppLock(deps: AppLockDeps): AppLock {
       // Not Promise.withResolvers: newer than this project's lib target and some Android WebViews.
       return snapshot.state.locked ? new Promise((resolve) => { unlockWaiters.push(resolve); }) : Promise.resolve();
     },
-    async start() {
-      if (!native || started) return;
-      started = true;
-      await native.addListener("foreground", ({ backgroundMs }) => onForeground(backgroundMs));
-      if (deps.settingsLoaded) {
-        await deps.settingsLoaded();
-        prefs = readPrefs(storage);
-        // Loaded late: a signed-in record that arrived after the first render locks as the cold launch would have.
-        if (!signedIn && deps.signedInRecord?.()) {
-          signedIn = true;
-          lockOnStart = true;
-        }
-      }
-      try {
-        device = await native.status();
-      } catch {
-        device = { biometry: "none", biometryEnrolled: false, deviceSecure: false };
-      }
-      if (prefs.enabled === null) {
-        prefs = { ...prefs, enabled: device.biometryEnrolled };
-        writePrefs(storage, prefs);
-      }
-      if (!required()) dispatch({ type: "release" });
-      else if (lockOnStart) dispatch({ type: "launch", required: true });
-      else publish(snapshot.state);
-      lockOnStart = false;
-      // A cover left from before a WebView reload.
-      void native.reveal().catch(() => {});
-      if (snapshot.state.locked) await authenticate();
+    start() {
+      return starting ??= start();
     },
     retry: authenticate,
     setSignedIn(next: boolean, restored = false) {
@@ -287,8 +290,8 @@ export function createAppLock(deps: AppLockDeps): AppLock {
       if (!next) {
         lockOnStart = false;
         dispatch({ type: "release" });
-      } else if (restored && device === null) {
-        lockOnStart = true;
+      } else if (device === null) {
+        lockOnStart = restored;
       } else if (restored && required()) {
         dispatch({ type: "launch", required: true });
         void authenticate();
