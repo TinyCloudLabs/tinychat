@@ -225,6 +225,16 @@ describe("circuit breaker", () => {
     expect(logs.lines.some((line) => line.includes("breaker_latched"))).toBe(true);
   });
 
+  test("a pass cut while recording an oversized batch leaves the latch held and the cursor where it was", async () => {
+    const events = Array.from({ length: 51 }, (_unused, index) => event(index + 1, [addr(100 + index)], t0 - 3 * DAY));
+    const h = build({ fetch: feedServer(events).fetch, maxEvents: 50 });
+    h.kv.failPut = (key) => key === feedEventKey("20");
+    await h.reader.tick();
+    expect(breakerHeld(h.kv)).toBe(true);
+    expect(cursorOf(h.kv)).toBeUndefined();
+    expect(h.erased).toEqual([]);
+  });
+
   test("a batch at the limit does not trip it", async () => {
     const events = Array.from({ length: 50 }, (_unused, index) => event(index + 1, [addr(100 + index)], t0 - 3 * DAY));
     const h = build({ fetch: feedServer(events).fetch, maxEvents: 50 });
