@@ -16,6 +16,13 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.25.0-beta.3
+
+### Minor Changes
+
+- 9ed36f2: Feed: a card whose agent marks it resolved or superseded (`payload.resolution`, published as a new revision) leaves Needs you and shows the reason, and a card can show the pull request it waits on (`payload.waitingOn`). An expired resolution counts as expired, the same as `payload.expiresAt`. An editable choice ("Request edits", `choices[].edit` or `payload.edit`) opens the agent's draft in an inline text box, and the answer carries the edited text, held to the choice's length limit in the text box and in the store. Approve several lets you approve low-risk cards that opted in (`payload.batch`) together: there is a confirm step, each card is sent as its own answer, and each card reports its own result. Spend, access, send, publish, ship, rule, P0–P1 and urgent cards always need their own tap.
+- a31fe9e: Feed: a Decide view lists only the decisions waiting on you, above Updates, under "N decisions". They are in one fixed order: overdue first, then due within 24 hours, then priority (P0 first), then the card that has waited longest. A "How this is sorted" note explains the order. Expired and resolved cards are left out, and the view stays on for this device until you turn it off.
+
 ## 0.24.1-beta.2
 
 ### Patch Changes
