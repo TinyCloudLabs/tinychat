@@ -6,6 +6,18 @@ export const LINK_PREVIEW_RATE_WINDOW_MS = 60_000;
 export const LINK_PREVIEW_RATE_LIMIT = 30;
 
 /**
+ * Stands in for createLinkPreviewRouter() while the sanitizer behind it has input shapes that cost seconds of CPU.
+ * It answers 503 without reading the body, so the reader shows its "Open in browser" fallback.
+ */
+export function createLinkPreviewUnavailableRouter() {
+  const router = Router();
+  router.post("/", (_req: Request, res: Response) => {
+    res.status(503).json({ error: "link_preview_unavailable", message: "Preview unavailable." });
+  });
+  return router;
+}
+
+/**
  * Authenticated POST /api/link-preview endpoint.
  * Fetches public HTTPS HTML pages cleanly on behalf of Web clients when third-party
  * sites refuse iframe embedding (X-Frame-Options / frame-ancestors), returning sanitized
