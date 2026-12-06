@@ -53,20 +53,21 @@ export const SQL_CHUNK = 400;
 
 export const LEGACY_WINNER_SQL_ORDER = "ORDER BY COALESCE(json_extract(g.metadata, '$.transcribed_at'), '') DESC, g.id ASC LIMIT 1";
 
-const formatKnown = new WeakMap<object, boolean>();
-/** Recheck until found: an older space may gain the table during this session. */
-export async function hasTranscriptCommitTable(tcw: Pick<TinyCloudWeb, "sql">,
+const formatKnown = new WeakMap<object, { space: unknown }>();
+/** Cache a confirmed schema for this session and space. A probe that stalls must leave retries free to run. */
+export async function hasTranscriptCommitTable(tcw: Pick<TinyCloudWeb, "sql"> & Partial<Pick<TinyCloudWeb, "spaceId">>,
   checkpoint: () => void = () => undefined, signal?: AbortSignal): Promise<boolean> {
   checkpoint();
-  if (formatKnown.get(tcw)) return true;
-  checkpoint();
+  const space = tcw.spaceId;
+  const known = formatKnown.get(tcw);
+  if (known && known.space === space) return true;
   const result = await tcw.sql.db(CONNECTORS_SQL_DB_NAME).query(
     "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'voice_note_transcript'", [],
     { signal },
   );
-  if (!result.ok) throw new Error(`Transcript format check: ${result.error.message}`);
+  if (!result.ok) throw Object.assign(new Error(`Transcript format check: ${result.error.message}`), { code: result.error.code });
   const found = result.data.rows.length > 0;
-  if (found) formatKnown.set(tcw, true);
+  if (found && tcw.spaceId === space) formatKnown.set(tcw, { space });
   return found;
 }
 
@@ -123,9 +124,9 @@ export class TranscriptPreviewsAbortedError extends Error {
 }
 
 /** The committed transcripts' previews by recording id, one read: what a list titles a note by. */
-export async function readTranscriptPreviews(tcw: Pick<TinyCloudWeb, "sql">): Promise<Map<string, string>> {
+export async function readTranscriptPreviews(tcw: Pick<TinyCloudWeb, "sql">, hasCommitTable?: boolean): Promise<Map<string, string>> {
   const previews = new Map<string, string>();
-  if (!await hasTranscriptCommitTable(tcw)) return previews;
+  if (!(hasCommitTable ?? await hasTranscriptCommitTable(tcw))) return previews;
   const result = await tcw.sql.db(CONNECTORS_SQL_DB_NAME).query(
     "SELECT source_id, preview FROM voice_note_transcript WHERE outcome = 'transcribed' AND preview IS NOT NULL AND preview != ''", [],
   );

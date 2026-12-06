@@ -1,5 +1,10 @@
 import { createApiClient, type SessionStore } from "@tinyboilerplate/client";
 
+import { dedupedRequest } from "./dedupedFetch";
+
+/** The public tier catalog is reused this long before it is asked for again. */
+const BILLING_CONFIG_TTL_MS = 5 * 60_000;
+
 // ── Billing API types (mirror the backend contract exactly) ──────────
 
 export type TierId = "free" | "pro";
@@ -85,7 +90,9 @@ export function createBillingClient(
   const api = createApiClient(backendUrl, { sessionStore });
   return {
     getConfig() {
-      return api.get<BillingConfig>("/api/billing/config");
+      // Public and the same for every account: overlapping callers share one request.
+      return dedupedRequest(`billing-config\u0000${backendUrl}`, () => api.get<BillingConfig>("/api/billing/config"),
+        { ttlMs: BILLING_CONFIG_TTL_MS });
     },
     getStatus() {
       return api.get<BillingStatus>("/api/billing/status");

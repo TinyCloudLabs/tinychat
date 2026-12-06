@@ -12,6 +12,7 @@ import { TIERS } from "../billing/tiers.js";
 import { _resetUsage, getUsage } from "../billing/usage.js";
 import { createApiBodyParser } from "../body-parsing.js";
 import { createAgentChatHandler } from "../routes/agent-chat.js";
+import { mockMcpChatWiring } from "./mcp-test-helpers.js";
 import { createBillingRouter } from "../routes/billing.js";
 import { createChatRouter } from "../routes/chat.js";
 
@@ -282,8 +283,7 @@ describe("a background model outside POST /api/chat", () => {
       agentId: "92361e74-91ed-43a2-9656-5cc37ff3a07a",
       streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 10000, drainGraceMs: 100 },
       entityIdFor: () => "entity-1",
-      elizaServiceUrl: "https://eliza.test",
-      elizaServiceSecret: "svc",
+      ...mockMcpChatWiring(),
       redpillApiKey: "rp-key",
       redpillBaseUrl: "https://redpill.test/v1",
       defaultModel: () => "z-ai/glm-5.2",

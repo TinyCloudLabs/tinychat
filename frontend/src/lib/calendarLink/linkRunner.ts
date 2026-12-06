@@ -37,6 +37,7 @@ import { scheduledSpace } from "@/lib/spaceQueue";
 import { calendarLinkingEnabled } from "./calendarLinkFeature";
 import { ROW_METADATA, writeRowCalendarLink, writeRowMeetingCode } from "./calendarLinkRows";
 import { createMeetCodes, type MeetCodeRead } from "./meetCodes";
+import { syncUpcomingCalendarSnapshot, type UpcomingCalendarSnapshot } from "./upcomingSnapshot";
 
 /** A note's automatic attempts that may fail in one session: the first and one more. */
 const AUTOMATIC_ATTEMPTS = 2;
@@ -78,6 +79,8 @@ export interface CalendarLinkRunner {
   pick(note: CalendarLinkNoteRef, eventId: string | null): Promise<boolean>;
   /** A linked note was opened: read its event again and store what changed (or `event_missing`). */
   refresh(note: CalendarLinkNoteRef): void;
+  /** Refreshes the rolling 48-hour upcoming calendar snapshot in TinyCloud KV for Adaptive Feed. */
+  refreshUpcoming(): Promise<UpcomingCalendarSnapshot | null>;
   cancelAll(): void;
   idle(): Promise<void>;
 }
@@ -485,6 +488,7 @@ function createRunner(deps: CalendarLinkRunnerDeps): OwnedRunner {
       choices: (note) => track(choices(note)),
       pick: (note, eventId) => track(pick(note, eventId)),
       refresh,
+      refreshUpcoming: () => track(syncUpcomingCalendarSnapshot(deps, { signal: controller.signal })),
       cancelAll: stop,
       idle: async () => { while (runs.size > 0) await Promise.all(runs); },
     },

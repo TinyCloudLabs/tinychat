@@ -1,5 +1,19 @@
 # @tinychat/backend
 
+## 0.14.21-beta.2
+
+### Patch Changes
+
+- 3b5d2f2: Sign-in asks for One's own folders in the applications space and the voice-note job folder One uses, not for read, write and delete on every app folder there. The hosted voice-note job claim is stored under that folder in One's own path. The Ledger tile is hidden for new sign-ins; the app opens by its URL and asks for its own read then. Drive's all-apps read asks when it is first needed. Sessions signed on the earlier grant keep it until the next sign-in, and nobody is asked to sign in for this change.
+
+  Details: TC-2043
+
+## 0.14.21-beta.1
+
+### Patch Changes
+
+- 3be86f5: Decouple TinyChat backend, frontend, and Phala deployment workflows from `eliza-service`. Classic chat tool dispatch, meeting retrieval, and `/api/agent/session` now run strictly through the hosted MCP integration (and in-process Tavily `web_search`) without proxying to or requiring `eliza-service`, and the frontend stops polling `GET /api/agent/session` on non-classic-chat screens or after receiving `404`.
+
 ## 0.14.21-beta.0
 
 ### Patch Changes

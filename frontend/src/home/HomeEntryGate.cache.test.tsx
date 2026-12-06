@@ -98,6 +98,26 @@ describe("Home entry with a device-local copy of the choice", () => {
     expect(screenAt(host)).toBe("/chat/feed");
   });
 
+  test("a late Apps answer applies on the next launch, never to the open in progress (Local-First 1.5)", async () => {
+    useStorage();
+    jest.useFakeTimers();
+    const late = Promise.withResolvers<FirstScreen>();
+    const first = await mount(async () => {
+      const screen = await late.promise;
+      values.set(KEY, screen);
+      return screen;
+    });
+    expect(screenAt(first)).toBe("/chat/feed");
+    await act(async () => late.resolve("apps"));
+    expect(screenAt(first)).toBe("/chat/feed");
+    await act(async () => root!.unmount());
+    root = null;
+    restoreDom?.();
+    restoreDom = null;
+    const next = await mount(() => new Promise<FirstScreen>(() => {}));
+    expect(screenAt(next)).toBe("/chat/apps");
+  });
+
   test("a failing read with a copy still opens from the copy", async () => {
     useStorage();
     values.set(KEY, "apps");

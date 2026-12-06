@@ -24,6 +24,7 @@ import { installErrorCapture } from "./lib/reportBug/context";
 import { billingLinksAllowed } from "./lib/openManageStorage";
 import { hideSdkPurchaseLinks } from "./lib/sdkPanelPurchaseLinks";
 import { hydrateDurableKeys } from "./lib/durableKeys";
+import { startAndroidSessionHydration } from "./lib/androidSessionStore";
 import { APP_LOCK_PREFS_KEY } from "./lib/appLock";
 import { NATIVE_SESSION_KIND_KEY, NATIVE_SIGN_OUT_PENDING_KEY } from "./lib/openkeyNative";
 import { ShareAppUrlListener } from "./capture/share/ShareAppUrlListener";
@@ -98,6 +99,7 @@ if (REPORT_BUG_ENABLED) installErrorCapture(window);
 // Start the Preferences reads before route effects. Auth and app lock await their own keys.
 void installDebugLog().catch((error: unknown) => console.error("[DebugLog] Could not install logging", error));
 void hydrateDurableKeys([APP_LOCK_PREFS_KEY, NATIVE_SESSION_KIND_KEY, NATIVE_SIGN_OUT_PENDING_KEY]);
+startAndroidSessionHydration();
 
 export async function loadRoutes() {
   const [move] = await Promise.all([originMove, desktopReady]);
