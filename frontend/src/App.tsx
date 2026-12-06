@@ -116,6 +116,7 @@ import {
   shouldRefetch,
   type RefetchTrigger,
 } from "./lib/billingConfigPolicy";
+import { afterFirstPaint } from "./lib/afterFirstPaint";
 import { Button } from "@/components/ui/button";
 import { FeedView } from "./feed/FeedView";
 import { ChatSlot } from "./bots/ChatSlot";
@@ -157,7 +158,7 @@ import { WordFixesSync } from "./lib/wordFixes/WordFixesSync";
 import { useAudioCacheBoot } from "./lib/voiceNotes/audioReceiptUpgrade";
 import { PendingVoiceNotesSaver } from "./chat/PendingVoiceNotesSaver";
 import { VoiceNotes } from "./lib/voiceNotes/nativeVoiceNotes";
-import { captureCapabilities, captureEngineAvailable, subscribeCaptureCapabilities } from "./lib/voiceNotes/captureEngine";
+import { captureCapabilities, captureEngineAvailable, captureEngineSettled, subscribeCaptureCapabilities } from "./lib/voiceNotes/captureEngine";
 import { deletePendingRecordings, savePendingRecordings } from "./lib/voiceNotes/recorderSaves";
 import { clearPlaybackCacheForSignOut, hasVerifiedSpaceCopy } from "./lib/voiceNotes/audioPlaybackCache";
 import { PendingVoiceNoteSignOutDialog } from "./chat/PendingVoiceNoteSignOutDialog";
@@ -396,6 +397,8 @@ export function App() {
       const clearLocalResults = async () => {
         await Promise.all([clearSignedOutHeldResults(scope, signingOutDid), clearPlaybackCacheForSignOut()]);
       };
+      // The shell paints before the engine install finishes (CaptureEngineGate): read the engine once it has.
+      await captureEngineSettled();
       if (!captureEngineAvailable()) {
         if (signingOutDid) {
           const { openWebStore, memoryLocks } = await import("./lib/voiceNotes/web/webStore");
@@ -909,14 +912,15 @@ export function App() {
             cleanup: (client: TinyCloudWeb) => client.cleanup(),
             reissue: {
               address: renewalRestore.address,
-              bearer: async (client: TinyCloudWeb) => {
-                const nonce = await requestNonce(BACKEND_URL, renewalRestore.address);
+              // The deadline's signal (sessionRestore.ts) cancels a hung nonce or verify-renewal request.
+              bearer: async (client: TinyCloudWeb, signal: AbortSignal) => {
+                const nonce = await requestNonce(BACKEND_URL, renewalRestore.address, { signal });
                 const proof = await renewalVerifyProof({
                   tcw: client, backendOrigin: new URL(BACKEND_URL).origin, address: renewalRestore.address, nonce,
                 });
                 const verified = await verifyRenewedSession(BACKEND_URL, {
                   ...proof, address: renewalRestore.address, nonce, leaseAuthorization: renewalRestore.leaseAuthorization,
-                });
+                }, { signal });
                 if (!mayCommitRestore()) throw new Error("Restore superseded");
                 sessionStoreRef.current.setSession(verified.token, verified.expiresIn, renewalRestore.address);
               },
@@ -1095,21 +1099,26 @@ export function App() {
   // session. Cached on success. If every attempt still fails we record that and
   // keep the current "treat the paywall as off" behavior — the trigger refetches
   // (settings entry / 402 / focus) below can still recover it later.
+  // The first screen does not need it, so it waits until that screen has painted.
   useEffect(() => {
     let cancelled = false;
     configFetchInFlightRef.current = true;
-    (async () => {
-      const cfg = await fetchConfigWithRetry(() => billingRef.current.getConfig());
-      configFetchInFlightRef.current = false;
-      if (cancelled) return;
-      if (cfg) {
-        setBillingConfig(cfg);
-      } else {
-        initialFetchFailedRef.current = true;
-      }
-    })();
+    const cancelWait = afterFirstPaint(() => {
+      void (async () => {
+        const cfg = await fetchConfigWithRetry(() => billingRef.current.getConfig());
+        configFetchInFlightRef.current = false;
+        if (cancelled) return;
+        if (cfg) {
+          setBillingConfig(cfg);
+        } else {
+          initialFetchFailedRef.current = true;
+        }
+      })();
+    });
     return () => {
       cancelled = true;
+      cancelWait();
+      configFetchInFlightRef.current = false;
     };
   }, []);
 
@@ -1439,6 +1448,7 @@ export function App() {
         let pending: Awaited<ReturnType<typeof VoiceNotes.listPending>>["recordings"] = [];
         try {
           // The boot install normally left an engine; if it did not, install it now so notes kept only here are found.
+          await captureEngineSettled();
           if (!captureEngineAvailable()) await enableWebCaptureEngine();
           if (captureEngineAvailable()) ({ recordings: pending } = await VoiceNotes.listPending());
         } catch {
