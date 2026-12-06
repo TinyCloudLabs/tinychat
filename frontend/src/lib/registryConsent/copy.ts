@@ -8,7 +8,7 @@ export const FINISH_SETUP_BANNER_COPY = {
     "Apps outside TinyCloud One can't find your space until you publish where it lives. " +
     "This is a public record: anyone can see your account address, the names of your spaces and which servers hold them. " +
     "It doesn't include anything stored in your spaces. " +
-    "You can update or clear this record anytime in Settings.",
+    "You can update this record anytime in Settings, or clear it when you erase your account.",
   action: "Publish",
 } as const;
 
