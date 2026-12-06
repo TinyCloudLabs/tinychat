@@ -257,6 +257,8 @@ describe("sanitizer is linear on adversarial 1 MiB inputs", () => {
     "mailto href with a 1 MiB run of @ ending in a rejected character": `<a href="mailto:${rep("@", MIB - 64)}&lt;">x</a>`,
     "img style with a 1 MiB whitespace run": `<img src="https://example.com/x.png" style="width:a${rep(" ", MIB - 128)}b">`,
     "img style with a long whitespace run before !important": `<img src="https://example.com/x.png" style="width:0${rep(" ", MIB - 128)}!important x">`,
+    "img style made of unclosed comment openers": `<img src="https://example.com/x.png" style="${rep("/*a", MIB - 128)}">`,
+    "p style made of unclosed comment openers": `<p style="${rep("/*a", MIB - 64)}">x</p>`,
     "empty comments": rep("<!---->", MIB),
     "bang-terminated empty comments": rep("<!----!>", MIB),
     "unterminated-looking comments closed by --!>": rep("<!--a--!>", MIB),
