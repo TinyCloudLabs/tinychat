@@ -228,7 +228,13 @@ export function createVoiceNotePipeline(tcw: TinyCloudWeb,
       }
       if (result.kind === "discarded" && result.cleanupError) throw new Error(result.cleanupError);
       if (result.kind === "held") pendingStore.setHeld(id, result.reason);
-      return result.kind === "saved" ? note : null;
+      if (result.kind !== "saved") return null;
+      try {
+        const fresh = (await VoiceNotes.listPending()).recordings.find((r) => r.id === id);
+        return fresh ?? note;
+      } catch {
+        return note;
+      }
     } finally { finish(); }
     } finally { if (uploadTicket) pendingStore.settleUploadQueue(uploadTicket); }
   };

@@ -197,7 +197,7 @@ function screen(name: Phase): HarnessScreen {
     platform: "web",
     // The window is desktop-only (the Connectors page renders it only when the nav is not the tab bar).
     minViewportWidth: 900,
-    readyWhen: `[data-gmeet-harness="ready"] [data-source="google-meet"] .ms-status`,
+    readyWhen: `body:has([data-gmeet-harness="ready"]) [data-source="google-meet"] .ms-status`,
     render: () => <GmeetSyncNowFixture phase={name} />,
   };
 }

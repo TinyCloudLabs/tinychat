@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, quietClass } from "./cardKit";
+import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
 import { HomeFeedEntries } from "./HomeFeedEntries";
@@ -153,7 +153,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
       {sample && (card.render === "post" || card.render === "image") && <CardImage image={card.lead.image} alt={card.lead.text} />}
       {expanded && card.render === "thread" && card.replies?.map((reply, index) => (
         <div key={index} className="mt-3 min-w-0 border-l border-border pl-4 text-[15px]">
-          <p className="whitespace-pre-wrap break-words">{reply.text}</p>
+          <p className="whitespace-pre-wrap break-words"><InlineText text={reply.text} /></p>
         </div>
       ))}
       {expanded && card.render === "article" && card.body && (sample || readBody) && <ArticleBody body={card.body} readBody={readBody ?? readArticleBody} />}
@@ -176,7 +176,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
  * body, then `children` (options, conversation, the foot) inside the same surface. `FeedCardView` above stays for the
  * sample feed and the demo card.
  */
-export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, collapse, post, afterPost, plain = false, inline = false, children }: {
+export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, children }: {
   card: FeedCard;
   sample?: boolean;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
@@ -196,6 +196,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   plain?: boolean;
   /** A card opened inside its row of a list (Sam, 11-17): the row's own padding and nothing else, so it opens into the list instead of floating over it as a second card. */
   inline?: boolean;
+  /** Pins the header row (and its close control) inside a scrolling dialog card. */
+  stickyHeader?: boolean;
   /** The rest of an open card (its options, reply and actions), inside the same surface. */
   children?: ReactNode;
 }): JSX.Element {
@@ -205,10 +207,10 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   // Long unbroken tokens (commit hashes, file paths, URLs) wrap instead of running past the card's edge: overflow-wrap is
   // inherited, and `anywhere` breaks a token only where it cannot fit on a line of its own.
   return (
-    <article className={plain ? "min-w-0 text-foreground [overflow-wrap:anywhere]" : inline ? "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`} aria-label={`${card.render} by ${card.author.name}`}>
+    <article className={plain ? "min-w-0 text-foreground [overflow-wrap:anywhere]" : inline ? (stickyHeader ? "min-w-0 px-4 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5") : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`} aria-label={`${card.render} by ${card.author.name}`}>
       {/* One meta line, the compact card's (design round 7), so a card keeps its header row when it opens: the agent's
           mark, its name, its platform's mark, the time, and at the right the status and "Show less". */}
-      <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3`}>
+      <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3${stickyHeader ? " sticky top-0 z-10 -mx-4 bg-card/95 px-4 pb-2 pt-4 backdrop-blur cq:-mx-5 cq:px-5" : ""}`}>
         {agent ? <AgentMark agentKey={agent.key} name={card.author.name} small /> : avatar && <img src={avatar} alt="" className="size-7 shrink-0 rounded-full bg-muted object-cover" />}
         <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} gap-1.5 text-meta text-muted-foreground`}>
           {card.courier
@@ -254,11 +256,11 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           ? <div className="mt-4 flex min-w-0 items-start gap-3"><h2 className="min-w-0 flex-1 break-words font-display text-title-2">{card.title}</h2><span className="mt-1 shrink-0"><TypeLabel type={card.type} /></span></div>
           : <div className="mt-4 flex justify-end"><TypeLabel type={card.type} /></div>
         : card.title && card.render !== "article" && <h2 className="mt-4 break-words font-display text-title-2">{card.title}</h2>}
-      {card.lead.text && <p className="mt-4 whitespace-pre-wrap break-words text-sm leading-relaxed">{card.lead.text}</p>}
+      {card.lead.text && <CardBody text={card.lead.text} className="mt-4 text-sm leading-relaxed" />}
       {sample && (card.render === "post" || card.render === "image") && <CardImage image={card.lead.image} alt={card.lead.text} />}
       {card.render === "thread" && card.replies?.map((reply, index) => (
         <div key={index} className="mt-3 min-w-0 border-l-2 border-border pl-4 text-sm">
-          <p className="whitespace-pre-wrap break-words">{reply.text}</p>
+          <p className="whitespace-pre-wrap break-words"><InlineText text={reply.text} /></p>
         </div>
       ))}
       {card.render === "article" && <div className="mt-4 min-w-0 border-t border-border pt-4">

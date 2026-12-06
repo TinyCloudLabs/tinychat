@@ -5,7 +5,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { SessionRenewal } from "@tinyboilerplate/server";
 import type { DelegatedAccess, TinyCloudNode } from "@tinycloud/node-sdk";
-import { verifyTranscriptWriterGrant, type VerifiedTranscriptWriter } from "../delegation-verify.js";
+import { isSessionRenewal, verifyTranscriptWriterGrant, type VerifiedTranscriptWriter } from "../delegation-verify.js";
 import { activateVerifiedDelegation, DelegationActivationError } from "../portable-delegation.js";
 import type { StandingReadPolicyRefusal, StandingReadRuntime } from "./standing.js";
 import { areaResources, isReadArea, READ_AREA_NAMES, READ_AREAS, type ReadArea, type ReadResource } from "./areas.js";
@@ -100,13 +100,6 @@ export interface TrustBotReadGrantsOptions {
 function checkAddress(address: string): string {
   if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new ReadGrantRefused("none");
   return address.toLowerCase();
-}
-
-function isSessionRenewal(value: unknown): value is SessionRenewal {
-  if (!value || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  return typeof v.sessionDid === "string" && v.sessionDid.startsWith("did:key:")
-    && typeof v.end === "number" && Number.isSafeInteger(v.end) && v.end > 0;
 }
 
 function isStored(value: unknown): value is StoredReads {

@@ -31,7 +31,7 @@ mock.module("../components/ui/dialog", () => ({
   DialogDescription: (props: Kids) => <p>{props.children}</p>,
   DialogFooter: (props: Kids) => <div>{props.children}</div>,
 }));
-const { FinishSetupLinkHost } = await import("./FinishSetupNotice");
+const { FinishSetupLinkHost, FINISH_SETUP_PUBLISH_FAILED } = await import("./FinishSetupNotice");
 
 let restore: (() => void) | undefined;
 let root: Root | undefined;
@@ -160,6 +160,19 @@ describe("a finish-setup link", () => {
     expect(dialog()).not.toBeNull();
     expect(link.search()).toBe("");
     expect(sdk.calls).toEqual([]);
+  });
+
+  test("if publishing fails or rejects, the notice stays open and surfaces an inline error", async () => {
+    const sdk = fakeSdk("published");
+    sdk.client.ensureOwnerRegistryRecord = async () => {
+      throw new Error("registry down");
+    };
+    const link = page("https://tinycloud.one/chat/feed?finish-setup=registry", false);
+    await mount(sdk, link.env);
+    expect(dialog()).not.toBeNull();
+    await press(FINISH_SETUP_NOTICE_COPY.publish);
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe(FINISH_SETUP_PUBLISH_FAILED);
   });
 });
 

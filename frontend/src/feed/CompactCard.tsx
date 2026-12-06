@@ -2,7 +2,7 @@
 // card's post (its title when the agent wrote none), cut at four lines; at the row's end its due date, its task type
 // and its status marks. Nothing else: the agent's name, the time and the options are in the open card. Also the status
 // mark the open card shares. Posts add a thumbnail.
-import { AlarmClockIcon, ArrowUpRightIcon, CheckCheckIcon, CheckIcon, CircleAlertIcon, Clock3Icon, MailIcon, MessageCircleIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
+import { AlarmClockIcon, ArrowUpRightIcon, CheckCheckIcon, CheckIcon, CircleAlertIcon, Clock3Icon, MailIcon, MessageCircleIcon, PlayIcon, TimerOffIcon, TriangleAlertIcon } from "lucide-react";
 
 import { AgentMark, PlatformName, type Platform } from "./AgentMark";
 import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
@@ -11,6 +11,7 @@ import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
 export function StatusMark({ status }: { status?: string }) {
   if (!status || status === "Information") return null;
   if (status === "Needs you") return <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-foreground px-2 text-[11px] font-semibold text-background">Needs you</span>;
+  if (status === "Expired") return <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border bg-muted/70 px-1.5 text-label font-medium text-muted-foreground [&_svg]:size-3"><TimerOffIcon aria-hidden />Expired</span>;
   const quiet = "inline-flex shrink-0 items-center gap-1 text-meta text-muted-foreground [&_svg]:size-3.5";
   if (status.startsWith("Waiting on")) return <span className={quiet} title={status}><Clock3Icon aria-hidden />Waiting</span>;
   if (status === "Answered") return <span className={quiet}><CheckCheckIcon aria-hidden />Answered</span>;

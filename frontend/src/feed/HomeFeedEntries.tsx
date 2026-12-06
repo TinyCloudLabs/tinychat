@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
-import { ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import type { FeedResponse, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView } from "./FeedView";
@@ -29,7 +29,7 @@ import { HistoryTimeline, historyFromEntry } from "./HistoryTimeline";
 import { FeedMap } from "./FeedMap";
 import { STREAM_COVER_PX, STREAM_HEADING_CLASS, STREAM_ROOM_CLASS, STREAM_STICKY_TOP, type StreamSection } from "./feedStream";
 import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
-import { compareNeedsKeys, deadlineSortMs, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
+import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_OPTIONS, feedSortLabel, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
 import { FloatingHeader } from "./FloatingHeader";
@@ -105,6 +105,14 @@ function needsAttention(entry: HomeFeedEntry, now: number, typed?: SitrepProject
 }
 function compare(a: HomeFeedEntry, b: HomeFeedEntry): number {
   return b.state.card.urgency - a.state.card.urgency || a.state.card.createdAt.localeCompare(b.state.card.createdAt) || keyOf(a).localeCompare(keyOf(b));
+}
+function compareCreatedDesc(a: HomeFeedEntry, b: HomeFeedEntry): number {
+  const aMs = Date.parse(a.state.card.createdAt);
+  const bMs = Date.parse(b.state.card.createdAt);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs) && bMs !== aMs) return bMs - aMs;
+  const iso = b.state.card.createdAt.localeCompare(a.state.card.createdAt);
+  if (iso !== 0) return iso;
+  return keyOf(a).localeCompare(keyOf(b));
 }
 function projectOf(entry: HomeFeedEntry): string {
   const project = entry.state.card.payload?.project;
@@ -189,8 +197,19 @@ function ResponseStatus({ entry, focusOnMount }: { entry: HomeFeedEntry; focusOn
   </AnsweredPanel>;
 }
 
+function hasBlockingOverlay(): boolean {
+  for (const node of document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [data-recorder-sheet]')) {
+    if (node.hidden || node.hasAttribute("inert") || node.getAttribute("aria-hidden") === "true" || node.getAttribute("data-state") === "closed") continue;
+    if (node.closest('[inert], [hidden], [aria-hidden="true"]')) continue;
+    // DesktopCard's own dialog keeps 1-4/u/a active while it is the top layer; any layer above it blocks.
+    if (node.closest("[data-desktop-card-dim]")) continue;
+    return true;
+  }
+  return false;
+}
+
 /** The card's facts and history, in Details. */
-function CardFacts({ entry, reference, priority }: { entry: HomeFeedEntry; reference: ReactNode; priority?: number }) {
+function CardFacts({ entry, reference, cardId, priority }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number }) {
   const agent = entry.state.card.payload?.agent;
   const job = agent && typeof agent === "object" && typeof (agent as Record<string, unknown>).job === "string" ? (agent as Record<string, string>).job : undefined;
   const rows: [string, ReactNode][] = [
@@ -200,6 +219,7 @@ function CardFacts({ entry, reference, priority }: { entry: HomeFeedEntry; refer
     ...(job ? [["Working on", job] as [string, ReactNode]] : []),
     ...(projectOf(entry) ? [["Project", projectOf(entry)] as [string, ReactNode]] : []),
     ["Reference", reference],
+    ...(cardId ? [["Card ID", <code className="block truncate select-all text-xs">{cardId}</code>] as [string, ReactNode]] : []),
     // P0 and P1 show on the card itself; every level shows here.
     ...(priority !== undefined ? [["Priority", `P${priority}`] as [string, ReactNode]] : []),
   ];
@@ -223,7 +243,7 @@ interface FootActions {
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, stale = false, onRefused, onSaved, foot }: {
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, stale = false, expired = false, onRefused, onSaved, foot }: {
   entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number;
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
@@ -242,11 +262,14 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   closed: boolean;
   /** A newer issuance replaced this card: its draft stays, but it can no longer be answered. */
   stale?: boolean;
+  /** The card has expired: details and conversation stay readable, but actions are disabled. */
+  expired?: boolean;
   /** An answer whose countdown ended after the card was replaced: nothing was written. */
   onRefused: (label: string) => void;
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
   foot: FootActions;
 }) {
+  const locked = stale || expired;
   const [text, setTextState] = useState(() => drafts.get(draftKey) ?? "");
   const setText = (value: string) => { setTextState(value); if (value) drafts.set(draftKey, value); else drafts.delete(draftKey); };
   const [choice, setChoice] = useState<string>();
@@ -259,7 +282,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const [later, setLater] = useState(false);
   const [commenting, setCommenting] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
-  const countdown = usePendingSend({ stale, onRefused });
+  const countdown = usePendingSend({ stale: locked, onRefused });
   const wait = useContext(CardWaitContext);
   const pendingResponse = useRef<{ key: string; response: NewFeedResponse } | null>(null);
   const pendingMessage = useRef<{ text: string; message: NewFeedMessage } | null>(null);
@@ -316,7 +339,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const asking = !info && (!saved || followup) && (!setupChoice || isSetupChoiceIssuance(entry));
   const recommended = typeof card.payload?.recommend === "string" ? card.payload.recommend : undefined;
   function choose(id: string, label: string, immediate = false) {
-    if (stale || saving || countdown.pending) return;
+    if (locked || saving || countdown.pending) return;
     setChoice(id);
     if (immediate) {
       if (!setupChoice) wait?.begin();
@@ -326,14 +349,14 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     countdown.start(label, () => void save(id));
   }
   function sendOwn() {
-    if (stale || saving || countdown.pending || !text.trim()) return;
+    if (locked || saving || countdown.pending || !text.trim()) return;
     setChoice(OWN_OPTION.id);
     countdown.start(NOT_SENT_COPY.yourAnswer, () => void save(OWN_OPTION.id));
   }
   function undo() { countdown.undo(); setChoice(undefined); }
   const keyboardPickRef = useRef<(index: number, immediate: boolean) => boolean>(() => false);
   keyboardPickRef.current = (index: number, immediate: boolean) => {
-    if (!asking || stale || saving || countdown.pending) return false;
+    if (!asking || locked || saving || countdown.pending) return false;
     const shown = displayOptions(card.choices ?? [], recommended).options;
     const picked = shown[index];
     if (!picked) return false;
@@ -347,8 +370,8 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   }, [wait]);
   useAnnounceWait(setupChoice ? null : countdown.pending, undo, !setupChoice && saving, setupChoice ? undefined : countdown.flush);
   const timing = cardTiming(entry);
-  const timingLine = [timing.deadline && `Due ${shortTime(timing.deadline, now)}`, timing.expiresAt && `Matters until ${shortTime(timing.expiresAt, now)}`, timing.priority !== undefined && `Priority P${timing.priority}`].filter(Boolean).join(" · ");
-  const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage ? entry.source.label : undefined} stale={stale}
+  const timingLine = [timing.deadline && `Due ${shortTime(timing.deadline, now)}`, timing.expiresAt && (expired ? `Expired ${shortTime(timing.expiresAt, now)}` : `Matters until ${shortTime(timing.expiresAt, now)}`), timing.priority !== undefined && `Priority P${timing.priority}`].filter(Boolean).join(" · ");
+  const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage ? entry.source.label : undefined} stale={locked}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
   return <div className="mt-4 space-y-4">
@@ -356,8 +379,8 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
     {asking && followup && <p className="text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {entry.source.label} already did.</p>}
     {asking && <AnswerOptions options={card.choices ?? []} suggested={recommended} pending={countdown.pending && choice ? { choiceId: choice, seconds: countdown.pending.seconds } : null}
-      saving={saving ? choice : undefined} chosen={failed ? choice : undefined} disabled={stale} onChoose={(id, label) => choose(id, label)} onUndo={undo} onSendNow={countdown.flush}
-      own={setupChoice ? undefined : { open: ownOpen, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={stale || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
+      saving={saving ? choice : undefined} chosen={failed ? choice : undefined} disabled={locked} onChoose={(id, label) => choose(id, label)} onUndo={undo} onSendNow={countdown.flush}
+      own={setupChoice ? undefined : { open: ownOpen, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={locked || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
         state={choice === OWN_OPTION.id ? (saving ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void save(OWN_OPTION.id)} /> }} />}
     {thread}
     {failed ? <AnswerFailedLine held={!!source.holdsAnswer?.(failed.target, failed.responseId)} /> : error && <ErrorLine>{error}</ErrorLine>}
@@ -365,16 +388,16 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
         card; an update has Acknowledge and Show me later, then Comment beside Details. Drop, Acknowledge and the later
         times take the card away with the undo bar at the bottom. */}
     <div className="border-t border-border pt-2"><CardDetails card={entry.state.card} agent={entry.source.label} publisher={entry.source}
-      close={closed || stale ? undefined : info ? { kind: "acknowledge", onTap: () => foot.onClose("acknowledge") } : attention ? { kind: "drop", onTap: () => foot.onClose("drop") } : undefined}
+      close={closed || locked ? undefined : info ? { kind: "acknowledge", onTap: () => foot.onClose("acknowledge") } : attention ? { kind: "drop", onTap: () => foot.onClose("drop") } : undefined}
       actions={<>
-        {!setupChoice && !info && saved && !asking && <button type="button" className={footActionClass} onClick={() => setFollowup(true)}>Change answer</button>}
+        {!locked && !setupChoice && !info && saved && !asking && <button type="button" className={footActionClass} onClick={() => setFollowup(true)}>Change answer</button>}
         {followup && <button type="button" className={footActionClass} disabled={saving} onClick={() => { setFollowup(false); setText(""); setOwnOpen(false); }}>Keep my answer</button>}
-        {foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={footActionClass}>{laterWord}</button>)}
+        {!locked && (foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={footActionClass}>{laterWord}</button>))}
       </>}
-      secondary={info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={footActionClass}>Comment</button> : undefined}>
+      secondary={!locked && info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={footActionClass}>Comment</button> : undefined}>
       <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} />
     </CardDetails></div>
-    {later && <section aria-label={laterWord} className="space-y-2 rounded-xl border border-border p-3 text-sm"><p className="font-medium">{info ? "Show me again" : "Ask me again"}</p>
+    {!locked && later && <section aria-label={laterWord} className="space-y-2 rounded-xl border border-border p-3 text-sm"><p className="font-medium">{info ? "Show me again" : "Ask me again"}</p>
       <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" onClick={() => { setLater(false); foot.onLater(preset.until); }} className={actionClass}>{preset.label}</button>)}</div>
     </section>}
   </div>;
@@ -391,7 +414,7 @@ function updateSnapshotEntry(snapshot: HomeFeedSnapshot | null, key: string, upd
   };
 }
 
-type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
+type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
 /**
  * `finishSetup`: the consolidated registry status banner slot (and any failed-recording notice), under the heading;
@@ -417,6 +440,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   // live in Filter; Snoozed replaces the stream with its own list.
   const [section, setSection] = useState<StreamSection>("needs");
   const [snoozedOnly, setSnoozedOnly] = useState(false);
+  const [expiredOnly, setExpiredOnly] = useState(false);
   const [priorityMax, setPriorityMax] = useState("");
   const [sortBy, setSortByState] = useState<FeedSortBy>(readFeedSort);
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
@@ -454,9 +478,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const setViewMode = (mode: FeedViewMode) => { setViewModeState(mode); saveFeedViewMode(mode); };
   // A wide screen with a mouse lifts an opened card over the stream (DesktopCard.tsx); Expanded keeps every card open in place.
   const lift = useDesktopCard() && viewMode !== "expanded";
-  // Filter opens a popover under the row.
-  const [panel, setPanel] = useState<"filter" | null>(null);
+  // Sort and Filter open popovers under the row.
+  const [panel, setPanel] = useState<"filter" | "sort" | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const sortButton = useRef<HTMLButtonElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
   // The post whose page is open over the feed.
   const [pageKey, setPageKey] = useState<string | null>(null);
@@ -666,55 +691,101 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   }, [source]);
 
   /**
-   * The card's revisions, oldest first: those Home loaded as entries (with their owner history), and the rest of the
-   * output's stored revisions, which carry no response, message or view.
+   * Pre-indexed revisions, reply chains, and lineage keys per (sourceId, cardId),
+   * avoiding O(N^3) rescans across every render/click/scroll.
    */
-  const revisionsOf = (entry: HomeFeedEntry): HomeFeedEntry[] => {
-    const known = new Map<number, HomeFeedEntry>();
-    const candidates = [...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? []), ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []), ...(active ? [active] : []), entry]
-      .filter((candidate) => candidate.source.sourceId === entry.source.sourceId && candidate.state.card.cardId === entry.state.card.cardId);
-    for (const candidate of candidates) known.set(candidate.state.card.revision, candidate);
-    for (const card of candidates.flatMap((candidate) => candidate.earlierRevisions ?? [])) {
-      if (!known.has(card.revision)) known.set(card.revision, storedRevisionEntry(entry.source, card));
+  const { revisionsOf, replyChain, lineageKey, answeredIn } = useMemo(() => {
+    const byCard = new Map<string, Map<number, HomeFeedEntry>>();
+    const allKnown = [
+      ...(snapshot?.entries ?? []),
+      ...(snapshot?.historicalEntries ?? []),
+      ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []),
+      ...(active ? [active] : []),
+    ];
+    for (const candidate of allKnown) {
+      const cardKey = `${candidate.source.sourceId}\0${candidate.state.card.cardId}`;
+      let map = byCard.get(cardKey);
+      if (!map) {
+        map = new Map<number, HomeFeedEntry>();
+        byCard.set(cardKey, map);
+      }
+      map.set(candidate.state.card.revision, candidate);
     }
-    return [...known.values()].sort((a, b) => a.state.card.revision - b.state.card.revision);
-  };
-  /**
-   * A plain card's run of reply-only revisions ending at `entry`, oldest first: the revisions that differ from their
-   * predecessor only by appended agent replies. Typed cards and any other change start a new run.
-   */
-  const replyChain = (entry: HomeFeedEntry): HomeFeedEntry[] => {
-    if (isTypedPayload(entry)) return [entry];
-    const chain = [entry];
-    for (const previous of revisionsOf(entry).filter((candidate) => candidate.state.card.revision < entry.state.card.revision).reverse()) {
-      if (!isReplyOnlyRevision(previous, chain[0]!)) break;
-      chain.unshift(previous);
+    const sortedByCard = new Map<string, HomeFeedEntry[]>();
+    for (const [cardKey, map] of byCard) {
+      const sampleSource = map.values().next().value!.source;
+      const existing = [...map.values()];
+      for (const candidate of existing) {
+        for (const card of candidate.earlierRevisions ?? []) {
+          if (!map.has(card.revision)) map.set(card.revision, storedRevisionEntry(sampleSource, card));
+        }
+      }
+      sortedByCard.set(cardKey, [...map.values()].sort((a, b) => a.state.card.revision - b.state.card.revision));
     }
-    return chain;
-  };
-  /** One identity for a card across reply-only revisions: its drafts, countdowns and view state survive them. */
-  const lineageKey = (entry: HomeFeedEntry) => keyOf(replyChain(entry)[0]!);
-  /** The revision in the reply-only run that holds the stored answer, if any. */
-  const answeredIn = (entry: HomeFeedEntry) => isTypedPayload(entry) ? undefined : [...replyChain(entry)].reverse().find((candidate) => candidate.state.response);
-  /**
-   * Dropped or acknowledged by the owner, on any revision of the run (a reply-only revision doesn't reopen it). A typed
-   * ask is dropped by its answer: "Drop this card" sends the agent a drop, and the card leaves with it.
-   */
-  const closureOf = (entry: HomeFeedEntry) => ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
-    ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" as const : undefined);
-  const all = [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()];
-  // In History a revision that only gained agent replies is shown as its latest revision, once; so is a typed card its
-  // agent closed: its earlier revisions (the one Sam answered or dropped among them) give way to the closing one.
-  const replaces = (newer: HomeFeedEntry, older: HomeFeedEntry) => newer !== older && newer.state.card.revision > older.state.card.revision
-    && (lineageKey(newer) === lineageKey(older) || (isTypedPayload(older) && newer.source.sourceId === older.source.sourceId && newer.state.card.cardId === older.state.card.cardId && closesRecord(newer)));
-  const entries = snoozedOnly
-    ? all.filter((entry) => !all.some((other) => replaces(other, entry)))
-    : snapshot?.entries ?? [];
+    const revisionsOfFn = (entry: HomeFeedEntry): HomeFeedEntry[] => {
+      const cardKey = `${entry.source.sourceId}\0${entry.state.card.cardId}`;
+      const base = byCard.get(cardKey);
+      if (base && base.get(entry.state.card.revision) === entry) {
+        return sortedByCard.get(cardKey)!;
+      }
+      const known = new Map<number, HomeFeedEntry>(base);
+      known.set(entry.state.card.revision, entry);
+      for (const card of entry.earlierRevisions ?? []) {
+        if (!known.has(card.revision)) known.set(card.revision, storedRevisionEntry(entry.source, card));
+      }
+      return [...known.values()].sort((a, b) => a.state.card.revision - b.state.card.revision);
+    };
+    const chainCache = new WeakMap<HomeFeedEntry, HomeFeedEntry[]>();
+    const replyChainFn = (entry: HomeFeedEntry): HomeFeedEntry[] => {
+      const cached = chainCache.get(entry);
+      if (cached) return cached;
+      if (isTypedPayload(entry)) {
+        const single = [entry];
+        chainCache.set(entry, single);
+        return single;
+      }
+      const chain = [entry];
+      const revisions = revisionsOfFn(entry);
+      for (let i = revisions.length - 1; i >= 0; i -= 1) {
+        const previous = revisions[i]!;
+        if (previous.state.card.revision >= entry.state.card.revision) continue;
+        if (!isReplyOnlyRevision(previous, chain[0]!)) break;
+        chain.unshift(previous);
+      }
+      chainCache.set(entry, chain);
+      return chain;
+    };
+    const lineageCache = new WeakMap<HomeFeedEntry, string>();
+    const lineageKeyFn = (entry: HomeFeedEntry): string => {
+      const cached = lineageCache.get(entry);
+      if (cached !== undefined) return cached;
+      const computed = keyOf(replyChainFn(entry)[0]!);
+      lineageCache.set(entry, computed);
+      return computed;
+    };
+    const answeredInFn = (entry: HomeFeedEntry) => {
+      if (isTypedPayload(entry)) return undefined;
+      const chain = replyChainFn(entry);
+      for (let i = chain.length - 1; i >= 0; i -= 1) {
+        if (chain[i]!.state.response) return chain[i];
+      }
+      return undefined;
+    };
+    return {
+      revisionsOf: revisionsOfFn,
+      replyChain: replyChainFn,
+      lineageKey: lineageKeyFn,
+      answeredIn: answeredInFn,
+    };
+  }, [snapshot, active]);
   const contextFor = useMemo(() => {
     const current = typedContexts(snapshot?.entries ?? [], snapshot?.sitrep, clock);
     const retained = new Map<string, ReturnType<typeof current>>();
     return (entry: HomeFeedEntry) => {
       const existing = current(entry); if (existing) return existing;
+      // typedContexts only builds contexts for typed (sitrep) payloads, so a plain card never gets one. Without this
+      // guard every plain card re-ran typedContexts over the whole feed: O(n²) payload parses per render.
+      if (!isTypedPayload(entry)) return undefined;
       const key = keyOf(entry); if (retained.has(key)) return retained.get(key);
       const related = (snapshot?.relatedEntries ?? []).filter((candidate) => entry.modelScope !== undefined && candidate.modelScope === entry.modelScope);
       const replacements = new Set([entry, ...related].map((candidate) => JSON.stringify([candidate.source.sourceId, candidate.state.card.cardId])));
@@ -723,11 +794,63 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       retained.set(key, context); return context;
     };
   }, [snapshot, clock]);
+  const timingOf = (entry: HomeFeedEntry) => cardTiming(entry, contextFor(entry));
+  const expired = (entry: HomeFeedEntry) => {
+    const at = timingOf(entry).expiresAt;
+    if (at && Date.parse(at) <= clock) return true;
+    const context = contextFor(entry);
+    if (context?.projection.attention === "expired") return true;
+    const record = context?.record as { status?: unknown } | undefined;
+    return record?.status === "expired";
+  };
+  /**
+   * Dropped or acknowledged by the owner, on any revision of the run (a reply-only revision doesn't reopen it). A typed
+   * ask is dropped by its answer: "Drop this card" sends the agent a drop, and the card leaves with it.
+   */
+  const closureOf = (entry: HomeFeedEntry) => ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
+    ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" as const : undefined);
+  const all = useMemo(
+    () => [...new Map([...(snapshot?.entries ?? []), ...(snapshot?.historicalEntries ?? [])].map((entry) => [keyOf(entry), entry])).values()],
+    [snapshot],
+  );
+  // In History/Expired a revision that only gained agent replies is shown as its latest revision, once; so is a typed
+  // card its agent closed, and any expired revision superseded by a newer revision of the same card (updated info or revived).
+  // Grouping by (sourceId, cardId) keeps deduplication linear instead of O(N^2)/O(N^3).
+  const deduplicatedAll = useMemo(() => {
+    const groups = new Map<string, HomeFeedEntry[]>();
+    for (const entry of all) {
+      const cardKey = `${entry.source.sourceId}\0${entry.state.card.cardId}`;
+      const list = groups.get(cardKey);
+      if (list) list.push(entry);
+      else groups.set(cardKey, [entry]);
+    }
+    const isExpired = (entry: HomeFeedEntry) => {
+      const at = cardTiming(entry, contextFor(entry)).expiresAt;
+      if (at && Date.parse(at) <= clock) return true;
+      const context = contextFor(entry);
+      if (context?.projection.attention === "expired") return true;
+      const record = context?.record as { status?: unknown } | undefined;
+      return record?.status === "expired";
+    };
+    const replaces = (newer: HomeFeedEntry, older: HomeFeedEntry) => {
+      if (newer === older || newer.state.card.revision <= older.state.card.revision) return false;
+      return lineageKey(newer) === lineageKey(older)
+        || isExpired(older)
+        || (isTypedPayload(older) && closesRecord(newer));
+    };
+    return all.filter((entry) => {
+      const peers = groups.get(`${entry.source.sourceId}\0${entry.state.card.cardId}`);
+      return !peers || peers.length <= 1 || !peers.some((other) => replaces(other, entry));
+    });
+  }, [all, lineageKey, contextFor, clock]);
+  const entries = snoozedOnly || expiredOnly
+    ? deduplicatedAll
+    : snapshot?.entries ?? [];
   // The clock moves on when something on screen changes with time: a snooze ends, a card expires or falls due.
   useEffect(() => {
     let next = Infinity;
     const consider = (value: number | undefined | null) => { if (value && value > clock) next = Math.min(next, value); };
-    for (const entry of [...entries, ...(snapshot?.relatedEntries ?? []), ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : [])]) {
+    for (const entry of [...entries, ...(snapshot?.relatedEntries ?? []), ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []), ...(active ? [active] : [])]) {
       consider(Date.parse(entry.view.snoozedUntil ?? ""));
       const timing = cardTiming(entry);
       consider(Date.parse(timing.expiresAt ?? ""));
@@ -744,9 +867,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     if (!Number.isFinite(next)) return;
     const timer = window.setTimeout(() => setClock(Date.now()), Math.min(Math.max(0, next - Date.now() + 1), 2_147_483_647));
     return () => window.clearTimeout(timer);
-  }, [snapshot, clock, contextFor]);
-  const timingOf = (entry: HomeFeedEntry) => cardTiming(entry, contextFor(entry));
-  const expired = (entry: HomeFeedEntry) => { const at = timingOf(entry).expiresAt; return !!at && Date.parse(at) <= clock; };
+  }, [snapshot, clock, contextFor, active]);
   const matchesFilters = (entry: HomeFeedEntry) => (!agent || entry.source.sourceId === agent) && (!kind || kindOf(entry) === kind) && (!taskType || parseCardType(entry.state.card.payload?.type) === taskType) && (!project || projectOf(entry) === project)
     && (!priorityMax || (timingOf(entry).priority ?? 9) <= Number(priorityMax));
   const attention = (entry: HomeFeedEntry) => needsAttention(entry, clock, contextFor(entry)?.projection) && !answeredIn(entry) && !closureOf(entry) && !expired(entry);
@@ -765,7 +886,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const held = heldOutcomes.get(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]))?.outcome;
     return !!record && isClosed(record) && held !== "closed" && held !== "refused";
   };
-  const inDone = (entry: HomeFeedEntry) => expired(entry) || !!closureOf(entry) || agentClosed(entry) || entry.state.card.payload?.sitrepThread !== undefined || !!entry.responses?.length || !!entry.state.response || !!answeredIn(entry) || !!entry.viewEvents?.some((event) => event.kind === "snoozed") || !!entry.owner?.answers.length || !!entry.owner?.claimDecisions.length || !!entry.owner?.threads.length || !!entry.owner?.outboundNotes?.length || !!entry.owner?.heldNotes?.length || !!entry.historicalCommands?.length || !!entry.owner?.states.some((state) => state.notes?.length || state.snoozes?.length || state.doneAt || state.dismissedAt || Object.keys(state.steps).length) || snoozedNow(entry, clock);
+  const inDone = (entry: HomeFeedEntry) => !!closureOf(entry) || agentClosed(entry) || entry.state.card.payload?.sitrepThread !== undefined || !!entry.responses?.length || !!entry.state.response || !!answeredIn(entry) || !!entry.viewEvents?.some((event) => event.kind === "snoozed") || !!entry.owner?.answers.length || !!entry.owner?.claimDecisions.length || !!entry.owner?.threads.length || !!entry.owner?.outboundNotes?.length || !!entry.owner?.heldNotes?.length || !!entry.historicalCommands?.length || !!entry.owner?.states.some((state) => state.notes?.length || state.snoozes?.length || state.doneAt || state.dismissedAt || Object.keys(state.steps).length) || snoozedNow(entry, clock);
   // A card the owner touched in this view keeps its place until its answer is saved, so an answer counting down stays
   // on screen (out of sight, mounted); once saved it moves to Pending, in every view, and the next card opens in its place.
   const keepsNeeds = (entry: HomeFeedEntry) => sticky.get(lineageKey(entry)) === true && attention(entry);
@@ -782,11 +903,16 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const status = statusOf(entry, cardAuthor(entry, contextFor(entry)?.record).name);
     return status === "Done" || status === "Failed" || status === "Answered" || status?.startsWith("Waiting on") ? status : undefined;
   };
-  const showsPending = !snoozedOnly;
+  const showsPending = !snoozedOnly && !expiredOnly;
   const visible = (entry: HomeFeedEntry) => matchesFilters(entry) && !undoBar.hidden(lineageKey(entry));
+  const expiredCount = deduplicatedAll.filter((entry) => visible(entry) && expired(entry)).length;
   // A card whose answer was held when the page closed keeps its place this session, so its "sent" or "not sent" line shows.
   const heldHere = (entry: HomeFeedEntry) => heldOutcomes.has(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]));
-  const pendingEntries = showsPending ? entries.filter((entry) => visible(entry) && !snoozedNow(entry, clock) && !expired(entry) && !closureOf(entry) && !agentClosed(entry) && !attention(entry) && !keepsNeeds(entry) && !heldHere(entry) && !!pendingStatus(entry)).sort(compare) : [];
+  const heldUnsent = (entry: HomeFeedEntry) => {
+    const outcome = heldOutcomes.get(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]))?.outcome;
+    return outcome === "closed" || outcome === "refused";
+  };
+  const pendingEntries = showsPending ? entries.filter((entry) => visible(entry) && !snoozedNow(entry, clock) && !expired(entry) && !closureOf(entry) && !agentClosed(entry) && !attention(entry) && !keepsNeeds(entry) && !heldHere(entry) && !!pendingStatus(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare) : [];
   const pendingKeys = new Set(pendingEntries.map(keyOf));
   const compareNeeds = (a: HomeFeedEntry, b: HomeFeedEntry) => {
     const timingA = timingOf(a);
@@ -796,22 +922,29 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       { priority: timingB.priority, deadline: timingB.deadline, urgency: b.state.card.urgency, createdAt: b.state.card.createdAt, tieBreak: keyOf(b) },
     );
   };
+  const compareMatching = (a: HomeFeedEntry, b: HomeFeedEntry) => {
+    if (sortBy === "recent") return compareCreatedDesc(a, b);
+    if (sortBy === "priority") return needing(a) && needing(b) ? compareNeeds(a, b) : compare(a, b);
+    return compareCreatedDesc(a, b);
+  };
   const matching = entries.filter((entry) => {
     if (!visible(entry) || pendingKeys.has(keyOf(entry))) return false;
+    if (expiredOnly) return expired(entry);
     // A snoozed card is out of every view until its time comes, except the Filter's "Snoozed" list.
-    if (snoozedOnly) return snoozedNow(entry, clock);
-    // Dropped, acknowledged, past its "matters until", or closed by its agent: only in History, marked so.
-    return !(snoozedNow(entry, clock) || expired(entry) || closureOf(entry) || agentClosed(entry));
-  }).sort((a, b) => needing(a) && needing(b) ? compareNeeds(a, b) : compare(a, b));
-  // History, the stream's last section: what is done, answered or snoozed, and is not already a row above or in Pending.
+    if (snoozedOnly) return snoozedNow(entry, clock) && !expired(entry);
+    // Dropped, acknowledged, expired, or closed by its agent: out of the default live stream (unless carrying an unsent held answer).
+    return !(snoozedNow(entry, clock) || (expired(entry) && !heldUnsent(entry)) || closureOf(entry) || agentClosed(entry));
+  }).sort(compareMatching);
+  // History, the stream's last section: what is done, answered or snoozed, and is not already a row above, in Pending, or expired.
   const shownAbove = new Set([...matching.map(keyOf), ...pendingKeys]);
-  const historyList = snoozedOnly ? [] : all.filter((entry) => !all.some((other) => replaces(other, entry)) && visible(entry) && !shownAbove.has(keyOf(entry)) && inDone(entry));
+  const historyList = snoozedOnly || expiredOnly ? [] : deduplicatedAll.filter((entry) => visible(entry) && !shownAbove.has(keyOf(entry)) && !expired(entry) && inDone(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare);
   const rowsOf = (list: HomeFeedEntry[]): Row[] => {
     const grouped = groupCards(list, (entry) => {
       const record = contextFor(entry)?.record;
       const group = record && cardGroup(record);
       return group ? JSON.stringify([homeGroupScope(entry.source.sourceId, entry.modelScope), group]) : undefined;
     }, (entry) => { const record = contextFor(entry)?.record; return !!record && !isClosed(record); });
+    if (sortBy !== "priority") return grouped;
     const priority = orderPriority(grouped.map((row) => {
       const members = row.kind === "card" ? [row.item] : row.items;
       const pinned = members.map((entry) => { const context = contextFor(entry); return !!context && !!cardPriority(context.record, context.projection.state?.priority); });
@@ -825,39 +958,71 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   const activeKey = active ? keyOf(active) : null;
   let selected = entries.find((entry) => keyOf(entry) === activeKey)
     ?? (snapshot?.focusedEntry && keyOf(snapshot.focusedEntry) === activeKey ? snapshot.focusedEntry : active);
+  let promotedFromLineage: string | null = null;
   // A card the owner is working on stays bound to its exact issuance when a newer one arrives: it keeps its place (in
   // place of its successor) until the owner moves on. A successor that only appends agent replies swaps in place. An
   // answered card has nothing left to work on: its successor is in Pending, so it keeps no place in the list.
+  // An expired card promotes cleanly to any newer revision (updated or revived), and a live-expired open card stays
+  // mounted until closed.
   if (selected && !pendingKeys.has(keyOf(selected)) && !historyList.some((entry) => keyOf(entry) === keyOf(selected!)) && !rows.some((row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => keyOf(entry) === keyOf(selected!)))) {
     const current = selected;
     const successor = rows.findIndex((row) => row.kind === "card" && row.item.source.sourceId === current.source.sourceId && row.item.state.card.cardId === current.state.card.cardId);
     const next = successor >= 0 ? rows[successor] : undefined;
     const answered = waits.has(lineageKey(current)) ? undefined : pendingEntries.find((entry) => entry.source.sourceId === current.source.sourceId && entry.state.card.cardId === current.state.card.cardId);
     if (answered) { if (!isTypedPayload(current) && isReplyOnlyRevision(current, answered)) selected = answered; }
+    else if (next?.kind === "card" && expired(current)) {
+      promotedFromLineage = lineageKey(current);
+      selected = next.item;
+    }
     else if (next?.kind === "card" && !isTypedPayload(current) && isReplyOnlyRevision(current, next.item)) selected = next.item;
     else if (successor >= 0) rows[successor] = { kind: "card", item: current, retained: true };
+    else if (expired(current) && !expiredOnly && (opened.has(lineageKey(current)) || waits.has(lineageKey(current)) || (viewMode === "expanded" && !labPageOf(current))) && !undoBar.hidden(lineageKey(current))) {
+      rows.unshift({ kind: "card", item: current, expiredRetained: true });
+    }
     else if (!entries.some((entry) => keyOf(entry) === keyOf(current)) && !undoBar.hidden(lineageKey(current))) rows.unshift({ kind: "card", item: current, retained: true });
   }
   const selectedKey = selected ? keyOf(selected) : null;
+  const selectedLineage = selected ? lineageKey(selected) : null;
   activeRef.current = selected ?? null;
-  useEffect(() => { if (selected && activeKey && selectedKey !== activeKey) setActive(selected); }, [selectedKey, activeKey]);
-  // The stream: Needs you (by urgency, every card folded until the owner opens one), Updates (newest first), Pending,
-  // then History (newest first). Snoozed is one list of its own.
-  const rowNeeds = (row: Row) => (row.kind === "card" ? [row.item] : row.items).some(needing);
-  const newest = (row: Row) => Math.max(...(row.kind === "card" ? [row.item] : row.items).map((entry) => Date.parse(entry.state.card.createdAt)));
-  // The Filter's order, when chosen: highest priority, soonest due, or soonest to expire first; cards without that
-  // field go last, and ties keep the view's order.
+  useEffect(() => {
+    if (selected && activeKey && selectedKey !== activeKey) {
+      setActive(selected);
+      if (promotedFromLineage && selectedLineage && promotedFromLineage !== selectedLineage) {
+        setOpened((current) => {
+          if (!current.has(promotedFromLineage!)) return current;
+          const next = new Set(current);
+          next.delete(promotedFromLineage!);
+          next.add(selectedLineage);
+          return next;
+        });
+      }
+    }
+  }, [selectedKey, activeKey, promotedFromLineage, selectedLineage]);
+  // The stream: Needs you, Updates, Pending, then History. Snoozed and Expired each replace the stream with their own list.
+  const rowNeeds = (row: Row) => row.kind === "card" && row.expiredRetained
+    ? sticky.get(lineageKey(row.item)) === true
+    : (row.kind === "card" ? [row.item] : row.items).some(needing);
+  const rowKey = (row: Row) => row.kind === "card" ? keyOf(row.item) : row.name;
+  const newest = (row: Row) => Math.max(...(row.kind === "card" ? [row.item] : row.items).map((entry) => {
+    const ms = Date.parse(entry.state.card.createdAt);
+    return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+  }));
+  // Sort order across every section: Most recent (default, createdAt DESC), Priority first, Due first, or Expires first.
   const sortValue = (row: Row) => Math.min(...(row.kind === "card" ? [row.item] : row.items).map((entry) => {
     const timing = timingOf(entry);
     return sortBy === "priority" ? timing.priority ?? Number.POSITIVE_INFINITY : sortBy === "due" ? deadlineSortMs(timing.deadline) : deadlineSortMs(timing.expiresAt);
   }));
-  const ordered = (list: Row[]) => sortBy ? [...list].sort((first, second) => sortValue(first) - sortValue(second)) : list;
+  const ordered = (list: Row[]) => {
+    if (sortBy === "recent") return [...list].sort((first, second) => newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
+    if (sortBy === "priority") return [...list].sort((first, second) => sortValue(first) - sortValue(second));
+    return [...list].sort((first, second) => sortValue(first) - sortValue(second) || newest(second) - newest(first) || rowKey(first).localeCompare(rowKey(second)));
+  };
   const historyRows = ordered(rowsOf(historyList).sort((first, second) => newest(second) - newest(first)));
   const needsRows = ordered(rows.filter(rowNeeds));
   const updateRows = ordered(rows.filter((row) => !rowNeeds(row)).sort((first, second) => newest(second) - newest(first)));
   const countOf = (list: Row[]) => list.reduce((count, row) => count + (row.kind === "card" ? 1 : row.items.length), 0);
   type StreamPart = readonly [StreamSection | "", string, Row[]];
-  const sections: StreamPart[] = snoozedOnly
+  const sections: StreamPart[] = snoozedOnly || expiredOnly
     ? [["", "", ordered([...rows].sort((first, second) => newest(second) - newest(first)))]]
     : [["needs", "Needs you", needsRows], ["updates", "Updates", updateRows], ["history", "History", historyRows]];
   // The cards in the order the stream shows them, top to bottom (where focus goes when one is taken away), Pending before History.
@@ -973,17 +1138,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   function openFromAgent(entry: HomeFeedEntry) {
     leaveView();
     setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax("");
-    const inFeed = !snoozedNow(entry, clock) && !expired(entry) && !closureOf(entry);
-    setSnoozedOnly(!inFeed && snoozedNow(entry, clock));
+    const isExp = expired(entry);
+    const isSnz = !isExp && snoozedNow(entry, clock);
+    setExpiredOnly(isExp);
+    setSnoozedOnly(isSnz);
     openCard(entry);
   }
   // A link to a card: once the feed has loaded, open that card as a tap on its agent's page would (filters cleared, the tab
-  // it lives in, scrolled into view). Not found (removed, expired, never mirrored, or another account's: all alike) is a
+  // it lives in, scrolled into view). Not found (removed, never mirrored, or another account's: all alike) is a
   // note, but only after a network load that reached the feed: the device's earlier copy or a failed load decides nothing.
   useEffect(() => {
     if (!linked || !snapshot || handledVisit.current === linked.visit) return;
     if (linked.setupChoice && (!networkLoaded || snapshot.connectionError)) return;
-    const matches = snapshot.entries.filter((candidate) => candidate.state.card.cardId.toLowerCase() === linked.cardId
+    const matches = deduplicatedAll.filter((candidate) => candidate.state.card.cardId.toLowerCase() === linked.cardId
       && (!linked.setupChoice || isSetupChoiceIssuance(candidate)));
     if (matches.length !== 1 && (!networkLoaded || snapshot.connectionError)) return;
     handledVisit.current = linked.visit;
@@ -1025,6 +1192,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   function fold(entry: HomeFeedEntry, fromFoot = false) {
     const key = lineageKey(entry);
     setOpened((current) => { const next = new Set(current); next.delete(key); return next; });
+    if (!expiredOnly && expired(entry)) {
+      release(entry);
+      return;
+    }
     if (fromFoot) scrollTo.current = { key: keyOf(entry), fold: true };
     focusAfter.current = { key: keyOf(entry), open: false };
   }
@@ -1246,27 +1417,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     const context = contextFor(entry);
     const unsupported = isTypedPayload(entry) && !context;
     const author = cardAuthor(entry, context?.record);
-    const reference = <Reference title={homeFeedKey(entry)}>{humanFeedReference(entry, entries)}</Reference>;
+    const refText = humanFeedReference(entry, entries);
+    const plainReference = <code aria-label="Card reference" title={homeFeedKey(entry)} className="block truncate select-all text-xs">{refText}</code>;
+    const typedReference = context && refText !== context.record.id ? <Reference title={homeFeedKey(entry)}>{refText}</Reference> : undefined;
     const brief = briefOf(entry.state.card.payload);
     const post = postOf(entry);
-    const priority = timingOf(entry).priority;
+    const timing = timingOf(entry);
+    const priority = timing.priority;
     const closed = !!closureOf(entry);
+    const isExpired = expired(entry);
     // Open in place: fold it back to a row from the top right, beside its status. In Expanded every card is open, so there is nothing to fold to. Lifted over the stream, the same place holds the X.
     const collapse = lifted ? <DesktopCardClose onClick={() => closeLifted(entry)} /> : viewMode === "expanded" ? undefined : <button type="button" data-card-fold aria-expanded aria-label="Show less" onClick={() => fold(entry)} className="-my-1 flex size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:my-0 fine:size-9"><ChevronRightIcon aria-hidden className="size-4 -rotate-90" /></button>;
-    const wake = snoozedNow(entry, clock) ? <button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button> : undefined;
+    const wake = !isExpired && snoozedNow(entry, clock) ? <button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button> : undefined;
     const status = statusOf(entry, author.name);
-    const options = retained || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
+    const options = retained || isExpired || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
     // Any touch or focus inside an open card engages it, in every view: a card being answered stays bound to its exact
     // issuance (retained in place when a changed revision arrives mid-countdown, so the countdown is refused, never
     // written to the old identity).
     return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={cardView(entry, context)} sample={false} readBody={source.readBody} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
-      {...(unsupported ? {} : { onAuthor: () => { leaveView(); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
+      {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
       {...(post ? { post } : {})}
       {...(options > 0 ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
-      {...(status ? { status } : {})} collapse={collapse} inline>
+      {...(status ? { status } : {})} collapse={collapse} inline stickyHeader={lifted}>
       {retained && <div role={refusedLabel ? "alert" : "status"} className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{refusedLabel
         ? <SeenAfterUndo onSeen={seenUnsent}><NotSent label={refusedLabel} changed={refused.has(key) || unsent?.outcome !== "closed"} {...wordsOf(refusedLabel)} /></SeenAfterUndo>
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
+      {!retained && isExpired && <p role="status" className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground">
+        <span>This card expired.</span>
+        {timing.expiresAt && <span>Expired · {shortTime(timing.expiresAt, clock)}</span>}
+      </p>}
       {!retained && held?.outcome === "sent" && <p role="status" className="mt-3 text-[13px] text-muted-foreground">{HELD_ANSWER_COPY.sent}</p>}
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
       {held?.outcome === "held" && <div role="status" className="mt-3 text-[13px]"><AnswerFailedLine held />{words && <p className="mt-1 text-foreground"><b className="font-semibold" {...(words.full ? { title: words.full, "aria-label": `“${words.full}”` } : {})}>{words.label}</b></p>}</div>}
@@ -1274,37 +1453,37 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       {brief && <BriefButton brief={brief} className="mt-3" />}
       <ReportLink entry={entry} />
       {context
-        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} reference={reference}
+        ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
           onRefused={onRefused} onSaved={onSaved} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
           onNavigate={(next) => openCard(next)}
-          {...(attention(entry) && !retained ? { close: { kind: "drop" as const, onTap: () => closeCard(entry, "drop") } } : canAcknowledge(entry, retained) ? { close: { kind: "acknowledge" as const, onTap: () => closeCard(entry, "acknowledge") } } : {})} {...(wake ? { extra: wake } : {})} />
+          {...(!isExpired && attention(entry) && !retained ? { close: { kind: "drop" as const, onTap: () => closeCard(entry, "drop") } } : !isExpired && canAcknowledge(entry, retained) ? { close: { kind: "acknowledge" as const, onTap: () => closeCard(entry, "acknowledge") } } : {})} {...(wake ? { extra: wake } : {})} />
         : unsupported
           ? <><p role="status" className="mt-3.5 text-sm text-muted-foreground">Open Details to see this card's content, exactly as {author.name} sent it.</p>
             <div className="mt-3 border-t border-border pt-2"><CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source}>
-              <CardFacts entry={entry} reference={reference} {...(priority !== undefined ? { priority } : {})} />
+              <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} />
             </CardDetails></div></>
           : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
-            attention={attention(entry)} closed={closed} stale={retained} reference={reference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})}
+            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} reference={plainReference} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
     </HomeCardView></div></CardWaitContext.Provider>;
   }
   /** A card in the list: a row, or open in place (Needs you's first card is open). A post is a row opening its page. */
-  const cardItem = (entry: HomeFeedEntry, retained = false) => {
+  const cardItem = (entry: HomeFeedEntry, retained = false, expiredRetained = false) => {
     const key = lineageKey(entry);
     const page = labPageOf(entry);
     // Each card morphs between a row and its open shape as one item: its box moves and resizes while its content
     // crossfades (densityMorph.tsx).
     // Expanded shows every card open (a post keeps its row: it opens a page of its own).
     // A wide screen lifts the card over the stream instead; its row stays where it is (a card kept in place for a newer version stays open in its row).
-    const openHere = (isOpen(entry) && !lift) || retained || (viewMode === "expanded" && !page);
+    const openHere = (isOpen(entry) && !lift) || retained || (expiredRetained && !lift) || (viewMode === "expanded" && !page);
     const waiting = waits.has(key);
     const boxed = viewMode === "cards" || viewMode === "expanded";
     // "See N options" is a second opener of the same card (the mock's): it opens the card in place, as tapping the post does.
     const options = page || openHere || viewMode === "expanded" ? 0 : optionCountOf(entry);
     const kbFocused = focusedKey === keyOf(entry);
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-4${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxed ? ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}` : ""}`}>
+    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxed ? ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}` : ""}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -1334,7 +1513,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     return out;
   }
   function renderRow(row: Row) {
-    if (row.kind === "card") return cardItem(row.item, row.retained);
+    if (row.kind === "card") return cardItem(row.item, row.retained, row.expiredRetained);
     const first = row.items[0]; const record = first && contextFor(first)?.record; const name = record && cardGroup(record);
     if (!first || !name) throw new Error("Invalid grouped Home card");
     const open = expandedGroups.has(row.name);
@@ -1348,23 +1527,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     </section></li>;
   }
 
-  const agents = [...new Map((snapshot?.entries ?? []).map((entry) => [entry.source.sourceId, entry.source.label])).entries()];
-  const projects = [...new Set((snapshot?.entries ?? []).map(projectOf).filter(Boolean))].sort();
-  const kinds = [...new Set((snapshot?.entries ?? []).map(kindOf))].sort();
-  // The task types the feed's cards name, in the list's own order (its precedence), as their words.
-  const presentTypes = new Set((snapshot?.entries ?? []).map((entry) => parseCardType(entry.state.card.payload?.type)));
-  const taskTypes = CARD_TYPES.filter((entry) => presentTypes.has(entry.id)).map((entry): [string, string] => [entry.id, entry.label]);
-  const filtersOn = [agent, kind, taskType, project, priorityMax, sortBy].filter(Boolean).length + (snoozedOnly ? 1 : 0);
-  const today = (snapshot?.entries ?? []).filter((entry) => !attention(entry) && new Date(entry.state.card.createdAt).toDateString() === new Date(clock).toDateString()).length;
+  const { agents, projects, kinds, taskTypes, pillAgents } = useMemo(() => {
+    const snapEntries = snapshot?.entries ?? [];
+    const presentTypes = new Set(snapEntries.map((entry) => parseCardType(entry.state.card.payload?.type)));
+    return {
+      agents: [...new Map(snapEntries.map((entry) => [entry.source.sourceId, entry.source.label])).entries()],
+      projects: [...new Set(snapEntries.map(projectOf).filter(Boolean))].sort(),
+      kinds: [...new Set(snapEntries.map(kindOf))].sort(),
+      // The task types the feed's cards name, in the list's own order (its precedence), as their words.
+      taskTypes: CARD_TYPES.filter((entry) => presentTypes.has(entry.id)).map((entry): [string, string] => [entry.id, entry.label]),
+      // The agents on the Agents pill: one mark per agent (connection and crew member), newest card first.
+      pillAgents: [...new Map([...snapEntries].sort((a, b) => b.state.card.createdAt.localeCompare(a.state.card.createdAt)).map((entry) => {
+        const record = contextFor(entry)?.record;
+        return [agentKey(entry, record), { key: agentKey(entry, record), name: cardAuthor(entry, record).name }] as const;
+      })).values()],
+    };
+  }, [snapshot, contextFor]);
+  const filtersOn = [agent, kind, taskType, project, priorityMax].filter(Boolean).length + (snoozedOnly ? 1 : 0) + (expiredOnly ? 1 : 0);
+  const sortLabel = feedSortLabel(sortBy);
+  const today = useMemo(() => {
+    const todayStr = new Date(clock).toDateString();
+    return (snapshot?.entries ?? []).filter((entry) => !attention(entry) && !expired(entry) && new Date(entry.state.card.createdAt).toDateString() === todayStr).length;
+  }, [snapshot, clock, contextFor, replyChain, answeredIn]);
   // Home shows only the heading and its empty card until the first card arrives; while loading, the controls are
   // already in place so nothing moves when cards land.
   const bare = !!snapshot && !snapshot.entries.length && !snapshot.historicalEntries?.length;
-  // The agents on the Agents pill: one mark per agent (connection and crew member), newest card first.
-  const pillAgents = [...new Map([...(snapshot?.entries ?? [])].sort((a, b) => b.state.card.createdAt.localeCompare(a.state.card.createdAt)).map((entry) => {
-    const record = contextFor(entry)?.record;
-    return [agentKey(entry, record), { key: agentKey(entry, record), name: cardAuthor(entry, record).name }] as const;
-  })).values()];
-  const unreadReplies = (snapshot?.entries ?? []).some((entry) => (repliesOf(entry)?.unread ?? 0) > 0);
+  const unreadReplies = useMemo(
+    () => (snapshot?.entries ?? []).some((entry) => (repliesOf(entry)?.unread ?? 0) > 0),
+    [snapshot, contextFor, revisionsOf],
+  );
   const pageEntry = pageKey ? all.find((entry) => lineageKey(entry) === pageKey && !all.some((other) => other !== entry && other.state.card.revision > entry.state.card.revision && lineageKey(other) === pageKey)) : undefined;
   const pageOpen = pageEntry && labPageOf(pageEntry);
   // Cards lifted over the stream (a wide screen): one at a time shows, the rest wait out an answer's countdown, mounted and hidden.
@@ -1416,7 +1607,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
   ];
   const keyboardRef = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   keyboardRef.current = (event: globalThis.KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || hasDisallowedModifier(event) || isEditableTarget(event.target)) return;
+    if (event.defaultPrevented || event.isComposing || hasDisallowedModifier(event) || isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
+    if (!mainRef.current || mainRef.current.closest('[inert], [aria-hidden="true"], [hidden]')) return;
+    if (hasBlockingOverlay()) return;
     if (agentPage !== null || pageOpen || panel !== null) return;
 
     const latestFlushableWait = () => {
@@ -1501,7 +1694,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       setFocusedKey(nextRow.dataset.cardKey);
       const opener = nextRow.querySelector<HTMLElement>("button[data-card-row], button[aria-haspopup='dialog'], button:not([disabled])");
       opener?.focus({ preventScroll: true });
-      opener?.scrollIntoView?.({ block: "nearest" });
+      nextRow.scrollIntoView?.({ block: "nearest" });
+      if (root.clientHeight > 0) {
+        const offset = topInScroller(nextRow, root) - root.scrollTop;
+        if (offset < STREAM_COVER_PX) root.scrollTo({ top: Math.max(0, root.scrollTop + offset - STREAM_COVER_PX - 8) });
+      }
       return;
     }
 
@@ -1540,7 +1737,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-  const clearFilters = () => setFilter(() => { setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax(""); setSortBy(""); setSnoozedOnly(false); });
+  const clearFilters = () => setFilter(() => { setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax(""); setSortBy(DEFAULT_FEED_SORT); setSnoozedOnly(false); setExpiredOnly(false); });
   // The island's tap: the section's heading comes up under the pinned row.
   function goToSection(next: StreamSection) {
     const root = mainRef.current;
@@ -1558,15 +1755,26 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
       const line = root.getBoundingClientRect().top + STREAM_STICKY_TOP + 8;
       let current: StreamSection = "needs";
       for (const node of root.querySelectorAll<HTMLElement>("[data-stream]")) if (node.getBoundingClientRect().top <= line) current = node.dataset.stream as StreamSection;
-      setSection(current);
+      setSection((previous) => (previous === current ? previous : current));
+    };
+    let rafId: number | null = null;
+    const onScroll = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        sync();
+      });
     };
     sync();
-    root.addEventListener("scroll", sync, { passive: true });
-    return () => root.removeEventListener("scroll", sync);
-  }, [listed.length, snoozedOnly]);
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      root.removeEventListener("scroll", onScroll);
+    };
+  }, [listed.length, snoozedOnly, expiredOnly]);
   const sectionNode = ([id, heading, list]: StreamPart) => {
     if (!list.length && !(id === "needs" && listed.length)) return null;
-    return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || "Snoozed"}>
+    return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
       {id === "updates" && !!acknowledgeable.length && <div className="sticky top-[55px] z-[6] h-0">
         <button type="button" aria-label={acknowledgeAllLabel(acknowledgeable.length)} onClick={() => acknowledgeAll(acknowledgeable)} className="absolute -top-1.5 right-1 inline-flex min-h-11 items-center rounded-full px-3 text-[13px] font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:top-0">{ACKNOWLEDGE_ALL}</button>
       </div>}
@@ -1578,38 +1786,53 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
     <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[760px] lg:px-8 lg:pt-10">
     <MorphConfig>
       {/* One header for every state, phone and desktop (briefs/feed-lab/design/toprow). "Feed" with the Agents pill on
-          its line, the summary, then one row: the island (Needs you · Updates · History, the stream's map) and the
-          Filter icon. Scrolled, the row stays at the top over the cards; the title comes back on scroll up. */}
+          its line, the summary, then one row: the island (Needs you · Updates · History, the stream's map), Sort, and
+          Filter. Scrolled, the row stays at the top over the cards; the title comes back on scroll up. */}
       <FloatingHeader scrollRef={mainRef} inert={!!pageEntry || !!liftedShown} className="-mx-3 mb-3 px-3 pb-2 pt-2 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
         <header ref={headerRef} className="scroll-mt-4">
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="min-w-0 flex-1 font-display text-[min(1.75rem,9vw)] font-semibold leading-[2.125rem] tracking-[-0.005em]">{NAV_LABEL_HOME}</h1>
             {!bare && pillAgents.length > 0 && <AgentsPill agents={pillAgents} unread={unreadReplies} open={agentPage !== null}
-              onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setAgentPage("list"); }} />}
+              onOpen={() => { if (agentPage !== null) { setAgentPage(null); return; } leaveView(); setPanel(null); setAgentPage("list"); }} />}
           </div>
           <p className="mt-0.5 text-sm leading-[1.45] text-muted-foreground">{snapshot && !bare
             ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
             : "Updates and decisions from your agents."}</p>
         </header>
-        {/* Filter opens a popover over the cards, so the list never moves under it (QA cb784d4, B1/P5). */}
-        {!bare && <div ref={toolbarRef} data-float-keep data-float-pin className="relative mt-3.5 flex min-w-0 items-center gap-1.5" onKeyDown={(event) => {
+        {/* Sort and Filter open popovers over the cards, so the list never moves under them. */}
+        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className="relative mt-3.5 flex min-w-0 items-center gap-1.5" onKeyDown={(event) => {
           if (event.key !== "Escape" || !panel) return;
           event.preventDefault();
+          const activePanel = panel;
           setPanel(null);
-          filterButton.current?.focus();
+          (activePanel === "sort" ? sortButton.current : filterButton.current)?.focus();
         }}>
           <FeedMap className="min-w-0 flex-1" value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
-            present={{ needs: !snoozedOnly, updates: !snoozedOnly && !!updateRows.length, history: !!historyRows.length }} />
+            present={{ needs: !snoozedOnly && !expiredOnly, updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !!historyRows.length }} />
+          <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
+            className={`relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
+            <ArrowUpDownIcon aria-hidden className="size-4 shrink-0" />
+            <span className="hidden min-[600px]:inline">{sortLabel}</span>
+          </button>
           <button ref={filterButton} type="button" aria-expanded={panel === "filter"} aria-controls="home-feed-filters" aria-label={filtersOn ? `Filter, ${filtersOn} on` : undefined} onClick={() => setPanel(panel === "filter" ? null : "filter")}
             className={`relative flex size-11 shrink-0 items-center justify-center rounded-full border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${filtersOn ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
             <SlidersHorizontalIcon aria-hidden className="size-5" /><span className="sr-only">Filter</span>
             {!!filtersOn && <span aria-hidden className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-foreground px-1 text-[11px] font-bold text-background ring-2 ring-background">{filtersOn}</span>}
           </button>
-          {/* The dropdowns on top; Snoozed and Clear under them. */}
+          {panel === "sort" && <div id="home-feed-sort" role="menu" aria-label="Sort order"
+            className="absolute right-12 top-full z-30 mt-2 w-48 rounded-2xl border border-border bg-card p-1.5 text-card-foreground shadow-[0_12px_32px_-12px_rgb(0_0_0/0.35)]">
+            {FEED_SORT_OPTIONS.map((option) => <button key={option.value} type="button" role="menuitemradio" aria-checked={sortBy === option.value}
+              onClick={() => { setSortBy(option.value); setPanel(null); sortButton.current?.focus(); }}
+              className="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-sm font-medium transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span>{option.label}</span>
+              {sortBy === option.value && <CheckIcon aria-hidden className="size-4 shrink-0" />}
+            </button>)}
+          </div>}
+          {/* The dropdowns on top; Snoozed, Expired and Clear under them. */}
           {panel === "filter" && <LazyFilterPanel agents={agents} agent={agent} kinds={kinds} kind={kind} taskTypes={taskTypes} taskType={taskType} setTaskType={setTaskType} projects={projects} project={project}
-            priorityMax={priorityMax} sortBy={sortBy} snoozedOnly={snoozedOnly} filtersOn={filtersOn} setFilter={setFilter}
+            priorityMax={priorityMax} sortBy={sortBy} snoozedOnly={snoozedOnly} expiredOnly={expiredOnly} expiredCount={expiredCount} filtersOn={filtersOn} setFilter={setFilter}
             setAgent={setAgent} setKind={setKind} setProject={setProject} setPriorityMax={setPriorityMax} setSortBy={setSortBy}
-            setSnoozedOnly={setSnoozedOnly} clearFilters={clearFilters} viewMode={viewMode} setViewMode={setViewMode} />}
+            setSnoozedOnly={setSnoozedOnly} setExpiredOnly={setExpiredOnly} clearFilters={clearFilters} viewMode={viewMode} setViewMode={setViewMode} />}
         </div>}
       </FloatingHeader>
       <SendPills items={pills} />
@@ -1653,7 +1876,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup }: { source: 
             aside={<FeedLink href={FEED_SKILL_URL} className={quietClass}>{HOME_EMPTY_HOW}</FeedLink>} />
         </section>
         : <div className="mb-4 rounded-[20px] px-[18px] py-4 text-[15px] text-muted-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]">
-          <p>{snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : "Nothing needs you."}</p>
+          <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : "Nothing needs you."}</p>
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
         </div>)}
       {agentPage === null && (!!listed.length || !!pendingEntries.length) && <div className="mb-4 space-y-6">

@@ -12,10 +12,21 @@ enum CaptureLiveActivity {
     /// Updates and ends run one after another, in the order the engine published them.
     private static var tail: Task<Void, Never>?
 
-    static func install() {
-        CaptureEngine.shared.micStateChanged = { update($0) }
-        // An activity left by a process that died mid-recording; recovery owns that note now.
-        update(CaptureEngine.shared.status())
+    static func ensureInstalled() {
+        CaptureEngine.shared.observeMicState { update($0) }
+    }
+
+    static func refresh() async {
+        await withCheckedContinuation { continuation in
+            CaptureEngine.shared.statusAsync { status in
+                update(status)
+                continuation.resume()
+            }
+        }
+    }
+
+    static var hasActiveActivity: Bool {
+        Activity<RecordingActivityAttributes>.activities.contains { $0.activityState == .active }
     }
 
     static func content(for status: [String: Any], now: Date = Date()) -> RecordingActivityAttributes.ContentState? {

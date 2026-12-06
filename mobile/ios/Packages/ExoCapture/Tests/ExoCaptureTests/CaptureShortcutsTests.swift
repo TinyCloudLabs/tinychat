@@ -1,3 +1,4 @@
+import AVFoundation
 import CaptureCore
 import XCTest
 @testable import ExoCapture
@@ -41,24 +42,24 @@ import XCTest
         }
     }
 
-    /// Cold launch as the app has it: ExoStt observes the engine from launch, the Live Activity hook is installed,
-    /// and the shortcut starts before any WebView. The WebView that attaches later must find the live recording
-    /// and its non-in_app source in `status()` (that is what makes the web recorder present it), and a listener
-    /// attached at start time gets `presentRecorder`.
-    func testColdStartLeavesTheRecordingForTheWebViewToPresent() throws {
-        var launchObserverPresented: [String] = []
-        let launchObserver = engine.observe { name, data, _ in
-            if name == "presentRecorder", let value = data["id"] as? String { launchObserverPresented.append(value) }
-        }
-        defer { engine.removeObserver(launchObserver) }
+    /// The Live Activity sees the start before the shortcut returns, even with no WebView.
+    /// A later bridge observer receives the retained recorder request and can read the live status.
+    func testColdStartLeavesTheRecordingForTheWebViewToPresent() async throws {
         var hookStates: [String] = []
-        engine.micStateChanged = { hookStates.append($0["state"] as? String ?? "?") }
+        engine.observeMicState { hookStates.append($0["state"] as? String ?? "?") }
 
-        guard case .started(let id) = try engine.startFromShortcut(.intent) else { return XCTFail("not started") }
+        guard case .started(let id) = try await engine.startFromShortcutAsync(.intent) else {
+            return XCTFail("not started")
+        }
+        XCTAssertEqual(hookStates, ["idle", "recording"])
 
-        XCTAssertEqual(launchObserverPresented, [id])
-        XCTAssertEqual(hookStates, ["recording"])
+        var presented: [String] = []
+        let observer = engine.observeAsync { name, data, retained in
+            if retained, name == "presentRecorder", let id = data["id"] as? String { presented.append(id) }
+        }
+        defer { engine.removeObserver(observer) }
         let status = engine.status()
+        XCTAssertEqual(presented, [id])
         XCTAssertEqual(status["id"] as? String, id)
         XCTAssertEqual(status["state"] as? String, "recording")
         XCTAssertEqual(status["source"] as? String, "intent")
@@ -87,5 +88,43 @@ import XCTest
         XCTAssertEqual(hookStates.map(\.state), ["recording", "idle"])
         XCTAssertEqual(hookStates.first?.id, id)
         XCTAssertNil(hookStates.last?.id)
+    }
+
+    func testBackgroundActivationFailureCleansUpSoForegroundRetryStarts() throws {
+        let refusal = NSError(domain: NSOSStatusErrorDomain,
+                              code: AVAudioSession.ErrorCode.cannotStartPlaying.rawValue)
+        engine.debugActivationError = refusal
+        XCTAssertThrowsError(try engine.startFromShortcut(.intent)) { error in
+            XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(error))
+            XCTAssertTrue(ShortcutStartFailurePolicy.isBackgroundAudioRefusal(error))
+        }
+        XCTAssertEqual(engine.status()["state"] as? String, "idle")
+
+        engine.debugActivationError = nil
+        guard case .started(let id) = try engine.startFromShortcut(.intent) else {
+            return XCTFail("foreground retry did not start")
+        }
+        XCTAssertEqual(engine.status()["id"] as? String, id)
+        XCTAssertEqual(engine.status()["state"] as? String, "recording")
+        XCTAssertEqual(engine.status()["source"] as? String, "intent")
+    }
+
+    func testShortcutFailurePolicyClassifiesRecoverableAndFatalErrors() {
+        let cannotStartPlaying = NSError(domain: NSOSStatusErrorDomain,
+                                         code: AVAudioSession.ErrorCode.cannotStartPlaying.rawValue)
+        let cannotStartRecording = NSError(domain: NSOSStatusErrorDomain,
+                                           code: AVAudioSession.ErrorCode.cannotStartRecording.rawValue)
+        let audioUnitInitFailed = NSError(domain: NSOSStatusErrorDomain, code: -10875)
+
+        XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(cannotStartPlaying))
+        XCTAssertTrue(ShortcutStartFailurePolicy.isBackgroundAudioRefusal(cannotStartPlaying))
+        XCTAssertTrue(ShortcutStartFailurePolicy.isBackgroundAudioRefusal(cannotStartRecording))
+        XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(audioUnitInitFailed))
+        XCTAssertTrue(ShortcutStartFailurePolicy.shouldRetryInForeground(CaptureError.io("microphone input has no format")))
+
+        XCTAssertFalse(ShortcutStartFailurePolicy.shouldRetryInForeground(CaptureError.insufficientStorage))
+        XCTAssertFalse(ShortcutStartFailurePolicy.shouldRetryInForeground(CaptureError.cancelled))
+        XCTAssertEqual(ShortcutStartFailurePolicy.shortDetail(for: CaptureError.io("bad format")), "io_failed")
+        XCTAssertEqual(ShortcutStartFailurePolicy.shortDetail(for: audioUnitInitFailed), "NSOSStatusErrorDomain -10875")
     }
 }

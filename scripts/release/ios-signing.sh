@@ -64,8 +64,24 @@ write_key() {
   echo "$key"
 }
 
+verify_entitlements() {
+  local bundle=${1:?usage: verify_entitlements <bundle> <is_app> <actual_json>} is_app=${2:?} actual_raw=${3:?} extra expected_without_kag expected_with_kag actual
+  [ -n "${APPLE_TEAM_ID:-}" ] || fail "APPLE_TEAM_ID is required"
+  extra='{}'
+  [ "$is_app" = true ] && extra=$(jq -nc '{"com.apple.developer.associated-domains": $ARGS.positional}' --args "${ASSOCIATED_DOMAINS[@]}")
+  expected_without_kag=$(jq -ncS --arg team "$APPLE_TEAM_ID" --arg id "$APPLE_TEAM_ID.$bundle" --argjson extra "$extra" \
+    '{"application-identifier": $id, "beta-reports-active": true, "com.apple.developer.team-identifier": $team, "get-task-allow": false} + $extra')
+  expected_with_kag=$(jq -ncS --arg id "$APPLE_TEAM_ID.$bundle" --argjson base "$expected_without_kag" \
+    '$base + {"keychain-access-groups": [$id]}')
+  actual=$(jq -cS . <<<"$actual_raw" 2>/dev/null) || fail "$bundle's entitlements are unreadable"
+  if [ "$actual" != "$expected_without_kag" ] && [ "$actual" != "$expected_with_kag" ]; then
+    fail "$bundle is signed with entitlements $actual, expected either $expected_without_kag or $expected_with_kag"
+  fi
+  echo "$bundle: entitlements $actual"
+}
+
 verify_ipa() {
-  local ipa=${1:?usage: ios-signing.sh verify-ipa <ipa>} tmp app appex details authority team profile bundle signed extra expected actual
+  local ipa=${1:?usage: ios-signing.sh verify-ipa <ipa>} tmp app appex details authority team profile bundle signed is_app actual
   [ -f "$ipa" ] || fail "no .ipa at $ipa"
   [ -n "${APPLE_TEAM_ID:-}" ] || fail "APPLE_TEAM_ID is required"
   tmp=$(mktemp -d)
@@ -105,23 +121,25 @@ verify_ipa() {
   [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$profile")" = "$APPLE_TEAM_ID.$bundle" ] ||
     fail "the embedded profile is not for $bundle in APPLE_TEAM_ID"
   echo "$bundle: $authority, TeamIdentifier matches, App Store profile '$(/usr/libexec/PlistBuddy -c 'Print :Name' "$profile")'"
-  # The exact signed entitlements: what the export adds, plus the app's associated domains. The profile's wildcards
-  # (associated-domains *, keychain-access-groups TEAM.*) would let through anything the untrusted archive job added.
-  extra='{}'
-  [ "$signed" = "$app" ] && extra=$(jq -nc '{"com.apple.developer.associated-domains": $ARGS.positional}' --args "${ASSOCIATED_DOMAINS[@]}")
-  expected=$(jq -ncS --arg team "$APPLE_TEAM_ID" --arg id "$APPLE_TEAM_ID.$bundle" --argjson extra "$extra" \
-    '{"application-identifier": $id, "beta-reports-active": true, "com.apple.developer.team-identifier": $team, "get-task-allow": false, "keychain-access-groups": [$id]} + $extra')
+  # The exact signed entitlements: what the export adds, plus the app's associated domains. Xcode's
+  # -exportArchive may omit keychain-access-groups when re-signing an ad-hoc-entitled archive (iOS
+  # implicitly grants $APPLE_TEAM_ID.$bundle from application-identifier), or emit [$APPLE_TEAM_ID.$bundle].
+  # Either exact shape is accepted; the profile's wildcards (associated-domains *, keychain-access-groups
+  # TEAM.*) and any foreign keychain group or unexpected entitlement still fail closed.
   codesign -d --entitlements - --xml "$signed" >"$tmp/signed.xcent" 2>/dev/null || fail "$bundle's entitlements are unreadable"
-  actual=$(plutil -convert json -o - "$tmp/signed.xcent" | jq -cS .)
-  [ "$actual" = "$expected" ] || fail "$bundle is signed with entitlements $actual, expected exactly $expected"
-  echo "$bundle: entitlements $actual"
+  actual=$(plutil -convert json -o - "$tmp/signed.xcent") || fail "$bundle's entitlements are unreadable"
+  is_app=false
+  [ "$signed" = "$app" ] && is_app=true
+  verify_entitlements "$bundle" "$is_app" "$actual"
   done
   rm -rf "$tmp"
 }
 
-case "${1:-}" in
-  check) check ;;
-  write-key) write_key "${2:-}" ;;
-  verify-ipa) verify_ipa "${2:-}" ;;
-  *) echo "usage: ios-signing.sh check | write-key <dir> | verify-ipa <ipa>" >&2; exit 2 ;;
-esac
+if [ "${BASH_SOURCE[0]:-}" = "$0" ]; then
+  case "${1:-}" in
+    check) check ;;
+    write-key) write_key "${2:-}" ;;
+    verify-ipa) verify_ipa "${2:-}" ;;
+    *) echo "usage: ios-signing.sh check | write-key <dir> | verify-ipa <ipa>" >&2; exit 2 ;;
+  esac
+fi

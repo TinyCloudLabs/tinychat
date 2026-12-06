@@ -82,6 +82,11 @@ export const CONNECTOR_SECRET_KEYS: readonly { keyPath: string; description: str
   { keyPath: "secrets/scoped/google-meet/refresh_token", description: "Keep your Google sign-in for Google Meet encrypted." },
 ];
 
+const CALENDAR_LINK_SECRET_KEY = {
+  keyPath: "secrets/scoped/google-calendar-link/refresh_token",
+  description: "Keep your Google Calendar sign-in encrypted.",
+} as const;
+
 /** What the approval for a new account's first connector key says (TC-4243). */
 export const CONNECTOR_NETWORK_SETUP_DESCRIPTION = "Set up encryption for your connector keys. It can't read anything.";
 
@@ -113,9 +118,11 @@ export function connectorNetworkSetupPermission(
 export function connectorKeyDecryptGrants(
   address: string,
   chainId = 1,
+  includeCalendarLink = false,
 ): { service: string; path: string; actions: string[]; skipPrefix: true; description: string }[] {
   const network = encryptionNetworkId(address, chainId);
-  return CONNECTOR_SECRET_KEYS.map(({ keyPath, description }) => ({
+  const keys = includeCalendarLink ? [...CONNECTOR_SECRET_KEYS, CALENDAR_LINK_SECRET_KEY] : CONNECTOR_SECRET_KEYS;
+  return keys.map(({ keyPath, description }) => ({
     service: "tinycloud.encryption",
     path: `${network}/${keyPath}`,
     actions: ["decrypt", "key.create"],
@@ -124,14 +131,33 @@ export function connectorKeyDecryptGrants(
   }));
 }
 
+/** What the approval for Calendar linking's stored token says. */
+export const CALENDAR_LINK_KV_DESCRIPTION = "Store your Google Calendar sign-in, encrypted, in your secrets space.";
+
+/**
+ * Calendar linking's own key, asked for by its step-up when the owner links (`calendarLinkStepUp.ts`), never by the
+ * sign-in: `includeCalendarLink` stays false there so the sign-in's signed message keeps its size.
+ */
+export function calendarLinkDecryptGrants(
+  address: string,
+  chainId = 1,
+): { service: string; path: string; actions: string[]; skipPrefix: true; description: string }[] {
+  return connectorKeyDecryptGrants(address, chainId, true).filter((grant) => grant.path.endsWith(`/${CALENDAR_LINK_SECRET_KEY.keyPath}`));
+}
+
 /**
  * `manifest` plus the exact-key grants only: nothing here reaches the whole network, so a grant built from it can carry
  * the renewal lease. Older secrets still sealed to the whole network are opened through
  * {@link legacyNetworkDecryptRequest}, in a separate short approval.
  */
-export function withConnectorKeyGrants(manifest: Manifest, address: string, chainId = 1): Manifest {
+export function withConnectorKeyGrants(
+  manifest: Manifest,
+  address: string,
+  chainId = 1,
+  includeCalendarLink = false,
+): Manifest {
   const existing = manifest.permissions ?? [];
-  const added = connectorKeyDecryptGrants(address, chainId).filter(
+  const added = connectorKeyDecryptGrants(address, chainId, includeCalendarLink).filter(
     (grant) => !existing.some((entry) => entry.service === grant.service && entry.path === grant.path),
   );
   return added.length === 0 ? manifest : ({ ...manifest, permissions: [...existing, ...added] } as Manifest);

@@ -3,13 +3,12 @@
 // storage (Capacitor Preferences): the app's own preferences file, kept until the app is uninstalled.
 //
 // localStorage stays what the app reads, synchronously, as before; native storage is the durable copy.
-// Before the app renders, hydrateDurableKeys reconciles the two. The first time in a given WebView storage
+// During startup, hydrateDurableKeys reconciles the two. The first time in a given WebView storage
 // (a new origin, or the first launch of a build with this module), whatever either side has is kept: a key only
 // native storage has is copied into localStorage, and a key localStorage has is copied to native storage. From
 // then on that localStorage is the record, removals included, and every write goes to both.
 //
-// Rendering waits for this only briefly (main.tsx). Anything that must not act on a stale value waits for its
-// key with durableKeyReady: the boot restore for the sign-out fence, the app lock for its settings.
+// The boot restore and app lock await their own keys with durableKeyReady.
 //
 // Native storage here is NOT a secret store: it is a plain, unencrypted preferences file (NSUserDefaults /
 // SharedPreferences) and goes into device backups. Never put a key, token or anything secret in a durable key.
@@ -28,6 +27,7 @@ const durableKeys = new Set<string>();
 let store: DurableStore | null = null;
 // Per key, once reconciled: whether localStorage's value can be trusted (see durableKeyReady).
 const readiness = new Map<string, Promise<boolean>>();
+const writeVersions = new Map<string, number>();
 
 /** Set in localStorage once it has been reconciled with native storage: from then on, its removals count. */
 export const DURABLE_KEYS_RECONCILED = "xyz.tinycloud.home:durable-keys";
@@ -62,16 +62,22 @@ export async function hydrateDurableKeys(
 ): Promise<void> {
   store = durable;
   for (const key of keys) durableKeys.add(key);
-  if (!durable || !web) return;
+  if (!durable) return;
   let reconciled: boolean;
   try {
+    if (!web) throw new Error("localStorage unavailable");
     reconciled = web.getItem(DURABLE_KEYS_RECONCILED) === "1";
   } catch {
+    for (const key of keys) readiness.set(key, Promise.resolve(false));
     return;
   }
   const results = keys.map(async (key) => {
     try {
-      const [saved, local] = [await durable.get(key), web.getItem(key)];
+      const version = writeVersions.get(key);
+      const saved = await durable.get(key);
+      // A setting changed while Preferences was reading. Its newer write already went to both stores.
+      if (writeVersions.get(key) !== version) return true;
+      const local = web.getItem(key);
       if (local === null && saved !== null) {
         // Removed here since the last launch (a mirror removal that didn't land), or a new WebView storage.
         if (reconciled) await durable.remove(key);
@@ -86,7 +92,7 @@ export async function hydrateDurableKeys(
     }
   });
   // Once reconciled, localStorage is the record whatever native storage did; before that, only a read counts.
-  keys.forEach((key, index) => readiness.set(key, results[index]!.then((ok) => ok || reconciled)));
+  keys.forEach((key, index) => readiness.set(key, reconciled ? Promise.resolve(true) : results[index]!));
   if (!(await Promise.all(results)).every(Boolean) || reconciled) return;
   try {
     web.setItem(DURABLE_KEYS_RECONCILED, "1");
@@ -117,6 +123,7 @@ export function writeDurableKey(
   if (value === null) web?.removeItem?.(key);
   else web?.setItem(key, value);
   if (!store || !durableKeys.has(key)) return;
+  writeVersions.set(key, (writeVersions.get(key) ?? 0) + 1);
   const write = value === null ? store.remove(key) : store.set(key, value);
   void write.catch((error: unknown) => console.warn(`Could not keep ${key} in native storage`, error));
 }
@@ -126,4 +133,5 @@ export function resetDurableKeysForTest(): void {
   store = null;
   durableKeys.clear();
   readiness.clear();
+  writeVersions.clear();
 }

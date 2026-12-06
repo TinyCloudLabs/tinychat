@@ -336,7 +336,7 @@ describe("the task type filter", () => {
     const host = await mount([card("plain"), card("odd", { type: "refund" })]);
     const panel = await openFilter(host);
     const controls = [...panel.querySelectorAll<HTMLElement>("select, button")].map((node) => node.tagName === "SELECT" ? node.getAttribute("aria-label") : node.textContent);
-    expect(controls).toEqual(["Filter by type", "Filter by priority", "Order", "Snoozed"]);
+    expect(controls).toEqual(["Filter by type", "Filter by priority", "Order", "Snoozed", "Expired"]);
   });
 });
 

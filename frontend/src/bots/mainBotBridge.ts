@@ -12,6 +12,8 @@ export interface MainBotBridge {
   working: boolean;
   asks: Asks;
   sendMain(text: string): void;
+  getDraft?(): string;
+  setDraft?(text: string): void;
 }
 
 interface PendingMainSend {
@@ -21,6 +23,7 @@ interface PendingMainSend {
 
 let current: MainBotBridge | null = null;
 let pendingSend: PendingMainSend | null = null;
+let pendingDraft: PendingMainSend | null = null;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -52,9 +55,26 @@ export function takePendingMainSend(account: string): string | null {
   return text;
 }
 
+/** Hold an unsent Main draft typed on Feed before BotsSurface has mounted. */
+export function setPendingMainDraft(account: string, text: string): void {
+  pendingDraft = text ? { account: account.toLowerCase(), text } : null;
+}
+
+export function readPendingMainDraft(account: string): string {
+  return pendingDraft && pendingDraft.account === account.toLowerCase() ? pendingDraft.text : "";
+}
+
+export function takePendingMainDraft(account: string): string | null {
+  if (!pendingDraft || pendingDraft.account !== account.toLowerCase()) return null;
+  const text = pendingDraft.text;
+  pendingDraft = null;
+  return text;
+}
+
 /** Drop the published bridge and any pending send (sign-out, account switch, or test cleanup). */
 export function clearMainBotBridge(): void {
   pendingSend = null;
+  pendingDraft = null;
   if (current === null) return;
   current = null;
   notify();

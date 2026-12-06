@@ -66,6 +66,11 @@ export interface DesktopCaptureExtras {
    * without them has refused a call: read the member each time, do not keep it.
    */
   callPrompt?: CallPrompt;
+  /**
+   * On-device channel diarization (Pyannote Community-1 CoreML on Mac): splits one channel of a sealed recording into
+   * timed speaker turns without audio leaving this Mac. Absent where the native side lacks the command.
+   */
+  channelDiarizer?: { diarizeChannel(id: string, channel: 0 | 1, allowDownload?: boolean): Promise<unknown> };
 }
 
 // The two settings' answers are read in callSettingsState.ts, with Capture settings' own chunk (TC-2882). Named here too.

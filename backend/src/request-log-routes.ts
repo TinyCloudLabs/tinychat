@@ -120,6 +120,7 @@ export const REQUEST_LOG_ROUTE_TEMPLATES: readonly string[] = [
   "/api/transcriber/private-cloud/transcriptions/:id",
   "/api/transcriber/private-cloud/transcriptions/:id/cancel",
   "/api/transcriber/private-cloud/transcriptions/:id/result",
+  "/api/transcriber/private-cloud/transcriptions/by-idempotency-key",
   "/api/transcriber/webhooks/ptx",
   "/health",
   "unmatched",

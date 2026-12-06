@@ -2,7 +2,7 @@
 // above the tab bar on a phone held upright, floating on the rail, the dock in
 // the sidebar, and the full-page recorder. App and the browser harnesses render
 // this inside the one RecorderProvider.
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavKind } from "@/shell/navItems";
 import { AppShell, type AppShellProps } from "@/shell/AppShell";
 import { limitNoticeShown, MinimizedAlert } from "./final/MinimizedAlert";
@@ -26,6 +26,11 @@ type RecorderShellProps = Omit<AppShellProps, "island" | "railLive" | "sidebarLi
   onOpenNote?: (id: string) => void;
 };
 
+function RecorderNotesLifecycle() {
+  useNotesLifecycle();
+  return null;
+}
+
 /**
  * The Soft-skin recorder minimised (TC-870): a Ribbon above the tab bar, the
  * same Ribbon floating on the rail, a dock in the sidebar. They stand in for
@@ -34,59 +39,71 @@ type RecorderShellProps = Omit<AppShellProps, "island" | "railLive" | "sidebarLi
  */
 export function RecorderShell({ onOpenNote, ...shell }: RecorderShellProps) {
   const recorder = useRecorder();
-  // Mounted here because this shell outlives the recorder views: minimising or stopping while minimised still ends the notes UI state.
-  useNotesLifecycle();
   const navKind = useNavKind();
   const [recorderHost, setRecorderHost] = useState<HTMLElement | null>(null);
   const minimized = islandShown(recorder);
   const recording = islandState(recorder) === "live";
-  let island = null;
-  if (minimized && navKind === "tabbar") {
-    island = recording ? (
-      <div className="px-[14px] py-1">
-        <MinimizedAlert />
-        <Ribbon />
-      </div>
-    ) : (
-      <div className="px-3 py-1">
-        <MinimizedAlert />
-        <Island onOpenNote={onOpenNote} />
-      </div>
-    );
-  } else if (minimized && navKind === "rail" && (recording || showsMinimizedError(recorder) || limitNoticeShown(recorder))) {
-    island = <FloatingRibbon ribbon={recording} />;
-  }
+  const minimizedError = showsMinimizedError(recorder);
+  const railHasIsland = minimized && navKind === "rail" && (recording || minimizedError || limitNoticeShown(recorder));
   const noteNotice = useShellNoteNotice();
-  if (noteNotice && navKind === "tabbar") {
-    island = (
+
+  // Memoize slot elements on the boolean layout flags so routine RecorderContext
+  // updates (checkpoints, save progress, note edits, sheet toggles) do not churn
+  // AppShell's props and re-render mounted surfaces underneath.
+  const island = useMemo(() => {
+    let content = null;
+    if (minimized && navKind === "tabbar") {
+      content = recording ? (
+        <div className="px-[14px] py-1">
+          <MinimizedAlert />
+          <Ribbon />
+        </div>
+      ) : (
+        <div className="px-3 py-1">
+          <MinimizedAlert />
+          <Island onOpenNote={onOpenNote} />
+        </div>
+      );
+    } else if (railHasIsland) {
+      content = <FloatingRibbon ribbon={recording} />;
+    }
+    if (noteNotice && navKind === "tabbar") {
+      return (
+        <>
+          <ShellNoteNotice layout="tabbar" />
+          {content}
+        </>
+      );
+    }
+    return content;
+  }, [minimized, navKind, recording, railHasIsland, noteNotice, onOpenNote]);
+
+  const railLive = useMemo(() => (recording ? null : <RailLiveButton />), [recording]);
+  const sidebarAlert = minimized && minimizedError;
+  const sidebarLive = useMemo(() => {
+    const dock = minimized && recording ? <SidebarDock /> : null;
+    const sidebarCard = recording ? dock : <SidebarLiveCard />;
+    if (!sidebarAlert && !sidebarCard) return null;
+    return (
       <>
-        <ShellNoteNotice layout="tabbar" />
-        {island}
+        {sidebarAlert ? <MinimizedAlert layout="desktop" /> : null}
+        {sidebarCard}
       </>
     );
-  }
-  const dock = minimized && recording ? <SidebarDock /> : null;
-  const sidebarCard = recording ? dock : <SidebarLiveCard />;
-  const sidebarAlert = minimized && showsMinimizedError(recorder);
-  const sourceWarning = <CaptureSourceUnconfirmedIndicator />;
+  }, [minimized, recording, sidebarAlert]);
+
   return (
     <MinimizedProvider>
+      <RecorderNotesLifecycle />
       <ShellChrome />
       <AppShell
         {...shell}
         island={island}
         recorderHost={setRecorderHost}
-        railLive={recording ? null : <RailLiveButton />}
-        sidebarLive={
-          sidebarAlert || sidebarCard ? (
-            <>
-              {sidebarAlert ? <MinimizedAlert layout="desktop" /> : null}
-              {sidebarCard}
-            </>
-          ) : null
-        }
+        railLive={railLive}
+        sidebarLive={sidebarLive}
       />
-      {sourceWarning}
+      <CaptureSourceUnconfirmedIndicator />
       <KeepRecordingPrompt />
       {navKind === "tabbar" ? null : <ShellNoteNotice layout="beside" />}
       <RecordingOverlay onOpenNote={onOpenNote} desktopHost={recorderHost} />

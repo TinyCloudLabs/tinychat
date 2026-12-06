@@ -316,14 +316,24 @@ describe("Feed fast decision queue", () => {
     expect(row.querySelectorAll("button[aria-pressed]")).toHaveLength(0);
   });
 
-  test("orders Needs you by priority and deadline by default and persists sortBy in localStorage", async () => {
+  test("orders Needs you by Most recent by default, Priority first when selected, and persists sortBy in localStorage", async () => {
     const feed = createStore([
-      makeEntry("p2-card", "P2 task", { priority: 2, deadline: "2026-10-28T13:00:00Z" }),
-      makeEntry("p0-later", "P0 later", { priority: 0, deadline: "2026-10-30T12:00:00Z" }),
-      makeEntry("p0-soon", "P0 soon", { priority: 0, deadline: "2026-10-28T12:30:00Z" }),
+      makeEntry("p2-card", "P2 task", { priority: 2, deadline: "2026-10-28T13:00:00Z", createdAt: "2026-10-28T12:03:00Z" }),
+      makeEntry("p0-later", "P0 later", { priority: 0, deadline: "2026-10-30T12:00:00Z", createdAt: "2026-10-28T12:02:00Z" }),
+      makeEntry("p0-soon", "P0 soon", { priority: 0, deadline: "2026-10-28T12:30:00Z", createdAt: "2026-10-28T12:01:00Z" }),
     ]);
     const host = await mountFeed(feed.source);
-    const ids = rowsOf(host).map((row) => (JSON.parse(row.dataset.cardKey!) as [string, string])[1]);
-    expect(ids).toEqual(["p0-soon", "p0-later", "p2-card"]);
+    const defaultIds = rowsOf(host).map((row) => (JSON.parse(row.dataset.cardKey!) as [string, string])[1]);
+    expect(defaultIds).toEqual(["p2-card", "p0-later", "p0-soon"]);
+
+    const sortTrigger = host.querySelector<HTMLButtonElement>('button[aria-controls="home-feed-sort"]')!;
+    await act(async () => sortTrigger.click());
+    const priorityItem = [...host.querySelectorAll<HTMLButtonElement>('#home-feed-sort [role="menuitemradio"]')]
+      .find((node) => node.textContent?.includes("Priority first"))!;
+    await act(async () => priorityItem.click());
+
+    const priorityIds = rowsOf(host).map((row) => (JSON.parse(row.dataset.cardKey!) as [string, string])[1]);
+    expect(priorityIds).toEqual(["p0-soon", "p0-later", "p2-card"]);
+    expect(window.localStorage.getItem(FEED_SORT_KEY)).toBe("priority");
   });
 });

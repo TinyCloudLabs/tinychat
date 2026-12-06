@@ -1,6 +1,6 @@
 [package]
 name = "exo-desktop"
-version = "0.23.5-beta.1"
+version = "0.23.18-beta.0"
 description = "Exo — TinyCloud chat desktop app (exo.tinycloud.xyz)"
 edition = "2021"
 publish = false
@@ -26,8 +26,11 @@ call-names = { path = "../call-names" }
 # Offer to record when a call starts: the call-app table, the prompt's state machine and its
 # watcher (src/call_prompt.rs).
 call-prompt = { path = "../call-prompt" }
+# On-device pyannote Community-1 CoreML channel diarizer (src/channel_diarizer.rs).
+channel-diarizer = { path = "../channel-diarizer", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+reqwest = "0.13.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 exo-local-transcription = { path = "../local-transcription", optional = true }
@@ -106,10 +109,6 @@ optional = true
 package = "transcription-core"
 git = "https://github.com/fastrepl/anarlog"
 rev = "864ddc1f692116d128eea2692fd72b0a51007768"
-optional = true
-
-[dependencies.reqwest]
-version = "0.13.4"
 optional = true
 
 [dependencies.parking_lot]
@@ -199,6 +198,7 @@ transcription = [
     "dep:audio-actual",
     "dep:cpal",
     "dep:anlg-mp3",
+    "dep:channel-diarizer",
     "dep:exo-local-transcription",
     "dep:hound",
     "dep:tauri-plugin-settings",
@@ -209,7 +209,6 @@ transcription = [
     "dep:futures-util",
     "dep:anlg-language",
     "dep:anlg-transcription-core",
-    "dep:reqwest",
     "dep:parking_lot",
     # Record shortcut and menu-bar item (src/record_launch.rs). The tray is
     # created in code, not tauri.conf.json, so its tauri features are enabled

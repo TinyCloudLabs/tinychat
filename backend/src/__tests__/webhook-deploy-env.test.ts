@@ -199,6 +199,8 @@ describe("Phala backend deploy connector-webhook environment", () => {
     // "no sample value that someone deploys" does, and for the id it is stronger than that: a
     // real client id in a committed file is a live app identifier, not a placeholder.
     expect(/^GOOGLE_OAUTH_CLIENT_ID=(.*)$/m.exec(contents)?.[1]).toBe("");
+    expect(/^GOOGLE_OAUTH_DESKTOP_CLIENT_ID=(.*)$/m.exec(contents)?.[1]).toBe("");
+    expect(/^GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET=(.*)$/m.exec(contents)?.[1]).toBe("");
     expect(/^GOOGLE_OAUTH_CLIENT_SECRET=(.*)$/m.exec(contents)?.[1]).toBe("");
     // Google's own credential formats, anywhere in the file, commented lines included. The
     // client-secret prefix is assembled rather than spelled: a file that greps positive for it
