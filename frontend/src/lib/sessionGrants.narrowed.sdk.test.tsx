@@ -17,6 +17,8 @@ import { OneAppScreen } from "../apps/FramedAppScreen";
 import { EmbedHost, spaceName, type EmbedHostDeps, type HostMessage, type SpaceGrant } from "../apps/embedHost";
 import { ONE_APPS, framedApp, type FramedOneApp } from "../apps/registry";
 import { listedApps, presentKeys } from "../apps/listedApps";
+import { APP_ID } from "@tinyboilerplate/core";
+import { hostedClaimKey } from "./voiceNotes/hostedVoiceNotes";
 
 const account = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 const ADDRESS = account.address;
@@ -28,10 +30,17 @@ const LEDGER_ID = "xyz.tinycloud.rocinante.ledger";
 const DRIVE_ID = "xyz.tinycloud.tinydrive";
 const realFetch = globalThis.fetch;
 let restoreDom: () => void;
+/** What the SDK asked the node to do: the resource and action of each invocation it sent. */
+const invoked: { resource: string; action: string }[] = [];
 
 beforeAll(() => {
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url);
+    if (url.pathname === "/invoke") {
+      const token = new Headers(init?.headers as HeadersInit).get("authorization") ?? "";
+      const { att } = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as { att: Record<string, Record<string, unknown>> };
+      for (const [resource, actions] of Object.entries(att)) for (const action of Object.keys(actions)) invoked.push({ resource, action });
+    }
     if (url.pathname.includes("/locations/")) return Response.json({ error: "location record not found" }, { status: 404 });
     return new Response(
       url.pathname.endsWith("/info") ? JSON.stringify({ protocol: 1, version: "test", features: ["kv", "delegation", "sql", "hooks", "encryption", "encryption-named-keys-v1"], nodeId: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK" }) : "{}",
@@ -133,6 +142,43 @@ describe("One's web sign-in, with the applications KV root narrowed", () => {
     expect(markup).not.toContain("fallback");
     expect(markup).toContain("<iframe");
     expect(markup).toContain(ledger.origin);
+  });
+});
+
+/** Whether the signed session's ReCaps hold `action` on `resource`: a held resource that ends in "/" covers what lies under it. */
+function holds(siwe: string, resource: string, action: string): boolean {
+  return [...siwe.matchAll(/urn:recap:([A-Za-z0-9_-]+)/g)].some((match) => {
+    const { att } = JSON.parse(Buffer.from(match[1]!, "base64url").toString("utf8")) as { att: Record<string, Record<string, unknown>> };
+    return Object.entries(att).some(([held, actions]) => action in actions && (resource === held || (held.endsWith("/") && resource.startsWith(held))));
+  });
+}
+
+describe("the Powerful job claim on the narrowed session (the web SDK adds no app prefix to a KV path)", () => {
+  const FOLDER = `${APP_ID}/exo/voiceNotes/hostedJobs/`;
+
+  test("a claim can be put, read, listed and deleted under the folder", async () => {
+    const { tcw, siwe } = await signIn();
+    const claim = hostedClaimKey("note-1");
+    expect(claim).toBe(`${FOLDER}note-1`);
+    invoked.length = 0;
+    await tcw.kv.put(claim, "{}");
+    await tcw.kv.get(claim);
+    await tcw.kv.list({ path: FOLDER });
+    await tcw.kv.delete(claim);
+    expect(invoked.map(({ action }) => action)).toEqual(["tinycloud.kv/put", "tinycloud.kv/get", "tinycloud.kv/list", "tinycloud.kv/del"]);
+    for (const { resource, action } of invoked) {
+      expect(resource).toContain(`:applications/kv/${FOLDER}`);
+      expect(holds(siwe, resource, action)).toBe(true);
+    }
+  });
+
+  test("a sibling under the app root, and the unprefixed path the claim used before the fix, are not held", async () => {
+    const { tcw, siwe } = await signIn();
+    for (const path of [`${APP_ID}/exo/voiceNotes/other/note-1`, `${APP_ID}/exo/voiceNotes/hostedJobsX/note-1`, `${APP_ID}/exo/voiceNotes/note-1`, `${APP_ID}/exo/note-1`, "exo/voiceNotes/hostedJobs/note-1"]) {
+      invoked.length = 0;
+      await tcw.kv.put(path, "{}");
+      expect(invoked.map(({ resource }) => holds(siwe, resource, "tinycloud.kv/put"))).toEqual([false]);
+    }
   });
 });
 
