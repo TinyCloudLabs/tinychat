@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { SessionStore } from "@tinyboilerplate/client";
+import { APP_ID } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { hasLocalWorkInProgress } from "./localWork";
 import type { StoreResult, UpsertMeetingOutcome } from "../connectors/connectorStore";
@@ -173,7 +174,8 @@ function harness(failAt?: "part" | "submit" | "result" | "space" | "storage_full
     getCommit: () => commit, commitReads: () => commitReads, getClaims: () => new Map(claims),
     getPending: () => data.get(`exo.voiceNotes.powerfulJobs:${account.did}`) ?? null,
     getLocal: () => local, getRemoteOps: () => remoteOps, getSavedMetadata: () => savedMetadata, sleeps,
-    setClaim: (claim: object) => claims.set("exo/voiceNotes/hostedJobs/note-1", { value: JSON.stringify(claim), etag: String(++revision) }),
+    setClaim: (claim: object) => claims.set(`${APP_ID}/exo/voiceNotes/hostedJobs/note-1`, { value: JSON.stringify(claim), etag: String(++revision) }),
+    setLegacyClaim: (claim: object) => claims.set("exo/voiceNotes/hostedJobs/note-1", { value: JSON.stringify(claim), etag: String(++revision) }),
     failReleases: (count: number) => { releaseFailures = count; },
     failLedgerUpdates: (...codes: string[]) => { ledgerErrors = codes; },
     setServerJob: (job: typeof serverJob) => { serverJob = job; } };
@@ -469,6 +471,25 @@ test("a crashed owner with an upload ID is taken over and resumed", async () => 
   expect(calls).not.toContain("POST /hosted/uploads");
   expect(calls.filter((call) => call === "POST /hosted/transcripts")).toHaveLength(1);
 });
+
+// Before the claim path carried the app id, a claim sat at the space root. The narrow grant does not cover that path, so
+// the lane no longer reads it; the server's job for the note (by note id) is what keeps a job from being paid for twice.
+for (const status of ["submitted", "active"] as const) {
+  test(`a ${status} claim left at the old unprefixed path is not read, and the server's submitted job is not submitted again`, async () => {
+    const h = harness();
+    h.setLegacyClaim({ version: 1, status, token: "old-owner", claimedAt: Date.now(), handle: "handle-1", uploadId: "upload-1" });
+    h.setServerJob({ status: "submitted", id: "handle-1", upload_id: "upload-1" });
+    const lane = h.track(); lane.consent();
+    await lane.run(h.recording);
+    expect(lane.jobs.get(h.recording.id)?.kind).toBe("done");
+    expect(h.calls).not.toContain("POST /hosted/uploads");
+    expect(h.calls).not.toContain("POST /hosted/transcripts");
+    expect(h.submits).toEqual([]);
+    const claims = h.getClaims();
+    expect(JSON.parse(claims.get(`${APP_ID}/exo/voiceNotes/hostedJobs/note-1`)!.value)).toMatchObject({ status: "submitted", handle: "handle-1" });
+    expect(JSON.parse(claims.get("exo/voiceNotes/hostedJobs/note-1")!.value).token).toBe("old-owner");
+  });
+}
 
 for (const result of ["existing", "missing"] as const) {
   test(`an ambiguous create reconciles ${result} server state`, async () => {

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
-  AGENT_CONSENT_MANIFEST,
   AGENT_DELEGATION_EXPIRY_MS,
   clearAgentSessionCache,
   ensureAgentSession,
@@ -55,10 +54,10 @@ describe("the grant minted for the MCP", () => {
   it("asks the fresh sign-in for transcript access only, never the memory database", () => {
     expect(MCP_CONSENT_MANIFEST.permissions).toEqual(TRANSCRIPT_PERMISSIONS);
     expect(JSON.stringify(MCP_CONSENT_MANIFEST)).not.toContain("xyz.tinycloud.eliza/memory");
-    expect(MCP_CONSENT_MANIFEST.expiry).toBe(AGENT_CONSENT_MANIFEST.expiry);
+    expect(MCP_CONSENT_MANIFEST.expiry).toBe("30d");
     const config = ephemeralAgentSdkConfig({ web3Provider: {} as never, sessionStorage: {} as never, manifest: MCP_CONSENT_MANIFEST });
     expect(config.manifest).toBe(MCP_CONSENT_MANIFEST);
-    expect(ephemeralAgentSdkConfig({ web3Provider: {} as never, sessionStorage: {} as never }).manifest).toBe(AGENT_CONSENT_MANIFEST);
+    expect(ephemeralAgentSdkConfig({ web3Provider: {} as never, sessionStorage: {} as never }).manifest).toBe(MCP_CONSENT_MANIFEST);
   });
 });
 

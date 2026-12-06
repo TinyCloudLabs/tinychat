@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import { activeMeetings, useMeetingBot } from "@/chat/TranscriberSection";
 import { useNavKind } from "@/shell/navItems";
 import { ONE_NAV_ENABLED } from "@/shell/navPins";
-import { goUp } from "@/shell/navigation";
+import { AppsTabContext, goUp } from "@/shell/navigation";
 import { PAGE_COLUMN, PageHeader } from "@/shell/PageHeader";
 import { PATHS, type Screen } from "@/shell/routes";
 import { captureEvents } from "./captureEvents";
@@ -182,6 +182,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
   const softTheme = useSoftTheme();
   const platform = useContext(PlatformContext);
   const wide = useSizeClass().size !== "compact";
+  const appsActive = useContext(AppsTabContext);
   const libraryScreen = screen.id === "library";
   const noteScreen = screen.id === "note";
   // The desktop home fills the surface on its own; the Library and a note keep the two panes.
@@ -260,7 +261,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
   // A saved voice note is the note itself: a full page (desktop) or a sheet over the Library (phone).
   // A pasted transcript is not a recording: it opens as a plain note page; treating it as the saved
   // note left the detail pane hidden on a phone while the sheet it was routed to never rendered.
-  const openNote = (noteScreen || recentNoteId !== null) && library.note.item?.source === VOICE_NOTE_SOURCE ? library.note.item : null;
+  const openNote = active && (noteScreen || recentNoteId !== null) && library.note.item?.source === VOICE_NOTE_SOURCE ? library.note.item : null;
   const pastedOpenNote = openNote?.metadata?.capture === "pasted" ? openNote : null;
   const savedOpenNote = openNote !== null && pastedOpenNote === null ? openNote : null;
   const notePage = desktopHome && noteScreen && savedOpenNote !== null;
@@ -429,9 +430,10 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
         >
           <LibraryScreen
             library={library}
+            visible={active && (libraryScreen || (wide && !homeOnly))}
             meetingsSlot={meetingsSlot}
             pushed={!wide || desktopHome}
-            onBack={() => goUp(navigate, PATHS.capture)}
+            onBack={() => goUp(navigate, appsActive ? PATHS.apps : PATHS.capture)}
             selectedId={wide ? screen.noteId : null}
             now={now}
             column={column}
@@ -487,7 +489,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
       </div>
       <UploadSheet open={sheet === "upload"} onOpenChange={sheetChange("upload")} tcw={tcw} backendUrl={backendUrl} sessionStore={sessionStore} />
       <MeetingSheet open={sheet === "meeting"} onOpenChange={sheetChange("meeting")} bot={bot} />
-      {soft && recentNoteId !== null && !openNote && (
+      {active && soft && recentNoteId !== null && !openNote && (
         <RecentNotePendingSheet listing={library.listing} failed={library.status === "failed"} onRetry={library.retry} onClose={closeRecentNote} suspended={recorder.sheetOpen} />
       )}
     </div>

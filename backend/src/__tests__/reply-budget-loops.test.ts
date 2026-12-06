@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { orchestrateToolCalling, type AgentChatConfig, type OrchestrateResult } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 import { createReplyBudget } from "../billing/reply-budget.js";
 import type { ModelRates } from "../billing/credits.js";
 
@@ -28,9 +29,10 @@ function harness(provider: (body: any, index: number) => Response, options: { me
     throw new Error(`unexpected request ${url}`);
   }) as typeof fetch;
   const config: AgentChatConfig = {
-    agentId: "agent", entityIdFor: () => "entity", elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "test",
+    agentId: "agent", entityIdFor: () => "entity",
     redpillApiKey: "test", redpillBaseUrl: "https://model.test", defaultModel: () => "test-model", isModelOffered: () => true, fetchImpl, redpillFetch: fetchImpl,
     streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 10000, drainGraceMs: 100 }, maxRounds: 3,
+    ...mockMcpFromFetch(fetchImpl, { withCapability: true }),
     ...(options.meeting ? { meetingContentRetrievalEnabled: true, meetingTrace: () => {} } : {}),
   };
   return { config, bodies, tools, other };
@@ -161,8 +163,10 @@ describe("meeting turn under a reply budget", () => {
     const h = harness((_body, i) => i === 0 ? planRound(plan, { prompt_tokens: 5, completion_tokens: 100 })
       : answerRound(JSON.stringify({ claims: [{ text: "The team chose the green design.", meetingIds: ["M1"], evidenceIds: ["M1:E1"] }] }), "stop", { prompt_tokens: 50, completion_tokens: 20 }), { meeting: true });
     const base = h.config.fetchImpl!;
-    h.config.fetchImpl = (async (input: unknown, init?: RequestInit) => String(input).includes("/tools/")
+    const wrapped = (async (input: unknown, init?: RequestInit) => String(input).includes("/tools/")
       ? Response.json({ result: { data: { contractVersion: 2, outcomes: [meeting] } } }) : base(input as RequestInfo, init)) as typeof fetch;
+    h.config.fetchImpl = wrapped;
+    Object.assign(h.config, mockMcpFromFetch(wrapped));
     const { result } = await run(h, 1000, "Summarize this meeting");
     expect(result.errorCode).toBeUndefined();
     expect(h.bodies).toHaveLength(2);

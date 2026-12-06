@@ -5,7 +5,8 @@ import type { ClientSession, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { canonicalizeEncryptionJson } from "@tinycloud/sdk-core";
 import { BOT_HISTORY_KEY_PATH } from "@tinycloud/sdk-services";
 import type { KeyDescriptor } from "@tinycloud/sdk-services/encryption/named-keys";
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 import { getAddress } from "viem";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import { sessionAuthorityEnd } from "./botGrantLifetime";
@@ -109,7 +110,7 @@ export async function signBotHistoryKeyDescriptor(
 export function readBackendSession(): { token: string; address: string } | null {
   if (typeof globalThis.localStorage === "undefined") return null;
   try {
-    const store = new SessionStore("xyz.tinycloud.tinychat:session");
+    const store = getAppSessionStore();
     const token = store.getToken();
     const address = store.getAddress()?.toLowerCase();
     return token && address ? { token, address } : null;
@@ -145,6 +146,7 @@ interface PublishedRecord {
 }
 
 let lastPublished: PublishedRecord | undefined;
+const publishing = new Map<string, Promise<SignedBotHistoryKeyEnvelope>>();
 
 /**
  * Signs and posts a fresh key descriptor on every new SIWE session,
@@ -174,18 +176,27 @@ export async function publishBotHistoryKeyDescriptor(
   if (same) return null;
 
   const post = options?.post ?? postBotHistoryKeyDescriptor;
-  const envelope = await signBotHistoryKeyDescriptor(tcw, descriptor, session, nowMs);
-  if (!isCurrentHistorySession(tcw, session)) throw new Error("history_session_changed");
-  await post(envelope);
-  const lifetimeMs = envelope.descriptor.exp * 1000 - nowMs;
-  lastPublished = {
-    owner,
-    siwe,
-    keyVersion: descriptor.keyVersion,
-    publicEncryptionKey: descriptor.publicEncryptionKey,
-    renewAfterMs: nowMs + Math.min(lifetimeMs / 2, 3_600_000),
+  const key = JSON.stringify([owner, siwe, descriptor.keyVersion, descriptor.publicEncryptionKey]);
+  const pending = options?.post ? undefined : publishing.get(key);
+  if (pending) return pending;
+  const publish = async () => {
+    const envelope = await signBotHistoryKeyDescriptor(tcw, descriptor, session, nowMs);
+    if (!isCurrentHistorySession(tcw, session)) throw new Error("history_session_changed");
+    await post(envelope);
+    const lifetimeMs = envelope.descriptor.exp * 1000 - nowMs;
+    lastPublished = {
+      owner,
+      siwe,
+      keyVersion: descriptor.keyVersion,
+      publicEncryptionKey: descriptor.publicEncryptionKey,
+      renewAfterMs: nowMs + Math.min(lifetimeMs / 2, 3_600_000),
+    };
+    return envelope;
   };
-  return envelope;
+  if (options?.post) return publish();
+  const run = publish().finally(() => publishing.delete(key));
+  publishing.set(key, run);
+  return run;
 }
 
 export function isCurrentHistorySession(tcw: TinyCloudWeb, session: ClientSession): boolean {

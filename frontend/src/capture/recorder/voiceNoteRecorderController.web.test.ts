@@ -24,13 +24,27 @@ async function until(condition: () => boolean, label: string, deadlineMs = 5_000
 
 let rig: Rig;
 let failAppend = false;
+let storageDescriptor: PropertyDescriptor | undefined;
 
 beforeEach(async () => {
   failAppend = false;
+  // The rig numbers every recording the same, and the controller keeps a lost-audio notice by recording id in
+  // localStorage: each test gets a storage of its own, whatever an earlier file left in the process.
+  storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  } });
   rig = await createRig({ hooks: { beforeOp: (op) => { if (op === "audio:append" && failAppend) throw new Error("write failed"); } } });
   __setVoiceNotesForTests(rig.engine.plugin, { available: true });
 });
-afterEach(() => { __setVoiceNotesForTests(rig.engine.plugin, { available: null }); });
+afterEach(() => {
+  __setVoiceNotesForTests(rig.engine.plugin, { available: null });
+  if (storageDescriptor) Object.defineProperty(globalThis, "localStorage", storageDescriptor);
+  else Reflect.deleteProperty(globalThis, "localStorage");
+});
 
 async function startRecording() {
   const recorder = createVoiceNoteRecorderController({

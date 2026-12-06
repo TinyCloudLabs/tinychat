@@ -51,10 +51,9 @@ describe("RootRoute", () => {
   });
 });
 
-// main.tsx calls createRoot on import, so its wiring is asserted against the
-// source, as ConnectorsPage.test.tsx does for App.tsx.
-describe("main.tsx routes / through RootRoute on every platform", () => {
-  const main = readFileSync(join(import.meta.dir, "..", "main.tsx"), "utf8");
+// Assert the production router wiring without running boot-time browser setup.
+describe("AppRoot.tsx routes / through RootRoute on every platform", () => {
+  const main = readFileSync(join(import.meta.dir, "..", "AppRoot.tsx"), "utf8");
 
   test("/ renders RootRoute with no platform switch, and /chat/* mounts App directly", () => {
     expect(main).toContain('<Route path="/" element={<RootRoute />} />');

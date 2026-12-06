@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import express, { type Request, type Response as ExpressResponse } from "express";
 import type Stripe from "stripe";
 import { createAgentChatHandler, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpChatWiring } from "./mcp-test-helpers.js";
 import { createChatRouter } from "../routes/chat.js";
 import { _resetCatalogCache } from "../billing/catalog.js";
 import { _resetCache, _setStripeClient } from "../billing/stripe.js";
@@ -82,9 +83,10 @@ function agentConfig(fetchImpl: typeof fetch, over: Partial<AgentChatConfig> = {
   return {
     agentId: "92361e74-91ed-43a2-9656-5cc37ff3a07a", entityIdFor: () => "8ed637c2-9747-4d8e-a36f-803e1c24bc10",
     streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 5000, drainGraceMs: 100 },
-    elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "local-test", redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
+    redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
     defaultModel: () => model, isModelOffered: value => value === model, fetchImpl, redpillFetch: fetchImpl, flusher,
     streamRuntime: { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), log: () => {} },
+    ...mockMcpChatWiring(),
     ...over,
   };
 }
@@ -188,67 +190,6 @@ describe("orchestrate path: stop at the limit, charge fairly", () => {
   });
 });
 
-type TaskFinal = { outcome: "success" | "failed" | "timed_out"; code?: string };
-function taskFixture(usage: { prompt: number; completion: number }, final: TaskFinal, text?: string) {
-  const requests: Array<{ executionId: string; deadlineAt: string }> = [];
-  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/capabilities")) return Response.json({ chatTasks: { version: 1, enabled: true, cancellation: true, providerProfile: "tinychat-redpill", models: [model] } });
-    if (url.endsWith("/tasks")) {
-      const task = JSON.parse(String(init?.body)); requests.push(task);
-      const aggregate = { promptTokens: usage.prompt, completionTokens: usage.completion, startedAttempts: 1, reportedAttempts: 1, finalizedAttempts: 1, usageCompleteness: "complete" };
-      const id = task.executionId; let seq = 1;
-      const out: Record<string, unknown>[] = [{ executionId: id, type: "accepted", seq: seq++, version: 1, model, deadlineAt: task.deadlineAt }];
-      if (text) out.push({ executionId: id, type: "content_delta", seq: seq++, text });
-      out.push({ executionId: id, type: "final", seq, model, outcome: final.outcome, ...(final.code ? { code: final.code } : {}), ...aggregate, ...(final.outcome === "success" ? { answer: { kind: "model_text", delivery: "streamed" } } : {}), answerIsProviderVerbatim: final.outcome === "success", ...(final.outcome === "success" ? { finalProviderCompletionId: "p" } : {}) });
-      return new Response(out.map(value => frame(value)).join(""), { headers: { "Content-Type": "text/event-stream" } });
-    }
-    throw new Error(`unexpected ${url}`);
-  }) as typeof fetch;
-  return { requests, config: agentConfig(fetchImpl, { elizaTasksEnabled: true }) };
-}
-
-describe("Eliza /tasks path: settlement clamp only", () => {
-  test("a task whose observed usage exceeds the allowance is charged the allowance under the execution id", async () => {
-    seedRemaining(295);
-    const run = taskFixture({ prompt: 60_000, completion: 22_000 }, { outcome: "success" }, "Hello");
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(used()).toBe(LIMIT);
-    expect(enqueued).toHaveLength(1);
-    expect(enqueued[0].credits).toBe(295);
-    expect(enqueued[0].record_id).toBe(run.requests[0].executionId);
-  });
-
-  test("a failed task with nothing delivered is free", async () => {
-    seedRemaining(500);
-    const run = taskFixture({ prompt: 60_000, completion: 22_000 }, { outcome: "failed", code: "upstream_failed" });
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(local.stream()).toContain('"stream_error":{"code":"upstream_failed"}');
-    expect(used()).toBe(LIMIT - 500);
-    expect(enqueued).toEqual([]);
-  });
-
-  test("a failed task after content was delivered is free when the failure is ours (TC-2601)", async () => {
-    seedRemaining(500);
-    const run = taskFixture({ prompt: 60_000, completion: 22_000 }, { outcome: "failed", code: "upstream_failed" }, "Partial");
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(used()).toBe(LIMIT - 500);
-    expect(enqueued).toEqual([]);
-  });
-
-  test("a timed-out task is charged at most the allowance even with nothing delivered", async () => {
-    seedRemaining(500);
-    const run = taskFixture({ prompt: 60_000, completion: 22_000 }, { outcome: "timed_out", code: "turn_timeout" });
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(used()).toBe(LIMIT);
-    expect(enqueued[0].credits).toBe(500);
-  });
-});
-
 describe("/api/chat: clamp and free on early failure", () => {
   async function post(respond: () => Response, rehydrator?: LedgerRehydrator) {
     globalThis.fetch = (async (input: unknown) => {
@@ -321,16 +262,6 @@ describe("a throwing ledger enqueue", () => {
     expect(used()).toBe(LIMIT - 500 + 150);
     expect(local.stream().match(/data: \[DONE\]/g)).toHaveLength(1);
     expect(JSON.stringify(error.mock.calls)).not.toContain("outbox down");
-  });
-
-  test("charges the task path locally exactly once", async () => {
-    seedRemaining(500);
-    const run = taskFixture({ prompt: 10_000, completion: 5_000 }, { outcome: "success" }, "Hello");
-    run.config.flusher = throwing;
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(used()).toBe(LIMIT - 500 + 150);
-    expect(local.stream().match(/data: \[DONE\]/g)).toHaveLength(1);
   });
 });
 
