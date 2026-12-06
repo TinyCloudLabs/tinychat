@@ -119,6 +119,7 @@ import {
 } from "./services/private-cloud-transcription.js";
 import { createPrivateCloudPurger } from "./services/private-cloud-purge.js";
 import { createAccountEraseService, createEraseState } from "./services/erase-wiring.js";
+import { createAccountDeletionFeedReader } from "./services/account-deletion-feed-wiring.js";
 import { createAccountEraseRouter } from "./routes/account-erase.js";
 import { BackendStorageLane } from "./services/backend-storage-lane.js";
 import { runInWriteLane } from "./services/write-lane.js";
@@ -1263,6 +1264,10 @@ async function main() {
     });
     app.use("/api/account/erase", createAccountEraseRouter({ authMiddleware: eraseAuthMiddleware, erase: eraseService }));
   }
+  // TC-4416: the OpenKey account-deletion feed reader. Built only when ACCOUNT_DELETION_FEED_ENABLED=true with a complete setting
+  // (no timer and no request otherwise); records what it would erase unless ACCOUNT_DELETION_FEED_EXECUTE=true, which needs the
+  // account erase itself to be on (ACCOUNT_ERASE_ENABLED).
+  const feedReader = createAccountDeletionFeedReader({ env: process.env, kv: eraseState.kv, store: eraseState.store, erase: eraseService });
 
   // Hosted AssemblyAI (routes/assemblyai-hosted.ts): the same mount, always, so the frontend can
   // tell "off" (capabilities `hosted: false`) from "dark". Uploads live in this process only: the
@@ -1356,6 +1361,7 @@ async function main() {
   transcriptWorker?.start();
   transcriberPurgeSweeper?.start();
   eraseService?.start();
+  feedReader?.start();
   // TC-1964: optional one-time, log-only count of stored credential rows. Unset = nothing runs.
   // Fired after boot, never awaited, and it cannot throw; it lists through the shared KV lane.
   if (process.env[CREDENTIAL_ROW_COUNT_ENV]?.trim()) {
