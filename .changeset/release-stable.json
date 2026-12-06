@@ -1,0 +1,19 @@
+{
+  "versions": {
+    "exo-desktop": "0.25.0",
+    "@tinychat/frontend": "0.25.0",
+    "@tinychat/backend": "0.14.22"
+  },
+  "changesets": [
+    ".changeset/pre/account-deletion-feed-reader.md",
+    ".changeset/pre/android-session-readers.md",
+    ".changeset/pre/feed-card-lifecycle-edits-batch.md",
+    ".changeset/pre/feed-decide-view.md",
+    ".changeset/pre/feed-draft-first.md",
+    ".changeset/pre/feed-rules-reasons.md",
+    ".changeset/pre/feed-sync-identity.md",
+    ".changeset/pre/finish-setup-registry-publish-on.md",
+    ".changeset/pre/frontend-run-per-push.md",
+    ".changeset/pre/tc4568-recorder-test-isolation.md"
+  ]
+}
