@@ -67,6 +67,9 @@ afterEach(() => {
   while (spies.length > 0) spies.pop()!.mockRestore();
 });
 
+/** Set by a test to keep the SDK's clear pending until it resolves. */
+let holdClear: Promise<void> | undefined;
+
 /** `outcomes` are the SDK's answers to successive clears; `null` is an SDK without the method. */
 async function mount(outcomes: RegistryClearOutcome[] | null) {
   const { EraseAccountButton } = await import("./EraseAccountButton");
@@ -78,6 +81,7 @@ async function mount(outcomes: RegistryClearOutcome[] | null) {
     ...(outcomes && {
       clearOwnerRegistryRecord: async (): Promise<RegistryClearOutcome> => {
         calls.push("clear");
+        await holdClear;
         const outcome = outcomes[Math.min(clears, outcomes.length - 1)]!;
         clears += 1;
         return outcome;
@@ -125,8 +129,8 @@ async function confirmed(page: Page) {
 const COMPLETE = { status: 200, body: { status: "complete", steps: [] } };
 const ERASED = "Your TinyCloud One data is erased.";
 const RECORD_STAYS = "Your TinyCloud One data is erased, but your public record couldn’t be emptied.";
-const STEP = "Your TinyCloud One data is erased. Your public record names the server that holds your account. Empty it before you continue to OpenKey.";
-const FINISH = "Finish: empty public record";
+const STEP = "Your TinyCloud One data is erased. Your public record names the server that held your account. Empty it before you continue to OpenKey: once your OpenKey account is deleted, it can’t be emptied.";
+const FINISH = "Empty public record";
 
 test("the record is untouched until the erase is complete, then one tap empties it and the registry is read back", async () => {
   answers[ERASE] = [COMPLETE];
@@ -240,5 +244,20 @@ test("an SDK without the clear has no step: the erase ends in the plain done tex
   expect(calls).toEqual([GRANTS, ERASE]);
   expect(page.status()).toBe(ERASED);
   expect(page.buttons()).toEqual(["Continue to OpenKey"]);
+  await page.unmount();
+});
+
+test("while the clear runs the card says the record is being emptied, and nothing else is offered", async () => {
+  answers[ERASE] = [COMPLETE];
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  holdClear = promise;
+  const page = await mount(["cleared"]);
+  await confirmed(page);
+  await page.click(FINISH);
+  expect(page.status()).toBe("Emptying your public record…");
+  expect(page.buttons()).toEqual([]);
+  await act(async () => { release(); });
+  expect(page.status()).toBe(ERASED);
+  holdClear = undefined;
   await page.unmount();
 });

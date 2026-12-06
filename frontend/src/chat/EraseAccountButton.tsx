@@ -30,13 +30,12 @@ export const ERASE_SIGNED_OUT = "Your session ended. Sign in, then try again.";
 export const OWNER_STEP_FAILED = "We couldn’t check which Fireflies import permissions our server holds. Nothing was erased.";
 /** The done sentence when the public record was not emptied (skipped, failed with no retry, the phone app, a v1 record). Replaces ERASE_DONE. */
 export const ERASE_DONE_RECORD_STAYS = "Your TinyCloud One data is erased, but your public record couldn’t be emptied.";
-/**
- * PLACEHOLDERS for the wording owner: the step after the erase completes. The text above it and the label of its first button;
- * its other two buttons are "Try again" (after a failed try) and the skip label.
- */
-export const ERASE_RECORD_STEP = "Your TinyCloud One data is erased. Your public record names the server that holds your account. Empty it before you continue to OpenKey.";
-export const ERASE_RECORD_FINISH = "Finish: empty public record";
+/** The step after the erase completes: the text above it, the label of its first button and its skip label. Its other button is "Try again" (after a failed try). */
+export const ERASE_RECORD_STEP = "Your TinyCloud One data is erased. Your public record names the server that held your account. Empty it before you continue to OpenKey: once your OpenKey account is deleted, it can’t be emptied.";
+export const ERASE_RECORD_FINISH = "Empty public record";
 export const ERASE_RECORD_SKIP = "Skip";
+/** Shown instead of ERASE_WORKING while the public record is being emptied. */
+export const ERASE_RECORD_EMPTYING = "Emptying your public record…";
 
 /** What the owner is told for an erase that is not confirmed complete. */
 export function eraseFailureMessage(result: Exclude<AccountEraseResult, { status: "complete" }>): string {
@@ -49,6 +48,8 @@ type State =
   | { phase: "idle" }
   | { phase: "confirm" }
   | { phase: "working" }
+  /** The erase is complete and the public record is being emptied. */
+  | { phase: "emptying" }
   /** The erase is not confirmed complete: only a retry is offered, OpenKey is not. Nothing has touched the public record. */
   | { phase: "blocked"; message: string }
   /** The erase is complete and the public record is not emptied yet: finish the step (`failed`: it was tried and a retry may work), or skip it. */
@@ -96,7 +97,7 @@ export function EraseAccountButton(props: {
   // OpenKey, not the server session the erase ends, so it can follow the erase. It runs from the owner's tap (the step below) so
   // the signature prompt has a user activation.
   const emptyRecord = async (unconfirmed: string | null) => {
-    setState({ phase: "working" });
+    setState({ phase: "emptying" });
     const cleared = await clearOwnerRegistryRecord(props.tcw ?? {});
     if (cleared.status === "ok") {
       setState({ phase: "done", unconfirmed, recordStays: false });
@@ -173,6 +174,10 @@ export function EraseAccountButton(props: {
 
   if (state.phase === "working") {
     return <p className="text-xs text-muted-foreground" role="status">{ERASE_WORKING}</p>;
+  }
+
+  if (state.phase === "emptying") {
+    return <p className="text-xs text-muted-foreground" role="status">{ERASE_RECORD_EMPTYING}</p>;
   }
 
   if (state.phase === "record") {
