@@ -16,6 +16,36 @@ import {
 /** How long "Storage settings repaired." stays after the repair card hides. */
 const REPAIRED_STATUS_MS = 6_000;
 
+/** How long one registry status answer serves every banner mount for the same client. */
+const SHARED_LOOKUP_TTL_MS = 30_000;
+
+const sharedLookups = new WeakMap<RegistryStatusClient, { promise: Promise<RegistryStatusBannerKind>; expiresAt: number }>();
+
+/**
+ * One registry status lookup per client (that is, per account session), shared by every mount
+ * of the banner (Feed, Finish setup, Repair storage). A failure is not kept; a repair forgets it.
+ */
+export function sharedRegistryStatusLookup(
+  tcw: RegistryStatusClient,
+  lookup: (tcw: RegistryStatusClient) => Promise<RegistryStatusBannerKind> = (client) => resolveRegistryStatusBanner(client),
+  now: () => number = Date.now,
+): Promise<RegistryStatusBannerKind> {
+  const held = sharedLookups.get(tcw);
+  if (held && held.expiresAt > now()) return held.promise;
+  const entry = { promise: lookup(tcw), expiresAt: Number.POSITIVE_INFINITY };
+  sharedLookups.set(tcw, entry);
+  entry.promise.then(
+    () => { if (sharedLookups.get(tcw) === entry) entry.expiresAt = now() + SHARED_LOOKUP_TTL_MS; },
+    () => { if (sharedLookups.get(tcw) === entry) sharedLookups.delete(tcw); },
+  );
+  return entry.promise;
+}
+
+/** The record changed (a repair ran): the next mount asks again. */
+export function forgetRegistryStatusLookup(tcw: RegistryStatusClient): void {
+  sharedLookups.delete(tcw);
+}
+
 type RepairPhase = "shown" | "working" | "failed" | "repaired";
 
 type BannerState =
@@ -120,7 +150,9 @@ export function RegistryStatusBanner({
     let alive = true;
     setState({ tcw, kind: "none" });
     if (!tcw) return () => { alive = false; };
-    const lookup = resolve ? resolve(tcw) : resolveRegistryStatusBanner(tcw, { dismissed });
+    const lookup = resolve ? resolve(tcw)
+      : dismissed === registryDismissedStore ? sharedRegistryStatusLookup(tcw)
+        : resolveRegistryStatusBanner(tcw, { dismissed });
     void lookup.then((kind) => {
       if (!alive) return;
       if (kind === "repair") {
@@ -169,7 +201,9 @@ export function RegistryStatusBanner({
         return { tcw: client, kind: "repair", phase: next };
       });
     };
-    void repair(client).then((outcome) => settle(repairPhaseAfter(outcome)), () => settle("failed"));
+    forgetRegistryStatusLookup(client);
+    void repair(client).then((outcome) => settle(repairPhaseAfter(outcome)), () => settle("failed"))
+      .finally(() => forgetRegistryStatusLookup(client));
   };
 
   return <RepairStorageCard phase={current.phase} onRepair={runRepair} />;

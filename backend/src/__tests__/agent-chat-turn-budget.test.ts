@@ -4,6 +4,7 @@ import type { Server } from "node:http";
 import express, { type Request, type Response as ExpressResponse } from "express";
 import type Stripe from "stripe";
 import { createAgentChatHandler, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpChatWiring } from "./mcp-test-helpers.js";
 import { createChatRouter } from "../routes/chat.js";
 import { _resetCatalogCache } from "../billing/catalog.js";
 import { _resetCache, _setStripeClient } from "../billing/stripe.js";
@@ -75,59 +76,23 @@ function browser(onEnd?: () => Promise<void>) {
   return { req, res, chunks, json: () => jsonBody, status: () => status };
 }
 
-type Round = { round: number; prompt: number; completion: number };
-type Task = { executionId: string; deadlineAt: string };
-
-// Aggregate fields shared by the usage snapshot and every terminal frame. Attempts are
-// reported as fully accounted (reported = finalized = started), matching the harness.
-const aggregate = (last: Round | undefined) => ({
-  promptTokens: last?.prompt ?? 17,
-  completionTokens: last?.completion ?? 5,
-  startedAttempts: last?.round ?? 1,
-  reportedAttempts: last?.round ?? 1,
-  finalizedAttempts: last?.round ?? 1,
-  usageCompleteness: "complete",
-});
-
-function fixture(rounds: Round[], tail: "final" | "none") {
+function fixture() {
   const calls: string[] = [];
-  let controller!: ReadableStreamDefaultController<Uint8Array>;
-  let closed = false;
-  let task: Task = { executionId: "", deadlineAt: "" };
-  const close = () => { if (!closed) { closed = true; controller.close(); } };
-  const last = rounds.at(-1);
-  const fetchImpl = (async (input: unknown, init?: RequestInit) => {
+  const fetchImpl = (async (input: unknown) => {
     const url = String(input); calls.push(url);
-    if (url.endsWith("/capabilities")) return Response.json({ chatTasks: { version: 1, enabled: true, cancellation: true, providerProfile: "tinychat-redpill", models: [model] } });
-    if (url.endsWith("/cancel")) {
-      controller.enqueue(encoder.encode(frame({ executionId: task.executionId, type: "final", seq: 99, model, outcome: "cancelled", ...aggregate(last), answerIsProviderVerbatim: false })));
-      close();
-      return Response.json({});
-    }
-    if (url.endsWith("/tasks")) {
-      task = JSON.parse(String(init?.body));
-      return new Response(new ReadableStream({ start(stream) {
-        controller = stream;
-        const id = task.executionId;
-        let seq = 1;
-        const out: Record<string, unknown>[] = [{ executionId: id, type: "accepted", seq: seq++, version: 1, model, deadlineAt: task.deadlineAt }];
-        for (const r of rounds) out.push({ executionId: id, type: "usage", seq: seq++, promptTokens: r.prompt, completionTokens: r.completion, startedAttempts: r.round, reportedAttempts: r.round - 1, finalizedAttempts: r.round - 1, usageCompleteness: "partial" });
-        if (tail === "final") {
-          out.push({ executionId: id, type: "content_delta", seq: seq++, text: "Hello" });
-          out.push({ executionId: id, type: "final", seq, model, outcome: "success", ...aggregate(last), answer: { kind: "model_text", delivery: "streamed" }, answerIsProviderVerbatim: true, finalProviderCompletionId: "provider-final-only" });
-        }
-        for (const value of out) stream.enqueue(encoder.encode(frame(value)));
-        if (tail === "final") close();
-      } }), { headers: { "Content-Type": "text/event-stream" } });
-    }
-    throw new Error("Task route attempted backend provider or tool execution");
+    return new Response(
+      frame({ id: "provider-final-only", choices: [{ delta: { content: "Hello" }, finish_reason: "stop" }] }) +
+      frame({ choices: [], usage: { prompt_tokens: 17, completion_tokens: 5 } }) +
+      "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
   }) as typeof fetch;
   const config: AgentChatConfig = {
     agentId: "92361e74-91ed-43a2-9656-5cc37ff3a07a", entityIdFor: () => "8ed637c2-9747-4d8e-a36f-803e1c24bc10",
     streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 5000, drainGraceMs: 100 },
-    elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "local-test", redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
+    redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
     defaultModel: () => model, isModelOffered: value => value === model, redpillFetch: fetchImpl, fetchImpl,
-    elizaTasksEnabled: true,
+    ...mockMcpChatWiring(),
     streamRuntime: { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), log: () => {} },
     flusher: { enqueue() {} } as unknown as AgentChatConfig["flusher"],
   };
@@ -135,79 +100,39 @@ function fixture(rounds: Round[], tail: "final" | "none") {
 }
 
 describe("agent chat turn budget", () => {
-  test("enforce pre-flight rejects a turn one credit below the minimum before any task starts", async () => {
+  test("enforce pre-flight rejects a turn one credit below the minimum before any provider call starts", async () => {
     process.env.AGENT_CHAT_BUDGET_PREFLIGHT = "enforce";
     seedRemaining(89);
-    const run = fixture([], "final");
+    const run = fixture();
     const local = browser();
     await createAgentChatHandler(run.config)(local.req, local.res, () => {});
     expect(local.status()).toBe(402);
     expect(local.json()).toMatchObject({ error: "credit_budget_exceeded" });
-    expect(run.calls.some(url => url.endsWith("/tasks"))).toBe(false);
+    expect(run.calls).toEqual([]);
   });
 
   test("enforce pre-flight admits a turn exactly at the minimum", async () => {
     process.env.AGENT_CHAT_BUDGET_PREFLIGHT = "enforce";
     seedRemaining(90);
-    const run = fixture([], "final");
+    const run = fixture();
     const local = browser();
     await createAgentChatHandler(run.config)(local.req, local.res, () => {});
     expect(local.status()).toBe(200);
-    expect(run.calls.some(url => url.endsWith("/tasks"))).toBe(true);
+    expect(run.calls.some(url => url.endsWith("/chat/completions"))).toBe(true);
   });
 
   test("default log pre-flight admits a turn below the minimum", async () => {
     seedRemaining(89);
-    const run = fixture([], "final");
+    const run = fixture();
     const local = browser();
     await createAgentChatHandler(run.config)(local.req, local.res, () => {});
     expect(local.status()).toBe(200);
-    expect(run.calls.some(url => url.endsWith("/tasks"))).toBe(true);
-    expect(run.calls.some(url => url.endsWith("/cancel"))).toBe(false);
+    expect(run.calls.some(url => url.endsWith("/chat/completions"))).toBe(true);
   });
 
-  test("finish_answer lets the crossing round run and stops the turn at the next round start", async () => {
-    seedRemaining(1);
-    const run = fixture([{ round: 1, prompt: 0, completion: 0 }, { round: 2, prompt: 17, completion: 5 }, { round: 3, prompt: 34, completion: 10 }], "none");
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(run.calls.filter(url => url.endsWith("/cancel"))).toHaveLength(1);
-    expect(local.chunks.join("")).toContain('"stream_error":{"code":"budget_exhausted"}');
-  });
-
-  test("finish_answer finishes a turn that completes during the crossing round", async () => {
-    seedRemaining(1);
-    const run = fixture([{ round: 1, prompt: 0, completion: 0 }, { round: 2, prompt: 17, completion: 5 }], "final");
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(run.calls.some(url => url.endsWith("/cancel"))).toBe(false);
-    expect(local.chunks.join("")).not.toContain("budget_exhausted");
-  });
-
-  test("hard_stop cancels at the first crossing round", async () => {
-    process.env.AGENT_CHAT_BUDGET_STOP_MODE = "hard_stop";
-    seedRemaining(1);
-    const run = fixture([{ round: 1, prompt: 0, completion: 0 }, { round: 2, prompt: 17, completion: 5 }], "none");
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(run.calls.filter(url => url.endsWith("/cancel"))).toHaveLength(1);
-    expect(local.chunks.join("")).toContain('"stream_error":{"code":"budget_exhausted"}');
-  });
-
-  test("off mode never cancels a turn for budget", async () => {
-    process.env.AGENT_CHAT_BUDGET_STOP_MODE = "off";
-    seedRemaining(1);
-    const run = fixture([{ round: 1, prompt: 0, completion: 0 }, { round: 2, prompt: 17, completion: 5 }, { round: 3, prompt: 34, completion: 10 }], "final");
-    const local = browser();
-    await createAgentChatHandler(run.config)(local.req, local.res, () => {});
-    expect(run.calls.some(url => url.endsWith("/cancel"))).toBe(false);
-    expect(local.chunks.join("")).not.toContain("budget_exhausted");
-  });
-
-  test("records a legacy agent charge before stream end so an immediate /api/chat is denied", async () => {
+  test("records an agent charge before stream end so an immediate /api/chat is denied", async () => {
     process.env.CREDIT_BUDGET_FREE = "500";
-    const run = fixture([], "final");
-    run.config.elizaTasksEnabled = false;
+    const run = fixture();
     run.config.fetchImpl = (async (input: unknown) => {
       expect(String(input)).toBe("https://provider.test/v1/chat/completions");
       return new Response(
@@ -280,9 +205,8 @@ describe("agent chat turn budget", () => {
     // TC-2601 (D1): a provider failure after content is ours, so the reply is free and the follow-up is admitted.
     test(`charges nothing for the ${failure} terminal after content, so an immediate /api/chat is admitted`, async () => {
       process.env.CREDIT_BUDGET_FREE = "500";
-      const run = fixture([], "final");
+      const run = fixture();
       const entries: unknown[] = [];
-      run.config.elizaTasksEnabled = false;
       run.config.flusher = { enqueue: entry => { entries.push(entry); } } as AgentChatConfig["flusher"];
       run.config.fetchImpl = (async (input: unknown) => {
         expect(String(input)).toBe("https://provider.test/v1/chat/completions");

@@ -34,12 +34,16 @@ private final class FinishBackgroundTask {
 
 public final class CaptureEngine {
     public static let shared = CaptureEngine()
-    public let library: RecordingLibrary
+    private let libraryReady = DispatchGroup()
+    private var initializedLibrary: RecordingLibrary!
+    public var library: RecordingLibrary {
+        libraryReady.wait()
+        return initializedLibrary
+    }
     private let log = Logger(subsystem: "xyz.tinycloud.exo", category: "capture")
     private let stopSignposter = OSSignposter(subsystem: "xyz.tinycloud.exo", category: "capture.stop")
     private let engineQueue = DispatchQueue(label: "xyz.tinycloud.exo.capture.engine", qos: .userInitiated)
     private let engineQueueKey = DispatchSpecificKey<UInt8>()
-    private let defaultsKey = "exo.capture.defaults.v2"
     private let recovery = DispatchGroup()
     private var startedRecovery = false
     private var recoveringIDs: Set<String> = []
@@ -187,24 +191,27 @@ public final class CaptureEngine {
 
     private init() {
         engineQueue.setSpecific(key: engineQueueKey, value: 1)
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("voice-notes", isDirectory: true)
-        // This directory is required before a plugin or a scene exists. Initialization failure
-        // terminates launch because no capture or library operation can be made durable.
-        do {
-            library = try RecordingLibrary(root: base)
-            let legacy = UserDefaults.standard.data(forKey: defaultsKey)
-                .flatMap { try? JSONDecoder().decode(CaptureDefaults.self, from: $0) }
-            try library.migrateLegacyAccount(legacy)
+        // First on the engine queue, so capture commands and observer setup follow migration.
+        // Library calls on other background queues wait on the same readiness barrier.
+        engineQueue.async(group: libraryReady) { [self] in
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("voice-notes", isDirectory: true)
+            do {
+                let library = try RecordingLibrary(root: base)
+                let legacy = UserDefaults.standard.data(forKey: "exo.capture.defaults.v2")
+                    .flatMap { try? JSONDecoder().decode(CaptureDefaults.self, from: $0) }
+                try library.migrateLegacyAccount(legacy)
+                initializedLibrary = library
+            } catch { fatalError("Voice-note library unavailable: \(error)") }
         }
-        catch { fatalError("Voice-note library unavailable: \(error)") }
     }
 
     #if DEBUG
     init(testRoot: URL, clock: CaptureClock = SystemCaptureClock()) throws {
         engineQueue.setSpecific(key: engineQueueKey, value: 1)
-        library = try RecordingLibrary(root: testRoot)
+        let library = try RecordingLibrary(root: testRoot)
         try library.migrateLegacyAccount(nil)
+        initializedLibrary = library
         wallClock = clock
         debugTesting = true
     }
@@ -289,32 +296,41 @@ public final class CaptureEngine {
     }
 
     public func observe(_ body: @escaping (String, [String: Any], Bool) -> Void) -> UUID {
-        onEngineQueue {
-            let token = UUID(); observers[token] = body
-            for (name, data) in retainedEvents { body(name, data, true) }
-            retainedEvents.removeAll()
-            return token
-        }
+        let token = UUID()
+        onEngineQueue { addObserver(token, body) }
+        return token
     }
+
+    public func observeAsync(_ body: @escaping (String, [String: Any], Bool) -> Void) -> UUID {
+        let token = UUID()
+        engineQueue.async { [self] in addObserver(token, body) }
+        return token
+    }
+
+    private func addObserver(_ token: UUID, _ body: @escaping (String, [String: Any], Bool) -> Void) {
+        observers[token] = body
+        for (name, data) in retainedEvents { body(name, data, true) }
+        retainedEvents.removeAll()
+    }
+
     public func removeObserver(_ token: UUID) { onEngineQueue { observers.removeValue(forKey: token) } }
-    public func setAppActive(_ active: Bool) {
-        onEngineQueue {
-            let becameActive = active && !appActive
-            appActive = active
-            if becameActive, info != nil, intent == "recording", availability != "available" {
-                try? attemptResumeUnlocked(automatic: true, retryOnFailure: availability != "blocked")
-            }
-        }
+    public func removeObserverAsync(_ token: UUID) {
+        engineQueue.async { [self] in observers.removeValue(forKey: token) }
     }
+
+    public func setAppActive(_ active: Bool) { onEngineQueue { updateAppActive(active) } }
     public func setAppActiveAsync(_ active: Bool) {
-        engineQueue.async { [self] in
-            let becameActive = active && !appActive
-            appActive = active
-            if becameActive, info != nil, intent == "recording", availability != "available" {
-                try? attemptResumeUnlocked(automatic: true, retryOnFailure: availability != "blocked")
-            }
+        engineQueue.async { [self] in updateAppActive(active) }
+    }
+
+    private func updateAppActive(_ active: Bool) {
+        let becameActive = active && !appActive
+        appActive = active
+        if becameActive, info != nil, intent == "recording", availability != "available" {
+            try? attemptResumeUnlocked(automatic: true, retryOnFailure: availability != "blocked")
         }
     }
+
     /// Set by `ExoSttBootstrap` to `TranscriptionQueue.shared.captureStarted` / `.captureEnded`
     /// (ExoCapture cannot depend on ExoStt directly without a package cycle, since ExoStt depends
     /// on ExoCapture). `captureSessionStarted` is pushed the instant a session begins — it never
@@ -323,9 +339,28 @@ public final class CaptureEngine {
     /// ended, so the STT queue can resume from its checkpoint.
     public var captureSessionStarted: (() -> Void)?
     public var captureSessionEnded: (() -> Void)?
-    /// Receives every `micState` status, synchronously, alongside the bridge observers. The app sets it to keep
-    /// the recording Live Activity in step (CaptureLiveActivity.swift). Unlike `observe`, it never drains the
-    /// events retained for the WebView, so it can be installed at launch before the bridge exists.
+    private var recordingCommitted: (() -> Void)?
+
+    /// Register the native transcription consumer before any recovery or capture commands run.
+    public func installTranscriptionHooks(started: @escaping () -> Void, ended: @escaping () -> Void,
+                                          committed: @escaping () -> Void, startup: @escaping () -> Void) {
+        engineQueue.async { [self] in
+            captureSessionStarted = started
+            captureSessionEnded = ended
+            recordingCommitted = committed
+            startup()
+        }
+    }
+
+    /// Installs the Live Activity callback and sends current state on the engine queue, in order with capture changes.
+    public func observeMicState(_ body: @escaping ([String: Any]) -> Void) {
+        engineQueue.async { [self] in
+            guard micStateChanged == nil else { return }
+            micStateChanged = body
+            body(statusUnlocked())
+        }
+    }
+
     public var micStateChanged: (([String: Any]) -> Void)?
 
     private func resumeSttIfIdle() {
@@ -343,8 +378,13 @@ public final class CaptureEngine {
         }
     }
     private func emit(_ name: String, _ data: [String: Any], retained: Bool = false) {
+        if name == "committed" { recordingCommitted?() }
         if retained && observers.isEmpty { retainedEvents.append((name, data)) }
         for listener in observers.values { listener(name, data, retained) }
+    }
+
+    fileprivate func requestRecovery() {
+        engineQueue.async { [self] in recoverOnce() }
     }
 
     public func recoverOnce() {
@@ -396,6 +436,7 @@ public final class CaptureEngine {
     }
 
     public func awaitRecovery() throws {
+        recoverOnce()
         recovery.wait()
     }
 
@@ -480,6 +521,20 @@ public final class CaptureEngine {
             let current = defaults().options
             let override = makeOverride(current)
             completion(Result { try startUnlocked(source: source, requestedLimitMs: requestedLimitMs, override: override) })
+        }
+    }
+
+    public func startFromShortcutAsync(_ source: ShortcutSource) async throws -> ShortcutStartOutcome {
+        try await withCheckedThrowingContinuation { continuation in
+            engineQueue.async { [self] in
+                continuation.resume(with: Result { try startFromShortcut(source) })
+            }
+        }
+    }
+
+    public func waitUntilReady() async {
+        await withCheckedContinuation { continuation in
+            libraryReady.notify(queue: .global(qos: .userInitiated)) { continuation.resume() }
         }
     }
 
@@ -2039,11 +2094,11 @@ public final class CaptureEngine {
 
 public enum ExoCaptureBootstrap {
     public static func start() {
-        CaptureEngine.shared.recoverOnce()
         if Thread.isMainThread {
             let active = MainActor.assumeIsolated { UIApplication.shared.applicationState == .active }
             CaptureEngine.shared.setAppActiveAsync(active)
         }
+        CaptureEngine.shared.requestRecovery()
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { note in
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,

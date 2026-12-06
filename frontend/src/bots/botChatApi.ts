@@ -1,7 +1,8 @@
 // Messages and the history expiry notice of any one bot, by its key (TC-3325). Main's addresses are the ones its
 // chat over Home uses today; another bot's are the same routes with its key in place of `main`. The owner is always
 // the session's: these calls carry only the session bearer.
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 
 import { currentAgentClientContext } from "../lib/agentChatApi";
 
@@ -194,15 +195,14 @@ export function createBotChatApi({ baseUrl, getToken, fetch: fetchImpl = (input,
 
 // Same backend origin and session store as botsApi.ts.
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
-const SESSION_STORE_KEY = "xyz.tinycloud.tinychat:session";
 
 export const botChatApi: BotChatApi = createBotChatApi({
   baseUrl: BACKEND_URL,
-  getToken: () => new SessionStore(SESSION_STORE_KEY).getToken(),
+  getToken: () => getAppSessionStore().getToken(),
 });
 
 /** The account's bots (S3's client), on the same origin and session. */
 export const botRosterApi: BotRosterApi = createBotRosterApi({
   baseUrl: BACKEND_URL,
-  getToken: () => new SessionStore(SESSION_STORE_KEY).getToken(),
+  getToken: () => getAppSessionStore().getToken(),
 });

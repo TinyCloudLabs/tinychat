@@ -3,6 +3,7 @@
 // The supervisor holds its control key and the gateway holds the backend admission secret.
 
 import { dirname, join } from "node:path";
+import { createProvider, DEFAULT_PROVIDER, isProviderKind, PROVIDER_KINDS, providerNeedsKey, type ProviderKind } from "./providers/index";
 
 type Env = Record<string, string | undefined>;
 
@@ -11,6 +12,27 @@ export const PINNED_UPSTREAM = "https://tee.redpill.ai";
 export const DEFAULT_BACKEND_ORIGIN = "https://api.tinycloud.chat";
 /** 256 bits, hex or base64url encoded. */
 const MIN_SERVICE_SECRET_CHARS = 43;
+
+/**
+ * Which model provider the gateway calls (TC-4558). Unset: TinyCloud's hosted upstream, as before. The deploy
+ * compose never passes BOTS_INFERENCE_PROVIDER, so a CVM always runs the default; the others are for a runner on
+ * the owner's own machine.
+ */
+export function inferenceProvider(env: Env): ProviderKind {
+  const raw = env.BOTS_INFERENCE_PROVIDER?.trim();
+  if (!raw) return DEFAULT_PROVIDER;
+  if (!isProviderKind(raw)) throw new Error(`BOTS_INFERENCE_PROVIDER must be one of ${PROVIDER_KINDS.join(", ")}`);
+  return raw;
+}
+
+/** The model the sandbox asks for and the gateway allows. Another provider has no sensible default, so it must be named. */
+export function inferenceModel(env: Env): string {
+  const model = env.BOTS_MODEL?.trim();
+  if (model) return model;
+  const kind = inferenceProvider(env);
+  if (kind !== DEFAULT_PROVIDER) throw new Error(`BOTS_MODEL must name a model for ${kind}`);
+  return DEFAULT_MODEL;
+}
 
 function int(env: Env, name: string, fallback: number, min = 1): number {
   const raw = env[name]?.trim();
@@ -128,7 +150,7 @@ export function supervisorConfig(env: Env): SupervisorConfig {
     admissionControlKey: controlKey,
     accounts: list.includes("*") ? "*" : new Set(list),
     acceptLegacyOwnerHeader: legacyOwnerHeaderAccepted(env),
-    model: env.BOTS_MODEL?.trim() || DEFAULT_MODEL,
+    model: inferenceModel(env),
     idleMs: int(env, "BOTS_IDLE_MS", 10 * 60_000, 1000),
     dataRoot: env.BOTS_DATA_ROOT ?? "/data/bots",
     runRoot: env.BOTS_RUN_ROOT ?? "/run/bots",
@@ -154,8 +176,11 @@ export function supervisorConfig(env: Env): SupervisorConfig {
 
 export interface GatewayConfig {
   egressRoot: string;
+  /** The key for the provider below: TinyCloud's, the owner's own (BYO), or empty for a local model. */
   modelKey: string;
   upstream: string;
+  /** Which provider the gateway calls (providers/). Absent: TinyCloud's hosted upstream at `upstream`. */
+  inference?: { kind: ProviderKind; baseUrl?: string };
   models: string[];
   maxTokens: number;
   botDailyTokens: number;
@@ -256,15 +281,31 @@ function backendOrigin(env: Env): string {
   return url.origin;
 }
 
+/** The provider's key, from the variable that provider uses; checked by building the provider once. */
+function inference(env: Env, upstreamOrigin: string): { modelKey: string; inference: { kind: ProviderKind; baseUrl?: string } } {
+  const kind = inferenceProvider(env);
+  const modelKey = kind === DEFAULT_PROVIDER
+    ? required(env, "REDPILL_API_KEY")
+    : providerNeedsKey(kind) ? required(env, "BOTS_INFERENCE_API_KEY") : env.BOTS_INFERENCE_API_KEY?.trim() ?? "";
+  const baseUrl = env.BOTS_INFERENCE_BASE_URL?.trim() || undefined;
+  if (baseUrl && kind !== "local-ollama" && kind !== "local-openai-compat") {
+    throw new Error("BOTS_INFERENCE_BASE_URL applies only to local-ollama and local-openai-compat");
+  }
+  createProvider({ kind, upstream: upstreamOrigin, baseUrl, apiKey: modelKey });
+  if (kind !== DEFAULT_PROVIDER) console.warn(JSON.stringify({ gateway: "inference_provider", kind }));
+  return { modelKey, inference: { kind, ...(baseUrl ? { baseUrl } : {}) } };
+}
+
 export function gatewayConfig(env: Env): GatewayConfig & { backendOrigin: string; backendCallSecret?: string } {
-  const model = env.BOTS_MODEL?.trim() || DEFAULT_MODEL;
+  const model = inferenceModel(env);
   const models = (env.BOTS_MODELS ?? "").split(",").map(value => value.trim()).filter(Boolean);
   const botDailyTokens = int(env, "BOTS_BOT_DAILY_TOKENS", 2_000_000);
   const budgetFile = env.BOTS_BUDGET_FILE ?? "/var/lib/bots-gateway/budget.json";
+  const upstreamOrigin = upstream(env);
   return {
     egressRoot: env.BOTS_EGRESS_ROOT ?? "/egress",
-    modelKey: required(env, "REDPILL_API_KEY"),
-    upstream: upstream(env),
+    ...inference(env, upstreamOrigin),
+    upstream: upstreamOrigin,
     backendOrigin: backendOrigin(env),
     backendCallSecret: backendCallSecret(env),
     models: models.length > 0 ? models : [model],

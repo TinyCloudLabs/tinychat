@@ -8,7 +8,11 @@ import { describe, expect, test } from "bun:test";
 import {
   VOICE_NOTE_MAX_DURATION_MS,
   VOICE_NOTE_MAX_DURATION_OVERRIDE_KEY,
+  __setVoiceNotesForTests,
   nativeRecordingSource,
+  readRecordingInventory,
+  VoiceNotes,
+  type VoiceNotesPlugin,
   voiceNoteMaxDurationMs,
   type VoiceNoteAudioChunk,
 } from "./nativeVoiceNotes";
@@ -70,4 +74,34 @@ describe("nativeRecordingSource", () => {
     const grown = nativeRecordingSource(recording, plugin((c) => ({ ...c, size: 9_999 })));
     await expect(grown.readPart(0, 1_000)).rejects.toThrow("changed while it was being saved");
   });
+});
+
+
+test("the library shares a native inventory scan until a bridge mutation or native commit", async () => {
+  const original = VoiceNotes;
+  let scans = 0;
+  let committed: (() => void) | undefined;
+  const plugin = {
+    async listPending() { scans++; return { recordings: [] }; },
+    async updateLedger() { return { rev: 1 }; },
+    async addListener(name: string, callback: () => void) {
+      if (name === "committed") committed = callback;
+      return { remove: async () => {} };
+    },
+  } as unknown as VoiceNotesPlugin;
+  __setVoiceNotesForTests(plugin, { available: true });
+  try {
+    const [first, second] = await Promise.all([readRecordingInventory(), readRecordingInventory()]);
+    expect(second).toBe(first);
+    expect(await readRecordingInventory()).toBe(first);
+    expect(scans).toBe(1);
+    await VoiceNotes.updateLedger({ id: "note", did: "owner", rev: 0, patch: {} });
+    await readRecordingInventory();
+    expect(scans).toBe(2);
+    committed?.();
+    await readRecordingInventory();
+    expect(scans).toBe(3);
+  } finally {
+    __setVoiceNotesForTests(original, { available: null });
+  }
 });

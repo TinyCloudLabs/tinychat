@@ -13,7 +13,7 @@ import { AgentAccessProvider } from "./useAgentEnablement";
 import { appPlatform, PlatformContext } from "@/lib/platform";
 import { installDom } from "@/test/dom";
 import { __setVoiceNotesForTests } from "@/lib/voiceNotes/nativeVoiceNotes";
-import { setUploadAudioPreference } from "@/lib/voiceNotes/transcriberPreference";
+import { setAutoStopPreference, setUploadAudioPreference } from "@/lib/voiceNotes/transcriberPreference";
 
 let cleanDom: (() => void) | undefined;
 let previousCustomElements: PropertyDescriptor | undefined;
@@ -72,6 +72,7 @@ test("signed-in web Settings shows the audio upload switch and browser storage w
 test("Mac Settings shows the Voice notes card with Stop recording after and the upload switch, without the default transcriber", async () => {
   __setVoiceNotesForTests(null, { available: false });
   Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+  setAutoStopPreference(true);
   try {
     expect(appPlatform()).toBe("tauri");
     // Loaded after beforeAll installs the DOM, as the web test above does.
@@ -100,12 +101,13 @@ test("Mac Settings shows the Voice notes card with Stop recording after and the 
     const stopAfter = page.querySelector('[data-testid="voice-notes-stop-after"]');
     expect(stopAfter?.textContent).toContain("Stop recording after");
     expect([...stopAfter!.querySelectorAll("option")].map((option) => option.textContent))
-      .toEqual(["15 min", "30 min", "1 h", "2 h", "Off (3-hour limit)"]);
+      .toEqual(["15 min", "30 min", "1 h", "2 h", "3 h"]);
     expect(stopAfter!.querySelector("option[selected]")?.textContent).toBe("1 h");
     expect(page.querySelectorAll('[data-testid="voice-notes-stop-after"]')).toHaveLength(1);
     expect(page.querySelector('input[type="checkbox"]#upload-audio-to-tinycloud')).not.toBeNull();
     expect(page.querySelector('[aria-label="Default transcriber"]')).toBeNull();
   } finally {
+    setAutoStopPreference(null);
     Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
   }
 });

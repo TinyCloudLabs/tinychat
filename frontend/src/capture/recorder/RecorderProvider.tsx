@@ -22,7 +22,7 @@ import { PowerfulConsentDescription } from "./final/PowerfulConsentDescription";
 import { markPrivateConsentPrompted, privateConsentWasPrompted } from "./privateConsentPrompt";
 import "@/capture/home/desktop/systemAudioStart.css";
 import { hapticRecordStarted, hapticSaved, hapticWarning } from "@/lib/haptics";
-import { VOICE_NOTE_MAX_DURATION_MS, type VoiceNoteRecording } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { VOICE_NOTE_SAFETY_CAP_MS, type VoiceNoteRecording } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { captureEngineAvailable } from "@/lib/voiceNotes/captureEngine";
 import { isHomeReauthorizing } from "@/lib/homeReauthorizing";
 import { FEATURE_ACCESS_WAIT_FOR_OPENKEY } from "@/lib/homeStrings";
@@ -583,8 +583,8 @@ export function StaticRecorderProvider(props: { value?: Partial<RecorderValue>; 
       recoveryScanFailure: null,
       captureSourceUnconfirmed: false,
       controlPending: null,
-      maxDurationMs: VOICE_NOTE_MAX_DURATION_MS,
-      autoStop: true,
+      maxDurationMs: VOICE_NOTE_SAFETY_CAP_MS,
+      autoStop: false,
       limitNotice: null,
       savePercent: null,
       error: null,

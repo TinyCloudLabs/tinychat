@@ -35,10 +35,106 @@ export const BOTS_STRINGS = {
     signed_out: `Your session expired. Sign in again to talk to ${MAIN_BOT_NAME}.`,
     failed: `${MAIN_BOT_NAME}'s reply didn't come through.`,
     history_declined: "Your chat with {name} needs your OK to encrypt it. Nothing is sent until you allow it.",
+    // The service refuses an address while its erase runs (503 account_erasing); the owner's new account waits for it.
+    account_erasing: "Your previous account is still being erased. This can take up to an hour.",
   },
 } as const;
 
 export type BotsErrorCode = keyof typeof BOTS_STRINGS.errors;
+
+/**
+ * Where TrustBot's model runs, said plainly (TC-4558). The line above the chat and the panel's environment row
+ * follow the runtime actually in use, so a confidential-model claim never shows while another provider answers.
+ * `local`: a model on this device. `tee`: TinyCloud's hosted confidential model. `byo-cloud`: the owner's own
+ * account at an AI provider, outside TinyCloud's confidential enclave.
+ */
+export type RuntimeRegime = "local" | "tee" | "byo-cloud";
+
+export interface BotRuntime {
+  regime: RuntimeRegime;
+  /** The provider's display name, e.g. "Anthropic"; used for `byo-cloud`. */
+  provider?: string;
+  /** Where TrustBot itself runs for `byo-cloud`: this device (the desktop runner) or the cloud. */
+  runner?: "device" | "cloud";
+}
+
+/** TinyCloud's hosted confidential model: what a private bot runs on until the owner picks something else. */
+export const HOSTED_RUNTIME: BotRuntime = { regime: "tee" };
+
+export const RUNTIME_STRINGS = {
+  header: (runtime: BotRuntime): string => {
+    if (runtime.regime === "local") return "Runs locally on this device.";
+    if (runtime.regime === "byo-cloud") return `Runs on ${runtime.provider ?? "your AI provider"} using your account.`;
+    return BOTS_STRINGS.modelLine;
+  },
+  panelRow: (runtime: BotRuntime, awake: boolean): string => {
+    if (runtime.regime === "local") return "This device · Local model";
+    if (runtime.regime === "byo-cloud") return `${runtime.runner === "device" ? "This device" : "Cloud"} · ${runtime.provider ?? "Your AI provider"}`;
+    return `TinyCloud TEE · ${awake ? "awake" : "asleep"}`;
+  },
+  description: (runtime: BotRuntime): string => {
+    if (runtime.regime === "local") {
+      return "Your chats and TinyCloud data stay on this device for inference. Nothing is sent to an external AI provider.";
+    }
+    if (runtime.regime === "byo-cloud") {
+      const provider = runtime.provider ?? "your AI provider";
+      return `Prompts and any TinyCloud data ${MAIN_BOT_NAME} reads are sent directly to ${provider} under your ${provider} account terms, outside TinyCloud's confidential enclave.`;
+    }
+    return "Runs in hardware-isolated cloud compute. Your prompts are not used for training.";
+  },
+} as const;
+
+/** The Model & runtime settings (TC-4558). Plain, one line each; no warning walls. */
+export const MODEL_RUNTIME_STRINGS = {
+  title: "Model & runtime",
+  options: {
+    "tinycloud-hosted": { label: "TinyCloud (Confidential)", description: "Managed by TinyCloud. No setup." },
+    local: { label: "Local model on this device", description: "Use a model running on this computer, like Ollama, MLX or llama.cpp." },
+    "byo-cloud": { label: "Your own AI account", description: "Use your own API key from Anthropic, OpenAI, Google Gemini or OpenRouter." },
+  },
+  needsDesktop: "Available in the TinyCloud One desktop app.",
+  active: "In use",
+  vendor: "Provider",
+  localServer: "Local server",
+  model: "Model",
+  modelPlaceholder: "Model name",
+  serverAddress: "Server address",
+  customEndpoint: "Custom endpoint",
+  apiKey: "API key",
+  getKey: (vendor: string) => `Get a ${vendor} key`,
+  keyStaysHere: "Your key stays on this device. It's never saved to TinyCloud.",
+  testAndUse: "Test and use",
+  testing: "Testing…",
+  useTinyCloud: "Use TinyCloud",
+  switched: (label: string) => `${MAIN_BOT_NAME} now uses ${label}.`,
+  testFailed: (reason: string, current: string) => `Couldn't connect: ${reason} ${MAIN_BOT_NAME} is still using ${current}.`,
+  needModel: "Enter a model name.",
+  needKey: "Paste your API key.",
+  badAddress: "Use an address on this computer, like http://127.0.0.1:11434.",
+  saveFailed: `Couldn't save that, so ${MAIN_BOT_NAME}'s model is unchanged. Try again.`,
+  loadFailed: `Couldn't load ${MAIN_BOT_NAME}'s model setting.`,
+  offlineTitle: "When this computer is offline",
+  offline: {
+    "tinycloud-tee": { label: "Use TinyCloud confidential fallback", description: "Messages from your phone or the web run on TinyCloud's confidential model and credits. Your API keys stay on this computer." },
+    "wait-for-device": { label: "Wait until this computer is online", description: "Nothing is sent off this computer. Messages wait until it's back." },
+  },
+} as const;
+
+/** Vendor presets: display name, where to get a key (Principle 16), and a one-line instruction. */
+export const BYO_VENDORS = {
+  anthropic: { name: "Anthropic", keyUrl: "https://console.anthropic.com/settings/keys", hint: "Create a key in the Anthropic Console, then paste it here." },
+  openai: { name: "OpenAI", keyUrl: "https://platform.openai.com/api-keys", hint: "Create a key on the OpenAI platform, then paste it here." },
+  "google-gemini": { name: "Google Gemini", keyUrl: "https://aistudio.google.com/apikey", hint: "Create a key in Google AI Studio, then paste it here." },
+  openrouter: { name: "OpenRouter", keyUrl: "https://openrouter.ai/keys", hint: "Create a key on OpenRouter, then paste it here." },
+} as const;
+
+export const LOCAL_SERVERS = {
+  ollama: "Ollama",
+  mlx: "MLX",
+  "llama-cpp": "llama.cpp",
+  "lm-studio": "LM Studio",
+  "local-openai-compat": "Other OpenAI-compatible server",
+} as const;
 
 /** The owner-visible line for an error; `name` is the bot's name, the main bot's until the bot view passes the real one. */
 export function botsErrorText(code: BotsErrorCode, name: string = MAIN_BOT_NAME): string {
@@ -99,6 +195,7 @@ export const BOT_VIEW_STRINGS = {
     signed_out: (name: string) => `Your session expired. Sign in again to talk to ${name}.`,
     failed: (name: string) => `${name}'s reply didn't come through.`,
     history_declined: (name: string) => botsErrorText("history_declined", name),
+    account_erasing: (name: string) => botsErrorText("account_erasing", name),
   } satisfies Record<BotsErrorCode, (name: string) => string>,
   /** HISTORY_EXPIRY_NOTICE with the bot's own name. */
   historyExpiryNotice: (name: string) => HISTORY_EXPIRY_NOTICE.replace(`${MAIN_BOT_NAME}'s chat history`, `${name}'s chat history`),
@@ -124,9 +221,9 @@ export const BOT_ACTIVITY_STRINGS = {
   changedFiles: (count: number) => (count === 1 ? "Changed 1 file" : `Changed ${count} files`),
   activity: "Activity",
   environment: "Environment",
-  /** "Private · asleep"; "Regular" only for a bot whose environment says so. */
-  environmentRow: (environment: "private" | "regular", awake: boolean) =>
-    `${environment === "regular" ? "Regular" : "Private"} · ${awake ? "awake" : "asleep"}`,
+  /** "Regular · asleep" for a bot whose environment says so; a private bot's row names its runtime (RUNTIME_STRINGS). */
+  environmentRow: (environment: "private" | "regular", awake: boolean, runtime: BotRuntime = HOSTED_RUNTIME) =>
+    environment === "regular" ? `Regular · ${awake ? "awake" : "asleep"}` : RUNTIME_STRINGS.panelRow(runtime, awake),
   // For the copy owner: not in the plan.
   noActivity: "No activity",
   closePanel: "Close",

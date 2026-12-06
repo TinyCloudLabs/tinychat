@@ -404,17 +404,21 @@ for (const theme of THEMES) {
               const { left, top, right, bottom } = el!.getBoundingClientRect();
               return { left, top, right, bottom };
             };
+            const asideEl = row.querySelector(".soft-row-aside");
+            const trailingEl = asideEl
+              ? null
+              : row.parentElement?.querySelector('button[aria-label^="Rename"]') ?? null;
             return {
-              row: box(row),
+              bounds: box(asideEl ? row : (row.parentElement ?? row)),
               text: box(row.querySelector(".soft-row-text")),
-              aside: box(row.querySelector(".soft-row-aside")),
+              aside: box(asideEl ?? trailingEl),
             };
           }),
       );
       expect(rows.length).toBe(3);
       for (const row of rows) {
         expect(apart(row.text, row.aside, 4)).toBe(true);
-        expect(within(row.aside, row.row)).toBe(true);
+        expect(within(row.aside, row.bounds)).toBe(true);
       }
       expect(
         await page.evaluate(

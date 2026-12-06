@@ -24,7 +24,7 @@ function recordedOn(
     case "android":
       return "recorded on Android phone";
     case "tauri":
-      return "recorded on this Mac";
+      return platform === "tauri" ? "recorded on this Mac" : "recorded on your Mac";
     case "web":
       return "recorded in the browser";
   }

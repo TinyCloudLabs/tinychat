@@ -1,4 +1,5 @@
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 import type { ReadArea } from "./trustbotReadAreas";
 
 /** Telegram has its own grant and consent; a standing read never covers it. */
@@ -20,7 +21,7 @@ const backend = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.prot
 const route = `${backend}/api/bots/main/reads/standing`;
 
 async function request(method: "GET" | "POST" | "DELETE", suffix = ""): Promise<Response> {
-  const token = new SessionStore("xyz.tinycloud.tinychat:session").getToken();
+  const token = getAppSessionStore().getToken();
   if (!token) throw new Error("signed_out");
   const response = await fetch(`${route}${suffix}`, {
     method,

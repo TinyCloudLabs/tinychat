@@ -7,7 +7,6 @@ const localEnv = {
   TINYCHAT_LOCAL_VALIDATION: "true",
   NODE_ENV: "development",
   FRONTEND_URL: "http://localhost:5186",
-  ELIZA_SERVICE_URL: "http://127.0.0.1:3015",
 };
 
 describe("local production-data validation isolation", () => {
@@ -17,7 +16,7 @@ describe("local production-data validation isolation", () => {
     for (const override of [
       { NODE_ENV: "production" },
       { FRONTEND_URL: "https://tinycloud.chat" },
-      { ELIZA_SERVICE_URL: "https://eliza.example" },
+      { MCP_CHAT_URL: "https://mcp.example/mcp" },
       { LEDGER_SERVICE_URL: "https://ledger.example" },
       { LEDGER_SERVICE_SECRET: "configured" },
       { LEDGER_AUTHORITATIVE: "true" },

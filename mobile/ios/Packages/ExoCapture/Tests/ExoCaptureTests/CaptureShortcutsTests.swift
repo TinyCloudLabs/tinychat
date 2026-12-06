@@ -42,24 +42,24 @@ import XCTest
         }
     }
 
-    /// Cold launch as the app has it: ExoStt observes the engine from launch, the Live Activity hook is installed,
-    /// and the shortcut starts before any WebView. The WebView that attaches later must find the live recording
-    /// and its non-in_app source in `status()` (that is what makes the web recorder present it), and a listener
-    /// attached at start time gets `presentRecorder`.
-    func testColdStartLeavesTheRecordingForTheWebViewToPresent() throws {
-        var launchObserverPresented: [String] = []
-        let launchObserver = engine.observe { name, data, _ in
-            if name == "presentRecorder", let value = data["id"] as? String { launchObserverPresented.append(value) }
-        }
-        defer { engine.removeObserver(launchObserver) }
+    /// The Live Activity sees the start before the shortcut returns, even with no WebView.
+    /// A later bridge observer receives the retained recorder request and can read the live status.
+    func testColdStartLeavesTheRecordingForTheWebViewToPresent() async throws {
         var hookStates: [String] = []
-        engine.micStateChanged = { hookStates.append($0["state"] as? String ?? "?") }
+        engine.observeMicState { hookStates.append($0["state"] as? String ?? "?") }
 
-        guard case .started(let id) = try engine.startFromShortcut(.intent) else { return XCTFail("not started") }
+        guard case .started(let id) = try await engine.startFromShortcutAsync(.intent) else {
+            return XCTFail("not started")
+        }
+        XCTAssertEqual(hookStates, ["idle", "recording"])
 
-        XCTAssertEqual(launchObserverPresented, [id])
-        XCTAssertEqual(hookStates, ["recording"])
+        var presented: [String] = []
+        let observer = engine.observeAsync { name, data, retained in
+            if retained, name == "presentRecorder", let id = data["id"] as? String { presented.append(id) }
+        }
+        defer { engine.removeObserver(observer) }
         let status = engine.status()
+        XCTAssertEqual(presented, [id])
         XCTAssertEqual(status["id"] as? String, id)
         XCTAssertEqual(status["state"] as? String, "recording")
         XCTAssertEqual(status["source"] as? String, "intent")
