@@ -7,7 +7,15 @@ import type { Brief } from "./brief";
 export const LazyBriefSheet = lazyTab("the brief", () => import("./BriefSheet").then((module) => module.BriefSheet));
 
 /** "Read the brief": a quiet control on an open card that opens its brief in a sheet. */
-export function BriefButton({ brief, className = "" }: { brief: Brief; className?: string }) {
+export function BriefButton({
+  brief,
+  readBody,
+  className = "",
+}: {
+  brief: Brief;
+  readBody?: (key: string, signal: AbortSignal) => Promise<string>;
+  className?: string;
+}) {
   const [open, setOpen] = useState(false);
   return <>
     <button
@@ -20,6 +28,6 @@ export function BriefButton({ brief, className = "" }: { brief: Brief; className
       <FileTextIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       Read the brief
     </button>
-    <LazyBriefSheet brief={brief} open={open} onOpenChange={setOpen} />
+    <LazyBriefSheet brief={brief} readBody={readBody} open={open} onOpenChange={setOpen} />
   </>;
 }

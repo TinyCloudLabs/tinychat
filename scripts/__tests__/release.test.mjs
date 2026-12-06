@@ -2292,7 +2292,7 @@ test('every recorder invoke is registered, manifested, and granted to recorder c
     .filter(path => /\/capabilities(?:-[^/]+)?\/[^/]+\.json$/.test(path))
     .map(path => ({ path, value: JSON.parse(readFileSync(path, 'utf8')) }));
   const recorderCapabilities = capabilities.filter(({ value }) =>
-    value.permissions.some(permission => permission.startsWith('allow-recorder-')));
+    value.permissions.some(permission => typeof permission === 'string' && permission.startsWith('allow-recorder-')));
   assert.ok(recorderCapabilities.length > 0, 'recorder command grants are declared in a capability');
   for (const { path, value } of recorderCapabilities) {
     const granted = new Set(value.permissions);
@@ -2348,13 +2348,13 @@ test('every call-names invoke is registered, manifested, and granted with the re
     .filter(path => /\/capabilities(?:-[^/]+)?\/[^/]+\.json$/.test(path))
     .map(path => ({ path, value: JSON.parse(readFileSync(path, 'utf8')) }));
   const callNamesCapabilities = capabilities.filter(({ value }) =>
-    value.permissions.some(permission => permission.startsWith('allow-call-names-')));
+    value.permissions.some(permission => typeof permission === 'string' && permission.startsWith('allow-call-names-')));
   assert.ok(callNamesCapabilities.length > 0, 'call-names command grants are declared in a capability');
   for (const { path, value } of callNamesCapabilities) {
     // A grant for a command that is not manifested stops the app at start-up, so the two lists are the same.
-    const granted = value.permissions.filter(permission => permission.startsWith('allow-call-names-'));
+    const granted = value.permissions.filter(permission => typeof permission === 'string' && permission.startsWith('allow-call-names-'));
     assert.deepEqual(sorted(granted), sorted([...registered].map(permissionName)), `${path} grants the registered call-names commands, and no other`);
-    assert.ok(value.permissions.some(permission => permission.startsWith('allow-recorder-')), `${path} is a recorder capability`);
+    assert.ok(value.permissions.some(permission => typeof permission === 'string' && permission.startsWith('allow-recorder-')), `${path} is a recorder capability`);
   }
 
   const sourceFiles = walk(join(repo, 'frontend/src')).filter(path => /\.(?:ts|tsx)$/.test(path));
@@ -2388,7 +2388,8 @@ test('the speaking timeline command is registered for the main window and the ti
   );
   const capability = JSON.parse(read(repo, 'desktop/src-tauri/capabilities-transcription/transcription.json'));
   assert.ok(capability.permissions.includes('allow-call-names-speaking-read'), 'the recorder capability grants it');
-  assert.deepEqual(capability.windows, ['main'], 'to the main window only');
+  assert.equal(capability.windows, undefined, 'transcription capability omits windows so child webviews get no IPC');
+  assert.deepEqual(capability.webviews, ['main'], 'to the main webview only');
   const glue = withoutComments(read(repo, 'desktop/src-tauri/src/call_names.rs'));
   const forget = /fn forget\([\s\S]*?\n\}/.exec(glue)?.[0] ?? '';
   assert.match(forget, /store\.forget\(id\)/, 'deleting the audio forgets the names and the timeline');
@@ -2442,7 +2443,7 @@ test('every call-prompt command is registered, manifested, and granted to its ow
   const capabilities = walk(join(repo, 'desktop/src-tauri'))
     .filter(path => /\/capabilities(?:-[^/]+)?\/[^/]+\.json$/.test(path))
     .map(path => ({ path, value: JSON.parse(readFileSync(path, 'utf8')) }));
-  const grants = ({ value }) => value.permissions.filter(permission => permission.startsWith('allow-call-prompt-'));
+  const grants = ({ value }) => value.permissions.filter(permission => typeof permission === 'string' && permission.startsWith('allow-call-prompt-'));
   const granting = capabilities.filter(capability => grants(capability).length > 0);
   assert.ok(granting.length > 0, 'call-prompt command grants are declared in a capability');
   const granted = new Set();
@@ -2450,17 +2451,18 @@ test('every call-prompt command is registered, manifested, and granted to its ow
     const { path, value } = capability;
     const own = sorted(grants(capability));
     own.forEach(permission => granted.add(permission));
-    if (value.windows.includes('call-prompt')) {
+    if (value.windows?.includes('call-prompt')) {
       assert.deepEqual(value.windows, ['call-prompt'], `${path} is the tile window's alone`);
       assert.deepEqual(own, sorted(tileCommands.map(permissionName)), `${path} grants the tile's commands, and no other`);
-      assert.ok(!value.permissions.some(permission => /^allow-(recorder|call-names)-/.test(permission)), `${path} grants nothing of the recorder or of call-names`);
+      assert.ok(!value.permissions.some(permission => typeof permission === 'string' && /^allow-(recorder|call-names)-/.test(permission)), `${path} grants nothing of the recorder or of call-names`);
       for (const denial of ['core:event:deny-emit', 'core:event:deny-emit-to']) {
         assert.ok(value.permissions.includes(denial), `${path} has ${denial}`);
       }
     } else {
-      assert.deepEqual(value.windows, ['main'], `${path} is the main window's`);
+      assert.equal(value.windows, undefined, `${path} omits windows so child webviews get no IPC`);
+      assert.deepEqual(value.webviews, ['main'], `${path} is the main webview's`);
       assert.deepEqual(own, sorted(settingCommands.map(permissionName)), `${path} grants the setting's commands, and no other`);
-      assert.ok(value.permissions.some(permission => permission.startsWith('allow-recorder-')), `${path} is a recorder capability`);
+      assert.ok(value.permissions.some(permission => typeof permission === 'string' && permission.startsWith('allow-recorder-')), `${path} is a recorder capability`);
     }
   }
   assert.deepEqual(sorted(granted), sorted([...registered].map(permissionName)), 'every registered call-prompt command is granted, and only those');
@@ -2492,7 +2494,8 @@ test('the Parakeet start command is registered, granted, invoked by the frontend
   assert.match(manifestBlock, /"recorder_local_stt_start"/, 'build.rs manifests it');
   assert.match(read(repo, `desktop/src-tauri/permissions/autogenerated/${command}.toml`), /commands\.allow = \["recorder_local_stt_start"\]/);
   const capability = JSON.parse(read(repo, 'desktop/src-tauri/capabilities-transcription/transcription.json'));
-  assert.deepEqual(capability.windows, ['main']);
+  assert.equal(capability.windows, undefined);
+  assert.deepEqual(capability.webviews, ['main']);
   assert.ok(capability.permissions.includes('allow-recorder-local-stt-start'), 'the main window may start it');
   assert.match(read(repo, 'frontend/src/lib/voiceNotes/desktop/desktopWhisper.ts'), /\binvoke\(\s*"recorder_local_stt_start"/, 'the queue\'s bridge invokes it');
   const selftest = read(repo, 'desktop/src-tauri/src/ipc_selftest.rs');
