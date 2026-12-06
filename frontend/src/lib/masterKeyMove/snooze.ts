@@ -46,23 +46,32 @@ export function createMasterMoveStore(
   now: () => number = Date.now,
 ): MasterMoveStore {
   const here = new Map<string, MasterMoveMark>();
+  const write = (did: string, mark: MasterMoveMark) => {
+    here.set(did.toLowerCase(), mark);
+    try { storage()?.setItem(storeKey(did), JSON.stringify(mark)); } catch { /* Kept in memory for this load. */ }
+  };
   const read = (did: string): MasterMoveMark => {
     const remembered = here.get(did.toLowerCase());
     if (remembered) return remembered;
+    let stored: MasterMoveMark;
     try {
       const raw = storage()?.getItem(storeKey(did));
       if (!raw) return {};
       const parsed = JSON.parse(raw) as { doneAt?: unknown; snoozedUntil?: unknown } | null;
       const doneAt = validTime(parsed?.doneAt);
       const snoozedUntil = validTime(parsed?.snoozedUntil);
-      return { ...(doneAt ? { doneAt } : {}), ...(snoozedUntil ? { snoozedUntil } : {}) };
+      stored = { ...(doneAt ? { doneAt } : {}), ...(snoozedUntil ? { snoozedUntil } : {}) };
     } catch {
       return {};
     }
-  };
-  const write = (did: string, mark: MasterMoveMark) => {
-    here.set(did.toLowerCase(), mark);
-    try { storage()?.setItem(storeKey(did), JSON.stringify(mark)); } catch { /* Kept in memory for this load. */ }
+    // A stored snooze is never longer than one snooze from now (a hand-edited or clock-skewed value): cap it once, on read,
+    // and keep the capped value, so it still ends within MASTER_MOVE_SNOOZE_DAYS of this read.
+    const longest = now() + MASTER_MOVE_SNOOZE_MS;
+    if (stored.snoozedUntil !== undefined && Date.parse(stored.snoozedUntil) > longest) {
+      stored = { ...stored, snoozedUntil: new Date(longest).toISOString() };
+      write(did, stored);
+    }
+    return stored;
   };
   return {
     read,

@@ -191,3 +191,24 @@ describe("Not now", () => {
     expect(host.textContent).toContain(MASTER_MOVE_BODY);
   });
 });
+
+describe("a stored snooze", () => {
+  test("a hand-edited far-future value does not hide the card for longer than 7 days", async () => {
+    const data = new Map<string, string>();
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
+    const capped = createMasterMoveStore(() => storage, () => clock);
+    const fake = fakeTcw({ did: "did:pkh:eip155:1:0xcccc" });
+    const name = "tcw.tc4549.master-key-nudge.did:pkh:eip155:1:0xcccc";
+    data.set(name, JSON.stringify({ snoozedUntil: "2099-01-01T00:00:00.000Z" }));
+    await act(async () => root.render(<MasterKeyMoveCard tcw={fake.tcw} store={capped} connect={fake.connect} />));
+    await settle();
+    expect(host.textContent).toBe("");
+    expect(Date.parse(JSON.parse(data.get(name)!).snoozedUntil)).toBe(clock + MASTER_MOVE_SNOOZE_DAYS * DAY);
+    // After the week the card is back, as for any other snooze.
+    clock += MASTER_MOVE_SNOOZE_DAYS * DAY + 1;
+    await act(async () => root.render(null));
+    await act(async () => root.render(<MasterKeyMoveCard tcw={fake.tcw} store={capped} connect={fake.connect} />));
+    await settle();
+    expect(host.textContent).toContain(MASTER_MOVE_BODY);
+  });
+});
