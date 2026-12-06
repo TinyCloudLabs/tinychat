@@ -28,7 +28,10 @@ import path from "node:path";
 // 7,674,000: Feed resolved cards, Request edits and Approve several (TC-2205) measure 7,673,619 bytes at boot, 11,021
 // over the 7,662,598 before them. The resolution, edit and risk rules (cardLifecycle.ts) and the edit box sit in the Feed
 // modules the app starts with; Approve several itself loads on demand. The remaining 381 bytes are headroom.
-const ENTRY_CHUNK_BUDGET = 7_674_000;
+// 7,678,000: the Decide view with its review fixes (the Decide count read out, the heading that wraps at 320 px) measures
+// 7,677,502 bytes at boot, 3,883 over the 7,673,619 before it. The Decide rank and its words sit in the Feed modules the
+// app starts with. The remaining 498 bytes are headroom.
+const ENTRY_CHUNK_BUDGET = 7_678_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const html = readFileSync(path.join(dist, "index.html"), "utf8");
