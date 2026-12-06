@@ -1,5 +1,53 @@
 # exo-desktop
 
+## 0.24.0
+
+No changes in this release.
+
+## 0.24.0-beta.11
+
+No changes in this release.
+
+## 0.24.0-beta.10
+
+No changes in this release.
+
+## 0.24.0-beta.9
+
+No changes in this release.
+
+## 0.24.0-beta.8
+
+No changes in this release.
+
+## 0.23.18-beta.7
+
+No changes in this release.
+
+## 0.23.18-beta.6
+
+No changes in this release.
+
+## 0.23.18-beta.5
+
+No changes in this release.
+
+## 0.23.18-beta.4
+
+No changes in this release.
+
+## 0.23.18-beta.3
+
+No changes in this release.
+
+## 0.23.18-beta.2
+
+No changes in this release.
+
+## 0.23.18-beta.1
+
+No changes in this release.
+
 ## 0.23.18-beta.0
 
 No changes in this release.

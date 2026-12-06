@@ -12,7 +12,7 @@ import { webRestoreManifest, webSignInManifest } from "./homeFeatures";
 import { reauthorizeHome } from "./homeReauthorize";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 import { readOnlyAccountProvider } from "./replication/readOnlyAccountProvider";
-import { AGENT_CONSENT_MANIFEST, MCP_CONSENT_MANIFEST, actionsFromAuthJwt, ephemeralAgentSdkConfig, mintAgentDelegation } from "./agentDelegation";
+import { MCP_CONSENT_MANIFEST, actionsFromAuthJwt, ephemeralAgentSdkConfig, mintMcpSessionDelegation } from "./agentDelegation";
 import production from "./__fixtures__/session-grants.tc4244.json";
 // The consolidated single sign-in flow: Connectors exact keys, Bot History named key, network.create, and Canvas SQL.
 import oneSignIn from "./__fixtures__/session-grants.one-signin.json";
@@ -120,7 +120,7 @@ test("the step-up from a legacy session to Connectors grants the consolidated ma
   if (result.outcome === "granted") expect(recaps(result.tcw.session()!.siwe)).toEqual(oneSignIn.stepUpLegacy.recaps);
 });
 
-function consentSession(manifest: typeof AGENT_CONSENT_MANIFEST) {
+function consentSession(manifest: typeof MCP_CONSENT_MANIFEST) {
   const memory = new Map<string, string>();
   const storage = {
     get length() { return memory.size; },
@@ -130,27 +130,20 @@ function consentSession(manifest: typeof AGENT_CONSENT_MANIFEST) {
     removeItem: (key: string) => { memory.delete(key); },
     setItem: (key: string, value: string) => { memory.set(key, String(value)); },
   } as Storage;
-  // As mintAgentDelegationViaFreshSignIn builds it, against the test node.
+  // As mintMcpSessionViaFreshSignIn builds it, against the test node.
   return new TinyCloudWeb({
     ...ephemeralAgentSdkConfig({ web3Provider: wallet as never, sessionStorage: new BrowserSessionStorage({ storage }), tinycloudHosts: [HOST], manifest }),
     tinycloudRegistryUrl: HOST, newUserHost: HOST, autoCreateSpace: false,
   } as ConstructorParameters<typeof TinyCloudWeb>[0]);
 }
 
-test("the private agent's consent: the same consent and grant as production, and its delegation carries capabilities/read", async () => {
-  const tcw = consentSession(AGENT_CONSENT_MANIFEST);
+test("the MCP grant's consent: the same consent and grant as production, and its delegation is a signed JWT", async () => {
+  const tcw = consentSession(MCP_CONSENT_MANIFEST);
   const session = await tcw.signIn();
-  expect(signed.map(consent)).toEqual([production.agentConsent.consent]);
-  expect(recaps(session.siwe)).toEqual(production.agentConsent.recaps);
-  // The sub-delegation to the agent: a session-key UCAN whose signed actions include tinycloud.capabilities/read.
-  const delegation = JSON.parse(await mintAgentDelegation(tcw, { host: HOST })) as { delegationHeader: { Authorization: string } };
-  // A signed JWT, not a wallet-signed CACAO: the agent accepts only the former.
-  expect(delegation.delegationHeader.Authorization).toMatch(/^(Bearer )?[\w-]+\.[\w-]+\.[\w-]+$/);
-  expect(actionsFromAuthJwt(delegation.delegationHeader.Authorization)).toContain("tinycloud.capabilities/read");
-});
-
-test("the MCP grant's consent: the same consent and grant as production", async () => {
-  const session = await consentSession(MCP_CONSENT_MANIFEST).signIn();
   expect(signed.map(consent)).toEqual([production.mcpConsent.consent]);
   expect(recaps(session.siwe)).toEqual(production.mcpConsent.recaps);
+  const { mcp } = await mintMcpSessionDelegation(tcw, "did:key:z6MkServiceDidForTests", { host: HOST });
+  const delegation = JSON.parse(mcp.delegation) as { delegationHeader: { Authorization: string } };
+  expect(delegation.delegationHeader.Authorization).toMatch(/^(Bearer )?[\w-]+\.[\w-]+\.[\w-]+$/);
+  expect(actionsFromAuthJwt(delegation.delegationHeader.Authorization)).toContain("tinycloud.sql/read");
 });

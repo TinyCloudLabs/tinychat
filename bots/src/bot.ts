@@ -20,6 +20,7 @@ import { type AnswerInput, type AnswerResult, type AppOrigin, AskStore, type Ask
 import { type ReadArea, type ReadsSetting, readReads, writeReads } from "./reads";
 import { type AccessOffer } from "./access-offers";
 import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type SecretCallPayload } from "./actions";
+import { countAsleepOnDisk, type LatencySummary, RollingLatency } from "./telemetry";
 
 /** Where a message the app sends Main comes from: a decided question or secret request, a decided proposal, or an access update. */
 export type AppSource = { app: AppOrigin["app"] | ActionReply["decision"] | "access_granted"; secret?: SecretLine };
@@ -391,11 +392,23 @@ async function readMessages(sandbox: Sandbox): Promise<unknown[]> {
   return data.messages;
 }
 
+export interface BotMetrics {
+  recordError(code: ErrorCode): void;
+  recordStartFailed(): void;
+  recordStopFailed(): void;
+  recordStateDeleteSkipped(): void;
+  recordHistoryFull(): void;
+  recordTurnTooLong(): void;
+  recordColdStartMs(ms: number): void;
+  recordTurnMs(ms: number): void;
+}
+
 export class Bot {
   readonly layout: BotLayout;
   readonly #launcher: SandboxLauncher;
   readonly #options: BotOptions;
   readonly #running: RunningLimit;
+  readonly #metrics: BotMetrics | undefined;
   #history: HistoryJournal | undefined;
   /** The newest archive grant seen by a bot that has no journal to record it in (a sibling that has not run yet). */
   // The backend resends live grants. A confirmed revoke also has a durable marker outside the working directory.
@@ -428,11 +441,31 @@ export class Bot {
   /** Main's owner, once a request named them (see BotManager.forOwner): the account approval links are made for. */
   #ownerDid: string | undefined;
 
-  constructor(layout: BotLayout, launcher: SandboxLauncher, options: BotOptions, running: RunningLimit) {
+  constructor(layout: BotLayout, launcher: SandboxLauncher, options: BotOptions, running: RunningLimit, metrics?: BotMetrics) {
     this.layout = layout;
     this.#launcher = launcher;
     this.#options = options;
     this.#running = running;
+    this.#metrics = metrics;
+  }
+
+  /** Point-in-time aggregate state flags for supervisor telemetry; never exposes owner or bot identity. */
+  telemetryState(): {
+    awake: boolean;
+    waking: boolean;
+    stopping: boolean;
+    busy: boolean;
+    listing: number;
+    deleting: boolean;
+  } {
+    return {
+      awake: this.#sandbox !== undefined,
+      waking: this.#starting !== undefined && this.#sandbox === undefined,
+      stopping: this.#stopping !== undefined,
+      busy: this.#busy,
+      listing: this.#listing,
+      deleting: this.#deleting !== undefined,
+    };
   }
 
   /** Takes the name the owner sees for the bot. Only the prompt's wording uses it; nothing is trusted by name. */
@@ -481,6 +514,7 @@ export class Bot {
    */
   async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate): Promise<void> {
     if (this.#busy) {
+      this.#metrics?.recordError("busy");
       sink.error("busy");
       return;
     }
@@ -488,6 +522,7 @@ export class Bot {
     if (!this.#sandbox && !this.#starting && !this.#hasPlace && !this.#retired && !this.#running.hasRoom()) {
       log("at_capacity", this.layout.botId);
       sink.status("starting");
+      this.#metrics?.recordError("at_capacity");
       sink.error("at_capacity");
       return;
     }
@@ -497,7 +532,7 @@ export class Bot {
     if (this.#options.history) {
       this.#busy = true;
       await this.#wait();
-      if (this.#retired) { this.#busy = false; sink.error("bot_unavailable"); return; }
+      if (this.#retired) { this.#busy = false; this.#metrics?.recordError("bot_unavailable"); sink.error("bot_unavailable"); return; }
       try {
         // TC-3933: a bot that has never had an archive grant starts no journal. Journaling starts when a grant arrives; the
         // turns before it are not archived. Without this the journal only grows (nothing removes a batch until the working
@@ -519,8 +554,11 @@ export class Bot {
           turnJournal = journal;
         }
       } catch (error) {
-        if (error instanceof Error && error.message === "history_full") log("history_full", this.layout.botId);
-        this.#busy = false; sink.error("bot_unavailable"); return;
+        if (error instanceof Error && error.message === "history_full") {
+          this.#metrics?.recordHistoryFull();
+          log("history_full", this.layout.botId);
+        }
+        this.#busy = false; this.#metrics?.recordError("bot_unavailable"); sink.error("bot_unavailable"); return;
       }
     }
     const output = sink;
@@ -530,7 +568,7 @@ export class Bot {
       activity: record => { turnJournal?.append(record); output.activity?.(record); },
       step: step => output.step?.(step),
       done: (messageId, offers) => { turnJournal?.finishDraft({ type: "done", messageId }); output.done(messageId, offers); },
-      error: code => { turnJournal?.finishDraft({ type: "error", code }); output.error(code); },
+      error: code => { this.#metrics?.recordError(code); turnJournal?.finishDraft({ type: "error", code }); output.error(code); },
     };
     this.#busy = true;
     this.#clearIdle();
@@ -556,6 +594,7 @@ export class Bot {
           sink.error("at_capacity");
           return;
         }
+        this.#metrics?.recordStartFailed();
         log("start_failed", this.layout.botId, { error: error instanceof Error ? error.message.slice(0, 300) : "unknown" });
         sink.error("bot_unavailable");
         return;
@@ -935,7 +974,10 @@ export class Bot {
       }
       // Also after a deletion that stopped part-way: the setting file may be gone while the rest is left.
       if (asksOff && !this.#retiring) this.#keepAsksOff();
-      if (cause) log("state_delete_skipped", this.layout.botId, { reason, cause });
+      if (cause) {
+        this.#metrics?.recordStateDeleteSkipped();
+        log("state_delete_skipped", this.layout.botId, { reason, cause });
+      }
       else {
         this.#history = undefined;
         // Set before this resolves, so a request already waiting on the deletion sees it.
@@ -1129,6 +1171,7 @@ export class Bot {
   }
 
   #turn(sandbox: Sandbox, text: string, sink: TurnSink, messenger?: BotMessenger): Promise<void> {
+    const turnStarted = Date.now();
     const id = sandbox.nextId();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     const activity = new TurnActivity();
@@ -1170,6 +1213,7 @@ export class Bot {
     const finish = (outcome: { messageId: string } | { code: ErrorCode }) => {
       if (finished) return;
       finished = true;
+      this.#metrics?.recordTurnMs(Date.now() - turnStarted);
       clearTimeout(deadline);
       off();
       offHost?.();
@@ -1199,6 +1243,7 @@ export class Bot {
         bytes += Buffer.byteLength(event.delta);
         if (bytes > this.#options.maxTurnBytes) {
           // Too much text for one reply: stop the agent's turn and end the stream.
+          this.#metrics?.recordTurnTooLong();
           log("turn_too_long", this.layout.botId);
           void sandbox.request({ type: "abort" }).catch(() => {});
           finish({ code: "bot_unavailable" });
@@ -1262,7 +1307,9 @@ export class Bot {
         this.#releasePlace();
         throw error;
       }
-      log("started", this.layout.botId, { ms: Date.now() - started });
+      const coldStartMs = Date.now() - started;
+      this.#metrics?.recordColdStartMs(coldStartMs);
+      log("started", this.layout.botId, { ms: coldStartMs });
       this.#sandbox = sandbox;
       this.#settled = true;
       sandbox.onFrame(frame => {
@@ -1301,6 +1348,7 @@ export class Bot {
     this.#stopping = collected.then(() => sandbox.stop())
       .then(cause => cause || undefined)
       .catch(error => {
+        this.#metrics?.recordStopFailed();
         log("stop_failed", this.layout.botId, { error: error instanceof Error ? error.message.slice(0, 300) : "unknown" });
         return "teardown_failed" as const;
       })
@@ -1334,13 +1382,109 @@ export class BotManager {
   readonly #options: BotOptions;
   readonly #deletions = new Set<Promise<unknown>>();
   #closing = false;
+  readonly #maxRunning: number;
   readonly #running: RunningLimit;
+  readonly #errors: Record<ErrorCode, number> = {
+    at_capacity: 0,
+    busy: 0,
+    turn_timeout: 0,
+    model_unavailable: 0,
+    bot_unavailable: 0,
+    invalid: 0,
+  };
+  #startFailed = 0;
+  #stopFailed = 0;
+  #stateDeleteSkipped = 0;
+  #historyFull = 0;
+  #turnTooLong = 0;
+  readonly #coldStartMs = new RollingLatency();
+  readonly #turnMs = new RollingLatency();
+  readonly #metrics: BotMetrics;
 
   constructor(launcher: SandboxLauncher, roots: LayoutRoots, options: BotOptions, maxRunning: number) {
     this.#launcher = launcher;
     this.#roots = roots;
     this.#options = options;
+    this.#maxRunning = maxRunning;
     this.#running = new RunningLimit(maxRunning);
+    this.#metrics = {
+      recordError: code => { this.#errors[code]++; },
+      recordStartFailed: () => { this.#startFailed++; },
+      recordStopFailed: () => { this.#stopFailed++; },
+      recordStateDeleteSkipped: () => { this.#stateDeleteSkipped++; },
+      recordHistoryFull: () => { this.#historyFull++; },
+      recordTurnTooLong: () => { this.#turnTooLong++; },
+      recordColdStartMs: ms => { this.#coldStartMs.record(ms); },
+      recordTurnMs: ms => { this.#turnMs.record(ms); },
+    };
+  }
+
+  /** Aggregate, zero-PII capacity, error, and latency snapshot across all bots managed by this supervisor. */
+  telemetrySnapshot(): {
+    capacity: {
+      maxRunning: number;
+      awake: number;
+      waking: number;
+      stopping: number;
+      activeTurns: number;
+      activeLists: number;
+      activeDeletions: number;
+      asleepOnDisk: number | null;
+    };
+    counters: {
+      errors: Record<ErrorCode, number>;
+      startFailed: number;
+      stopFailed: number;
+      stateDeleteSkipped: number;
+      historyFull: number;
+      turnTooLong: number;
+    };
+    latencies: {
+      coldStartMs: LatencySummary;
+      turnMs: LatencySummary;
+    };
+  } {
+    let awake = 0;
+    let waking = 0;
+    let stopping = 0;
+    let activeTurns = 0;
+    let activeLists = 0;
+    let activeDeletions = 0;
+    const activeBotIds = new Set<string>();
+    for (const [botId, bot] of this.#bots) {
+      const state = bot.telemetryState();
+      if (state.awake) awake++;
+      if (state.waking) waking++;
+      if (state.stopping) stopping++;
+      if (state.awake || state.waking || state.stopping) activeBotIds.add(botId);
+      if (state.busy) activeTurns++;
+      activeLists += state.listing;
+      if (state.deleting) activeDeletions++;
+    }
+    return {
+      capacity: {
+        maxRunning: this.#maxRunning,
+        awake,
+        waking,
+        stopping,
+        activeTurns,
+        activeLists,
+        activeDeletions,
+        asleepOnDisk: countAsleepOnDisk(this.#roots.dataRoot, activeBotIds),
+      },
+      counters: {
+        errors: { ...this.#errors },
+        startFailed: this.#startFailed,
+        stopFailed: this.#stopFailed,
+        stateDeleteSkipped: this.#stateDeleteSkipped,
+        historyFull: this.#historyFull,
+        turnTooLong: this.#turnTooLong,
+      },
+      latencies: {
+        coldStartMs: this.#coldStartMs.summary(),
+        turnMs: this.#turnMs.summary(),
+      },
+    };
   }
 
   forOwner(ownerDid: string): Bot {
@@ -1449,7 +1593,7 @@ export class BotManager {
   #bot(botId: string, owner?: { botKey: string; ownerId: string }): Bot {
     let bot = this.#bots.get(botId);
     if (!bot) {
-      bot = new Bot(botLayout(botId, this.#roots, owner), this.#launcher, this.#options, this.#running);
+      bot = new Bot(botLayout(botId, this.#roots, owner), this.#launcher, this.#options, this.#running, this.#metrics);
       this.#bots.set(botId, bot);
     } else if (owner) {
       // A sweep finds a bot by its directory, before anyone has said whose it is.

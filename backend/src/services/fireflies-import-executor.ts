@@ -120,6 +120,8 @@ export interface FirefliesDirectImporterOptions {
   delegate: FirefliesDelegateIdentity;
   grantStore: Pick<FirefliesGrantStore, "loadActive" | "markState">;
   configuredHost: string;
+  /** TC-4416: true when the address was erased at or after `receivedAtMs`; such an item is ignored like a purged one. */
+  isErased?: (address: string, receivedAtMs: number) => boolean;
   control?: {
     readLedger(source: string, address: string): Promise<FirefliesPurgeLedgerRead>;
     readDeleted(source: string, address: string, meetingId: string): Promise<boolean>;
@@ -489,6 +491,7 @@ export class FirefliesDirectImporter {
   private readonly configuredHost: string;
   private readonly control?: FirefliesDirectImporterOptions["control"];
   private readonly resetTimestampFor?: FirefliesDirectImporterOptions["resetTimestampFor"];
+  private readonly isErased?: FirefliesDirectImporterOptions["isErased"];
   private readonly fetchMeetingImpl: NonNullable<FirefliesDirectImporterOptions["fetchMeeting"]>;
   private readonly fetchOptions?: FirefliesFetchOptions;
   private readonly checkMeetingsGrantImpl: NonNullable<FirefliesDirectImporterOptions["checkMeetingsGrant"]>;
@@ -524,6 +527,7 @@ export class FirefliesDirectImporter {
   };
 
   constructor(options: FirefliesDirectImporterOptions) {
+    this.isErased = options.isErased;
     this.delegate = options.delegate;
     this.grantStore = options.grantStore;
     this.configuredHost = options.configuredHost;
@@ -628,6 +632,8 @@ export class FirefliesDirectImporter {
     address: string,
     item: { meetingId: string; receivedAt: string; sourceTimestamp?: string },
   ): Promise<{ ok: true } | { ok: false; status: "tombstoned"; reason: string } | { ok: false; status: "error" }> {
+    // TC-4416: an item received at or before the address's erase belongs to the erased account.
+    if (this.isErased?.(address, Date.parse(item.receivedAt))) return { ok: false, status: "tombstoned", reason: "account_erased" };
     if (!this.control) return { ok: false, status: "error" };
     let ledgerRead: FirefliesPurgeLedgerRead;
     try {

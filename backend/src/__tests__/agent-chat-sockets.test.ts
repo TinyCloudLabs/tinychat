@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createServer, request, type Server, type ServerResponse } from "node:http";
 import { createConnection, createServer as createTcpServer, type Socket } from "node:net";
 import { createAgentChatHandler, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpFromFetch } from "./mcp-test-helpers.js";
 import { AgentStreamError, streamAgentChat } from "../../../frontend/src/lib/agentChatApi.js";
 import { streamChat } from "../../../frontend/src/lib/chatApi.js";
 
@@ -14,7 +15,7 @@ const frame = (value: unknown) => encoder.encode(`data: ${JSON.stringify(value)}
 const done = encoder.encode("data: [DONE]\n\n");
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const providerUrl = "https://provider.invalid/v1/chat/completions";
-const toolUrl = "https://eliza.invalid/tools/tinycloud_find_meetings";
+const toolUrl = "https://mcp-tools.test/tools/tinycloud_find_meetings";
 type Phase = "model" | "tool" | "synthesis" | "repair";
 
 function response(body: AsyncIterable<Uint8Array>) {
@@ -24,7 +25,7 @@ function response(body: AsyncIterable<Uint8Array>) {
 function config(fetchImpl: typeof fetch, timeoutMs = 2_000): AgentChatConfig {
   return {
     agentId: "synthetic-agent", entityIdFor: () => "synthetic-entity",
-    elizaServiceUrl: "https://eliza.invalid", elizaServiceSecret: "synthetic-placeholder",
+    ...mockMcpFromFetch(fetchImpl),
     redpillApiKey: "synthetic-placeholder", redpillBaseUrl: "https://provider.invalid/v1",
     defaultModel: () => "moonshotai/kimi-k3", isModelOffered: () => true,
     redpillFetch: fetchImpl, fetchImpl, maxRounds: 3,

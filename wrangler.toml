@@ -19,6 +19,8 @@ VITE_ONE_APPS = "true"
 VITE_ONE_NAV = "true"
 # Add an app is still being worked out: previews only, never production.
 VITE_ONE_ADD_APP = "true"
+# Adaptive, agent-programmable Feed (Phases 1 & 2).
+VITE_ADAPTIVE_FEED = "true"
 
 [env.production.vars]
 VITE_OPENKEY_HOST = "https://openkey.so"
@@ -33,3 +35,5 @@ VITE_SPEAKER_NAME_SUGGESTIONS = "true"
 VITE_CALENDAR_LINKING = "true"
 # Home offers to publish the owner's registry record so apps outside One can find the space (SDK 3.19.1 lists every space and the encryption node). Production only: previews leave it off.
 VITE_FINISH_SETUP_REGISTRY_PUBLISH = "true"
+# Adaptive, agent-programmable Feed (Phases 1 & 2).
+VITE_ADAPTIVE_FEED = "true"
