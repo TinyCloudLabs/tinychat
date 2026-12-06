@@ -3,6 +3,7 @@
 // source column says where it came from; `transcript_provider` (or a voice
 // note's `transcription_engine`) adds the stop that made its text. Nothing
 // the row does not record is drawn: no provider, no middle node.
+import { useContext } from "react";
 import { RefreshCwIcon } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { EXO_MERGED_SOURCE } from "@tinyboilerplate/core";
@@ -16,6 +17,7 @@ import { GMEET_MEETING_SOURCE } from "@/lib/connectors/gmeetNormalize";
 import type { MeetingMetadataRead } from "@/lib/connectors/meetingExplorer";
 import { UPLOAD_MEETING_SOURCE } from "@/lib/audioUpload";
 import { LOCAL_MEETING_SOURCE } from "@/lib/localTranscriber";
+import { PlatformContext, type AppPlatform } from "@/lib/platform";
 import { TRANSCRIBER_MEETING_SOURCE } from "@/lib/transcriberSave";
 import { VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 import { transcriptionModelLabel } from "@/lib/transcriptionModelLabel";
@@ -43,8 +45,10 @@ function modelSentence(metadata: Record<string, unknown> | null): string {
 }
 
 /** Where a voice note started; one with no recorded platform predates the desktop and web recorders, so it came from a phone. */
-function voiceNoteSource(platform: string | null): string {
-  return routeSourceName(platform === "tauri" || platform === "web" || platform === "android" ? platform : "ios");
+function voiceNoteSource(platform: string | null, viewerPlatform: AppPlatform): string {
+  const recorded: AppPlatform = platform === "tauri" || platform === "web" || platform === "android" ? platform : "ios";
+  if (recorded === "tauri" && viewerPlatform !== "tauri") return "Your Mac";
+  return routeSourceName(recorded);
 }
 
 /**
@@ -66,7 +70,7 @@ function processor(source: string, metadata: Record<string, unknown> | null): "p
 const SPACE: RouteNode = { label: "Your space", kind: "destination" };
 
 /** The route for one row, from its source and (once read) its metadata. */
-export function captureRoute(source: string, metadata: Record<string, unknown> | null): CaptureRoute {
+export function captureRoute(source: string, metadata: Record<string, unknown> | null, viewerPlatform: AppPlatform = "tauri"): CaptureRoute {
   if (source === VOICE_NOTE_SOURCE && metadata?.capture === "pasted") return {
     nodes: [{ label: "Pasted transcript", kind: "source" }, SPACE],
     sentence: "Pasted transcript saved to your TinyCloud space.", privateCloud: false,
@@ -96,11 +100,11 @@ export function captureRoute(source: string, metadata: Record<string, unknown> |
   const capture = metadata?.capture;
   const sourceLabel =
     source === VOICE_NOTE_SOURCE
-      ? voiceNoteSource(str((capture as { platform?: unknown } | null | undefined)?.platform))
+      ? voiceNoteSource(str((capture as { platform?: unknown } | null | undefined)?.platform), viewerPlatform)
       : source === UPLOAD_MEETING_SOURCE
         ? "Upload"
         : source === LOCAL_MEETING_SOURCE
-          ? routeSourceName("tauri")
+          ? (viewerPlatform === "tauri" ? routeSourceName("tauri") : "Your Mac")
           : null;
   if (sourceLabel === null) {
     return { nodes: [{ label: source, kind: "source" }, SPACE], sentence: "Saved to your TinyCloud space.", privateCloud: false };
@@ -128,9 +132,10 @@ export function captureRoute(source: string, metadata: Record<string, unknown> |
       privateCloud: false,
     };
   }
+  const mac = viewerPlatform === "tauri" ? "this Mac" : "your Mac";
   return {
-    nodes: [{ label: sourceLabel, kind: "source" }, { label: "Whisper on this Mac", kind: "processing" }, SPACE],
-    sentence: `Transcribed by Whisper on this Mac. The transcript was saved to your TinyCloud space; the audio stayed on this Mac.${modelSentence(metadata)}`,
+    nodes: [{ label: sourceLabel, kind: "source" }, { label: `Whisper on ${mac}`, kind: "processing" }, SPACE],
+    sentence: `Transcribed by Whisper on ${mac}. The transcript was saved to your TinyCloud space; the audio stayed on ${mac}.${modelSentence(metadata)}`,
     privateCloud: false,
   };
 }
@@ -148,7 +153,8 @@ function MemberLink(props: { href: string; title: string }) {
  */
 export function HowThisGotHere(props: { source: string; read: MeetingMetadataRead | undefined; onRetry: () => void; /** A combined meeting's originals, with a link where they still exist. */ members?: readonly CombinedMemberLine[] }) {
   const { read } = props;
-  const route = read !== undefined && read.status !== "failed" ? captureRoute(props.source, read.status === "ok" ? read.metadata : null) : null;
+  const viewerPlatform = useContext(PlatformContext);
+  const route = read !== undefined && read.status !== "failed" ? captureRoute(props.source, read.status === "ok" ? read.metadata : null, viewerPlatform) : null;
   return (
     <section aria-labelledby="how-this-got-here" data-testid="how-this-got-here" data-state={read === undefined ? "loading" : read.status}>
       <h2 id="how-this-got-here" className="text-headline">

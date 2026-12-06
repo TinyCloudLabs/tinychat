@@ -62,6 +62,18 @@ describe("captureRoute", () => {
       "Private",
       "Your space",
     ]);
+    const onPhone = captureRoute("exo-voice-note", {
+      capture: { platform: "tauri" },
+      transcription_outcome: "transcribed",
+      transcript_provider: "whispercpp",
+    }, "ios");
+    expect(onPhone.nodes.map((n) => n.label)).toEqual(["Your Mac", "Whisper on your Mac", "Your space"]);
+    expect(onPhone.sentence).toBe("Transcribed by Whisper on your Mac. The transcript was saved to your TinyCloud space; the audio stayed on your Mac.");
+    expect(captureRoute("exo-local", { capture: "local", transcript_provider: "whispercpp" }, "web").nodes.map((n) => n.label)).toEqual([
+      "Your Mac",
+      "Whisper on your Mac",
+      "Your space",
+    ]);
   });
 
   test("the sentence names the transcription model the row records, and nothing it does not", () => {
