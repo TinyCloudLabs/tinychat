@@ -182,7 +182,11 @@ describe("AudioUploadView", () => {
   });
 
   test("a file private cloud can't take is named before anything is sent", () => {
-    expect(fileProblem({ name: "clip.mov", type: "video/quicktime", size: 10 }, "private-cloud")).toContain("Choose Powerful");
+    // TC-1441: no bare "Choose Powerful" nudge; the way forward says Powerful is not private and leaves the enclave.
+    const privateProblem = fileProblem({ name: "clip.mov", type: "video/quicktime", size: 10 }, "private-cloud");
+    expect(privateProblem).not.toContain("Choose Powerful");
+    expect(privateProblem).toContain("Convert the file, or explicitly switch to Powerful (not private");
+    expect(privateProblem).toContain("outside TinyCloud's private enclave");
     // TinyCloud's AssemblyAI account goes through Exo's server, which takes the same audio types.
     expect(fileProblem({ name: "clip.mov", type: "video/quicktime", size: 10 }, "assemblyai", undefined, "hosted")).toContain("Convert the file");
     expect(fileProblem({ name: "long.wav", type: "audio/wav", size: 200_000_000 }, "private-cloud")).toContain("up to");

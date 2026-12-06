@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ (API 31+). Nothing private goes to Google's cloud backup (TC-1441, data-at-rest review Edit 4).
+  Device-to-device transfer keeps voice-notes/ (D4 Option A) so unsynced recordings move to a new phone; excluding
+  them there too is D4 Option B and needs that decision first.
+-->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="openkey_secure_store.xml" />
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="file" path="voice-notes/" />
+        <exclude domain="file" path="models/" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="openkey_secure_store.xml" />

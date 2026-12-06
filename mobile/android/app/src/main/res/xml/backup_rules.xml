@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 6-11 (API 23-30) Auto Backup and adb backup. These versions cannot tell cloud backup from device transfer,
+  so everything private stays out of both (TC-1441, data-at-rest review Edit 4 / D4 Option A).
+-->
 <full-backup-content>
     <!-- The OpenKey session is encrypted with a device-bound Keystore key. -->
     <exclude domain="sharedpref" path="openkey_secure_store.xml" />
+    <!-- WebView storage: the session token and local app data in localStorage / IndexedDB. -->
+    <exclude domain="root" path="app_webview/" />
+    <!-- Local voice recordings (CaptureEngine: filesDir/voice-notes). -->
+    <exclude domain="file" path="voice-notes/" />
+    <!-- Downloaded on-device speech models (ModelStore: filesDir/models): large, and downloaded again on demand. -->
+    <exclude domain="file" path="models/" />
 </full-backup-content>

@@ -86,6 +86,13 @@ export interface AssemblyAiClient {
 export type AssemblyAiKeyMode = "hosted" | "own";
 
 export const HOSTED_ASSEMBLYAI_BASE_PATH = "/api/transcriber/assemblyai";
+/**
+ * Sent on the two calls that hand audio to AssemblyAI (create upload, submit transcript), and only once the user has
+ * explicitly chosen Powerful: AssemblyAI processes audio outside TinyCloud's private enclave (TC-1441). The backend
+ * logs a send without it, and refuses one once REQUIRE_NON_PRIVATE_OPT_IN_HEADER is on.
+ */
+export const NON_PRIVATE_OPT_IN_HEADER = "X-TinyCloud-NonPrivate-OptIn";
+export const NON_PRIVATE_OPT_IN_VALUE = "assemblyai-explicit-v1";
 
 export interface HostedAssemblyAiCapabilities {
   hosted: boolean;
@@ -178,6 +185,11 @@ export function createHostedAssemblyAiClient(config: {
   sessionStore: Pick<SessionStore, "getToken" | "isExpired">;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * True once the user has explicitly agreed to send audio to AssemblyAI (not private). Asked at each audio-sending
+   * call; left out, the opt-in header is never sent.
+   */
+  nonPrivateOptIn?: () => boolean;
 }): Omit<AssemblyAiClient, "createTranscript"> & {
   createTranscript(uploadId: string, options: { speakerLabels: boolean; multichannel?: boolean; signal?: AbortSignal; sourceId?: string; onDelayed?: (delayed: boolean) => void }): Promise<AssemblyAiTranscript>;
   capabilities(): Promise<HostedAssemblyAiCapabilities>;
@@ -192,7 +204,7 @@ export function createHostedAssemblyAiClient(config: {
 
   async function request(
     path: string,
-    init: { method?: string; json?: unknown; body?: Blob; timeoutMs?: number; signal?: AbortSignal; uploadState?: boolean; allowConflict?: boolean } = {},
+    init: { method?: string; json?: unknown; body?: Blob; timeoutMs?: number; signal?: AbortSignal; uploadState?: boolean; allowConflict?: boolean; sendsAudio?: boolean } = {},
   ): Promise<Response> {
     const token = config.sessionStore.getToken();
     if (!token || config.sessionStore.isExpired()) throw new AssemblyAiError("rejected", "Your session expired. Sign in again, then retry.");
@@ -207,6 +219,7 @@ export function createHostedAssemblyAiClient(config: {
           "X-Requested-With": "XMLHttpRequest",
           ...(init.json !== undefined ? { "Content-Type": "application/json" } : {}),
           ...(init.body !== undefined ? { "Content-Type": "application/octet-stream" } : {}),
+          ...(init.sendsAudio && config.nonPrivateOptIn?.() === true ? { [NON_PRIVATE_OPT_IN_HEADER]: NON_PRIVATE_OPT_IN_VALUE } : {}),
         },
         ...(init.json !== undefined ? { body: JSON.stringify(init.json) } : {}),
         ...(init.body !== undefined ? { body: init.body } : {}),
@@ -240,7 +253,7 @@ export function createHostedAssemblyAiClient(config: {
     },
 
     async createUpload(size, contentType, sourceId) {
-      const created = (await request("/hosted/uploads", { method: "POST", json: { byte_size: size, content_type: contentType, ...(sourceId ? { source_id: sourceId } : {}) } }).then((r) => r.json())) as { upload_id?: unknown; part_size?: unknown; status?: HostedSubmission["status"]; id?: string };
+      const created = (await request("/hosted/uploads", { method: "POST", sendsAudio: true, json: { byte_size: size, content_type: contentType, ...(sourceId ? { source_id: sourceId } : {}) } }).then((r) => r.json())) as { upload_id?: unknown; part_size?: unknown; status?: HostedSubmission["status"]; id?: string };
       if (typeof created.upload_id !== "string" || typeof created.part_size !== "number" || created.part_size <= 0)
         throw new AssemblyAiError("failed", "TinyCloud One's server returned an unexpected upload.");
       if (created.status === "needs_reconciliation")
@@ -269,6 +282,7 @@ export function createHostedAssemblyAiClient(config: {
     async upload(file, options = {}) {
       const created = (await request("/hosted/uploads", {
         method: "POST",
+        sendsAudio: true,
         json: { byte_size: file.size, content_type: options.contentType ?? file.type },
         signal: options.signal,
       }).then((r) => r.json())) as { upload_id?: unknown; part_size?: unknown };
@@ -314,7 +328,7 @@ export function createHostedAssemblyAiClient(config: {
       let state: HostedSubmission;
       try {
         state = await submission(
-          await request("/hosted/transcripts", { method: "POST", json: { upload_id: uploadId, speaker_labels: speakerLabels, multichannel, ...(sourceId ? { source_id: sourceId } : {}) }, signal }),
+          await request("/hosted/transcripts", { method: "POST", sendsAudio: true, json: { upload_id: uploadId, speaker_labels: speakerLabels, multichannel, ...(sourceId ? { source_id: sourceId } : {}) }, signal }),
         );
       } catch (err) {
         if (!(err instanceof AssemblyAiError) || (err.kind !== "not-found" && err.kind !== "failed")) throw err;

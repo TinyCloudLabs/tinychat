@@ -442,7 +442,8 @@ export function RecentRow(props: {
       // A note that waits for a Whisper model has not failed: it offers Get model, not Retry.
       needsModel = whisperJobNeedsModel(whisperJob);
       attention = whisperJob.state === "failed" && !needsModel;
-      if (whisperJob.state === "failed") retryId = item.sourceId;
+      // A note waiting for a model (TC-1441: its own state, not failed) still carries its Get model action.
+      if (whisperJob.state === "failed" || needsModel) retryId = item.sourceId;
     }
     if (entry.partialId === undefined && !entry.issue && props.pipeline) {
       const transcriptStatus = pipelineTranscriptStatus(props.pipeline);
