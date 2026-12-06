@@ -260,6 +260,38 @@ describe("fetchLinkPreview SSRF, redirects, pinning, and sanitization", () => {
     expect(performance.now() - start).toBeLessThan(1000);
   });
 
+  test("a page that exceeds the parse deadline gets the link-only preview and never blocks the event loop", async () => {
+    const deps: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({
+        statusCode: 200,
+        headers: { "content-type": "text/html" },
+        body: Buffer.from("<article><p>Plenty of readable text in this article body to pass the length threshold.</p></article>"),
+      }),
+      parseDeadlineMs: 150,
+      parseWorkerUrl: new URL("./stuck-link-preview-worker.ts", import.meta.url),
+    };
+    let ticks = 0;
+    const ticker = setInterval(() => {
+      ticks++;
+    }, 10);
+    const start = performance.now();
+    try {
+      const res = await fetchLinkPreview("https://example.com/stuck", deps);
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeGreaterThanOrEqual(140);
+      expect(elapsed).toBeLessThan(1500);
+      expect(res).toMatchObject({ title: "example.com", partial: true, textLength: 0, contentType: "text/html" });
+      expect(res.html).toBe(
+        '<p><a href="https://example.com/stuck" target="_blank" rel="noopener noreferrer">https://example.com/stuck</a></p>',
+      );
+      // A blocked event loop would have produced almost no ticks while the deadline ran down.
+      expect(ticks).toBeGreaterThanOrEqual(5);
+    } finally {
+      clearInterval(ticker);
+    }
+  });
+
   test("blocks SIIT ::ffff:0:0:0/96, NAT64 local-use 64:ff9b:1::/48, 3fff::/20, 5f00::/16 and aborts slow DNS lookups", async () => {
     for (const addr of ["::ffff:0:127.0.0.1", "64:ff9b:1::8.8.8.8", "3fff::1", "5f00::1"]) {
       expect(isPrivateOrReservedIp(addr)).toBe(true);
