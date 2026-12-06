@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  base64ToBytes, bytesToBase64, createNativeReplicaStorage, isNativeReplicaEnabled, nativeReplicaPlugin,
+  base64ToBytes, bytesToBase64, createNativeProjectionStore, createNativeReplicaStorage, isNativeReplicaEnabled, nativeReplicaPlugin,
   ReplicaStorageError, wipeNativeReplicaOnSignOut, type NativeReplicaOp, type TinyCloudReplicaStorePlugin,
 } from "./nativeReplicaStore";
 
@@ -217,5 +217,40 @@ describe("sign-out wipe (TC-2862, TC-2785 rule)", () => {
   test("never throws; reports the failure code", async () => {
     const plugin = { ...fakePlugin().plugin, wipeAll: async () => { throw rejection("IO", "disk"); } };
     expect(await wipeNativeReplicaOnSignOut(ALICE, plugin)).toEqual({ ok: false, code: "IO" });
+  });
+});
+
+
+describe("durable Home projections", () => {
+  test("a new session reads the last projection, isolated by account, space and kind", async () => {
+    const { plugin } = fakePlugin();
+    const previousOpen = createNativeProjectionStore(plugin, ALICE, "applications");
+    expect(await previousOpen.write("home-feed", { entries: ["Alice’s feed"] })).toBe(true);
+    expect(await previousOpen.write("library", { items: ["Alice’s library"] })).toBe(true);
+
+    const nextOpen = createNativeProjectionStore(plugin, ALICE, "applications");
+    const anotherAccount = createNativeProjectionStore(plugin, BOB, "applications");
+    const anotherSpace = createNativeProjectionStore(plugin, ALICE, "other");
+    const [feed, library, otherAccount, otherSpace] = await Promise.all([
+      nextOpen.read("home-feed"), nextOpen.read("library"), anotherAccount.read("home-feed"), anotherSpace.read("library"),
+    ]);
+    expect(feed?.value).toEqual({ entries: ["Alice’s feed"] });
+    expect(library?.value).toEqual({ items: ["Alice’s library"] });
+    expect(otherAccount).toBeNull();
+    expect(otherSpace).toBeNull();
+  });
+
+  test("sign-out fences queued writes and wipes snapshots before a new session opens", async () => {
+    const { plugin, accounts } = fakePlugin();
+    const before = createNativeProjectionStore(plugin, ALICE, "applications");
+    expect(await before.write("home-feed", { entries: ["Alice’s feed"] })).toBe(true);
+    const queued = before.write("library", { items: ["Alice’s library"] });
+    const wiped = wipeNativeReplicaOnSignOut(ALICE, plugin);
+    expect(await queued).toBe(false);
+    expect(await before.read("home-feed")).toBeNull();
+    expect(await wiped).toEqual({ ok: true, skipped: false });
+    expect(accounts.size).toBe(0);
+    const after = createNativeProjectionStore(plugin, ALICE, "applications");
+    expect(await after.read("home-feed")).toBeNull();
   });
 });

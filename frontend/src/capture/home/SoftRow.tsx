@@ -27,8 +27,11 @@ import type { NotePipeline } from "@/lib/voiceNotes/notePipeline";
 export interface SoftRowProps {
   icon: LucideIcon;
   title: string;
+  clampTitle?: boolean;
   /** "Today 2:18 AM" (or the source and time). */
   meta: string;
+  /** Optional visual formatting of the same meta text. */
+  metaContent?: ReactNode;
   /** A second quiet line under the meta; said in the label after it. */
   subMeta?: string;
   /** "On this phone" or "Saving…": a note not yet settled in the space; said in the label, shown before the meta. */
@@ -96,6 +99,7 @@ export function SoftRow(props: SoftRowProps) {
   const notice = issue !== undefined && issueIsInformational(issue) ? issueMeta(issue) : null;
   const Icon = props.icon;
   const label = softRowLabel(props);
+  const chevron = !props.trailing && (props.href !== undefined || props.onActivate !== undefined);
   const body = (
     <>
       <span
@@ -110,7 +114,7 @@ export function SoftRow(props: SoftRowProps) {
         )}
       </span>
       <span className="soft-row-text">
-        <b className="soft-row-title">{props.title}</b>
+        <b className={props.clampTitle ? "soft-row-title line-clamp-2" : "soft-row-title"}>{props.title}</b>
         <span
           className="soft-row-meta"
           data-testid="soft-row-meta"
@@ -118,24 +122,20 @@ export function SoftRow(props: SoftRowProps) {
         >
           {issue?.kind === "finalization_timed_out" && !props.pipeline && <Spinner />}
           {props.badge && <RowBadge>{props.badge}</RowBadge>}
-          {stateLine(issue, props.meta)}
+          {issue && !issueIsInformational(issue) ? issueMeta(issue) : props.metaContent ?? props.meta}
         </span>
         {props.subMeta && <span className="soft-row-meta" data-testid="soft-row-submeta">{props.subMeta}</span>}
         {props.activityStatus && <span className={props.activityStatus.startsWith("Needs attention") ? "soft-row-meta text-amber-700 dark:text-amber-300" : "soft-row-meta"} data-testid="library-note-status">{props.activityStatus}</span>}
         {!props.activityStatus && props.pipeline && (!props.pipeline.done || pipelineTranscriptStatus(props.pipeline) !== null) && <PipelineTrackSummary pipeline={props.pipeline} />}
       </span>
-      {(props.durationSecs != null ||
-        props.href !== undefined ||
-        props.onActivate) && (
+      {(props.durationSecs != null || chevron) && (
         <span className="soft-row-aside" aria-hidden="true">
           {props.durationSecs != null && (
             <span className="tnum">
               {formatClockDuration(props.durationSecs)}
             </span>
           )}
-          {(props.href !== undefined || props.onActivate) && (
-            <ChevronRightIcon className="soft-chev" />
-          )}
+          {chevron && <ChevronRightIcon className="soft-chev" />}
         </span>
       )}
     </>

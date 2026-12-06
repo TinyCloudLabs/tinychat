@@ -22,8 +22,11 @@ on:
 permissions:
   contents: read
 
+# A pull request keeps one run and cancels the superseded one. Every other event, a push to main included, gets its own
+# run: the release deploy requires this workflow's result on the exact commit it ships (scripts/release/require-green.mjs),
+# and a shared group lets one slow run hold back the next push until it never runs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

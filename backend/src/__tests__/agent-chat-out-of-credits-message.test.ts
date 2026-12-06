@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { Request, Response as ExpressResponse } from "express";
 import type Stripe from "stripe";
 import { createAgentChatHandler, type AgentChatConfig } from "../routes/agent-chat.js";
+import { mockMcpChatWiring } from "./mcp-test-helpers.js";
 import { _resetCatalogCache } from "../billing/catalog.js";
 import { _resetCache, _setStripeClient } from "../billing/stripe.js";
 import { _resetUsage, recordUsage } from "../billing/usage.js";
@@ -71,9 +72,9 @@ function config(): AgentChatConfig {
   return {
     agentId: "92361e74-91ed-43a2-9656-5cc37ff3a07a", entityIdFor: () => "8ed637c2-9747-4d8e-a36f-803e1c24bc10",
     streamPolicy: { heartbeatMs: 1000, turnTimeoutMs: 5000, drainGraceMs: 100 },
-    elizaServiceUrl: "https://eliza.test", elizaServiceSecret: "local-test", redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
+    redpillApiKey: "unused", redpillBaseUrl: "https://provider.test/v1",
     defaultModel: () => model, isModelOffered: value => value === model, redpillFetch: fetchImpl, fetchImpl,
-    elizaTasksEnabled: false,
+    ...mockMcpChatWiring(),
     streamRuntime: { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>), log: () => {} },
     flusher: { enqueue() {} } as unknown as AgentChatConfig["flusher"],
   };

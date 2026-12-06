@@ -25,6 +25,8 @@ interface BillingRoutesConfig {
   authMiddleware: RequestHandler;
   /** Present only when the ledger is configured; /status reads the same authority the chat gate does. */
   rehydrator?: LedgerRehydrator;
+  /** TC-4416: whether this server runs the account erase (ACCOUNT_ERASE_ENABLED). The app reads it here to pick its delete flow. */
+  accountEraseEnabled?: boolean;
 }
 
 /**
@@ -109,6 +111,7 @@ export function createBillingRouter(config: BillingRoutesConfig) {
   router.get("/config", (_req: Request, res: Response) => {
     res.json({
       paywallEnabled: paywallEnabled(),
+      accountEraseEnabled: config.accountEraseEnabled === true,
       tiers: publicTiers(),
       // Where the upgrade/manage-subscription UX lives now that TinyChat billing
       // checkout and portal have moved to the account app. The frontend opens

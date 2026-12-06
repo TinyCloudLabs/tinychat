@@ -103,6 +103,14 @@ export const GRANOLA_PROXY_LIMIT = 600 * SHARED_KEY_HEADROOM;
 export const GRANOLA_PROXY_PATHS = ["/api/connectors/granola"] as const;
 
 /**
+ * The account erase (routes/account-erase.ts) is destructive and fans out to every connected service, so it gets its own small
+ * bucket: a handful of tries per session in a window (one is enough; the rest cover a retry), and a low anonymous ceiling.
+ */
+export const ACCOUNT_ERASE_LIMIT = 30;
+export const ACCOUNT_ERASE_SESSION_LIMIT = 6;
+export const ACCOUNT_ERASE_PATHS = ["/api/account/erase"] as const;
+
+/**
  * The transcriber surface (routes/transcriber.ts) polls: while a bot is joining or in a meeting
  * the settings card re-reads the list every few seconds, and that alone would exhaust the
  * 120/15min global bucket `/api/chat` shares. Own bucket, same reasoning as the meetings view.
@@ -212,6 +220,11 @@ export const ASSEMBLYAI_STATUS_PATHS = ["/api/internal/assemblyai-status"] as co
 /** TC-916: the calendar auto-join connection counts (routes/calendar-autojoin-counts.ts) use the credential count's limits. */
 export const CALENDAR_AUTOJOIN_COUNTS_PATHS = ["/api/internal/calendar-autojoin-counts"] as const;
 
+/** Operator bots telemetry proxy (routes/bots-telemetry.ts): split hourly failure (5/h) and success (120/h) buckets. */
+export const BOTS_TELEMETRY_FAILURE_LIMIT = 5;
+export const BOTS_TELEMETRY_SUCCESS_LIMIT = 120;
+export const BOTS_TELEMETRY_PATHS = ["/api/internal/bots/telemetry"] as const;
+
 /** Liveness probes, matched exactly (`/health` or `/health/`). Exempt from every bucket: the
  *  handler only serializes in-memory state, and a drained bucket must never make monitors report
  *  the backend down. */
@@ -224,6 +237,7 @@ export type Bucket =
   | "googleOAuth"
   | "calendarAutojoin"
   | "calendarAutojoinMutation"
+  | "accountErase"
   | "granolaProxy"
   | "transcriber"
   | "privateCloudTranscription"
@@ -246,10 +260,12 @@ const PREFIX_BUCKETS: ReadonlyArray<readonly [readonly string[], Bucket]> = [
   [GOOGLE_OAUTH_PATHS, "googleOAuth"],
   [CALENDAR_AUTOJOIN_PATHS, "calendarAutojoin"],
   [GRANOLA_PROXY_PATHS, "granolaProxy"],
+  [ACCOUNT_ERASE_PATHS, "accountErase"],
   [AUTH_PATHS, "auth"],
   [CREDENTIAL_COUNT_PATHS, "credentialCount"],
   [ASSEMBLYAI_STATUS_PATHS, "credentialCount"],
   [CALENDAR_AUTOJOIN_COUNTS_PATHS, "credentialCount"],
+  [BOTS_TELEMETRY_PATHS, "credentialCount"],
 ];
 
 function matchesMountPath(path: string, mount: string): boolean {
@@ -410,6 +426,7 @@ export const SESSION_LIMITS: Record<Exclude<Bucket, "none" | "auth" | "credentia
   privateCloudTranscriptionMutation: 60,
   calendarAutojoin: 240,
   calendarAutojoinMutation: 30,
+  accountErase: ACCOUNT_ERASE_SESSION_LIMIT,
   // Per-session sync traffic: hundreds of transcript pages in one window must not exhaust chat.
   granolaProxy: 600,
   googleOAuth: 30,
@@ -471,6 +488,11 @@ export function createAssemblyAiStatusLimiters(): CredentialCountLimiters {
   return createAdminProbeLimiters(ASSEMBLYAI_STATUS_FAILURE_LIMIT, ASSEMBLYAI_STATUS_SUCCESS_LIMIT, "assemblyai-status");
 }
 
+/** The bots telemetry proxy's two buckets (see `BOTS_TELEMETRY_SUCCESS_LIMIT`), fresh stores per call. */
+export function createBotsTelemetryLimiters(): CredentialCountLimiters {
+  return createAdminProbeLimiters(BOTS_TELEMETRY_FAILURE_LIMIT, BOTS_TELEMETRY_SUCCESS_LIMIT, "bots-telemetry");
+}
+
 function createAdminProbeLimiters(failureLimit: number, successLimit: number, key: string): CredentialCountLimiters {
   const make = (limit: number) => {
     const limiter = rateLimit({
@@ -502,9 +524,22 @@ function createAdminProbeLimiters(failureLimit: number, successLimit: number, ke
 export interface RateLimitOptions {
   /** The key the backend signs session JWTs with (`BACKEND_PRIVATE_KEY`). */
   sessionKey: string;
+  /**
+   * TC-4416: whether the account erase is on (`ACCOUNT_ERASE_ENABLED`). Off, the erase path has no bucket of its own and is counted
+   * as any other unrouted path is, in the global bucket. Defaults to on.
+   */
+  accountErase?: boolean;
 }
 
-export function applyRateLimiters(app: Express, { sessionKey }: RateLimitOptions): {
+/** `bucketFor`, except that with the account erase off its path is routed as any other unrouted path is: to the global bucket. */
+function bucketForWhen(accountErase: boolean): typeof bucketFor {
+  return (method, rawPath) => {
+    const kind = bucketFor(method, rawPath);
+    return kind === "accountErase" && !accountErase ? "global" : kind;
+  };
+}
+
+export function applyRateLimiters(app: Express, { sessionKey, accountErase = true }: RateLimitOptions): {
   globalRoutes: GlobalBucketRouteCounter;
   /** Attach to the paid chat route handlers (see `PAID_CHAT_LIMIT`). */
   paidChatLimiter: RequestHandler;
@@ -536,6 +571,7 @@ export function applyRateLimiters(app: Express, { sessionKey }: RateLimitOptions
       skip: async (req) => (skip?.(req) ?? false) || !(await sessionAddress(req, sessionKey)),
     });
   const globalRoutes = new GlobalBucketRouteCounter();
+  const bucketFor = bucketForWhen(accountErase);
   app.use((req, _res, next) => {
     if (bucketFor(req.method, req.path) === "global") globalRoutes.record(req.method, req.path);
     next();
@@ -547,6 +583,7 @@ export function applyRateLimiters(app: Express, { sessionKey }: RateLimitOptions
     googleOAuth: GOOGLE_OAUTH_LIMIT,
     calendarAutojoin: CALENDAR_AUTOJOIN_LIMIT,
     calendarAutojoinMutation: CALENDAR_AUTOJOIN_MUTATION_LIMIT,
+    accountErase: ACCOUNT_ERASE_LIMIT,
     granolaProxy: GRANOLA_PROXY_LIMIT,
     transcriber: TRANSCRIBER_LIMIT,
     privateCloudTranscription: PRIVATE_CLOUD_TRANSCRIPTION_LIMIT,

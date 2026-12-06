@@ -66,7 +66,6 @@ async function scenario(options: {
   let capabilityCalls = 0;
   const config: AgentChatConfig = {
     agentId: "synthetic-agent", entityIdFor: () => "synthetic-entity",
-    elizaServiceUrl: "https://synthetic.invalid", elizaServiceSecret: "synthetic-unused",
     redpillApiKey: "synthetic-unused", redpillBaseUrl: "https://synthetic.invalid",
     defaultModel: () => "synthetic-context-model", isModelOffered: () => true,
     fetchImpl: (async () => { throw new Error("External requests are forbidden in this fixture"); }) as typeof fetch,

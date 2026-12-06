@@ -67,10 +67,37 @@ export interface RegistryRead {
   tally: unknown[];
 }
 
+const REGISTRY_TABLES = ["feed_agents", "feed_view_events", "feed_owner_events", "feed_owner_imports"];
+export class MissingFeedRegistrySchema extends Error {}
+
+const namesMissingRegistryTable = (message: string) =>
+  REGISTRY_TABLES.some((table) => message.endsWith(`no such table: ${table}`));
+
+async function registryRows(registry: FeedReadDatabase) {
+  const result = await registry.query(REGISTRY_SQL, []).catch((error: unknown) => {
+    if (error instanceof Error && namesMissingRegistryTable(error.message)) throw new MissingFeedRegistrySchema("Home feed registry schema is missing");
+    throw error;
+  });
+  if (!result.ok) {
+    const { code, message, meta } = result.error;
+    if (code === "SQL_DATABASE_NOT_FOUND" || namesMissingRegistryTable(message)) {
+      throw new MissingFeedRegistrySchema("Home feed registry schema is missing");
+    }
+    // Redacted SQL errors retain the HTTP status but omit the failing SQL or its values.
+    if (code === "SQL_ERROR" && meta?.status === 400) {
+      const catalog = await registry.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (?, ?, ?, ?)", REGISTRY_TABLES);
+      if (catalog.ok && catalog.data.rows.length < REGISTRY_TABLES.length) {
+        throw new MissingFeedRegistrySchema("Home feed registry schema is missing");
+      }
+    }
+  }
+  return unwrap(result).rows as unknown[][];
+}
+
 /** The agent registry, view history, private owner events and archive metadata, in one request. */
 export async function readRegistry(registry: FeedReadDatabase): Promise<RegistryRead> {
   const read: RegistryRead = { agents: [], views: [], ownerEvents: [], archives: [], tally: [] };
-  for (const row of unwrap(await registry.query(REGISTRY_SQL, [])).rows as unknown[][]) {
+  for (const row of await registryRows(registry)) {
     const values = row.slice(2);
     if (row[0] === "a") read.agents.push(values.slice(0, 6));
     else if (row[0] === "e") read.views.push(values);
@@ -109,30 +136,65 @@ function binaryCompare(a: string, b: string): number {
   return left.length - right.length;
 }
 
-/**
- * Pages one statement until each table it reads returns a short page. The
- * tally comes from the first page: every later page reads a newer snapshot of
- * append-only tables, so the rows hold at least what it counts.
- */
-async function pagedRows(database: FeedReadDatabase, sql: string, kinds: readonly string[]): Promise<{ rows: unknown[][]; tally: unknown[] }> {
-  const rows: unknown[][] = [];
+interface HistoryRows {
+  rows: unknown[][];
+  tally: unknown[];
+  after: number[];
+  before: (number | null)[];
+}
+
+const RECENT_PAGE = 48;
+const highestSequence = Number.MAX_SAFE_INTEGER;
+const descending = (sql: string, limit: number) => sql.replaceAll(/> \? ORDER BY ([\w.]+) LIMIT \d+/g, "< ? ORDER BY $1 DESC LIMIT " + limit);
+
+async function pagedRows(database: FeedReadDatabase, sql: string, kinds: readonly string[], previous: HistoryRows | undefined, recentOnly: boolean): Promise<HistoryRows> {
+  const after = previous?.after.slice() ?? kinds.map(() => 0);
+  const recent = recentOnly && !previous;
+  const before = previous?.before.slice() ?? kinds.map(() => recent ? highestSequence : null);
+  const added: unknown[][] = [];
   let tally: unknown[] | undefined;
-  const after = kinds.map(() => 0);
-  let pending = kinds.map((_, index) => index);
-  while (pending.length) {
-    const page = unwrap(await database.query(sql, after)).rows as unknown[][];
+
+  const page = async (backward: boolean, limit: number) => {
+    const params = backward ? before.map((cursor) => cursor ?? 0) : after;
+    const result = unwrap(await database.query(backward ? descending(sql, limit) : sql, params));
     const counts = kinds.map(() => 0);
-    for (const row of page) {
+    const first = kinds.map(() => highestSequence);
+    for (const row of result.rows as unknown[][]) {
       const index = kinds.indexOf(String(row[0]));
       if (index < 0) { tally ??= row; continue; }
-      // A table already read in full returns only rows written since: newer rows are welcome.
+      const sequence = Number(row[1]);
       counts[index]!++;
-      rows.push(row);
-      after[index] = Math.max(after[index]!, Number(row[1]));
+      first[index] = Math.min(first[index]!, sequence);
+      after[index] = Math.max(after[index]!, sequence);
+      added.push(row);
     }
-    pending = kinds.flatMap((_, index) => counts[index] === FEED_READ_PAGE ? [index] : []);
+    if (backward) {
+      for (let index = 0; index < kinds.length; index++) {
+        before[index] = counts[index] === limit && first[index]! > 1 ? first[index]! : null;
+      }
+    }
+    return counts.some((count) => count === limit);
+  };
+
+  if (recent) {
+    await page(true, RECENT_PAGE);
+  } else {
+    while (await page(false, FEED_READ_PAGE)) { /* follow the append cursors */ }
+    if (!recentOnly) {
+      while (before.some((cursor) => cursor !== null)) await page(true, FEED_READ_PAGE);
+    }
   }
-  return { rows, tally: tally ?? [] };
+
+  // A restored or replaced database can move an append cursor backwards.
+  const currentTally = tally ?? [];
+  if (previous && previous.tally.some((value, index) => {
+    const current = currentTally[index];
+    return typeof value === "string" && typeof current === "string"
+      && current.split(":").some((part, field) => Number(part) < Number(value.split(":")[field]));
+  })) return pagedRows(database, sql, kinds, undefined, recentOnly);
+
+  const rows = added.length ? [...(previous?.rows ?? []), ...added].sort((a, b) => Number(a[1]) - Number(b[1])) : previous?.rows ?? [];
+  return { rows, tally: currentTally, after, before };
 }
 
 export interface AgentRead {
@@ -150,9 +212,11 @@ export interface AgentRead {
   cardState(identity: FeedCardIdentity): FeedCardState | undefined;
   /** The output tally, then the responses tally. */
   tally: unknown[];
+  complete: boolean;
 }
 
 const sameIdentity = (a: FeedCardIdentity, b: FeedCardIdentity) => a.cardId === b.cardId && a.revision === b.revision && a.issuanceId === b.issuanceId;
+const cardKey = ({ cardId, revision, issuanceId }: FeedCardIdentity) => JSON.stringify([cardId, revision, issuanceId]);
 const identityKey = (id: FeedCardIdentity & { responseId?: string }) => JSON.stringify([id.responseId ?? null, id.cardId, id.revision, id.issuanceId]);
 
 function responseHeader(json: unknown) {
@@ -162,12 +226,52 @@ function responseHeader(json: unknown) {
 }
 
 /** One agent's output and response databases: two requests, sent together. */
-export async function readAgent(output: FeedReadDatabase, responsesDatabase: FeedReadDatabase): Promise<AgentRead> {
-  const [outputRead, responsesRead] = await Promise.all([
-    pagedRows(output, OUTPUT_SQL, ["c", "h"]),
-    pagedRows(responsesDatabase, RESPONSES_SQL, ["r"]),
-  ]);
+export function readAgent(output: FeedReadDatabase, responses: FeedReadDatabase): Promise<AgentRead> {
+  return new AgentHistoryReader(output, responses).read();
+}
 
+/** Keeps append cursors and validated rows for the life of the signed-in feed. */
+export class AgentHistoryReader {
+  private outputRows?: HistoryRows;
+  private responseRows?: HistoryRows;
+  private projection?: AgentRead;
+  private pending?: { recentOnly: boolean; run: Promise<AgentRead> };
+
+  constructor(private readonly output: FeedReadDatabase, private readonly responses: FeedReadDatabase) {}
+
+  get reading(): boolean { return this.pending !== undefined; }
+
+  read(recentOnly = false): Promise<AgentRead> {
+    if (this.pending) {
+      const { run, recentOnly: partial } = this.pending;
+      return recentOnly || !partial ? run : run.then((read) => read.complete ? read : this.read());
+    }
+    const run = this.refresh(recentOnly).finally(() => { this.pending = undefined; });
+    this.pending = { run, recentOnly };
+    return run;
+  }
+
+  private async refresh(recentOnly: boolean): Promise<AgentRead> {
+    const [outputRead, responsesRead] = await Promise.all([
+      pagedRows(this.output, OUTPUT_SQL, ["c", "h"], this.outputRows, recentOnly),
+      pagedRows(this.responses, RESPONSES_SQL, ["r"], this.responseRows, false),
+    ]);
+    const tally = [...outputRead.tally.slice(7, 7 + OUTPUT_TALLY.length), ...responsesRead.tally.slice(2, 2 + RESPONSES_TALLY.length)];
+    const complete = [...outputRead.before, ...responsesRead.before].every((cursor) => cursor === null);
+    const previous = this.projection;
+    const projection = previous && this.outputRows?.rows === outputRead.rows && this.responseRows?.rows === responsesRead.rows
+      ? (complete === previous.complete && JSON.stringify(tally) === JSON.stringify(previous.tally) ? previous : { ...previous, complete, tally })
+      : projectAgent(outputRead, responsesRead, tally, complete);
+    this.outputRows = outputRead;
+    this.responseRows = responsesRead;
+    return this.projection = projection;
+  }
+}
+
+const parsedCards = new WeakMap<unknown[], FeedCard>();
+const parsedResponses = new WeakMap<unknown[], FeedResponse>();
+
+function projectAgent(outputRead: HistoryRows, responsesRead: HistoryRows, tally: unknown[], complete: boolean): AgentRead {
   const history: FeedCard[] = [];
   const newest = new Map<string, { sequence: number; card: FeedCard }>();
   const handlingRows = new Map<string, unknown[]>();
@@ -176,9 +280,13 @@ export async function readAgent(output: FeedReadDatabase, responsesDatabase: Fee
     for (const row of outputRead.rows) {
       if (row[0] === "c") {
         if (typeof row[5] !== "string") throw new Error("Stored card envelope is invalid");
-        const card = JSON.parse(row[5]) as FeedCard;
-        feedCardSchema.parse(card);
-        if (row[2] !== card.cardId || row[3] !== card.revision || row[4] !== card.issuanceId) throw new Error("Stored card identity does not match its key");
+        let card = parsedCards.get(row);
+        if (!card) {
+          card = JSON.parse(row[5]) as FeedCard;
+          feedCardSchema.parse(card);
+          if (row[2] !== card.cardId || row[3] !== card.revision || row[4] !== card.issuanceId) throw new Error("Stored card identity does not match its key");
+          parsedCards.set(row, card);
+        }
         history.push(card);
         newest.set(card.cardId, { sequence: Number(row[1]), card });
       } else {
@@ -194,16 +302,24 @@ export async function readAgent(output: FeedReadDatabase, responsesDatabase: Fee
   history.sort((a, b) => binaryCompare(a.cardId, b.cardId) || a.revision - b.revision || binaryCompare(a.issuanceId, b.issuanceId));
   const cards = [...newest.values()].sort((a, b) => b.sequence - a.sequence).map(({ card }) => card);
 
+  const cardsByIdentity = new Map(history.map((card) => [cardKey(card), card]));
   const responses: FeedResponse[] = [];
+  const latestAnswers = new Map<string, FeedResponse>();
   const payloads = new Map<string, { key: string; type: unknown; version: unknown; json: unknown }>();
   try {
     for (const row of responsesRead.rows) {
-      const response: FeedResponse = { ...responseHeader(row[2]), sequence: Number(row[1]) };
-      if (row[3] !== null && row[3] !== undefined) {
-        response.payloadType = String(row[3]);
-        response.payloadVersion = Number(row[4]);
+      let response = parsedResponses.get(row);
+      if (!response) {
+        response = { ...responseHeader(row[2]), sequence: Number(row[1]) };
+        if (row[3] !== null && row[3] !== undefined) {
+          response.payloadType = String(row[3]);
+          response.payloadVersion = Number(row[4]);
+        }
+        response = projectFeedResponseNotification(response);
+        parsedResponses.set(row, response);
       }
-      responses.push(projectFeedResponseNotification(response));
+      responses.push(response);
+      if (response.kind === "answer" || response.kind === "followup") latestAnswers.set(cardKey(response), response);
       payloads.set(String(row[6]), { key: identityKey({ responseId: String(row[6]), cardId: String(row[7]), revision: Number(row[8]), issuanceId: String(row[9]) }), type: row[3], version: row[4], json: row[5] });
     }
   } catch {
@@ -243,15 +359,14 @@ export async function readAgent(output: FeedReadDatabase, responsesDatabase: Fee
       return parsed.data;
     },
     cardState(identity) {
-      const card = history.find((candidate) => sameIdentity(candidate, identity));
+      const key = cardKey(identity);
+      const card = cardsByIdentity.get(key);
       if (!card) return undefined;
-      let response: FeedResponse | null = null;
-      for (const candidate of responses) {
-        if ((candidate.kind === "answer" || candidate.kind === "followup") && sameIdentity(candidate, identity) && (!response || candidate.sequence > response.sequence)) response = candidate;
-      }
+      const response = latestAnswers.get(key) ?? null;
       const state = response ? handling(response) : undefined;
       return { card, response, acknowledgement: state?.acknowledgement ?? null, outcome: state?.outcome ?? null };
     },
-    tally: [...outputRead.tally.slice(7, 7 + OUTPUT_TALLY.length), ...responsesRead.tally.slice(2, 2 + RESPONSES_TALLY.length)],
+    tally,
+    complete,
   };
 }

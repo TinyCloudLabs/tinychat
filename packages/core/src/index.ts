@@ -323,3 +323,34 @@ export {
 
 // ── TinyCloud node hosts ─────────────────────────────────────────────
 export { sameTinyCloudNode } from "./tinycloud-node.js";
+// ── TrustBot runtime settings (TC-4558) ─────────────────────────────
+export {
+  TRUSTBOT_CONFIG_PATH,
+  TRUSTBOT_PROVIDER_KINDS,
+  LOCAL_PRESETS,
+  LOCAL_PRESET_URLS,
+  CURATED_LOCAL_TOOLS_V1,
+  SENSITIVE_HOME_DIRS,
+  SENSITIVE_SYSTEM_DIRS,
+  SENSITIVE_FILE_NAMES,
+  isTrustbotProviderKind,
+  isLocalProvider,
+  privacyRegimeFor,
+  offlineFallbackDefaultFor,
+  localPresetKind,
+  defaultLocalScope,
+  defaultTrustbotConfig,
+  loopbackUrl,
+  withProvider,
+  parseTrustbotConfig,
+  isSensitivePath,
+  localPathAllowed,
+  type TrustbotProviderKind,
+  type LocalPreset,
+  type PrivacyRegime,
+  type OfflineFallback,
+  type TrustbotProvider,
+  type CuratedLocalTool,
+  type LocalScope,
+  type TrustbotConfigV1,
+} from "./trustbot-config.js";

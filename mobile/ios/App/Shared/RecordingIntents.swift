@@ -76,7 +76,7 @@ struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
             await RecordingShortcut.bringForwardBestEffort(bringForward)
             // If Live Activity couldn't start in the background, retry now that the app is foregrounded.
             if !CaptureLiveActivity.hasActiveActivity {
-                CaptureLiveActivity.update(CaptureEngine.shared.status())
+                await CaptureLiveActivity.refresh()
             }
         }
         return .result()
@@ -156,7 +156,7 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
         }
         let outcome: ShortcutStartOutcome
         do {
-            outcome = try CaptureEngine.shared.startFromShortcut(source)
+            outcome = try await CaptureEngine.shared.startFromShortcutAsync(source)
         } catch {
             intentLog.error("EXO_SHORTCUT start failed source=\(source.rawValue, privacy: .public) cameForward=\(cameForward, privacy: .public) error=\(String(describing: error), privacy: .public)")
             guard !cameForward, shouldRetryInForeground(error), case .available(let bringForward) = foreground else {
@@ -166,7 +166,7 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
             await bringForwardBestEffort(bringForward)
             cameForward = true
             do {
-                outcome = try CaptureEngine.shared.startFromShortcut(source)
+                outcome = try await CaptureEngine.shared.startFromShortcutAsync(source)
             } catch {
                 intentLog.error("EXO_SHORTCUT foreground retry failed source=\(source.rawValue, privacy: .public) error=\(String(describing: error), privacy: .public)")
                 throw mapStartError(error, inBackground: false)
@@ -174,7 +174,7 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
         }
         // Ensure a Live Activity is active for both fresh and already-running recordings (AudioRecordingIntent requirement).
         if !CaptureLiveActivity.hasActiveActivity {
-            CaptureLiveActivity.update(CaptureEngine.shared.status())
+            await CaptureLiveActivity.refresh()
         }
         switch outcome {
         case .started(let id): intentLog.notice("EXO_SHORTCUT started source=\(source.rawValue, privacy: .public) id=\(id, privacy: .public)")
@@ -235,8 +235,9 @@ enum RecordingShortcutError: Error, CustomLocalizedStringResourceConvertible {
 
     /// Stops the live recording. Returns once the microphone is off; saving continues natively (with a background
     /// task and launch recovery), so a slow or failed save is not reported as a failed Stop.
-    static func stop() throws {
+    static func stop() async throws {
         CaptureLiveActivity.ensureInstalled()
+        await CaptureEngine.shared.waitUntilReady()
         var stopping = true
         var inputError: Error?
         CaptureEngine.shared.stop { result in

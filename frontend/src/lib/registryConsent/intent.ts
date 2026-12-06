@@ -52,11 +52,27 @@ export function arrivedFromFinishSetupCard(historyState: unknown): boolean {
  * stays hidden for it on this device. On "needs-one" the owner is sent to TinyCloud One to finish there (setupLink.ts).
  * A refused signature, "unavailable" or a thrown error writes nothing, so the card keeps showing.
  */
-export async function publishRegistryRecord(
+export function publishRegistryRecord(
   tcw: RegistryPublishClient,
   currentOrigin: string,
   openSetupLink: (currentOrigin: string) => Promise<void> = openRegistrySetupLink,
   dismissed: DismissedStore = registryDismissedStore,
+): Promise<RegistryPublishOutcome> {
+  // A second tap on the Home card while the first is still asking the SDK joins it: one signature prompt, not two.
+  const running = publishing.get(tcw);
+  if (running) return running;
+  const run = publishOnce(tcw, currentOrigin, openSetupLink, dismissed).finally(() => publishing.delete(tcw));
+  publishing.set(tcw, run);
+  return run;
+}
+
+const publishing = new WeakMap<RegistryPublishClient, Promise<RegistryPublishOutcome>>();
+
+async function publishOnce(
+  tcw: RegistryPublishClient,
+  currentOrigin: string,
+  openSetupLink: (currentOrigin: string) => Promise<void>,
+  dismissed: DismissedStore,
 ): Promise<RegistryPublishOutcome> {
   const outcome = await ensureRegistryRecord(tcw);
   if ((outcome === "published" || outcome === "already-current") && tcw.did) dismissed.write(tcw.did);

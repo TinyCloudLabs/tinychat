@@ -21,10 +21,10 @@
  */
 
 import {
-  SessionStore,
   DEFAULT_REQUEST_HEADER_NAME,
   DEFAULT_REQUEST_HEADER_VALUE,
 } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "./androidSessionStore";
 
 /** Parsed per-message signature payload (tier-1 only). */
 export interface SignatureProxyResult {
@@ -39,13 +39,12 @@ const BACKEND_ORIGIN =
   import.meta.env.VITE_BACKEND_URL ||
   `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
 
-const SESSION_STORE_KEY = "xyz.tinycloud.tinychat:session";
 
 function backendHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE,
   };
-  const token = new SessionStore(SESSION_STORE_KEY).getToken();
+  const token = getAppSessionStore().getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
 }

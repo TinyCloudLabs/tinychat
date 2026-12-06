@@ -21,6 +21,7 @@ import { syncAsks } from "./asks";
 import { readsPush } from "./reads";
 import { type AccessOffer, parseAccessOffers } from "./access-offers";
 import { syncActions } from "./actions";
+import { type GatewayTelemetry, type GatewayTelemetryResult, type LatencySummary, RollingLatency } from "./telemetry";
 
 const CGROUP_ROOT = "/sys/fs/cgroup";
 const CGROUP_CONTROLLERS = ["cpu", "memory", "pids"];
@@ -29,6 +30,8 @@ const STOP_GRACE_MS = 15_000;
 /** How long teardown lets `runsc run` finish on its own (OMP closed its output) before killing the sandbox. */
 const EXIT_GRACE_MS = 5_000;
 const GATEWAY_DELETE_TIMEOUT_MS = 1_000;
+/** The gateway's erase waits for the Courier pass in flight, which can reach the network. */
+const ERASE_TIMEOUT_MS = 30_000;
 const GATEWAY_DELETE_DELAYS_MS = [0, 100, 300];
 const STDERR_TAIL_CHARS = 2000;
 const STATE_COPY = join(import.meta.dir, "state-copy-main.ts");
@@ -257,6 +260,8 @@ export async function runStateCopy(
 export class StateCopiers {
   readonly #leftovers = new Map<string, Promise<number>>();
 
+  get leftoverCount(): number { return this.#leftovers.size; }
+
   has(botId: string): boolean { return this.#leftovers.has(botId); }
 
   run(botId: string, argv: string[], timeoutMs: number, reapMs = 1000): ReturnType<typeof runStateCopy> {
@@ -312,9 +317,49 @@ export class RunscHost implements SandboxLauncher {
   /** Per bot, the state copy running or queued; one at a time, never rejecting. */
   readonly #copies = new Map<string, Promise<void>>();
   readonly #copiers = new StateCopiers();
+  #snapshotFailed = 0;
+  #snapshotSkipped = 0;
+  #teardownUnconfirmed = 0;
+  readonly #stateCopyMs = new RollingLatency();
 
   constructor(cfg: SupervisorConfig) {
     this.#cfg = cfg;
+  }
+
+  telemetrySnapshot(): {
+    leftoverPinned: number;
+    copierLeftover: number;
+    activeStateCopies: number;
+    snapshotFailed: number;
+    snapshotSkipped: number;
+    teardownUnconfirmed: number;
+    stateCopyMs: LatencySummary;
+  } {
+    return {
+      leftoverPinned: this.#leftovers.size,
+      copierLeftover: this.#copiers.leftoverCount,
+      activeStateCopies: this.#copies.size,
+      snapshotFailed: this.#snapshotFailed,
+      snapshotSkipped: this.#snapshotSkipped,
+      teardownUnconfirmed: this.#teardownUnconfirmed,
+      stateCopyMs: this.#stateCopyMs.summary(),
+    };
+  }
+
+  async fetchGatewayTelemetry(): Promise<GatewayTelemetryResult> {
+    try {
+      const response = await fetch("http://gateway/telemetry", {
+        unix: join(this.#cfg.egressRoot, "control.sock"),
+        redirect: "error",
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (!response.ok) return { reachable: false };
+      const body: unknown = await response.json();
+      if (!isRecord(body) || body.reachable !== true) return { reachable: false };
+      return body as unknown as GatewayTelemetry;
+    } catch {
+      return { reachable: false };
+    }
   }
 
   get #runsc(): string[] {
@@ -406,12 +451,16 @@ export class RunscHost implements SandboxLauncher {
       this.#queue(layout.botId, async () => {
         if (teardown) return;
         if (!(await attempt([...this.#runsc, "pause", layout.containerId]))) {
+          this.#snapshotSkipped++;
           log("snapshot_skipped", layout.botId, { cause: "pause_failed" });
           return;
         }
         try {
           const failure = await this.#copy("save", layout.stateMount, layout.stateSnapshot, layout.botId);
-          if (failure) log("snapshot_failed", layout.botId, { when: "settled", cause: failure });
+          if (failure) {
+            this.#snapshotFailed++;
+            log("snapshot_failed", layout.botId, { when: "settled", cause: failure });
+          }
         } finally {
           if (!teardown && !(await attempt([...this.#runsc, "resume", layout.containerId]))) {
             log("resume_failed", layout.botId);
@@ -547,7 +596,10 @@ export class RunscHost implements SandboxLauncher {
         save: () =>
           this.#queue(layout.botId, async () => {
             const failure = await this.#copy("save", layout.stateMount, layout.stateSnapshot, layout.botId);
-            if (failure) log("snapshot_failed", layout.botId, { when: "stop", cause: failure });
+            if (failure) {
+              this.#snapshotFailed++;
+              log("snapshot_failed", layout.botId, { when: "stop", cause: failure });
+            }
           }),
         unmount: async () => {
           if (this.#copiers.has(layout.botId)) throw new Error("state copier exit unconfirmed");
@@ -559,7 +611,11 @@ export class RunscHost implements SandboxLauncher {
       layout.botId,
       save,
     );
-    if (!confirmed) this.#leftovers.set(layout.botId, save);
+    if (!confirmed) {
+      this.#teardownUnconfirmed++;
+      if (save) this.#snapshotSkipped++;
+      this.#leftovers.set(layout.botId, save);
+    }
     return confirmed;
   }
 
@@ -572,7 +628,10 @@ export class RunscHost implements SandboxLauncher {
 
   /** Runs `job` after the bot's earlier copies; the chain never rejects. */
   #queue(botId: string, job: () => Promise<void>): Promise<void> {
-    const next = (this.#copies.get(botId) ?? Promise.resolve()).then(job).catch(() => log("snapshot_failed", botId, { cause: "io" }));
+    const next = (this.#copies.get(botId) ?? Promise.resolve()).then(job).catch(() => {
+      this.#snapshotFailed++;
+      log("snapshot_failed", botId, { cause: "io" });
+    });
     this.#copies.set(botId, next);
     void next.then(() => {
       if (this.#copies.get(botId) === next) this.#copies.delete(botId);
@@ -585,20 +644,25 @@ export class RunscHost implements SandboxLauncher {
    * why it failed, if it did. A restore runs in /bots/restore, so the memory the restored state takes counts toward
    * the bots' total.
    */
-  #copy(command: "save" | "restore", from: string, to: string, botId: string): ReturnType<typeof runStateCopy> {
+  async #copy(command: "save" | "restore", from: string, to: string, botId: string): ReturnType<typeof runStateCopy> {
     const argv = [process.execPath, STATE_COPY, command, from, to, String(this.#cfg.limits.stateMb)];
     const procs = join(CGROUP_ROOT, "bots", RESTORE_CGROUP, "cgroup.procs");
-    return this.#copiers.run(botId, command === "restore" ? ["sh", "-c", 'echo $$ > "$0" && exec "$@"', procs, ...argv] : argv, this.#cfg.stateCopyTimeoutMs);
+    const started = Date.now();
+    try {
+      return await this.#copiers.run(botId, command === "restore" ? ["sh", "-c", 'echo $$ > "$0" && exec "$@"', procs, ...argv] : argv, this.#cfg.stateCopyTimeoutMs);
+    } finally {
+      this.#stateCopyMs.record(Date.now() - started);
+    }
   }
 
   /** One request on the gateway's control socket; the body is JSON. Throws unless the answer is 2xx. */
-  async #gateway(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown): Promise<Response> {
+  async #gateway(method: "GET" | "PUT" | "POST" | "DELETE", path: string, body?: unknown, timeoutMs = 5000): Promise<Response> {
     const response = await fetch(`http://gateway${path}`, {
       unix: join(this.#cfg.egressRoot, "control.sock"),
       method,
       headers: { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) throw new Error(`gateway ${method} failed: ${response.status}`);
     return response;
@@ -610,6 +674,12 @@ export class RunscHost implements SandboxLauncher {
 
   async endTurn(layout: BotLayout): Promise<void> {
     await this.#gateway("DELETE", `/bots/${layout.botId}/turn`);
+  }
+
+  /** Account erase: the gateway removes everything it holds for the owner and answers `{ outcome: "gone" }`, or this throws. */
+  async eraseOwner(ownerDid: string, keys: readonly string[]): Promise<void> {
+    const answer: unknown = await (await this.#gateway("POST", `/owners/${encodeURIComponent(ownerDid)}/erase`, { keys }, ERASE_TIMEOUT_MS)).json();
+    if (!isRecord(answer) || answer.outcome !== "gone") throw new Error("gateway erase incomplete");
   }
 
   /** Gives the gateway the owner's saved web setting, before the bot's token is registered and on every message. */
