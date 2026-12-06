@@ -19,7 +19,7 @@ import {
   resizeTauriChildWebview,
   type InAppWebviewBounds,
 } from "@/lib/tauriInAppWebview";
-import { displayHost, isPasskeyDomain, isTauriDesktop, openExternalInTauri } from "./inAppLink";
+import { DESKTOP_CHILD_WEBVIEW_ENABLED, displayHost, isPasskeyDomain, isTauriDesktop, openExternalInTauri } from "./inAppLink";
 import { isSafeKvKey } from "./brief";
 import { safeUrl } from "./feedData";
 import { refusesFraming } from "./refusesFraming";
@@ -105,7 +105,7 @@ export function LinkSheet({
   const headerSubtitle = activeUrl || "In-app view";
   const tauri = isTauriDesktop();
   const useTauriChildWebview = Boolean(
-    !isHtmlMode && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
+    DESKTOP_CHILD_WEBVIEW_ENABLED && !isHtmlMode && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
   );
 
   // Part 1: load KV HTML content when htmlKey is supplied instead of inline html.
@@ -205,7 +205,8 @@ export function LinkSheet({
   }, [url]);
 
   useEffect(() => {
-    if (!open || !useTauriChildWebview || !url || childFailedUrl === url) {
+    if (!useTauriChildWebview) return;
+    if (!open || !url || childFailedUrl === url) {
       void closeTauriChildWebview();
       return;
     }
