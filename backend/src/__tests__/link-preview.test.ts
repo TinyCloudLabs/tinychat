@@ -7,6 +7,7 @@ import { createLinkPreviewRouter, LINK_PREVIEW_RATE_LIMIT } from "../routes/link
 import {
   fetchLinkPreview,
   isPrivateOrReservedIp,
+  LINK_PREVIEW_MAX_PARSE_WORKERS,
   LinkPreviewError,
   validatePublicTargetUrl,
   type DnsAddress,
@@ -290,6 +291,39 @@ describe("fetchLinkPreview SSRF, redirects, pinning, and sanitization", () => {
     } finally {
       clearInterval(ticker);
     }
+  });
+
+  test("caps concurrent sanitizing workers: overflow gets the link-only preview at once and slots free after the deadline", async () => {
+    const body = Buffer.from("<article><p>Plenty of readable text in this article body to pass the length threshold.</p></article>");
+    const base: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({ statusCode: 200, headers: { "content-type": "text/html" }, body }),
+    };
+    const stuck: LinkPreviewDeps = {
+      ...base,
+      parseDeadlineMs: 400,
+      parseWorkerUrl: new URL("./stuck-link-preview-worker.ts", import.meta.url),
+    };
+    const startedAt = performance.now();
+    const holders = Array.from({ length: LINK_PREVIEW_MAX_PARSE_WORKERS }, (_, i) =>
+      fetchLinkPreview(`https://example.com/held-${i}`, stuck),
+    );
+    // Let the holders reach the worker slot before the overflow request arrives.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const overflowStart = performance.now();
+    const overflow = await fetchLinkPreview("https://example.com/overflow", stuck);
+    expect(performance.now() - overflowStart).toBeLessThan(150);
+    expect(overflow).toMatchObject({ partial: true, textLength: 0 });
+    expect(overflow.html).toContain('href="https://example.com/overflow"');
+
+    const held = await Promise.all(holders);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(390);
+    for (const res of held) expect(res).toMatchObject({ partial: true, textLength: 0 });
+
+    // Slots are released once the deadline fires, so the next request runs normally.
+    const after = await fetchLinkPreview("https://example.com/after", base);
+    expect(after.html).toContain("Plenty of readable text");
+    expect(after.textLength).toBeGreaterThan(40);
   });
 
   test("blocks SIIT ::ffff:0:0:0/96, NAT64 local-use 64:ff9b:1::/48, 3fff::/20, 5f00::/16 and aborts slow DNS lookups", async () => {
