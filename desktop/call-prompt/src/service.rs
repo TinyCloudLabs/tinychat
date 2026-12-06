@@ -10,10 +10,13 @@
 //!
 //! How the app hosts it:
 //! - [`spawn`] at start-up, with a [`Host`] that knows the recorder and carries out [`Action`]s.
-//!   The watcher starts switched off; [`Watcher::set_enabled`] with the saved setting turns it on.
-//! - While the setting is off the thread sleeps on a condition variable: no scan, no timer.
-//! - [`Watcher::start`], [`Watcher::dismiss`] and [`Watcher::stop_recording`] are the tile's
-//!   "Start", "Not now" and "Stop"; [`Watcher::tile`] is what the tile shows. Each press is
+//!   The watcher starts switched off; [`Watcher::set_enabled`] ("Offer to record when a call
+//!   starts") and [`Watcher::set_stop_on_end`] ("Stop when a call ends") with the saved settings
+//!   turn it on. Either one on runs it.
+//! - While both settings are off the thread sleeps on a condition variable: no scan, no timer.
+//! - [`Watcher::start`], [`Watcher::dismiss`], [`Watcher::stop_recording`] and
+//!   [`Watcher::keep_recording`] are the tile's "Start", "Not now", "Stop" (and "Stop now") and
+//!   "Keep recording"; [`Watcher::tile`] is what the tile shows. Each press is
 //!   answered with a state, also when it changes nothing: the tile keeps its buttons disabled
 //!   until it hears one.
 //! - The tile's window is shown only once its page has asked for its state
@@ -94,6 +97,11 @@ pub type Clock = Box<dyn Fn() -> Duration + Send + Sync>;
 
 #[derive(Default)]
 struct Flags {
+    /// "Offer to record when a call starts".
+    offer: bool,
+    /// "Stop when a call ends".
+    stop_on_end: bool,
+    /// Either setting is on: the watcher runs.
     enabled: bool,
     wake: bool,
     stop: bool,
@@ -176,7 +184,8 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
             clock,
             own_pid: std::process::id() as i32,
             inner: Mutex::new(Inner {
-                session: Session::new(),
+                // Both settings off, as the flags: the app turns them on.
+                session: Session::with_settings(false, false),
                 last_report: None,
                 history: VecDeque::new(),
                 last_state: (Stage::Idle, Phase::Hidden),
@@ -217,8 +226,19 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
         &self.host
     }
 
+    /// The watcher runs: either setting is on.
     pub fn enabled(&self) -> bool {
         lock(&self.flags).enabled
+    }
+
+    /// "Offer to record when a call starts".
+    pub fn offer_enabled(&self) -> bool {
+        lock(&self.flags).offer
+    }
+
+    /// "Stop when a call ends".
+    pub fn stop_on_end(&self) -> bool {
+        lock(&self.flags).stop_on_end
     }
 
     /// What the tile shows now.
@@ -230,14 +250,43 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
         lock(&self.inner).session.stage()
     }
 
-    /// The setting. Turning it off hides the tile and forgets the call.
+    /// "Offer to record when a call starts". Turning it off hides the tile and forgets the call;
+    /// with "Stop when a call ends" on, the watcher goes on following calls without the offer.
     pub fn set_enabled(&self, enabled: bool) {
+        self.configure(Some(enabled), None);
+    }
+
+    /// "Stop when a call ends". Turning it off during "Call ended?" cancels the countdown.
+    pub fn set_stop_on_end(&self, stop_on_end: bool) {
+        self.configure(None, Some(stop_on_end));
+    }
+
+    fn configure(&self, offer: Option<bool>, stop_on_end: Option<bool>) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let now = (self.clock)();
             let mut inner = lock(&self.inner);
-            lock(&self.flags).enabled = enabled;
+            let enabled = {
+                let mut flags = lock(&self.flags);
+                if let Some(offer) = offer {
+                    flags.offer = offer;
+                }
+                if let Some(stop_on_end) = stop_on_end {
+                    flags.stop_on_end = stop_on_end;
+                }
+                flags.enabled = flags.offer || flags.stop_on_end;
+                flags.enabled
+            };
+            let mut actions = Vec::new();
+            if let Some(offer) = offer {
+                actions.extend(inner.session.set_offer(offer));
+            }
+            if let Some(stop_on_end) = stop_on_end {
+                actions.extend(inner.session.set_stop_on_end(now, stop_on_end));
+            }
             if !enabled {
-                let actions = inner.session.reset();
+                actions.extend(inner.session.reset());
+            }
+            if !actions.is_empty() || !enabled {
                 self.carry_out(&mut inner, actions, None, now);
             }
             // Off: say so at once. On: the next tick says what it finds.
@@ -256,15 +305,18 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
         self.changed.notify_all();
     }
 
-    /// What the tile shows now, with the recording's time in the `recording` phase.
+    /// What the tile shows now, with the recording's time in the `recording` phase and the
+    /// countdown in the `ending` phase.
     pub fn tile(&self) -> TileState {
-        lock(&self.inner).session.tile()
+        let now = (self.clock)();
+        lock(&self.inner).session.tile_at(now)
     }
 
     /// The tile's page asked for its state (`call_prompt_state`): it has loaded. An offer that
     /// waited for it shows now. Returns what the tile shows.
     pub fn page_asked(&self) -> TileState {
         catch_unwind(AssertUnwindSafe(|| {
+            let now = (self.clock)();
             let mut inner = lock(&self.inner);
             inner.page_ready = true;
             inner.waiting_since = None;
@@ -272,7 +324,7 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
                 inner.shown = true;
                 self.host.act(Action::Show);
             }
-            inner.session.tile()
+            inner.session.tile_at(now)
         }))
         .unwrap_or(TileState::of(Phase::Hidden))
     }
@@ -306,6 +358,12 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
         self.answer(Session::stop);
     }
 
+    /// "Keep recording" on "Call ended?": the recording goes on and is never offered to stop
+    /// again. The tile always gets its state back.
+    pub fn keep_recording(&self) {
+        self.answer(Session::keep_recording);
+    }
+
     /// One scan and the session's answer, when the setting is on. Returns how long to wait before
     /// the next. Never panics.
     pub fn tick(&self) -> Duration {
@@ -332,7 +390,7 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
             let stage = inner.session.stage();
             (
                 inner.session.tracking(),
-                matches!(stage, Stage::Starting | Stage::Recording),
+                matches!(stage, Stage::Starting | Stage::Recording | Stage::Ending),
             )
         };
         let (look, sight) = self.look(tracking, fast, (self.clock)());
@@ -356,6 +414,10 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
             inner.waiting_since = None;
             if inner.session.stage() == Stage::Offered {
                 actions.extend(inner.session.page_missing(now));
+                error = Some("tile_page_missing");
+            } else if inner.session.stage() == Stage::Ending {
+                // "Call ended?" unseen: never stop a recording the user was not asked about.
+                actions.extend(inner.session.cancel_ending(now, "page_missing"));
                 error = Some("tile_page_missing");
             }
         }
@@ -452,11 +514,13 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
             let mut inner = lock(&self.inner);
             let mut actions = answer(&mut inner.session, now);
             // The tile keeps its buttons disabled until it hears a phase.
-            if !actions
-                .iter()
-                .any(|action| matches!(action, Action::Phase(_) | Action::Recording(_)))
-            {
-                actions.push(inner.session.tile_action());
+            if !actions.iter().any(|action| {
+                matches!(
+                    action,
+                    Action::Phase(_) | Action::Recording(_) | Action::Ending(_)
+                )
+            }) {
+                actions.push(inner.session.tile_action_at(now));
             }
             let error = inner.last_report.and_then(|report| report.error);
             let changed = self.carry_out(&mut inner, actions, error, now);
@@ -518,6 +582,12 @@ impl<H: Host, A: AudioProcesses> Watcher<H, A> {
                         last.stopped_from_tile = true;
                     }
                     self.host.act(Action::Stop);
+                }
+                Action::StopAfterCall => {
+                    if let Some(last) = inner.last_start.as_mut() {
+                        last.stopped_from_tile = true;
+                    }
+                    self.host.act(Action::StopAfterCall);
                 }
                 Action::Present => {
                     if let Some(last) = inner.last_start.as_mut() {

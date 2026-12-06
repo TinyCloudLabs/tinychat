@@ -54,6 +54,9 @@ struct Preferences {
     // "Offer to record when a call starts" (src/call_prompt.rs). On unless turned off.
     #[serde(default = "default_call_prompt")]
     call_prompt: bool,
+    // "Stop when a call ends" (src/call_prompt.rs). On unless turned off; independent of the offer.
+    #[serde(default = "default_call_end_stop")]
+    call_end_stop: bool,
 }
 
 fn default_system_audio() -> bool {
@@ -61,6 +64,10 @@ fn default_system_audio() -> bool {
 }
 
 fn default_call_prompt() -> bool {
+    true
+}
+
+fn default_call_end_stop() -> bool {
     true
 }
 
@@ -72,6 +79,7 @@ impl Default for Preferences {
             system_audio: true,
             system_audio_consent: false,
             call_prompt: true,
+            call_end_stop: true,
         }
     }
 }
@@ -282,6 +290,17 @@ pub async fn call_prompt<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result
 pub async fn set_call_prompt(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
     super::ensure(app);
     save_preferences(app, |prefs| prefs.call_prompt = enabled).await?;
+    Ok(())
+}
+
+/// Whether to stop a recording shortly after its call ends (src/call_prompt.rs).
+pub async fn call_end_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<bool, String> {
+    Ok(preferences(app).await?.call_end_stop)
+}
+
+pub async fn set_call_end_stop(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    super::ensure(app);
+    save_preferences(app, |prefs| prefs.call_end_stop = enabled).await?;
     Ok(())
 }
 
@@ -831,6 +850,28 @@ mod tests {
         let relaunched = parse_preferences(&serde_json::json!({ "exo_recorder": stored })).unwrap();
         assert!(!relaunched.call_prompt);
         assert!(relaunched.system_audio_consent);
+    }
+
+    #[test]
+    fn call_end_stop_defaults_on_independently_of_the_offer_and_survives_a_roundtrip() {
+        assert!(Preferences::default().call_end_stop);
+        assert!(
+            parse_preferences(&serde_json::json!({}))
+                .unwrap()
+                .call_end_stop
+        );
+        let mut prefs = parse_preferences(&serde_json::json!({ "exo_recorder": {
+            "callPrompt": false
+        } }))
+        .unwrap();
+        assert!(!prefs.call_prompt);
+        assert!(prefs.call_end_stop, "the offer off leaves it on");
+        prefs.call_end_stop = false;
+        let stored = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(stored["callEndStop"], false);
+        let relaunched = parse_preferences(&serde_json::json!({ "exo_recorder": stored })).unwrap();
+        assert!(!relaunched.call_end_stop);
+        assert!(!relaunched.call_prompt);
     }
 
     #[test]

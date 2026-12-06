@@ -98,6 +98,7 @@ fn main() {
             "call_prompt_start",
             "call_prompt_dismiss",
             "call_prompt_stop",
+            "call_prompt_keep_recording",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -105,7 +105,8 @@ export type RecorderEvent =
   | { type: "RESUME_REQUESTED" }
   | { type: "RESUME_CONFIRMED" }
   | { type: "RESUME_FAILED"; error: string }
-  | { type: "STOP_REQUESTED"; at: number }
+  /** `notice`: why the recording stopped, for the receipt ("Stopped when the call ended."); absent for the user's Stop. */
+  | { type: "STOP_REQUESTED"; at: number; notice?: string }
   /** A failed stop was checked against native status; unknown keeps the view in stopping. */
   | { type: "STOP_FAILED"; error: string | null; status: "active"; mic: RecorderMic; audioMs: number; elapsedMs: number; elapsedAt: number; id?: string | null }
   | { type: "STOP_FAILED"; error: string | null; status: "idle" | "unknown"; id?: string | null;
@@ -340,7 +341,8 @@ function reduce(state: RecorderState, event: RecorderEvent): RecorderState {
       return { ...state, controlPending: null };
     case "STOP_REQUESTED":
       if (state.phase !== "recording") return state;
-      return { ...freezeElapsed(state, event.at), phase: "stopping", controlPending: null, error: null };
+      return { ...freezeElapsed(state, event.at), phase: "stopping", controlPending: null, error: null,
+        ...(event.notice === undefined ? {} : { limitNotice: event.notice, limitStopMs: null }) };
     case "STOP_FAILED":
       if (state.autoSaving || state.phase === "discarding") return state;
       if (state.phase !== "stopping") return state;

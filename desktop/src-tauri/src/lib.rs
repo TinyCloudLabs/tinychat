@@ -186,6 +186,7 @@ pub fn run() {
             call_prompt::call_prompt_start,
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
+            call_prompt::call_prompt_keep_recording,
         ]);
         // Debug builds add a diagnostic that lets the webview verify the
         // native wiring in one invoke before any recording is attempted.
@@ -254,6 +255,7 @@ pub fn run() {
             call_prompt::call_prompt_start,
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
+            call_prompt::call_prompt_keep_recording,
             smoke::exo_desktop_smoke,
             dev_log::append_dev_log,
             dev_log::debug_logging_enabled,

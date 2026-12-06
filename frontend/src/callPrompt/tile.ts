@@ -1,9 +1,11 @@
 // The "Record this call" tile: a small floating panel the desktop app shows when a call starts (window
 // `call-prompt`, frontend/call-prompt.html). Its own entry, in plain TypeScript: it must not load the app's entry
 // chunk. The native side owns every decision (when to offer, when to hide); the tile shows the state it is sent and
-// passes on the clicks. While the recording it started runs, it is a compact bar: a red dot, the time and Stop.
+// passes on the clicks. While the recording it started runs, it is a compact bar: a red dot, the time and Stop. When
+// the call of a recording ends ("Stop when a call ends"), it is "Call ended?": a countdown to the stop, "Keep
+// recording" and "Stop now".
 
-export type CallPromptPhase = "hidden" | "offered" | "starting" | "recording";
+export type CallPromptPhase = "hidden" | "offered" | "starting" | "recording" | "ending";
 
 /** What the tile needs from Tauri: `invoke` from @tauri-apps/api/core and `listen` from @tauri-apps/api/event. */
 export interface CallPromptBridge {
@@ -14,7 +16,7 @@ export interface CallPromptBridge {
 /** The event that carries each new phase, native to tile. */
 export const CALL_PROMPT_EVENT = "exo://call-prompt";
 
-const PHASES: readonly CallPromptPhase[] = ["hidden", "offered", "starting", "recording"];
+const PHASES: readonly CallPromptPhase[] = ["hidden", "offered", "starting", "recording", "ending"];
 
 /** The state the native side sends: `elapsedMs` and `paused` only in "recording", and only from a native side new
  * enough to keep the tile during the recording. */
@@ -23,6 +25,8 @@ export interface CallPromptState {
   /** The recorder's own clock; it does not advance while paused. Absent: show the dot only. */
   elapsedMs?: number;
   paused: boolean;
+  /** In "ending" only: what is left of the countdown before the recording stops. Absent: no countdown is shown. */
+  remainingMs?: number;
 }
 
 /** `{ phase }` as the phase it names; anything else (an unknown phase, a malformed answer) is "hidden". */
@@ -35,11 +39,25 @@ export function readCallPromptPhase(answer: unknown): CallPromptPhase {
 /** The whole state; an `elapsedMs` that is not a finite, non-negative number counts as absent. */
 export function readCallPromptState(answer: unknown): CallPromptState {
   const phase = readCallPromptPhase(answer);
+  const counted = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (phase === "ending") {
+    const { remainingMs } = answer as { remainingMs?: unknown };
+    return { phase, paused: false, ...(counted(remainingMs) ? { remainingMs } : {}) };
+  }
   if (phase !== "recording") return { phase, paused: false };
   const { elapsedMs, paused } = answer as { elapsedMs?: unknown; paused?: unknown };
-  const valid = typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0;
-  return { phase, paused: paused === true, ...(valid ? { elapsedMs } : {}) };
+  return { phase, paused: paused === true, ...(counted(elapsedMs) ? { elapsedMs } : {}) };
 }
+
+/** The countdown of "Call ended?": "Stopping in 20s", whole seconds rounded up, never below 0. */
+export function formatCallEndCountdown(ms: number): string {
+  return `Stopping in ${Math.max(0, Math.ceil(ms / 1000))}s`;
+}
+
+/** The copy of "Call ended?". Generic on purpose: never a meeting's title, a participant or an app's name. */
+export const CALL_ENDED_TITLE = "Call ended?";
+export const CALL_ENDED_KEEP = "Keep recording";
+export const CALL_ENDED_STOP = "Stop now";
 
 /** Elapsed time as `m:ss`, or `h:mm:ss` from one hour. */
 export function formatCallPromptElapsed(ms: number): string {
@@ -127,16 +145,39 @@ export function mountCallPromptTile(
   stop.textContent = "Stop";
   bar.append(barDot, time, stop);
 
+  // "Call ended?": the title, a countdown (a timer: not announced every second), Keep recording first.
+  const ending = element("div", "cp-ending");
+  ending.setAttribute("role", "alertdialog");
+  const endingTitle = element("p", "cp-ending-title");
+  endingTitle.id = "cp-ending-title";
+  endingTitle.textContent = CALL_ENDED_TITLE;
+  const countdown = element("p", "cp-countdown");
+  countdown.id = "cp-countdown";
+  countdown.setAttribute("role", "timer");
+  ending.setAttribute("aria-labelledby", endingTitle.id);
+  ending.setAttribute("aria-describedby", countdown.id);
+  const endingActions = element("div", "cp-actions");
+  const keep = element("button", "cp-button cp-keep");
+  keep.type = "button";
+  keep.textContent = CALL_ENDED_KEEP;
+  const stopNow = element("button", "cp-button cp-stopnow");
+  stopNow.type = "button";
+  stopNow.textContent = CALL_ENDED_STOP;
+  endingActions.append(keep, stopNow);
+  ending.append(endingTitle, countdown, endingActions);
+
   let phase: CallPromptPhase = "hidden";
   // The last recording state with a time, and when it arrived (on `now`'s clock).
   let elapsed: { ms: number; at: number; paused: boolean } | null = null;
+  // The last countdown of "Call ended?", and when it arrived (on `now`'s clock).
+  let remaining: { ms: number; at: number } | null = null;
   let stopTicking: (() => void) | null = null;
   // A click whose command has not answered yet: both buttons stay disabled until the native side sends a phase,
   // or the command fails.
   let pending = false;
   // A phase from the event is newer than any answer to the first `call_prompt_state`.
   let heard = false;
-  // When the phase last became "offered": clicks before the guard has passed are ignored.
+  // When the phase last became "offered" (or "ending"): clicks before the guard has passed are ignored.
   let offeredAt = -Infinity;
   let disposed = false;
   let unlisten: (() => void) | null = null;
@@ -148,15 +189,30 @@ export function mountCallPromptTile(
     if (time.textContent !== text) time.textContent = text;
   };
 
+  // The countdown runs on locally between native states; it never goes below 0 and never up.
+  const renderCountdown = () => {
+    const left = remaining ? remaining.ms - Math.max(0, now() - remaining.at) : null;
+    const text = left === null ? "" : formatCallEndCountdown(left);
+    if (countdown.textContent !== text) countdown.textContent = text;
+  };
+
   const render = () => {
     tile.dataset.phase = phase;
-    const ticking = phase === "recording" && elapsed !== null && !elapsed.paused;
+    const ticking = (phase === "recording" && elapsed !== null && !elapsed.paused) || (phase === "ending" && remaining !== null);
     if (!ticking) {
       stopTicking?.();
       stopTicking = null;
     }
     if (phase === "hidden") {
       root.replaceChildren();
+      return;
+    }
+    if (phase === "ending") {
+      renderCountdown();
+      keep.disabled = pending;
+      stopNow.disabled = pending;
+      if (ticking && !stopTicking) stopTicking = every(renderCountdown, TICK_MS);
+      if (ending.parentNode !== root) root.replaceChildren(ending);
       return;
     }
     if (phase === "recording" && elapsed) {
@@ -177,14 +233,21 @@ export function mountCallPromptTile(
   };
 
   const show = (state: CallPromptState) => {
-    if (state.phase === "offered" && phase !== "offered") offeredAt = now();
+    if ((state.phase === "offered" || state.phase === "ending") && phase !== state.phase) offeredAt = now();
+    // Ticking in "recording" or "ending" restarts with the new state's clock.
+    if (state.phase !== phase) {
+      stopTicking?.();
+      stopTicking = null;
+    }
     phase = state.phase;
     elapsed = state.elapsedMs === undefined ? null : { ms: state.elapsedMs, at: now(), paused: state.paused };
+    remaining = state.remainingMs === undefined ? null : { ms: state.remainingMs, at: now() };
     pending = false;
     render();
   };
 
-  const send = (command: "call_prompt_start" | "call_prompt_dismiss" | "call_prompt_stop") => {
+  type Command = "call_prompt_start" | "call_prompt_dismiss" | "call_prompt_stop" | "call_prompt_keep_recording";
+  const send = (command: Command) => {
     pending = true;
     render();
     bridge.invoke(command).catch((error: unknown) => {
@@ -200,6 +263,13 @@ export function mountCallPromptTile(
   };
   start.addEventListener("click", () => click("call_prompt_start"));
   dismiss.addEventListener("click", () => click("call_prompt_dismiss"));
+  // "Call ended?" appears unannounced too: the same guard, so a click aimed at another window does not keep or stop.
+  const answerEnding = (command: "call_prompt_keep_recording" | "call_prompt_stop") => {
+    if (pending || phase !== "ending" || now() - offeredAt < CALL_PROMPT_CLICK_GUARD_MS) return;
+    send(command);
+  };
+  keep.addEventListener("click", () => answerEnding("call_prompt_keep_recording"));
+  stopNow.addEventListener("click", () => answerEnding("call_prompt_stop"));
   // Stop needs no guard: the bar is there because the user pressed Start.
   stop.addEventListener("click", () => {
     if (pending || phase !== "recording" || !elapsed) return;

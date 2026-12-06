@@ -209,7 +209,7 @@ export const captureSettingsScreens: HarnessScreen[] = [
   ), { readyWhen: "[data-testid=switch-system-audio] ~ div [data-testid=switch-call-names]" }),
   // Offer to record when a call starts: the first row of Meetings, on (its default), beside the other switches.
   screen("app-call-prompt", () => (
-    <Settings variant="app" fake={{ ...LARGE_TURBO, callNames: {}, callPrompt: {} }} />
+    <Settings variant="app" fake={{ ...LARGE_TURBO, callNames: {}, callPrompt: { stopOnEnd: true } }} />
   ), { readyWhen: "[data-testid=switch-call-prompt][aria-checked=true]", scrollTo: "#cs-meet-h" }),
   screen("web", () => <Settings variant="microphone-only" />),
   screen(

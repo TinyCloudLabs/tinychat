@@ -1011,3 +1011,129 @@ fn the_status_file_keeps_the_last_transitions_with_their_reasons() {
     let history = folder.read()["history"].clone();
     assert_eq!(history.as_array().unwrap().len(), 20);
 }
+
+// "Stop when a call ends" through the watcher.
+
+#[test]
+fn stop_on_end_alone_runs_the_watcher_without_an_offer() {
+    let rig = Rig::new();
+    rig.watcher.set_stop_on_end(true);
+    assert!(rig.watcher.enabled(), "either setting runs the watcher");
+    assert!(!rig.watcher.offer_enabled());
+    rig.audio.zoom.store(true, Ordering::SeqCst);
+    rig.run(30);
+    assert!(
+        rig.app
+            .take()
+            .iter()
+            .all(|action| matches!(action, Action::Prepare)),
+        "no offer"
+    );
+    rig.app.recording.store(true, Ordering::SeqCst);
+    rig.app.live.store(true, Ordering::SeqCst);
+    rig.run(10);
+    assert_eq!(rig.watcher.stage(), Stage::Recording);
+    assert!(rig.app.take().is_empty(), "no bar without the offer");
+    // The call ends: "Call ended?", then the stop, 50 s after the call app went quiet.
+    rig.audio.zoom.store(false, Ordering::SeqCst);
+    rig.run(32);
+    assert_eq!(rig.watcher.stage(), Stage::Ending);
+    assert!(matches!(
+        rig.watcher.tile(),
+        call_prompt::tile::TileState {
+            phase: Phase::Ending,
+            remaining_ms: Some(_),
+            ..
+        }
+    ));
+    rig.run(20);
+    let actions = rig.app.take();
+    assert!(actions.contains(&Action::Show), "{actions:?}");
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|action| **action == Action::StopAfterCall)
+            .count(),
+        1,
+        "{actions:?}"
+    );
+    rig.watcher.set_stop_on_end(false);
+    assert!(!rig.watcher.enabled(), "both off: the watcher rests");
+}
+
+#[test]
+fn keep_recording_through_the_watcher_answers_with_the_bar() {
+    let rig = Rig::new();
+    rig.watcher.set_stop_on_end(true);
+    rig.recording();
+    rig.audio.zoom.store(false, Ordering::SeqCst);
+    rig.run(32);
+    assert_eq!(rig.watcher.stage(), Stage::Ending);
+    let ending = rig.app.take();
+    assert!(
+        ending
+            .iter()
+            .any(|action| matches!(action, Action::Ending(_))),
+        "{ending:?}"
+    );
+    rig.watcher.keep_recording();
+    let kept = rig.app.take();
+    assert!(
+        matches!(kept.as_slice(), [Action::Recording(_)]),
+        "{kept:?}"
+    );
+    // A second press, outside the countdown, still answers with a state.
+    rig.watcher.keep_recording();
+    assert!(matches!(rig.app.take().as_slice(), [Action::Recording(_)]));
+    rig.run(120);
+    assert!(!rig.app.take().contains(&Action::StopAfterCall));
+}
+
+#[test]
+fn stop_now_through_the_watcher_stops_once_and_is_noted_in_the_status_file() {
+    let rig = Rig::new();
+    let folder = StatusFolder::new(&rig);
+    rig.watcher.set_stop_on_end(true);
+    rig.recording();
+    rig.audio.zoom.store(false, Ordering::SeqCst);
+    rig.run(32);
+    rig.app.take();
+    rig.watcher.stop_recording();
+    let stop = rig.app.take();
+    assert!(stop.contains(&Action::StopAfterCall), "{stop:?}");
+    rig.watcher.stop_recording();
+    assert!(!rig.app.take().contains(&Action::StopAfterCall));
+    let status = folder.read();
+    assert_eq!(status["last_start"]["stopped_from_tile"], true);
+    let text = status.to_string();
+    assert!(!text.contains("rec-"), "no recording id in the status file");
+}
+
+#[test]
+fn call_ended_whose_page_never_asks_is_cancelled_and_never_stops_the_recording() {
+    let rig = Rig::without_page();
+    rig.watcher.set_stop_on_end(true);
+    rig.audio.zoom.store(true, Ordering::SeqCst);
+    rig.app.recording.store(true, Ordering::SeqCst);
+    rig.app.live.store(true, Ordering::SeqCst);
+    rig.run(20);
+    assert_eq!(rig.watcher.stage(), Stage::Recording);
+    rig.audio.zoom.store(false, Ordering::SeqCst);
+    rig.run(32);
+    assert_ne!(
+        rig.watcher.stage(),
+        Stage::Ending,
+        "cancelled after the page wait"
+    );
+    rig.run(60);
+    let actions = rig.app.take();
+    assert!(!actions.contains(&Action::StopAfterCall), "{actions:?}");
+    assert!(!actions.contains(&Action::Show), "{actions:?}");
+    assert!(rig
+        .app
+        .reports
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|report| report.error == Some("tile_page_missing")));
+}

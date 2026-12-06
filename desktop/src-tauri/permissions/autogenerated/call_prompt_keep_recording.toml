@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-call-prompt-keep-recording"
+description = "Enables the call_prompt_keep_recording command without any pre-configured scope."
+commands.allow = ["call_prompt_keep_recording"]
+
+[[permission]]
+identifier = "deny-call-prompt-keep-recording"
+description = "Denies the call_prompt_keep_recording command without any pre-configured scope."
+commands.deny = ["call_prompt_keep_recording"]
