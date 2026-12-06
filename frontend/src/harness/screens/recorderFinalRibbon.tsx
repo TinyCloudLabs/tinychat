@@ -11,6 +11,7 @@ import {
 import { PlatformContext } from "@/lib/platform";
 import { createFakeVoiceNotes } from "@/lib/voiceNotes/fakeVoiceNotes";
 import {
+  VOICE_NOTE_MAX_DURATION_MS,
   __setVoiceNotesForTests,
   type VoiceNotesPlugin,
 } from "@/lib/voiceNotes/nativeVoiceNotes";
@@ -60,6 +61,8 @@ function Minimized({ paused, mic, elapsedMs }: Setup) {
     audioMs: elapsedMs,
     elapsedMs,
     elapsedAt: Date.now(),
+    maxDurationMs: VOICE_NOTE_MAX_DURATION_MS,
+    autoStop: true,
     sheetOpen: false,
   });
   const log = useMemo(
