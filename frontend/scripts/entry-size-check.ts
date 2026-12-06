@@ -23,7 +23,22 @@ import path from "node:path";
 // 7,665,000: the one-time registry prompt (nudged flag, due and blocked state, modal check in the app shell) measures
 // 7,662,287 bytes at boot, 1,287 over the 7,661,000 before it. It runs at startup in the shell host the app mounts, so it
 // can't load later. The remaining 2,713 bytes are headroom; the lazy-loading work that wins them back is TC-4328.
-const ENTRY_CHUNK_BUDGET = 7_665_000;
+// Keeping unchanged Feed cards across syncs (snapshotSharing.ts) measured 7,662,598 bytes at boot before the paint-first
+// split (#1244), within this budget, so it needs no raise of its own.
+// 7,674,000: Feed resolved cards, Request edits and Approve several (TC-2205) measure 7,673,619 bytes at boot, 11,021
+// over the 7,662,598 before them. The resolution, edit and risk rules (cardLifecycle.ts) and the edit box sit in the Feed
+// modules the app starts with; Approve several itself loads on demand. The remaining 381 bytes are headroom.
+// 7,678,000: the Decide view with its review fixes (the Decide count read out, the heading that wraps at 320 px) measures
+// 7,677,502 bytes at boot, 3,883 over the 7,673,619 before it. The Decide rank and its words sit in the Feed modules the
+// app starts with. The remaining 498 bytes are headroom.
+// 7,680,000: Feed draft first (TC-2205) measures 7,679,396 bytes at boot, 1,894 over the 7,677,502 before it. The draft
+// rules (draftOf in cardLifecycle.ts) and the draft-first layout sit in the Feed modules the app starts with; the draft's
+// reader (DraftBlock) loads on demand. The remaining 604 bytes are headroom.
+// 7,686,000: Feed rules and reason chips (TC-2205) measure 7,685,497 bytes at boot, 6,101 over the 7,679,396 before
+// them. Only the Feed's hooks for them are at boot (reading the owner's rules, the Rules button, the chips' place, the
+// auto-approval mark); the safety floor, the rule records, the suggestion and the Rules list (feedRules, ruleSuggest,
+// RulesPanel) load on demand. The remaining 503 bytes are headroom.
+const ENTRY_CHUNK_BUDGET = 7_686_000;
 
 const dist = path.resolve(process.argv[2] ?? path.join(import.meta.dir, "../dist"));
 const html = readFileSync(path.join(dist, "index.html"), "utf8");

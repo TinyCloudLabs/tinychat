@@ -1,6 +1,7 @@
 // Background-safe KV delegation renewal: narrow an existing threads grant without opening owner approval.
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
-import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE, SessionStore } from "@tinyboilerplate/client";
+import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { getAppSessionStore } from "../lib/androidSessionStore";
 import { serializePortableDelegation, toPortableDelegation } from "../lib/agentDelegation";
 import { BOT_GRANT_MAX_LIFETIME_MS, sessionAuthorityEnd } from "./botGrantLifetime";
 
@@ -25,7 +26,7 @@ function grantLifetime(siwe: string, bearer: string | null): number {
 }
 
 const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
-const currentSession = () => new SessionStore("xyz.tinycloud.tinychat:session");
+const currentSession = () => getAppSessionStore();
 let active: { owner: string; token: string; untilByBot: Map<string, number>; mainPending?: Promise<void> } | undefined;
 
 function grantCache(owner: string, token: string) {

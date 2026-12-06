@@ -172,6 +172,7 @@ async function bootIndex(patch: Record<string, string | undefined> = {}, options
         return { start() { options.erase?.calls.push("start"); }, stop() { options.erase?.calls.push("stop"); } };
       },
     },
+    "./services/account-deletion-feed-wiring.js": { createAccountDeletionFeedReader: () => null },
     "./routes/account-erase.js": { createAccountEraseRouter: () => {
       options.erase?.calls.push("router");
       const mounted = express.Router();
