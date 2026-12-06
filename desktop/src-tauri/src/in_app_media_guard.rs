@@ -90,9 +90,38 @@ pub async fn install<R: Runtime>(webview: &Webview<R>) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Retain accounting for the three pointers `with_webview` hands over on macOS.
+///
+/// tauri-runtime-wry 2.11.4 (`lib.rs`, `WebviewMessage::WithWebview`, macOS arm) builds its `Webview` with
+/// `Retained::into_raw` on `WebViewExtMacOS::webview()`, `manager()` and `ns_window()`. In wry 0.55.1 (`lib.rs`,
+/// `impl WebViewExtMacOS for WebView`) the first two are `Retained::clone` of the fields (+1 each) and
+/// `ns_window()` is `webview.window().unwrap()` (a retained `NSWindow`, +1). `into_raw` forgets the `Retained`, so
+/// each pointer owns one reference that nothing releases: tauri's `Webview` and tauri's `PlatformWebview` have no
+/// `Drop`. Left alone, those references keep the WKWebView, its page and its window alive after wry's `Drop` for
+/// `InnerWebView` (wkwebview/mod.rs) has removed the view from its superview.
+///
+/// This function takes ownership of exactly those three references and releases each once, when it returns:
+/// `inner()` (WKWebView), `controller()` (WKUserContentController) and `ns_window()` (NSWindow). The guard keeps
+/// no reference of its own: it stores only the WKWebView's address (`register_child`) and compares it, never
+/// messages it, so the address stays valid for the child's lifetime and `forget_child` runs after the close.
 #[cfg(target_os = "macos")]
 fn install_on_platform(platform: PlatformWebview) -> Result<(), String> {
-    macos::install(platform.inner())
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+
+    // SAFETY: each pointer carries the +1 reference described above and is converted exactly once here;
+    // `from_raw` returns None for null and then there is nothing to release.
+    let (webview, _controller, _ns_window) = unsafe {
+        (
+            Retained::from_raw(platform.inner().cast::<AnyObject>()),
+            Retained::from_raw(platform.controller().cast::<AnyObject>()),
+            Retained::from_raw(platform.ns_window().cast::<AnyObject>()),
+        )
+    };
+    match webview.as_ref() {
+        Some(webview) => macos::install(Retained::as_ptr(webview).cast_mut().cast()),
+        None => Err("The child WebView has no native handle.".to_owned()),
+    }
 }
 
 #[cfg(target_os = "linux")]
