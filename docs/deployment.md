@@ -639,13 +639,31 @@ nothing below may be reported as done on its behalf.
 - **Home manifest (TC-2043):** deploy the backend that serves revision 3's
   manifest before the frontend revision gate. Existing web sessions re-sign
   once per device after the served bundle is available; native (mobile)
-  sessions keep their previous grant until their next explicit sign-in. The broad `applications`
-  KV grant covers app folders; SQL covers Home's six databases. The Health Log
+  sessions keep their previous grant until their next explicit sign-in. The `applications`
+  KV grant is narrowed (next bullet); SQL covers Home's six databases. The Health Log
   and Recipes databases are no longer requested at sign-in: Home never opens
   them, and Share signs in on its own. Sessions made before that change still
   carry them. Notes has no runnable beta bundle.
   Adding a catalog database requires a manifest bump and another one-time
   sign-in. The `secrets` grants and backend delegation policy are unchanged.
+- **Home manifest, narrowed KV:** the broad `applications` KV root
+  entry is gone, with no revision bump. The manifest and the served bundle
+  carry One's own folders and the voice-note job folder
+  (`exo/voiceNotes/hostedJobs/`: get, put, del, list), and no other app's
+  folder. Order: first the OpenKey Home native ceiling must list the
+  voice-note job path, because the phone request carries every applications
+  KV entry of the manifest and OpenKey refuses a path outside the ceiling
+  (the `native-ceiling` check stays red until it does). Then the backend,
+  which serves the manifest and keeps accepting the old root in its native
+  sign-in check, so sessions signed on the earlier grant keep verifying. Then
+  the web app and the phone app. No device is asked to sign in a second time:
+  a session keeps the grant it was signed with until its next fresh sign-in
+  (renewal does not change it), and a new sign-in asks for the narrow grant.
+  The Ledger tile is listed only when Home can read the Ledger's listing key
+  (`xyz.tinycloud.rocinante/board/release-relay.json`), so it is hidden for new
+  sign-ins; the app opens by its URL and asks for its own read then. Drive's
+  all-apps KV read is no longer in the sign-in grant either: on the web it
+  asks when first needed (step-up), and Drive is not in the phone app.
 - **SIWE audience (TC-1201):** `/api/auth/verify` checks the signed domain
   and URI before consuming the nonce. The web SDK signs the page host,
   including any port, and a canonical `did:key` session verification-method
