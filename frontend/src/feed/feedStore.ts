@@ -7,6 +7,7 @@ import {
   listFeedCards,
   listFeedCardHistory,
   listFeedResponses,
+  readFeedResponsePayload,
   type FeedCardIdentity,
   type FeedCard,
   type FeedReadDatabase,
@@ -38,6 +39,9 @@ import { observeFeedFailures, recordAnswerFailure } from "./feedFailures";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { ownerActionMessage, type OwnerAction } from "./ownerActions";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
+import { editRefusal } from "./cardLifecycle";
+import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
+import type { FeedRuleRecord } from "./feedRules";
 
 function sameIdentity(a: FeedCardIdentity, b: FeedCardIdentity) { return a.cardId === b.cardId && a.revision === b.revision && a.issuanceId === b.issuanceId; }
 
@@ -411,6 +415,9 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       // The response table's primary key gives this issuance one slot across tabs and devices.
       response = { ...response, responseId: `setup-${entry.state.card.cardId}` };
     }
+    // Edited words on an editable choice keep to its limit here too, not only in the text box.
+    const refusal = editRefusal(entry.state.card, response);
+    if (refusal) throw new RefusedWrite(refusal);
     let approval = false;
     if (payload?.type.startsWith("sitrep.")) {
       const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
@@ -868,8 +875,36 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       return outcomes;
     },
     dismissUnsentAnswer(sourceId, cardId) { clearUnsentAnswer(space, sourceId, cardId); },
+    /**
+     * The owner's rules, read from each agent's response database (owner-written, agent-readable): every feed.rule
+     * message, with its private payload. A malformed record is left out (it never becomes a rule); a read that fails
+     * fails the list, so a revocation is never silently missing.
+     */
+    async listRules() {
+      assertAccount();
+      const { parseRule } = await import("./feedRules");
+      const records: FeedRuleRecord[] = [];
+      for (const source of sources) {
+        const responses = db(source.responses.database);
+        for (const response of await allResponses(responses)) {
+          if (response.kind !== "message" || response.payloadType !== RULE_MESSAGE_TYPE || response.payloadVersion !== 1) continue;
+          // An unreadable record fails the whole read (retried on the next refresh): a revocation is never skipped.
+          const read = unwrap(await readFeedResponsePayload(responses, response));
+          const rule = read?.type === RULE_MESSAGE_TYPE ? parseRule(read.data, response) : undefined;
+          if (rule) records.push({ sourceId: source.sourceId, agent: source.label, rule, response: { responseId: response.responseId, cardId: response.cardId, revision: response.revision, issuanceId: response.issuanceId, createdAt: response.createdAt } });
+        }
+      }
+      return records;
+    },
     async sendMessage(entry, message, payload) {
       assertEntryScope(entry, message);
+      // Rules and reasons (feedRules.ts, loaded here on demand): checked against the safety floor and the exact card
+      // before any write.
+      if (payload && (payload.type.startsWith(RULE_MESSAGE_TYPE) || payload.type === REASON_MESSAGE_TYPE)) {
+        const { ownerTeachRefusal } = await import("./feedRules");
+        const teach = ownerTeachRefusal(entry.state.card, message, payload);
+        if (teach) throw new RefusedWrite(`Not saved: ${teach}`);
+      }
       if (payload?.type.startsWith("sitrep.")) {
         const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
         if (!typed || payload.version !== 1) throw new Error("Unsupported typed card message");

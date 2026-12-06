@@ -20,3 +20,7 @@ export const HISTORY = "History";
 /** The record's own steps on an update's rail. */
 export const WENT_LIVE = "Went live";
 export const POSTED_TO_BOARD = "Posted to the board";
+
+/** Approve several, at the right of the Needs you heading (BatchApprove.tsx loads when it is tapped). */
+export const APPROVE_SEVERAL = "Approve several";
+export const approveSeveralLabel = (count: number) => `Approve several: ${count} low-risk ${count === 1 ? "card" : "cards"} can be approved together`;
