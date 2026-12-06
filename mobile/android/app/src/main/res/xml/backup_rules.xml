@@ -2,4 +2,9 @@
 <full-backup-content>
     <!-- The OpenKey session is encrypted with a device-bound Keystore key. -->
     <exclude domain="sharedpref" path="openkey_secure_store.xml" />
+    <!-- WebView storage (IndexedDB caches, localStorage) stays device-local (TC-4554). -->
+    <exclude domain="root" path="app_webview/" />
+    <!-- Raw voice-note recordings and on-device STT models stay device-local (TC-4554). -->
+    <exclude domain="file" path="voice-notes/" />
+    <exclude domain="file" path="models/" />
 </full-backup-content>

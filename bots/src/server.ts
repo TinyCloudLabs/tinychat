@@ -3,7 +3,7 @@
 
 import type { ActivityRecord, HistoryGrantUpdate, StagedHistory } from "./history";
 import type { BotAdmission } from "./bot-admission";
-import { type AppSource, type AsksSettings, type BotMessenger, type ErrorCode, ERROR_MESSAGES, type ListedMessage, MAX_TEXT, type TurnSink, type WebSettings } from "./bot";
+import { type AppSource, type AsksSettings, type BotMessenger, type EraseSkip, type ErrorCode, ERROR_MESSAGES, type ListedMessage, MAX_TEXT, type TurnSink, type WebSettings } from "./bot";
 import { type OwnerDate, ownerDateFrom } from "./owner-date";
 import { INVALID_HOSTS, parseWebPolicy, type WebPolicy } from "./web-policy";
 import { type AnswerInput, type AnswerResult, type AskReply, type AskRequest, parseAnswerInput } from "./asks";
@@ -17,6 +17,10 @@ import { authorizedOwner, botNameFrom, isBotKey, MAIN_KEY, ownerAllowed } from "
 import type { DeleteSkip } from "./retention";
 import type { HostToolReply } from "./rpc";
 import { type Environment, NonceGuard, SIGNED_SCHEME, verifyCall } from "./signed-call";
+import type { SupervisorTelemetry } from "./telemetry";
+
+export const INTERNAL_TELEMETRY_PATH = "/v1/internal/telemetry";
+export const INTERNAL_SYSTEM_OWNER = "did:pkh:eip155:1:0x0000000000000000000000000000000000000000";
 
 /** `/v1/bots/<key>` and what follows it. The key is checked before anything is built from it. */
 const BOT_PATH = /^\/v1\/bots\/([^/]+)(\/.*)?$/;
@@ -97,18 +101,28 @@ export interface AppOptions {
     deleteBot?(ownerDid: string, key: string): Promise<DeleteSkip | undefined>;
     /** The owner's "Start a new chat" for Main (BotManager.newChat). Without it the service has none (404). */
     newChat?(ownerDid: string): Promise<DeleteSkip | "busy" | undefined>;
+    /**
+     * Account erase for Main and the siblings named by `keys` (BotManager.eraseOwner). Without it, or without the
+     * manifest's siblingKeys and erase, the service has no erase route (404).
+     */
+    eraseOwner?(ownerDid: string, keys: readonly string[]): Promise<EraseSkip | undefined>;
   };
   /** Which siblings the backend has announced. Without it the service has only Main, always active. */
   manifest?: {
     stateOf(ownerDid: string, key: string): BotState | undefined;
     announce(ownerDid: string, key: string, state: AnnouncedState, seq: number): BotState;
     markRemoved(ownerDid: string, key: string): void;
+    /** Every sibling key the owner's file names, and removing that file (account erase). */
+    siblingKeys?(ownerDid: string): string[];
+    erase?(ownerDid: string): void;
   };
+  /** Aggregate supervisor telemetry for `GET /v1/internal/telemetry`. Absent: route returns 404. */
+  telemetry?: (serverStats: { sseSlowReaderDrops: number; invalidErrors: number }) => Promise<SupervisorTelemetry> | SupervisorTelemetry;
 }
 
 const encoder = new TextEncoder();
 /** Bytes an SSE stream may queue for a caller that is not reading; past it the stream is dropped, not buffered. */
-const MAX_QUEUED_BYTES = 1024 * 1024;
+export const MAX_QUEUED_BYTES = 1024 * 1024;
 // Keeps one tool reply well below the RPC frame limit even when JSON escapes its characters.
 const MAX_BOT_REPLY_BYTES = 32 * 1024;
 const UNAVAILABLE_REPLY = { text: MESSAGING_STRINGS.unavailable, isError: true } as const;
@@ -164,7 +178,7 @@ function turnMessenger(options: AppOptions, owner: string, sourceKey: string, va
   };
 }
 
-function eventStream(run: (sink: TurnSink) => Promise<void>): Response {
+function eventStream(run: (sink: TurnSink) => Promise<void>, onSlowReaderDrop?: () => void): Response {
   let open = true;
   const stream = new ReadableStream<Uint8Array>(
     {
@@ -176,6 +190,7 @@ function eventStream(run: (sink: TurnSink) => Promise<void>): Response {
             // desiredSize goes negative by the bytes waiting beyond the high-water mark.
             if ((controller.desiredSize ?? 0) < -MAX_QUEUED_BYTES) {
               open = false;
+              onSlowReaderDrop?.();
               controller.error(new Error("caller is not reading"));
             }
           } catch {
@@ -244,24 +259,81 @@ async function remove(options: AppOptions, owner: string, key: string): Promise<
   return Response.json({ outcome: waiting ? "waiting" : "failed", cause });
 }
 
+/** Causes after which an erase is worth asking for again soon; any other cause needs someone to look. */
+const ERASE_PENDING: readonly string[] = ["closing", "in_use", "gateway_cleanup_pending", "teardown_failed", "gateway_erase_failed"];
+const ERASE_PATH = `/v1/bots/${MAIN_KEY}/erase`;
+
+/**
+ * `POST /v1/bots/main/erase` (TC-4416): account erase, for the backend's erase of an address. The owner is the one the
+ * call is signed for and nothing else; the body is empty. Everything this service holds for the owner goes (see
+ * BotManager.eraseOwner and the gateway's erase), the owner's file last, so that asking again after a failure finds
+ * the same bots. Answers `{ outcome: "gone" }` (also for an owner that is already erased), `{ outcome: "pending", cause }`
+ * (409) or `{ outcome: "failed", cause }`. A cause is a fixed word; nothing the owner wrote is in an answer or a log.
+ */
+async function erase(options: AppOptions, req: Request, url: URL, owner: string): Promise<Response> {
+  const { manifest } = options;
+  if (!options.bots.eraseOwner || (manifest && !(manifest.siblingKeys && manifest.erase))) return new Response(null, { status: 404 });
+  if (url.search !== "" || (await req.arrayBuffer()).byteLength > 0) return Response.json({ outcome: "failed", cause: "invalid" }, { status: 400 });
+  let cause: string | undefined;
+  try {
+    cause = await options.bots.eraseOwner(owner, manifest?.siblingKeys?.(owner) ?? []);
+    if (cause === undefined) manifest?.erase?.(owner);
+  } catch {
+    cause = "error";
+  }
+  if (cause === undefined) {
+    console.log(JSON.stringify({ bots: "owner_erased" }));
+    return Response.json({ outcome: "gone" });
+  }
+  console.log(JSON.stringify({ bots: "owner_erase_skipped", cause }));
+  return Response.json({ outcome: ERASE_PENDING.includes(cause) ? "pending" : "failed", cause }, { status: ERASE_PENDING.includes(cause) ? 409 : 503 });
+}
+
 export function createApp(options: AppOptions): (req: Request) => Promise<Response> {
   const environment = options.environment ?? "private";
   const acceptLegacy = options.acceptLegacyOwnerHeader ?? legacyOwnerHeaderAccepted(process.env);
   const nonces = new NonceGuard();
+  let sseSlowReaderDrops = 0;
+  let invalidErrors = 0;
+  const onSlowReaderDrop = () => { sseSlowReaderDrops++; };
   return async incoming => {
     const url = new URL(incoming.url);
     const path = url.pathname;
     if (incoming.method === "GET" && path === "/healthz") return new Response("ok");
+    if (path === INTERNAL_TELEMETRY_PATH) {
+      if (!options.telemetry) return new Response(null, { status: 404 });
+      if (incoming.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
+      const authorization = incoming.headers.get("authorization");
+      if (!authorization?.startsWith(SIGNED_SCHEME)) return new Response(null, { status: 401 });
+      const body = new Uint8Array(await incoming.arrayBuffer().catch(() => new ArrayBuffer(0)));
+      if (body.byteLength > 0) return new Response(null, { status: 401 });
+      const claims = verifyCall(
+        authorization,
+        { method: "GET", path: path + url.search, body },
+        { secret: options.secret, direction: "to-service", environment, nonces },
+      );
+      if (!claims || claims.bot !== MAIN_KEY || claims.owner !== INTERNAL_SYSTEM_OWNER) {
+        return new Response(null, { status: 401 });
+      }
+      try {
+        const payload = await options.telemetry({ sseSlowReaderDrops, invalidErrors });
+        return Response.json(payload, { headers: { "cache-control": "no-store" } });
+      } catch {
+        return new Response(null, { status: 503, headers: { "cache-control": "no-store" } });
+      }
+    }
     const match = BOT_PATH.exec(path);
     const authorization = incoming.headers.get("authorization");
     let owner: string | null = null;
     let req = incoming;
     const signed = authorization?.startsWith(SIGNED_SCHEME) === true;
+    // Erase is for an address that may already be off the list of accounts, so it does not check that list.
+    const eraseCall = incoming.method === "POST" && path === ERASE_PATH;
     if (signed) {
       // The body is read once to check its hash, then passed on.
       const body = new Uint8Array(await incoming.arrayBuffer().catch(() => new ArrayBuffer(0)));
       const claims = verifyCall(authorization, { method: incoming.method, path: path + url.search, body }, { secret: options.secret, direction: "to-service", environment, nonces });
-      if (claims && claims.bot === match?.[1] && ownerAllowed(claims.owner, options.accounts)) {
+      if (claims && claims.bot === match?.[1] && (eraseCall || ownerAllowed(claims.owner, options.accounts))) {
         owner = claims.owner;
         req = new Request(incoming.url, { method: incoming.method, headers: incoming.headers, body: body.byteLength > 0 ? body : undefined });
       }
@@ -271,6 +343,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     if (!owner) return new Response(null, { status: 401 });
     if (!match || !isBotKey(match[1]!)) return new Response(null, { status: 404 });
     const key = match[1]!;
+    if (eraseCall) return signed ? await erase(options, req, url, owner) : new Response(null, { status: 401 });
     const rest = match[2] ?? "";
     if (rest === "") {
       if (!options.manifest) return new Response(null, { status: 404 });
@@ -432,7 +505,10 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
         // The owner's decision reaches Main as a message this service composes from what it stored. Any text or `from`
         // the caller sent is not read; a request that is not decided, not Main's or already delivered sends nothing.
         const requestId = isRecord(body.appReply) ? body.appReply.requestId : undefined;
-        if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) return eventStream(async sink => sink.error("invalid"));
+        if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
+          invalidErrors++;
+          return eventStream(async sink => sink.error("invalid"), onSlowReaderDrop);
+        }
         let reply: AskReply | ActionReply | undefined;
         try { reply = bot.appReply?.(requestId); } catch { return new Response(null, { status: 503 }); }
         if (reply === undefined) return Response.json({ error: "no_reply" }, { status: 409 });
@@ -441,19 +517,20 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
         return eventStream(sink => bot.send(replyText, {
           ...sink,
           done: (messageId, offers) => { try { bot.appReplyDelivered?.(requestId); } finally { sink.done(messageId, offers); } },
-        }, owner, messenger, { app: decision, ...(secret ? { secret } : {}) }));
+        }, owner, messenger, { app: decision, ...(secret ? { secret } : {}) }), onSlowReaderDrop);
       }
       if (isRecord(body) && body.continuation === true && key === MAIN_KEY) {
         const continuationText = "The owner allowed the access you asked for. Continue answering their previous request.";
-        return eventStream(sink => bot.send(continuationText, sink, owner, messenger, { app: "access_granted" }));
+        return eventStream(sink => bot.send(continuationText, sink, owner, messenger, { app: "access_granted" }), onSlowReaderDrop);
       }
       const text = isRecord(body) ? body.text : undefined;
       if (typeof text !== "string" || text.length < 1 || text.length > MAX_TEXT) {
-        return eventStream(async sink => sink.error("invalid"));
+        invalidErrors++;
+        return eventStream(async sink => sink.error("invalid"), onSlowReaderDrop);
       }
       // A malformed date or time zone is dropped; the turn runs without it.
       const date = ownerDateFrom(isRecord(body) ? body.clientContext : undefined);
-      return eventStream(sink => bot.send(text, sink, owner, messenger, "owner", date));
+      return eventStream(sink => bot.send(text, sink, owner, messenger, "owner", date), onSlowReaderDrop);
     }
     if (req.method === "GET") {
       try {

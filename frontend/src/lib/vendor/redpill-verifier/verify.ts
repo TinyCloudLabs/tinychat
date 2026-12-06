@@ -16,6 +16,7 @@ import { verifyTinfoil, type TinfoilResult } from './verifiers/tinfoil.js'
 import { verifyChutes, type ChutesResult, type ChutesEvidence } from './verifiers/chutes.js'
 import { verifyWithIta, type ItaResult } from './verifiers/intel-ita.js'
 import { randomNonce, selectAttestation, sha256 } from './utils.js'
+import { getAppSessionStore } from '@/lib/androidSessionStore'
 import type {
   AttestationReport,
   AttestationResult,
@@ -35,20 +36,12 @@ import type {
 const BACKEND_ORIGIN =
   import.meta.env.VITE_BACKEND_URL ||
   `${globalThis.location?.protocol ?? 'http:'}//localhost:3014`
-const SESSION_STORAGE_KEY = 'xyz.tinycloud.tinychat:session'
 const DEFAULT_REQUEST_HEADER_NAME = 'X-Requested-With'
 const DEFAULT_REQUEST_HEADER_VALUE = 'XMLHttpRequest'
 
 function tinychatSessionToken(): string | null {
-  try {
-    const raw = globalThis.localStorage?.getItem(SESSION_STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as { token?: unknown; expiresAt?: unknown }
-    if (typeof parsed.expiresAt === 'number' && Date.now() >= parsed.expiresAt - 30_000) return null
-    return typeof parsed.token === 'string' ? parsed.token : null
-  } catch {
-    return null
-  }
+  const store = getAppSessionStore()
+  return store.isExpired() ? null : store.getToken()
 }
 
 function tinychatBackendHeaders(includeCsrf: boolean): Record<string, string> {

@@ -209,6 +209,18 @@ export async function verifySession(
   token: string,
   privateKey: string,
 ): Promise<{ address: string; renewal?: SessionRenewal }> {
+  const { issuedAt: _issuedAt, ...session } = await verifySessionClaims(token, privateKey);
+  return session;
+}
+
+/**
+ * `verifySession` plus `issuedAt`: the token's `iat` in Unix seconds, left out when the claim is missing or not a
+ * number. A caller that refuses sessions issued before a moment (an erased address) reads it here.
+ */
+export async function verifySessionClaims(
+  token: string,
+  privateKey: string,
+): Promise<{ address: string; renewal?: SessionRenewal; issuedAt?: number }> {
   const secret = new TextEncoder().encode(privateKey);
 
   const { payload } = await jwtVerify(token, secret, {
@@ -219,13 +231,14 @@ export async function verifySession(
     throw new Error("Session token missing 'sub' claim");
   }
 
+  const issuedAt = typeof payload.iat === "number" && Number.isFinite(payload.iat) ? { issuedAt: payload.iat } : {};
   const claim = payload.renewal;
   if (
     typeof claim === "object" && claim !== null && "sessionDid" in claim && "end" in claim &&
     typeof claim.sessionDid === "string" && claim.sessionDid.startsWith("did:key:") && !claim.sessionDid.includes("#") &&
     typeof claim.end === "number" && Number.isSafeInteger(claim.end)
   ) {
-    return { address: payload.sub, renewal: { sessionDid: claim.sessionDid, end: claim.end } };
+    return { address: payload.sub, renewal: { sessionDid: claim.sessionDid, end: claim.end }, ...issuedAt };
   }
-  return { address: payload.sub };
+  return { address: payload.sub, ...issuedAt };
 }

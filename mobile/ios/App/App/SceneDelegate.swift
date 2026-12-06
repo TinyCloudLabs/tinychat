@@ -9,9 +9,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
         if let shortcut = connectionOptions.shortcutItem { AppLifecycleHooks.performShortcut(shortcut) }
 
+        // This is the scene’s only window. Exo’s bridge registers the app-local plugins.
         window = UIWindow(windowScene: windowScene)
-        // Not the template's CAPBridgeViewController(): this window replaces the one built from
-        // Main.storyboard, so the root must be Exo's subclass or the app-local plugins never register.
         window?.rootViewController = ExoBridgeViewController()
         window?.makeKeyAndVisible()
 

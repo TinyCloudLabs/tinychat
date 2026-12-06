@@ -524,6 +524,7 @@ describe("per-session keying", () => {
 
   it("pins the per-session ceilings", () => {
     expect(SESSION_LIMITS).toEqual({
+      accountErase: 6,
       global: 600,
       verification: 600,
       connectorCompanion: 600,
