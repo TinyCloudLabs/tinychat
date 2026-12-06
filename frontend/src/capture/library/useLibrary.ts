@@ -27,7 +27,7 @@
 // stand-in is kept in the same render that drops the note, never an effect
 // later; it is dropped at once when the phone's notes become unknown or the
 // space changes, and for a note that was discarded rather than uploaded.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FIREFLIES_SERVER_IMPORT_TAG } from "@tinyboilerplate/core";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
@@ -55,13 +55,13 @@ import { scheduledSpace } from "@/lib/spaceQueue";
 import { loadNote } from "@/lib/voiceNotes/recordingNotes";
 import { wasDiscarded, type PendingNote } from "@/lib/voiceNotes/recorderSaves";
 import { nativeVoiceNotesAvailable, VoiceNotes } from "@/lib/voiceNotes/nativeVoiceNotes";
-import { captureEngineKind } from "@/lib/voiceNotes/captureEngine";
+import { captureEngineAvailable, captureEngineKind, subscribeCaptureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import { loadVoiceNoteAudioBlob, voiceNoteAudioKvKey, VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 import { cachedSpaceAudio, cachedSpaceAudioOffline, hasVerifiedSpaceCopy, isMissingLocalAudio, isVerifiedSpaceReceipt, latestSpaceAudioIdentity, localPlaybackUrl,
   observeSpaceAudioIdentity } from "@/lib/voiceNotes/audioPlaybackCache";
 import { readTranscriptPreviews, TranscriptPreviewsAbortedError, voiceNoteTranscriptLocator, type TranscriptProvenance } from "@/lib/voiceNotes/voiceNoteCommits";
 import { TRANSCRIPT_HASH_KEY } from "@/lib/speakerNaming/nameSuggestions";
-import { accountCacheKey, readLocal, writeLocal } from "@/lib/localFirst/localCache";
+import { accountCacheKey, readLocalProjection, writeLocalProjection } from "@/lib/localFirst/localCache";
 import { captureEvents } from "../captureEvents";
 import type { LibraryFilter } from "./libraryKinds";
 import type { LibraryStatus } from "./LibraryListView";
@@ -69,8 +69,13 @@ import type { LibraryItem } from "./LibraryRow";
 import type { AudioLoad, NoteAudio } from "./NoteDetailView";
 import { noteSnippet, recordingIdOfOnPhoneId, withOnPhone } from "./onPhone";
 
-/** This device keeps recordings in files of its own: a phone's plugin, or the Mac app's desktop engine. */
-const deviceRecordingsAvailable = (): boolean => nativeVoiceNotesAvailable() || captureEngineKind() === "tauri";
+/**
+ * This device keeps recordings in files of its own: a phone's plugin, or the Mac app's desktop engine once
+ * it has installed. The Library paints before that install finishes (CaptureEngineGate), and until then the
+ * plugin binding is not the desktop engine, so its files are not read yet.
+ */
+export const deviceRecordingsAvailable = (): boolean =>
+  nativeVoiceNotesAvailable() || (captureEngineAvailable() && captureEngineKind() === "tauri");
 
 export interface SelectedTranscript {
   transcript: TranscriptRead;
@@ -110,6 +115,21 @@ export interface Library {
   note: { item: LibraryItem | null; reads: NoteReads; audio: NoteAudio | null };
   /** Reads again what failed: the list, and the open note's reads. */
   retry: () => void;
+}
+
+/**
+ * The device's copy arriving over the list on screen. While the first read is out it shows as the list.
+ * When that read already failed with nothing on screen (offline, a slow device read losing the race), the
+ * copy still shows under the failure, so Try again stays offered and the page is never left empty.
+ * Anything the network answered, or rows already shown, are kept.
+ */
+export function localCopyOver<L extends { scope: string; status: "loading" | "ready" | "failed"; items: LibraryItem[]; previews: ReadonlyMap<string, string> }>(
+  current: L, scope: string, items: LibraryItem[], previews: ReadonlyMap<string, string>,
+): L {
+  if (current.scope !== scope) return current;
+  if (current.status === "loading") return { ...current, status: "ready", items, previews };
+  if (current.status === "failed" && current.items.length === 0 && items.length > 0) return { ...current, items, previews };
+  return current;
 }
 
 /** Capture away for longer than this re-reads the list when it comes back (plan §4.11). */
@@ -181,7 +201,8 @@ function handoffAfter(previous: Handoff, space: unknown, notes: readonly Pending
 /** What the device keeps of the Library list between opens. */
 interface LocalLibrary {
   items: LibraryItem[];
-  previews: ReadonlyMap<string, string>;
+  /** Older IndexedDB entries stored a Map directly. Native projections use JSON pairs. */
+  previews: ReadonlyMap<string, string> | [string, string][];
 }
 
 const settled = (read: { status: string } | undefined) => read !== undefined && read.status !== "failed";
@@ -383,23 +404,19 @@ export function useLibrary(
     if (!localKey) return;
     const startedScope = accountScope;
     let alive = true;
-    void readLocal<LocalLibrary>(localKey).then((local) => {
+    void readLocalProjection<LocalLibrary>(tcw, "library", localKey).then((local) => {
       if (!alive || !local || loadedFromNetwork.current || activeScopeRef.current.scope !== startedScope) return;
       const safeItems = withoutServerImported(local.value.items);
-      setList((current) =>
-        current.scope === startedScope && current.status === "loading"
-          ? { scope: startedScope, status: "ready", items: safeItems, previews: local.value.previews }
-          : current,
-      );
+      setList((current) => localCopyOver(current, startedScope, safeItems, new Map(local.value.previews)));
     });
     return () => { alive = false; };
-  }, [accountScope, localKey]);
+  }, [accountScope, localKey, tcw]);
   // Every list the network answered becomes the device's copy for the next open (excluding server-imported rows).
   useEffect(() => {
     if (localKey && loadedFromNetwork.current && currentList.scope === accountScope && currentList.status === "ready") {
-      void writeLocal<LocalLibrary>(localKey, { items: withoutServerImported(currentList.items), previews: currentList.previews });
+      void writeLocalProjection<LocalLibrary>(tcw, "library", localKey, { items: withoutServerImported(currentList.items), previews: [...currentList.previews] });
     }
-  }, [accountScope, currentList, localKey]);
+  }, [accountScope, currentList, localKey, tcw]);
 
   // The first mount (Capture's first visit).
   useEffect(() => {
@@ -515,6 +532,8 @@ export function useLibrary(
 
   // The open voice note, by recording: a stand-in and its row are one note.
   const openRecordingId = item?.source === VOICE_NOTE_SOURCE ? item.sourceId : null;
+  // The desktop engine finishing its install reads this device's files again.
+  const engineReady = useSyncExternalStore(subscribeCaptureCapabilities, captureEngineAvailable, captureEngineAvailable);
   useEffect(() => {
     if (!options.visible) return;
     if (!deviceRecordingsAvailable()) {
@@ -539,7 +558,7 @@ export function useLibrary(
       setPhoneOnlyAudio(new Map());
     });
     return () => { live = false; };
-  }, [options.visible, tcw.did, listingRevision, onPhoneNotes]);
+  }, [options.visible, tcw.did, listingRevision, onPhoneNotes, engineReady]);
   // The open note's own file on this device, probed by id: the pending list may not carry a saved note,
   // but a readable file there is the audio whatever the list says.
   const [deviceFileId, setDeviceFileId] = useState<string | null>(null);
@@ -556,7 +575,7 @@ export function useLibrary(
         if (!isMissingLocalAudio(caught)) console.error("[Audio] Could not check local audio", openRecordingId, caught);
       });
     return () => { live = false; };
-  }, [options.visible, openRecordingId, listingRevision, onPhoneNotes]);
+  }, [options.visible, openRecordingId, listingRevision, onPhoneNotes, engineReady]);
   const lastOpened = useRef<string | null>(null);
   useEffect(() => {
     // A note just closed may have had its moments edited: read them again.

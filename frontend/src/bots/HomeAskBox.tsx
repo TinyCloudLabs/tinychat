@@ -1,12 +1,12 @@
 // The ask box on Home, for accounts the backend has turned tiny bots on for, and only once Main's chat works: the
 // status says the account has bots, and a read of Main's messages comes back (Sam, 11-13: "hide this bar until chat
-// is working"). Until then, and for everyone else, Home shows no box at all. A failed read is tried again each minute.
+// is working"). The Feed can reserve the space while this check runs. A failed read is tried again each minute.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
@@ -90,8 +90,8 @@ function MainAskHandoff({ account }: { account: string }) {
 }
 
 /** `roster` reads the main bot's icon. Without it only the real client reads one, so a stand-in `api` makes no other call. */
-export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
-  const [working, setWorking] = useState(false);
+export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect, loading = null }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void; loading?: ReactNode }) {
+  const [working, setWorking] = useState<boolean | null>(null);
   const inRouter = useInRouterContext();
   const account = tcw?.did ?? null;
   const [savedView] = useSavedChatView(account);
@@ -100,16 +100,23 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
       try {
-        if (!(await api.getBotsStatus(controller.signal)).enabled) return;
+        if (!(await api.getBotsStatus(controller.signal)).enabled) {
+          if (!controller.signal.aborted) setWorking(false);
+          return;
+        }
         await api.listMainMessages(controller.signal);
         if (!controller.signal.aborted) setWorking(true);
       } catch {
-        if (!controller.signal.aborted) timer = setTimeout(() => void check(), RETRY_MS);
+        if (!controller.signal.aborted) {
+          setWorking(false);
+          timer = setTimeout(() => void check(), RETRY_MS);
+        }
       }
     };
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
+  if (working === null) return loading;
   if (!working) return null;
   if (inRouter && account !== null && savedView !== "classic") return <MainAskHandoff account={account} />;
   return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;

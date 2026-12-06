@@ -6,9 +6,8 @@ import { PATHS } from "../shell/routes";
 
 // What `/` shows on every platform (web, desktop, iOS and Android): TinyCloud
 // Home's first screen. It goes to Feed marked as a Home entry, and HomeEntryGate
-// (home/HomeEntryGate.tsx) moves it to Apps when the user chose Apps in
-// Settings; signed out, the sign-in surface renders in place and the entry is
-// decided once sign-in finishes.
+// uses the cached first-screen choice. Signed out, the sign-in surface renders
+// in place and Home decides the entry once sign-in finishes.
 //
 // `replace` keeps `/` out of history, so Android's back button minimises the
 // app from the first screen instead of bouncing through the redirect.

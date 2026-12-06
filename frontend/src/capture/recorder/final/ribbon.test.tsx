@@ -41,6 +41,7 @@ const LIVE: Partial<RecorderValue> = {
   startedAt: 0,
   audioMs: minutes(0, 6),
   elapsedMs: minutes(0, 6),
+  autoStop: true,
 };
 const PAUSED: Partial<RecorderValue> = {
   ...LIVE,
