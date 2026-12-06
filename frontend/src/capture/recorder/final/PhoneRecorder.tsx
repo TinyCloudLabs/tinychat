@@ -180,100 +180,52 @@ export function PhoneRecorder({
     setToast({ message, key, actions });
     return key;
   };
-  const sizeToastForDock = useCallback(() => {
-    const element = toastElement.current;
-    if (!element) return;
-    const dock = element.parentElement?.getBoundingClientRect();
-    if (!dock) return;
-
-    const toast = element.getBoundingClientRect();
-    const protectedElements = document.querySelectorAll<HTMLElement>(
-      ".pr-top, .pr-time-row, .pr-extra, .pr-notes, .pr-ring, .pr-stage button, .pr-mrow, .pr-scale",
-    );
-    const lastProtectedBottom = [...protectedElements].reduce((bottom, item) => {
-      if (
-        (item.matches(".pr-extra, .pr-notes") && !item.textContent?.trim()) ||
-        item.hidden
-      )
-        return bottom;
-      const bounds = item.getBoundingClientRect();
-      const overlapsHorizontally =
-        toast.left < bounds.right && toast.right > bounds.left;
-      return overlapsHorizontally && bounds.top < dock.top
-        ? Math.max(bottom, bounds.bottom)
-        : bottom;
-    }, 0);
-    // The toast is translated up 4 px from the dock. Keep 4 px below controls;
-    // landscape reserves another 4 px for flex content exceeding its max-height.
-    const shortPortrait = window.matchMedia(
-      "(orientation: portrait) and (max-width: 360px) and (max-height: 600px)",
-    ).matches;
-    const landscape = window.matchMedia(
-      "(orientation: landscape) and (max-height: 520px)",
-    ).matches;
-    const available = Math.max(
-      0,
-      dock.top - (shortPortrait ? 6 : landscape ? 12 : 8) - lastProtectedBottom,
-    );
-    const actions = element.querySelector<HTMLElement>(".pr-toast-actions");
-    const actionsHeight = actions?.getBoundingClientRect().height ?? 0;
-    const actionGap = actions ? 4 : 0;
-    const copyAvailable = Math.max(
-      0,
-      available - actionsHeight - actionGap,
-    );
-    const message = element.querySelector<HTMLElement>(".pr-toast-message");
-    const lineHeight = message
-      ? Number.parseFloat(getComputedStyle(message).lineHeight)
-      : Number.parseFloat(getComputedStyle(element).fontSize) * 1.2;
-    const copy = element.querySelector<HTMLElement>(".pr-toast-copy");
-    const copyStyle = copy ? getComputedStyle(copy) : null;
-    const copyPadding = copyStyle
-      ? Number.parseFloat(copyStyle.paddingTop) +
-        Number.parseFloat(copyStyle.paddingBottom)
-      : 0;
-    // Fallback glyph boxes can extend a fraction past their nominal line box.
-    // Require one extra CSS pixel of headroom before reserving two visible
-    // lines; otherwise preserve one complete line and let the message scroll.
-    const twoLineReserve = lineHeight * 2 + copyPadding;
-    const reservedLines = copyAvailable < twoLineReserve + 1 ? 1 : 2;
-    const reservedCopyHeight = lineHeight * reservedLines + copyPadding;
-
-    element.style.setProperty("--pr-toast-max-height", `${available}px`);
-    element.style.setProperty(
-      "--pr-toast-copy-max-height",
-      `${copyAvailable}px`,
-    );
-    element.style.setProperty(
-      "--pr-toast-copy-min-height",
-      `${reservedCopyHeight}px`,
-    );
-  }, []);
   useLayoutEffect(() => {
     const element = toastElement.current;
-    if (!element) return;
-    const main = element.closest<HTMLElement>(".pr-main");
+    const dock = element?.parentElement;
+    const main = dock?.closest<HTMLElement>(".pr-main");
+    if (!element || !dock || !main) return;
+
+    // Position depends on recorder controls and viewport geometry. Message
+    // wrapping and its scroll area are handled by CSS.
+    const controls = [...main.querySelectorAll<HTMLElement>(
+      ".pr-top, .pr-time-row, .pr-extra, .pr-notes, .pr-ring, .pr-stage button, .pr-mrow, .pr-scale",
+    )];
+    const shortPortrait = window.matchMedia("(orientation: portrait) and (max-width: 360px) and (max-height: 600px)");
+    const landscape = window.matchMedia("(orientation: landscape) and (max-height: 520px)");
+    const reserve = () => {
+      const bounds = dock.getBoundingClientRect();
+      let protectedBottom = 0;
+      for (const control of controls) {
+        if (control.hidden || (control.matches(".pr-extra, .pr-notes") && !control.textContent?.trim())) continue;
+        const rect = control.getBoundingClientRect();
+        if (rect.left < bounds.right && rect.right > bounds.left && rect.top < bounds.top) {
+          protectedBottom = Math.max(protectedBottom, rect.bottom);
+        }
+      }
+      const clearance = shortPortrait.matches ? 6 : landscape.matches ? 12 : 8;
+      const available = `${Math.max(0, Math.floor(bounds.top - clearance - protectedBottom))}px`;
+      if (element.style.getPropertyValue("--pr-toast-max-height") !== available) {
+        element.style.setProperty("--pr-toast-max-height", available);
+      }
+    };
     let frame = 0;
     const schedule = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(sizeToastForDock);
+      frame = requestAnimationFrame(reserve);
     };
     const observer = new ResizeObserver(schedule);
-    observer.observe(element);
-    for (const target of document.querySelectorAll<HTMLElement>(
-      ".pr-top, .pr-time-row, .pr-extra, .pr-notes, .pr-ring, .pr-stage button, .pr-mrow, .pr-scale, .pr-dock",
-    ))
-      observer.observe(target);
-    window.addEventListener("resize", schedule);
-    main?.addEventListener("scroll", schedule);
-    schedule();
+    observer.observe(dock);
+    observer.observe(main);
+    for (const control of controls) observer.observe(control);
+    main.addEventListener("scroll", schedule);
+    reserve();
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", schedule);
-      main?.removeEventListener("scroll", schedule);
+      main.removeEventListener("scroll", schedule);
     };
-  }, [sizeToastForDock, toast?.key, toast?.message]);
+  }, [toast?.key]);
   const showModelProgressToast = () => {
     modelDownloadStartingFrom.current = onDevice.model;
     const key = showToast(

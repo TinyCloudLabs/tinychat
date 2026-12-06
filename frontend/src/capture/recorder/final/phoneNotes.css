@@ -55,7 +55,7 @@
   color: var(--ink);
   position: relative;
   isolation: isolate;
-  animation: pr-pop 0.45s cubic-bezier(0.3, 1.6, 0.5, 1);
+  animation: pr-pop 200ms ease-out;
 }
 /* A 44px target; the 32px pill is drawn behind the label. */
 .pr-vnotes::before {
@@ -166,7 +166,7 @@
   box-shadow:
     0 0 0 1px var(--gedge),
     0 20px 60px rgba(0, 0, 0, 0.4);
-  animation: pr-slide 0.45s cubic-bezier(0.3, 1.3, 0.5, 1);
+  animation: pr-slide 200ms ease-out;
   outline: none;
 }
 .pr-nsheet:not([data-kbd]) :focus-visible {
