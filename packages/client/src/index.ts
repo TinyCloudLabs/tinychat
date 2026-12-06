@@ -58,6 +58,12 @@ export {
 
 export { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "./request-headers.js";
 
-export { SessionStore, type StoredSession } from "./tokens.js";
+export {
+  SessionStore,
+  type SessionBackingStore,
+  type SessionHydrateResult,
+  type SessionStoreOptions,
+  type StoredSession,
+} from "./tokens.js";
 
 export { createApiClient, type ApiClient, type ApiClientConfig } from "./api.js";
