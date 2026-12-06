@@ -6,26 +6,99 @@ export interface StoredSession {
   address?: string; // Which user this session belongs to
 }
 
+/**
+ * Async durable secret store for the backend session bearer (e.g. Android Keystore, TC-4554).
+ * Implementations must throw on transient unavailability (so callers preserve state and retry)
+ * and return `null` when the entry is definitively absent or corrupt.
+ */
+export interface SessionBackingStore {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  remove(key: string): Promise<void>;
+}
+
+export type SessionHydrateResult = "ready" | "unavailable";
+
+export interface SessionStoreOptions {
+  backingStore?: SessionBackingStore;
+}
+
 export const DEFAULT_SESSION_STORAGE_KEY = "tinycloud:app-session";
+
+function parseStoredSession(raw: string): StoredSession | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const { token, expiresAt, address } = parsed as Record<string, unknown>;
+    if (typeof token !== "string" || token.length === 0) return null;
+    if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) return null;
+    if (address !== undefined && typeof address !== "string") return null;
+    return address !== undefined ? { token, expiresAt, address } : { token, expiresAt };
+  } catch {
+    return null;
+  }
+}
 
 // ── Session Store ───────────────────────────────────────────────────
 
 /**
- * In-memory session token store.
- * Framework-agnostic: wire into React state, Vue refs, or any other system.
+ * In-memory session token store with pluggable persistence.
+ * Framework-agnostic: keeps `getToken()` synchronous for all callers while supporting
+ * async native secure stores (e.g. Android Keystore) via boot-time `hydrate()`.
  *
  * No refresh logic — when expired, user re-signs SIWE.
  */
 export class SessionStore {
   private session: StoredSession | null = null;
   private storageKey: string;
+  private backingStore: SessionBackingStore | null;
+  private hydrated: boolean;
+  private hydratePromise: Promise<SessionHydrateResult> | null = null;
+  private writeVersion = 0;
+  private persistQueue: Promise<void> = Promise.resolve();
 
   /** Buffer before actual expiry (30 seconds). */
   private static readonly EXPIRY_BUFFER_MS = 30_000;
 
-  constructor(storageKey = DEFAULT_SESSION_STORAGE_KEY) {
+  constructor(storageKey = DEFAULT_SESSION_STORAGE_KEY, options?: SessionStoreOptions) {
     this.storageKey = storageKey;
-    this._loadFromStorage();
+    this.backingStore = options?.backingStore ?? null;
+    this.hydrated = this.backingStore === null;
+    if (!this.backingStore) {
+      this._loadFromStorage();
+    }
+  }
+
+  /** Whether initial load/migration from the backing store has settled. Always true for localStorage mode. */
+  isHydrated(): boolean {
+    return this.hydrated;
+  }
+
+  /**
+   * Load the persisted session from the configured async backing store, migrating any legacy
+   * `localStorage` copy once (write -> read-back verify -> delete legacy).
+   *
+   * Returns `"unavailable"` on transient secure-store errors without clearing credentials or
+   * falling back to `localStorage`; callers may retry on the next attempt.
+   */
+  hydrate(): Promise<SessionHydrateResult> {
+    if (!this.backingStore || this.hydrated) {
+      return Promise.resolve("ready");
+    }
+    if (!this.hydratePromise) {
+      const pending = this._hydrateFromBackingStore(this.backingStore).finally(() => {
+        if (this.hydratePromise === pending && !this.hydrated) {
+          this.hydratePromise = null;
+        }
+      });
+      this.hydratePromise = pending;
+    }
+    return this.hydratePromise;
+  }
+
+  /** Resolves once all queued async backing-store writes and removals have settled. */
+  whenPersisted(): Promise<void> {
+    return this.persistQueue;
   }
 
   /**
@@ -33,12 +106,21 @@ export class SessionStore {
    * `expiresIn` is in seconds (as returned by the backend verify endpoint).
    */
   setSession(token: string, expiresIn: number, address?: string): void {
+    this.writeVersion++;
+    this.hydrated = true;
     this.session = {
       token,
       expiresAt: Date.now() + expiresIn * 1000,
       address,
     };
-    this._saveToStorage();
+    if (this.backingStore) {
+      const store = this.backingStore;
+      const serialized = JSON.stringify(this.session);
+      this._removeFromStorage();
+      this._enqueuePersist(() => store.set(this.storageKey, serialized));
+    } else {
+      this._saveToStorage();
+    }
   }
 
   /** Get the current session token, or null if not set. */
@@ -67,8 +149,90 @@ export class SessionStore {
 
   /** Clear the stored session (e.g., on sign-out). */
   clear(): void {
+    this.writeVersion++;
+    this.hydrated = true;
     this.session = null;
     this._removeFromStorage();
+    if (this.backingStore) {
+      const store = this.backingStore;
+      this._enqueuePersist(() => store.remove(this.storageKey));
+    }
+  }
+
+  private _enqueuePersist(op: () => Promise<void>): void {
+    this.persistQueue = this.persistQueue.then(op, op).catch(() => {
+      // Backing store write failed; in-memory session stays active for this process lifetime.
+    });
+  }
+
+  private async _hydrateFromBackingStore(store: SessionBackingStore): Promise<SessionHydrateResult> {
+    const startVersion = this.writeVersion;
+    let raw: string | null;
+    try {
+      raw = await store.get(this.storageKey);
+    } catch {
+      return "unavailable";
+    }
+    if (this.writeVersion !== startVersion) {
+      this.hydrated = true;
+      return "ready";
+    }
+
+    if (raw !== null) {
+      const parsed = parseStoredSession(raw);
+      if (parsed && parsed.expiresAt > Date.now()) {
+        this.session = parsed;
+      } else {
+        this._enqueuePersist(() => store.remove(this.storageKey));
+      }
+      // Secure store is authoritative; clear any stale legacy plaintext copy.
+      this._removeFromStorage();
+      this.hydrated = true;
+      return "ready";
+    }
+
+    // One-time migration from legacy localStorage: write -> read-back verify -> delete legacy.
+    const legacyRaw = this._readRawFromStorage();
+    if (legacyRaw === null) {
+      this.hydrated = true;
+      return "ready";
+    }
+
+    const legacy = parseStoredSession(legacyRaw);
+    if (!legacy || legacy.expiresAt <= Date.now()) {
+      this._removeFromStorage();
+      this.hydrated = true;
+      return "ready";
+    }
+
+    const serialized = JSON.stringify(legacy);
+    try {
+      await store.set(this.storageKey, serialized);
+      const verified = await store.get(this.storageKey);
+      if (verified !== serialized) {
+        return "unavailable";
+      }
+    } catch {
+      return "unavailable";
+    }
+
+    if (this.writeVersion !== startVersion) {
+      this.hydrated = true;
+      return "ready";
+    }
+
+    this.session = legacy;
+    this._removeFromStorage();
+    this.hydrated = true;
+    return "ready";
+  }
+
+  private _readRawFromStorage(): string | null {
+    try {
+      return localStorage.getItem(this.storageKey);
+    } catch {
+      return null;
+    }
   }
 
   /** Persist session to localStorage. */
@@ -87,9 +251,9 @@ export class SessionStore {
     try {
       const raw = localStorage.getItem(this.storageKey);
       if (raw) {
-        const parsed: StoredSession = JSON.parse(raw);
-        // Only restore if not already expired
-        if (parsed.expiresAt > Date.now()) {
+        const parsed = parseStoredSession(raw);
+        // Only restore if valid and not already expired
+        if (parsed && parsed.expiresAt > Date.now()) {
           this.session = parsed;
         } else {
           localStorage.removeItem(this.storageKey);
