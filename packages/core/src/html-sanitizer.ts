@@ -432,8 +432,24 @@ export function sanitizeImageSrc(raw: string, baseUrl?: string): string | null {
   }
 }
 
+/**
+ * Linear equivalent of `css.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\*|\*\//g, " ")`.
+ * The lazy regex rescans to the end of input for every unclosed comment opener; once one opener has no
+ * later terminator, no later opener can close either, so the first pass stops there and the leftover is handled by the
+ * second replace exactly as before.
+ */
 function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\*|\*\//g, " ");
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const open = css.indexOf("/*", from);
+    if (open === -1) break;
+    const close = css.indexOf("*/", open + 2);
+    if (close === -1) break;
+    out += css.slice(from, open) + " ";
+    from = close + 2;
+  }
+  return (from === 0 ? css : out + css.slice(from)).replace(/\/\*|\*\//g, " ");
 }
 
 function hasUnsafeCssToken(value: string): boolean {
