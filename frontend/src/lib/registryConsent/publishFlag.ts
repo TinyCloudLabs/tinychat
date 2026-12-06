@@ -6,6 +6,9 @@
 // every other space (account, default, secrets, public, agents) unroutable (NODE_NOT_FOUND everywhere); it broke a real
 // account. Turn this back on (VITE_FINISH_SETUP_REGISTRY_PUBLISH=true) only once TinyChat depends on a web-sdk whose
 // `ensureOwnerRegistryRecord()` publishes all of the account's spaces and its encryption node.
+//
+// TC-4594: production web leaves it unset again. OpenKey now publishes the owner's Location Registry record itself
+// (TC-4593), so One no longer asks. The repair card for an incomplete record does not depend on this switch.
 
 /**
  * On only when VITE_FINISH_SETUP_REGISTRY_PUBLISH is exactly "true". Off: no card, a finish-setup link is removed from
