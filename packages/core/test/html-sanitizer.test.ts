@@ -241,3 +241,38 @@ describe("extractReadablePreview & buildSanitizedSrcdoc", () => {
     expect(preview.html).toContain("https://linear.app/tinycloud/issue/TC-42");
   });
 });
+
+describe("sanitizer is linear on adversarial 1 MiB inputs", () => {
+  const MIB = 1 << 20;
+  const rep = (unit: string, bytes: number) => unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);
+  const half = (open: string, close: string) => rep(open, MIB / 2) + rep(close, MIB / 2);
+  const shapes: Record<string, string> = {
+    "many <svg> opens then stray </b> closes": half("<svg>", "</b>"),
+    "nested <script> opens then stray closes": half("<script>", "</i>"),
+    "nested template opens then stray closes": half("<template>", "</i>"),
+    "title then svg opens then stray closes": half("<title><svg>", "</s>"),
+    "nested <svg><style> opens then stray closes": half("<svg><style>", "</b>"),
+    "alternating svg/b opens and closes": rep("<svg></b><svg></svg>", MIB),
+    "nested article/main then stray closes": half("<article><main>", "</div>"),
+    "deeply nested articles around one large text run": "<article>".repeat(90) + rep("word ", MIB - 900),
+  };
+  const options = { baseUrl: "https://example.com/", allowStyleTags: true, allowInlineStyle: true };
+
+  for (const [name, html] of Object.entries(shapes)) {
+    test(`${name}`, () => {
+      const start = performance.now();
+      sanitizeHtml(html, options);
+      extractReadablePreview(html, "https://example.com/");
+      expect(performance.now() - start).toBeLessThan(1000);
+    });
+  }
+
+  test("close tags still end only the matching dropped element", () => {
+    const { html } = sanitizeHtml("<p>a</p><svg><g><svg></svg><b>hidden</b></g></svg><p>b</p><script><i>x</i></script><u>c</u>");
+    expect(html).toBe("<p>a</p><p>b</p><u>c</u>");
+    const nested = sanitizeHtml("<svg><svg>x</svg>y</svg><p>z</p>");
+    expect(nested.html).toBe("<p>z</p>");
+    const stray = sanitizeHtml("<svg></b>q</b></svg><p>z</p>");
+    expect(stray.html).toBe("<p>z</p>");
+  });
+});

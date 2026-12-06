@@ -913,7 +913,22 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
   const tokens = tokenizeHtml(bounded);
   const root: ElementNode = { kind: "element", tag: "__root__", attrs: [], children: [] };
   const openStack: ElementNode[] = [root];
+  // Tags currently being dropped, plus a per-name open count so a close tag can tell in O(1)
+  // whether it matches anything; matching pops are amortized against their pushes (linear total).
   const dropStack: string[] = [];
+  const dropCounts = new Map<string, number>();
+  const pushDrop = (dropName: string): void => {
+    dropStack.push(dropName);
+    dropCounts.set(dropName, (dropCounts.get(dropName) ?? 0) + 1);
+  };
+  const closeDrop = (closeName: string): void => {
+    if (!dropCounts.get(closeName)) return;
+    for (;;) {
+      const popped = dropStack.pop()!;
+      dropCounts.set(popped, dropCounts.get(popped)! - 1);
+      if (popped === closeName) return;
+    }
+  };
   const styles: string[] = [];
   let inTitle = false;
   let titleBuf = "";
@@ -962,12 +977,7 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
         styleBuf = "";
       }
       if (dropStack.length > 0) {
-        for (let idx = dropStack.length - 1; idx >= 0; idx--) {
-          if (dropStack[idx] === name) {
-            dropStack.length = idx;
-            break;
-          }
-        }
+        closeDrop(name);
         continue;
       }
       // Close matching open element on openStack (never pop root).
@@ -996,19 +1006,19 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
     if (name === "title" && dropStack.length === 0 && !token.selfClosing) {
       inTitle = true;
       titleBuf = "";
-      dropStack.push("title");
+      pushDrop("title");
       continue;
     }
     if (name === "style" && dropStack.length === 0 && !token.selfClosing) {
       inStyle = true;
       styleBuf = "";
-      dropStack.push("style");
+      pushDrop("style");
       continue;
     }
 
     if (dropStack.length > 0) {
       if (!VOID_ELEMENTS.has(name) && !token.selfClosing && (DROP_SUBTREE_ELEMENTS.has(name) || dropStack[dropStack.length - 1] === name)) {
-        dropStack.push(name);
+        pushDrop(name);
       }
       continue;
     }
@@ -1017,7 +1027,7 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
       DROP_SUBTREE_ELEMENTS.has(name) ||
       (options.stripChrome && (CHROME_DROP_ELEMENTS.has(name) || hasHiddenAttr(attrs)));
     if (shouldDropSubtree) {
-      if (!VOID_ELEMENTS.has(name) && !token.selfClosing) dropStack.push(name);
+      if (!VOID_ELEMENTS.has(name) && !token.selfClosing) pushDrop(name);
       continue;
     }
 
@@ -1107,10 +1117,15 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeHtmlOptions = {})
   };
 }
 
-function visibleTextLength(node: AstNode): number {
+/** Visible (non-whitespace) text length; memoized per element so nested candidates share one pass. */
+function visibleTextLength(node: AstNode, cache: Map<ElementNode, number>): number {
   if (node.kind === "text") return node.text.replace(/\s+/g, "").length;
-  let total = 0;
-  for (const child of node.children) total += visibleTextLength(child);
+  let total = cache.get(node);
+  if (total === undefined) {
+    total = 0;
+    for (const child of node.children) total += visibleTextLength(child, cache);
+    cache.set(node, total);
+  }
   return total;
 }
 
@@ -1138,10 +1153,12 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
   collectElementsByTag(doc.root, "article", articles);
   collectElementsByTag(doc.root, "main", mains);
 
-  const richestMain = mains.sort((a, b) => visibleTextLength(b) - visibleTextLength(a))[0];
-  const richestArticle = articles.sort((a, b) => visibleTextLength(b) - visibleTextLength(a))[0];
-  const mainLen = richestMain ? visibleTextLength(richestMain) : 0;
-  const articleLen = richestArticle ? visibleTextLength(richestArticle) : 0;
+  const lengths = new Map<ElementNode, number>();
+  const textLen = (node: AstNode): number => visibleTextLength(node, lengths);
+  const richestMain = mains.sort((a, b) => textLen(b) - textLen(a))[0];
+  const richestArticle = articles.sort((a, b) => textLen(b) - textLen(a))[0];
+  const mainLen = richestMain ? textLen(richestMain) : 0;
+  const articleLen = richestArticle ? textLen(richestArticle) : 0;
 
   let chosen: AstNode = doc.root;
   if (richestArticle && articleLen >= 120 && articleLen >= mainLen * 0.35) {
@@ -1150,7 +1167,7 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
     chosen = richestMain;
   }
 
-  const textLength = visibleTextLength(chosen);
+  const textLength = textLen(chosen);
   let title = doc.title ?? "";
   if (!title) {
     try {
