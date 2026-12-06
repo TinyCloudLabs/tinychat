@@ -352,6 +352,15 @@ function parsedBaseUrl(baseUrl?: string): URL | undefined {
   return undefined;
 }
 
+/** Linear equivalent of `/^mailto:[^\s<>"']+@[^\s<>"']+$/i` (no backtracking on runs of `@`). */
+function isMailtoAddress(value: string): boolean {
+  if (value.slice(0, 7).toLowerCase() !== "mailto:") return false;
+  const rest = value.slice(7);
+  if (/[\s<>"']/.test(rest)) return false;
+  const at = rest.indexOf("@", 1);
+  return at !== -1 && at <= rest.length - 2;
+}
+
 /**
  * Validate and normalize an untrusted href/cite URL.
  * Allows https:, http:, optional mailto:, and safe in-document fragment anchors.
@@ -371,7 +380,7 @@ export function sanitizeExternalUrl(raw: string, baseUrl?: string, allowMailto =
     const scheme = schemeMatch[1]!.toLowerCase();
     if (scheme === "mailto") {
       if (!allowMailto) return null;
-      return /^mailto:[^\s<>"']+@[^\s<>"']+$/i.test(cleaned) ? cleaned : null;
+      return isMailtoAddress(cleaned) ? cleaned : null;
     }
     if (scheme !== "https" && scheme !== "http") return null;
   } else if (!parsedBaseUrl(baseUrl)) {
@@ -423,8 +432,24 @@ export function sanitizeImageSrc(raw: string, baseUrl?: string): string | null {
   }
 }
 
+/**
+ * Linear equivalent of `css.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\*|\*\//g, " ")`.
+ * The lazy regex rescans to the end of input for every unclosed comment opener; once one opener has no
+ * later terminator, no later opener can close either, so the first pass stops there and the leftover is handled by the
+ * second replace exactly as before.
+ */
 function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\*|\*\//g, " ");
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const open = css.indexOf("/*", from);
+    if (open === -1) break;
+    const close = css.indexOf("*/", open + 2);
+    if (close === -1) break;
+    out += css.slice(from, open) + " ";
+    from = close + 2;
+  }
+  return (from === 0 ? css : out + css.slice(from)).replace(/\/\*|\*\//g, " ");
 }
 
 function hasUnsafeCssToken(value: string): boolean {
@@ -452,8 +477,15 @@ function hasUnsafeCssToken(value: string): boolean {
   );
 }
 
+/** Linear equivalent of `value.replace(/\s*!important\s*$/i, "")` (the regex backtracks on long whitespace runs). */
+function stripImportant(value: string): string {
+  const trimmed = value.trimEnd();
+  if (trimmed.length < 10 || trimmed.slice(-10).toLowerCase() !== "!important") return value;
+  return trimmed.slice(0, -10).trimEnd();
+}
+
 function isHidingDeclaration(prop: string, rawVal: string): boolean {
-  const clean = rawVal.replace(/\s*!important\s*$/i, "").trim().toLowerCase();
+  const clean = stripImportant(rawVal).trim().toLowerCase();
   if (prop === "display" && clean === "none") return true;
   if (prop === "visibility" && clean === "hidden") return true;
   if (prop === "opacity") {
@@ -484,12 +516,17 @@ function sanitizeCssStylesheet(rawCss: string): string {
     .replace(/[<>]/g, "");
   const out: string[] = [];
   let i = 0;
+  let openIdx = -2;
+  let semiIdx = -2;
 
   while (i < stripped.length) {
     while (i < stripped.length && (stripped[i] === ";" || /\s/.test(stripped[i]!))) i++;
     if (i >= stripped.length) break;
-    const open = stripped.indexOf("{", i);
-    const semi = stripped.indexOf(";", i);
+    // Cached: an index already behind `i` is searched again; -1 stays -1 (nothing later can match).
+    if (openIdx !== -1 && openIdx < i) openIdx = stripped.indexOf("{", i);
+    if (semiIdx !== -1 && semiIdx < i) semiIdx = stripped.indexOf(";", i);
+    const open = openIdx;
+    const semi = semiIdx;
     // Top-level at-rules without braces (e.g. `@import ...;`, `@charset ...;`) end at ';'.
     if (semi !== -1 && (open === -1 || semi < open)) {
       i = semi + 1;
@@ -557,6 +594,10 @@ function tokenizeHtml(input: string): RawToken[] {
     }
   };
 
+  // Next "-->" / "--!>" positions; -1 means none remain, so later comments never rescan to the end.
+  let endArrowIdx = -2;
+  let bangArrowIdx = -2;
+
   while (i < len) {
     if (rawTextTag) {
       const closeStart = input.indexOf("</", i);
@@ -602,8 +643,10 @@ function tokenizeHtml(input: string): RawToken[] {
       if (input.startsWith("<!--", lt)) {
         // HTML5 comment ends at first "-->" or "--!>" (handles both).
         const pos = lt + 4;
-        const endArrow = input.indexOf("-->", pos);
-        const bangArrow = input.indexOf("--!>", pos);
+        if (endArrowIdx !== -1 && endArrowIdx < pos) endArrowIdx = input.indexOf("-->", pos);
+        if (bangArrowIdx !== -1 && bangArrowIdx < pos) bangArrowIdx = input.indexOf("--!>", pos);
+        const endArrow = endArrowIdx;
+        const bangArrow = bangArrowIdx;
         if (endArrow !== -1 && (bangArrow === -1 || endArrow <= bangArrow)) {
           i = endArrow + 3;
         } else if (bangArrow !== -1) {
@@ -762,7 +805,7 @@ interface ElementNode {
 type AstNode = TextNode | ElementNode;
 
 function isSmallCssDimension(value: string): boolean {
-  const clean = value.replace(/\s*!important\s*$/i, "").trim().toLowerCase();
+  const clean = stripImportant(value).trim().toLowerCase();
   return /^(0(\.0+)?(px|rem|em|pt|%)?|1(\.0+)?px)$/.test(clean);
 }
 
@@ -788,8 +831,8 @@ function isTrackingPixel(attrs: Map<string, string>): boolean {
     if (prop === "width") cssWidth = val;
     else if (prop === "height") cssHeight = val;
   }
-  if ((cssWidth && /^0(\.0+)?(px)?$/.test(cssWidth.replace(/\s*!important\s*$/i, "").trim())) ||
-      (cssHeight && /^0(\.0+)?(px)?$/.test(cssHeight.replace(/\s*!important\s*$/i, "").trim()))) {
+  if ((cssWidth && /^0(\.0+)?(px)?$/.test(stripImportant(cssWidth).trim())) ||
+      (cssHeight && /^0(\.0+)?(px)?$/.test(stripImportant(cssHeight).trim()))) {
     return true;
   }
   if (cssWidth && cssHeight && isSmallCssDimension(cssWidth) && isSmallCssDimension(cssHeight)) {
@@ -913,7 +956,22 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
   const tokens = tokenizeHtml(bounded);
   const root: ElementNode = { kind: "element", tag: "__root__", attrs: [], children: [] };
   const openStack: ElementNode[] = [root];
+  // Tags currently being dropped, plus a per-name open count so a close tag can tell in O(1)
+  // whether it matches anything; matching pops are amortized against their pushes (linear total).
   const dropStack: string[] = [];
+  const dropCounts = new Map<string, number>();
+  const pushDrop = (dropName: string): void => {
+    dropStack.push(dropName);
+    dropCounts.set(dropName, (dropCounts.get(dropName) ?? 0) + 1);
+  };
+  const closeDrop = (closeName: string): void => {
+    if (!dropCounts.get(closeName)) return;
+    for (;;) {
+      const popped = dropStack.pop()!;
+      dropCounts.set(popped, dropCounts.get(popped)! - 1);
+      if (popped === closeName) return;
+    }
+  };
   const styles: string[] = [];
   let inTitle = false;
   let titleBuf = "";
@@ -962,12 +1020,7 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
         styleBuf = "";
       }
       if (dropStack.length > 0) {
-        for (let idx = dropStack.length - 1; idx >= 0; idx--) {
-          if (dropStack[idx] === name) {
-            dropStack.length = idx;
-            break;
-          }
-        }
+        closeDrop(name);
         continue;
       }
       // Close matching open element on openStack (never pop root).
@@ -996,19 +1049,19 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
     if (name === "title" && dropStack.length === 0 && !token.selfClosing) {
       inTitle = true;
       titleBuf = "";
-      dropStack.push("title");
+      pushDrop("title");
       continue;
     }
     if (name === "style" && dropStack.length === 0 && !token.selfClosing) {
       inStyle = true;
       styleBuf = "";
-      dropStack.push("style");
+      pushDrop("style");
       continue;
     }
 
     if (dropStack.length > 0) {
       if (!VOID_ELEMENTS.has(name) && !token.selfClosing && (DROP_SUBTREE_ELEMENTS.has(name) || dropStack[dropStack.length - 1] === name)) {
-        dropStack.push(name);
+        pushDrop(name);
       }
       continue;
     }
@@ -1017,7 +1070,7 @@ function buildSanitizedAst(rawHtml: string, options: SanitizeHtmlOptions): Parse
       DROP_SUBTREE_ELEMENTS.has(name) ||
       (options.stripChrome && (CHROME_DROP_ELEMENTS.has(name) || hasHiddenAttr(attrs)));
     if (shouldDropSubtree) {
-      if (!VOID_ELEMENTS.has(name) && !token.selfClosing) dropStack.push(name);
+      if (!VOID_ELEMENTS.has(name) && !token.selfClosing) pushDrop(name);
       continue;
     }
 
@@ -1107,10 +1160,15 @@ export function sanitizeHtml(rawHtml: string, options: SanitizeHtmlOptions = {})
   };
 }
 
-function visibleTextLength(node: AstNode): number {
+/** Visible (non-whitespace) text length; memoized per element so nested candidates share one pass. */
+function visibleTextLength(node: AstNode, cache: Map<ElementNode, number>): number {
   if (node.kind === "text") return node.text.replace(/\s+/g, "").length;
-  let total = 0;
-  for (const child of node.children) total += visibleTextLength(child);
+  let total = cache.get(node);
+  if (total === undefined) {
+    total = 0;
+    for (const child of node.children) total += visibleTextLength(child, cache);
+    cache.set(node, total);
+  }
   return total;
 }
 
@@ -1138,10 +1196,12 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
   collectElementsByTag(doc.root, "article", articles);
   collectElementsByTag(doc.root, "main", mains);
 
-  const richestMain = mains.sort((a, b) => visibleTextLength(b) - visibleTextLength(a))[0];
-  const richestArticle = articles.sort((a, b) => visibleTextLength(b) - visibleTextLength(a))[0];
-  const mainLen = richestMain ? visibleTextLength(richestMain) : 0;
-  const articleLen = richestArticle ? visibleTextLength(richestArticle) : 0;
+  const lengths = new Map<ElementNode, number>();
+  const textLen = (node: AstNode): number => visibleTextLength(node, lengths);
+  const richestMain = mains.sort((a, b) => textLen(b) - textLen(a))[0];
+  const richestArticle = articles.sort((a, b) => textLen(b) - textLen(a))[0];
+  const mainLen = richestMain ? textLen(richestMain) : 0;
+  const articleLen = richestArticle ? textLen(richestArticle) : 0;
 
   let chosen: AstNode = doc.root;
   if (richestArticle && articleLen >= 120 && articleLen >= mainLen * 0.35) {
@@ -1150,15 +1210,8 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
     chosen = richestMain;
   }
 
-  const textLength = visibleTextLength(chosen);
-  let title = doc.title ?? "";
-  if (!title) {
-    try {
-      title = new URL(baseUrl).hostname;
-    } catch {
-      title = "Page preview";
-    }
-  }
+  const textLength = textLen(chosen);
+  const title = doc.title || hostnameTitle(baseUrl);
 
   if (textLength >= 40) {
     const serialized = serializeAst(chosen, MAX_SANITIZED_HTML_BYTES);
@@ -1175,10 +1228,7 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
   const parts: string[] = [];
   if (doc.title) parts.push(`<h1>${escapeHtmlText(doc.title)}</h1>`);
   if (doc.description) parts.push(`<p>${escapeHtmlText(doc.description)}</p>`);
-  const safeUrl = sanitizeExternalUrl(baseUrl, undefined, false);
-  if (safeUrl) {
-    parts.push(`<p><a href="${escapeHtmlAttr(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtmlText(safeUrl)}</a></p>`);
-  }
+  parts.push(linkParagraph(baseUrl));
 
   return {
     title,
@@ -1187,6 +1237,25 @@ export function extractReadablePreview(rawHtml: string, baseUrl: string): Readab
     partial: true,
     textLength,
   };
+}
+
+/** Preview that only links to the page; used when the page cannot be processed safely in time. */
+export function buildLinkOnlyPreview(baseUrl: string): ReadablePreviewResult {
+  return { title: hostnameTitle(baseUrl), html: linkParagraph(baseUrl), partial: true, textLength: 0 };
+}
+
+function hostnameTitle(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).hostname;
+  } catch {
+    return "Page preview";
+  }
+}
+
+function linkParagraph(baseUrl: string): string {
+  const safeUrl = sanitizeExternalUrl(baseUrl, undefined, false);
+  if (!safeUrl) return "";
+  return `<p><a href="${escapeHtmlAttr(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtmlText(safeUrl)}</a></p>`;
 }
 
 const DEFAULT_READER_CSS = `:root { color-scheme: light dark; }

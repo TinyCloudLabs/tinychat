@@ -7,6 +7,7 @@ import { createLinkPreviewRouter, LINK_PREVIEW_RATE_LIMIT } from "../routes/link
 import {
   fetchLinkPreview,
   isPrivateOrReservedIp,
+  LINK_PREVIEW_MAX_PARSE_WORKERS,
   LinkPreviewError,
   validatePublicTargetUrl,
   type DnsAddress,
@@ -230,6 +231,99 @@ describe("fetchLinkPreview SSRF, redirects, pinning, and sanitization", () => {
     expect(res.html).not.toContain("<script");
     expect(res.html).toContain("<h1>GitHub Issue</h1>");
     expect(MAX_HTML_INPUT_BYTES).toBe(1_048_576);
+  });
+
+  test("rejects an oversized body from any transport and sanitizes adversarial markup quickly", async () => {
+    const tooBig: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({
+        statusCode: 200,
+        headers: { "content-type": "text/html" },
+        body: Buffer.alloc(MAX_HTML_INPUT_BYTES + 1, "a"),
+      }),
+    };
+    await expect(fetchLinkPreview("https://example.com/big", tooBig)).rejects.toMatchObject({
+      statusCode: 413,
+      code: "payload_too_large",
+    });
+
+    const adversarial = "<svg>".repeat(MAX_HTML_INPUT_BYTES / 10) + "</b>".repeat(Math.floor(MAX_HTML_INPUT_BYTES / 8));
+    const hostile: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({
+        statusCode: 200,
+        headers: { "content-type": "text/html" },
+        body: Buffer.from(adversarial.slice(0, MAX_HTML_INPUT_BYTES)),
+      }),
+    };
+    const start = performance.now();
+    await fetchLinkPreview("https://example.com/hostile", hostile);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  test("a page that exceeds the parse deadline gets the link-only preview and never blocks the event loop", async () => {
+    const deps: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({
+        statusCode: 200,
+        headers: { "content-type": "text/html" },
+        body: Buffer.from("<article><p>Plenty of readable text in this article body to pass the length threshold.</p></article>"),
+      }),
+      parseDeadlineMs: 150,
+      parseWorkerUrl: new URL("./stuck-link-preview-worker.ts", import.meta.url),
+    };
+    let ticks = 0;
+    const ticker = setInterval(() => {
+      ticks++;
+    }, 10);
+    const start = performance.now();
+    try {
+      const res = await fetchLinkPreview("https://example.com/stuck", deps);
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeGreaterThanOrEqual(140);
+      expect(elapsed).toBeLessThan(1500);
+      expect(res).toMatchObject({ title: "example.com", partial: true, textLength: 0, contentType: "text/html" });
+      expect(res.html).toBe(
+        '<p><a href="https://example.com/stuck" target="_blank" rel="noopener noreferrer">https://example.com/stuck</a></p>',
+      );
+      // A blocked event loop would have produced almost no ticks while the deadline ran down.
+      expect(ticks).toBeGreaterThanOrEqual(5);
+    } finally {
+      clearInterval(ticker);
+    }
+  });
+
+  test("caps concurrent sanitizing workers: overflow gets the link-only preview at once and slots free after the deadline", async () => {
+    const body = Buffer.from("<article><p>Plenty of readable text in this article body to pass the length threshold.</p></article>");
+    const base: LinkPreviewDeps = {
+      lookupHost: async () => [{ address: "93.184.216.34", family: 4 }],
+      requestPage: async () => ({ statusCode: 200, headers: { "content-type": "text/html" }, body }),
+    };
+    const stuck: LinkPreviewDeps = {
+      ...base,
+      parseDeadlineMs: 400,
+      parseWorkerUrl: new URL("./stuck-link-preview-worker.ts", import.meta.url),
+    };
+    const startedAt = performance.now();
+    const holders = Array.from({ length: LINK_PREVIEW_MAX_PARSE_WORKERS }, (_, i) =>
+      fetchLinkPreview(`https://example.com/held-${i}`, stuck),
+    );
+    // Let the holders reach the worker slot before the overflow request arrives.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const overflowStart = performance.now();
+    const overflow = await fetchLinkPreview("https://example.com/overflow", stuck);
+    expect(performance.now() - overflowStart).toBeLessThan(150);
+    expect(overflow).toMatchObject({ partial: true, textLength: 0 });
+    expect(overflow.html).toContain('href="https://example.com/overflow"');
+
+    const held = await Promise.all(holders);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(390);
+    for (const res of held) expect(res).toMatchObject({ partial: true, textLength: 0 });
+
+    // Slots are released once the deadline fires, so the next request runs normally.
+    const after = await fetchLinkPreview("https://example.com/after", base);
+    expect(after.html).toContain("Plenty of readable text");
+    expect(after.textLength).toBeGreaterThan(40);
   });
 
   test("blocks SIIT ::ffff:0:0:0/96, NAT64 local-use 64:ff9b:1::/48, 3fff::/20, 5f00::/16 and aborts slow DNS lookups", async () => {
