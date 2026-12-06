@@ -100,6 +100,7 @@ export function compileFeedPromptLocal(
   const base = createDefaultFeedPolicy(existing?.name || "Daily Rhythm");
   base.windows = (existing?.windows?.length ? existing.windows : DEFAULT_FEED_WINDOWS).map((w) => ({ ...w }));
   if (existing?.timezone) base.timezone = existing.timezone;
+  if (existing?.curator) base.curator = { ...existing.curator };
 
   // Seen behavior: hide seen cards on return by default (except rules with keepWhenSeen: true).
   if (/\b(keep|always\s+show)\s+seen\b/.test(lower)) {
@@ -390,7 +391,12 @@ export async function compileFeedPrompt(
         { maxTokens: 1200, signal: options.signal },
       );
       const parsed = parseFeedPolicy(extractJsonObject(response));
-      if (parsed) return { policy: parsed, usedModel: true };
+      if (parsed) {
+        if (!parsed.curator && options.existing?.curator) {
+          parsed.curator = { ...options.existing.curator };
+        }
+        return { policy: parsed, usedModel: true };
+      }
     } catch {
       /* Fall back cleanly to deterministic local compiler. */
     }
@@ -453,6 +459,13 @@ export function diffPolicies(next: FeedPolicyV1, prev?: FeedPolicyV1 | null): st
     lines.push("Seen cards: move below unseen cards");
   } else {
     lines.push("Seen cards: stay in feed");
+  }
+  if (next.curator) {
+    lines.push(
+      next.curator.mode === "courier_peer" && next.curator.peerHandle
+        ? `Curator: @${next.curator.peerHandle} via Courier (${next.curator.threadSubject || "Feed Tuning & Curation"})`
+        : "Curator: Private Agent (in-app tuning chat)",
+    );
   }
   if (next.recipes.length) {
     lines.push(`${next.recipes.length} curator ${next.recipes.length === 1 ? "recipe" : "recipes"} ready`);

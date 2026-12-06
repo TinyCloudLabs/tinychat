@@ -2,11 +2,17 @@ import { describe, expect, test } from "bun:test";
 import {
   activeTimeWindow,
   adaptiveFeedEnabled,
+  buildCourierCuratorPrompt,
+  buildPrivateAgentTuningPrompt,
+  compileFeedPromptLocal,
   createDefaultFeedPolicy,
+  diffPolicies,
   evaluateAdaptiveFeed,
+  matchCourierTuningThreads,
   MAX_ADAPTIVE_BLOCKS,
   parseAdaptiveBlocks,
   parseCardDisplay,
+  parseCuratorBinding,
   parseFeedPolicy,
   type AdaptiveCardInput,
   type FeedPolicyV1,
@@ -264,5 +270,70 @@ describe("algorithm-aware seen filtering", () => {
     expect(parsed?.seenBehavior).toBe("demote");
     expect(parsed?.windowRules.morning[0]?.keepWhenSeen).toBe(true);
     expect(parsed?.windowRules.morning[1]?.keepWhenSeen).toBeUndefined();
+  });
+});
+
+describe("Curator binding & Courier tuning handoff", () => {
+  test("parses valid private_agent and courier_peer bindings and rejects courier_peer without handle", () => {
+    expect(parseCuratorBinding({ mode: "private_agent", curatorPrompt: "Keep evenings calm." })).toEqual({
+      mode: "private_agent",
+      curatorPrompt: "Keep evenings calm.",
+    });
+    expect(parseCuratorBinding({ mode: "courier_peer" })).toBeUndefined();
+    expect(parseCuratorBinding({ mode: "courier_peer", peerHandle: "bad handle!" })).toBeUndefined();
+    expect(
+      parseCuratorBinding({
+        mode: "courier_peer",
+        peerHandle: "luo-ji",
+        threadSubject: "Feed Tuning & Curation",
+        curatorPrompt: "Curate my morning and evening rhythm.",
+      }),
+    ).toEqual({
+      mode: "courier_peer",
+      peerHandle: "luo-ji",
+      threadSubject: "Feed Tuning & Curation",
+      curatorPrompt: "Curate my morning and evening rhythm.",
+    });
+  });
+
+  test("preserves existing curator binding when recompiling a prompt and includes it in diffPolicies", () => {
+    const existing = createDefaultFeedPolicy("My Feed");
+    existing.curator = {
+      mode: "courier_peer",
+      peerHandle: "luo-ji",
+      threadSubject: "Feed Tuning & Curation",
+    };
+    const recompiled = compileFeedPromptLocal("Morning meetings and Gene Keys", existing);
+    expect(recompiled.curator).toEqual(existing.curator);
+    const diff = diffPolicies(recompiled, null);
+    expect(diff.some((line) => line.includes("@luo-ji via Courier"))).toBe(true);
+  });
+
+  test("builds Private Agent and Courier Curator prompts and prioritizes tuning threads", () => {
+    const policy = compileFeedPromptLocal("Morning meetings and Gene Keys");
+    policy.curator = {
+      mode: "courier_peer",
+      peerHandle: "luo-ji",
+      threadSubject: "Feed Tuning & Curation",
+      curatorPrompt: "Hold my tuning chats.",
+    };
+    const privatePrompt = buildPrivateAgentTuningPrompt(policy, "Keep mornings focused", ["gene-keys"]);
+    expect(privatePrompt).toContain("Adaptive Feed");
+    expect(privatePrompt).toContain("gene-keys");
+
+    const courierPrompt = buildCourierCuratorPrompt(policy.curator, policy, "Keep mornings focused");
+    expect(courierPrompt).toContain("@luo-ji");
+    expect(courierPrompt).toContain("Feed Tuning & Curation");
+    expect(courierPrompt).toContain("Hold my tuning chats.");
+
+    const matched = matchCourierTuningThreads(
+      [
+        { id: "1".repeat(64), peer: "holden", title: "Feed Tuning & Curation", updatedAt: 500 },
+        { id: "2".repeat(64), peer: "luo-ji", title: "Random code review", updatedAt: 900 },
+        { id: "3".repeat(64), peer: "luo-ji", title: "Feed Tuning & Curation", updatedAt: 200 },
+      ],
+      "luo-ji",
+    );
+    expect(matched.map((t) => t.id)).toEqual(["3".repeat(64), "2".repeat(64)]);
   });
 });
