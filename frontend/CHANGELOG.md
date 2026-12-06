@@ -16,6 +16,12 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.24.0-beta.10
+
+### Minor Changes
+
+- 32546c6: TrustBot's chat header and panel now name where its model runs: on this device, on TinyCloud's confidential model, or with your own AI provider account. Adds the foundation for choosing a model in TrustBot settings (`Model & runtime`): TinyCloud (Confidential) stays the default, with a local model or your own API key as opt-in options behind a connection test. The bots gateway can now route to Anthropic, OpenAI, Google Gemini, OpenRouter, or a local Ollama or OpenAI-compatible server on this machine (loopback only); TinyCloud's hosted model remains the default. Details: TC-4558.
+
 ## 0.24.0-beta.9
 
 ### Patch Changes
