@@ -6,6 +6,7 @@ import { readRegistryUnregistered, type RegistryPublishClient } from "@/lib/regi
 import { finishSetupBannerVisible } from "@/lib/registryConsent/bannerGate";
 import { FINISH_SETUP_NOTICE_COPY } from "@/lib/registryConsent/copy";
 import { registryDismissedStore, type DismissedStore } from "@/lib/registryConsent/dismissed";
+import { finishSetupRegistryPublishEnabled } from "@/lib/registryConsent/publishFlag";
 import { hasFinishSetupRegistryIntent, publishRegistryRecord, runFinishSetupIntent, type RegistryPublishEnv } from "@/lib/registryConsent/intent";
 import { registryNudgedStore, type NudgedStore } from "@/lib/registryConsent/nudged";
 import { canOpenRegistrySetupLink } from "@/lib/registryConsent/setupLink";
@@ -121,7 +122,7 @@ export function FinishSetupLinkHost({
     if (!ready || !tcw) return;
     const client = tcw;
     // A finish-setup link is this owner's one ask, whether it publishes at once (card) or shows the notice (pasted link).
-    if (client.did && hasFinishSetupRegistryIntent(env.location.search)) nudged.write(client.did);
+    if (client.did && finishSetupRegistryPublishEnabled() && hasFinishSetupRegistryIntent(env.location.search)) nudged.write(client.did);
     void runFinishSetupIntent(client, env, undefined, dismissed).then(
       (outcome) => {
         if (outcome === "notice") setNoticeFor(client);
