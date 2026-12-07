@@ -56,14 +56,38 @@ impl StartRequest {
 }
 
 /// The latest unclaimed Stop recording request (from the call prompt's tile). It
-/// expires as a start request does.
+/// expires as a start request does. The second field says the request came because the
+/// recording's call ended ("Stop when a call ends"), so the receipt can say so.
 #[derive(Default)]
-pub struct StopRequest(StartRequest);
+pub struct StopRequest(StartRequest, Mutex<bool>);
 
-/// True once per request: the web app then stops the recording with its own Stop.
+impl StopRequest {
+    fn request(&self, at: Instant, call_ended: bool) {
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = call_ended;
+        self.0.request(at);
+    }
+
+    /// Why the request was made, once per request; `None` when there is none to claim.
+    fn take(&self, now: Instant) -> Option<&'static str> {
+        let call_ended = std::mem::take(&mut *self.1.lock().unwrap_or_else(|e| e.into_inner()));
+        self.0.take(now).then_some(if call_ended {
+            STOP_CALL_ENDED
+        } else {
+            STOP_TILE
+        })
+    }
+}
+
+/// A claimed stop request from the tile's Stop.
+const STOP_TILE: &str = "tile";
+/// A claimed stop request because the recording's call ended.
+const STOP_CALL_ENDED: &str = "call_ended";
+
+/// Truthy once per request, with its reason (`"tile"` or `"call_ended"`); `null` otherwise. The
+/// web app then stops the recording with its own Stop.
 #[tauri::command]
-pub fn recorder_take_stop_request(request: tauri::State<'_, StopRequest>) -> bool {
-    request.0.take(Instant::now())
+pub fn recorder_take_stop_request(request: tauri::State<'_, StopRequest>) -> Option<&'static str> {
+    request.take(Instant::now())
 }
 
 /// True once per request: the web app then starts (or shows) the recorder. The call prompt is
@@ -136,10 +160,20 @@ pub(crate) fn request_start<R: Runtime>(app: &AppHandle<R>) {
 /// Asks the web app to stop the recording through its own Stop, without bringing a
 /// window forward. Used by the call prompt's "Stop".
 pub(crate) fn request_stop<R: Runtime>(app: &AppHandle<R>) {
+    send_stop(app, false);
+}
+
+/// As [`request_stop`], because the recording's call ended: the receipt says so. Used by the
+/// call prompt's "Call ended?" (its countdown, or "Stop now").
+pub(crate) fn request_stop_after_call<R: Runtime>(app: &AppHandle<R>) {
+    send_stop(app, true);
+}
+
+fn send_stop<R: Runtime>(app: &AppHandle<R>, call_ended: bool) {
     let Some(request) = app.try_state::<StopRequest>() else {
         return;
     };
-    request.0.request(Instant::now());
+    request.request(Instant::now(), call_ended);
     if let Err(error) = app.emit(STOP_REQUESTED_EVENT, ()) {
         tracing::warn!(target: "exo_dev::record_launch", operation = "emit_stop", error = %error);
     }
@@ -263,5 +297,30 @@ mod tests {
             .0
             .take(at + START_REQUEST_TTL + Duration::from_millis(1)));
         assert_ne!(STOP_REQUESTED_EVENT, START_REQUESTED_EVENT);
+    }
+
+    #[test]
+    fn a_stop_request_says_once_whether_the_call_ended() {
+        let request = StopRequest::default();
+        let at = Instant::now();
+        assert_eq!(request.take(at), None);
+        request.request(at, false);
+        assert_eq!(request.take(at), Some("tile"));
+        assert_eq!(request.take(at), None);
+        request.request(at, true);
+        assert_eq!(request.take(at), Some("call_ended"));
+        assert_eq!(request.take(at), None);
+        // A later tile Stop is a tile Stop again.
+        request.request(at, true);
+        request.request(at, false);
+        assert_eq!(request.take(at), Some("tile"));
+        // An expired request is gone, reason and all.
+        request.request(at, true);
+        assert_eq!(
+            request.take(at + START_REQUEST_TTL + Duration::from_millis(1)),
+            None
+        );
+        request.request(at, false);
+        assert_eq!(request.take(at), Some("tile"));
     }
 }

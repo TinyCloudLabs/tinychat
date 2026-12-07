@@ -18,6 +18,14 @@
 //! pressed "Not now" in this call (the `call-prompt` crate's `session`). "Stop" uses the symmetric stop request
 //! (`record_launch::request_stop`): the web app claims it and stops with its own Stop, so the
 //! note is finalized and saved as when the user presses Stop in the app.
+//!
+//! "Stop when a call ends" (its own setting, on by default, independent of the offer): when the
+//! call of a recording in progress ends, the tile shows "Call ended?" with a 20 s countdown,
+//! "Keep recording" and "Stop now" (`call_prompt_keep_recording`, `call_prompt_stop`). When the
+//! countdown runs out the recording is stopped through the same stop request, marked so that the
+//! receipt says "Stopped when the call ended." (`record_launch::request_stop_after_call`). The
+//! guards (a real call, not paused, not kept, a rejoin cancels) are in the `call-prompt` crate's
+//! `session`. The log carries the stage only: no meeting title, participant, process or app id.
 
 use std::time::Duration;
 
@@ -69,7 +77,13 @@ impl service::Host for Host {
                 compact_tile(app);
                 tell_tile(app, TileState::recording(state));
             }
+            Action::Ending(remaining_ms) => {
+                // The first one turns the tile into "Call ended?"; later ones only tell the time.
+                ending_tile(app);
+                tell_tile(app, TileState::ending(remaining_ms));
+            }
             Action::Stop => crate::record_launch::request_stop(app),
+            Action::StopAfterCall => crate::record_launch::request_stop_after_call(app),
             Action::Show => show_tile(app),
             Action::Hide => hide_tile(app),
             Action::Prepare => prepare_tile(app),
@@ -118,8 +132,16 @@ fn expand_tile(app: &tauri::AppHandle) {
     panel::expand(app);
 }
 
+#[cfg(target_os = "macos")]
+fn ending_tile(app: &tauri::AppHandle) {
+    panel::ending(app);
+}
+
 #[cfg(not(target_os = "macos"))]
 fn compact_tile(_app: &tauri::AppHandle) {}
+
+#[cfg(not(target_os = "macos"))]
+fn ending_tile(_app: &tauri::AppHandle) {}
 
 #[cfg(not(target_os = "macos"))]
 fn expand_tile(_app: &tauri::AppHandle) {}
@@ -198,6 +220,19 @@ pub fn start(app: &tauri::AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // "Stop when a call ends" first: the offer's setting then starts the watcher with both.
+        match crate::recorder::extras::call_end_stop(&app).await {
+            Ok(enabled) => {
+                if let Some(prompt) = app.try_state::<Prompt>() {
+                    prompt.set_stop_on_end(enabled);
+                }
+            }
+            // Unreadable settings: the stop stays off.
+            Err(error) => {
+                tracing::warn!(target: "exo_dev::call_prompt", operation = "load_stop_setting",
+                    error = %error);
+            }
+        }
         match crate::recorder::extras::call_prompt(&app).await {
             Ok(enabled) => {
                 if let Some(prompt) = app.try_state::<Prompt>() {
@@ -274,6 +309,17 @@ pub async fn call_prompt_stop(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// "Keep recording" on "Call ended?": the recording goes on, and is never offered to stop again.
+/// The tile hears its state back on `exo://call-prompt`.
+#[tauri::command]
+pub async fn call_prompt_keep_recording(app: tauri::AppHandle) -> Result<(), String> {
+    let prompt = app
+        .try_state::<Prompt>()
+        .ok_or_else(|| "call_prompt_unavailable".to_string())?;
+    prompt.keep_recording();
+    Ok(())
+}
+
 /// "Not now" on the tile: no offer again in this call.
 #[tauri::command]
 pub async fn call_prompt_dismiss(app: tauri::AppHandle) -> Result<(), String> {
@@ -284,21 +330,39 @@ pub async fn call_prompt_dismiss(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// The setting, and whether this Mac can make the offer.
+/// The two settings, and whether this Mac can follow calls.
 #[tauri::command]
 pub async fn call_prompt_get(app: tauri::AppHandle) -> Result<Setting, String> {
     Ok(Setting {
         enabled: crate::recorder::extras::call_prompt(&app).await?,
         supported: call_prompt::mic::SUPPORTED,
+        stop_on_end: crate::recorder::extras::call_end_stop(&app).await?,
     })
 }
 
-/// Saves the setting, then turns the watcher on or off. Off hides the tile at once.
+/// Saves "Offer to record when a call starts" (`enabled`) and/or "Stop when a call ends"
+/// (`stopOnEnd`), then tells the watcher. The offer off hides it at once; the stop off cancels a
+/// countdown. The watcher runs while either is on.
 #[tauri::command]
-pub async fn call_prompt_set(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
-    crate::recorder::extras::set_call_prompt(&app, enabled).await?;
-    if let Some(prompt) = app.try_state::<Prompt>() {
-        prompt.set_enabled(enabled);
+pub async fn call_prompt_set(
+    app: tauri::AppHandle,
+    enabled: Option<bool>,
+    stop_on_end: Option<bool>,
+) -> Result<(), String> {
+    if enabled.is_none() && stop_on_end.is_none() {
+        return Err("call_prompt_set_nothing".into());
+    }
+    if let Some(stop_on_end) = stop_on_end {
+        crate::recorder::extras::set_call_end_stop(&app, stop_on_end).await?;
+        if let Some(prompt) = app.try_state::<Prompt>() {
+            prompt.set_stop_on_end(stop_on_end);
+        }
+    }
+    if let Some(enabled) = enabled {
+        crate::recorder::extras::set_call_prompt(&app, enabled).await?;
+        if let Some(prompt) = app.try_state::<Prompt>() {
+            prompt.set_enabled(enabled);
+        }
     }
     Ok(())
 }

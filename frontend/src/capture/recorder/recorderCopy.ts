@@ -51,6 +51,11 @@ export const NO_LIMIT = "Up to 8 h";
 export const NO_LIMIT_HINT = "Removes the stop time for this recording. It runs until you stop it, for up to 8 hours.";
 export const LIMIT_CHANGE_FAILED = "The time limit could not be changed. The recording still stops at the time shown.";
 export const AUTO_STOP_OFF_HINT = "Recordings run until you stop them, for up to 8 hours.";
+/** "Stop when a call ends" (Mac): its own switch under Automatic stop, on by default, apart from the call offer. */
+export const CALL_END_STOP_LABEL = "Stop when a call ends";
+export const CALL_END_STOP_HINT = "Stops recording shortly after your call ends, with a 20-second chance to keep going.";
+/** The receipt's status after the Mac stopped a recording because its call ended. Generic: never the call's name. */
+export const CALL_ENDED_STOP_NOTICE = "Stopped when the call ended.";
 
 export const KEEP_RECORDING_TITLE = "Keep recording?";
 export const keepRecordingBody = (stopAt: string) => `This recording stops at ${stopAt} unless you keep going.`;

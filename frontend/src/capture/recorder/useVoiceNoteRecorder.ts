@@ -45,7 +45,8 @@ export interface VoiceNoteRecorder {
   pending: PendingSnapshot;
   transcription: VoiceNoteTranscriptionProps | undefined;
   record(): void;
-  stop(): void;
+  /** `notice`: why the recording stops, for the receipt; absent for the user's own Stop. */
+  stop(options?: { notice?: string }): void;
   pause(): void;
   resume(): void;
   /** Stop the live recording and delete it; nothing is saved. */
@@ -123,7 +124,7 @@ export function useVoiceNoteRecorder({ tcw, enabled = true, backendUrl, sessionS
       setTranscriber: controller.setTranscriber,
       setIdentifySpeakers: controller.setIdentifySpeakers,
       record: () => void controller.record(),
-      stop: () => void controller.stop(),
+      stop: (options?: { notice?: string }) => void controller.stop(options),
       pause: () => void controller.pause(),
       resume: () => void controller.resume(),
       discard: () => void controller.discard(),

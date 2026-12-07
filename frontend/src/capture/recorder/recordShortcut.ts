@@ -58,12 +58,13 @@ export { STOP_REQUESTED_EVENT, stopRequestApplies, tauriStopRequests, useStopSho
  * claimed request asks `current` for the recorder as it is then, and stops a live or paused recording through its own
  * Stop. A chunk that does not load is logged and leaves the tile's Stop unanswered; the recorder's own Stop is unchanged.
  */
-export function watchStopRequestsLater(current: () => { state: { phase: string }; stop(): void },
+export function watchStopRequestsLater(current: () => { state: { phase: string }; stop(options?: { notice?: string }): void },
   load: () => Promise<typeof import("./stopShortcut")> = () => import("./stopShortcut")): () => void {
   let live = true;
   let unwatch: (() => void) | undefined;
   load().then(({ stopRequestApplies, tauriStopRequests, watchStopRequests }) => {
-    if (live) unwatch = watchStopRequests(tauriStopRequests, () => ({ recording: stopRequestApplies(current().state), stop: () => current().stop() }));
+    if (live) unwatch = watchStopRequests(tauriStopRequests, () => ({ recording: stopRequestApplies(current().state),
+      stop: (options) => current().stop(options) }));
   }, (error: unknown) => console.warn("[recordShortcut] Could not listen for Stop recording", error));
   return () => {
     live = false;
