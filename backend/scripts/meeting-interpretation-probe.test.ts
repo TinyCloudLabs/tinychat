@@ -11,7 +11,7 @@ test("probes only the real interpreter request with disabled reasoning and retai
       expect(body.reasoning).toEqual({ enabled: false });
       expect(body.reasoning_effort).toBeUndefined();
       expect(body.max_tokens).toBe(1024);
-      expect(body.tool_choice.function.name).toBe("prepare_meeting_turn");
+      expect(body.tool_choice).toBe("auto");
       const frames = [
         { choices: [{ delta: { reasoning_content: "DO_NOT_RETAIN_THIS_REASONING" } }] },
         { choices: [{ delta: { tool_calls: [{ index: 0, id: "prepare", function: { name: "prepare_meeting_turn", arguments: '{"kind":"general"}' } }] }, finish_reason: "tool_calls" }] },
