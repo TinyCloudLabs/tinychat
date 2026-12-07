@@ -608,7 +608,7 @@ export function createChatRouter(options?: ChatRouterOptions) {
       noteRequestRecord(res, controller.signal.aborted
         ? { stream: "aborted" }
         : receiptFailed ? { stream: "error", code: "private_response_unverified", failureCause: "ours" }
-        : streamFailed ? { stream: "error", code: "upstream_failed", failureCause: "ours" } : { stream: "done" });
+        : streamFailed ? { stream: "error", code: "upstream_failed", failureCause: "ours", failureHop: "stream_read" } : { stream: "done" });
       if (!controller.signal.aborted) {
         if (receiptFailed) {
           res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `\n\n${STREAMED_RESPONSE_UNVERIFIED_MESSAGE}` } }] })}\n\n`);

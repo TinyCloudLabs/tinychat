@@ -336,6 +336,12 @@ services:
                   if length(code) <= 60 && match(code, r'^[a-z][a-z0-9_]{0,59}$$') { out.code = code }
                   failure_cause = string(j.failure_cause) ?? ""
                   if includes(["model", "ours"], failure_cause) { out.failure_cause = failure_cause }
+                  failure_hop = string(j.failure_hop) ?? ""
+                  if includes(["http_status", "aci_connect", "stream_error_frame", "stream_read", "fetch_other"], failure_hop) { out.failure_hop = failure_hop }
+                  upstream_status = int(j.upstream_status) ?? 0
+                  if upstream_status >= 100 && upstream_status <= 599 { out.upstream_status = upstream_status }
+                  interpretation_ms = int(j.interpretation_ms) ?? -1
+                  if interpretation_ms >= 0 && interpretation_ms <= 600000 { out.interpretation_ms = interpretation_ms }
                   credits = string(j.credits) ?? ""
                   if includes(["0", "1-9", "10-99", "100-999", "1000+"], credits) { out.credits = credits }
                   account_hash = string(j.account_hash) ?? ""
