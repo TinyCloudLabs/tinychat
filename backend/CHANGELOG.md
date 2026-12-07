@@ -1,5 +1,17 @@
 # @tinychat/backend
 
+## 0.16.1
+
+### Patch Changes
+
+- a801c3b: Disconnect agent in Settings revokes the agent's grant by the id the backend keeps when it accepts the grant
+
+## 0.16.1-beta.0
+
+### Patch Changes
+
+- a801c3b: Disconnect agent in Settings revokes the agent's grant by the id the backend keeps when it accepts the grant
+
 ## 0.16.0
 
 ### Minor Changes

@@ -5,6 +5,7 @@ import { EXO_HELD_KEY_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX 
 import { EXO_MIRROR_JOBS_PREFIX } from "../exo/stores.js";
 import { DELETED_MEETING_KEY_PREFIX, DISABLED_KEY_PREFIX, CORRUPT_PURGED_KEY_PREFIX, PURGE_LEDGER_KEY_PREFIX } from "../routes/connector-webhooks.js";
 import { TRUSTBOT_STANDING_APPROVAL_KEY_PREFIX } from "../trustbot-reads/standing-store.js";
+import { AGENT_GRANT_KEY_PREFIX } from "./agent-grant-store.js";
 import { calendarAutojoinTenantPrefixes, capturesHoldClaimOf } from "./calendar-autojoin-store.js";
 import { CORRUPT_KEY_PREFIX, DEAD_KEY_PREFIX, PENDING_KEY_PREFIX } from "./connector-queue.js";
 import { CREDENTIAL_KEY_PREFIX } from "./credential-store.js";
@@ -45,7 +46,7 @@ export const ROOT_PREFIXES: PrefixTable = {
   // `<DELETED_MEETING_KEY_PREFIX>/<source>/<address>/<sha256(meeting id)>`: one prefix per source, whichever source wrote the marker.
   "deleted-markers": (a, s) => s.map((source) => `${DELETED_MEETING_KEY_PREFIX}/${source}/${a}/`),
   exo: (a) => [EXO_MIRROR_JOBS_PREFIX, EXO_LEDGER_KEY_PREFIX, EXO_HELD_KEY_PREFIX, EXO_SOURCE_LOCK_KEY_PREFIX].map((prefix) => `${prefix}${a}/`),
-  grants: (a) => [`delegations/${a}`, `delegations/exo-sync/${a}`, `${FIREFLIES_IMPORT_GRANT_KEY_PREFIX}${a}`],
+  grants: (a) => [`delegations/${a}`, `delegations/exo-sync/${a}`, `${FIREFLIES_IMPORT_GRANT_KEY_PREFIX}${a}`, `${AGENT_GRANT_KEY_PREFIX}${a}`],
   credentials: (a, s) => [...new Set([...s, GOOGLE_CALENDAR_SOURCE])].map((source) => `${CREDENTIAL_KEY_PREFIX}${source}/${a}`),
   bots: (a) => [`${BOTS_REGISTRY_KEY_PREFIX}${a}`, `${BOT_HISTORY_GRANT_KEY_PREFIX}${a}`],
   "trustbot-standing": (a) => [`${TRUSTBOT_STANDING_APPROVAL_KEY_PREFIX}${standingOwner(a)}`],
