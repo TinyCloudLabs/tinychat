@@ -327,12 +327,22 @@ export async function revokeMcpGrants(
   options: McpRevokeOptions = {},
 ): Promise<number> {
   const { ownerSign, onRevoked } = options;
+  // The SDK's own SIWE parser. Loaded on use: a static web-sdk value import is avoided in this file (see its top).
+  const SiweMessage = ownerSign ? (await import("@tinycloud/web-sdk")).SiweMessage : undefined;
   const revokeOne = async (cid: string): Promise<boolean> => {
     const revoke = () => tcw.revokeDelegation(cid);
-    // The SDK has the owner sign a SIWE whose URI is `ucan:<cid>`; the owner's signer is asked for that message only.
-    const accepts = (message: string) => message.split("\n").includes(`URI: ucan:${cid}`);
-    const revoked = ownerSign ? await withOwnerSignature(tcw, { accepts, sign: ownerSign }, revoke) : await revoke();
-    return revoked.ok;
+    if (!ownerSign || !SiweMessage) return (await revoke()).ok;
+    // The owner's signer is asked for the one message the SDK signs to revoke this grant, field by field: the session
+    // owner on chain 1, the URI `ucan:<cid>`, and no statement, resources, request id or start time.
+    const owner = tcw.session()?.address.toLowerCase();
+    const accepts = (message: string) => {
+      let siwe: InstanceType<typeof SiweMessage>;
+      try { siwe = new SiweMessage(message); } catch { return false; }
+      return owner !== undefined && siwe.address.toLowerCase() === owner && siwe.chainId === 1 && siwe.version === "1"
+        && siwe.uri === `ucan:${cid}` && !siwe.statement && !siwe.resources?.length && !siwe.requestId && !siwe.notBefore
+        && siwe.prepareMessage() === message;
+    };
+    return (await withOwnerSignature(tcw, { accepts, sign: ownerSign }, revoke)).ok;
   };
   const known = validGrantCids(grantCids) ?? [];
   if (known.length > 0) {

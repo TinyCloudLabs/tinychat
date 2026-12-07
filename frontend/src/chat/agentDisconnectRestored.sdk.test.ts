@@ -4,7 +4,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { privateKeyToAccount } from "viem/accounts";
 import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } from "@tinyboilerplate/client";
-import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { SiweMessage, type TinyCloudWeb } from "@tinycloud/web-sdk";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
 import { webSignInManifest } from "@/lib/homeFeatures";
@@ -262,7 +262,12 @@ describe("Disconnect agent in the session a sign-in made", () => {
 
 describe("the restored wallet's owner signature", () => {
   const hex = (text: string) => `0x${Buffer.from(text).toString("hex")}`;
-  const siwe = (uri: string, resources = "") => `tinycloud.chat wants you to sign in with your Ethereum account:\n${ADDRESS}\n\nURI: ${uri}\nVersion: 1\nChain ID: 1\nNonce: abc${resources}`;
+  const OTHER_ACCOUNT = privateKeyToAccount("0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a").address;
+  /** The message the SDK signs to revoke a grant (signOwnerRevocation), or a variation of it. */
+  const revocation = (cid: string, fields: Partial<ConstructorParameters<typeof SiweMessage>[0]> = {}) => new SiweMessage({
+    domain: "tinycloud.chat", address: ADDRESS, uri: `ucan:${cid}`, version: "1", chainId: 1, nonce: "abcdefgh12",
+    issuedAt: "2026-12-07T06:00:00.000Z", expirationTime: "2026-12-07T06:10:00.000Z", ...fields,
+  }).prepareMessage();
   const refused = (provider: EIP1193Provider, method: string, params: unknown[]) => expect(provider.request({ method, params })).rejects.toMatchObject({ code: 4200 });
 
   /** A client whose revoke asks the wallet for each of `asks` (as a SDK or a page script might), and records what was signed. */
@@ -271,6 +276,7 @@ describe("the restored wallet's owner signature", () => {
     const result = { signed: [] as string[], answers: [] as string[] };
     const tcw = {
       provider,
+      session: () => ({ address: ADDRESS, chainId: 1 }),
       revokeDelegation: async (cid: string) => {
         for (const message of asks(cid)) {
           try { result.answers.push(String(await provider.request({ method: "personal_sign", params: [hex(message), ADDRESS] }))); }
@@ -283,17 +289,46 @@ describe("the restored wallet's owner signature", () => {
     return { provider, tcw, ownerSign, result };
   }
 
-  test("during a revoke the wallet signs that grant's revocation message and nothing else asked of it", async () => {
+  test("during a revoke the wallet signs that grant's revocation message and no other message asked of it", async () => {
     const { tcw, ownerSign, result } = clientAsking(cid => [
-      siwe(`ucan:${cid}`),
-      siwe(`ucan:${NEWER}`),
-      siwe("https://tinycloud.one", `\nResources:\n- ucan:${cid}`),
-      siwe(`ucan:${cid}extra`),
-      `I authorise the transfer.\nURI: ucan:${cid}x`,
+      revocation(cid),
+      revocation(NEWER),
+      // A login for another resource that lists this grant under Resources.
+      revocation(cid, { uri: "https://tinycloud.one", resources: [`ucan:${cid}`] }),
+      // A statement that quotes this grant's URI line while the real URI is another: what OpenKey would show as the owner's consent.
+      revocation(cid, { uri: "did:key:z6MkOther", statement: `URI: ucan:${cid}`, resources: ["tinycloud:pkh:eip155:1:0x1:applications/kv/#/*"] }),
+      // The right URI with anything the revocation never carries.
+      revocation(cid, { statement: "Approve" }),
+      revocation(cid, { resources: ["tinycloud:pkh:eip155:1:0x1:applications/kv/#/*"] }),
+      revocation(cid, { requestId: "r" }),
+      revocation(cid, { notBefore: "2026-12-07T06:00:00.000Z" }),
+      // Another account, another chain, the id with more after it.
+      revocation(cid, { address: OTHER_ACCOUNT }),
+      revocation(cid, { chainId: 137 }),
+      revocation(`${cid}extra`),
+      // Not a SIWE, and a SIWE with text around it.
+      `I authorise the transfer.\nURI: ucan:${cid}`,
+      `${revocation(cid)}\n`,
+      `note\n${revocation(cid)}`,
     ]);
     await revokeMcpGrants(tcw, SERVICE_DID, [OLDER], { ownerSign });
-    expect(result.answers).toEqual(["0xowner", "refused 4200", "refused 4200", "refused 4200", "refused 4200"]);
-    expect(result.signed).toEqual([siwe(`ucan:${OLDER}`)]);
+    expect(result.answers).toEqual(["0xowner", ...Array.from({ length: 13 }, () => "refused 4200")]);
+    expect(result.signed).toEqual([revocation(OLDER)]);
+  });
+
+  test("a revocation message for the session's own account is signed whatever the case of its address", async () => {
+    const { tcw, ownerSign, result } = clientAsking(cid => [revocation(cid)]);
+    (tcw as unknown as { session: () => { address: string; chainId: number } }).session = () => ({ address: ADDRESS.toLowerCase(), chainId: 1 });
+    await revokeMcpGrants(tcw, SERVICE_DID, [OLDER], { ownerSign });
+    expect(result.answers).toEqual(["0xowner"]);
+  });
+
+  test("with no session to name the owner nothing is signed", async () => {
+    const { tcw, ownerSign, result } = clientAsking(cid => [revocation(cid)]);
+    (tcw as unknown as { session: () => undefined }).session = () => undefined;
+    await revokeMcpGrants(tcw, SERVICE_DID, [OLDER], { ownerSign });
+    expect(result.answers).toEqual(["refused 4200"]);
+    expect(result.signed).toEqual([]);
   });
 
   test("during a revoke the wallet refuses every other method", async () => {
@@ -302,7 +337,7 @@ describe("the restored wallet's owner signature", () => {
     tcw.revokeDelegation = async cid => {
       await refused(provider, "eth_signTypedData_v4", [ADDRESS, "{}"]);
       await refused(provider, "eth_sendTransaction", [{ from: ADDRESS, to: ADDRESS, value: "0x1" }]);
-      await refused(provider, "eth_sign", [ADDRESS, hex(siwe(`ucan:${cid}`))]);
+      await refused(provider, "eth_sign", [ADDRESS, hex(revocation(cid))]);
       await refused(provider, "wallet_switchEthereumChain", [{ chainId: "0x89" }]);
       return spy(cid);
     };
@@ -311,12 +346,12 @@ describe("the restored wallet's owner signature", () => {
 
   test("the window is closed once the revoke returns, however it ended, and again after each grant", async () => {
     for (const outcome of [{ ok: true }, { ok: false }]) {
-      const { provider, tcw, ownerSign, result } = clientAsking(cid => [siwe(`ucan:${cid}`)], outcome);
+      const { provider, tcw, ownerSign, result } = clientAsking(cid => [revocation(cid)], outcome);
       const finished = revokeMcpGrants(tcw, SERVICE_DID, [OLDER, NEWER], { ownerSign });
       if (outcome.ok) await finished; else await expect(finished).rejects.toThrow(UNCONFIRMED);
       expect(result.signed).toHaveLength(2);
-      await refused(provider, "personal_sign", [hex(siwe(`ucan:${OLDER}`)), ADDRESS]);
-      await refused(provider, "personal_sign", [hex(siwe(`ucan:${NEWER}`)), ADDRESS]);
+      await refused(provider, "personal_sign", [hex(revocation(OLDER)), ADDRESS]);
+      await refused(provider, "personal_sign", [hex(revocation(NEWER)), ADDRESS]);
       await refused(provider, "eth_requestAccounts", []);
     }
   });
@@ -326,6 +361,39 @@ describe("the restored wallet's owner signature", () => {
     const signature = { accepts: () => true, sign: async () => "0xowner" };
     await expect(withOwnerSignature({ provider }, signature, async () => { throw new Error("boom"); })).rejects.toThrow("boom");
     await refused(provider, "personal_sign", [hex("anything"), ADDRESS]);
+  });
+
+  test("a second window is refused while one is open, leaves the first as it was, and none is open once both return", async () => {
+    const provider = readOnlyAccountProvider(ADDRESS);
+    const client = { provider };
+    const signed: string[] = [];
+    const windowFor = (id: string) => ({ accepts: (message: string) => message === id, sign: async (message: string) => { signed.push(message); return `0xsigned-${id}`; } });
+    let finishA!: () => void;
+    const holdA = new Promise<void>(resolve => { finishA = resolve; });
+    const a = withOwnerSignature(client, windowFor("a"), async () => { await holdA; return "a done"; });
+    await expect(withOwnerSignature(client, windowFor("b"), async () => "b ran")).rejects.toThrow("An owner signature is already open for this session");
+    // A's window still answers A's message and not B's.
+    expect(await provider.request({ method: "personal_sign", params: [hex("a"), ADDRESS] })).toBe("0xsigned-a");
+    await refused(provider, "personal_sign", [hex("b"), ADDRESS]);
+    finishA();
+    expect(await a).toBe("a done");
+    expect(signed).toEqual(["a"]);
+    await refused(provider, "personal_sign", [hex("a"), ADDRESS]);
+    await refused(provider, "personal_sign", [hex("b"), ADDRESS]);
+    await refused(provider, "eth_requestAccounts", []);
+    // A window can be opened again afterwards.
+    expect(await withOwnerSignature(client, windowFor("c"), async () => provider.request({ method: "personal_sign", params: [hex("c"), ADDRESS] }))).toBe("0xsigned-c");
+  });
+
+  test("two revokes overlapping on one session: the second is refused, the first completes, and no window is left open", async () => {
+    const { provider, tcw, ownerSign, result } = clientAsking(cid => [revocation(cid)]);
+    const first = revokeMcpGrants(tcw, SERVICE_DID, [OLDER], { ownerSign });
+    const second = revokeMcpGrants(tcw, SERVICE_DID, [NEWER], { ownerSign });
+    await expect(second).rejects.toThrow("already open");
+    expect(await first).toBe(1);
+    expect(result.signed).toEqual([revocation(OLDER)]);
+    await refused(provider, "personal_sign", [hex(revocation(OLDER)), ADDRESS]);
+    await refused(provider, "eth_requestAccounts", []);
   });
 
   test("a client whose wallet is not a restore's read-only one is left as it is", async () => {
