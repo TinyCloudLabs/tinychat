@@ -13,6 +13,7 @@ import { addressToEntityId, TINYCHAT_AGENT_ID } from "../entity-id.js";
 import { createAgentChatHandler, type AgentChatConfig } from "./agent-chat.js";
 import { McpPortError } from "../mcp-meetings/port.js";
 import type { McpChatWiring } from "../mcp-meetings/config.js";
+import type { AgentGrantStore } from "../services/agent-grant-store.js";
 import {
   deserializePortableDelegationSet,
   extractPortableDelegationIdentity,
@@ -45,6 +46,15 @@ export interface AgentRoutesConfig {
    * RedPill relay). Omitted when REDPILL_API_KEY is absent.
    */
   chat?: AgentChatConfig;
+  /**
+   * Keeps the id of each owner's accepted grant so the owner can revoke it with their own signature. Absent: nothing is
+   * stored and GET /session returns no id.
+   */
+  grants?: {
+    store: Pick<AgentGrantStore, "put" | "current">;
+    /** The node's id for a delegation: the raw-codec hash of its signed authorization, without the `Bearer ` prefix. */
+    computeDelegationCid(authorization: string): string;
+  };
 }
 
 /**
@@ -129,6 +139,9 @@ export function createAgentRouter(config: AgentRoutesConfig) {
     if (normalizeAddress(mcpIdentity.ownerAddress) !== normalizeAddress(user.address)) { res.status(400).json({ error: "wrong_delegator" }); return; }
     const checked = validateSignedMcpGrant(delegation, mcp.mcpOwnerDidFor(user.address), mcp.mcpGrants.serviceDid);
     if (!checked.ok) { res.status(400).json({ error: checked.error }); return; }
+    // The id the owner will revoke comes from the signed authorization, never from the unsigned summary field alone.
+    const grantCid = config.grants ? signedGrantCid(delegation, config.grants.computeDelegationCid) : null;
+    if (config.grants && grantCid === null) { res.status(400).json({ error: "grant_cid_mismatch" }); return; }
     invalidate(addressToEntityId(user.address, agentId));
     const startedAt = performance.now();
     try {
@@ -137,6 +150,17 @@ export function createAgentRouter(config: AgentRoutesConfig) {
       if (accepted.ownerDid !== mcp.mcpOwnerDidFor(user.address) || accepted.serviceDid !== mcp.mcpGrants.serviceDid) {
         res.status(502).json({ error: "mcp_grant_mismatch" });
         return;
+      }
+      if (config.grants && grantCid !== null) {
+        const expiresAt = Date.parse(accepted.expiresAt);
+        if (!Number.isFinite(expiresAt)) { res.status(502).json({ error: "mcp_grant_mismatch" }); return; }
+        try {
+          await config.grants.store.put(user.address, grantCid, expiresAt);
+        } catch {
+          console.error("[agent] grant_cid_store_failed route=post");
+          res.status(503).json({ error: "agent_grant_store_unavailable" });
+          return;
+        }
       }
       res.status(200).json({ status: "active", transcriptStatus: "active", revision: "mcp", expiresAt: accepted.expiresAt });
     } catch (error) {
@@ -172,7 +196,16 @@ export function createAgentRouter(config: AgentRoutesConfig) {
     const startedAt = performance.now();
     try {
       const status = await mcp.mcpMeetings.status(mcp.mcpOwnerDidFor(user.address), AbortSignal.timeout(config.sessionStatusTimeoutMs ?? MCP_STATUS_TIMEOUT_MS));
-      res.status(200).json({ ...status, mcp: { serviceDid: mcp.mcpGrants.serviceDid } });
+      let grantCid: string | undefined;
+      if (config.grants) {
+        try {
+          grantCid = (await config.grants.store.current(user.address))?.cid;
+        } catch {
+          // The id is an addition: without it the owner's disconnect takes its other path.
+          console.error("[agent] grant_cid_read_failed route=get");
+        }
+      }
+      res.status(200).json({ ...status, mcp: { serviceDid: mcp.mcpGrants.serviceDid, ...(grantCid ? { grantCid } : {}) } });
     } catch (error) {
       logMcpUnavailable("get", error, startedAt);
       res.status(502).json({ error: "mcp_unavailable" });
@@ -180,6 +213,24 @@ export function createAgentRouter(config: AgentRoutesConfig) {
   });
 
   return router;
+}
+
+/**
+ * The node's id of the delegation carried by a serialized grant, or null when the grant's own `cid` field does not agree with it.
+ * A grant whose authorization is a signed UCAN is hashed here; one that carries only the `Bearer <cid>` form names its id in the
+ * authorization itself, which the node resolves on use. Either way the unsigned `cid` summary must equal the derived id.
+ */
+function signedGrantCid(serialized: string, computeDelegationCid: (authorization: string) => string): string | null {
+  try {
+    const parsed = JSON.parse(serialized) as { cid?: unknown; delegationHeader?: { Authorization?: unknown } };
+    const auth = parsed.delegationHeader?.Authorization;
+    if (typeof auth !== "string" || typeof parsed.cid !== "string" || parsed.cid.length === 0) return null;
+    const bearer = auth.replace(/^Bearer\s+/i, "");
+    const derived = bearer.includes(".") ? computeDelegationCid(bearer) : bearer;
+    return derived === parsed.cid ? derived : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
