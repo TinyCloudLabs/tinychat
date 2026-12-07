@@ -25,7 +25,7 @@ function fakeTcw(): TinyCloudWeb {
 }
 
 describe("the grant minted for the MCP", () => {
-  it("delegates exactly SQL read and KV get/list on the connectors data to the service DID, for at most 89 days, and mints nothing else", async () => {
+  it("delegates exactly SQL read and KV get/list on the connectors data to the service DID, for at most 29 days, and mints nothing else", async () => {
     const delegateCalls: Array<{ did: string; permissions: unknown; options: { expiry?: number } }> = [];
     let memoryMinted = false;
     const tcw = {
