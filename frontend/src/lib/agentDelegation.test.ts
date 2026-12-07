@@ -208,7 +208,7 @@ describe("MCP transcript delegation contract", () => {
     }
   });
 
-  it("mints a day inside the 90-day ceiling and the parent consent session (TC-4601)", () => {
+  it("mints a 29-day child inside the MCP's 30-day native grant ceiling (TC-4601)", () => {
     const day = 24 * 60 * 60 * 1000;
     expect(AGENT_DELEGATION_EXPIRY_MS).toBe(29 * day);
     expect(SESSION_EXPIRATION_MS).toBe(90 * day);
