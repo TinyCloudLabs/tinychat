@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
+import { DEFAULT_CHAT_MODEL, OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
 import { ModelSelectionCoordinator } from "./modelSelection";
 import { clearSessionAfterHandoff, registerSessionSignedOutHook } from "../lib/sessionSignedOut";
 
@@ -64,7 +64,7 @@ test("a 403 from model selection signs nobody out and clears nothing: the choice
     selection.activate("new-thread", "new");
     await settled(selection);
     expect(calls).toEqual([{ authorization: "Bearer bearer-a" }]);
-    expect(selection.getView()).toMatchObject({ reason: "health-unverified", model: OFFERED_CHAT_MODELS[0].id, canSend: true });
+    expect(selection.getView()).toMatchObject({ reason: "health-unverified", model: DEFAULT_CHAT_MODEL, canSend: true });
     // No renewal, no auth failure, no handoff and no sign-out of either kind: the hook never ran.
     expect(events).toEqual([]);
     expect(session.cleared).toBe(0);
@@ -78,7 +78,7 @@ test("with no bearer the lookup sends nothing and signs nobody out", async () =>
     selection.activate("new-thread", "new");
     await settled(selection);
     expect(calls).toEqual([]);
-    expect(selection.getView()).toMatchObject({ reason: "health-unverified", model: OFFERED_CHAT_MODELS[0].id });
+    expect(selection.getView()).toMatchObject({ reason: "health-unverified", model: DEFAULT_CHAT_MODEL });
     expect(events).toEqual([]);
     expect(session.cleared).toBe(0);
   } finally { dispose(); }

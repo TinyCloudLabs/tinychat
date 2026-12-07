@@ -12,14 +12,14 @@ describe("static offered-model sanitization", () => {
     }
   });
 
-  test("corrects empty, missing, retired and removed ids to Kimi K3", () => {
+  test("corrects empty, missing, retired and removed ids to GLM 5.3", () => {
     for (const saved of [
       null, undefined, "", "deepseek/deepseek-v4-flash", "phala/gpt-oss-120b",
       "deepseek/deepseek-v4-flash-0731", "qwen/qwen3.6-27b", "google/gemma-4-31b-it",
     ]) {
-      expect(sanitizeModel(saved, new Set())).toBe("moonshotai/kimi-k3");
+      expect(sanitizeModel(saved, new Set())).toBe("z-ai/glm-5.3");
       if (saved) {
-        expect(healPersistedModel(saved)).toEqual({ model: "moonshotai/kimi-k3", healed: true });
+        expect(healPersistedModel(saved)).toEqual({ model: "z-ai/glm-5.3", healed: true });
       }
     }
   });

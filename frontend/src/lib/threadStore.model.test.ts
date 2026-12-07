@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
+import { DEFAULT_CHAT_MODEL, OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
 import {
   appendMessage,
   createThread,
@@ -510,11 +510,11 @@ test("client deadline includes a nonsettling body parser and never accepts its l
     const origin = await selection.beginTurn("new", "queued");
     expect(performance.now() - started).toBeLessThan(3600);
     expect(signal!.aborted).toBe(true);
-    expect(origin.model).toBe(OFFERED_CHAT_MODELS[0].id);
+    expect(origin.model).toBe(DEFAULT_CHAT_MODEL);
     expect(selection.getView().reason).toBe("health-unverified");
-    release({ model: OFFERED_CHAT_MODELS[1].id, reason: "healthy" });
+    release({ model: OFFERED_CHAT_MODELS[0].id, reason: "healthy" });
     await Bun.sleep(10);
-    expect(selection.getView().model).toBe(OFFERED_CHAT_MODELS[0].id);
+    expect(selection.getView().model).toBe(DEFAULT_CHAT_MODEL);
   } finally {
     selection.dispose();
     globalThis.fetch = previousFetch;
@@ -564,10 +564,10 @@ test("a lookup that joins a shared request keeps its own deadline; the request s
     await Bun.sleep(2_000);
     joiner.activate("draft-2", "new"); // a new chat late in the first lookup's window
     const fellBack = await first.beginTurn("draft-1", "send");
-    expect(fellBack.model).toBe(OFFERED_CHAT_MODELS[0].id); // the first lookup's 3 s passed
+    expect(fellBack.model).toBe(DEFAULT_CHAT_MODEL); // the first lookup's 3 s passed
     expect(signal.aborted).toBe(false); // the joiner still waits on the same request
-    answer(Response.json({ model: OFFERED_CHAT_MODELS[1].id, reason: "healthy" }));
-    expect((await joiner.beginTurn("draft-2", "send")).model).toBe(OFFERED_CHAT_MODELS[1].id);
+    answer(Response.json({ model: OFFERED_CHAT_MODELS[0].id, reason: "healthy" }));
+    expect((await joiner.beginTurn("draft-2", "send")).model).toBe(OFFERED_CHAT_MODELS[0].id);
     expect(requests).toBe(1);
   } finally {
     first.dispose(); joiner.dispose();
@@ -590,7 +590,7 @@ test("client malformed and 5xx results become unverified; authentication blocks 
         expect(selection.getView().model).toBeNull();
       } else {
         expect(selection.getView().reason).toBe("health-unverified");
-        expect(selection.getView().model).toBe(OFFERED_CHAT_MODELS[0].id);
+        expect(selection.getView().model).toBe(DEFAULT_CHAT_MODEL);
       }
       selection.dispose();
     }
