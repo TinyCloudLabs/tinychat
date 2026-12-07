@@ -4,6 +4,7 @@ import { hasUsableMeetingEvidence, renderMeetingAnswer, renderMeetingEvidenceFal
 import { trimConvoToBudget, truncateToolResults } from "../lib/contextGuard.js";
 import type { ChatMsg, OrchestrateParams, OrchestrateResult, StreamErrorCode, ToolDispatchOutcome } from "../routes/agent-chat.js";
 import type { FailureCause } from "../billing/settle.js";
+import type { UpstreamFailureDetail } from "../request-context.js";
 
 export type MeetingPurpose = "summary" | "actions" | "decisions" | "speaker" | "topic";
 export type RetrievalMode = "selected" | "single" | "range";
@@ -191,6 +192,8 @@ interface MeetingTurnParams extends OrchestrateParams {
   streamErrorCode(error: unknown): StreamErrorCode | undefined;
   /** Whether a thrown failure came from the model's own output; absent means ours. */
   streamErrorCause?(error: unknown): FailureCause;
+  /** The failing hop and upstream status of a thrown `upstream_failed`; absent for any other failure. */
+  streamErrorDetail?(error: unknown): UpstreamFailureDetail | undefined;
   modelCall(request: MeetingModelRequest): Promise<BufferedMeetingModelResult>;
   dispatch(name: string, args: Record<string, unknown>, context: MeetingToolContext, signal: AbortSignal, id: string): Promise<ToolDispatchOutcome>;
   capability(signal: AbortSignal): Promise<unknown>;
@@ -233,11 +236,11 @@ export async function runMeetingTurn(params: MeetingTurnParams): Promise<Orchest
   const toolTrace = trace.tools as Array<Record<string, unknown>>;
   const total: OrchestrateResult = { promptTokens: 0, completionTokens: 0, completionId: "" };
   const account = (result: OrchestrateResult) => { total.promptTokens += result.promptTokens; total.completionTokens += result.completionTokens; };
-  const deliver = async (text: string, errorCode?: OrchestrateResult["errorCode"], cause: FailureCause = "ours") => {
+  const deliver = async (text: string, errorCode?: OrchestrateResult["errorCode"], cause: FailureCause = "ours", detail?: UpstreamFailureDetail) => {
     abortCheck(params.signal);
     if (errorCode) trace.terminal = errorCode;
     await params.write(params.contentFrame(text), errorCode !== undefined);
-    if (errorCode) params.onTerminalError?.(errorCode, cause);
+    if (errorCode) params.onTerminalError?.(errorCode, cause, detail);
     // The text is already the terminal user-facing error; returning errorCode
     // would make the outer stream owner append a second generic error line.
     return { ...total };
@@ -251,6 +254,14 @@ export async function runMeetingTurn(params: MeetingTurnParams): Promise<Orchest
     const invalidPlanMessage = "The model could not prepare a valid meeting request. Please try again.";
     let plan: MeetingPlan | undefined;
     let interpretationCalls = 0;
+    // The interpretation step runs from its first model call to the end of the step, whether it succeeds or fails.
+    let interpretationStart: number | undefined;
+    const endInterpretation = () => {
+      if (interpretationStart === undefined) return;
+      const elapsed = Math.max(0, Math.round(Date.now() - interpretationStart));
+      interpretationStart = undefined;
+      params.onInterpretation?.(elapsed);
+    };
     for (let attempt = 0; attempt < 2; attempt++) {
       let interpreted: BufferedMeetingModelResult;
       try {
@@ -258,9 +269,11 @@ export async function runMeetingTurn(params: MeetingTurnParams): Promise<Orchest
         const budget = Math.min(remaining(), interpretationDeadline - Date.now());
         if (budget <= 0) throw interpretationTimeout;
         trace.interpretationCalls = ++interpretationCalls;
+        interpretationStart ??= Date.now();
         interpreted = await inSlice(budget, params.signal, interpretationTimeout,
           signal => params.modelCall({ messages: interpretationMessages, tool: PREPARE_MEETING_TURN_TOOL, phase: "model", maxOutputTokens: 1024, signal }));
       } catch (error) {
+        endInterpretation();
         abortCheck(params.signal);
         const code = error === interpretationTimeout ? "interpretation_timeout" : params.streamErrorCode(error) ?? "agent_failed";
         const text = code === "interpretation_timeout" ? "Understanding this request took too long. Please try again."
@@ -268,10 +281,10 @@ export async function runMeetingTurn(params: MeetingTurnParams): Promise<Orchest
           : code === "upstream_incomplete" ? "The model service returned an incomplete reply. Please try again."
           : code === "result_size_limit" ? "The response was too large to process safely. Try a smaller request or fewer meetings."
           : "This request could not be completed. Please try again.";
-        return await deliver(text, code, error === interpretationTimeout ? "ours" : params.streamErrorCause?.(error) ?? "ours");
+        return await deliver(text, code, error === interpretationTimeout ? "ours" : params.streamErrorCause?.(error) ?? "ours", error === interpretationTimeout ? undefined : params.streamErrorDetail?.(error));
       }
       account(interpreted);
-      if (!interpreted.complete) return await deliver("The model service returned an incomplete reply. Please try again.", "upstream_incomplete", "model");
+      if (!interpreted.complete) { endInterpretation(); return await deliver("The model service returned an incomplete reply. Please try again.", "upstream_incomplete", "model"); }
       let errors: string[];
       if (interpreted.calls.length !== 1 || interpreted.calls[0].name !== "prepare_meeting_turn") {
         errors = ["Return exactly one prepare_meeting_turn call."];
@@ -289,6 +302,7 @@ export async function runMeetingTurn(params: MeetingTurnParams): Promise<Orchest
       interpretationMessages.push({ role: "system", content: `The previous model plan was invalid: ${errors.join(" ")}. Correct it with exactly one prepare_meeting_turn call using the original conversation. Preserve the user's intent and scope; do not invent missing intent or identifiers. If the user request itself is ambiguous, return a valid clarify plan. Omit unused fields. No prose.` });
       if (JSON.stringify({ messages: interpretationMessages, tools: [PREPARE_MEETING_TURN_TOOL] }).length > params.contextWindowTokens * 4 * 0.7) break;
     }
+    endInterpretation();
     if (!plan) return await deliver(invalidPlanMessage, "interpretation_failed", "model");
     trace.intent = plan.kind;
     if (plan.kind === "clarify") { trace.terminal = "clarify"; return await deliver(plan.question); }
