@@ -62,6 +62,7 @@ import { createAttestationSelfRouter } from "./routes/attestation-self.js";
 import { createDstackKeyClient } from "./attestation/dstackClient.js";
 import { deriveFirefliesImportKeys, type FirefliesImportKeys } from "./fireflies-import-identity.js";
 import { createFirefliesDelegationRouter } from "./routes/fireflies-delegation.js";
+import { AgentGrantStore } from "./services/agent-grant-store.js";
 import { createKvFirefliesGrantPort, FirefliesGrantStore } from "./services/fireflies-grant-store.js";
 import { FirefliesDirectImporter } from "./services/fireflies-import-executor.js";
 import { createServerInfoRouter } from "./routes/server-info.js";
@@ -1106,6 +1107,7 @@ async function main() {
       "/api/agent",
       createAgentRouter({
         mcp: mcpChat,
+        grants: { store: new AgentGrantStore(eraseState.kv), computeDelegationCid: authorization => node.computeDelegationCid(authorization) },
         authMiddleware,
         paidLimiter: paidChatLimiter,
         // Mount POST /api/agent/chat (tool-calling orchestration) only when RedPill
