@@ -115,7 +115,7 @@ describe("controlled meeting evaluation", () => {
         clock += 5;
         events.push(interpreting ? "interpretation" : "answer");
         if (interpreting) {
-          expect(request.reasoning).toEqual({ enabled: false });
+          expect(request.reasoning).toEqual({ effort: "low" });
           expect(request.reasoning_effort).toBeUndefined();
           budgets.push(request.max_tokens);
         }
@@ -126,7 +126,7 @@ describe("controlled meeting evaluation", () => {
     expect(events).toEqual(["inventory", ...Array.from({ length: 3 }, (_, index) => [
       ...(index ? ["wait"] : []), "answer", "wait", "interpretation", "answer", "wait", "interpretation", "answer", "wait", "answer",
     ]).flat()]);
-    expect(budgets).toEqual(Array(6).fill(1024));
+    expect(budgets).toEqual(Array(6).fill(4096));
     expect(report.runs.map(run => run.mode)).toEqual(Array(3).fill(["baseline", "controller", "controller", "baseline"]).flat());
     expect(report).toMatchObject({ inventoryRequests: 1, realModelRequests: 18, maxModelRequests: 18, blocked: [], pacing: { minIdleMs: 60_000 } });
     expect(report.pacing?.waits).toHaveLength(11);

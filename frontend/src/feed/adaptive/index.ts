@@ -16,6 +16,7 @@ export {
   type CarouselPointsSlide,
   type CarouselQuoteSlide,
   type CarouselSlide,
+  type CourierHandshakeRecord,
   type CuratorBinding,
   type CuratorMode,
   type CuratorRecipe,
@@ -24,10 +25,13 @@ export {
   type ExcerptBlock,
   type ExcerptSpectrum,
   type FeedAgentRole,
+  type FeedOnboardingBrief,
+  type FeedOperatorStatus,
   type FeedPolicyV1,
   type FeedRoleAgentRef,
   type MetricItem,
   type MetricsBlock,
+  type PolicyProposalPayload,
   type RankedAdaptiveItem,
   type RankedFeedResult,
   type ScheduleBlock,
@@ -35,6 +39,7 @@ export {
   type SeenBehavior,
   type TimeWindowDef,
   type TimeWindowId,
+  type TimeWindowMode,
   type TimerBlock,
   type UrgentOverrideConfig,
   type WindowSlotRule,
@@ -52,6 +57,7 @@ export {
   parseCardDisplay,
   parseCuratorBinding,
   parseFeedPolicy,
+  parsePolicyProposal,
 } from "./parse";
 export {
   adaptiveCardBuilder,
@@ -111,10 +117,46 @@ export {
   type AgentOnboardingPromptOptions,
 } from "./curatorHandoff";
 export { CuratorAssignmentCard, type CuratorAssignmentCardProps } from "./CuratorAssignmentCard";
-export { LaterTodayDrawer, type LaterTodayItem } from "./LaterTodayDrawer";
+export { LaterTodayDrawer, type LaterTodayItem, type LaterTodayItemsSource } from "./LaterTodayDrawer";
 export { SeenIndicator, type SeenIndicatorProps } from "./SeenIndicator";
 export { readUnmarkedSeen, saveUnmarkedSeen } from "./seenOverride";
 export { TuneFeedSheet, type FeedPreviewRequest, type TuneFeedSheetProps } from "./TuneFeedSheet";
 export { FeedPolicySettings } from "./FeedPolicySettings";
 export { useFeedPolicy, type UseFeedPolicyResult } from "./useFeedPolicy";
 export { ADAPTIVE_CARD_MD_APPENDIX } from "./cardGuide";
+export {
+  buildCalmFloorCard,
+  buildPreviewSampleCards,
+  type BuiltInCalmFloorCard,
+  type PreviewSampleCard,
+} from "./previewSamples";
+export {
+  PolicyProposalBlockView,
+  type PolicyProposalBlockViewProps,
+} from "./PolicyProposalBlockView";
+export {
+  checkFeedOperatorReady,
+  COURIER_HANDSHAKE_KV_KEY,
+  FEED_INBOX_SCHEMA,
+  FEED_ONBOARDING_BRIEF_SCHEMA,
+  FEED_OPERATOR_STATUS_SCHEMA,
+  listRegisteredFeedAgents,
+  ONBOARDING_BRIEF_KV_KEY,
+  OPERATOR_READY_KV_KEY,
+  readCourierHandshake,
+  readOnboardingCardDismissed,
+  saveCourierHandshake,
+  saveFeedOnboardingBrief,
+  saveOnboardingCardDismissed,
+  sendDirectMessageToFeedAgent,
+  syncOnboardingBriefToAgents,
+  unwrapKvRecord,
+  type RegisteredFeedAgent,
+} from "./operatorStore";
+export {
+  useSpeechCapture,
+  type UseSpeechCaptureOptions,
+  type UseSpeechCaptureResult,
+} from "./useSpeechCapture";
+export { FeedOnboardingCard, type FeedOnboardingCardProps } from "./FeedOnboardingCard";
+export { FeedOnboardingSheet, type FeedOnboardingSheetProps } from "./FeedOnboardingSheet";

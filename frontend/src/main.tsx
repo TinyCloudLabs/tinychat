@@ -1,6 +1,7 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { captureShareLinkFromLocation } from "./lib/nativeShares/link";
+import { markBoot } from "./lib/bootMarks";
 
 // Move share credentials out of the URL before any diagnostics or routes load.
 captureShareLinkFromLocation();
@@ -9,12 +10,16 @@ const root = createRoot(document.getElementById("root")!);
 flushSync(() => root.render(<div className="boot-status" role="status">Opening TinyCloud One…</div>));
 
 async function start() {
+  markBoot("tc:boot");
   // Older Android WebViews need the Ed25519 shim before sign-in or restore can use WebCrypto.
   const cryptoReady = import("./lib/ed25519Polyfill").then(({ installEd25519Polyfill }) =>
     installEd25519Polyfill(),
   ).catch((error: unknown) => {
     console.error(`[webcrypto] Ed25519 probe failed: ${error instanceof Error ? error.name : "unknown error"}`);
   });
+  // The last account's local feed copy starts loading now, beside the app graph and the session restore, so the feed's
+  // first card does not wait for an IndexedDB read after sign-in (localCache.ts; only that account's own read takes it).
+  void import("./lib/localFirst/localCache").then(({ prefetchLocalProjections }) => prefetchLocalProjections()).catch(() => {});
   try {
     const [{ loadRoutes }] = await Promise.all([import("./AppRoot"), cryptoReady]);
     const routes = await loadRoutes();

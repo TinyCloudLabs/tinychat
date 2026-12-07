@@ -26,11 +26,13 @@ import {
   type FeedRoleAgentRef,
   type MetricItem,
   type MetricsBlock,
+  type PolicyProposalPayload,
   type ScheduleBlock,
   type ScheduleItem,
   type SeenBehavior,
   type TimeWindowDef,
   type TimeWindowId,
+  type TimeWindowMode,
   type TimerBlock,
   type UrgentOverrideConfig,
   type WindowSlotRule,
@@ -270,8 +272,12 @@ export function parseCuratorBinding(raw: unknown): CuratorBinding | undefined {
     raw.mode === "private_agent" || raw.mode === "courier_peer" ? raw.mode : undefined;
   if (!mode) return undefined;
   const rawHandle = typeof raw.peerHandle === "string" ? raw.peerHandle.trim() : "";
-  const peerHandle = rawHandle && PEER_HANDLE_RE.test(rawHandle) ? rawHandle : undefined;
-  if (mode === "courier_peer" && !peerHandle) return undefined;
+  if (rawHandle && !PEER_HANDLE_RE.test(rawHandle)) return undefined;
+  const peerHandle = rawHandle || undefined;
+  const rawAgentId = typeof raw.agentId === "string" ? raw.agentId.trim().toLowerCase() : "";
+  const agentId = rawAgentId && SLUG_RE.test(rawAgentId) ? rawAgentId : undefined;
+  const agentLabel = nonEmpty(raw.agentLabel, 80);
+  if (mode === "courier_peer" && !peerHandle && !agentId) return undefined;
   const peerDid = nonEmpty(raw.peerDid, 180);
   const threadSubject = nonEmpty(raw.threadSubject, 120);
   const rawThreadId = typeof raw.threadId === "string" ? raw.threadId.trim() : "";
@@ -281,6 +287,8 @@ export function parseCuratorBinding(raw: unknown): CuratorBinding | undefined {
   const companion = roles && roles.length === 1 ? parseRoleAgentRef(raw.companion) : undefined;
   return {
     mode,
+    ...(agentId ? { agentId } : {}),
+    ...(agentLabel ? { agentLabel } : {}),
     ...(peerHandle ? { peerHandle } : {}),
     ...(peerDid ? { peerDid } : {}),
     ...(threadSubject ? { threadSubject } : {}),
@@ -315,8 +323,10 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
       const start = typeof w.start === "string" && HHMM_RE.test(w.start) ? w.start : undefined;
       const end = typeof w.end === "string" && HHMM_RE.test(w.end) ? w.end : undefined;
       if (!label || !start || !end) continue;
+      const mode: TimeWindowMode | undefined =
+        w.mode === "quiet" || w.mode === "open" ? w.mode : undefined;
       seenWin.add(w.id);
-      windows.push({ id: w.id, label, start, end });
+      windows.push({ id: w.id, label, start, end, ...(mode ? { mode } : {}) });
     }
   }
   for (const fallback of DEFAULT_FEED_WINDOWS) {
@@ -413,15 +423,24 @@ function parseDisplayRecord(d: Rec): CardDisplayMeta | undefined {
   };
 }
 
+const cardDisplayCache = new WeakMap<object, CardDisplayMeta | undefined>();
+const adaptiveBlocksCache = new WeakMap<object, AdaptiveBlock[]>();
+const policyProposalCache = new WeakMap<object, PolicyProposalPayload | null>();
+const EMPTY_BLOCKS: AdaptiveBlock[] = [];
+
 /** Extracts validated `payload.display` hints (falling back to `@window`/`@topic` headers in `payload.dsl`). */
 export function parseCardDisplay(payload: unknown): CardDisplayMeta | undefined {
   if (!isRec(payload)) return undefined;
-  if (isRec(payload.display)) return parseDisplayRecord(payload.display);
-  if (typeof payload.dsl === "string" && payload.dsl.trim()) {
+  if (cardDisplayCache.has(payload)) return cardDisplayCache.get(payload);
+  let result: CardDisplayMeta | undefined;
+  if (isRec(payload.display)) {
+    result = parseDisplayRecord(payload.display);
+  } else if (typeof payload.dsl === "string" && payload.dsl.trim()) {
     const compiled = compileCardDsl(payload.dsl);
-    if (compiled.display) return parseDisplayRecord(compiled.display as unknown as Rec);
+    if (compiled.display) result = parseDisplayRecord(compiled.display as unknown as Rec);
   }
-  return undefined;
+  cardDisplayCache.set(payload, result);
+  return result;
 }
 
 function parseCarouselSlide(raw: unknown): CarouselSlide | null {
@@ -717,13 +736,51 @@ function parseBlockArray(rawBlocks: unknown[]): AdaptiveBlock[] {
  * blocks are silently stripped so cards never crash.
  */
 export function parseAdaptiveBlocks(payload: unknown): AdaptiveBlock[] {
-  if (!isRec(payload)) return [];
+  if (!isRec(payload)) return EMPTY_BLOCKS;
+  const cached = adaptiveBlocksCache.get(payload);
+  if (cached) return cached;
+  let result: AdaptiveBlock[] = EMPTY_BLOCKS;
   if (Array.isArray(payload.blocks) && payload.blocks.length > 0) {
-    return parseBlockArray(payload.blocks);
-  }
-  if (typeof payload.dsl === "string" && payload.dsl.trim()) {
+    const parsed = parseBlockArray(payload.blocks);
+    result = parsed.length > 0 ? parsed : EMPTY_BLOCKS;
+  } else if (typeof payload.dsl === "string" && payload.dsl.trim()) {
     const compiled = compileCardDsl(payload.dsl);
-    if (compiled.rawBlocks.length > 0) return parseBlockArray(compiled.rawBlocks);
+    if (compiled.rawBlocks.length > 0) {
+      const parsed = parseBlockArray(compiled.rawBlocks);
+      result = parsed.length > 0 ? parsed : EMPTY_BLOCKS;
+    }
   }
-  return [];
+  adaptiveBlocksCache.set(payload, result);
+  return result;
+}
+
+/**
+ * Parses an optional `payload.policyProposal` attached by a Feed Tuner agent.
+ * Accepts either `{ policy, promptText?, summary? }` or a bare `FeedPolicyV1`.
+ * Applying the proposal still happens exclusively in the owner's browser via `saveFeedPolicy`.
+ */
+export function parsePolicyProposal(payload: unknown): PolicyProposalPayload | null {
+  if (!isRec(payload)) return null;
+  if (policyProposalCache.has(payload)) return policyProposalCache.get(payload) ?? null;
+  let result: PolicyProposalPayload | null = null;
+  const raw = payload.policyProposal;
+  if (isRec(raw)) {
+    const direct = parseFeedPolicy(raw);
+    if (direct) {
+      result = { policy: direct };
+    } else {
+      const nested = parseFeedPolicy(raw.policy);
+      if (nested) {
+        const promptText = nonEmpty(raw.promptText, 4000);
+        const summary = nonEmpty(raw.summary, 600);
+        result = {
+          policy: nested,
+          ...(promptText ? { promptText } : {}),
+          ...(summary ? { summary } : {}),
+        };
+      }
+    }
+  }
+  policyProposalCache.set(payload, result);
+  return result;
 }

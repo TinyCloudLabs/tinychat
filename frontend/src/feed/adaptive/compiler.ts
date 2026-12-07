@@ -122,6 +122,22 @@ export function compileFeedPromptLocal(
     includeSev1: !disableOverride,
   };
 
+  // Quiet evening/night boundary: when the user asks for quiet hours, P0-only alerts,
+  // evening wellness, wind-down, or holding work, mark evening & night as quiet allowlist windows
+  // so untagged work cards tuck cleanly into Later today until Morning/Workday.
+  const wantsQuietEvenings = hasKeyword(lower, [
+    /\bquiet\s+(hours?|evening|evenings|night|nights)\b/,
+    /\b(only\s+p0|p0\s+only|p0\s+urgent|p0\s+alerts?)\b/,
+    /\b(hold\s+work|no\s+work\s+at\s+night|no\s+work\s+in\s+the\s+evening)\b/,
+    /\b(wind[- ]?down|meditat|calm\s+evening)\b/,
+    /\bevening\b[^.]*\b(wellness|calm|quiet|strictly)\b/,
+  ]);
+  if (wantsQuietEvenings) {
+    base.windows = base.windows.map((w) =>
+      w.id === "evening" || w.id === "night" ? { ...w, mode: "quiet" } : w,
+    );
+  }
+
   const recipes: CuratorRecipe[] = [];
 
   // 1. Morning meetings / calendar
@@ -278,7 +294,7 @@ export function compileFeedPromptLocal(
       label: "Workday decisions & tasks",
       match: { kinds: ["decision", "ask", "approval", "task"] },
       boost: 32,
-      hideOutsideWindow: /\bhold\s+work\b|\bquiet\s+evening/.test(lower),
+      hideOutsideWindow: wantsQuietEvenings,
     });
   } else {
     // Sensible workday default so daytime work stays organized
@@ -339,10 +355,10 @@ Return ONLY valid JSON (no markdown fences, no commentary) matching:
   "version": 1,
   "name": "short name",
   "windows": [
-    {"id":"morning","label":"Morning","start":"05:30","end":"11:30"},
-    {"id":"workday","label":"Workday","start":"11:30","end":"17:30"},
-    {"id":"evening","label":"Evening","start":"17:30","end":"23:30"},
-    {"id":"night","label":"Night","start":"23:30","end":"05:30"}
+    {"id":"morning","label":"Morning","start":"05:30","end":"11:30","mode":"open"},
+    {"id":"workday","label":"Workday","start":"11:30","end":"17:30","mode":"open"},
+    {"id":"evening","label":"Evening","start":"17:30","end":"23:30","mode":"quiet"},
+    {"id":"night","label":"Night","start":"23:30","end":"05:30","mode":"quiet"}
   ],
   "windowRules": { "morning": [], "workday": [], "evening": [], "night": [] },
   "urgentOverride": { "enabled": true, "maxPriority": 0, "minUrgency": 5, "includeSev1": true },
@@ -408,6 +424,7 @@ export interface WindowSummaryLine {
   windowId: TimeWindowId;
   label: string;
   range: string;
+  quiet: boolean;
   items: string[];
 }
 
@@ -423,6 +440,7 @@ export function summarizePolicyWindows(policy: FeedPolicyV1): WindowSummaryLine[
       windowId: id,
       label: def.label || WINDOW_LABELS[id],
       range: `${def.start}–${def.end}`,
+      quiet: def.mode === "quiet",
       items,
     };
   });

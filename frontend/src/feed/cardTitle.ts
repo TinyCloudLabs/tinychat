@@ -47,7 +47,23 @@ const TITLE_RULES: ReadonlyArray<[pattern: RegExp, replace: (match: string) => s
  * starts with the Courier mark and the sender, so its title is a short summary: that line, shortened, or
  * "New message" when nothing but links and tokens was in it.
  */
+// shownTitle is a pure function of its two arguments, and the Feed asks it for every row, Pending item and held
+// item on every render: the secret scan behind it (redactSecrets) is the costly part, so answers are remembered.
+// Bounded: a long session never holds more than SHOWN_TITLE_CACHE_MAX titles (oldest forgotten first).
+const SHOWN_TITLE_CACHE_MAX = 4096;
+const shownTitles = new Map<string, string>();
+
 export function shownTitle(title: string, courier = false): string {
+  const cacheKey = (courier ? "1" : "0") + title;
+  const cached = shownTitles.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const shown = shownTitleUncached(title, courier);
+  if (shownTitles.size >= SHOWN_TITLE_CACHE_MAX) shownTitles.delete(shownTitles.keys().next().value!);
+  shownTitles.set(cacheKey, shown);
+  return shown;
+}
+
+function shownTitleUncached(title: string, courier: boolean): string {
   const visible = title.replace(INVISIBLE, "").normalize("NFKC").replace(LINE_BREAK, "\n");
   const guarded = redactSecrets(visible).replaceAll(REDACTED, TITLE_LINK).replace(MARKDOWN_TITLE_LINK, "$1");
   const redacted = TITLE_RULES.reduce((text, [pattern, replace]) => text.replace(pattern, replace), guarded);

@@ -78,3 +78,32 @@ test("the network answer replaces the device copy, and a late local read never o
   expect(host.textContent).not.toContain("Saved on this device");
   expect(feed.subscribed()).toBe(true);
 });
+
+test("a failed refresh while saved cards are shown renders a calm syncing status instead of 'Feed didn't load'", async () => {
+  const localSnap = snapshot([card("c1", "Saved on this device")]);
+  let attempts = 0;
+  let notify: (() => void) | undefined;
+  const feed: HomeFeedSource = {
+    async load() {
+      attempts += 1;
+      if (attempts === 1) throw new Error("transient node hiccup");
+      return snapshot([card("c2", "Fresh after retry")]);
+    },
+    cached: async () => localSnap,
+    async saveResponse() { throw new Error("not used"); },
+    async markSeen() {},
+    async snooze() {},
+    async setDefaultSelector() {},
+    subscribe(listener) { notify = listener; return () => {}; },
+  };
+  const host = await mount(feed);
+  expect(host.textContent).toContain("Saved on this device");
+  expect(host.textContent).not.toContain("Feed didn't load");
+  expect(host.querySelector('[data-feed-refresh-notice="syncing"]')).not.toBeNull();
+
+  // When the retry / live stream triggers a refresh that succeeds, the syncing strip clears cleanly.
+  await act(async () => { notify?.(); });
+  await act(async () => {});
+  expect(host.textContent).toContain("Fresh after retry");
+  expect(host.querySelector("[data-feed-refresh-notice]")).toBeNull();
+});

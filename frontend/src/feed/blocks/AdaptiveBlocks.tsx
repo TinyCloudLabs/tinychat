@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { parseAdaptiveBlocks, parseCardDisplay } from "../adaptive/parse";
 import { CarouselBlockView } from "./CarouselBlockView";
 import { DigestBlockView } from "./DigestBlockView";
@@ -32,7 +32,7 @@ function windowMetaLabel(payload: unknown): string | undefined {
  * writes and "Discuss with Main" handoff). Third-party / Courier senders pass `trusted={false}`
  * so blocks remain strictly read-only.
  */
-export function AdaptiveBlocks({
+export const AdaptiveBlocks = memo(function AdaptiveBlocks({
   payload,
   cardKey,
   nowMs,
@@ -137,4 +137,4 @@ export function AdaptiveBlocks({
       })}
     </div>
   );
-}
+});

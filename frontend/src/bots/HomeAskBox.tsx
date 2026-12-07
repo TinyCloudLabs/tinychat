@@ -10,14 +10,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
-import { AskBox } from "./AskBox";
+import { AskBox, type AskAgentOption } from "./AskBox";
+import { MAIN_BOT } from "./BotAvatar";
 import { botPath } from "./botPath";
 import { botsApi, BotsError, type BotsApi } from "./botsApi";
-import { botsErrorText } from "./botsStrings";
+import { BOTS_STRINGS, botsErrorText } from "./botsStrings";
 import { botRosterApi } from "./botChatApi";
 import type { BotRosterApi } from "./botRosterApi";
 import { useBotsNav } from "./botsNav";
 import type { WorkingBot } from "./BotWorking";
+import type { RegisteredFeedAgent } from "@/feed/adaptive/operatorStore";
 import { useSavedChatView } from "./chatViewSetting";
 import { enqueueMainSend, readPendingMainDraft, setPendingMainDraft, useMainBotBridge } from "./mainBotBridge";
 import { MainChat } from "./MainChat";
@@ -29,6 +31,7 @@ import { listTelegramChats } from "./telegramChatReadAccess";
 import { newMainChat } from "./mainNewChat";
 import { SecretCards } from "./SecretCard";
 import { useAsks } from "./useAsks";
+import { markBoot } from "@/lib/bootMarks";
 
 const RETRY_MS = 60_000;
 
@@ -53,33 +56,218 @@ function useMainFace(roster: RosterRead | null): WorkingBot | undefined {
   return listed ?? read;
 }
 
+const ASK_AGENT_STORAGE_PREFIX = "tinychat:home-ask-agent:v1:";
+
+function readSelectedAskAgent(account: string | null): string | null {
+  if (!account) return null;
+  try {
+    return window.localStorage.getItem(`${ASK_AGENT_STORAGE_PREFIX}${account.toLowerCase()}`);
+  } catch {
+    return null;
+  }
+}
+
+function saveSelectedAskAgent(account: string | null, agentId: string): void {
+  if (!account) return;
+  try {
+    window.localStorage.setItem(`${ASK_AGENT_STORAGE_PREFIX}${account.toLowerCase()}`, agentId);
+  } catch {
+    /* ignore storage quota */
+  }
+}
+
+function formatHandle(label: string): string {
+  const clean = label.trim().replace(/^@+/, "");
+  return `@${clean}`;
+}
+
+function buildAskAgentOptions(
+  navBots: ReturnType<typeof useBotsNav>,
+  feedAgents: readonly RegisteredFeedAgent[] | undefined,
+  activeFeedAgentId: string | null | undefined,
+  activeFeedAgentLabel: string | null | undefined,
+): AskAgentOption[] {
+  const botOptions: AskAgentOption[] = [];
+  if (navBots?.bots.length) {
+    for (const bot of navBots.bots) {
+      botOptions.push({
+        id: `bot:${bot.key}`,
+        kind: "bot",
+        label: bot.name,
+        handle: bot.key === "main" ? BOTS_STRINGS.mainHandle : formatHandle(bot.name),
+        bot: bot.face,
+      });
+    }
+  } else {
+    botOptions.push({
+      id: "bot:main",
+      kind: "bot",
+      label: "TrustBot",
+      handle: BOTS_STRINGS.mainHandle,
+      bot: MAIN_BOT,
+    });
+  }
+
+  const activeIdLower = activeFeedAgentId?.trim().toLowerCase() ?? "";
+  const activeLabelLower = activeFeedAgentLabel?.trim().toLowerCase() ?? "";
+  const isActiveFeedAgent = (agent: RegisteredFeedAgent) =>
+    Boolean(
+      (activeIdLower && agent.agentId.toLowerCase() === activeIdLower) ||
+      (activeLabelLower && agent.label.toLowerCase() === activeLabelLower),
+    );
+
+  const feedList = [...(feedAgents ?? [])].sort((a, b) => {
+    const aActive = isActiveFeedAgent(a) ? 0 : 1;
+    const bActive = isActiveFeedAgent(b) ? 0 : 1;
+    if (aActive !== bActive) return aActive - bActive;
+    return a.label.localeCompare(b.label);
+  });
+
+  const feedOptions: AskAgentOption[] = feedList.map((agent) => ({
+    id: `feed:${agent.agentId}`,
+    kind: "feed",
+    label: agent.label,
+    handle: formatHandle(agent.label),
+    agentKey: agent.agentId,
+    ...(isActiveFeedAgent(agent) ? { badge: "Feed agent" } : {}),
+  }));
+
+  return [...botOptions, ...feedOptions];
+}
+
+function useAskTarget({
+  account,
+  feedAgents,
+  activeFeedAgentId,
+  activeFeedAgentLabel,
+  onSendToFeedAgent,
+}: {
+  account: string | null;
+  feedAgents?: readonly RegisteredFeedAgent[];
+  activeFeedAgentId?: string | null;
+  activeFeedAgentLabel?: string | null;
+  onSendToFeedAgent?: (agent: RegisteredFeedAgent, text: string) => Promise<void>;
+}) {
+  const botsNav = useBotsNav();
+  const options = useMemo(
+    () => buildAskAgentOptions(botsNav, feedAgents, activeFeedAgentId, activeFeedAgentLabel),
+    [botsNav, feedAgents, activeFeedAgentId, activeFeedAgentLabel],
+  );
+  const [selectedId, setSelectedId] = useState<string>(() => readSelectedAskAgent(account) ?? "bot:main");
+  const [sendingFeed, setSendingFeed] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    setSelectedId(readSelectedAskAgent(account) ?? "bot:main");
+  }, [account]);
+
+  useEffect(() => () => {
+    if (noticeTimerRef.current !== undefined) clearTimeout(noticeTimerRef.current);
+  }, []);
+
+  const effectiveId = options.some((opt) => opt.id === selectedId) ? selectedId : "bot:main";
+  const selectedOption = options.find((opt) => opt.id === effectiveId) ?? options[0]!;
+
+  const selectAgent = useCallback((nextId: string) => {
+    setSelectedId(nextId);
+    saveSelectedAskAgent(account, nextId);
+    setStatusNotice(null);
+  }, [account]);
+
+  const sendToFeed = useCallback(async (agentId: string, text: string) => {
+    const target = feedAgents?.find((candidate) => candidate.agentId === agentId);
+    if (!target || !onSendToFeedAgent) return;
+    setSendingFeed(true);
+    setStatusNotice(null);
+    if (noticeTimerRef.current !== undefined) clearTimeout(noticeTimerRef.current);
+    try {
+      await onSendToFeedAgent(target, text);
+      setStatusNotice({ tone: "ok", text: `Sent to ${formatHandle(target.label)}.` });
+      noticeTimerRef.current = setTimeout(() => setStatusNotice(null), 4_000);
+    } catch {
+      setStatusNotice({ tone: "error", text: `Could not reach ${formatHandle(target.label)}. Try again.` });
+    } finally {
+      setSendingFeed(false);
+    }
+  }, [feedAgents, onSendToFeedAgent]);
+
+  return {
+    options,
+    effectiveId,
+    selectedOption,
+    selectAgent,
+    sendingFeed,
+    statusNotice,
+    sendToFeed,
+    botsNav,
+  };
+}
+
 /**
  * Unified Feed entry point (Option A): keeps the quick AskBox and pending approval/question cards on Feed,
- * and hands off straight into /chat/bot/main (backed by the single BotChats store owned by BotsSurface).
+ * and hands off straight into /chat/bot/<key> (or sends directly to a connected Feed agent via TinyCloud).
  */
-function MainAskHandoff({ account }: { account: string }) {
+function MainAskHandoff({
+  account,
+  feedAgents,
+  activeFeedAgentId,
+  activeFeedAgentLabel,
+  onSendToFeedAgent,
+}: {
+  account: string;
+  feedAgents?: readonly RegisteredFeedAgent[];
+  activeFeedAgentId?: string | null;
+  activeFeedAgentLabel?: string | null;
+  onSendToFeedAgent?: (agent: RegisteredFeedAgent, text: string) => Promise<void>;
+}) {
   const navigate = useNavigate();
   const bridge = useMainBotBridge(account);
+  const target = useAskTarget({ account, feedAgents, activeFeedAgentId, activeFeedAgentLabel, onSendToFeedAgent });
   const [draft, setDraftState] = useState(() => bridge?.getDraft?.() ?? readPendingMainDraft(account));
   const setDraft = useCallback((text: string) => {
     setDraftState(text);
-    if (bridge?.setDraft) bridge.setDraft(text);
-    else setPendingMainDraft(account, text);
-  }, [account, bridge]);
+    if (target.effectiveId === "bot:main") {
+      if (bridge?.setDraft) bridge.setDraft(text);
+      else setPendingMainDraft(account, text);
+    }
+  }, [account, bridge, target.effectiveId]);
   const openChat = useCallback(() => {
     void navigate(botPath("main"));
   }, [navigate]);
   const send = useCallback((text: string) => {
+    if (target.selectedOption.kind === "feed") {
+      const feedId = target.selectedOption.id.slice("feed:".length);
+      void target.sendToFeed(feedId, text);
+      return;
+    }
+    const botKey = target.selectedOption.id.slice("bot:".length);
+    if (botKey !== "main" && target.botsNav?.chats) {
+      void target.botsNav.chats.send(botKey, text);
+      void navigate(botPath(botKey));
+      return;
+    }
     setPendingMainDraft(account, "");
     bridge?.setDraft?.("");
     if (bridge) bridge.sendMain(text);
     else enqueueMainSend(account, text);
     void navigate(botPath("main"));
-  }, [account, bridge, navigate]);
+  }, [account, bridge, navigate, target]);
   const asks = bridge?.asks;
+  const busy = target.selectedOption.kind === "feed" ? target.sendingFeed : (bridge?.working ?? false);
   return (
     <>
-      <AskBox working={bridge?.working ?? false} draft={draft} onDraftChange={setDraft} onSend={send} onOpenMain={openChat} />
+      <AskBox
+        working={busy}
+        draft={draft}
+        onDraftChange={setDraft}
+        onSend={send}
+        onOpenMain={openChat}
+        agents={target.options}
+        selectedAgentId={target.effectiveId}
+        onSelectAgent={target.selectAgent}
+        statusNotice={target.statusNotice}
+      />
       {asks && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
         <div className="mb-6 flex flex-col gap-3" data-home-asks="">
           <AskCards asks={asks} />
@@ -91,7 +279,27 @@ function MainAskHandoff({ account }: { account: string }) {
 }
 
 /** `roster` reads the main bot's icon. Without it only the real client reads one, so a stand-in `api` makes no other call. */
-export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRosterApi : null, tcw, onReconnect, loading = null }: { api?: BotsApi; roster?: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void; loading?: ReactNode }) {
+export function HomeAskBox({
+  api = botsApi,
+  roster = api === botsApi ? botRosterApi : null,
+  tcw,
+  onReconnect,
+  loading = null,
+  feedAgents,
+  activeFeedAgentId,
+  activeFeedAgentLabel,
+  onSendToFeedAgent,
+}: {
+  api?: BotsApi;
+  roster?: RosterRead | null;
+  tcw?: TinyCloudWeb;
+  onReconnect?: () => void;
+  loading?: ReactNode;
+  feedAgents?: readonly RegisteredFeedAgent[];
+  activeFeedAgentId?: string | null;
+  activeFeedAgentLabel?: string | null;
+  onSendToFeedAgent?: (agent: RegisteredFeedAgent, text: string) => Promise<void>;
+}) {
   const [working, setWorking] = useState<boolean | null>(null);
   const [erasing, setErasing] = useState(false);
   const inRouter = useInRouterContext();
@@ -101,12 +309,17 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
+      // Main's first read starts beside the status check instead of after it: each is gated on its own by the server
+      // (a disabled account's read is refused there, a signed-out one never leaves the page), so the box waits for the
+      // slower of the two rather than their sum. It still shows only once both have answered.
+      const firstRead = api.listMainMessages(controller.signal);
+      firstRead.catch(() => {});
       try {
         if (!(await api.getBotsStatus(controller.signal)).enabled) {
           if (!controller.signal.aborted) setWorking(false);
           return;
         }
-        await api.listMainMessages(controller.signal);
+        await firstRead;
         if (!controller.signal.aborted) setWorking(true);
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -119,13 +332,60 @@ export function HomeAskBox({ api = botsApi, roster = api === botsApi ? botRoster
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [api]);
+  useEffect(() => { if (working) markBoot("tc:ask_box"); }, [working]);
   if (working === null) return loading;
   if (!working) return erasing ? <p role="status" className="text-sm text-muted-foreground">{botsErrorText("account_erasing")}</p> : null;
-  if (inRouter && account !== null && savedView !== "classic") return <MainAskHandoff account={account} />;
-  return <MainAsk api={api} roster={roster} tcw={tcw} onReconnect={onReconnect} />;
+  if (inRouter && account !== null && savedView !== "classic") {
+    return (
+      <MainAskHandoff
+        account={account}
+        feedAgents={feedAgents}
+        activeFeedAgentId={activeFeedAgentId}
+        activeFeedAgentLabel={activeFeedAgentLabel}
+        onSendToFeedAgent={onSendToFeedAgent}
+      />
+    );
+  }
+  return (
+    <MainAsk
+      api={api}
+      roster={roster}
+      tcw={tcw}
+      onReconnect={onReconnect}
+      feedAgents={feedAgents}
+      activeFeedAgentId={activeFeedAgentId}
+      activeFeedAgentLabel={activeFeedAgentLabel}
+      onSendToFeedAgent={onSendToFeedAgent}
+    />
+  );
 }
 
-function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: RosterRead | null; tcw?: TinyCloudWeb; onReconnect?: () => void }) {
+function MainAsk({
+  api,
+  roster,
+  tcw,
+  onReconnect,
+  feedAgents,
+  activeFeedAgentId,
+  activeFeedAgentLabel,
+  onSendToFeedAgent,
+}: {
+  api: BotsApi;
+  roster: RosterRead | null;
+  tcw?: TinyCloudWeb;
+  onReconnect?: () => void;
+  feedAgents?: readonly RegisteredFeedAgent[];
+  activeFeedAgentId?: string | null;
+  activeFeedAgentLabel?: string | null;
+  onSendToFeedAgent?: (agent: RegisteredFeedAgent, text: string) => Promise<void>;
+}) {
+  const target = useAskTarget({
+    account: tcw?.did ?? null,
+    feedAgents,
+    activeFeedAgentId,
+    activeFeedAgentLabel,
+    onSendToFeedAgent,
+  });
   const face = useMainFace(roster);
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
     const canReadArchive = await botHistoryEnabled();
@@ -219,12 +479,27 @@ function MainAsk({ api, roster, tcw, onReconnect }: { api: BotsApi; roster: Rost
     void chat.ensureHistory();
   };
   const send = (text: string) => {
+    if (target.selectedOption.kind === "feed") {
+      const feedId = target.selectedOption.id.slice("feed:".length);
+      void target.sendToFeed(feedId, text);
+      return;
+    }
     setOpen(true);
     void chat.send(text);
   };
   return (
     <>
-      <AskBox working={isWorking(chat.state.turn)} draft={chat.draft} onDraftChange={chat.setDraft} onSend={send} onOpenMain={openChat} />
+      <AskBox
+        working={target.selectedOption.kind === "feed" ? target.sendingFeed : isWorking(chat.state.turn)}
+        draft={chat.draft}
+        onDraftChange={chat.setDraft}
+        onSend={send}
+        onOpenMain={openChat}
+        agents={target.options}
+        selectedAgentId={target.effectiveId}
+        onSelectAgent={target.selectAgent}
+        statusNotice={target.statusNotice}
+      />
       {/* The same requests as in Main's chat: they are shown here only while the chat is closed. */}
       {!open && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
         <div className="mb-6 flex flex-col gap-3" data-home-asks="">

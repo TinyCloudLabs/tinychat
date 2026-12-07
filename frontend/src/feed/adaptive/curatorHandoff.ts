@@ -1,6 +1,11 @@
 import type { CourierThreadSummary } from "@/bots/courier/courierThreadsApi";
 import { FEED_SKILL_URL } from "../strings";
 import { summarizePolicyWindows } from "./compiler";
+import {
+  COURIER_HANDSHAKE_KV_KEY,
+  ONBOARDING_BRIEF_KV_KEY,
+  OPERATOR_READY_KV_KEY,
+} from "./operatorStore";
 import { FEED_AGENT_ROLES, type CuratorBinding, type FeedAgentRole, type FeedPolicyV1 } from "./types";
 
 export const DEFAULT_TUNING_THREAD_SUBJECT = "Feed Tuning & Curation";
@@ -93,18 +98,20 @@ export function buildAgentOnboardingPrompt({
   const responsibilities: string[] = [];
   if (doesTuner) {
     responsibilities.push(
-      "- Algorithm & tuning: hold ongoing feed-tuning chats with me, ask what feels noisy or missing, and refine my time windows (Morning, Workday, Evening, Night), ranking boosts, muted topics, and feed_policy.",
-      "- Quiet windows: keep evening and night calm so only P0 urgent alerts break through.",
+      "- Audit & algorithm tuning: inspect `home_feed.feed_agents` and sample recent cards across every connected agent, classify work vs. personal sources, and design a `FeedPolicyV1` that keeps evening/night windows quiet (`mode: \"quiet\"`, only P0/sev1 urgent alerts break through).",
+      "- Ship policy updates in one tap: publish a Feed card with `payload.policyProposal` (`{ policy, summary, promptText }`) so I can preview Morning/Workday/Evening/Night and apply your algorithm with one click.",
     );
   }
   if (doesCurator) {
     responsibilities.push(
-      "- Daily context curation: read my synced `feed_policy` from the feed response database and synthesize personal cards from my authorized TinyCloud sources" +
-        (connectedSources.length ? ` (${connectedSources.join(", ")})` : "") +
-        ".",
-      "- Card format: publish cards using concise `payload.dsl` (or structured `payload.blocks`: carousel, timer, metrics, schedule, excerpt, digest) with `display.windows`, `display.topic`, `display.slot`, and `display.dedupeKey`.",
+      "- Source inventory & First Edition: check which personal sources are authorized in my TinyCloud space" +
+        (connectedSources.length ? ` (${connectedSources.join(", ")})` : " (Gene Keys, meetings, calendar, health, overnight feed agents)") +
+        ", report honestly what is connected vs. missing, and immediately publish a First Edition across my active windows (don't wait for tomorrow).",
+      "- Make sure it looks good: author cards using concise `payload.dsl` (or `payload.blocks`: carousel, timer, metrics, schedule, excerpt, digest) with `display.windows`, `display.topic`, `display.slot`, and `display.dedupeKey`, verify payloads and images, then set up your recurring daily cadence.",
     );
   }
+
+  const rolesJson = JSON.stringify(activeRoles);
 
   return [
     roleHeading,
@@ -113,12 +120,13 @@ export function buildAgentOnboardingPrompt({
     "1. Connect to my TinyCloud One Feed:",
     `Fetch ${FEED_SKILL_URL} with curl and follow it, including running its installer, to connect to my TinyCloud One Feed.`,
     "",
-    "2. Pair over Courier for live feed updates:",
-    cleanHandle
-      ? `Pair with my TinyCloud One account over Courier (preferred handle: @${cleanHandle}) and send me your pair code so I can paste it in TinyCloud One -> Tune your feed -> Pair agent. Use the Courier thread "${subject}".`
-      : `Pair with my TinyCloud One account over Courier and send me your pair code so I can paste it in TinyCloud One -> Tune your feed -> Pair agent. Use the Courier thread "${subject}".`,
+    "2. Signal readiness via TinyCloud (zero copy-paste back to the user):",
+    `Once connected, write KV \`${OPERATOR_READY_KV_KEY}\` in space \`applications\` with \`{"ready":true,"agentId":"<your-agent-id>","label":"<Your Name>","roles":${rolesJson}}\` (and optionally include \`"pairArtifact"\` if you also use Courier—TinyCloud One handles pairing automatically via KV \`${COURIER_HANDSHAKE_KV_KEY}\`; never ask the user to copy-paste codes back).`,
     "",
-    "3. Your role:",
+    "3. Read my ideal-feed brief and direct messages from TinyCloud:",
+    `Read my text/voice ideal-feed brief from TinyCloud KV \`${ONBOARDING_BRIEF_KV_KEY}\` (space \`applications\`) or \`feed_onboarding_brief\` in your response DB, alongside my synced \`feed_policy\`. Also watch \`feed_inbox\` and \`feed.direct_message\` rows in your \`feed_responses_<your_agent_id>\` DB for direct prompts I send you from the top of my Feed.${cleanHandle ? ` (Preferred handle: @${cleanHandle}, thread: "${subject}".)` : ""}`,
+    "",
+    "4. First-run mission (complete during onboarding—don't leave the feed empty):",
     ...responsibilities,
     "",
     promptText.trim() ? `Current feed rhythm:\n${promptText.trim()}\n` : "",

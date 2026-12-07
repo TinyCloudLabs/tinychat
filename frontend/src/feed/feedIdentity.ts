@@ -5,7 +5,17 @@ import { parseOwnerJSON } from "./privateFeedDatabase";
 export function ownerCardKey(sourceId: string, card: FeedCardIdentity): string {
   return JSON.stringify([sourceId, card.cardId, card.revision, card.issuanceId]);
 }
-export function homeFeedKey(entry: HomeFeedEntry): string { return ownerCardKey(entry.source.sourceId, entry.state.card); }
+// homeFeedKey runs on every typed-context lookup, several times per card per render; the key is kept per card object
+// and handed back only while the four parts it was made from are still the same (an in-place edit gets a fresh key).
+const homeKeys = new WeakMap<FeedCardIdentity, { sourceId: string; cardId: string; revision: number; issuanceId: string; key: string }>();
+export function homeFeedKey(entry: HomeFeedEntry): string {
+  const card = entry.state.card; const sourceId = entry.source.sourceId;
+  const hit = homeKeys.get(card);
+  if (hit && hit.sourceId === sourceId && hit.cardId === card.cardId && hit.revision === card.revision && hit.issuanceId === card.issuanceId) return hit.key;
+  const key = ownerCardKey(sourceId, card);
+  homeKeys.set(card, { sourceId, cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, key });
+  return key;
+}
 
 /** Only a validated archive origin joins sources; snapshot IDs are not preference namespaces. */
 export function homeGroupScope(sourceId: string, modelScope?: string): string {
@@ -21,7 +31,8 @@ function shortReference(entry: HomeFeedEntry): string {
 /** Display only. All reads/writes still require the complete canonical identity. */
 export function humanFeedReference(entry: HomeFeedEntry, entries: readonly HomeFeedEntry[]): string {
   const short = shortReference(entry);
-  return entries.some((other) => homeFeedKey(other) !== homeFeedKey(entry) && shortReference(other) === short)
+  const key = homeFeedKey(entry);
+  return entries.some((other) => shortReference(other) === short && homeFeedKey(other) !== key)
     ? `${entry.source.sourceId}:${entry.state.card.cardId}/${entry.state.card.revision}/${entry.state.card.issuanceId}`
     : short;
 }

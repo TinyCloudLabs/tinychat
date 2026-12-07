@@ -28,7 +28,7 @@ import {
   getUsage,
   isOverBudget,
 } from "../billing/usage.js";
-import { contextLengthFor, getCatalog, type CatalogModel } from "../billing/catalog.js";
+import { backgroundReasoningControlFor, contextLengthFor, getCatalog, withQwenNoThink, type CatalogModel } from "../billing/catalog.js";
 import { TRUNCATION_MARKER, truncateToolResults, trimConvoToBudget } from "../lib/contextGuard.js";
 import { FALLBACK_MODEL_RATES, ratesForModel, type ModelRates } from "../billing/credits.js";
 import { createReplyBudget, lengthStoppedByBudget, type ReplyBudget } from "../billing/reply-budget.js";
@@ -43,7 +43,7 @@ import {
   logCreditGateDeny,
 } from "../billing/ledger-gate.js";
 import { minTurnCredits, parseBudgetPreflightMode } from "../billing/turn-budget.js";
-import { noteRequestRecord, recordAfterHandler, recordAgentChatBudgetPreflight, recordAgentTurnSettled, type AgentChatBudgetSource, type StreamOutcome } from "../request-context.js";
+import { RECORD_UPSTREAM_ERROR, noteRequestRecord, recordAfterHandler, recordAgentChatBudgetPreflight, recordAgentTurnSettled, type AgentChatBudgetSource, type StreamOutcome, type UpstreamFailureDetail } from "../request-context.js";
 
 import { RECEIPT_AUDIT_TIMEOUT_MS, RedPillAciError, RedPillAttestationError, RedPillResponseLimitError, STREAMED_RESPONSE_UNVERIFIED_MESSAGE, redPillAciFetch } from "../redpill-aci.js";
 // Look up a model in the catalog and resolve its rates. Missing entries get the fallback.
@@ -310,7 +310,7 @@ export async function* parseSseJson(
         throwIfAborted(signal);
         if (error instanceof RedPillAttestationError) throw new StreamFailure("private_response_unverified_streamed");
         if (error instanceof RedPillResponseLimitError) throw new StreamFailure("result_size_limit");
-        throw error instanceof StreamFailure ? error : new StreamFailure("upstream_failed");
+        throw error instanceof StreamFailure ? error : new StreamFailure("upstream_failed", "ours", { hop: "stream_read" });
       }
       throwIfAborted(signal);
       if (chunk.done) throw new StreamFailure("upstream_incomplete");
@@ -328,7 +328,7 @@ export async function* parseSseJson(
           let value: unknown;
           try { value = JSON.parse(data); } catch { throw new StreamFailure("upstream_incomplete"); }
           if (!value || typeof value !== "object" || Array.isArray(value)) throw new StreamFailure("upstream_incomplete");
-          if ("error" in value) throw new StreamFailure("upstream_failed");
+          if ("error" in value) throw new StreamFailure("upstream_failed", "ours", { hop: "stream_error_frame" });
           yield value as Record<string, unknown>;
         }
       }
@@ -492,7 +492,7 @@ async function dispatchTool(
   } catch (error) {
     throwIfAborted(signal);
     if (error instanceof StreamFailure) throw error;
-    throw new StreamFailure("upstream_failed");
+    throw new StreamFailure("upstream_failed", "ours", { hop: "fetch_other" });
   }
   const res = new Response(JSON.stringify(mcpMeeting.body), { status: mcpMeeting.status, headers: { "content-type": "application/json" } });
   // Own the JSON reader so cancellation can release a pending body read, even
@@ -607,7 +607,9 @@ export interface OrchestrateParams {
   /** Stops the reply at the allowance it started with: caps each provider call and refuses calls and tools it cannot afford. */
   budget?: ReplyBudget;
   /** A meeting failure whose user-visible terminal text has already been written. */
-  onTerminalError?: (code: StreamErrorCode, cause: FailureCause) => void;
+  onTerminalError?: (code: StreamErrorCode, cause: FailureCause, detail?: UpstreamFailureDetail) => void;
+  /** Milliseconds the meeting interpretation step took; called once, only when that step ran. */
+  onInterpretation?: (elapsedMs: number) => void;
 }
 
 export interface OrchestrateResult {
@@ -618,6 +620,8 @@ export interface OrchestrateResult {
   errorCode?: StreamErrorCode;
   /** Set when the model's own output caused errorCode; absent means ours. */
   errorCause?: FailureCause;
+  /** Set with an `upstream_failed` errorCode: the failing hop and upstream status, for the request record only. */
+  errorDetail?: UpstreamFailureDetail;
 }
 
 /**
@@ -652,6 +656,7 @@ export async function orchestrateToolCalling(input: OrchestrateParams): Promise<
     contextWindowTokens: contextLengthFor(params.model),
     streamErrorCause: error => error instanceof StreamFailure ? error.failureCause : "ours",
     streamErrorCode: error => error instanceof StreamFailure ? error.code : undefined,
+    streamErrorDetail: error => error instanceof StreamFailure ? error.detail : undefined,
     modelCall: request => bufferedMeetingModelCall({ ...params, onUsage: checkpoint() }, request),
     dispatch: (name, args, context, signal, id) => dispatchTool(params.config, fetchImpl, { name, args: JSON.stringify(args), id }, params.entityId, params.roomId, context, signal),
     // MCP turns read through the in-process wrapper, which emits contract v2 by construction; there is no remote reader to probe.
@@ -663,18 +668,33 @@ export async function orchestrateToolCalling(input: OrchestrateParams): Promise<
     completionTokens: Math.max(result.completionTokens, observed.completionTokens) };
 }
 
+/** Output cap for an interpretation call on a model whose lowest reasoning setting still reasons; the repo's cap for background calls at that setting. */
+const INTERPRETATION_REASONING_MAX_TOKENS = 4096;
+
 async function bufferedMeetingModelCall(params: OrchestrateParams, request: MeetingModelRequest): Promise<BufferedMeetingModelResult> {
   const maxChars = request.maxOutputTokens === 1024 ? 12288 : 24576;
   params.onPhase?.(request.phase);
-  const base = { model: params.model, provider: { aci_verified: true }, messages: request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, reasoning: { enabled: false } } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
-  const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, request.maxOutputTokens) : { maxTokens: request.maxOutputTokens, capped: false };
+  // Interpretation turns reasoning off with each model's own switch (the ones the classic background path uses): glm-5.2 `effort:"none"`,
+  // qwen the `/no_think` prompt prefix, glm-5.3 and kimi-k3 `effort:"low"` (their lowest setting: reasoning stays on). Any other model keeps `enabled:false`.
+  const control = request.tool ? backgroundReasoningControlFor(params.model, "off") ?? backgroundReasoningControlFor(params.model, "minimal") : undefined;
+  const toolReasoning = control?.kind === "parameter" ? { reasoning: { effort: control.effort } } : control?.kind === "qwen_no_think" ? {} : { reasoning: { enabled: false } };
+  // Reasoning tokens count inside max_tokens, so a model that keeps reasoning on gets room for it plus the plan.
+  const outputCap = control?.kind === "parameter" && control.effort !== "none" ? INTERPRETATION_REASONING_MAX_TOKENS : request.maxOutputTokens;
+  const base = { model: params.model, provider: { aci_verified: true }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
+  const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, outputCap) : { maxTokens: outputCap, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
   const upstream = await fetchForTurn(redpillFetch, `${params.config.redpillBaseUrl}/chat/completions`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${params.config.redpillApiKey}` },
     body: JSON.stringify({ ...base, max_tokens: limit.maxTokens }),
   }, request.signal);
-  if (!upstream.ok || !upstream.body) { if (upstream.body) ignoreCleanup(() => upstream.body!.cancel()); throw new StreamFailure("upstream_failed"); }
+  if (!upstream.ok || !upstream.body) {
+    const detail = httpStatusDetail(upstream);
+    // Only the forced interpretation call's error body is read, and only for its identifiers.
+    if (upstream.body && !upstream.ok && request.tool) Object.assign(detail, await readUpstreamErrorIds(upstream.body, request.signal, params.config.streamRuntime ?? streamRuntime));
+    else if (upstream.body) ignoreCleanup(() => upstream.body!.cancel());
+    throw new StreamFailure("upstream_failed", "ours", detail);
+  }
   let content = "", completionId = "", promptTokens = 0, completionTokens = 0, finish: unknown;
   const calls = new Map<number, AccumulatedToolCall>();
   for await (const obj of parseSseJson(upstream.body as unknown as AsyncIterable<Uint8Array>, request.signal)) {
@@ -732,6 +752,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
   let finalCompletionId = "";
   let errorCode: StreamErrorCode | undefined;
   let errorCause: FailureCause | undefined;
+  let errorDetail: UpstreamFailureDetail | undefined;
   /** Every call of the last dispatched round was a tool the turn did not offer (TC-3463). */
   let notFoundOnly = false;
   let repairing = false;
@@ -828,6 +849,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
     if (!upstream.ok || !upstream.body) {
       if (upstream.body) ignoreCleanup(() => upstream.body!.cancel());
       errorCode = "upstream_failed";
+      errorDetail = httpStatusDetail(upstream);
       break;
     }
 
@@ -1056,7 +1078,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
 
   // The rounds ran out on a model that only kept calling tools it was not offered: still the model's failure.
   if (notFoundOnly && !errorCode && !params.isAborted?.() && !params.signal?.aborted) { errorCode = "routing_mismatch"; errorCause = "model"; }
-  return { promptTokens: totalPromptTokens, completionTokens: totalCompletionTokens, completionId: finalCompletionId, ...(errorCode ? { errorCode } : {}), ...(errorCause ? { errorCause } : {}) };
+  return { promptTokens: totalPromptTokens, completionTokens: totalCompletionTokens, completionId: finalCompletionId, ...(errorCode ? { errorCode } : {}), ...(errorCause ? { errorCause } : {}), ...(errorCode === "upstream_failed" && errorDetail ? { errorDetail } : {}) };
 }
 
 export type StreamErrorCode = "turn_timeout" | "upstream_incomplete" | "upstream_failed" | "private_response_unverified" | "private_response_unverified_streamed" | "agent_failed" | "routing_mismatch" | "interpretation_failed" | "interpretation_timeout" | "meeting_feature_unavailable" | "result_size_limit" | "budget_exhausted";
@@ -1064,7 +1086,71 @@ type StreamPhase = "model" | "tool" | "synthesis" | "repair" | "terminal";
 
 /** `failureCause` "model": the model's own output broke the reply (charged). Everything else is ours (free). */
 export class StreamFailure extends Error {
-  constructor(readonly code: StreamErrorCode, readonly failureCause: FailureCause = "ours") { super(code); }
+  constructor(readonly code: StreamErrorCode, readonly failureCause: FailureCause = "ours", readonly detail?: UpstreamFailureDetail) { super(code); }
+}
+
+/** A non-ok or bodiless upstream response: the status is known only for a non-ok response. */
+function httpStatusDetail(upstream: globalThis.Response): UpstreamFailureDetail {
+  return upstream.ok ? { hop: "http_status" } : { hop: "http_status", status: upstream.status };
+}
+
+const UPSTREAM_ERROR_BODY_MAX_BYTES = 4096;
+const UPSTREAM_ERROR_BODY_MAX_MS = 2000;
+
+/** A provider error identifier: itself when it has the recordable shape, else `other`. Only a string counts. */
+function errorIdentifier(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return RECORD_UPSTREAM_ERROR.test(value) ? value : "other";
+}
+
+function jsonMember(value: unknown, key: string): unknown {
+  return value && typeof value === "object" && !Array.isArray(value) && key in value ? value[key as keyof typeof value] : undefined;
+}
+
+/**
+ * The identifiers of an OpenAI-style error body `{ error: { code, type, param } }`: `code` when it is a string, else `type`,
+ * and `param`. The read stops at 4096 bytes or 2000 ms, whichever comes first, and the stream is always cancelled.
+ * A body that is too large, too slow, cut short or not such JSON yields nothing; the message text is never kept.
+ */
+async function readUpstreamErrorIds(body: ReadableStream<Uint8Array>, signal: AbortSignal | undefined, runtime: AgentStreamRuntime): Promise<Pick<UpstreamFailureDetail, "error" | "param">> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let timer: unknown;
+  let onAbort: (() => void) | undefined;
+  try {
+    reader = body.getReader();
+    const active = reader;
+    const chunks: Uint8Array[] = [];
+    const read = (async () => {
+      let total = 0;
+      for (;;) {
+        const { done, value } = await active.read();
+        if (done) return true;
+        if (!(value instanceof Uint8Array)) return false;
+        total += value.byteLength;
+        if (total > UPSTREAM_ERROR_BODY_MAX_BYTES) return false;
+        chunks.push(value);
+      }
+    })().catch(() => false);
+    // The library target predates Promise.withResolvers, so the stop signal is built with the executor form.
+    const stopped = new Promise<false>(resolve => {
+      timer = runtime.setTimeout(() => resolve(false), UPSTREAM_ERROR_BODY_MAX_MS);
+      onAbort = () => resolve(false);
+      if (signal?.aborted) resolve(false); else signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    if (!await Promise.race([read, stopped])) return {};
+    const errorBody = jsonMember(JSON.parse(Buffer.concat(chunks).toString("utf8")), "error");
+    const error = errorIdentifier(typeof jsonMember(errorBody, "code") === "string" ? jsonMember(errorBody, "code") : jsonMember(errorBody, "type"));
+    const paramId = errorIdentifier(jsonMember(errorBody, "param"));
+    return { ...(error ? { error } : {}), ...(paramId ? { param: paramId } : {}) };
+  } catch {
+    return {};
+  } finally {
+    runtime.clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    const cancel = reader;
+    if (cancel) ignoreCleanup(() => cancel.cancel());
+    else ignoreCleanup(() => body.cancel());
+  }
 }
 
 export interface AgentStreamSummary {
@@ -1089,10 +1175,11 @@ export interface AgentStreamRuntime {
 }
 
 /** The request record's coarse view of a turn's end: client-side ends are aborted, server-side ones error. */
-function recordedOutcome(outcome: AgentStreamSummary["outcome"], failureCause: FailureCause): { stream: StreamOutcome; code?: string; failureCause?: FailureCause } {
+function recordedOutcome(outcome: AgentStreamSummary["outcome"], failureCause: FailureCause, detail?: UpstreamFailureDetail): { stream: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: UpstreamFailureDetail["hop"]; upstreamStatus?: number; upstreamError?: string; upstreamErrorParam?: string } {
   if (outcome === "success") return { stream: "done" };
   if (outcome === "cancelled") return { stream: "aborted" };
   if (outcome === "transport_failed") return { stream: "aborted", code: "transport_failed" };
+  if (outcome === "upstream_failed" && detail) return { stream: "error", code: outcome, failureCause, failureHop: detail.hop, upstreamStatus: detail.status, upstreamError: detail.error, upstreamErrorParam: detail.param };
   return { stream: "error", code: outcome, failureCause };
 }
 
@@ -1138,8 +1225,8 @@ async function fetchForTurn(fetchImpl: typeof fetch, url: string, init: RequestI
     throwIfAborted(signal);
     if (error instanceof RedPillAttestationError) throw new StreamFailure("private_response_unverified");
     if (error instanceof RedPillResponseLimitError) throw new StreamFailure("result_size_limit");
-    if (error instanceof RedPillAciError) throw new StreamFailure("upstream_failed");
-    throw error instanceof StreamFailure ? error : new StreamFailure("upstream_failed");
+    if (error instanceof RedPillAciError) throw new StreamFailure("upstream_failed", "ours", { hop: "aci_connect" });
+    throw error instanceof StreamFailure ? error : new StreamFailure("upstream_failed", "ours", { hop: "fetch_other" });
   }
 }
 
@@ -1151,6 +1238,7 @@ class AgentStreamOwner {
   private outcome: AgentStreamSummary["outcome"] | undefined;
   /** Who caused a failed terminal; set with the claim, so a timeout or transport close keeps "ours". */
   private failureCause: FailureCause = "ours";
+  private failureDetail: UpstreamFailureDetail | undefined;
   private phase: StreamPhase = "model";
   private heartbeat: unknown;
   private deadline: unknown;
@@ -1259,10 +1347,10 @@ class AgentStreamOwner {
     }
   }
 
-  complete(result: OrchestrateResult, terminalErrorCode?: StreamErrorCode, receiptVerified = false, terminalErrorCause: FailureCause = "ours"): Promise<void> {
-    if (result.errorCode) return this.fail(new StreamFailure(result.errorCode, result.errorCause));
+  complete(result: OrchestrateResult, terminalErrorCode?: StreamErrorCode, receiptVerified = false, terminalErrorCause: FailureCause = "ours", terminalErrorDetail?: UpstreamFailureDetail): Promise<void> {
+    if (result.errorCode) return this.fail(new StreamFailure(result.errorCode, result.errorCause, result.errorDetail));
     if (this.claim(terminalErrorCode ?? "success")) {
-      if (terminalErrorCode) this.failureCause = terminalErrorCause;
+      if (terminalErrorCode) { this.failureCause = terminalErrorCause; this.failureDetail = terminalErrorDetail; }
       void this.deliver(result, undefined, !terminalErrorCode, receiptVerified);
     }
     return this.closed;
@@ -1271,7 +1359,7 @@ class AgentStreamOwner {
   fail(error: unknown): Promise<void> {
     const code = error instanceof StreamFailure ? error.code : "agent_failed";
     if (this.claim(code)) {
-      if (error instanceof StreamFailure) this.failureCause = error.failureCause;
+      if (error instanceof StreamFailure) { this.failureCause = error.failureCause; this.failureDetail = error.detail; }
       // The terminal claim closes write admission BEFORE synchronous abort callbacks.
       this.controller.abort(new StreamFailure(code));
       void this.deliver(undefined, code);
@@ -1319,7 +1407,7 @@ class AgentStreamOwner {
   private close(outcome: AgentStreamSummary["outcome"], destroy: boolean): void {
     if (this.state === "closed") return;
     this.outcome ??= outcome;
-    noteRequestRecord(this.res, recordedOutcome(this.outcome, this.failureCause));
+    noteRequestRecord(this.res, recordedOutcome(this.outcome, this.failureCause, this.failureDetail));
     this.state = "closed";
     this.runtime.clearTimeout(this.heartbeat);
     this.runtime.clearTimeout(this.deadline);
@@ -1380,7 +1468,10 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     }
 
     const resolvedModel = typeof model === "string" && model.trim() ? model : config.defaultModel();
-    if (!config.isModelOffered(resolvedModel)) {
+    const modelOffered = config.isModelOffered(resolvedModel);
+    // Only an id the server offers is recorded; a raw request value never is.
+    noteRequestRecord(res, { model: modelOffered ? resolvedModel : "other" });
+    if (!modelOffered) {
       res.status(403).json({
         error: "model_not_offered",
         message: `Model ${resolvedModel} is not offered. Only the curated verifiable models are available.`,
@@ -1571,6 +1662,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     let orchestrateResult: OrchestrateResult | null = null;
     let meetingTerminalErrorCode: StreamErrorCode | undefined;
     let meetingTerminalErrorCause: FailureCause | undefined;
+    let meetingTerminalErrorDetail: UpstreamFailureDetail | undefined;
     let observedUsage = { promptTokens: 0, completionTokens: 0 };
     if (await streamOwner.open()) {
       try {
@@ -1579,7 +1671,8 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
           config: { ...turnConfig, meetingContentRetrievalEnabled: turnConfig.meetingContentRetrievalEnabled === true && (!turnConfig.meetingContentAccountAllowed || turnConfig.meetingContentAccountAllowed(req.user.address)) }, model: resolvedModel, messages: messages as ChatMsg[], entityId,
           roomId: typeof roomId === "string" ? roomId : undefined, turnContext,
           onUsage: usage => { observedUsage = usage; },
-          onTerminalError: (code, cause) => { meetingTerminalErrorCode = code; meetingTerminalErrorCause = cause; },
+          onInterpretation: interpretationMs => noteRequestRecord(res, { interpretationMs }),
+          onTerminalError: (code, cause, detail) => { meetingTerminalErrorCode = code; meetingTerminalErrorCause = cause; meetingTerminalErrorDetail = detail; },
           write: writeFrame, signal: streamOwner.signal, onPhase: streamOwner.setPhase, remainingMs: streamOwner.remainingMs,
           ...(replyBudget ? { budget: replyBudget } : {}),
         });
@@ -1587,7 +1680,8 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
         // Preserve the failure for terminal delivery after observed usage settles.
         orchestrateResult = { ...observedUsage, completionId: "",
           errorCode: error instanceof StreamFailure ? error.code : "agent_failed",
-          ...(error instanceof StreamFailure && error.failureCause === "model" ? { errorCause: "model" as const } : {}) };
+          ...(error instanceof StreamFailure && error.failureCause === "model" ? { errorCause: "model" as const } : {}),
+          ...(error instanceof StreamFailure && error.detail ? { errorDetail: error.detail } : {}) };
       }
     } else {
       await streamOwner.fail(new StreamFailure("agent_failed"));
@@ -1610,7 +1704,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
       noteRequestRecord(res, { credits: settled.charged });
     }
     // Also await an already claimed timeout/cancellation terminal's drain.
-    await streamOwner.complete(orchestrateResult, meetingTerminalErrorCode, true, meetingTerminalErrorCause);
+    await streamOwner.complete(orchestrateResult, meetingTerminalErrorCode, true, meetingTerminalErrorCause, meetingTerminalErrorDetail);
     } finally { releaseAccess?.(); }
   });
 }

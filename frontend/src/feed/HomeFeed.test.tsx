@@ -407,7 +407,8 @@ test("an answer in Needs you leaves once it is saved, to Pending, and the next c
   await clock!.advance(5000);
   expect(store.responses).toEqual([expect.objectContaining({ cardId: "first", choiceId: "hold" })]);
   await act(async () => store.notify());
-  // Only Pending holds it now, as one row.
+  // Only Pending holds it now (minimized by default until expanded).
+  await expandPending(view.host);
   const first = [...view.host.querySelectorAll<HTMLElement>("li[data-card-key]")].filter((node) => node.textContent?.includes("Question first"));
   expect(first).toHaveLength(1);
   expect(first[0]!.closest('section[aria-label="Pending"]')).not.toBeNull();
@@ -593,6 +594,7 @@ test("a (Recommended) label shows without the marker and with the Suggested tag,
   expect(store.responses).toHaveLength(1);
   expect(store.responses[0]).toMatchObject({ kind: "answer", choiceId: "proceed" });
   expect(store.durable.entries[0]!.state.card.choices?.[0]?.label).toBe("Proceed (Recommended)");
+  await expandPending(view.host);
   const pending = view.host.querySelector('section[aria-label="Pending"]')!.textContent;
   expect(pending).toContain("You chose Proceed");
   expect(pending).not.toContain("Recommended");
@@ -821,6 +823,7 @@ test("reply-only revision after an answer: no banner, the answer shows, nothing 
   store.reply("plain-one", "Noted, holding.", "2026-10-28T12:10:00Z");
   await act(async () => store.notify());
   expect(view.host.textContent).not.toContain(BANNER);
+  await expandPending(view.host);
   expect(view.host.querySelectorAll("li[data-card-key]")).toHaveLength(1);
   expect(view.host.querySelector('section[aria-label="Pending"]')!.textContent).toContain("You chose Hold");
   await open(view.host, "Plain question");
@@ -968,6 +971,7 @@ test("a post card's first reply (post → thread) swaps in place and keeps the a
   await act(async () => store.notify());
   expect(store.durable.entries[0]!.state.card.payload?.render).toBe("thread");
   expect(view.host.textContent).not.toContain(BANNER);
+  await expandPending(view.host);
   expect(view.host.querySelector('section[aria-label="Pending"]')!.textContent).toContain("You chose Hold");
   await open(view.host, "Plain question");
   expect(status(view.host)).toContain("You chose Hold.");
@@ -1017,24 +1021,36 @@ function answered(cardId: string, done: boolean): HomeFeedEntry {
 }
 const pendingSection = (host: ParentNode) => host.querySelector('section[aria-label="Pending"]');
 
-test("answered cards waiting on their agent or done but not acknowledged fold into one Pending card at the end; only what needs you stays in the flow", async () => {
+async function expandPending(host: ParentNode) {
+  const toggle = host.querySelector<HTMLButtonElement>('section[aria-label="Pending"] > button[aria-expanded="false"]');
+  if (toggle) await act(async () => toggle.click());
+}
+
+test("answered cards waiting on their agent or done fold into a minimized-by-default Pending drawer with last-interaction timestamps", async () => {
   for (const selector of ["needs-action", "both"] as const) {
     const store = persistence([answered("waiting-one", false), decision("open-one"), answered("done-one", true)], { defaultSelector: selector });
     const view = await mount(store.source());
     expect(item(view.host, "Question open-one")).not.toBeNull();
-    expect(item(view.host, "Question waiting-one")!.closest('section[aria-label="Pending"]')).not.toBeNull();
-    expect(item(view.host, "Question done-one")!.closest('section[aria-label="Pending"]')).not.toBeNull();
-    // Pending is one section, always open, holding both answered cards.
+    // Pending starts minimized by default, showing the heading + count without cluttering the feed.
     const section = pendingSection(view.host)!;
     expect(section.textContent).toContain("Pending2");
-    expect(section.querySelectorAll("li[data-card-key]")).toHaveLength(2);
+    expect(section.querySelector('button[aria-expanded="false"]')).not.toBeNull();
+    expect(section.querySelectorAll("li[data-card-key]")).toHaveLength(0);
     // The Pending section is the last thing in the list.
     expect(item(view.host, "Question open-one")!.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Expanding Pending reveals both rows cleanly without row-level Acknowledge buttons, plus bottom-left last-interaction timestamps.
+    await expandPending(view.host);
+    expect(section.querySelectorAll("li[data-card-key]")).toHaveLength(2);
+    expect(item(view.host, "Question waiting-one")!.closest('section[aria-label="Pending"]')).not.toBeNull();
+    expect(item(view.host, "Question done-one")!.closest('section[aria-label="Pending"]')).not.toBeNull();
     const waiting = item(view.host, "Question waiting-one")!, done = item(view.host, "Question done-one")!;
     expect(waiting.textContent).toContain("You chose Hold");
     expect(waiting.textContent).toContain("Waiting");
     expect(hasButton(waiting, "Acknowledge")).toBe(false);
+    expect(hasButton(done, "Acknowledge")).toBe(false);
     expect(done.textContent).toContain("Done");
+    expect(waiting.querySelector("[data-pending-interaction]")?.textContent).toContain("Answered");
+    expect(done.querySelector("[data-pending-interaction]")?.textContent).toContain("Done");
     // A row opens its card in place, inside the Pending card.
     await open(view.host, "Question waiting-one");
     expect(status(view.host)).toContain("You chose Hold.");
@@ -1044,33 +1060,23 @@ test("answered cards waiting on their agent or done but not acknowledged fold in
   const store = persistence([answered("waiting-one", false), information()]);
   const view = await mount(store.source());
   await chooseView(view.host, "History");
+  await expandPending(view.host);
   expect(item(view.host, "Question waiting-one")!.closest('section[aria-label="Pending"]')).not.toBeNull();
   expect(view.host.querySelector('section[aria-label="History"]')?.textContent ?? "").not.toContain("Question waiting-one");
 });
 
-test("Acknowledge on a done row takes it out of Pending through the undo bar", async () => {
-  const store = persistence([decision("open-one"), answered("done-one", true)], { defaultSelector: "both" });
-  const view = await mount(store.source());
-  await act(async () => button(item(view.host, "Question done-one")!, "Acknowledge").click());
-  expect(item(view.host, "Question done-one")).toBeNull();
-  expect(pendingSection(view.host)).toBeNull();
-  // The wait is the one pill at the top, with Undo, and says nothing was sent to anyone.
-  expect(undoButton(view.host)).not.toBeNull();
-  expect(undoButton(view.host)!.parentElement!.textContent).toBe("Acknowledged·Undo·5");
-  expect(view.host.textContent).not.toContain("Sent to");
-  await act(async () => undoButton(view.host)!.click());
-  expect(pendingSection(view.host)!.textContent).toContain("Pending1");
-  expect(item(view.host, "Question done-one")).not.toBeNull();
-});
-
-test("an answer its agent acknowledged but has not finished stays in Pending, reading Answered", async () => {
+test("an answer its agent acknowledged but has not finished stays in Pending, reading Answered with an Acknowledged timestamp", async () => {
   const acked = answered("acked-one", false);
   acked.state.acknowledgement = handling(acked.state.response!, "acknowledged");
   const store = persistence([decision("open-one"), acked], { defaultSelector: "both" });
   const view = await mount(store.source());
-  expect(item(view.host, "Question acked-one")!.closest('section[aria-label="Pending"]')).not.toBeNull();
   expect(pendingSection(view.host)!.textContent).toContain("Pending1");
-  expect(item(view.host, "Question acked-one")!.textContent).toContain("Answered");
+  await expandPending(view.host);
+  const row = item(view.host, "Question acked-one")!;
+  expect(row.closest('section[aria-label="Pending"]')).not.toBeNull();
+  expect(row.textContent).toContain("Answered");
+  expect(hasButton(row, "Acknowledge")).toBe(false);
+  expect(row.querySelector("[data-pending-interaction]")?.textContent).toContain("Acknowledged");
 });
 
 test("the top row is Needs you · Updates · History and a Filter icon; Filter shows its dropdowns first and Snoozed under them", async () => {
@@ -1138,14 +1144,17 @@ test("Home shows the ask box and the Agents pill", async () => {
 });
 
 test("a page waiting to move to tinycloud.one stays while an undo-bar action counts, and goes on after Undo or once it is sent", async () => {
-  const store = persistence([decision("open-one"), answered("done-one", true)], { defaultSelector: "both" });
+  const info = information();
+  const store = persistence([decision("open-one"), info], { defaultSelector: "both" });
   const view = await mount(store.source());
   expect(isOriginMoveDeferred()).toBe(false);
-  await act(async () => button(item(view.host, "Question done-one")!, "Acknowledge").click());
+  await open(view.host, info.state.card.title);
+  await act(async () => button(card(view.host, info.state.card.title), "Acknowledge").click());
   expect(isOriginMoveDeferred()).toBe(true);
   await act(async () => undoButton(view.host)!.click());
   expect(isOriginMoveDeferred()).toBe(false);
-  await act(async () => button(item(view.host, "Question done-one")!, "Acknowledge").click());
+  await open(view.host, info.state.card.title);
+  await act(async () => button(card(view.host, info.state.card.title), "Acknowledge").click());
   expect(isOriginMoveDeferred()).toBe(true);
   await clock!.advance(5000);
   await act(async () => {});

@@ -1,5 +1,49 @@
 # @tinychat/backend
 
+## 0.16.4
+
+### Patch Changes
+
+- 6dd0540: Send each model its own reasoning switch on the meeting interpretation step, so glm-5.3, kimi-k3 and qwen3.6 requests are accepted and glm-5.2 stops reasoning.
+
+  Details: TC-4630
+
+- 757f697: Record a short provider error identifier and parameter when a meeting interpretation call fails with an upstream HTTP error.
+
+  Details: TC-4630
+
+## 0.16.4-beta.1
+
+### Patch Changes
+
+- 757f697: Record a short provider error identifier and parameter when a meeting interpretation call fails with an upstream HTTP error.
+
+  Details: TC-4630
+
+## 0.16.4-beta.0
+
+### Patch Changes
+
+- 6dd0540: Send each model its own reasoning switch on the meeting interpretation step, so glm-5.3, kimi-k3 and qwen3.6 requests are accepted and glm-5.2 stops reasoning.
+
+  Details: TC-4630
+
+## 0.16.3
+
+### Patch Changes
+
+- 6000906: Record the failing hop and upstream HTTP status of an `upstream_failed` stream, the interpretation time of a meeting turn and the offered model id of an agent turn in the request record.
+
+  Details: TC-4629
+
+## 0.16.3-beta.0
+
+### Patch Changes
+
+- 6000906: Record the failing hop and upstream HTTP status of an `upstream_failed` stream, the interpretation time of a meeting turn and the offered model id of an agent turn in the request record.
+
+  Details: TC-4629
+
 ## 0.16.2
 
 ### Patch Changes
