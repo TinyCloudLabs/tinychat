@@ -257,7 +257,7 @@ provider refusal can be read without public Phala logs. Same pattern as tinyclou
   best effort: a failed log write never changes how a read ends.
 - **Request records (TC-2537).** The allowlist rebuilds each `tinychat_request` from these fields only:
   `request_id`, `method`, `route_template` (the record's `route`), `status`, `duration_ms` (0.1 ms), `stream`, `code`,
-  `failure_cause` (`model` or `ours`), `credits`, `account_hash`, plus `svc`, `event`, `level` (`error` for a 5xx, else `info`) and `ts`.
+  `failure_cause` (`model` or `ours`), `failure_hop` and `upstream_status` (`upstream_failed` streams only: the failing hop, one of `http_status`, `aci_connect`, `stream_error_frame`, `stream_read` or `fetch_other`, and the upstream HTTP status when a response was received), `interpretation_ms` (agent turns whose meeting interpretation step ran: its elapsed milliseconds, 0 to 600000), `model` (agent chat only: the offered model id, else `other`), `credits`, `account_hash`, plus `svc`, `event`, `level` (`error` for a 5xx, else `info`) and `ts`.
   `request_id_replaced`, `correlation_id` and any other key are dropped; a malformed `request_id` or `status` drops
   the record; a route that is not in the closed list (below) ships as `unmatched`, and an
   off-shape optional field is omitted. Bodies, prompts, replies, headers, keys, tokens, emails
