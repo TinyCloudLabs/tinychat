@@ -200,6 +200,7 @@ export type StoreType = "kv" | "sql" | "duckdb";
 
 export {
   BACKGROUND_CHAT_MODELS,
+  CHAT_MODEL_LADDER,
   DEFAULT_CHAT_MODEL,
   OFFERED_CHAT_MODELS,
   isBackgroundChatModel,

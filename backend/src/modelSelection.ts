@@ -1,5 +1,5 @@
 import {
-  OFFERED_CHAT_MODELS,
+  CHAT_MODEL_LADDER,
   type OfferedModelId,
 } from "@tinyboilerplate/core";
 
@@ -144,7 +144,7 @@ export async function selectChatModel(
 ): Promise<ModelSelectionResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
-  const candidates = OFFERED_CHAT_MODELS.map(({ id }) => id);
+  const candidates = CHAT_MODEL_LADDER;
   const states = await Promise.all(
     candidates.map((model) => fetchCandidateHealth(model, fetchImpl, now)),
   );
