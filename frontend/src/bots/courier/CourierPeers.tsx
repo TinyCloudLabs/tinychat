@@ -4,6 +4,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, 
 import { Button } from "@/components/ui/button";
 import { BotsRouteMissing } from "../botsApi";
 import { courierPeersApi, CourierUpdateRequired, type CourierPairPending, type CourierPeer, type CourierPeersApi } from "./courierPeersApi";
+import { normalizeCourierPairArtifact } from "./pairArtifact";
 
 const COPY = {
   title: "Paired agents",
@@ -30,7 +31,7 @@ const COPY = {
 const fieldClass = "w-full min-w-0 resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 /** The owner exchanges pair-start, accept and final codes; only verified peers appear in the list. */
-export function CourierPeers({ api = courierPeersApi }: { api?: CourierPeersApi }) {
+export function CourierPeers({ api = courierPeersApi, onUnavailable }: { api?: CourierPeersApi; onUnavailable?: () => void }) {
   const id = useId();
   const artifact = useRef<HTMLTextAreaElement>(null);
   const alive = useRef(true);
@@ -59,7 +60,10 @@ export function CourierPeers({ api = courierPeersApi }: { api?: CourierPeersApi 
       (result) => { if (current) setPeers(result.peers); },
       (cause: unknown) => {
         if (!current) return;
-        if (cause instanceof BotsRouteMissing) setMissing(true);
+        if (cause instanceof BotsRouteMissing) {
+          setMissing(true);
+          onUnavailable?.();
+        }
         else setError(COPY.loadFailed);
       },
     );
@@ -97,7 +101,7 @@ export function CourierPeers({ api = courierPeersApi }: { api?: CourierPeersApi 
 
   async function pair(event: FormEvent) {
     event.preventDefault();
-    const code = artifact.current?.value.trim();
+    const code = normalizeCourierPairArtifact(artifact.current?.value ?? "");
     if (!code || busy) return;
     if (pending && Date.now() >= pending.pendingExpiresAt) { setNow(Date.now()); return; }
     setBusy(true);
@@ -116,7 +120,10 @@ export function CourierPeers({ api = courierPeersApi }: { api?: CourierPeersApi 
       if (artifact.current) artifact.current.value = "";
     } catch (cause) {
       if (!alive.current) return;
-      if (cause instanceof BotsRouteMissing) setMissing(true);
+      if (cause instanceof BotsRouteMissing) {
+        setMissing(true);
+        onUnavailable?.();
+      }
       else setError(cause instanceof CourierUpdateRequired ? COPY.updateRequired : COPY.pairFailed);
     } finally {
       if (alive.current) setBusy(false);

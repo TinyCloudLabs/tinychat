@@ -30,6 +30,7 @@ import { OWNER_EVENT_SCHEMA, privateOwnerStateFromRows, savePrivateOwnerState, s
 import { OWNER_IMPORT_SCHEMA, OwnerArchiveCache } from "./sitrepArchiveStore";
 import { enrichTypedEntry } from "./loadTypedFeed";
 import { redactedCard, redactedState } from "./redactedCard";
+import { keptEarlierRevisions } from "./earlierRevisions";
 import { courierMessage } from "./feedData";
 import { AgentHistoryReader, MissingFeedRegistrySchema, OUTPUT_TALLY, readRegistry, readTally, REGISTRY_TALLY, RESPONSES_TALLY, type AgentRead, type RegistryRead } from "./feedRead";
 import { ownerCardKey } from "./feedIdentity";
@@ -59,6 +60,25 @@ const RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 const STABLE_MS = 30_000;
 /** Bump when the registry schema batch below changes, so devices re-run it once. */
 const FEED_SCHEMA_VERSION = 1;
+/** Max agents read concurrently per Feed load (2 agents × 2 DBs = 4 SQL calls, matching the node's ~4-slot budget). */
+const MAX_CONCURRENT_AGENT_READS = 2;
+
+function createConcurrencyLimiter(limit: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async function run<T>(task: () => Promise<T>): Promise<T> {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => queue.push(resolve));
+    }
+    active++;
+    try {
+      return await task();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+}
 
 function unwrap<T>(result: { ok: boolean; data?: T; error?: { message?: string } }): T {
   if (!result.ok) throw new Error(result.error?.message ?? "Home feed storage failed");
@@ -527,6 +547,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     let startedReady = readiness;
     const agentReads = new Map<string, Promise<AgentRead>>();
     const keyOfSource = (source: FeedSource) => JSON.stringify([source.sourceId, source.agentDid, source.output.database, source.responses.database]);
+    const limitAgentRead = createConcurrencyLimiter(MAX_CONCURRENT_AGENT_READS);
     const agentRead = (source: FeedSource) => {
       const key = keyOfSource(source);
       let read = agentReads.get(key);
@@ -538,7 +559,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         }
         // A shared read may have started before this stream's ready event.
         if (reader.reading) startedReady = -1;
-        read = reader.read(recentOnly && !local);
+        read = limitAgentRead(() => reader!.read(recentOnly && !local));
         read.catch(() => {}); // awaited below while the registry still lists the agent
         agentReads.set(key, read);
       }
@@ -645,7 +666,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           source, state: redactedState(state, !!courierMessage(source, state.card.payload)),
           currentIssuance: latestKeys.has(key),
           view: views.get(key) ?? { sourceId: source.sourceId, cardId: identity.cardId, revision: identity.revision, issuanceId: identity.issuanceId },
-          earlierRevisions: (revisionsByCard.get(identity.cardId) ?? []).filter((card) => card.revision < identity.revision).map((card) => redactedCard(card, !!courierMessage(source, card.payload))),
+          earlierRevisions: keptEarlierRevisions(state.card, (revisionsByCard.get(identity.cardId) ?? []).filter((card) => card.revision < identity.revision)).map((card) => redactedCard(card, !!courierMessage(source, card.payload))),
           responses: histories.get(key) ?? [],
           viewEvents: events.get(key) ?? [],
         };
@@ -738,7 +759,9 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     const base = { entries, historicalEntries, settings: { defaultSelector }, sitrep };
     if (!historyPending) void writeLocalProjection<LocalFeed>(tcw, "home-feed", localKey, { snapshot: base, sources: registeredSources });
     return {
-      snapshot: { ...base, ...(historyPending ? { historyPending } : {}), relatedEntries: [...related.values()], ...(focusedEntry ? { focusedEntry } : {}), ...(connectionError ? { connectionError } : {}) },
+      // Optional fields only when they hold something: the device copy (`base`) has none of them, so an unchanged load
+      // compares equal to it on the first network load after a reopen and the Feed is not rendered a second time.
+      snapshot: { ...base, ...(historyPending ? { historyPending } : {}), ...(related.size ? { relatedEntries: [...related.values()] } : {}), ...(focusedEntry ? { focusedEntry } : {}), ...(connectionError ? { connectionError } : {}) },
       fingerprint,
       startedReady,
     };

@@ -1,5 +1,14 @@
 import { sharedWithMeLocalKey, signOutSharedWithMe } from "./sharedWithMe";
 
+/** The device's copy of an account's feed_policy (feed/adaptive/policyCache.ts): `<prefix><did, lowercase>\0<space>`. */
+export const FEED_POLICY_CACHE_PREFIX = "tinychat:feed-policy:";
+
+/**
+ * Which local copy to read at the next boot, before the session is restored (localCache.ts `prefetchLocalProjections`):
+ * `<prefix><kind>` holds the account's cache key. Any sign-out forgets it, so a signed-out device reads nothing early.
+ */
+export const LAST_PROJECTION_PREFIX = "tinychat:last-projection:";
+
 export type AccountSignOutStorage = Pick<Storage, "length" | "key" | "removeItem">;
 
 /**
@@ -21,6 +30,8 @@ export function clearAccountSignOutStorage(
   const manifestRevisionPrefix = `xyz.tinycloud.tinychat:manifest-revision:${address.toLowerCase()}`;
   const indexPrefix = `tinychat:index:${normalizedDid}`;
   const memoryPrefix = `tinychat:memory:${normalizedDid}`;
+  // The device's copy of the account's feed_policy (every space of the account).
+  const feedPolicyPrefix = `${FEED_POLICY_CACHE_PREFIX}${normalizedDid}\u0000`;
   // This device's copy only; the shared-with-me list itself lives in the account's space.
   const sharedWithMeKey = sharedWithMeLocalKey(did);
 
@@ -31,7 +42,7 @@ export function clearAccountSignOutStorage(
     const normalizedKey = key.toLowerCase();
     const accountExoKey = !options.keepUnsentWork && (normalizedKey.startsWith("exo.") || normalizedKey.startsWith("exo-"))
       && (normalizedKey.includes(normalizedDid) || normalizedKey.includes(encodedDid));
-    if (normalizedKey.startsWith(indexPrefix) || normalizedKey.startsWith(memoryPrefix)
+    if (normalizedKey.startsWith(indexPrefix) || normalizedKey.startsWith(memoryPrefix) || key.startsWith(feedPolicyPrefix) || key.startsWith(LAST_PROJECTION_PREFIX)
       || normalizedKey.startsWith(manifestRevisionPrefix) || normalizedKey === sharedWithMeKey || accountExoKey) {
       try { storage.removeItem(key); } catch { /* Keep clearing the remaining account keys. */ }
     }

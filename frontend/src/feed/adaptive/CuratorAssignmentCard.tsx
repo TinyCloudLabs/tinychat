@@ -19,6 +19,7 @@ import {
   type CuratorBinding,
   type CuratorMode,
   type FeedAgentRole,
+  type FeedOperatorStatus,
   type FeedPolicyV1,
   type FeedRoleAgentRef,
 } from "./types";
@@ -29,6 +30,8 @@ export interface CuratorAssignmentCardProps {
   policy: FeedPolicyV1;
   promptText: string;
   connectedSources?: readonly string[];
+  /** Live TinyCloud operator status (e.g. an agent connected via TinyCloud KV / home_feed). */
+  operatorStatus?: FeedOperatorStatus | null;
   /** Injectable APIs for testing & harness preview; defaults to live TinyCloud One Courier APIs. */
   peersApi?: CourierPeersApi;
   threadsApi?: CourierThreadsApi;
@@ -42,6 +45,7 @@ export function CuratorAssignmentCard({
   policy,
   promptText,
   connectedSources = [],
+  operatorStatus = null,
   peersApi = courierPeersApi,
   threadsApi = courierThreadsApi,
   onChange,
@@ -53,6 +57,7 @@ export function CuratorAssignmentCard({
   const [courierOffline, setCourierOffline] = useState(false);
   const [showPairPanel, setShowPairPanel] = useState(false);
   const [showOnboardOverride, setShowOnboardOverride] = useState<boolean | null>(null);
+  const [showPromptText, setShowPromptText] = useState(false);
   const [onboardTarget, setOnboardTarget] = useState<"primary" | "companion">("primary");
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [onboardCopyState, setOnboardCopyState] = useState<"idle" | "copied" | "failed">("idle");
@@ -97,7 +102,20 @@ export function CuratorAssignmentCard({
     [threads, binding.peerHandle, binding.threadSubject],
   );
 
-  const hasNoPairedPeers = peers !== null && peers.length === 0;
+  const connectedOperator = operatorStatus?.ready ? operatorStatus : null;
+  const connectedAgentName =
+    connectedOperator?.label ||
+    binding.agentLabel ||
+    (binding.peerHandle ? `@${binding.peerHandle}` : undefined) ||
+    connectedOperator?.agentId ||
+    binding.agentId;
+  const hasConnectedAgent = Boolean(
+    connectedOperator ||
+    binding.agentId ||
+    binding.peerHandle ||
+    (peers && peers.length > 0),
+  );
+  const hasNoPairedPeers = !hasConnectedAgent && peers !== null && peers.length === 0;
   const showOnboarding = showOnboardOverride ?? hasNoPairedPeers;
 
   const onboardingPrompt = useMemo(() => {
@@ -157,15 +175,31 @@ export function CuratorAssignmentCard({
       const firstPaired = peers?.find((p) => p.status === "paired");
       onChange({
         mode: "courier_peer",
+        ...(binding.agentId
+          ? { agentId: binding.agentId }
+          : connectedOperator?.agentId
+            ? { agentId: connectedOperator.agentId }
+            : {}),
+        ...(binding.agentLabel
+          ? { agentLabel: binding.agentLabel }
+          : connectedOperator?.label
+            ? { agentLabel: connectedOperator.label }
+            : {}),
         ...(binding.peerHandle
           ? { peerHandle: binding.peerHandle }
-          : firstPaired
-            ? { peerHandle: firstPaired.handle, peerDid: firstPaired.peerDid }
-            : {}),
+          : connectedOperator?.peerHandle
+            ? { peerHandle: connectedOperator.peerHandle }
+            : firstPaired
+              ? { peerHandle: firstPaired.handle, peerDid: firstPaired.peerDid }
+              : {}),
         ...(binding.peerDid ? { peerDid: binding.peerDid } : {}),
         threadSubject: binding.threadSubject || DEFAULT_TUNING_THREAD_SUBJECT,
         curatorPrompt: binding.curatorPrompt || DEFAULT_CURATOR_PROMPT,
-        ...(binding.roles ? { roles: binding.roles } : {}),
+        ...(binding.roles
+          ? { roles: binding.roles }
+          : connectedOperator?.roles
+            ? { roles: connectedOperator.roles }
+            : {}),
         ...(binding.companion ? { companion: binding.companion } : {}),
       });
     }
@@ -224,6 +258,7 @@ export function CuratorAssignmentCard({
       setOnboardCopyState("copied");
       window.setTimeout(() => setOnboardCopyState("idle"), 2400);
     } catch {
+      setShowPromptText(true);
       setOnboardCopyState("failed");
     }
   };
@@ -320,9 +355,33 @@ export function CuratorAssignmentCard({
         </div>
       ) : (
         <div className="space-y-3.5" data-curator-mode="courier_peer">
-          <p className="text-[13px] leading-[19px] text-[var(--af-ink-secondary)]">
-            Assign an agent you already use over Courier, or onboard a new one below. It gets a dedicated tuning thread and receives your synced <code className="text-[12px]">feed_policy</code> automatically.
-          </p>
+          {(connectedOperator || binding.agentId) && connectedAgentName ? (
+            <div
+              data-connected-operator=""
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--af-status-ok-ink)]/30 bg-[var(--af-status-ok-bg)] px-3.5 py-2.5"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--af-status-ok-ink)] text-white">
+                  <CheckIcon aria-hidden className="size-3" />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-[13px] font-medium text-[var(--af-ink-primary)]">
+                    Connected · {connectedAgentName}
+                  </p>
+                  <p className="text-[12px] text-[var(--af-ink-secondary)]">
+                    {binding.peerHandle
+                      ? `Active in TinyCloud and paired as @${binding.peerHandle}.`
+                      : "Connected in TinyCloud — receives your synced feed_policy automatically."}
+                  </p>
+                </div>
+              </div>
+              <span className="af-status-pill af-status-pill--ok shrink-0">Active</span>
+            </div>
+          ) : (
+            <p className="text-[13px] leading-[19px] text-[var(--af-ink-secondary)]">
+              Assign an agent you already use, or onboard a new one below. It connects in TinyCloud and receives your synced <code className="text-[12px]">feed_policy</code> automatically.
+            </p>
+          )}
 
           <fieldset
             data-agent-roles=""
@@ -482,7 +541,7 @@ export function CuratorAssignmentCard({
               </div>
 
               <p className="text-[12px] leading-[17px] text-[var(--af-ink-secondary)]">
-                Copy and paste this onboarding message into any agent. It connects to your TinyCloud One Feed and pairs for{" "}
+                Copy and paste this onboarding message into any agent. It connects to your TinyCloud One Feed for{" "}
                 {isSplit
                   ? companionIsCourier && onboardTarget === "companion"
                     ? FEED_AGENT_ROLE_META[otherRole].label.toLowerCase()
@@ -512,19 +571,7 @@ export function CuratorAssignmentCard({
                 </div>
               )}
 
-              <label htmlFor={`${id}-onboarding-prompt`} className="sr-only">
-                Agent onboarding message
-              </label>
-              <textarea
-                id={`${id}-onboarding-prompt`}
-                readOnly
-                rows={5}
-                value={onboardingPrompt}
-                onFocus={(event) => event.currentTarget.select()}
-                className={`w-full resize-y rounded-xl border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] p-2.5 font-mono text-body leading-relaxed text-[var(--af-ink-primary)] fine:text-[12px] ${focusRing}`}
-              />
-
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   data-copy-onboarding-btn=""
@@ -538,17 +585,32 @@ export function CuratorAssignmentCard({
                   )}
                   {onboardCopyState === "copied" ? "Copied onboarding message" : "Copy onboarding message"}
                 </button>
-                {!courierOffline && (
-                  <button
-                    type="button"
-                    aria-expanded={showPairPanel}
-                    onClick={() => setShowPairPanel((v) => !v)}
-                    className={`text-[12.5px] font-medium text-[var(--af-ink-secondary)] underline-offset-2 hover:text-[var(--af-ink-primary)] hover:underline ${focusRing}`}
-                  >
-                    {showPairPanel ? "Hide pair code box" : "Paste pair code"}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-toggle-onboarding-text=""
+                  aria-expanded={showPromptText}
+                  onClick={() => setShowPromptText((v) => !v)}
+                  className={`text-[12.5px] font-medium text-[var(--af-ink-secondary)] underline-offset-2 hover:text-[var(--af-ink-primary)] hover:underline ${focusRing}`}
+                >
+                  {showPromptText ? "Hide message" : "Show message"}
+                </button>
               </div>
+
+              {showPromptText && (
+                <div>
+                  <label htmlFor={`${id}-onboarding-prompt`} className="sr-only">
+                    Agent onboarding message
+                  </label>
+                  <textarea
+                    id={`${id}-onboarding-prompt`}
+                    readOnly
+                    rows={5}
+                    value={onboardingPrompt}
+                    onFocus={(event) => event.currentTarget.select()}
+                    className={`w-full resize-y rounded-xl border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] p-2.5 font-mono text-body leading-relaxed text-[var(--af-ink-primary)] fine:text-[12px] ${focusRing}`}
+                  />
+                </div>
+              )}
 
               {onboardCopyState === "failed" && (
                 <p role="status" className="text-[12px] text-[var(--af-ink-meta)]">
@@ -702,9 +764,9 @@ export function CuratorAssignmentCard({
             </div>
           </div>
 
-          {courierOffline && (
+          {courierOffline && !connectedOperator && !binding.agentId && (
             <p className="text-[12px] text-[var(--af-ink-meta)]">
-              Courier peer list is offline here — you can still copy the onboarding message, save your handle, and copy the Curator brief for your agent.
+              Courier peer list is offline here — you can still copy the onboarding message so your agent connects directly via TinyCloud.
             </p>
           )}
 

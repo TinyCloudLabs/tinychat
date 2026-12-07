@@ -1,6 +1,8 @@
 export const TIME_WINDOW_IDS = ["morning", "workday", "evening", "night"] as const;
 export type TimeWindowId = (typeof TIME_WINDOW_IDS)[number];
 
+export type TimeWindowMode = "open" | "quiet";
+
 export interface TimeWindowDef {
   id: TimeWindowId;
   label: string;
@@ -8,6 +10,11 @@ export interface TimeWindowDef {
   start: string;
   /** 24-hour local wall-clock time "HH:MM", e.g. "11:30". Wraps past midnight when end < start. */
   end: string;
+  /**
+   * "quiet": only urgent overrides (P0/sev1) and cards explicitly matching this window or its rules appear;
+   * untagged work/routine cards tuck into Later today. Default/omitted is "open".
+   */
+  mode?: TimeWindowMode;
 }
 
 export interface CardMatchRule {
@@ -57,7 +64,11 @@ export interface FeedRoleAgentRef {
  */
 export interface CuratorBinding {
   mode: CuratorMode;
-  /** Courier peer handle when mode === "courier_peer" (e.g. "luo-ji", "holden"). */
+  /** TinyCloud Feed Agent ID when connected directly via TinyCloud (e.g. "curator", "sugiyama"). */
+  agentId?: string;
+  /** Optional display label for the connected TinyCloud Feed Agent (e.g. "Sugiyama"). */
+  agentLabel?: string;
+  /** Courier peer handle when paired over Courier (e.g. "luo-ji", "holden"). */
   peerHandle?: string;
   /** Optional verified Courier peer DID. */
   peerDid?: string;
@@ -320,6 +331,49 @@ export interface AdaptiveCardInput<T = unknown> {
   item: T;
 }
 
+/** Optional algorithm proposal attached by a Feed Tuner agent (`payload.policyProposal`). */
+export interface PolicyProposalPayload {
+  policy: FeedPolicyV1;
+  promptText?: string;
+  summary?: string;
+}
+
+/** Live readiness beacon written by an onboarded Feed Agent in TinyCloud. */
+export interface FeedOperatorStatus {
+  agentId: string;
+  ready: boolean;
+  label?: string;
+  peerHandle?: string;
+  roles?: FeedAgentRole[];
+  note?: string;
+  /** Optional Courier start pair code (raw URL/code or base64-encoded) for automatic zero-copy-paste pairing via TinyCloud. */
+  pairArtifact?: string;
+  /** Optional Courier final pair code (raw or base64-encoded) completing a 2-step handshake via TinyCloud. */
+  finalArtifact?: string;
+  updatedAt: string;
+}
+
+/** TinyCloud KV record used to complete the 2-step Courier pairing handshake automatically without manual copy-paste. */
+export interface CourierHandshakeRecord {
+  phase: "accept" | "final" | "paired";
+  handle: string;
+  acceptArtifact?: string;
+  finalArtifact?: string;
+  pendingExpiresAt?: number;
+  updatedAt: string;
+}
+
+/** User's ideal-feed brief captured via text or speech during onboarding and persisted in TinyCloud. */
+export interface FeedOnboardingBrief {
+  id: string;
+  text: string;
+  inputMode: "text" | "voice" | "mixed";
+  targetMode: CuratorMode;
+  roles: FeedAgentRole[];
+  peerHandle?: string;
+  createdAt: string;
+}
+
 export interface RankedAdaptiveItem<T = unknown> {
   key: string;
   item: T;
@@ -327,6 +381,8 @@ export interface RankedAdaptiveItem<T = unknown> {
   urgent: boolean;
   reason: string;
   slotId?: string;
+  /** True when the card explicitly belongs to the active window (matched a window rule or declared `display.windows`). */
+  curated?: boolean;
   /** True when the matched window rule or policy keeps this card visible even after being seen. */
   keptByAlgo?: boolean;
 }

@@ -1,0 +1,40 @@
+import { afterEach, expect, test } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { installDom } from "@/test/dom";
+import { CompactCard, MemoCompactCard, sameCompactRow } from "./CompactCard";
+
+type Props = Parameters<typeof CompactCard>[0];
+const onOpen = () => {};
+const props = (over: Partial<Props> = {}): Props => ({ agentKey: "roci", author: "Roci", text: "Approve the router draft?", now: 1, status: "Needs you", onOpen,
+  replies: { count: 1, unread: 0, from: "Roci" }, suggestion: { label: "Approve", count: 2 }, courier: { via: "Roci" }, ...over });
+
+test("a row is the same when everything it shows is: fresh but equal small objects do not count as a change", () => {
+  expect(sameCompactRow(props(), props())).toBe(true);
+  expect(sameCompactRow(props(), props({ text: "Approve the second draft?" }))).toBe(false);
+  expect(sameCompactRow(props(), props({ replies: { count: 2, unread: 1, from: "Roci" } }))).toBe(false);
+  expect(sameCompactRow(props(), props({ suggestion: undefined }))).toBe(false);
+  expect(sameCompactRow(props(), props({ now: 2 }))).toBe(false);
+  expect(sameCompactRow(props({ priority: 1 }), props())).toBe(false);
+  // A new handler is a change too: callers keep one per card (HomeFeedEntries rowOpener).
+  expect(sameCompactRow(props(), props({ onOpen: () => {} }))).toBe(false);
+});
+
+let restore: (() => void) | undefined;
+let root: Root | undefined;
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  root = undefined; restore?.(); restore = undefined;
+});
+
+test("the memoized row draws exactly what CompactCard draws, and follows a change", async () => {
+  restore = installDom();
+  const plain = document.createElement("div"); const memo = document.createElement("div");
+  document.body.append(plain, memo);
+  const plainRoot = createRoot(plain); root = createRoot(memo);
+  await act(async () => { plainRoot.render(<CompactCard {...props()} />); root!.render(<MemoCompactCard {...props()} />); });
+  expect(memo.innerHTML).toBe(plain.innerHTML);
+  await act(async () => root!.render(<MemoCompactCard {...props({ text: "Changed" })} />));
+  expect(memo.textContent).toContain("Changed");
+  await act(async () => plainRoot.unmount());
+});

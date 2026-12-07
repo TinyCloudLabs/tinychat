@@ -119,7 +119,8 @@ import {
 } from "./lib/billingConfigPolicy";
 import { afterFirstPaint } from "./lib/afterFirstPaint";
 import { Button } from "@/components/ui/button";
-import { FeedView } from "./feed/FeedView";
+import { FeedView, preloadHomeAskBox } from "./feed/FeedView";
+import { markBoot } from "./lib/bootMarks";
 import { ChatSlot } from "./bots/ChatSlot";
 import { useBotHistoryDescriptorRenewal } from "./bots/historyAuthorization";
 import { resetEarlierHistory } from "./bots/earlierHistory";
@@ -379,6 +380,9 @@ export function App() {
   }, [askForFeature]);
   const featureInFlight = useInFlightWork(connectorsAsk && state === "ready");
   useEffect(() => { featureInFlightRef.current = featureInFlight; }, [featureInFlight]);
+  useEffect(() => { if (tcw) markBoot("tc:tcw_ready"); }, [tcw]);
+  // A returning session: the Feed's ask box chunk loads while the session restores (code only, FeedView.tsx).
+  useEffect(() => { if (sessionStoreRef.current.hasSession()) preloadHomeAskBox().catch(() => {}); }, []);
   const featureAccess = useHomeFeatureAccessState({
     enabled: connectorsAsk,
     tcw: state === "ready" ? tcw : null,
