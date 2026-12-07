@@ -148,7 +148,7 @@ describe("ladder selection", () => {
       throw new Error("network down");
     }) as typeof fetch;
     await expect(selectChatModel({ fetchImpl, now: () => NOW })).resolves.toEqual({
-      model: OFFERED_CHAT_MODELS[0].id,
+      model: "z-ai/glm-5.3",
       reason: "health-unverified",
     });
     expect(calls).toBe(4);
@@ -166,7 +166,7 @@ test("two-second deadline bounds both fetch and a body parser that ignores abort
     if (calls % 2 === 0) return new Promise(() => {});
     return { ok: true, json: () => new Promise(() => {}) };
   }) as typeof fetch;
-  expect(await selectChatModel({ fetchImpl })).toEqual({ model: OFFERED_CHAT_MODELS[0].id, reason: "health-unverified" });
+  expect(await selectChatModel({ fetchImpl })).toEqual({ model: "z-ai/glm-5.3", reason: "health-unverified" });
   expect(calls).toBe(4);
   expect(signals.every((signal) => signal.aborted)).toBe(true);
   expect(performance.now() - started).toBeLessThan(2600);

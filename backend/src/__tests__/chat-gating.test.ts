@@ -1208,10 +1208,10 @@ test("model selection is no-store, probes only the four offered models, and neve
     const response = await request(createApp(), "/api/chat/model-selection");
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({ model: "moonshotai/kimi-k3", reason: "health-unverified" });
+    expect(await response.json()).toEqual({ model: "z-ai/glm-5.3", reason: "health-unverified" });
     expect(calls).toEqual([
-      "https://redpill.ai/api/models/moonshotai/kimi-k3/uptime",
       "https://redpill.ai/api/models/z-ai/glm-5.3/uptime",
+      "https://redpill.ai/api/models/moonshotai/kimi-k3/uptime",
       "https://redpill.ai/api/models/z-ai/glm-5.2/uptime",
       "https://redpill.ai/api/models/qwen/qwen3.6-35b-a3b/uptime",
     ]);
