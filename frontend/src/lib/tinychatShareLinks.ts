@@ -14,6 +14,7 @@ import {
   type ThreadDoc,
 } from "./threadStore";
 import { CHAT_SHARING_PAUSED, ChatSharingPausedError } from "./chatSharing";
+import { revokeDelegationAsOwner } from "../apps/stepUp";
 import { THREADS_SQL_DB_NAME } from "./threadKeys";
 import {
   type OwnedShareIndexEntry,
@@ -414,7 +415,7 @@ export async function stopOwnedTinychatShare(
     const entry = parseOwnedShareIndexEntry(res.data.data);
     if (!entry) return { ok: false, stage };
 
-    const revoked = await tcw.revokeDelegation(entry.cid);
+    const revoked = await revokeDelegationAsOwner(tcw, entry.cid);
     if (!revoked.ok) return { ok: false, stage };
     stage = "cleanup";
     const deleted = await tcw.kv.delete(entry.key);

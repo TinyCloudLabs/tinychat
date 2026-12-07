@@ -1,6 +1,7 @@
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { clearSessionAfterHandoff } from "../sessionSignedOut";
+import { revokeDelegationAsOwner } from "../../apps/stepUp";
 import { revokeImportGrants, type DisconnectImportGrants } from "./connectorLifecycle";
 import type { ConnectorWebhooksResult } from "./webhooksApi";
 
@@ -167,9 +168,15 @@ export function createFirefliesImportGrantsTeardown(
   sessionStore: SessionStore,
 ): DisconnectImportGrants {
   const client = createFirefliesImportGrantsClient(backendUrl, { sessionStore });
+  // A cid whose OpenKey screen the owner declined. `revokeImportGrants` retries each failed revoke once, directly after
+  // it; that retry fails without opening OpenKey. The retry takes the entry, so the next run for the cid asks.
+  const declined = new Set<string>();
   const inner: DisconnectImportGrants = {
     listGrantCids: () => client.listGrantCids(),
-    revoke: async (cid) => (await tcw.revokeDelegation(cid)).ok,
+    revoke: async (cid) => {
+      if (declined.delete(cid)) return false;
+      return (await revokeDelegationAsOwner(tcw, cid, undefined, () => declined.add(cid))).ok;
+    },
   };
   const address = sessionStore.getAddress?.()?.toLowerCase();
   return address ? withPendingRevokes(inner, { accountKey: address }) : inner;
