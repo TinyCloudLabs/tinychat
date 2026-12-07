@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "@tinychat/backend": "0.16.4"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4630-glm52-interpretation-effort.md",
-    ".changeset/pre/tc-4630-upstream-error-record.md"
-  ]
-}
