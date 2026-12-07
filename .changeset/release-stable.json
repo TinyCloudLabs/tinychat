@@ -1,8 +1,0 @@
-{
-  "versions": {
-    "@tinychat/backend": "0.16.8"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4631-credit-stop.md"
-  ]
-}
