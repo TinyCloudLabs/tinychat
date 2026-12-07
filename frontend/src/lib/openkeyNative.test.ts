@@ -683,14 +683,63 @@ describe("native leased renewal (TC-4601)", () => {
     expect(forgotten).toEqual([ADDRESS]);
   });
 
-  test("a node that no longer renews the lease ends the session", async () => {
-    const flow = makeFlow();
-    flow.openkey.current = async () => leased();
-    flow.deps.admittedLease = async () => "lease-auth";
-    flow.deps.verifyRenewed = async () => { throw new Error("unreachable"); };
-    const inactive = Object.assign(new Error("renewal inactive"), { name: "RenewalAuthorityInactiveError" });
-    (flow.deps.restoreSession as unknown) = async () => ({ tcw: null, status: "restore-failed", error: inactive });
-    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("terminal");
+  test("terminal renewal restore errors and missing/corrupt statuses fail closed and forget the lease, while storage-unavailable and generic errors stay retryable", async () => {
+    const terminalCases: Array<{ label: string; result: { status: string; error?: Error } }> = [
+      { label: "RenewalAuthorityInactiveError", result: { status: "restore-failed", error: Object.assign(new Error("renewal inactive"), { name: "RenewalAuthorityInactiveError" }) } },
+      { label: "RENEWAL_AUTHORITY_INACTIVE", result: { status: "restore-failed", error: Object.assign(new Error("renewal inactive"), { code: "RENEWAL_AUTHORITY_INACTIVE" }) } },
+      { label: "RenewalLeaseExpiredError", result: { status: "restore-failed", error: Object.assign(new Error("lease expired"), { name: "RenewalLeaseExpiredError" }) } },
+      { label: "RENEWAL_LEASE_EXPIRED", result: { status: "restore-failed", error: Object.assign(new Error("lease expired"), { code: "RENEWAL_LEASE_EXPIRED" }) } },
+      { label: "RenewalRenewerChangedError", result: { status: "restore-failed", error: Object.assign(new Error("renewer changed"), { name: "RenewalRenewerChangedError" }) } },
+      { label: "RENEWAL_RENEWER_CHANGED", result: { status: "restore-failed", error: Object.assign(new Error("renewer changed"), { code: "RENEWAL_RENEWER_CHANGED" }) } },
+      { label: "missing status", result: { status: "missing" } },
+      { label: "corrupt status", result: { status: "corrupt" } },
+    ];
+    for (const c of terminalCases) {
+      const flow = makeFlow();
+      const forgottenBoot: string[] = [];
+      flow.openkey.current = async () => leased();
+      flow.deps.admittedLease = async () => "lease-auth";
+      flow.deps.forgetLease = (address) => { forgottenBoot.push(address); };
+      flow.deps.verifyRenewed = async () => { throw new Error(`unreachable (${c.label})`); };
+      (flow.deps.restoreSession as unknown) = async () => ({ tcw: null, ...c.result });
+      const boot = await restoreNativeAtBoot(config, true, flow.deps);
+      expect(boot.kind).toBe("terminal");
+      expect(forgottenBoot).toEqual([ADDRESS]);
+
+      const forgottenLive: string[] = [];
+      flow.deps.forgetLease = (address) => { forgottenLive.push(address); };
+      const services = nativeRenewalServices(config, flow.openkey, flow.deps);
+      const tcw = { restoreSessionWithRenewal: async () => c.result } as never;
+      await expect(services.renewLeased(leased(), tcw, () => true)).rejects.toMatchObject({ code: "CONSENT_REQUIRED" });
+      expect(forgottenLive).toEqual([ADDRESS]);
+    }
+
+    const retryableCases: Array<{ label: string; result: { status: string; error?: Error } }> = [
+      { label: "storage-unavailable", result: { status: "storage-unavailable" } },
+      { label: "generic 503", result: { status: "restore-failed", error: new Error("node 503") } },
+    ];
+    for (const c of retryableCases) {
+      const flow = makeFlow();
+      const forgottenBoot: string[] = [];
+      flow.openkey.current = async () => leased();
+      flow.deps.admittedLease = async () => "lease-auth";
+      flow.deps.forgetLease = (address) => { forgottenBoot.push(address); };
+      flow.deps.verifyRenewed = async () => { throw new Error(`unreachable (${c.label})`); };
+      (flow.deps.restoreSession as unknown) = async () => ({ tcw: null, ...c.result });
+      const boot = await restoreNativeAtBoot(config, true, flow.deps);
+      expect(boot.kind).toBe("failed");
+      expect(forgottenBoot).toEqual([]);
+
+      const forgottenLive: string[] = [];
+      flow.deps.forgetLease = (address) => { forgottenLive.push(address); };
+      const services = nativeRenewalServices(config, flow.openkey, flow.deps);
+      const tcw = { restoreSessionWithRenewal: async () => c.result } as never;
+      const err = await services.renewLeased(leased(), tcw, () => true).catch((e: unknown) => e as { name?: string; code?: string });
+      expect(err).toBeInstanceOf(Error);
+      expect(err.code).toBe("HANDOFF_RETRY");
+      expect(err.code).not.toBe("CONSENT_REQUIRED");
+      expect(forgottenLive).toEqual([]);
+    }
   });
 
   test("restoreStorage exposes loadWithStatus and loadRenewalCandidate over a NativeSessionStorage-shaped adapter", async () => {

@@ -870,6 +870,29 @@ async function handoffNativeSession(
   return { ...installed, verified, delegationExpiresAt: delegationExpiryIso(session.delegation.expiresAt), session, openkey };
 }
 
+const TERMINAL_RENEWAL_RESTORE_NAMES = new Set([
+  "RenewalAuthorityInactiveError",
+  "RenewalLeaseExpiredError",
+  "RenewalRenewerChangedError",
+]);
+
+const TERMINAL_RENEWAL_RESTORE_CODES = new Set([
+  "RENEWAL_AUTHORITY_INACTIVE",
+  "RENEWAL_LEASE_EXPIRED",
+  "RENEWAL_RENEWER_CHANGED",
+]);
+
+function isTerminalRenewalRestore(restored: { status: string; error?: unknown }): boolean {
+  if (restored.status === "restored") return false;
+  // Keep storage-unavailable retryable so a locked keychain never wipes the admitted lease.
+  if (restored.status !== "restore-failed") return restored.status !== "storage-unavailable";
+  const err = restored.error as { name?: unknown; code?: unknown } | null | undefined;
+  return (
+    (typeof err?.name === "string" && TERMINAL_RENEWAL_RESTORE_NAMES.has(err.name))
+    || (typeof err?.code === "string" && TERMINAL_RENEWAL_RESTORE_CODES.has(err.code))
+  );
+}
+
 /** Reuse the same SDK instance and E1 handoff for every live renewal. */
 export function nativeRenewalServices(
   config: NativeSignInConfig,
@@ -896,7 +919,7 @@ export function nativeRenewalServices(
       if (!isCurrent()) throw new NativeHandoffRetryError("TinyCloud renewal restore was cancelled");
       const restored = await tcw.restoreSessionWithRenewal(lease, address);
       if (restored.status !== "restored") {
-        if (restored.error?.name === "RenewalAuthorityInactiveError") {
+        if (isTerminalRenewalRestore(restored)) {
           d.forgetLease?.(address);
           throw leaseEnded("The node no longer renews this OpenKey grant.");
         }
@@ -1039,8 +1062,8 @@ export async function installNativeSession(
     ...(renewalLeaseAuthorization ? { renewalLeaseAuthorization } : {}),
   }).finally(() => { initialRecord = null; });
   if (restored.status !== "restored" || !restored.tcw) {
-    // TC-4601: the node no longer renews this lease (stopped or ended): the leased grant is over.
-    if (renewalLeaseAuthorization && restored.error?.name === "RenewalAuthorityInactiveError") {
+    // TC-4601: the node no longer renews this lease or the persisted candidate/lease is gone or corrupt.
+    if (renewalLeaseAuthorization && isTerminalRenewalRestore(restored)) {
       throw leaseEnded("The node no longer renews this OpenKey grant.");
     }
     throw new NativeHandoffRetryError(restored.error?.message ?? "TinyCloud session restore failed");
