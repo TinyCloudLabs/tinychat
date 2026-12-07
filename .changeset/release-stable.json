@@ -1,8 +1,0 @@
-{
-  "versions": {
-    "@tinychat/backend": "0.16.7"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4630-auto-kimi-glm52.md"
-  ]
-}
