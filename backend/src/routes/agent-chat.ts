@@ -43,7 +43,7 @@ import {
   logCreditGateDeny,
 } from "../billing/ledger-gate.js";
 import { minTurnCredits, parseBudgetPreflightMode } from "../billing/turn-budget.js";
-import { noteRequestRecord, recordAfterHandler, recordAgentChatBudgetPreflight, recordAgentTurnSettled, type AgentChatBudgetSource, type StreamOutcome, type UpstreamFailureDetail } from "../request-context.js";
+import { RECORD_UPSTREAM_ERROR, noteRequestRecord, recordAfterHandler, recordAgentChatBudgetPreflight, recordAgentTurnSettled, type AgentChatBudgetSource, type StreamOutcome, type UpstreamFailureDetail } from "../request-context.js";
 
 import { RECEIPT_AUDIT_TIMEOUT_MS, RedPillAciError, RedPillAttestationError, RedPillResponseLimitError, STREAMED_RESPONSE_UNVERIFIED_MESSAGE, redPillAciFetch } from "../redpill-aci.js";
 // Look up a model in the catalog and resolve its rates. Missing entries get the fallback.
@@ -679,7 +679,13 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${params.config.redpillApiKey}` },
     body: JSON.stringify({ ...base, max_tokens: limit.maxTokens }),
   }, request.signal);
-  if (!upstream.ok || !upstream.body) { if (upstream.body) ignoreCleanup(() => upstream.body!.cancel()); throw new StreamFailure("upstream_failed", "ours", httpStatusDetail(upstream)); }
+  if (!upstream.ok || !upstream.body) {
+    const detail = httpStatusDetail(upstream);
+    // Only the forced interpretation call's error body is read, and only for its identifiers.
+    if (upstream.body && !upstream.ok && request.tool) Object.assign(detail, await readUpstreamErrorIds(upstream.body, request.signal, params.config.streamRuntime ?? streamRuntime));
+    else if (upstream.body) ignoreCleanup(() => upstream.body!.cancel());
+    throw new StreamFailure("upstream_failed", "ours", detail);
+  }
   let content = "", completionId = "", promptTokens = 0, completionTokens = 0, finish: unknown;
   const calls = new Map<number, AccumulatedToolCall>();
   for await (const obj of parseSseJson(upstream.body as unknown as AsyncIterable<Uint8Array>, request.signal)) {
@@ -1079,6 +1085,65 @@ function httpStatusDetail(upstream: globalThis.Response): UpstreamFailureDetail 
   return upstream.ok ? { hop: "http_status" } : { hop: "http_status", status: upstream.status };
 }
 
+const UPSTREAM_ERROR_BODY_MAX_BYTES = 4096;
+const UPSTREAM_ERROR_BODY_MAX_MS = 2000;
+
+/** A provider error identifier: itself when it has the recordable shape, else `other`. Only a string counts. */
+function errorIdentifier(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return RECORD_UPSTREAM_ERROR.test(value) ? value : "other";
+}
+
+function jsonMember(value: unknown, key: string): unknown {
+  return value && typeof value === "object" && !Array.isArray(value) && key in value ? value[key as keyof typeof value] : undefined;
+}
+
+/**
+ * The identifiers of an OpenAI-style error body `{ error: { code, type, param } }`: `code` when it is a string, else `type`,
+ * and `param`. The read stops at 4096 bytes or 2000 ms, whichever comes first, and the stream is always cancelled.
+ * A body that is too large, too slow, cut short or not such JSON yields nothing; the message text is never kept.
+ */
+async function readUpstreamErrorIds(body: ReadableStream<Uint8Array>, signal: AbortSignal | undefined, runtime: AgentStreamRuntime): Promise<Pick<UpstreamFailureDetail, "error" | "param">> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let timer: unknown;
+  let onAbort: (() => void) | undefined;
+  try {
+    reader = body.getReader();
+    const active = reader;
+    const chunks: Uint8Array[] = [];
+    const read = (async () => {
+      let total = 0;
+      for (;;) {
+        const { done, value } = await active.read();
+        if (done) return true;
+        if (!(value instanceof Uint8Array)) return false;
+        total += value.byteLength;
+        if (total > UPSTREAM_ERROR_BODY_MAX_BYTES) return false;
+        chunks.push(value);
+      }
+    })().catch(() => false);
+    // The library target predates Promise.withResolvers, so the stop signal is built with the executor form.
+    const stopped = new Promise<false>(resolve => {
+      timer = runtime.setTimeout(() => resolve(false), UPSTREAM_ERROR_BODY_MAX_MS);
+      onAbort = () => resolve(false);
+      if (signal?.aborted) resolve(false); else signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    if (!await Promise.race([read, stopped])) return {};
+    const errorBody = jsonMember(JSON.parse(Buffer.concat(chunks).toString("utf8")), "error");
+    const error = errorIdentifier(typeof jsonMember(errorBody, "code") === "string" ? jsonMember(errorBody, "code") : jsonMember(errorBody, "type"));
+    const paramId = errorIdentifier(jsonMember(errorBody, "param"));
+    return { ...(error ? { error } : {}), ...(paramId ? { param: paramId } : {}) };
+  } catch {
+    return {};
+  } finally {
+    runtime.clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+    const cancel = reader;
+    if (cancel) ignoreCleanup(() => cancel.cancel());
+    else ignoreCleanup(() => body.cancel());
+  }
+}
+
 export interface AgentStreamSummary {
   phase: StreamPhase;
   elapsedMs: number;
@@ -1101,11 +1166,11 @@ export interface AgentStreamRuntime {
 }
 
 /** The request record's coarse view of a turn's end: client-side ends are aborted, server-side ones error. */
-function recordedOutcome(outcome: AgentStreamSummary["outcome"], failureCause: FailureCause, detail?: UpstreamFailureDetail): { stream: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: UpstreamFailureDetail["hop"]; upstreamStatus?: number } {
+function recordedOutcome(outcome: AgentStreamSummary["outcome"], failureCause: FailureCause, detail?: UpstreamFailureDetail): { stream: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: UpstreamFailureDetail["hop"]; upstreamStatus?: number; upstreamError?: string; upstreamErrorParam?: string } {
   if (outcome === "success") return { stream: "done" };
   if (outcome === "cancelled") return { stream: "aborted" };
   if (outcome === "transport_failed") return { stream: "aborted", code: "transport_failed" };
-  if (outcome === "upstream_failed" && detail) return { stream: "error", code: outcome, failureCause, failureHop: detail.hop, upstreamStatus: detail.status };
+  if (outcome === "upstream_failed" && detail) return { stream: "error", code: outcome, failureCause, failureHop: detail.hop, upstreamStatus: detail.status, upstreamError: detail.error, upstreamErrorParam: detail.param };
   return { stream: "error", code: outcome, failureCause };
 }
 
