@@ -57,10 +57,10 @@ describe("revokeMcpGrants with the grant id the backend returned", () => {
     const second = "bafkr4ihx5g4qmnbplsb2gkqqs6sgsha4z7zh4da23xaxub5dhhfc7wppaq";
     const all = tcwWith();
     expect(await revokeMcpGrants(all.tcw, SERVICE_DID, [GRANT_CID, "not-a-cid", second])).toBe(2);
-    expect(all.calls).toEqual({ queried: 0, revoked: [GRANT_CID, second] });
+    expect(all.calls).toEqual({ queried: 0, revoked: [second, GRANT_CID] });
     const firstRefused = tcwWith({ revoke: cid => (cid === GRANT_CID ? { ok: false, error: { code: "x" } } : { ok: true }) });
     await expect(revokeMcpGrants(firstRefused.tcw, SERVICE_DID, [GRANT_CID, second])).rejects.toThrow(UNCONFIRMED);
-    expect(firstRefused.calls).toEqual({ queried: 0, revoked: [GRANT_CID, second] });
+    expect(firstRefused.calls).toEqual({ queried: 0, revoked: [second, GRANT_CID] });
   });
 
   it("keeps only delegation-id shaped values", () => {

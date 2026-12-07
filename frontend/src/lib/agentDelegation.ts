@@ -17,6 +17,7 @@ import { openkeyPasskeysSupported } from "./openkeyPasskeys.js";
 import { sdkUiPlatform } from "./platform";
 import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 import { localValidationEnabled, prepareLocalSignIn } from "./localValidation";
+import { withOwnerSignature } from "./replication/readOnlyAccountProvider";
 
 /**
  * Agent grant lifetime: 29 days. The MCP's native grant auth rejects a child grant that ends more than 30 days out
@@ -295,24 +296,60 @@ export function validGrantCids(value: unknown): string[] | undefined {
   return valid.length > 0 ? valid : undefined;
 }
 
+/** What `revokeMcpGrants` is given beyond the session and the grants. Both are for a Disconnect run from a restored session. */
+export interface McpRevokeOptions {
+  /**
+   * The owner's own signer, for a session whose wallet cannot sign (a page reload restores one). The SDK asks the wallet
+   * for the owner's signature of each revocation; this answers that request and no other (see `withOwnerSignature`).
+   * Omit it for a session from a sign-in: its wallet signs.
+   */
+  ownerSign?: (message: string) => Promise<string>;
+  /** Called with each stored id the node confirmed revoked, as soon as it is. Ids found by listing were never stored. */
+  onRevoked?: (cid: string) => Promise<void>;
+}
+
 /**
  * Revoke, from the owner's own session, the grant this owner gave the MCP service DID for chat. The MCP has no revoke of
  * its own; the node refuses the MCP's next call with a revoked grant.
  *
- * With `grantCids` (the ids the backend stored when it accepted this owner's grants) each of those grants is revoked by id
- * with the owner's signature, and nothing is listed: the web session holds no permission to list delegations. Every id is
- * tried, so one refusal leaves no other grant unattempted. Without a usable id, every
+ * With `grantCids` (the ids the backend stored when it accepted this owner's grants, oldest first) each of those grants
+ * is revoked by id with the owner's signature, newest first, and nothing is listed: the web session holds no permission to
+ * list delegations. Every id is tried, so one refusal leaves no other grant unattempted. Without a usable id, every
  * active grant to that exact service DID whose resources are all the connectors data is found by listing and revoked, so
  * another app's grant (or another purpose for the same DID) survives. Each revoke is one owner signature, so a user is
  * prompted once per revoked grant, usually one. Throws on any failure to list or revoke, and when the listing could not be
  * read to its end; resolves with the number revoked (zero when no matching active grant exists).
  */
-export async function revokeMcpGrants(tcw: TinyCloudWeb, serviceDid: string, grantCids?: readonly string[]): Promise<number> {
+export async function revokeMcpGrants(
+  tcw: TinyCloudWeb,
+  serviceDid: string,
+  grantCids?: readonly string[],
+  options: McpRevokeOptions = {},
+): Promise<number> {
+  const { ownerSign, onRevoked } = options;
+  // The SDK's own SIWE parser. Loaded on use: a static web-sdk value import is avoided in this file (see its top).
+  const SiweMessage = ownerSign ? (await import("@tinycloud/web-sdk")).SiweMessage : undefined;
+  const revokeOne = async (cid: string): Promise<boolean> => {
+    const revoke = () => tcw.revokeDelegation(cid);
+    if (!ownerSign || !SiweMessage) return (await revoke()).ok;
+    // The owner's signer is asked for the one message the SDK signs to revoke this grant, field by field: the session
+    // owner on chain 1, the URI `ucan:<cid>`, and no statement, resources, request id or start time.
+    const owner = tcw.session()?.address.toLowerCase();
+    const accepts = (message: string) => {
+      let siwe: InstanceType<typeof SiweMessage>;
+      try { siwe = new SiweMessage(message); } catch { return false; }
+      return owner !== undefined && siwe.address.toLowerCase() === owner && siwe.chainId === 1 && siwe.version === "1"
+        && siwe.uri === `ucan:${cid}` && !siwe.statement && !siwe.resources?.length && !siwe.requestId && !siwe.notBefore
+        && siwe.prepareMessage() === message;
+    };
+    return (await withOwnerSignature(tcw, { accepts, sign: ownerSign }, revoke)).ok;
+  };
   const known = validGrantCids(grantCids) ?? [];
   if (known.length > 0) {
     let refused = false;
-    for (const cid of known) {
-      if (!(await tcw.revokeDelegation(cid)).ok) refused = true;
+    for (const cid of [...known].reverse()) {
+      if (await revokeOne(cid)) await onRevoked?.(cid);
+      else refused = true;
     }
     if (refused) throw new Error("Couldn't confirm the disconnect. Try again.");
     return known.length;
@@ -331,8 +368,7 @@ export async function revokeMcpGrants(tcw: TinyCloudWeb, serviceDid: string, gra
     if (!cursor) break;
   }
   for (const cid of matches) {
-    const revoked = await tcw.revokeDelegation(cid);
-    if (!revoked.ok) throw new Error("Couldn't confirm the disconnect. Try again.");
+    if (!(await revokeOne(cid))) throw new Error("Couldn't confirm the disconnect. Try again.");
   }
   return matches.length;
 }
