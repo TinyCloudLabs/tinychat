@@ -286,15 +286,32 @@ export async function mintMcpSessionDelegation(
 const MCP_CHAT_GRANT_RESOURCE = /:applications\/(?:sql|kv)\/xyz\.tinycloud\.tinychat\/connectors\/?$/;
 const MCP_GRANT_QUERY_PAGES = 20;
 
+/** A delegation id as the node writes it: multibase base32, lower case. */
+const DELEGATION_CID = /^b[a-z2-7]{40,120}$/;
+
+/** The grant id the backend returned, when it has the shape of a delegation id; anything else is treated as absent. */
+export function validGrantCid(value: unknown): string | undefined {
+  return typeof value === "string" && DELEGATION_CID.test(value) ? value : undefined;
+}
+
 /**
- * Revoke, from the owner's own session, every active grant this owner gave the MCP service DID for chat. The MCP has no
- * revoke of its own; the node refuses the MCP's next call with a revoked grant. Only a grant delegated to that exact
- * service DID whose resources are all the connectors data is touched, so another app's grant (or another purpose for
- * the same DID) survives. Each revoke is one owner signature, so a user is prompted once per active matching grant,
- * usually one. Throws on any failure to list or revoke, and when the listing could not be read to its end; resolves with
- * the number revoked (zero when no matching active grant exists).
+ * Revoke, from the owner's own session, the grant this owner gave the MCP service DID for chat. The MCP has no revoke of
+ * its own; the node refuses the MCP's next call with a revoked grant.
+ *
+ * With `grantCid` (the id the backend stored when it accepted the grant) that one grant is revoked by id with the owner's
+ * signature, and nothing is listed: the web session holds no permission to list delegations. Without a usable id, every
+ * active grant to that exact service DID whose resources are all the connectors data is found by listing and revoked, so
+ * another app's grant (or another purpose for the same DID) survives. Each revoke is one owner signature, so a user is
+ * prompted once per revoked grant, usually one. Throws on any failure to list or revoke, and when the listing could not be
+ * read to its end; resolves with the number revoked (zero when no matching active grant exists).
  */
-export async function revokeMcpGrants(tcw: TinyCloudWeb, serviceDid: string): Promise<number> {
+export async function revokeMcpGrants(tcw: TinyCloudWeb, serviceDid: string, grantCid?: string): Promise<number> {
+  const knownCid = validGrantCid(grantCid);
+  if (knownCid) {
+    const revoked = await tcw.revokeDelegation(knownCid);
+    if (!revoked.ok) throw new Error("Couldn't confirm the disconnect. Try again.");
+    return 1;
+  }
   const matches: string[] = [];
   let cursor: string | undefined;
   for (let page = 0; ; page++) {
@@ -350,7 +367,7 @@ export interface AgentSessionSnapshot {
   transcriptStatus?: AgentSessionStatus;
   revision?: string;
   /** Present for an account served by the MCP: the service DID the grant must be delegated to. */
-  mcp?: { serviceDid: string };
+  mcp?: { serviceDid: string; grantCid?: string };
 }
 
 export function isActiveAgentBundle(body: AgentSessionSnapshot): boolean {

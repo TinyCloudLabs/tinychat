@@ -19,6 +19,7 @@ import { CORRUPT_KEY_PREFIX, DEAD_KEY_PREFIX, PENDING_KEY_PREFIX } from "./servi
 import { CREDENTIAL_KEY_PREFIX } from "./services/credential-store.js";
 import { ERASED_KEY_PREFIX, ERASE_PENDING_KEY_PREFIX, ERASE_RECEIPT_KEY_PREFIX } from "./services/erase-store.js";
 import { FIREFLIES_IMPORT_GRANT_KEY_PREFIX } from "./services/fireflies-grant-store.js";
+import { AGENT_GRANT_KEY_PREFIX } from "./services/agent-grant-store.js";
 import { TRANSCRIBER_INDEX_KEY_PREFIX } from "./services/transcriber-index.js";
 import { TRANSCRIPT_DELIVERY_KEY_PREFIX } from "./services/transcript-delivery.js";
 import { WEBHOOK_CONFIG_KEY_PREFIX, WEBHOOK_TOKEN_KEY_PREFIX } from "./services/webhook-tokens.js";
@@ -32,6 +33,7 @@ export const BACKEND_KV_ROOTS: readonly string[] = [
   TRANSCRIPT_WRITER_GRANT_KIND.keyPrefix,
   EXO_SYNC_GRANT_KIND.keyPrefix,
   FIREFLIES_IMPORT_GRANT_KEY_PREFIX,
+  AGENT_GRANT_KEY_PREFIX,
   WEBHOOK_TOKEN_KEY_PREFIX,
   WEBHOOK_CONFIG_KEY_PREFIX,
   DRAIN_CONFIG_KEY_PREFIX,
