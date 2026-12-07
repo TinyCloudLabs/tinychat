@@ -9,6 +9,8 @@ import {
   type AgentSessionStatus, type AgentSessionSnapshot, type McpSessionGrant,
 } from "../lib/agentDelegation";
 import type { AgentDelegationErrorCode } from "../lib/agentChatApi";
+import { openKeyOwnerSignerOnce, type StepUpConnect } from "../apps/stepUp";
+import { isReadOnlySession } from "../lib/replication/readOnlyAccountProvider";
 
 /** Connect failure copy. Shows the server's stable error code, never its free-text detail. */
 export function connectErrorMessage(error: unknown): string {
@@ -64,6 +66,8 @@ export interface UseAgentEnablementOptions {
    */
   active?: boolean;
   _mint?: (tcw: TinyCloudWeb, snapshot?: AgentSessionSnapshot) => Promise<McpSessionGrant>;
+  /** Test-only seam: override the OpenKey connect step a Disconnect from a restored session signs with. */
+  _ownerConnect?: StepUpConnect;
 }
 
 export async function probeAgentSession(backendUrl: string, token: string): Promise<AgentSessionProbe> {
@@ -90,6 +94,20 @@ export async function probeAgentSession(backendUrl: string, token: string): Prom
       mcpGrantCids: validGrantCids(body.mcp?.grantCids),
     };
   } catch { return { capability: "unavailable", status: null, revision: null, probeFailed: true }; }
+}
+/**
+ * Tells the backend these grants are revoked, so it stops listing them for this owner. It is a hint the backend drops from
+ * the owner's own row: a failure changes nothing (the id stays listed until a later Disconnect revokes it again, which the
+ * node accepts), so it never fails a Disconnect.
+ */
+export async function forgetRevokedGrants(backendUrl: string, token: string, grantCids: readonly string[]): Promise<void> {
+  try {
+    await fetch(`${backendUrl.replace(/\/$/, "")}/api/agent/session/revoked`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "X-Requested-With": "XMLHttpRequest", "Content-Type": "application/json" },
+      body: JSON.stringify({ grantCids }),
+    });
+  } catch { /* the id stays listed */ }
 }
 export async function probeAgentCapability(backendUrl: string, token: string): Promise<AgentCapability> {
   return (await probeAgentSession(backendUrl, token)).capability;
@@ -282,7 +300,13 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
           // That connect added a grant, so the ids held here may be missing it: read the current ones.
           grantCids = (await probeAgentSession(opts.backendUrl, token)).mcpGrantCids;
         }
-        const revoked = await revokeMcpGrants(opts.tcw, serviceDid, grantCids);
+        // A restored session's wallet cannot sign: the owner's OpenKey signs each revocation (one approval per grant, one
+        // connect for all). A session from a sign-in signs with its own wallet and asks for nothing.
+        const ownerSign = isReadOnlySession(opts.tcw) ? openKeyOwnerSignerOnce(opts.tcw, opts._ownerConnect) : undefined;
+        const revoked = await revokeMcpGrants(opts.tcw, serviceDid, grantCids, {
+          ownerSign,
+          onRevoked: cid => forgetRevokedGrants(opts.backendUrl, token, [cid]),
+        });
         // Access that was connected but matched no grant means the match missed it: not a disconnect.
         if (revoked === 0 && wasEnabled) throw new Error(failure);
         const readBack = await probeAgentSession(opts.backendUrl, token);

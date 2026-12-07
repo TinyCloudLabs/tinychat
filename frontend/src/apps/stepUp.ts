@@ -10,6 +10,12 @@ import { bindRuntimeSigner, ownerMessageSigner, requestPermissionsDeclared, type
 /** The slice of OpenKey's connect the step-up uses: the owner's address, OpenKey's key type and a byte-exact message signer. */
 export type StepUpConnect = (options: Parameters<typeof connectWallet>[0]) => Promise<{ address: string } & OpenKeySignerConnection>;
 
+/** An OpenKey connection for a session's owner, and a check that the session is still the same one. */
+interface OwnerConnection {
+  connected: { address: string } & OpenKeySignerConnection;
+  sameSession: () => boolean;
+}
+
 /**
  * Connects OpenKey for `session`'s owner. Throws when the connected owner is not the session's, or the session changed
  * underneath. Resolves the connection and a check that the session is still the same one.
@@ -18,7 +24,7 @@ async function connectOwner(
   tcw: TinyCloudWeb,
   session: NonNullable<ReturnType<TinyCloudWeb["session"]>>,
   connect: StepUpConnect,
-): Promise<{ connected: { address: string } & OpenKeySignerConnection; sameSession: () => boolean }> {
+): Promise<OwnerConnection> {
   const owner = session.address.toLowerCase();
   const { chainId, sessionKey } = session;
   const sameSession = () => {
@@ -54,6 +60,25 @@ export function openKeyOwnerSigner(tcw: TinyCloudWeb, connect: StepUpConnect = c
     const session = tcw.session();
     if (!session) throw new Error("one_apps_owner_changed");
     const { connected } = await connectOwner(tcw, session, connect);
+    return ownerMessageSigner(connected)(message);
+  };
+}
+
+/**
+ * `openKeyOwnerSigner` for several messages one after another (one Disconnect that revokes several grants): OpenKey
+ * connects for the session's owner on the first message only, and every message is still its own OpenKey approval. A
+ * connect that fails or is declined fails the later messages too, so a declined connect does not ask again.
+ */
+export function openKeyOwnerSignerOnce(tcw: TinyCloudWeb, connect: StepUpConnect = connectWallet): (message: string) => Promise<string> {
+  let connection: Promise<OwnerConnection> | undefined;
+  return async (message) => {
+    if (!connection) {
+      const session = tcw.session();
+      if (!session) throw new Error("one_apps_owner_changed");
+      connection = connectOwner(tcw, session, connect);
+    }
+    const { connected, sameSession } = await connection;
+    if (!sameSession()) throw new Error("one_apps_owner_changed");
     return ownerMessageSigner(connected)(message);
   };
 }

@@ -4,6 +4,7 @@
 //   POST   /api/agent/session  — courier a freshly minted transcript grant to the hosted MCP
 //   GET    /api/agent/session  — check grant liveness on the hosted MCP (bounded timeout)
 //   DELETE /api/agent/session  — returns 409 disconnect_unsupported (owners revoke MCP grants directly on the node)
+//   POST   /api/agent/session/revoked — the owner reports grants it revoked on the node; the backend stops listing those ids
 //   POST   /api/agent/chat     — tool-calling orchestration around RedPill + hosted MCP / web_search
 
 import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
@@ -20,6 +21,11 @@ import {
   normalizeAddress,
   type PortableDelegationSet,
 } from "../portable-delegation.js";
+
+/** A delegation id as the node writes it: multibase base32, lower case. */
+const GRANT_CID_SHAPE = /^b[a-z2-7]{40,120}$/;
+/** The most ids one report names: an owner holds a handful of live grants. */
+const MAX_REVOKED_GRANT_IDS = 20;
 
 const TRANSCRIPT_SQL = "xyz.tinycloud.tinychat/connectors";
 const TRANSCRIPT_KV = `${TRANSCRIPT_SQL}/`;
@@ -51,7 +57,7 @@ export interface AgentRoutesConfig {
    * stored and GET /session returns no ids.
    */
   grants?: {
-    store: Pick<AgentGrantStore, "add" | "current">;
+    store: Pick<AgentGrantStore, "add" | "current" | "remove">;
     /** The node's id for a delegation: the raw-codec hash of its signed authorization, without the `Bearer ` prefix. */
     computeDelegationCid(authorization: string): string;
   };
@@ -185,6 +191,32 @@ export function createAgentRouter(config: AgentRoutesConfig) {
     }
     // The MCP has no revoke route: its grant ends at expiry, or when the owner revokes it on the node.
     res.status(409).json({ error: "disconnect_unsupported" });
+  });
+
+  // The owner has revoked these grants on the node, with its own signature. Their ids come out of the caller's own row so a
+  // later Disconnect does not ask the owner to sign for them again. Nothing is revoked here and nothing else is changed:
+  // the owner comes from the session, never from the body, and an id the row does not hold is ignored.
+  router.post("/session/revoked", async (req: Request, res: Response) => {
+    const user = requireUser(req, res);
+    if (!user) return;
+    if (!mcpWiring(user.address) || !config.grants) {
+      res.status(404).json({ error: "agent_unavailable" });
+      return;
+    }
+    const grantCids = (req.body as { grantCids?: unknown } | undefined)?.grantCids;
+    if (!Array.isArray(grantCids) || grantCids.length === 0 || grantCids.length > MAX_REVOKED_GRANT_IDS
+      || !grantCids.every((cid): cid is string => typeof cid === "string" && GRANT_CID_SHAPE.test(cid))) {
+      res.status(400).json({ error: "invalid_body", message: "Request body must include 1 to 20 grantCids" });
+      return;
+    }
+    try {
+      await config.grants.store.remove(user.address, grantCids);
+    } catch {
+      console.error("[agent] grant_cid_store_failed route=revoked");
+      res.status(503).json({ error: "agent_grant_store_unavailable" });
+      return;
+    }
+    res.status(204).end();
   });
 
   router.get("/session", async (req: Request, res: Response) => {

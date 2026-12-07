@@ -56,10 +56,36 @@ export class AgentGrantStore {
     return parseRecord(await this.kv.get(AgentGrantStore.rowFor(address))).filter(entry => entry.expiresAt > now);
   }
 
+  // Each change reads the row and writes it back: changes to one owner's row run one after another, so a removal cannot
+  // overwrite an addition made while it was reading.
+  private readonly changing = new Map<string, Promise<unknown>>();
+
+  private change<T>(address: string, run: () => Promise<T>): Promise<T> {
+    const row = AgentGrantStore.rowFor(address);
+    const result = (this.changing.get(row) ?? Promise.resolve()).then(run, run);
+    const tail = result.catch(() => undefined);
+    this.changing.set(row, tail);
+    void tail.then(() => { if (this.changing.get(row) === tail) this.changing.delete(row); });
+    return result;
+  }
+
   /** Adds `cid` to the owner's row (an id already in it keeps one entry) and drops the entries whose grant has ended. */
-  async add(address: string, cid: string, expiresAt: number): Promise<void> {
-    const kept = (await this.live(address)).filter(entry => entry.cid !== cid);
-    await this.kv.put(AgentGrantStore.rowFor(address), { v: 1, grants: [...kept, { cid, expiresAt }], storedAt: this.now() } satisfies AgentGrantRecord);
+  add(address: string, cid: string, expiresAt: number): Promise<void> {
+    return this.change(address, async () => {
+      const kept = (await this.live(address)).filter(entry => entry.cid !== cid);
+      await this.kv.put(AgentGrantStore.rowFor(address), { v: 1, grants: [...kept, { cid, expiresAt }], storedAt: this.now() } satisfies AgentGrantRecord);
+    });
+  }
+
+  /**
+   * Takes `cids` out of the owner's row, and nothing else: the owner's other ids stay, and no other owner's row is read. An
+   * id the row does not hold is ignored, so the same call can be made again. The row is written back with the rest.
+   */
+  remove(address: string, cids: readonly string[]): Promise<void> {
+    return this.change(address, async () => {
+      const kept = (await this.live(address)).filter(entry => !cids.includes(entry.cid));
+      await this.kv.put(AgentGrantStore.rowFor(address), { v: 1, grants: kept, storedAt: this.now() } satisfies AgentGrantRecord);
+    });
   }
 
   /** The ids of the owner's grants that have not ended: empty when none is stored or the row cannot be read as one. */
