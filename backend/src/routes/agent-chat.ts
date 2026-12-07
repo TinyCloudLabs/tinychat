@@ -28,7 +28,7 @@ import {
   getUsage,
   isOverBudget,
 } from "../billing/usage.js";
-import { contextLengthFor, getCatalog, type CatalogModel } from "../billing/catalog.js";
+import { backgroundReasoningControlFor, contextLengthFor, getCatalog, type CatalogModel } from "../billing/catalog.js";
 import { TRUNCATION_MARKER, truncateToolResults, trimConvoToBudget } from "../lib/contextGuard.js";
 import { FALLBACK_MODEL_RATES, ratesForModel, type ModelRates } from "../billing/credits.js";
 import { createReplyBudget, lengthStoppedByBudget, type ReplyBudget } from "../billing/reply-budget.js";
@@ -671,7 +671,9 @@ export async function orchestrateToolCalling(input: OrchestrateParams): Promise<
 async function bufferedMeetingModelCall(params: OrchestrateParams, request: MeetingModelRequest): Promise<BufferedMeetingModelResult> {
   const maxChars = request.maxOutputTokens === 1024 ? 12288 : 24576;
   params.onPhase?.(request.phase);
-  const base = { model: params.model, provider: { aci_verified: true }, messages: request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, reasoning: { enabled: false } } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
+  // glm-5.2 honors the gateway's effort switch, the one the classic background path uses; every other model keeps `enabled:false`.
+  const reasoningOff = backgroundReasoningControlFor(params.model, "off");
+  const base = { model: params.model, provider: { aci_verified: true }, messages: request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, reasoning: reasoningOff?.kind === "parameter" ? { effort: reasoningOff.effort } : { enabled: false } } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
   const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, request.maxOutputTokens) : { maxTokens: request.maxOutputTokens, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
