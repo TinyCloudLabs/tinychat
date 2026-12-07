@@ -23,6 +23,8 @@ interface ProbeTiming {
 
 export async function probeInterpretation(options: {
   apiKey: string; baseUrl: string; timeoutMs: number; model?: string; providerFetch?: typeof fetch;
+  /** Diagnostic only: which reasoning switch the synthetic request carries. The default is the one the backend sends. */
+  reasoning?: "enabled_false" | "effort_none";
 }) {
   const model = options.model ?? "z-ai/glm-5.2";
   if (!isOfferedChatModel(model)) throw new Error("Choose an offered model");
@@ -44,7 +46,7 @@ export async function probeInterpretation(options: {
       // Stop locally on any continuation; no fabricated answer enters a score.
       if (providerRequestCount || request.tool_choice?.function?.name !== "prepare_meeting_turn") throw new Error("probe_continuation_disabled");
       delete request.reasoning_effort;
-      request.reasoning = { enabled: false };
+      request.reasoning = options.reasoning === "effort_none" ? { effort: "none" } : { enabled: false };
       const body = JSON.stringify(request);
       requestSha256 = createHash("sha256").update(body).digest("hex");
       providerRequestCount++;
@@ -83,7 +85,7 @@ export async function probeInterpretation(options: {
   const compatible = providerResponse?.status === 200 && controllerAcceptedGeneral && timing.protocolEndMs !== undefined;
   return {
     syntheticOnly: true as const, diagnosticOnly: true as const, releaseReady: false as const,
-    model, interpretationReasoning: { enabled: false },
+    model, interpretationReasoning: options.reasoning === "effort_none" ? { effort: "none" } : { enabled: false },
     timeoutMs: options.timeoutMs, maxOutputTokens: 1024, providerRequestCount, providerResponse,
     requestSha256, timing, interpretedPlan: run.interpretedPlan, controllerAcceptedGeneral, compatible,
     // Controller continuation is intentionally stopped, so its final error is
@@ -97,7 +99,9 @@ async function main() {
   const args = process.argv.slice(2);
   const output = args.find(arg => arg.startsWith("--output="))?.slice(9);
   const model = args.find(arg => arg.startsWith("--model="))?.slice(8) ?? "z-ai/glm-5.2";
-  if (!args.includes("--run") || !output || args.some(arg => arg !== "--run" && !arg.startsWith("--output=") && !arg.startsWith("--model="))) throw new Error("Use --run --output=<new-artifact.json> [--model=<offered-model>]");
+  const reasoningArg = args.find(arg => arg.startsWith("--reasoning="))?.slice(12);
+  if (reasoningArg !== undefined && reasoningArg !== "enabled_false" && reasoningArg !== "effort_none") throw new Error("Use --reasoning=enabled_false or --reasoning=effort_none");
+  if (!args.includes("--run") || !output || args.some(arg => arg !== "--run" && !arg.startsWith("--output=") && !arg.startsWith("--model=") && !arg.startsWith("--reasoning="))) throw new Error("Use --run --output=<new-artifact.json> [--model=<offered-model>] [--reasoning=enabled_false|effort_none]");
   if (!isOfferedChatModel(model)) throw new Error("Choose an offered model");
   const apiKey = process.env.REDPILL_API_KEY;
   const timeoutMs = Number(process.env.AGENT_STREAM_TURN_TIMEOUT_MS);
@@ -110,7 +114,7 @@ async function main() {
     const sourceHashes: Record<string, string> = {};
     for (const file of sourceFiles) sourceHashes[file] = createHash("sha256").update(await readFile(file)).digest("hex");
     const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    const result = await probeInterpretation({ apiKey, baseUrl, timeoutMs, model });
+    const result = await probeInterpretation({ apiKey, baseUrl, timeoutMs, model, ...(reasoningArg ? { reasoning: reasoningArg } : {}) });
     const report = { generatedAt: new Date().toISOString(), revision, sourceHashes, bunVersion: process.versions.bun ?? "unavailable", ...result };
     await destination.writeFile(JSON.stringify(report, null, 2) + "\n");
     console.log(JSON.stringify({ output, model, providerRequestCount: result.providerRequestCount, providerResponse: result.providerResponse, compatible: result.compatible, errorCode: result.errorCode, timing: result.timing }));
