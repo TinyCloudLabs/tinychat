@@ -7,7 +7,8 @@ import type { CourierContext, CourierPeerReference, PairedPeer, PairPending } fr
 import { COURIER_HANDLE, type CourierPeer, type CourierPeerStore, type PendingPairing, type RetiredCourierPeer } from "./peer-store";
 
 export const COURIER_PAIRING_TTL_MS = 15 * 60_000;
-export const COURIER_PEER_MAX_MS = 7 * 86_400_000;
+/** TC-4601: a paired peer's delegation lasts at most 30 days, the Courier library's own peer delegation expiry (PEER_DELEGATION_EXPIRY). */
+export const COURIER_PEER_MAX_MS = 30 * 86_400_000;
 export const COURIER_MAX_ARTIFACT = 64 * 1024;
 export const COURIER_MAX_PENDING = 10;
 /** Each accepted A signs and activates a peer grant, so accepts are rate-limited per owner as well as capped. */

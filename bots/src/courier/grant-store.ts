@@ -15,6 +15,9 @@ export interface CourierGrantStore {
   delete(owner: string): Promise<void>;
 }
 
+/** The longest the owner's Courier connection grant may last: 30 days (TC-4601). */
+export const COURIER_GRANT_MAX_MS = 30 * 86_400_000;
+
 export class InvalidCourierGrant extends Error {}
 
 export interface VerifiedCourierGrant {
@@ -30,14 +33,15 @@ export async function verifyCourierGrant(owner: string, grant: CourierGrant): Pr
   if (!OWNER_DID.test(owner) || !isRecord(grant) || !Number.isFinite(grant.expiresAt)) throw new Error("invalid Courier grant");
   const identity = await courierIdentity(owner);
   const payload = parseGrantPayload(grant.raw, { did: identity.did, jwk: { ...identity.publicJwk } });
-  // This connection is finite. A renewal lease is additional authority, not an expiry extension from this UI.
+  // This connection is finite (30 days, TC-4601). A renewal lease is additional authority, not an expiry extension from
+  // this UI: restoring past the signed end would need the gateway to admit and verify the lease at the node first.
   if (payload.renewal) throw new Error("Courier renewal leases are not accepted");
   if (payload.jwk && (payload.jwk.kty !== "OKP" || payload.jwk.crv !== "Ed25519"
     || Object.keys(payload.jwk).some(key => !["kty", "crv", "x", "kid"].includes(key)))) throw new Error("invalid Courier public key");
   const times = siweTimes(payload.siwe);
   const expiresAt = times.expiresAt?.getTime();
   if (!times.issuedAt || !expiresAt || expiresAt !== grant.expiresAt
-    || expiresAt - times.issuedAt.getTime() > 30 * 86_400_000) throw new Error("invalid Courier expiry");
+    || expiresAt - times.issuedAt.getTime() > COURIER_GRANT_MAX_MS) throw new Error("invalid Courier expiry");
   const expectedSpace = `tinycloud:${owner.slice(4)}:agents`;
   if (`did:pkh:eip155:${payload.chainId}:${payload.address}`.toLowerCase() !== owner
     || payload.spaceId.toLowerCase() !== expectedSpace) throw new Error("Courier owner or space mismatch");

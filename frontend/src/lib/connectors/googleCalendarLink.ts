@@ -169,8 +169,8 @@ export async function saveCalendarLinkConnection(tcw: TinyCloudWeb,
   if (!(input.scope ?? "").split(/\s+/).includes(GOOGLE_CALENDAR_LINK_SCOPE)) return { ok: false, reason: "scope" };
   // The sign-in does not carry linking's grant: the owner who has just linked approves it here, once per session.
   if (!await ensureCalendarLinkGrant(tcw)) return { ok: false, reason: "locked" };
-  if (!isSecretsUnlocked(tcw)) {
-    const unlock = await unlockSecrets<SecretsErr>(tcw);
+  if (!isSecretsUnlocked(tcw, "vault")) {
+    const unlock = await unlockSecrets<SecretsErr>(tcw, "vault");
     if (!unlock.ok) return { ok: false, reason: "locked", ...(unlock.error?.message ? { message: unlock.error.message } : {}) };
   }
   const stored: StoredConnection & { v: 1 } = {
@@ -244,7 +244,7 @@ async function accessToken(deps: CalendarLinkDeps, session: Session, reads: Abor
   if (session.access?.token === rejected) session.access = null;
   if (session.access && session.access.expiresAt - ACCESS_TOKEN_MARGIN_MS > Date.now()) return { ok: true, data: session.access.token };
   // A property read, never a prompt: linking in the background does not ask for an unlock or for its grant.
-  if (!isSecretsUnlocked(deps.tcw) || calendarLinkGrantMissing(deps.tcw)) return unreadable("locked");
+  if (!isSecretsUnlocked(deps.tcw, "vault") || calendarLinkGrantMissing(deps.tcw)) return unreadable("locked");
   const stored = await readStoredConnection(deps.tcw);
   if (reads.signal.aborted) return unreadable("off");
   if (!stored) return unreadable("unavailable");
@@ -407,7 +407,7 @@ export async function disconnectCalendarLink(input: { tcw: TinyCloudWeb; backend
   let upstream: "revoked" | "kept" | "failed" | "no-token" = "no-token";
   // The user asked for this, so a locked vault may be unlocked, and the grant asked for, to reach the token.
   const granted = await ensureCalendarLinkGrant(tcw);
-  const unlocked = isSecretsUnlocked(tcw) || (await unlockSecrets<SecretsErr>(tcw).catch(() => null))?.ok === true;
+  const unlocked = isSecretsUnlocked(tcw, "vault") || (await unlockSecrets<SecretsErr>(tcw, "vault").catch(() => null))?.ok === true;
   const stored = unlocked ? await readStoredConnection(tcw) : null;
   if (stored) upstream = await releaseGrant(input, stored, await meetConnectorConnected(tcw));
   // A declined grant leaves a token that could not be read or deleted: report that Google was not asked, never "no token left".

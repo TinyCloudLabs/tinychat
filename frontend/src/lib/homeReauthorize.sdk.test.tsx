@@ -72,8 +72,11 @@ function wallet(answer: "approve" | "decline"): EIP1193Provider {
   } as EIP1193Provider;
 }
 
+/** A legacy web session signed before Connectors' storage was in the sign-in (TC-4601: the keys never are). */
 async function signInBase(): Promise<TinyCloudWeb> {
-  const tcw = createTinyCloudWeb(wallet("approve"), { ...config, manifest: webRestoreManifest(base) });
+  const restore = webRestoreManifest(base);
+  const preConnectors = { ...restore, permissions: (restore.permissions ?? []).filter((entry) => !entry.path.startsWith("connectors")) };
+  const tcw = createTinyCloudWeb(wallet("approve"), { ...config, manifest: preConnectors });
   await tcw.signIn();
   return tcw;
 }

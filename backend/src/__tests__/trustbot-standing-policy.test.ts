@@ -11,7 +11,7 @@ import { standingReadPermissions, verifyStandingReadApproval, type VerifyRenewal
 import { StandingReadRuntime, type StandingReadPolicyRefusal } from "../trustbot-reads/standing.js";
 
 const DAY = 86_400;
-const WINDOW = 7 * DAY;
+const WINDOW = 30 * DAY;
 const LEASE = 90 * DAY;
 const wasm = new NodeWasmBindings();
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
@@ -131,7 +131,7 @@ async function readFixture() {
   return { grant, status, clock, read, activate, fetchNode, drop, outcome, stamp, access, verifyRenewalChain };
 }
 
-test("accepts an original grant of seven days with an owner lease of 90 days", async () => {
+test("accepts an original grant of thirty days with an owner lease of 90 days", async () => {
   const { input, ownerDid, leaseEnd, originalEnd } = await signedApproval(LEASE, WINDOW);
   const grant = await verifyStandingReadApproval(input);
   expect(grant).toMatchObject({ ownerDid, leaseEnd, originalEnd });
@@ -140,7 +140,7 @@ test("accepts an original grant of seven days with an owner lease of 90 days", a
 });
 
 test.each([
-  ["an original grant over seven days", LEASE, WINDOW + 1, 0],
+  ["an original grant over thirty days", LEASE, WINDOW + 1, 0],
   ["an approved lease over 90 days", LEASE + 1, 600, 0],
   ["a signed lease covering more than the approved 90 days", LEASE, 600, 1],
 ] as const)("refuses %s", async (_label, lease, original, backdate) => {
@@ -176,7 +176,7 @@ test("refuses another owner and an unapproved area before contacting the node", 
   expect(f.activate).not.toHaveBeenCalled();
 });
 
-test("caps read authority at seven days and refuses a raw node end beyond the slack", async () => {
+test("caps read authority at thirty days and refuses a raw node end beyond the slack", async () => {
   const f = await readFixture();
   f.status.effective_expiry = f.clock.now + WINDOW + 60;
   f.status.renewal_history = [f.stamp("first", f.grant.leaseCid, f.status.effective_expiry)];

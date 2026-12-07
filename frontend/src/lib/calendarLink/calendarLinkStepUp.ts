@@ -2,6 +2,7 @@
 // whole with the transcript delegation, and the backend refuses one over its size limit. The owner who links, or who
 // opens the link's vault again in a later session, approves it in place, with the same words the sign-in used to carry.
 
+import { SECRET_STEP_UP_DEFAULT_MS } from "@tinyboilerplate/core";
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 import { stepUpForApp } from "../../apps/stepUp";
 import { CALENDAR_LINK_KV_DESCRIPTION, calendarLinkDecryptGrants } from "../connectors/encryptionGrant";
@@ -36,16 +37,19 @@ export function calendarLinkGrantMissing(tcw: Pick<TinyCloudWeb, "hasPermissions
 }
 
 /**
- * Asks for the grant when the session lacks it. Foreground only: it opens an OpenKey approval. Resolves true when the
- * session holds the grant afterwards; false when the owner declined or the request could not be made.
+ * Asks for the grant when the session lacks it. Foreground only: it opens an OpenKey approval. TC-4601 split-secrets
+ * policy: the grant reaches a secret, so it lasts SECRET_STEP_UP_DEFAULT_MS (one hour) unless the caller asks for longer
+ * (OpenKey caps it), and is not renewed. Resolves true when the session holds the grant afterwards; false when the owner
+ * declined or the request could not be made.
  */
 export async function ensureCalendarLinkGrant(
   tcw: TinyCloudWeb,
   stepUp: typeof stepUpForApp = stepUpForApp,
+  expiryMs = SECRET_STEP_UP_DEFAULT_MS,
 ): Promise<boolean> {
   if (!calendarLinkGrantMissing(tcw)) return true;
   try {
-    return await stepUp(tcw, calendarLinkPermissions(tcw.address() ?? ""));
+    return await stepUp(tcw, calendarLinkPermissions(tcw.address() ?? ""), undefined, { maxExpiryMs: expiryMs });
   } catch {
     return false;
   }

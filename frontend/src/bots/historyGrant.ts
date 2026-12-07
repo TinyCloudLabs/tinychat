@@ -18,7 +18,7 @@ function grantPermissions(path: string): PermissionEntry[] {
   return [{ service: "tinycloud.kv", space: "applications", skipPrefix: true, path, actions: ["get", "put"] }];
 }
 
-/** Seven days at most, and never past the session's signed end or the renewed end its backend bearer carries. */
+/** Thirty days at most (BOT_GRANT_MAX_LIFETIME_MS), and never past the session's signed end or the renewed end its backend bearer carries. */
 function grantLifetime(siwe: string, bearer: string | null): number {
   const lifetime = Math.min(BOT_GRANT_MAX_LIFETIME_MS, sessionAuthorityEnd(siwe, bearer) - Date.now());
   if (!Number.isFinite(lifetime) || lifetime < 60_000) throw new Error("history_session_expired");

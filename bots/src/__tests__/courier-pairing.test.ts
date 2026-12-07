@@ -32,7 +32,7 @@ function setup() {
       finalized++;
       const artifact = JSON.parse(artifactC);
       if (artifact.delegation !== "signed-peer-delegation") throw Object.assign(new Error("forged_signature"), { code: "bad-artifact" });
-      return { handle: pending.handle, peerDid: pending.peerDid, delegation: { signed: artifact.delegation }, proof: { cid: "verified-C", issuedAt: now }, delegationExpiresAt: now + 7 * 86_400_000 };
+      return { handle: pending.handle, peerDid: pending.peerDid, delegation: { signed: artifact.delegation }, proof: { cid: "verified-C", issuedAt: now }, delegationExpiresAt: now + 30 * 86_400_000 };
     },
     async unpair() {},
     async renewPeer(_ctx, peer) { return peer; },
@@ -117,7 +117,7 @@ test("control routes expose pending and paired responses without private grants"
   expect((await courierPeerControl(new Request("http://gateway/courier/owner/peers/reader", { method: "DELETE" }), owner, "/peers/reader", pairing))!.status).toBe(204);
 });
 
-test("a final delegation even one millisecond over seven days is refused", async () => {
+test("a final delegation even one millisecond over thirty days is refused", async () => {
   const { pairing, adapter, store } = setup();
   await pairing.pair(owner, JSON.stringify(start));
   const finalize = adapter.finalizePairing;
@@ -166,7 +166,7 @@ test("delegation expiry is a public expired state rather than an API error", asy
   const { pairing, advance } = setup();
   await pairing.pair(owner, JSON.stringify(start));
   await pairing.pair(owner, JSON.stringify(final));
-  advance(7 * 86_400_000);
+  advance(30 * 86_400_000);
   const response = await courierPeerControl(new Request("http://gateway/courier/owner/peers"), owner, "/peers", pairing);
   expect(response!.status).toBe(200);
   expect(await response!.json()).toMatchObject({ peers: [{ handle: "reader", status: "expired" }] });

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { assertKvResult, isKvMissingKeyResult, withSessionRefresh } from "@tinyboilerplate/server";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
+import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 import { RENEWAL_LEASE_MAX_SECONDS } from "../renewal-limits.js";
 import type { BackendStorageLane } from "./backend-storage-lane.js";
 
@@ -18,10 +19,13 @@ export const ERASE_PENDING_KEY_PREFIX = "erasure/pending/";
 export const ERASE_RECEIPT_KEY_PREFIX = "erasure/receipts/";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** A bearer lasts 30 days, so every session issued before `deletedAt` is over by this age. */
-export const SESSION_LIFETIME_MS = 30 * DAY_MS;
 /**
- * How long a tombstone lives: the longer of a bearer (30 days) and the longest renewal lease the backend accepts, plus a day. A
+ * A bearer lasts at most SESSION_EXPIRATION_MS (90 days since TC-4601; `issueSessionToken`, further capped by the signed SIWE end),
+ * so every session issued before `deletedAt` is over by this age. A verify-renewal bearer lasts at most a day (`renewal-verify.ts`).
+ */
+export const SESSION_LIFETIME_MS = SESSION_EXPIRATION_MS;
+/**
+ * How long a tombstone lives: the longer of a bearer (90 days) and the longest renewal lease the backend accepts, plus a day. A
  * device restored through a lease signed before the erase can ask for a fresh bearer until that lease ends, and the tombstone is
  * what refuses it. Pruned earlier, such a device would regain access to the address.
  */
@@ -228,7 +232,7 @@ export class EraseStore {
   /**
    * Whether a session bearer for the address is refused. `issuedAt` is the token's `iat` in Unix seconds. A bearer issued
    * before the erase is refused; one issued after it (a fresh sign-in) is not. Without an `iat`, the address is
-   * blocked for 30 days after the erase and then released.
+   * blocked for 90 days (`SESSION_LIFETIME_MS`) after the erase and then released.
    */
   sessionRefused(address: string, issuedAt: number | undefined): boolean {
     const deletedAt = this.deletedAt(address);

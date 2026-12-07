@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { ClientSession, TinyCloudWeb, PermissionEntry } from "@tinycloud/web-sdk";
 import { connectWallet } from "@tinyboilerplate/client";
+import { SECRET_STEP_UP_DEFAULT_MS } from "@tinyboilerplate/core";
 import { APP_NAME } from "../lib/homeSite";
 import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
 import { bindRuntimeSigner, requestPermissionsDeclared } from "../lib/openKeySigner";
@@ -17,7 +18,13 @@ import {
 import { sessionAuthorityEnd } from "./botGrantLifetime";
 import { botsApi } from "./botsApi";
 
-export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 7 days).";
+export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 30 days).";
+
+/**
+ * TC-4601 split-secrets policy: the Bot History key's decrypt is never part of a sign-in. It is asked for on use, by
+ * {@link authorizeBotHistory}, for SECRET_STEP_UP_DEFAULT_MS (one hour) unless the caller asks for longer, never past
+ * BOT_HISTORY_KEY_MAX_MS or the session. The SDK's runtime step-up carries no renewal lease, so it is not renewed.
+ */
 
 export function botHistoryOwnerPermissions(address: string, chainId = 1): PermissionEntry[] {
   return [{
@@ -41,6 +48,8 @@ export const clearHistoryDecline = (): void => { declined = undefined; };
 export interface AuthorizeBotHistoryOptions {
   /** Override descriptor POST in tests. */
   postDescriptor?: (envelope: SignedBotHistoryKeyEnvelope) => Promise<void>;
+  /** How long the key's grant lasts; one hour when not given, never past BOT_HISTORY_KEY_MAX_MS or the session. */
+  expiryMs?: number;
 }
 
 /**
@@ -48,7 +57,7 @@ export interface AuthorizeBotHistoryOptions {
  * request of the returned function. Resolves with whether the owner approved; a session that changed while the owner
  * decided, or an owner who is not the signed-in one, throws.
  */
-export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSession, connect = connectWallet) {
+export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSession, connect = connectWallet, expiryMs = SECRET_STEP_UP_DEFAULT_MS) {
   const owner = session.address.toLowerCase();
   let declared: boolean | undefined;
   const assertSession = () => {
@@ -63,7 +72,7 @@ export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSessi
     }
     const remainingMs = sessionAuthorityEnd(session.siwe, readBackendSession()?.token ?? null) - Date.now();
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) throw new Error("history_session_expired");
-    const result = await requestPermissionsDeclared(tcw, permissions, { expiryMs: Math.min(remainingMs, BOT_HISTORY_KEY_MAX_MS) }, declared);
+    const result = await requestPermissionsDeclared(tcw, permissions, { expiryMs: Math.min(remainingMs, expiryMs, BOT_HISTORY_KEY_MAX_MS) }, declared);
     assertSession();
     return result.approved;
   };
@@ -85,7 +94,7 @@ export async function authorizeBotHistory(
   };
   const networkId = encryptionNetworkId(session.address, session.chainId ?? 1);
   const exact = botHistoryOwnerPermissions(session.address);
-  const request = ownerPermissionRequester(tcw, session, connect);
+  const request = ownerPermissionRequester(tcw, session, connect, options.expiryMs);
   const requirePermissions = async (permissions: PermissionEntry[]) => {
     const missing = permissions.filter((entry) => !tcw.hasPermissions([entry]));
     if (missing.length === 0) return;

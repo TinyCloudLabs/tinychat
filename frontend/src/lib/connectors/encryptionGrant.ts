@@ -1,12 +1,12 @@
 // Connector secrets are read back through `tinycloud.encryption` grants. The secrets vault is always network-encrypted,
-// and a secret saved with its own key is opened by a grant for that exact key alone (TC-3284), so the sign-in names the
-// exact keys and never asks for decrypt on the whole encryption network. Secrets still sealed to the whole network are
+// and a secret saved with its own key is opened by a grant for that exact key alone (TC-3284), so the grant names the
+// exact keys and never asks for decrypt on the whole encryption network. TC-4601: no sign-in carries these grants; the
+// connector keys' step-up asks for them on use (`ensureConnectorSecretsGrant` in connectorSecrets.ts). Secrets still sealed to the whole network are
 // opened through the separate one-hour approval, {@link legacyNetworkDecryptRequest}.
 //
 // The manifest cannot declare these entries statically, because the network id embeds the signed-in user's DID and
 // `expandEncryptionPermissionEntry` rejects any path that is not a concrete networkId URN (no wildcards). So the entries
-// are composed once the address is known and appended to the manifest handed to signIn: capabilities are minted from
-// that manifest, so this is the only moment they can be added.
+// are composed once the address is known.
 //
 // This hardcodes an SDK-INTERNAL URN format. It is mirrored from node-sdk:
 //
@@ -25,7 +25,6 @@
 // normalized here rather than used as the wallet happened to spell it.
 
 import { getAddress } from "viem";
-import type { Manifest } from "@tinycloud/web-sdk";
 import { LEGACY_KEYS_APPROVAL_DESCRIPTION } from "../homeStrings";
 
 /** A permission entry this app asks the SDK for on the owner's encryption network. */
@@ -82,6 +81,16 @@ export const CONNECTOR_SECRET_KEYS: readonly { keyPath: string; description: str
   { keyPath: "secrets/scoped/google-meet/refresh_token", description: "Keep your Google sign-in for Google Meet encrypted." },
 ];
 
+/**
+ * The connector keys' vault entries in the owner's secrets space (`vault/secrets/<NAME>`, or
+ * `vault/secrets/scoped/<scope>/<NAME>`), beside {@link CONNECTOR_SECRET_KEYS}. Kept in step with the connector rows by a test.
+ */
+export const CONNECTOR_SECRETS_KV: readonly { path: string; description: string }[] = [
+  { path: "vault/secrets/FIREFLIES_API_KEY", description: "Store your Fireflies API key, encrypted, in your secrets space." },
+  { path: "vault/secrets/GRANOLA_API_KEY", description: "Store your Granola API key, encrypted, in your secrets space." },
+  { path: "vault/secrets/scoped/google-meet/REFRESH_TOKEN", description: "Store your Google sign-in for Google Meet, encrypted, in your secrets space." },
+];
+
 const CALENDAR_LINK_SECRET_KEY = {
   keyPath: "secrets/scoped/google-calendar-link/refresh_token",
   description: "Keep your Google Calendar sign-in encrypted.",
@@ -136,31 +145,13 @@ export const CALENDAR_LINK_KV_DESCRIPTION = "Store your Google Calendar sign-in,
 
 /**
  * Calendar linking's own key, asked for by its step-up when the owner links (`calendarLinkStepUp.ts`), never by the
- * sign-in: `includeCalendarLink` stays false there so the sign-in's signed message keeps its size.
+ * sign-in (TC-4601: no sign-in carries a secret key's grant).
  */
 export function calendarLinkDecryptGrants(
   address: string,
   chainId = 1,
 ): { service: string; path: string; actions: string[]; skipPrefix: true; description: string }[] {
   return connectorKeyDecryptGrants(address, chainId, true).filter((grant) => grant.path.endsWith(`/${CALENDAR_LINK_SECRET_KEY.keyPath}`));
-}
-
-/**
- * `manifest` plus the exact-key grants only: nothing here reaches the whole network, so a grant built from it can carry
- * the renewal lease. Older secrets still sealed to the whole network are opened through
- * {@link legacyNetworkDecryptRequest}, in a separate short approval.
- */
-export function withConnectorKeyGrants(
-  manifest: Manifest,
-  address: string,
-  chainId = 1,
-  includeCalendarLink = false,
-): Manifest {
-  const existing = manifest.permissions ?? [];
-  const added = connectorKeyDecryptGrants(address, chainId, includeCalendarLink).filter(
-    (grant) => !existing.some((entry) => entry.service === grant.service && entry.path === grant.path),
-  );
-  return added.length === 0 ? manifest : ({ ...manifest, permissions: [...existing, ...added] } as Manifest);
 }
 
 /** The longest the separate approval for older, whole-network secrets lasts: one hour. It is never renewed. */

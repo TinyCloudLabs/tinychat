@@ -21,6 +21,61 @@ export function nativeGrantExpiryMs(session: NativeSession): number {
   return expiryMs(session.delegation.expiresAt);
 }
 
+/** TC-4601: a leased grant (Renewal ON) renews through the node under its owner-signed lease, never through OpenKey. */
+export function nativeSessionLeased(session: Pick<NativeSession, "renewalMode">): boolean {
+  return session.renewalMode === "leased";
+}
+
+/** One leased renewal: the backend bearer reissued from the node's renewal, and the end the node now renews to. */
+export interface LeasedRenewal {
+  verified: Verified;
+  /** The node-verified renewed end of the grant, in Unix ms. */
+  effectiveEndMs: number;
+}
+
+/**
+ * Node-confirmed ends of leased grants on this device, by delegation CID: the end, when it was learned, and when the
+ * next renewal is due by (the earlier of that end and the reissued bearer's end; a verify-renewal bearer lasts at most
+ * a day).
+ */
+const leasedEnds = new Map<string, { end: number; at: number; refreshBy: number }>();
+
+/** Record the end the node confirmed for a leased grant (boot restore and each leased renewal). */
+export function rememberLeasedEnd(delegationCid: string | undefined, endMs: number, now = Date.now(), bearerEndMs = Infinity): void {
+  if (delegationCid && Number.isFinite(endMs)) leasedEnds.set(delegationCid, { end: endMs, at: now, refreshBy: Math.min(endMs, bearerEndMs) });
+}
+
+function leasedEndOf(session: NativeSession): { end: number; at: number; refreshBy: number } | undefined {
+  const cid = session.delegation.delegationCid;
+  return cid ? leasedEnds.get(cid) : undefined;
+}
+
+/** Tests only. */
+export function clearLeasedEndsForTests(): void {
+  leasedEnds.clear();
+}
+
+/** When the grant stops carrying authority: the node-confirmed renewed end of a leased grant, else its signed end. */
+export function nativeEffectiveEndMs(session: NativeSession): number {
+  const signed = nativeGrantExpiryMs(session);
+  if (!nativeSessionLeased(session)) return signed;
+  const leased = leasedEndOf(session)?.end;
+  return leased !== undefined && leased > signed ? leased : signed;
+}
+
+/**
+ * When a leased grant renews next: a quarter of the confirmed window (at most ten minutes) before it is due (the
+ * node-confirmed end or the bearer's end, whichever is first), and never sooner than a minute after that was learned,
+ * so a node that has not extended yet is asked again on a bounded schedule. Before the first leased renewal the
+ * signed window's schedule applies.
+ */
+function leasedRenewAt(session: NativeSession, jitterMs: number): number {
+  const known = leasedEndOf(session);
+  if (!known) return nativeRenewAt(session, jitterMs);
+  const lead = Math.min(600_000, Math.max(0, known.refreshBy - known.at) / 4);
+  return Math.max(known.refreshBy - lead, known.at + 60_000) + Math.max(0, Math.min(10_000, jitterMs));
+}
+
 /** Same lifetime-bounded lead used by the approved SDK's delegationNeedsRenewalNow. */
 export function renewalLeadMs(delegation: Pick<Delegation, "issuedAt" | "expiresAt">): number {
   const expires = expiryMs(delegation.expiresAt);
@@ -73,6 +128,8 @@ export interface NativeRenewalDeps {
   requestNonce: (address: string) => Promise<string>;
   verifySession: (siwe: string, signature: string) => Promise<Verified>;
   install: (session: NativeSession, tcw: TinyCloudWeb, isCurrent: () => boolean) => Promise<void>;
+  /** TC-4601: renew a leased grant through the node and reissue the bearer (openkeyNative.ts nativeRenewalServices). */
+  renewLeased?: (session: NativeSession, tcw: TinyCloudWeb, isCurrent: () => boolean) => Promise<LeasedRenewal>;
   activate?: NativeActivation;
   onTerminal: (message: string, revoke: boolean) => void;
   onStorage: (message: string) => void;
@@ -143,12 +200,17 @@ export class NativeRenewal {
     }
     this.schedule(this.pendingInstall ? this.now() : Math.max(this.nextRenewAt(), this.retryNotBefore));
   }
-  private nextRenewAt(): number { return Math.min(nativeRenewAt(this.session, this.deps.jitter?.() ?? Math.random() * 10_000), this.renewAtOverride ?? Infinity); }
+  private nextRenewAt(): number { return Math.min(this.renewAt(this.deps.jitter?.() ?? Math.random() * 10_000), this.renewAtOverride ?? Infinity); }
+  private renewAt(jitterMs = 0): number {
+    return nativeSessionLeased(this.session) ? leasedRenewAt(this.session, jitterMs) : nativeRenewAt(this.session, jitterMs);
+  }
+  /** When the held grant stops carrying authority (TC-4601: a leased grant's node-confirmed end). */
+  private end(): number { return nativeEffectiveEndMs(this.session); }
   /** Let live grants serve reads while renewal runs. Expired grants still wait for renewal. */
   async beforeInvocation(readOnly: boolean): Promise<void> {
     if (this.activation) await this.activation;
     const renewal = this.check();
-    if (!readOnly || this.stopped || this.now() >= nativeGrantExpiryMs(this.session)) await renewal;
+    if (!readOnly || this.stopped || this.now() >= this.end()) await renewal;
     else void renewal.catch(() => {});
     if (this.stopped) throw new Error("OpenKey session is signed out");
   }
@@ -157,10 +219,10 @@ export class NativeRenewal {
   check(_force = false): Promise<void> {
     if (this.stopped) return Promise.reject(new Error("OpenKey session is signed out"));
     if (this.now() < this.retryNotBefore) {
-      return this.now() >= expiryMs(this.session.delegation.expiresAt)
+      return this.now() >= this.end()
         ? Promise.reject(new Error("OpenKey renewal is temporarily unavailable")) : Promise.resolve();
     }
-    if (this.retryNotBefore === 0 && this.now() < Math.min(nativeRenewAt(this.session), this.renewAtOverride ?? Infinity) && !this.pendingInstall) return Promise.resolve();
+    if (this.retryNotBefore === 0 && this.now() < Math.min(this.renewAt(), this.renewAtOverride ?? Infinity) && !this.pendingInstall) return Promise.resolve();
     if (!this.flight) {
       const generation = this.generation;
       const flight = this.run(generation).finally(() => { if (this.flight === flight) this.flight = null; });
@@ -168,9 +230,9 @@ export class NativeRenewal {
     }
     // A save's next part must be able to use the old, still-valid graph while
     // network renewal and the deferred install continue in the background.
-    if (this.saveBusy() && this.now() < expiryMs(this.session.delegation.expiresAt) - 60_000) return Promise.resolve();
+    if (this.saveBusy() && this.now() < this.end() - 60_000) return Promise.resolve();
     return this.flight.then(() => {
-      if (this.now() >= expiryMs(this.session.delegation.expiresAt)) {
+      if (this.now() >= this.end()) {
         throw new Error("OpenKey renewal is temporarily unavailable");
       }
     });
@@ -201,11 +263,39 @@ export class NativeRenewal {
     this.timer = setTimeout(() => { this.timer = null; void this.check().catch(() => {}); }, Math.max(0, at - this.now()));
   }
 
+  /**
+   * TC-4601: a leased grant is renewed by the node, not OpenKey (whose renew refuses it): restore the live session
+   * through the admitted lease and reissue the backend bearer. Failures reach run()'s classification: a lease the node
+   * or backend no longer honours is terminal, an outage retries.
+   */
+  private async runLeased(active: () => boolean): Promise<void> {
+    if (!this.deps.renewLeased) throw Object.assign(new Error("This delegation uses node renewal."), { code: "CONSENT_REQUIRED" });
+    logSession("renew", "start");
+    const renewed = await this.deps.renewLeased(this.session, this.deps.tcw, active);
+    if (!active()) return;
+    if (renewed.verified.address.toLowerCase() !== this.session.delegation.address?.toLowerCase()) {
+      throw new Error("Backend verified a different OpenKey account");
+    }
+    rememberLeasedEnd(this.session.delegation.delegationCid, renewed.effectiveEndMs, this.now(), this.now() + renewed.verified.expiresIn * 1000);
+    this.deps.sessionStore.setSession(renewed.verified.token, renewed.verified.expiresIn, renewed.verified.address);
+    this.retryAttempt = 0;
+    this.retryNotBefore = 0;
+    this.renewAtOverride = null;
+    const nextAt = this.nextRenewAt();
+    logSession("renew", "done");
+    console.info("[OpenKey native] renewal", { code: "OK", mode: "leased", effectiveEnd: new Date(renewed.effectiveEndMs).toISOString(), nextSchedule: new Date(nextAt).toISOString() });
+    this.schedule(nextAt);
+  }
+
   private async run(generation: number): Promise<void> {
     const active = () => !this.stopped && generation === this.generation;
     try {
       if (this.activation) await this.activation;
       if (!active()) return;
+      if (!this.pendingInstall && nativeSessionLeased(this.session)) {
+        await this.runLeased(active);
+        return;
+      }
       if (!this.pendingInstall) {
         let nonce: string | undefined;
         try { nonce = await this.deps.requestNonce(this.session.delegation.address!); }
@@ -222,7 +312,7 @@ export class NativeRenewal {
         this.endSession(true);
         return;
       }
-      const forceAt = expiryMs(this.session.delegation.expiresAt) - 60_000;
+      const forceAt = this.end() - 60_000;
       if (this.saveBusy() && this.now() < forceAt) {
         let deadline: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -258,15 +348,16 @@ export class NativeRenewal {
       if (terminalRenewalError(error)) {
         logSession("renew", "failed", error);
         console.warn("[OpenKey native] renewal", { code: nativeCode(error), expiresAt: this.session.delegation.expiresAt, nextSchedule: null });
-        // OpenKey clears terminal grants itself. A refused TinyCloud install still needs a native revoke.
-        this.endSession(this.pendingInstall !== null);
+        // OpenKey clears terminal grants itself. A refused TinyCloud install still needs a native revoke, and so does a
+        // leased grant whose renewal ended (OpenKey still holds its refresh token).
+        this.endSession(this.pendingInstall !== null || nativeSessionLeased(this.session));
       } else if (nativeCode(error) === "STORAGE") {
         this.deps.onStorage(NATIVE_STORAGE_MESSAGE);
         this.retryNotBefore = this.now() + 15_000;
         console.warn("[OpenKey native] renewal", { code: "STORAGE", expiresAt: this.session.delegation.expiresAt, nextSchedule: new Date(this.retryNotBefore).toISOString() });
         this.schedule(this.retryNotBefore);
       } else {
-        const remaining = expiryMs(this.session.delegation.expiresAt) - this.now();
+        const remaining = this.end() - this.now();
         const delay = nativeRetryDelay(error, this.retryAttempt++, remaining);
         this.deps.onUnavailable?.(NATIVE_RENEWAL_UNAVAILABLE_MESSAGE);
         this.retryNotBefore = this.now() + (delay ?? 15_000);

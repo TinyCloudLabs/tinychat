@@ -15,6 +15,14 @@ import {
 } from "./transcriptDeliveryState";
 
 const DAY = 24 * 60 * 60 * 1000;
+/**
+ * TC-4601: the Notetaker / Calendar-autojoin transcript-writer grant asks up to 89 days (a day under the backend's 90-day
+ * cap, BACKEND_DELEGATION_EXPIRY_MS, for clock skew). It is a child of the signed-in session, so each mint is also
+ * bounded by that session's authority end (`sessionAuthorityEnd`): its signed 30-day window, or the later end the node
+ * renewed it to under the sign-in's renewal lease, carried in the bearer. Renewal is this module's silent re-mint: once
+ * fewer than seven days remain and a new grant would gain more than a day, a fresh child is minted from the renewed
+ * session, so the grant keeps going for as long as the sign-in's lease does.
+ */
 const GRANT_LIFETIME = SESSION_EXPIRATION_MS - DAY;
 const ATTEMPT_TIMEOUT = 90_000;
 const LEASE_LIFETIME = 120_000;

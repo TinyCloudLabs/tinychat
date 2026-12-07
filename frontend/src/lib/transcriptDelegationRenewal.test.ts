@@ -127,10 +127,10 @@ describe("transcript-writer grant on a lease-renewed session", () => {
     expect(transcriptDeliveryStalled()).toBe(false);
   });
 
-  it("caps the grant at 29 days when the lease runs longer", async () => {
-    const f = harness({ signedEnd: -HOUR, renewedEnd: 80 * DAY });
+  it("caps the grant at 89 days (TC-4601) when the lease runs longer", async () => {
+    const f = harness({ signedEnd: -HOUR, renewedEnd: 120 * DAY });
     expect(await f.run()).toBe("active");
-    expect(f.mints[0].expiry).toBe(29 * DAY);
+    expect(f.mints[0].expiry).toBe(89 * DAY);
   });
 
   it("re-mints a grant that is running out once the lease moves the session's end out", async () => {

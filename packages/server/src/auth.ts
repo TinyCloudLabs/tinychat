@@ -156,7 +156,7 @@ export async function verifySIWE(
 
 /**
  * Issue a session JWT signed with HS256. Subject is the wallet address.
- * A new token lasts at most 30 days, and never beyond the signed SIWE expiry.
+ * A new token lasts at most SESSION_EXPIRATION_MS (90 days), and never beyond the signed SIWE expiry.
  * A bearer for a lease-renewed session also carries the `renewal` it was issued for.
  */
 export async function issueSessionToken(

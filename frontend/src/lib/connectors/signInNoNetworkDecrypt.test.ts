@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { composeManifestRequest } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
-import { botHistoryOwnerPermissions } from "../../bots/historyAuthorization";
-import { homeFeatureCoverageEntries, sessionCoversHomeFeature, webSignInManifest } from "../homeFeatures";
+import { WEB_SIGN_IN_WINDOW_MS } from "@tinyboilerplate/core";
+import { baseSignInManifest, homeFeatureCoverageEntries, sessionCoversHomeFeature, webSignInManifest } from "../homeFeatures";
 import { LEGACY_KEYS_APPROVAL_DESCRIPTION } from "../homeStrings";
+import { webSignInGrantWindow } from "../renewalReceipt";
 import { WEB_APP_MANIFEST } from "../webSignInPrefetch";
-import { connectorKeyDecryptGrants, encryptionNetworkId, LEGACY_NETWORK_APPROVAL_MAX_MS, legacyNetworkDecryptRequest, withConnectorKeyGrants } from "./encryptionGrant";
+import { connectorKeyDecryptGrants, encryptionNetworkId, LEGACY_NETWORK_APPROVAL_MAX_MS, legacyNetworkDecryptRequest } from "./encryptionGrant";
 import { resolveLegacyConnectorKeys } from "./legacyKeyReseal";
 
 const ADDRESS = "0x00000000000000000000000000000000000000a1";
@@ -27,33 +28,34 @@ afterEach(() => {
 const flags: Flag[] = ["unset", "set"];
 const EXACT_PATHS = connectorKeyDecryptGrants(ADDRESS).map((grant) => grant.path);
 
-describe("the Connectors sign-in never asks for decrypt on the whole encryption network", () => {
-  test.each(flags)("flag %s: bare network carries only network.create (zero decrypt) and exact keys include the 3 connectors + bot_history", (flag) => {
+describe("the web and desktop sign-in carries no secret and no decrypt (TC-4601 split-secrets policy)", () => {
+  const signIns = [
+    ["web, fresh device", () => webSignInManifest(WEB_APP_MANIFEST, [], ADDRESS)],
+    ["web, Connectors used", () => webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS)],
+    ["desktop", () => baseSignInManifest(WEB_APP_MANIFEST, ADDRESS)],
+    ["a served manifest that still has a secrets block", () => baseSignInManifest({ ...WEB_APP_MANIFEST, secrets: { FIREFLIES_API_KEY: { actions: ["read"] } } } as never, ADDRESS)],
+  ] as const;
+
+  test.each(flags)("flag %s: nothing on the secrets space, and the only encryption entry is network.create on the bare network", (flag) => {
     setFlag(flag);
-    const manifest = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS);
-    const bareManifest = (manifest.permissions ?? []).filter((entry) => entry.path === NETWORK);
-    expect(bareManifest.map((entry) => entry.actions)).toEqual([["network.create"]]);
-    const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
-    const bareResources = resources.filter((entry) => entry.path === NETWORK);
-    expect(bareResources.map((entry) => entry.actions)).toEqual([["tinycloud.encryption/network.create"]]);
-    expect(resources.filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path).sort()).toEqual([
-      NETWORK,
-      ...EXACT_PATHS,
-      botHistoryOwnerPermissions(ADDRESS)[0]!.path,
-    ].sort());
+    for (const [, manifest] of signIns) {
+      const resources = composeManifestRequest([manifest()], { includeAccountRegistryPermissions: false }).resources;
+      expect(resources.filter((entry) => entry.space === "secrets" || String(entry.space).endsWith(":secrets"))).toEqual([]);
+      // OpenKey treats any decrypt (or key use) outside default/share/ as sensitive: none may be in the sign-in.
+      const encryption = resources.filter((entry) => entry.service === "tinycloud.encryption");
+      expect(encryption.map((entry) => [entry.path, entry.actions])).toEqual([[NETWORK, ["tinycloud.encryption/network.create"]]]);
+    }
   });
 
-  test.each(flags)("flag %s: the coverage set has no bare-network entry and holds the three exact keys", (flag) => {
+  test.each(flags)("flag %s: is signed for the full 30-day window", (flag) => {
     setFlag(flag);
-    const coverage = homeFeatureCoverageEntries("connectors", ADDRESS);
-    expect(coverage.filter((entry) => entry.path === NETWORK)).toEqual([]);
-    for (const path of EXACT_PATHS) expect(coverage.some((entry) => entry.path === path)).toBe(true);
+    expect(WEB_SIGN_IN_WINDOW_MS).toBe(30 * 86_400_000);
+    for (const [, manifest] of signIns) expect(webSignInGrantWindow(manifest())).toBe(WEB_SIGN_IN_WINDOW_MS);
   });
 
-  test.each(flags)("flag %s: a manifest that already lists the exact keys is returned as it is", (flag) => {
+  test.each(flags)("flag %s: the Connectors coverage set is its storage alone: no encryption entry", (flag) => {
     setFlag(flag);
-    const once = withConnectorKeyGrants(WEB_APP_MANIFEST, ADDRESS);
-    expect(withConnectorKeyGrants(once, ADDRESS)).toBe(once);
+    expect(homeFeatureCoverageEntries("connectors", ADDRESS).filter((entry) => entry.service === "tinycloud.encryption")).toEqual([]);
   });
 });
 
@@ -75,8 +77,8 @@ describe("the exact-key grants (restated from the removed whole-network helper's
   });
 });
 
-describe("a session that holds only the exact keys", () => {
-  /** A session whose approval is exactly the resources of the Connectors sign-in. */
+describe("a session signed in with the web sign-in", () => {
+  /** A session whose approval is exactly the resources of the web sign-in. */
   function sessionHolding() {
     const held = composeManifestRequest([webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS)], { includeAccountRegistryPermissions: false }).resources;
     return {
@@ -85,10 +87,11 @@ describe("a session that holds only the exact keys", () => {
     };
   }
 
-  test.each(flags)("flag %s: is covered for Connectors", (flag) => {
+  test.each(flags)("flag %s: is covered for Connectors without any decrypt", (flag) => {
     setFlag(flag);
     const session = sessionHolding();
     expect(session.hasPermissions([{ service: "tinycloud.encryption", path: NETWORK, actions: ["decrypt"] }])).toBe(false);
+    for (const path of EXACT_PATHS) expect(session.hasPermissions([{ service: "tinycloud.encryption", path, actions: ["decrypt"] }])).toBe(false);
     expect(sessionCoversHomeFeature(session as never, "connectors", ADDRESS)).toBe(true);
   });
 });

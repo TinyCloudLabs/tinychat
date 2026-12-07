@@ -25,7 +25,7 @@ function fakeTcw(): TinyCloudWeb {
 }
 
 describe("the grant minted for the MCP", () => {
-  it("delegates exactly SQL read and KV get/list on the connectors data to the service DID, for at most 29 days, and mints nothing else", async () => {
+  it("delegates exactly SQL read and KV get/list on the connectors data to the service DID, for at most 89 days, and mints nothing else", async () => {
     const delegateCalls: Array<{ did: string; permissions: unknown; options: { expiry?: number } }> = [];
     let memoryMinted = false;
     const tcw = {
@@ -54,7 +54,7 @@ describe("the grant minted for the MCP", () => {
   it("asks the fresh sign-in for transcript access only, never the memory database", () => {
     expect(MCP_CONSENT_MANIFEST.permissions).toEqual(TRANSCRIPT_PERMISSIONS);
     expect(JSON.stringify(MCP_CONSENT_MANIFEST)).not.toContain("xyz.tinycloud.eliza/memory");
-    expect(MCP_CONSENT_MANIFEST.expiry).toBe("30d");
+    expect(MCP_CONSENT_MANIFEST.expiry).toBe("90d");
     const config = ephemeralAgentSdkConfig({ web3Provider: {} as never, sessionStorage: {} as never, manifest: MCP_CONSENT_MANIFEST });
     expect(config.manifest).toBe(MCP_CONSENT_MANIFEST);
     expect(ephemeralAgentSdkConfig({ web3Provider: {} as never, sessionStorage: {} as never }).manifest).toBe(MCP_CONSENT_MANIFEST);
