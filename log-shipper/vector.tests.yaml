@@ -1234,3 +1234,63 @@ tests:
             source: |
               assert!(!exists(.upstream_error))
               assert!(!exists(.upstream_error_param))
+  - name: "TC-4630 an interpretation timeout record ships its stream timing fields in range"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"tinychat_request\",\"request_id\":\"0b6f2c1e-9d4a-4e7b-8c3f-2a1d5e6f7a8b\",\"method\":\"POST\",\"route\":\"/api/agent/chat\",\"status\":200,\"duration_ms\":1,\"stream\":\"error\",\"code\":\"interpretation_timeout\",\"failure_cause\":\"ours\",\"interpretation_ms\":60000,\"interp_ttfb_ms\":1500,\"interp_first_ms\":600000,\"interp_rsn_frames\":1000000,\"interp_rsn_bytes\":100000000}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.interp_ttfb_ms, 1500)
+              assert_eq!(.interp_first_ms, 600000)
+              assert_eq!(.interp_rsn_frames, 1000000)
+              assert_eq!(.interp_rsn_bytes, 100000000)
+  - name: "TC-4630 an out-of-range stream timing field is omitted from an incomplete-reply record"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"tinychat_request\",\"request_id\":\"0b6f2c1e-9d4a-4e7b-8c3f-2a1d5e6f7a8b\",\"method\":\"POST\",\"route\":\"/api/agent/chat\",\"status\":200,\"duration_ms\":1,\"stream\":\"error\",\"code\":\"upstream_incomplete\",\"failure_cause\":\"model\",\"interp_ttfb_ms\":600001,\"interp_first_ms\":-1,\"interp_rsn_frames\":1000001,\"interp_rsn_bytes\":100000001}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert!(!exists(.interp_ttfb_ms))
+              assert!(!exists(.interp_first_ms))
+              assert!(!exists(.interp_rsn_frames))
+              assert!(!exists(.interp_rsn_bytes))
+  - name: "TC-4630 stream timing fields are dropped from an upstream_failed record"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"tinychat_request\",\"request_id\":\"0b6f2c1e-9d4a-4e7b-8c3f-2a1d5e6f7a8b\",\"method\":\"POST\",\"route\":\"/api/agent/chat\",\"status\":200,\"duration_ms\":1,\"stream\":\"error\",\"code\":\"upstream_failed\",\"failure_hop\":\"http_status\",\"upstream_status\":503,\"interp_ttfb_ms\":10,\"interp_first_ms\":20,\"interp_rsn_frames\":3,\"interp_rsn_bytes\":40}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert!(!exists(.interp_ttfb_ms))
+              assert!(!exists(.interp_first_ms))
+              assert!(!exists(.interp_rsn_frames))
+              assert!(!exists(.interp_rsn_bytes))
+  - name: "TC-4630 stream timing fields are dropped from a successful record"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"tinychat_request\",\"request_id\":\"1c7a3d2f-0e5b-4f8c-9d4a-3b2e6f7a8b9c\",\"method\":\"POST\",\"route\":\"/api/agent/chat\",\"status\":200,\"duration_ms\":1,\"stream\":\"done\",\"interp_ttfb_ms\":10,\"interp_first_ms\":20,\"interp_rsn_frames\":3,\"interp_rsn_bytes\":40}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert!(!exists(.interp_ttfb_ms))
+              assert!(!exists(.interp_first_ms))
+              assert!(!exists(.interp_rsn_frames))
+              assert!(!exists(.interp_rsn_bytes))

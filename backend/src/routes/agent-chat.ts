@@ -18,7 +18,7 @@ import type { Request, RequestHandler, Response } from "express";
 import { clientContextFrom } from "../client-context.js";
 import { validateAgentStreamPolicy, type AgentStreamPolicy } from "../agent-stream-policy.js";
 import { TINYCLOUD_MEETING_TOOLS } from "../transcripts/tool-contract.js";
-import { runMeetingTurn, type BufferedMeetingModelResult, type MeetingModelRequest, type MeetingToolContext } from "../transcripts/meeting-turn.js";
+import { noteInterpretationChunk, noteInterpretationDelta, runMeetingTurn, type BufferedMeetingModelResult, type MeetingModelRequest, type MeetingToolContext } from "../transcripts/meeting-turn.js";
 import { parseMeetingToolData } from "../transcripts/meeting-evidence.js";
 import { compactLegacyMeetingResult } from "../transcripts/legacy-meeting-projection.js";
 import { resolveLegacyMeetingDateScope, type LegacyMeetingDateScope } from "../transcripts/legacy-meeting-date-scope.js";
@@ -43,7 +43,7 @@ import {
   logCreditGateDeny,
 } from "../billing/ledger-gate.js";
 import { minTurnCredits, parseBudgetPreflightMode } from "../billing/turn-budget.js";
-import { RECORD_UPSTREAM_ERROR, noteRequestRecord, recordAfterHandler, recordAgentChatBudgetPreflight, recordAgentTurnSettled, type AgentChatBudgetSource, type StreamOutcome, type UpstreamFailureDetail } from "../request-context.js";
+import { RECORD_UPSTREAM_ERROR, carriesInterpretationTiming, noteRequestRecord, recordAfterHandler, recordAgentChatBudgetPreflight, recordAgentTurnSettled, type AgentChatBudgetSource, type StreamOutcome, type UpstreamFailureDetail } from "../request-context.js";
 
 import { RECEIPT_AUDIT_TIMEOUT_MS, RedPillAciError, RedPillAttestationError, RedPillResponseLimitError, STREAMED_RESPONSE_UNVERIFIED_MESSAGE, redPillAciFetch } from "../redpill-aci.js";
 // Look up a model in the catalog and resolve its rates. Missing entries get the fallback.
@@ -288,6 +288,7 @@ export function parseInlineToolCalls(content: string): Array<{ name: string; arg
 export async function* parseSseJson(
   body: AsyncIterable<Uint8Array> | ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  onChunk?: () => void,
 ): AsyncGenerator<Record<string, unknown>, void, unknown> {
   throwIfAborted(signal);
   const reader = "getReader" in body ? body.getReader() : undefined;
@@ -314,6 +315,7 @@ export async function* parseSseJson(
       }
       throwIfAborted(signal);
       if (chunk.done) throw new StreamFailure("upstream_incomplete");
+      onChunk?.();
       buffer += decoder.decode(chunk.value, { stream: true });
       let sep: number;
       while ((sep = buffer.indexOf("\n\n")) !== -1) {
@@ -684,6 +686,7 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
   const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, outputCap) : { maxTokens: outputCap, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
+  if (request.timing) request.timing.startedAt = Date.now();
   const upstream = await fetchForTurn(redpillFetch, `${params.config.redpillBaseUrl}/chat/completions`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${params.config.redpillApiKey}` },
     body: JSON.stringify({ ...base, max_tokens: limit.maxTokens }),
@@ -697,7 +700,8 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
   }
   let content = "", completionId = "", promptTokens = 0, completionTokens = 0, finish: unknown;
   const calls = new Map<number, AccumulatedToolCall>();
-  for await (const obj of parseSseJson(upstream.body as unknown as AsyncIterable<Uint8Array>, request.signal)) {
+  const timing = request.timing;
+  for await (const obj of parseSseJson(upstream.body as unknown as AsyncIterable<Uint8Array>, request.signal, timing && (() => noteInterpretationChunk(timing)))) {
     if (typeof obj.id === "string") completionId = obj.id;
     const usage = obj.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
     if (typeof usage?.prompt_tokens === "number") promptTokens = usage.prompt_tokens;
@@ -710,6 +714,7 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
     if (choice?.delta?.content != null && typeof choice.delta.content !== "string") throw new StreamFailure("upstream_incomplete");
     if (typeof choice?.delta?.content === "string") content += choice.delta.content;
     if (choice?.delta?.tool_calls != null && !Array.isArray(choice.delta.tool_calls)) throw new StreamFailure("upstream_incomplete");
+    if (choice?.delta && timing) noteInterpretationDelta(timing, choice.delta);
     if (Array.isArray(choice?.delta?.tool_calls)) {
       accumulateToolCalls(calls, normalizeToolCallDeltas(choice.delta.tool_calls));
     }
@@ -1175,11 +1180,12 @@ export interface AgentStreamRuntime {
 }
 
 /** The request record's coarse view of a turn's end: client-side ends are aborted, server-side ones error. */
-function recordedOutcome(outcome: AgentStreamSummary["outcome"], failureCause: FailureCause, detail?: UpstreamFailureDetail): { stream: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: UpstreamFailureDetail["hop"]; upstreamStatus?: number; upstreamError?: string; upstreamErrorParam?: string } {
+function recordedOutcome(outcome: AgentStreamSummary["outcome"], failureCause: FailureCause, detail?: UpstreamFailureDetail): { stream: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: UpstreamFailureDetail["hop"]; upstreamStatus?: number; upstreamError?: string; upstreamErrorParam?: string; interpTtfbMs?: number; interpFirstMs?: number; interpRsnFrames?: number; interpRsnBytes?: number } {
   if (outcome === "success") return { stream: "done" };
   if (outcome === "cancelled") return { stream: "aborted" };
   if (outcome === "transport_failed") return { stream: "aborted", code: "transport_failed" };
   if (outcome === "upstream_failed" && detail) return { stream: "error", code: outcome, failureCause, failureHop: detail.hop, upstreamStatus: detail.status, upstreamError: detail.error, upstreamErrorParam: detail.param };
+  if (carriesInterpretationTiming(outcome) && detail?.interp) return { stream: "error", code: outcome, failureCause, interpTtfbMs: detail.interp.ttfbMs, interpFirstMs: detail.interp.firstMs, interpRsnFrames: detail.interp.rsnFrames, interpRsnBytes: detail.interp.rsnBytes };
   return { stream: "error", code: outcome, failureCause };
 }
 
