@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "exo-desktop": "0.28.1",
-    "@tinychat/frontend": "0.28.1"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4623-owner-signed-revokes.md"
-  ]
-}
