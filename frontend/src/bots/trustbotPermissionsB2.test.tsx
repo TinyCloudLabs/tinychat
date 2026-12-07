@@ -82,8 +82,8 @@ function makeTcw(options: {
   } as unknown as TinyCloudWeb;
 }
 
-test("primaryReadGrantLifetime uses 90-day cap and verified bearer renewal while BOT_GRANT_MAX_LIFETIME_MS stays 7 days", () => {
-  expect(BOT_GRANT_MAX_LIFETIME_MS).toBe(7 * DAY_MS);
+test("primaryReadGrantLifetime uses 90-day cap and verified bearer renewal while BOT_GRANT_MAX_LIFETIME_MS stays 30 days", () => {
+  expect(BOT_GRANT_MAX_LIFETIME_MS).toBe(30 * DAY_MS);
   expect(PRIMARY_READ_GRANT_MAX_MS).toBe(90 * DAY_MS);
 
   const now = Date.UTC(2026, 11, 1, 0, 0, 0);

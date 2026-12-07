@@ -208,12 +208,12 @@ describe("MCP transcript delegation contract", () => {
     }
   });
 
-  it("mints a day inside the 30-day ceiling and the parent consent session", () => {
+  it("mints a day inside the 90-day ceiling and the parent consent session (TC-4601)", () => {
     const day = 24 * 60 * 60 * 1000;
-    expect(AGENT_DELEGATION_EXPIRY_MS).toBe(29 * day);
-    expect(SESSION_EXPIRATION_MS).toBe(30 * day);
+    expect(AGENT_DELEGATION_EXPIRY_MS).toBe(89 * day);
+    expect(SESSION_EXPIRATION_MS).toBe(90 * day);
     expect(SESSION_EXPIRATION_MS - AGENT_DELEGATION_EXPIRY_MS).toBe(day);
-    expect(MCP_CONSENT_MANIFEST.expiry).toBe("30d");
+    expect(MCP_CONSENT_MANIFEST.expiry).toBe("90d");
   });
 
   it("reports the server's error code when the courier rejects a grant", async () => {

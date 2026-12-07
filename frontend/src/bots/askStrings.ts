@@ -83,8 +83,9 @@ export const SECRET_STRINGS = {
   addButton: "Open TinyCloud Secrets",
   addDone: "In your TinyCloud Secrets",
   approveTitle: "Approve in OpenKey",
-  // OpenKey only shortens the 1 hour today; the 7-day wording comes back with openkey #696 (TC-3831).
-  approveHelp: `${MAIN_BOT_NAME} can use it for 1 hour. You can choose less in OpenKey.`,
+  // TC-4601 split-secrets policy: the request suggests 1 hour (or the hours Main asked for) and allows up to 7 days
+  // (bots/src/secret-grants.ts); the owner picks the length in OpenKey.
+  approveHelp: `OpenKey starts at 1 hour, or the time ${MAIN_BOT_NAME} asked for. You choose how long, up to 7 days.`,
   approveButton: "Approve in OpenKey",
   windowOpen: "Finish in the window that opened.",
   windowBlocked: "The window was blocked. Allow pop-ups for this page and try again.",

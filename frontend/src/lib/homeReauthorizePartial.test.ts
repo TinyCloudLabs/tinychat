@@ -62,8 +62,3 @@ test("an approval that also lacks something else stays a plain failure", async (
   expect((await reauthorizeHome(deps, input)).outcome).toBe("failed");
   expect(records.get(ADDRESS)).toBe(OLD);
 });
-
-test("an approval that lacks only a secret key stays a plain failure", async () => {
-  const { deps } = approvedWithout((entry) => entry.space === "secrets" && entry.service === "tinycloud.kv");
-  expect((await reauthorizeHome(deps, input)).outcome).toBe("failed");
-});

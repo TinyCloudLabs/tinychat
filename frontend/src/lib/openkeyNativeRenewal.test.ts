@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { OpenKeyNativeError, type NativeSession, type OpenKeyNative } from "@openkey/sdk-capacitor";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { NativeRenewal, guardNativeTinyCloudCalls, nativeRenewAt, nativeRetryDelay, terminalRenewalError } from "./openkeyNativeRenewal";
+import {
+  NativeRenewal, clearLeasedEndsForTests, guardNativeTinyCloudCalls, nativeEffectiveEndMs, nativeRenewAt, nativeRetryDelay,
+  rememberLeasedEnd, terminalRenewalError, type LeasedRenewal,
+} from "./openkeyNativeRenewal";
 import { putAudio } from "./audio/audioStore";
 
 const issue = 1_000_000;
@@ -364,5 +367,95 @@ describe("native renewal", () => {
     await renewal.check();
     expect([renews, installs]).toEqual([1, 2]);
     renewal.stop();
+  });
+});
+
+describe("leased native renewal (TC-4601)", () => {
+  function leasedHarness(now: number, renewLeased: () => Promise<LeasedRenewal>) {
+    let time = now;
+    const events: string[] = [];
+    let timers: Array<() => void> = [];
+    const original = { ...session("leased"), renewalMode: "leased" as const };
+    const renewal = new NativeRenewal({
+      openkey: { current: async () => original, renew: async () => { events.push("openkey-renew"); throw new Error("never"); } } as unknown as OpenKeyNative,
+      tcw: {} as TinyCloudWeb, session: original,
+      sessionStore: { setSession: (token: string) => { events.push(`jwt:${token}`); } },
+      requestNonce: async () => "nonce", verifySession: async () => { events.push("verify"); throw new Error("never"); },
+      install: async () => { events.push("install"); },
+      renewLeased: async () => { events.push("renew-leased"); return renewLeased(); },
+      onTerminal: (_message, revoke) => events.push(`terminal:${revoke}`), onStorage: () => events.push("storage"),
+      onUnavailable: () => events.push("unavailable"),
+      saveBusy: () => false, whenSaveIdle: async () => {}, recoverPendingSave: () => {}, now: () => time, jitter: () => 0,
+    });
+    void timers;
+    return { renewal, events, original, setTime: (value: number) => { time = value; }, clearTimers: () => { timers = []; } };
+  }
+
+  test("a leased grant renews through the node, never OpenKey, and is carried past its signed end", async () => {
+    clearLeasedEndsForTests();
+    const signedEnd = issue + 300_000;
+    const renewedEnd = signedEnd + 86_400_000;
+    const h = leasedHarness(signedEnd - 10_000, async () => ({ verified: { token: "renewed", expiresIn: 86_400, address: "0x1111111111111111111111111111111111111111" }, effectiveEndMs: renewedEnd }));
+    await h.renewal.check();
+    expect(h.events).toEqual(["renew-leased", "jwt:renewed"]);
+    expect(nativeEffectiveEndMs(h.original)).toBe(renewedEnd);
+    // Past the signed end the grant still serves reads and writes without another renewal.
+    h.setTime(signedEnd + 60_000);
+    await h.renewal.beforeInvocation(false);
+    expect(h.events).toEqual(["renew-leased", "jwt:renewed"]);
+    // The bearer (86_400 s) is due just before the node's end here, so it sets the next renewal: ten minutes before it.
+    const bearerEnd = signedEnd - 10_000 + 86_400_000;
+    h.setTime(bearerEnd - 600_000 - 1);
+    await h.renewal.check();
+    expect(h.events).toEqual(["renew-leased", "jwt:renewed"]);
+    h.setTime(bearerEnd - 600_000 + 1);
+    await h.renewal.check();
+    expect(h.events).toEqual(["renew-leased", "jwt:renewed", "renew-leased", "jwt:renewed"]);
+    expect(h.events).not.toContain("openkey-renew");
+    h.renewal.stop();
+    clearLeasedEndsForTests();
+  });
+
+  test("a node that has not extended yet is asked again on a bounded schedule, not in a loop", async () => {
+    clearLeasedEndsForTests();
+    const signedEnd = issue + 300_000;
+    const h = leasedHarness(signedEnd - 10_000, async () => ({ verified: { token: "same", expiresIn: 60, address: "0x1111111111111111111111111111111111111111" }, effectiveEndMs: signedEnd }));
+    await h.renewal.check();
+    expect(h.events).toEqual(["renew-leased", "jwt:same"]);
+    // Within a minute of learning the end, a check does not renew again.
+    h.setTime(signedEnd - 5_000);
+    await h.renewal.check();
+    expect(h.events).toEqual(["renew-leased", "jwt:same"]);
+    h.renewal.stop();
+    clearLeasedEndsForTests();
+  });
+
+  test("a lease the node or backend no longer honours ends the session and revokes the native grant", async () => {
+    clearLeasedEndsForTests();
+    const h = leasedHarness(issue + 295_000, async () => { throw Object.assign(new Error("lease gone"), { code: "CONSENT_REQUIRED" }); });
+    await h.renewal.check().catch(() => {});
+    expect(h.events).toEqual(["renew-leased", "terminal:true"]);
+    expect(h.events).not.toContain("openkey-renew");
+  });
+
+  test("an outage while renewing a leased grant retries instead of ending the session", async () => {
+    clearLeasedEndsForTests();
+    const h = leasedHarness(issue + 295_000, async () => { throw new TypeError("Failed to fetch"); });
+    await h.renewal.check().catch(() => {});
+    expect(h.events).toEqual(["renew-leased", "unavailable"]);
+    h.renewal.stop();
+  });
+
+  test("the effective end is the signed end until the node confirms a later one", () => {
+    clearLeasedEndsForTests();
+    const leased = { ...session("cid-a"), renewalMode: "leased" as const };
+    const plain = session("cid-a");
+    const signed = issue + 300_000;
+    expect(nativeEffectiveEndMs(leased)).toBe(signed);
+    rememberLeasedEnd("cid-a", signed + 1_000);
+    expect(nativeEffectiveEndMs(leased)).toBe(signed + 1_000);
+    // A grant without a lease never reads the leased end.
+    expect(nativeEffectiveEndMs(plain)).toBe(signed);
+    clearLeasedEndsForTests();
   });
 });

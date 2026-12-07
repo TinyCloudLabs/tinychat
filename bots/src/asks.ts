@@ -23,8 +23,21 @@ export const MAX_PER_DAY = 10;
 export const DECLINE_COOLDOWN_MS = 60 * 60_000;
 export const EXPIRY_MS = 24 * 60 * 60_000;
 export const MAX_WHY_CHARS = 200;
-/** The longest an approval may last (Naomi, 22 Nov: bot secret grants are one hour at most; standing access is a separate design). */
-export const MAX_GRANT_MS = 60 * 60_000;
+/**
+ * TC-4601 split-secrets policy (SECRET_STEP_UP_DEFAULT_MS in packages/core; bots does not depend on it): a secret grant
+ * starts at one hour, Main may ask for longer (`hours`), and the owner picks the length in OpenKey. Never past OpenKey's
+ * own cap on a grant that reaches secrets (SECRET_GRANT_MAX_SECONDS, 7 days).
+ */
+export const DEFAULT_GRANT_MS = 60 * 60_000;
+/** The longest an approval may last: OpenKey's cap on a grant that reaches secrets, 7 days. */
+export const MAX_GRANT_MS = 7 * 24 * 60 * 60_000;
+/** The longest grant Main may ask for, in whole hours (MAX_GRANT_MS). */
+export const MAX_GRANT_HOURS = MAX_GRANT_MS / (60 * 60_000);
+
+/** A requested grant length in whole hours from 1 to MAX_GRANT_HOURS; undefined for anything else. */
+export function grantHours(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= MAX_GRANT_HOURS ? value : undefined;
+}
 /** Where the gateway's approval links point: OpenKey's one-tap page. */
 export const OPENKEY_ORIGIN = "https://openkey.so";
 /** How long an answer that Main has not been told yet is kept; well inside the 24 hours the text may live. */
@@ -67,6 +80,7 @@ export const SECRET_ERRORS = {
   name: () => "A secret name is capital letters, digits and underscores, starting with a letter, like OPENAI_API_KEY.",
   why: () => `Say what the secret is for in one plain sentence of up to ${MAX_WHY_CHARS} characters.`,
   sites: () => `Name 1 to ${MAX_SITES} public sites, like api.example.com. Addresses, ports and private networks aren’t allowed.`,
+  hours: () => `Ask for a whole number of hours from 1 to ${MAX_GRANT_HOURS}, or leave hours out for one hour.`,
   approved: (name: string, sites: readonly string[], until: number) => `You can already use ${name} with ${joinSites(sites)} until ${utcMinute(until)}. Use call_with_secret.`,
   pending: (name: string) => `You already asked for ${name}. Wait for the owner; don’t ask in chat.`,
   recent: (name: string) => `The owner declined ${name} recently. Don’t ask again unless they bring it up.`,
@@ -133,6 +147,8 @@ export interface NewSecret {
   name: string;
   why: string;
   sites: string[];
+  /** How long Main asked to use it, in whole hours; absent means DEFAULT_GRANT_MS. */
+  hours?: number;
   askedAt: number;
   outside: boolean;
 }
@@ -156,7 +172,9 @@ export function parseNewAsks(input: unknown): NewRequest[] | undefined {
       if (typeof ask.name !== "string" || !SECRET_NAME.test(ask.name) || why === undefined) return undefined;
       const sites = sitesFor(ask.name, ask.sites);
       if (!sites) return undefined;
-      asks.push({ kind: "secret", id: ask.id, name: ask.name, why, sites, askedAt: ask.askedAt as number, outside: ask.outside });
+      const hours = grantHours(ask.hours);
+      if (ask.hours !== undefined && hours === undefined) return undefined;
+      asks.push({ kind: "secret", id: ask.id, name: ask.name, why, sites, ...(hours !== undefined ? { hours } : {}), askedAt: ask.askedAt as number, outside: ask.outside });
       continue;
     }
     if (ask.kind !== undefined) return undefined;
@@ -189,6 +207,8 @@ interface StoredAsk {
   name?: string;
   sites?: string[];
   why?: string;
+  /** How long Main asked to use the secret, in whole hours; absent means DEFAULT_GRANT_MS. */
+  hours?: number;
   /** The gateway's OpenKey link for this request, while pending. */
   approveUrl?: string;
   /** When the approval ends (approved, and kept after it is revoked or has ended). */
@@ -362,7 +382,8 @@ function validStored(value: unknown): value is StoredAsk {
   if (!Number.isSafeInteger(value.askedAt) || !Number.isSafeInteger(value.expiresAt) || typeof value.hash !== "string" || typeof value.outside !== "boolean") return false;
   if (value.kind === undefined) return ASK_STATES.some(state => state === value.state);
   return value.kind === "secret" && SECRET_STATES.some(state => state === value.state) && typeof value.name === "string" && SECRET_NAME.test(value.name)
-    && Array.isArray(value.sites) && value.sites.every(site => typeof site === "string") && (value.until === undefined || Number.isSafeInteger(value.until));
+    && Array.isArray(value.sites) && value.sites.every(site => typeof site === "string") && (value.until === undefined || Number.isSafeInteger(value.until))
+    && (value.hours === undefined || grantHours(value.hours) !== undefined);
 }
 
 /** The pushed snapshot the gateway enforces its limits from. */
@@ -527,7 +548,7 @@ export class AskStore {
       if (asks.some(held => held.id === ask.id)) continue;
       const held = { id: ask.id, state: "pending" as const, askedAt: ask.askedAt, expiresAt: ask.askedAt + EXPIRY_MS, outside: ask.outside };
       asks.push(ask.kind === "secret"
-        ? { ...held, kind: "secret", hash: secretHash(ask.name), name: ask.name, sites: ask.sites, why: ask.why }
+        ? { ...held, kind: "secret", hash: secretHash(ask.name), name: ask.name, sites: ask.sites, why: ask.why, ...(ask.hours !== undefined ? { hours: ask.hours } : {}) }
         : { ...held, hash: questionHash(ask.question), question: ask.question, choices: ask.choices });
       changed = true;
     }
@@ -778,10 +799,10 @@ export class AskStore {
   }
 
   /** Pending secret requests the gateway has no link for yet (an old key is forgotten first). */
-  linksNeeded(): Array<{ id: string; name: string; sites: string[]; why: string }> {
+  linksNeeded(): Array<{ id: string; name: string; sites: string[]; why: string; hours?: number }> {
     return this.#load()
       .filter(ask => ask.kind === "secret" && ask.state === "pending" && ask.approveUrl === undefined && !ask.wipe && ask.why !== undefined)
-      .map(ask => ({ id: ask.id, name: ask.name!, sites: [...ask.sites ?? []], why: ask.why! }));
+      .map(ask => ({ id: ask.id, name: ask.name!, sites: [...ask.sites ?? []], why: ask.why!, ...(ask.hours !== undefined ? { hours: ask.hours } : {}) }));
   }
 
   /** Secret requests whose key the gateway is still to forget. */
@@ -815,7 +836,7 @@ export interface SecretsGateway {
    * A fresh key and OpenKey link for a pending request (the same link again while it is open); throws if there is
    * none. Absent when the caller does not know the owner's account, which the gateway checks the approval against.
    */
-  link?(id: string, request: { name: string; sites: string[]; header: string; why: string }): Promise<{ approveUrl: string }>;
+  link?(id: string, request: { name: string; sites: string[]; header: string; why: string; hours?: number }): Promise<{ approveUrl: string }>;
   /** Forgets the request's key and anything it approved. */
   forget(id: string): Promise<void>;
 }

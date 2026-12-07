@@ -69,7 +69,8 @@ describe("secretsAvailable gate", () => {
     const { tcw, calls } = fakeTcw();
     const result = await unlockSecrets(tcw);
     expect(result).toEqual({ ok: true, data: undefined });
-    expect(calls).toEqual(["unlock"]);
+    // TC-4601: the unlock first reads whether the vault is already open (it may only have lacked the keys' grant).
+    expect(calls).toEqual(["isUnlocked", "unlock"]);
     expect(isSecretsUnlocked(fakeTcw(true).tcw)).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { TinyCloudWeb, BrowserSessionStorage } from "@tinycloud/web-sdk";
-import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
+import { WEB_SIGN_IN_WINDOW_MS } from "@tinyboilerplate/core";
 import type {
   ClientSession,
   ComposedManifestRequest,
@@ -49,7 +49,7 @@ export interface TinyCloudWebConfig {
   uiPlatform?: "native" | "web";
   /** SIWE nonce override. If set, `siweConfig.nonce` still wins inside the SDK. */
   nonce?: string;
-  /** Lifetime of the draft sign-in grant. Defaults to SESSION_EXPIRATION_MS. */
+  /** Lifetime of the draft sign-in grant. Defaults to WEB_SIGN_IN_WINDOW_MS (30 days; TC-4601). */
   sessionExpirationMs?: number;
   /**
    * Optional local KV replication. Omit it (the default) and the SDK config is
@@ -99,7 +99,7 @@ export function createTinyCloudWeb(
     newUserHost: config?.newUserHost,
     autoCreateSpace: config?.autoCreateSpace ?? true,
     sessionStorage: config?.sessionStorage ?? new BrowserSessionStorage(),
-    sessionExpirationMs: config?.sessionExpirationMs ?? SESSION_EXPIRATION_MS,
+    sessionExpirationMs: config?.sessionExpirationMs ?? WEB_SIGN_IN_WINDOW_MS,
     nonce: config?.nonce,
     siweConfig: config?.siweConfig,
     ...(config?.domain ? { domain: config.domain } : {}),

@@ -125,7 +125,7 @@ test("the authenticated descriptor route refuses another owner, network, key or 
   }
 });
 
-test("signed descriptors must be active, deletable, well formed and within the session and seven-day bounds", async () => {
+test("signed descriptors must be active, deletable, well formed and within the session and thirty-day bounds", async () => {
   const now = Date.now();
   const grant = await signedGrant(now);
   const sec = Math.floor(now / 1000);

@@ -308,8 +308,8 @@ export const TaskSchema = z
 
 /** An approval's grantLifetime: a positive whole number of hours or days, e.g. 1h, 12h, 7d. */
 export const GRANT_LIFETIME_RE = /^[1-9]\d*[hd]$/;
-/** The longest grantLifetime: 30 days. */
-export const GRANT_LIFETIME_MAX_HOURS = 720;
+/** The longest grantLifetime: 90 days (TC-4601: Feed agents get 90 days, renewal on). */
+export const GRANT_LIFETIME_MAX_HOURS = 2160;
 /** A grantLifetime in hours ("7d" = 168). NaN for text that is not a lifetime. */
 export const grantLifetimeHours = (value: string): number => (GRANT_LIFETIME_RE.test(value) ? Number.parseInt(value, 10) * (value.endsWith("d") ? 24 : 1) : Number.NaN);
 export const APPROVAL_TYPES = ["openkey", "delegation", "claude", "secret", "go"] as const;
@@ -358,8 +358,8 @@ export const ApprovalSchema = z
     deadline: Iso.optional(),
     /** When the grant or link on this card was used (set by the writer that redeems it); the card shows it as used. */
     redeemedAt: Iso.optional(),
-    /** How long the approved access lasts once granted: whole hours or days ("1h", "12h", "7d"), at most 30 days. Shown in plain words; never grants anything itself. */
-    grantLifetime: z.string().regex(GRANT_LIFETIME_RE, "a whole number of hours or days: 1h, 12h, 7d").refine((value) => grantLifetimeHours(value) <= GRANT_LIFETIME_MAX_HOURS, "a grant lasts at most 30 days (720h)").optional(),
+    /** How long the approved access lasts once granted: whole hours or days ("1h", "12h", "7d"), at most 90 days. Shown in plain words; never grants anything itself. */
+    grantLifetime: z.string().regex(GRANT_LIFETIME_RE, "a whole number of hours or days: 1h, 12h, 7d").refine((value) => grantLifetimeHours(value) <= GRANT_LIFETIME_MAX_HOURS, "a grant lasts at most 90 days (2160h)").optional(),
     /** When the urgency last rose (set by roci-board, shared/upsert.ts): a rise brings a snoozed card back early. */
     urgencyRaisedAt: Iso.optional(),
     /** What approving grants, in plain words. */

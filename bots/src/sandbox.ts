@@ -732,7 +732,7 @@ export class RunscHost implements SandboxLauncher {
         drain: async () => (await this.#gateway("POST", `${secrets}/drain`)).json(),
         forget: async id => void (await this.#gateway("DELETE", `${secrets}/${id}`)),
         ...(ownerDid ? {
-          link: async (id: string, request: { name: string; sites: string[]; header: string; why: string }) => {
+          link: async (id: string, request: { name: string; sites: string[]; header: string; why: string; hours?: number }) => {
             const answer: unknown = await (await this.#gateway("PUT", `${secrets}/${id}`, { ...request, ownerDid })).json();
             if (!isRecord(answer) || typeof answer.approveUrl !== "string") throw new Error("gateway gave no approval link");
             return { approveUrl: answer.approveUrl };

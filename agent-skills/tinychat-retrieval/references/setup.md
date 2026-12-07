@@ -26,7 +26,7 @@ node "$PACK/scripts/setup.mjs" login --code '<the code>'
 
 A long JSON code can go on stdin instead: `printf '%s\n' '<the code>' | node "$PACK/scripts/setup.mjs" login`. In OpenCode, call `tinychat_authorize` with no arguments for the link, then with `code` set to the owner's code.
 
-Under the hood this runs the official CLI's `auth request --cap 'tinycloud.sql:applications:xyz.tinycloud.tinychat/connectors:read' --cap 'tinycloud.kv:applications:xyz.tinycloud.tinychat/connectors/:get' --grant --paste --expiry 30d`, with the code on stdin. The official CLI checks the code against this profile's key. TinyCloud One only reads the owner's meeting list and transcripts.
+Under the hood this runs the official CLI's `auth request --cap 'tinycloud.sql:applications:xyz.tinycloud.tinychat/connectors:read' --cap 'tinycloud.kv:applications:xyz.tinycloud.tinychat/connectors/:get' --grant --paste --expiry 90d`, with the code on stdin (90 days, TC-4601; never longer than the profile's own session, which the CLI renews when its owner session has renewal on). The official CLI checks the code against this profile's key. TinyCloud One only reads the owner's meeting list and transcripts.
 
 The owner can open the link on any device, their phone included, so this works the same on a remote machine. Each code works once and expires after 5 minutes. If the code is refused, run `authorize` again and send the new link.
 

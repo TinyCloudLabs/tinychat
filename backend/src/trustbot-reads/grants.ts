@@ -1,5 +1,5 @@
 // TrustBot's read grants: one delegation per owner, signed in the owner's browser to TrustBot's own read identity,
-// read-only, for at most 7 days. The grant names the resources of every area the owner turned on (areas.ts). It is
+// read-only, for at most 90 days (primary areas) or 30 days (Telegram). The grant names the resources of every area the owner turned on (areas.ts). It is
 // stored sealed in the backend's own space and checked again, then activated, on every read.
 // Details: TC-3792
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
@@ -17,7 +17,7 @@ export const TRUSTBOT_TELEGRAM_READ_GRANT_KEY_PREFIX = "trustbot/telegram-read-g
 /** The longest a primary read grant (meetings, feed and chats) may last. */
 export const PRIMARY_READ_GRANT_MAX_MS = 90 * 86_400_000;
 /** The longest a Telegram read grant (messages space) may last. */
-export const TELEGRAM_READ_GRANT_MAX_MS = 7 * 86_400_000;
+export const TELEGRAM_READ_GRANT_MAX_MS = 30 * 86_400_000;
 /** Default cap for primary read grants. */
 export const READ_GRANT_MAX_MS = PRIMARY_READ_GRANT_MAX_MS;
 /** Clock slack between the owner's browser and the backend. */
@@ -93,7 +93,7 @@ export interface TrustBotReadGrantsOptions {
   activate?: (verified: VerifiedTranscriptWriter) => Promise<ReadAccess>;
   /** Areas this instance holds. Telegram has its own instance and record, so the default leaves it out. */
   areas?: readonly ReadArea[];
-  /** Maximum grant lifetime for this instance. Defaults to 90 days for primary areas and 7 days for Telegram. */
+  /** Maximum grant lifetime for this instance. Defaults to 90 days for primary areas and 30 days for Telegram. */
   maxLifetimeMs?: number;
 }
 

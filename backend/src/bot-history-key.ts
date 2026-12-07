@@ -10,8 +10,8 @@ import { getAddress } from "viem";
 
 export { BOT_HISTORY_KEY_PATH };
 
-/** Longest lifetime accepted for a bot-history key descriptor: 7 days. */
-export const BOT_HISTORY_KEY_MAX_MS = 7 * 86_400_000;
+/** Longest lifetime accepted for a bot-history key descriptor: 30 days (TC-4601). */
+export const BOT_HISTORY_KEY_MAX_MS = 30 * 86_400_000;
 const CLOCK_SKEW_MS = 300_000;
 
 export interface BotHistoryKeyDescriptorPayload {
@@ -195,7 +195,7 @@ export async function verifyBotHistoryKeyDescriptor(
   ) {
     return reject();
   }
-  // Cap at min(session, 7 d): descriptor exp must not outlive the session's signed or renewed end.
+  // Cap at min(session, 30 d): descriptor exp must not outlive the session's signed or renewed end.
   if (expMs > sessionEndMs) return reject("history_key_descriptor_lifetime_exceeded");
   const boundDid = session.uri.split("#")[0];
   if (boundDid !== signerDid) return reject();

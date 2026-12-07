@@ -14,7 +14,7 @@ import { botIdFor, MAIN_BOT_NAME } from "../owner";
 import { DAILY_CALLS_PER_SECRET } from "../secret-call";
 import { KNOWN_SECRETS, type KnownSecret } from "../secret-catalog";
 import {
-  type ApprovalLinks, type GrantSession, LINK_MS, MAX_GRANT_SECONDS, type ReadValue, SecretGrants, type SecretReader, SUGGESTED_GRANT_SECONDS, verifiedGrant,
+  type ApprovalLinks, type GrantSession, LINK_MS, MAX_GRANT_SECONDS, parseAsk, type ReadValue, SecretGrants, type SecretReader, SUGGESTED_GRANT_SECONDS, verifiedGrant,
 } from "../secret-grants";
 import { secretRoute } from "../secret-routes";
 import { type GrantStore, sealedGrantStore } from "../secret-store";
@@ -196,7 +196,7 @@ function saved(store: ReturnType<typeof memoryStore>, id: string): Record<string
 }
 
 describe("asking", () => {
-  test("signs one request with a fresh key that is both issuer and audience, for one secret and decrypt, one hour at most and suggested", async () => {
+  test("signs one request with a fresh key that is both issuer and audience, for one secret and decrypt, one hour suggested and seven days at most", async () => {
     const { grants, ok } = setup();
     const result = await grants.ask(BOT, ID, ASK);
     expect(result).toEqual({ approveUrl: "https://openkey.so/a/req1#k", expiresAt: new Date(T0 + LINK_MS).toISOString() });
@@ -204,15 +204,27 @@ describe("asking", () => {
     expect(request.issuer).toBe(request.targetDid);
     expect(request.targetDid).toMatch(/^did:key:z6Mk/);
     expect(request.grantLifetimeSeconds).toBe(MAX_GRANT_SECONDS);
-    expect(MAX_GRANT_SECONDS).toBe(3600);
+    expect(MAX_GRANT_SECONDS).toBe(7 * 86_400);
     expect(request.suggestedLifetimeSeconds).toBe(SUGGESTED_GRANT_SECONDS);
     expect(SUGGESTED_GRANT_SECONDS).toBe(3600);
+    expect(request).not.toHaveProperty("renewal");
     expect(request.permissions).toEqual([
       { service: "tinycloud.kv", space: "secrets", path: "vault/secrets/OPENAI_API_KEY", actions: ["tinycloud.kv/get"] },
       { service: "tinycloud.encryption", space: "encryption", path: `urn:tinycloud:encryption:did:pkh:eip155:1:${OWNER_KEY.address}:default`, actions: ["tinycloud.encryption/decrypt"] },
       { service: "tinycloud.encryption", space: "encryption", path: `urn:tinycloud:encryption:did:pkh:eip155:1:${OWNER_KEY.address}:default/secrets/openai_api_key`, actions: ["tinycloud.encryption/decrypt"] },
     ]);
     expect(request.reason).toBe(`Use OPENAI_API_KEY with OpenAI (api.openai.com). To transcribe a call. ${MAIN_BOT_NAME} can also send data to OpenAI with it, which may cost money or change things there.`);
+  });
+
+  test("suggests the hours Main asked for, still capped at seven days, and asks for no renewal (TC-4601)", async () => {
+    const { grants, ok } = setup();
+    await grants.ask(BOT, ID, { ...ASK, hours: 24 });
+    expect(ok.requests[0]!.suggestedLifetimeSeconds).toBe(24 * 3600);
+    expect(ok.requests[0]!.grantLifetimeSeconds).toBe(MAX_GRANT_SECONDS);
+    expect(ok.requests[0]).not.toHaveProperty("renewal");
+    expect(parseAsk({ ...ASK, hours: 168 })).toEqual({ ...ASK, hours: 168 });
+    for (const hours of [0, 169, 2.5, "24", null]) expect(parseAsk({ ...ASK, hours })).toBeUndefined();
+    expect(parseAsk(ASK)).toEqual(ASK);
   });
 
   test("names no writes to the owner for a read-only secret", async () => {
@@ -308,8 +320,8 @@ describe("verifiedGrant", () => {
     ["for another account", { address: OTHER_KEY.address, signer: OTHER_KEY }, "names another owner"],
     ["naming another owner", { ownerDid: `did:pkh:eip155:1:${OTHER_KEY.address.toLowerCase()}` }, "names another owner"],
     ["for another key", { audience: "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK" }, "for another key"],
-    ["longer than an hour", { lifetimeMs: (MAX_GRANT_SECONDS + 3600) * 1000 }, "longer than asked"],
-    ["121 seconds over an hour", { lifetimeMs: 3_721_000 }, "longer than asked"],
+    ["longer than seven days", { lifetimeMs: (MAX_GRANT_SECONDS + 3600) * 1000 }, "longer than asked"],
+    ["121 seconds over seven days", { lifetimeMs: MAX_GRANT_SECONDS * 1000 + 121_000 }, "longer than asked"],
     ["opening another owner's space", { spaceOwner: OTHER_KEY.address }, "another owner's space"],
     ["naming another owner's resource", { resourceOwner: OTHER_KEY.address }, "another owner's resource"],
   ])("refuses a grant %s", async (_, grant, message) => {

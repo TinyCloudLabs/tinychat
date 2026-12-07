@@ -64,7 +64,7 @@ test("a sibling uses the shared id and delegates exactly get and put on its dire
   await ensureSiblingHistoryGrant(tcw, KEY);
   const exact = [{ service: "tinycloud.kv", space: "applications", skipPrefix: true, path: SIBLING_DIRECTORY, actions: ["get", "put"] }];
   expect(authority).toEqual([exact]);
-  expect(delegations).toEqual([[SIGNER_DID, exact, { expiry: 604_800_000, forceWalletSign: false }]]);
+  expect(delegations).toEqual([[SIGNER_DID, exact, { expiry: 2_592_000_000, forceWalletSign: false }]]);
   expect(String(fetchSpy.mock.calls[0]?.[0])).toEndWith("/api/bots/history/status");
   expect(String(fetchSpy.mock.calls[1]?.[0])).toEndWith(`/api/bots/${KEY}/history/grant`);
   expect(fetchSpy.mock.calls[1]?.[1]?.method).toBe("POST");
@@ -89,7 +89,7 @@ test("Main's grant request remains byte for byte and its cache cannot suppress a
   const mainPermission = `[{"service":"tinycloud.kv","space":"applications","skipPrefix":true,"path":"${MAIN_DIRECTORY}","actions":["get","put"]}]`;
   expect(JSON.stringify(authority[0])).toBe(mainPermission);
   expect(JSON.stringify(delegations[0]?.[1])).toBe(mainPermission);
-  expect(delegations[0]?.[2]).toEqual({ expiry: 604_800_000 });
+  expect(delegations[0]?.[2]).toEqual({ expiry: 2_592_000_000 });
   const [url, init] = fetchSpy.mock.calls[1]!;
   expect(String(url)).toEndWith("/api/bots/history/grant");
   expect(init?.method).toBe("POST");

@@ -109,7 +109,7 @@ describe("MCP account session courier", () => {
     expect(mcpCalls).toHaveLength(0);
   });
 
-  it("rejects extra scope, write actions, a missing entry, a non-applications space and a lifetime over 30 days", async () => {
+  it("rejects extra scope, write actions, a missing entry, a non-applications space and a lifetime over 90 days", async () => {
     const { app, mcpCalls } = setup();
     const cases: Array<[string, string, string]> = [
       ["write action", grant({ [sqlUri()]: ["tinycloud.sql/read", "tinycloud.sql/write"], [kvUri()]: ["tinycloud.kv/get", "tinycloud.kv/list"] }), "mcp_grant_policy_exceeded"],
@@ -117,7 +117,7 @@ describe("MCP account session courier", () => {
       ["missing kv entry", grant({ [sqlUri()]: ["tinycloud.sql/read"] }), "mcp_grant_policy_exceeded"],
       ["kv get only", grant({ [sqlUri()]: ["tinycloud.sql/read"], [kvUri()]: ["tinycloud.kv/get"] }), "mcp_grant_policy_exceeded"],
       ["default space", grant({ [`tinycloud:pkh:eip155:1:${ADDRESS}:default/sql/${SQL_PATH}`]: ["tinycloud.sql/read"], [`tinycloud:pkh:eip155:1:${ADDRESS}:default/kv/${SQL_PATH}/`]: ["tinycloud.kv/get", "tinycloud.kv/list"] }), "wrong_delegator"],
-      ["31 days", exactGrant({}, 31 * DAY_MS), "delegation_expiry_too_long"],
+      ["91 days", exactGrant({}, 91 * DAY_MS), "delegation_expiry_too_long"],
     ];
     for (const [name, delegation, error] of cases) {
       const res = await post(app, delegation);

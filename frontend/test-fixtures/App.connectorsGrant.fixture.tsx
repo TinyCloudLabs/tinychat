@@ -1,4 +1,4 @@
-// Mounted-App proof of TinyCloud One's consolidated sign-in manifest and fallback in-place step-up for older sessions
+// Mounted-App proof of TinyCloud One's single sign-in manifest (TC-4601: no secret key, no decrypt) and fallback in-place step-up for older sessions
 // that lack Connectors coverage. Run by src/App.connectorsGrant.test.ts in its own process (mock.module is process-wide).
 import { newIdbEnv } from "@/lib/voiceNotes/web/testing/idb";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
@@ -9,7 +9,6 @@ import { BrowserRouter } from "react-router-dom";
 import { validateManifest } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { installDom } from "@/test/dom";
-import { botHistoryOwnerPermissions } from "@/bots/historyAuthorization";
 import { PlatformContext } from "@/lib/platform";
 import { __resetStorageStatusForTests } from "@/lib/storageStatus";
 
@@ -45,7 +44,6 @@ const webSdkApi = await import("@tinycloud/web-sdk");
 let lastRestoreConfig: { manifest?: unknown } | null = null;
 let restoreThroughSdk = false;
 let lastSignInConfig: { manifest: unknown; includeAccountRegistryPermissions?: unknown } | null = null;
-let decryptGrantCalls = 0;
 let delegationCalls = 0;
 const audioCacheBootArgs: Array<TinyCloudWeb | null> = [];
 let transcriberSyncEnabled: boolean | null = null;
@@ -158,10 +156,6 @@ mock.module("@/lib/sessionRestore", () => ({
   },
 }));
 mock.module("@/lib/openkeySignOut", () => ({ ...signOutApi, signOutOpenKeySession: async () => ({ status: "cancelled" }) }));
-mock.module("@/lib/connectors/encryptionGrant", () => ({
-  ...grantApi,
-  withConnectorKeyGrants: (manifest: object) => { decryptGrantCalls += 1; return { ...manifest, decryptGrant: true }; },
-}));
 mock.module("@/lib/transcriptDelegation", () => ({
   ...delegationApi,
   ensureTranscriptWriterDelegation: async () => { delegationCalls += 1; return "disabled"; },
@@ -270,7 +264,6 @@ beforeEach(() => {
   lastRestoreConfig = null;
   restoreThroughSdk = false;
   lastSignInConfig = null;
-  decryptGrantCalls = 0;
   delegationCalls = 0;
   audioCacheBootArgs.length = 0;
   transcriberSyncEnabled = null;
@@ -313,23 +306,20 @@ const expectedSignInManifest = () => {
   const base = readManifest("manifest.json");
   return {
     ...base,
-    decryptGrant: true,
     permissions: [
       ...(base.permissions ?? []),
-      ...botHistoryOwnerPermissions(ADDRESS),
       grantApi.connectorNetworkSetupPermission(ADDRESS),
     ],
   };
 };
 
-test("a fresh web sign-in asks for the consolidated manifest (Connectors exact keys, Bot History, network.create, Canvas)", async () => {
+test("a fresh web sign-in asks for the single manifest: storage, network.create and Canvas; no secret key, no Bot History key (TC-4601)", async () => {
   await mount();
   await signIn();
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
   const config = lastSignInConfig!;
   expect(config.includeAccountRegistryPermissions).toBe(false);
   expect(config.manifest).toEqual(expectedSignInManifest());
-  expect(decryptGrantCalls).toBe(1);
   // Recording's transcript delegation runs at sign-in, as before.
   expect(delegationCalls).toBeGreaterThan(0);
 });
@@ -339,7 +329,6 @@ test("a Recording flag left by the old Home site asks for nothing more at sign-i
   await mount();
   await signIn();
   expect(lastSignInConfig!.manifest).toEqual(expectedSignInManifest());
-  expect(decryptGrantCalls).toBe(1);
 });
 
 const CONNECTORS_LANES = ["BackgroundDrainer", "GmeetSessionSync", "BackendReconciler"];
@@ -396,13 +385,12 @@ test("web sign-in remembers Connectors in the shared device/account feature reco
   await signIn();
   await navigate("/chat/connectors");
   expect(lastSignInConfig!.manifest).toEqual(expectedSignInManifest());
-  expect(decryptGrantCalls).toBe(1);
   expect(prompt("connectors")).toBeNull();
   expect(mounted).toContain("ConnectorsPage");
   for (const lane of CONNECTORS_LANES) expect(mounted).toContain(lane);
 });
 
-test("opening Connectors asks once: Continue signs the consolidated manifest, swaps the session, and it then works", async () => {
+test("opening Connectors asks once: Continue signs the single sign-in manifest, swaps the session, and it then works", async () => {
   await mount("/chat/connectors");
   await signIn();
   await navigate("/chat/connectors");
@@ -625,15 +613,14 @@ test("an old full web session without a connected source leaves the feature reco
   expect(localStorage.getItem(FEATURES_KEY)).toBeNull();
 });
 
-test("the desktop app uses the consolidated sign-in manifest, and Connectors opens with no ask", async () => {
+test("the desktop app uses the same sign-in manifest, and Connectors opens with no ask", async () => {
   await mount("/chat/connectors");
   Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
   try {
     signInCovers = true;
     await signIn();
     expect(lastSignInConfig!.manifest).toEqual(expectedSignInManifest());
-    expect(decryptGrantCalls).toBe(1);
-    await navigate("/chat/connectors");
+      await navigate("/chat/connectors");
     expect(prompt("connectors")).toBeNull();
     expect(mounted).toContain("ConnectorsPage");
     expect(reauthConfig).toBeNull();

@@ -1,8 +1,12 @@
-export const BOT_GRANT_MAX_LIFETIME_MS = 7 * 86_400_000;
+/**
+ * TC-4601: Telegram read grants and bot-history grants last at most 30 days. Bot-history grants are re-minted silently from
+ * the session's authority (historyGrant.ts), so a renewed session (Renewal ON) carries them on; Telegram asks again.
+ */
+export const BOT_GRANT_MAX_LIFETIME_MS = 30 * 86_400_000;
 /** Primary TrustBot read grants (meetings, feed and chats) renew up to 90 days; Telegram and bot history stay on BOT_GRANT_MAX_LIFETIME_MS. */
 export const PRIMARY_READ_GRANT_MAX_MS = 90 * 86_400_000;
 
-/** Bounds a bot child grant to seven days and to the parent session. */
+/** Bounds a bot child grant to BOT_GRANT_MAX_LIFETIME_MS (30 days) and to the parent session's signed end. */
 export function botGrantLifetime(siwe: string, now = Date.now()): number {
   const expires = Date.parse(/^Expiration Time:\s*(\S+)/im.exec(siwe)?.[1] ?? "");
   return Math.min(BOT_GRANT_MAX_LIFETIME_MS, expires - now);

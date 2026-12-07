@@ -151,7 +151,7 @@ test("collects one owner-approved scope, stores metadata before acknowledging an
   let stopped = false;
   let revoked = false;
   let leaseChecks = 0;
-  const validUntil = now + 7 * 86_400_000;
+  const validUntil = now + 30 * 86_400_000;
   const leaseUntil = now + 90 * 86_400_000;
   const store: StandingMetadataStore = {
     read: async owner => { expect(owner).toBe(ownerDid); return { state, version: String(version) }; },
@@ -179,7 +179,7 @@ test("collects one owner-approved scope, stores metadata before acknowledging an
   });
   expect((await controller.request(ownerAccount.address, ["meetings"])).pending).toBeTruthy();
   const sent = approvalRequest!;
-  expect(sent.grantLifetimeSeconds).toBe(7 * 86_400);
+  expect(sent.grantLifetimeSeconds).toBe(30 * 86_400);
   expect(sent.renewal?.leaseLifetimeSeconds).toBe(90 * 86_400);
   const sign = async (prepared: { siwe: string }) => {
     const signature = await ownerAccount.signMessage({ message: prepared.siwe });

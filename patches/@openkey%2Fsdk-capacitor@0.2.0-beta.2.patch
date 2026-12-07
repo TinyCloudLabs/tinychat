@@ -1,11 +1,8 @@
-diff --git a/node_modules/@openkey/sdk-capacitor/.bun-tag-d6d9a3448bc7215e b/.bun-tag-d6d9a3448bc7215e
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 8189c9f53ed87389fa568005b4f64e742d0218da..c7ea2a477a7b7a4e2f5333f302b4e8c10d241fbd 100644
+index a3472068809137e89a4cb07b57ab56e40b64a2df..f7c0386d4513c17ca589284234c3e4602977adbb 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -2617,8 +2617,8 @@ var OpenKeyNative = class {
+@@ -9576,12 +9576,12 @@ var OpenKeyNative = class {
          await write();
        });
      }, () => !this.coordinator.signedOut, () => this.coordinator.epoch);
@@ -13,25 +10,31 @@ index 8189c9f53ed87389fa568005b4f64e742d0218da..c7ea2a477a7b7a4e2f5333f302b4e8c1
 -    if (redirect.protocol !== "https:" && !redirect.hostname) {
 +    const redirect = redirectTarget(options.redirectUri);
 +    if (redirect.protocol !== "https:" && !redirect.host) {
-       throw new o("SERVER", "Private-use redirect URI must have a host");
+       throw new c("SERVER", "Private-use redirect URI must have a host");
+     }
+-    const stepUpRedirect = new URL(this.stepUpRedirectUri);
+-    if (stepUpRedirect.protocol !== "https:" && !stepUpRedirect.hostname) {
++    const stepUpRedirect = redirectTarget(this.stepUpRedirectUri);
++    if (stepUpRedirect.protocol !== "https:" && !stepUpRedirect.host) {
+       throw new c("SERVER", "Private-use step-up redirect URI must have a host");
      }
      void this.retryPendingRevoke().catch(() => {
-@@ -3041,11 +3041,11 @@ var OpenKeyNative = class {
+@@ -10303,11 +10303,11 @@ var OpenKeyNative = class {
      }
      let returned;
      try {
 -      returned = new URL(callback);
 +      returned = redirectTarget(callback);
      } catch {
-       throw new o("SERVER", "Callback URL is not parseable");
+       throw new c("SERVER", "Callback URL is not parseable");
      }
--    const expected = new URL(this.options.redirectUri);
-+    const expected = redirectTarget(this.options.redirectUri);
+-    const expected = new URL(redirectUri);
++    const expected = redirectTarget(redirectUri);
      if (returned.protocol !== expected.protocol || returned.host !== expected.host || returned.pathname !== expected.pathname) {
-       throw new o("STATE_MISMATCH", "Callback destination does not match redirect URI");
+       throw new c("STATE_MISMATCH", "Callback destination does not match redirect URI");
      }
-@@ -3438,3 +3438,17 @@ var OpenKeyNative = class {
- @noble/curves/esm/ed25519.js:
+@@ -10592,3 +10592,17 @@ var OpenKeyNative = class {
+ @noble/curves/esm/p256.js:
    (*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) *)
  */
 +
@@ -49,10 +52,10 @@ index 8189c9f53ed87389fa568005b4f64e742d0218da..c7ea2a477a7b7a4e2f5333f302b4e8c1
 +  return pathStart === -1 ? { protocol: url.protocol, host: url.pathname.slice(2), pathname: "" } : { protocol: url.protocol, host: url.pathname.slice(2, pathStart), pathname: url.pathname.slice(pathStart) };
 +}
 diff --git a/dist/index.js b/dist/index.js
-index 2d21294eaf891c62cd062167d913d255b1520122..b131429dd2311e180861c2871f8836e871bb78a3 100644
+index a03c52950f2d4919b90478f5ce6b60071edadf5f..fd4f2853451e0f15aad4fdf9fa2e0adcd1b513ea 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -2576,8 +2576,8 @@ var OpenKeyNative = class {
+@@ -9541,12 +9541,12 @@ var OpenKeyNative = class {
          await write();
        });
      }, () => !this.coordinator.signedOut, () => this.coordinator.epoch);
@@ -60,25 +63,31 @@ index 2d21294eaf891c62cd062167d913d255b1520122..b131429dd2311e180861c2871f8836e8
 -    if (redirect.protocol !== "https:" && !redirect.hostname) {
 +    const redirect = redirectTarget(options.redirectUri);
 +    if (redirect.protocol !== "https:" && !redirect.host) {
-       throw new o("SERVER", "Private-use redirect URI must have a host");
+       throw new c("SERVER", "Private-use redirect URI must have a host");
+     }
+-    const stepUpRedirect = new URL(this.stepUpRedirectUri);
+-    if (stepUpRedirect.protocol !== "https:" && !stepUpRedirect.hostname) {
++    const stepUpRedirect = redirectTarget(this.stepUpRedirectUri);
++    if (stepUpRedirect.protocol !== "https:" && !stepUpRedirect.host) {
+       throw new c("SERVER", "Private-use step-up redirect URI must have a host");
      }
      void this.retryPendingRevoke().catch(() => {
-@@ -3000,11 +3000,11 @@ var OpenKeyNative = class {
+@@ -10268,11 +10268,11 @@ var OpenKeyNative = class {
      }
      let returned;
      try {
 -      returned = new URL(callback);
 +      returned = redirectTarget(callback);
      } catch {
-       throw new o("SERVER", "Callback URL is not parseable");
+       throw new c("SERVER", "Callback URL is not parseable");
      }
--    const expected = new URL(this.options.redirectUri);
-+    const expected = redirectTarget(this.options.redirectUri);
+-    const expected = new URL(redirectUri);
++    const expected = redirectTarget(redirectUri);
      if (returned.protocol !== expected.protocol || returned.host !== expected.host || returned.pathname !== expected.pathname) {
-       throw new o("STATE_MISMATCH", "Callback destination does not match redirect URI");
+       throw new c("STATE_MISMATCH", "Callback destination does not match redirect URI");
      }
-@@ -3405,3 +3405,17 @@ export {
- @noble/curves/esm/ed25519.js:
+@@ -10565,3 +10565,17 @@ export {
+ @noble/curves/esm/p256.js:
    (*! noble-curves - MIT License (c) 2022 Paul Miller (paulmillr.com) *)
  */
 +

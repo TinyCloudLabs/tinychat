@@ -75,7 +75,7 @@
         "@noble/curves": "1.9.7",
         "@noble/hashes": "1.8.0",
         "@openkey/sdk": "0.13.0-beta.5",
-        "@openkey/sdk-capacitor": "0.2.0-beta.0",
+        "@openkey/sdk-capacitor": "0.2.0-beta.2",
         "@peculiar/x509": "^2.0.0",
         "@radix-ui/react-alert-dialog": "^1.1.4",
         "@radix-ui/react-dialog": "^1.1.4",
@@ -138,7 +138,7 @@
         "@capacitor/haptics": "^8.0.2",
         "@capacitor/ios": "^8.5.2",
         "@capacitor/preferences": "^8.0.1",
-        "@openkey/sdk-capacitor": "0.2.0-beta.0",
+        "@openkey/sdk-capacitor": "0.2.0-beta.2",
       },
       "devDependencies": {
         "@capacitor/cli": "^8.5.2",
@@ -195,7 +195,7 @@
     },
   },
   "patchedDependencies": {
-    "@openkey/sdk-capacitor@0.2.0-beta.0": "patches/@openkey%2Fsdk-capacitor@0.2.0-beta.0.patch",
+    "@openkey/sdk-capacitor@0.2.0-beta.2": "patches/@openkey%2Fsdk-capacitor@0.2.0-beta.2.patch",
   },
   "overrides": {
     "@tinycloud/node-sdk": "3.20.0",
@@ -617,7 +617,7 @@
 
     "@openkey/sdk": ["@openkey/sdk@0.13.0-beta.5", "", { "dependencies": { "@openkey/core": "^0.13.0-beta.5" } }, "sha512-wzxF2MHCcyzkRX8M6jt1NMLnIxEcsvNusAVnIL+CmSE7M2e4GnzjJd6tEOHddL97qwCARwprFBMSuE+5spaZTw=="],
 
-    "@openkey/sdk-capacitor": ["@openkey/sdk-capacitor@0.2.0-beta.0", "", { "peerDependencies": { "@capacitor/core": "^8.0.0", "@tinycloud/web-sdk": "^2.11.0 || ^3.1.0" } }, "sha512-aUxEi4y5lYk0KNovn0fYZb+p8rJkCstiRLH0ZqEaWDP8yXjJuar3/x4hVHlWMdXpPTHhd/zbOq2kc95X4K1mtw=="],
+    "@openkey/sdk-capacitor": ["@openkey/sdk-capacitor@0.2.0-beta.2", "", { "peerDependencies": { "@capacitor/core": "^8.0.0", "@tinycloud/web-sdk": "^2.11.0 || ^3.1.0" } }, "sha512-heccr2flAVH2AJKUV7mHkvS5NNPpQMayDVm55zBS0K/zsRZsIQoqgvpmrC8u5Gz5rS0vqNAfavxZO6oQa0fLew=="],
 
     "@peculiar/asn1-cms": ["@peculiar/asn1-cms@2.7.0", "", { "dependencies": { "@peculiar/asn1-schema": "^2.7.0", "@peculiar/asn1-x509": "^2.7.0", "@peculiar/asn1-x509-attr": "^2.7.0", "asn1js": "^3.0.6", "tslib": "^2.8.1" } }, "sha512-hew63shtzzvBcSHbhm+cyAmKe6AIfinT9hzEqSPjDC6opTTMKmTkQ0gHuN2KsWlvqiKw1S/fS94fhag/FJkioQ=="],
 

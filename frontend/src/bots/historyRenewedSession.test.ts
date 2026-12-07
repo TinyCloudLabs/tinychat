@@ -44,8 +44,8 @@ test("the descriptor of a renewed session past its signed end lasts until the re
   expect(envelope.descriptor.exp).toBe(Math.floor(end / 1000));
   expect(envelope.signerDid).toBe(sessionDid);
 
-  const weekLater = await signBotHistoryKeyDescriptor(tcw, descriptor, session(now), now, renewedUntil(now + 30 * DAY));
-  expect(weekLater.descriptor.exp).toBe(Math.floor((now + 7 * DAY) / 1000));
+  const capped = await signBotHistoryKeyDescriptor(tcw, descriptor, session(now), now, renewedUntil(now + 60 * DAY));
+  expect(capped.descriptor.exp).toBe(Math.floor((now + 30 * DAY) / 1000));
 });
 
 test("an expired session without a renewed end for its own key signs no descriptor", async () => {
@@ -88,7 +88,7 @@ test("an expired session with a plain bearer mints no history grant", async () =
   expect(expiries).toEqual([]);
 });
 
-function approvalClient(now: number) {
+function approvalClient(now: number, expiryMs?: number) {
   const asked: number[] = [];
   const tcw = {
     session: () => session(now),
@@ -99,12 +99,20 @@ function approvalClient(now: number) {
     },
   } as unknown as TinyCloudWeb;
   const connect = (async () => ({ address, openkey: {} })) as unknown as typeof connectWallet;
-  return { request: ownerPermissionRequester(tcw, session(now), connect), asked };
+  return { request: ownerPermissionRequester(tcw, session(now), connect, expiryMs), asked };
 }
 
-test("the owner's approval for a renewed session is bounded by the renewed end", async () => {
+test("the owner's approval lasts one hour by default (TC-4601 split-secrets policy)", async () => {
   const now = Date.now();
   const { request, asked } = approvalClient(now);
+  new SessionStore("xyz.tinycloud.tinychat:session").setSession(renewedUntil(now + 2 * DAY), 3600, address);
+  expect(await request([])).toBe(true);
+  expect(asked).toEqual([60 * 60_000]);
+});
+
+test("a longer approval the caller asks for is bounded by the renewed end", async () => {
+  const now = Date.now();
+  const { request, asked } = approvalClient(now, 30 * DAY);
   new SessionStore("xyz.tinycloud.tinychat:session").setSession(renewedUntil(now + 2 * DAY), 3600, address);
   expect(await request([])).toBe(true);
   expect(asked[0]).toBeGreaterThan(2 * DAY - 60_000);

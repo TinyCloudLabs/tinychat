@@ -128,9 +128,14 @@ describe("signed transcript grant verifier", () => {
     }) }), "insufficient_delegation");
   });
 
-  it("enforces expiry, SIWE lifetime, 30-day ceiling and nbf", async () => {
+  it("enforces expiry, SIWE lifetime, 90-day ceiling and nbf", async () => {
     const now = Date.now();
     await expectCode(await makeSignedTranscriptGrant({ now, expiresAt: Math.floor((now - 1000) / 1000) }), "expired");
+    // TC-4601: a transcript-writer grant reaches 90 days inside a longer session, and no further.
+    const longSession = new Date(now + 120 * 86_400_000).toISOString();
+    const ninetyDays = await verify(await makeSignedTranscriptGrant({ now, expirationTime: longSession, expiresAt: Math.floor((now + 89 * 86_400_000) / 1000) }), undefined, now);
+    expect(ninetyDays.ok).toBe(true);
+    await expectCode(await makeSignedTranscriptGrant({ now, expirationTime: longSession, expiresAt: Math.floor((now + 90 * 86_400_000 + 360_000) / 1000) }), "expiry_too_long");
     await expectCode(await makeSignedTranscriptGrant({ now, expiresAt: Math.floor((now + 30 * 86_400_000 + 360_000) / 1000) }), "expiry_too_long");
     await expectCode(await makeSignedTranscriptGrant({ now, expirationTime: new Date(now + 2 * 86_400_000).toISOString() }), "expiry_too_long");
     await expectCode(await makeSignedTranscriptGrant({ now, expirationTime: null }), "session_expired");
