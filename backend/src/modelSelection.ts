@@ -1,7 +1,4 @@
-import {
-  OFFERED_CHAT_MODELS,
-  type OfferedModelId,
-} from "@tinyboilerplate/core";
+import type { OfferedModelId } from "@tinyboilerplate/core";
 
 export type ProviderHealth = "healthy" | "unhealthy" | "unknown";
 export type ModelSelectionResult =
@@ -11,6 +8,17 @@ export type ModelSelectionResult =
 export const MODEL_HEALTH_TIMEOUT_MS = 2_000;
 const PERIOD_FRESHNESS_MS = 20 * 60 * 1_000;
 const HEALTHY_UPTIME = 0.99;
+
+/**
+ * The order a new conversation walks: the first model RedPill reports healthy, else the first unknown.
+ * Kept apart from the picker order (OFFERED_CHAT_MODELS), which it does not change. Every offered id appears once.
+ */
+export const NEW_CHAT_LADDER: readonly OfferedModelId[] = [
+  "z-ai/glm-5.3",
+  "moonshotai/kimi-k3",
+  "z-ai/glm-5.2",
+  "qwen/qwen3.6-35b-a3b",
+];
 
 function timestamp(value: unknown): number | null {
   if (typeof value !== "string" || value.length === 0) return null;
@@ -144,7 +152,7 @@ export async function selectChatModel(
 ): Promise<ModelSelectionResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
-  const candidates = OFFERED_CHAT_MODELS.map(({ id }) => id);
+  const candidates = NEW_CHAT_LADDER;
   const states = await Promise.all(
     candidates.map((model) => fetchCandidateHealth(model, fetchImpl, now)),
   );
