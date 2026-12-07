@@ -1,8 +1,0 @@
-{
-  "versions": {
-    "@tinychat/backend": "0.16.9"
-  },
-  "changesets": [
-    ".changeset/pre/tc-4630-first-byte-retry.md"
-  ]
-}
