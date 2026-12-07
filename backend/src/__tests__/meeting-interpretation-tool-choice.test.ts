@@ -1,4 +1,4 @@
-// TC-4630: qwen's interpretation request sends tool_choice "auto"; every other model keeps the named function.
+// TC-4630: the interpretation request of qwen, kimi-k3 and glm-5.2 sends tool_choice "auto"; every other model keeps the named function.
 import { expect, test } from "bun:test";
 import { orchestrateToolCalling, type AgentChatConfig } from "../routes/agent-chat.js";
 import { mockMcpFromFetch } from "./mcp-test-helpers.js";
@@ -43,7 +43,7 @@ test("qwen that answers in prose gets one correction round, then the plan is use
 });
 
 test("other models keep the forced function", async () => {
-  for (const model of ["z-ai/glm-5.2", "z-ai/glm-5.3", "moonshotai/kimi-k3", "test-model"]) {
+  for (const model of ["z-ai/glm-5.3", "test-model"]) {
     const result = await run(model, [planCall({ kind: "general" })]);
     expect(result.interpretations[0].tool_choice).toEqual({ type: "function", function: { name: "prepare_meeting_turn" } });
   }
