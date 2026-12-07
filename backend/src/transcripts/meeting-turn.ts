@@ -319,6 +319,8 @@ export async function runMeetingTurn(params: MeetingTurnParams): Promise<Orchest
         endInterpretation();
         abortCheck(params.signal);
         const code = error === interpretationTimeout ? "interpretation_timeout" : params.streamErrorCode(error) ?? "agent_failed";
+        // The allowance ran out inside the call: no reply text, the coded stream error the classic path sends, so the client shows its credit-limit message.
+        if (code === "budget_exhausted") { trace.terminal = "budget_exhausted"; return { ...total, errorCode: "budget_exhausted" }; }
         const text = code === "interpretation_timeout" ? "Understanding this request took too long. Please try again."
           : code === "upstream_failed" ? "The model service could not complete this request. Please try again later."
           : code === "upstream_incomplete" ? "The model service returned an incomplete reply. Please try again."
