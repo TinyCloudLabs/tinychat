@@ -342,6 +342,8 @@ services:
                   if upstream_status >= 100 && upstream_status <= 599 { out.upstream_status = upstream_status }
                   interpretation_ms = int(j.interpretation_ms) ?? -1
                   if interpretation_ms >= 0 && interpretation_ms <= 600000 { out.interpretation_ms = interpretation_ms }
+                  model_id = string(j.model) ?? ""
+                  if length(model_id) <= 64 && match(model_id, r'^[a-z0-9][a-z0-9._/:-]{0,63}$$') { out.model = model_id }
                   credits = string(j.credits) ?? ""
                   if includes(["0", "1-9", "10-99", "100-999", "1000+"], credits) { out.credits = credits }
                   account_hash = string(j.account_hash) ?? ""
