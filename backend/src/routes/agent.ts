@@ -283,7 +283,8 @@ function cidBackedGrants(serialized: string): Array<{ owner: string; space: stri
 
 /**
  * The exact grant the MCP accepts (js-sdk packages/mcp native-auth): SQL read on the connectors db and KV get/list on its
- * prefix, both in the owner's `applications` space, delegated to the MCP service DID, at most 30 days. The MCP re-verifies
+ * prefix, both in the owner's `applications` space, delegated to the MCP service DID, at most SESSION_EXPIRATION_MS (90 days
+ * since TC-4601; the MCP's own native-auth ceiling must allow the same). The MCP re-verifies
  * the signature and the node enforces it on use; this courier gate stops a wrong audience, owner, space or scope before
  * anything is forwarded.
  */

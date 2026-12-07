@@ -47,8 +47,8 @@ test("a grant with decrypt on a whole encryption network is asked without the re
 });
 
 test("the signed window does not depend on whether the lease is asked", async () => {
-  expect((await requestFor(manifests.wholeNetworkAndKeys)).renewal.config.sessionExpirationMs).toBe(7 * DAY_MS);
-  expect((await requestFor(manifests.exactKeysOnly)).renewal.config.sessionExpirationMs).toBe(7 * DAY_MS);
+  expect((await requestFor(manifests.wholeNetworkAndKeys)).renewal.config.sessionExpirationMs).toBe(30 * DAY_MS);
+  expect((await requestFor(manifests.exactKeysOnly)).renewal.config.sessionExpirationMs).toBe(30 * DAY_MS);
   expect((await requestFor(manifests.base)).renewal.config.sessionExpirationMs).toBe(webSignInGrantWindow(manifests.base));
 });
 

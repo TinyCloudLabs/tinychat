@@ -176,6 +176,8 @@ describe("signed transcript-writer delegation acceptance", () => {
       { code: "insufficient_delegation", grant: await makeSignedTranscriptGrant({ now, att: { ...att(base.spaceId), [sql]: { "tinycloud.sql/read": [] } } }) },
       { code: "expired", grant: await makeSignedTranscriptGrant({ now, expiresAt: Math.floor((now + 30_000) / 1000) }) },
       { code: "expiry_too_long", grant: await makeSignedTranscriptGrant({ now, expiresAt: Math.floor((now + 31 * 86_400_000) / 1000) }) },
+      // TC-4601: past the 90-day ceiling even inside a longer session.
+      { code: "expiry_too_long", grant: await makeSignedTranscriptGrant({ now, expirationTime: new Date(now + 120 * 86_400_000).toISOString(), expiresAt: Math.floor((now + 91 * 86_400_000) / 1000) }) },
       { code: "not_yet_valid", grant: await makeSignedTranscriptGrant({ now, nbf: Math.floor((now + HOUR) / 1000) }) },
     ];
     for (const testCase of cases) {

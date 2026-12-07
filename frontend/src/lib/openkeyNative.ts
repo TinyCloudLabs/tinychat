@@ -12,19 +12,32 @@
 //
 // `@openkey/sdk-capacitor` is pinned to an exact published beta in
 // frontend/package.json and mobile/package.json.
+//
+// TC-4601: the grant lasts up to 90 days (OpenKey's native client ceiling)
+// with standing renewal on. When the
+// owner keeps renewal on, OpenKey returns a leased grant (`renewalMode:
+// 'leased'`): a short signed window the node renews under the owner-signed
+// lease. The app admits that lease with the node at sign-in, exactly as the web
+// sign-in does (renewalReceipt.ts), and later restores through it and reissues
+// its backend bearer at /api/auth/verify-renewal. A grant without a lease keeps
+// OpenKey's refresh-token renewal.
 
 import { appPlatform, sdkUiPlatform, type AppPlatform } from "./platform";
 import type { EIP1193Provider, TinyCloudWebConfig } from "@tinyboilerplate/client";
 import type { Manifest, SpaceHostResult } from "@tinycloud/sdk-core";
 import type {
   NativeDelegationPermission,
+  NativeRenewalAsk,
   NativeSession,
   OpenKeyNative,
 } from "@openkey/sdk-capacitor";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { authErrorMessage, UserFacingError } from "./authErrors";
 import { ACCOUNT_SETUP_MESSAGE, checkAccountSetup, isAccountSetupRequired } from "./accountSetup";
-import { nativeMinimumRenewAt, terminalRenewalError, nativeCode, nativeGrantExpiryMs } from "./openkeyNativeRenewal";
+import {
+  nativeMinimumRenewAt, terminalRenewalError, nativeCode, nativeGrantExpiryMs, nativeSessionLeased, rememberLeasedEnd,
+  type LeasedRenewal,
+} from "./openkeyNativeRenewal";
 import { withAbortTimeout } from "./abortTimeout";
 import { durableKeyReady, writeDurableKey } from "./durableKeys";
 import { manifestCarriesBundle, sameTinyCloudNode } from "@tinyboilerplate/core";
@@ -33,6 +46,33 @@ import {
   type TinyCloudReplicaStorePlugin,
 } from "./replication/nativeReplicaStore";
 import APP_MANIFEST from "../../../manifest.json";
+
+// ── Grant lifetime (TC-4601) ─────────────────────────────────────────
+
+/**
+ * The native grant's lifetime: 90 days. OpenKey sets it from the TinyCloud One
+ * native client's ceiling (`grantLifetimeSeconds`, openkey native-delegation
+ * policy.ts; raised to 90 days in OpenKey W4); the request cannot ask for it.
+ * The PAR's `ttl_seconds` is something else, each signed delegation window,
+ * capped by the client's max delegation TTL, so it is left to OpenKey's default.
+ */
+export const NATIVE_GRANT_LIFETIME_SECONDS = 90 * 24 * 60 * 60;
+
+/**
+ * Standing renewal (Renewal ON) for the native grant, renewing for the grant's
+ * 90 days. The lease ends within the backend's RENEWAL_LEASE_MAX_SECONDS
+ * (backend/src/renewal-limits.ts), which /api/auth/verify-renewal enforces.
+ */
+export const NATIVE_RENEWAL_ASK = {
+  version: 1,
+  purpose: "standing",
+  leaseLifetimeSeconds: NATIVE_GRANT_LIFETIME_SECONDS,
+} as const satisfies NativeRenewalAsk;
+
+/** A terminal native error, in the SDK's shape, for a leased grant whose renewal is gone. */
+function leaseEnded(message: string): Error {
+  return Object.assign(new Error(message), { code: "CONSENT_REQUIRED" });
+}
 
 // ── Gate ──────────────────────────────────────────────────────────────
 
@@ -406,7 +446,7 @@ export interface NativeSignInDeps {
   ) => Promise<SpaceHostResult>;
   restoreSession: (
     address: string,
-    config: TinyCloudWebConfig & { provider?: EIP1193Provider },
+    config: TinyCloudWebConfig & { provider?: EIP1193Provider; renewalLeaseAuthorization?: string },
   ) => Promise<{ tcw: unknown; status: string; error?: Error }>;
   verifySession: (
     backendUrl: string,
@@ -420,6 +460,30 @@ export interface NativeSignInDeps {
   /** Makes the first request for a new sign-in and throws if the SDK refuses the owner. Production: `checkAccountSetup`. */
   checkAccount?: (tcw: TinyCloudWeb) => Promise<void>;
   replicaPlugin?: () => TinyCloudReplicaStorePlugin | null;
+  /**
+   * TC-4601: has the node admit the renewal lease OpenKey returned with a leased grant and keeps it as the grant's
+   * receipt; resolves whether renewal is on. Production: `admitSignInRenewal` (renewalReceipt.ts). Absent: no lease
+   * is admitted and the grant lasts until its signed end.
+   */
+  admitLease?: (input: {
+    tcw: TinyCloudWeb;
+    address: string;
+    renewal: unknown;
+    arrivedAt: number | undefined;
+    storage: ReturnType<OpenKeyNative["sessionStorageAdapter"]>;
+  }) => Promise<boolean>;
+  /**
+   * TC-4601: the lease this device's node admitted for `address`'s stored grant, checked against that exact record;
+   * null when there is none. Production: `loadRenewalReceipt` + `verifiedRenewalLease`.
+   */
+  admittedLease?: (address: string, storage: ReturnType<OpenKeyNative["sessionStorageAdapter"]>) => Promise<string | null>;
+  /** TC-4601: drop the saved receipt for `address` (its lease no longer renews). */
+  forgetLease?: (address: string) => void;
+  /**
+   * TC-4601: exchange a lease-restored session for a backend bearer at /api/auth/verify-renewal. Throws with the HTTP
+   * `status` on a refusal. Production: `renewalVerifyProof` + `verifyRenewedSession` (@tinyboilerplate/client).
+   */
+  verifyRenewed?: (backendUrl: string, tcw: TinyCloudWeb, address: string, leaseAuthorization: string) => Promise<LeasedRenewal>;
 }
 
 export interface NativeActivationMarker {
@@ -554,6 +618,22 @@ async function defaultDeps(): Promise<NativeSignInDeps> {
     restoreSession: client.restoreTinyCloudWebSession,
     checkAccount: checkAccountSetup,
     verifySession: (backendUrl, siwe, signature) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, (signal) => client.verifySession(backendUrl, siwe, signature, { signal })),
+    admitLease: async (input) => (await import("./renewalReceipt")).admitSignInRenewal(input),
+    admittedLease: async (address, storage) => {
+      const record = await storage.load(address);
+      if (!record) return null;
+      return (await import("./renewalReceipt")).verifiedRenewalLease(client.loadRenewalReceipt(address), record);
+    },
+    forgetLease: (address) => client.saveRenewalReceipt(address, null),
+    verifyRenewed: (backendUrl, tcw, address, leaseAuthorization) => withAbortTimeout(NATIVE_FETCH_TIMEOUT_MS, async (signal) => {
+      const nonce = await client.requestNonce(backendUrl, address, { signal });
+      const proof = await client.renewalVerifyProof({ tcw, backendOrigin: new URL(backendUrl).origin, address, nonce });
+      const verified = await client.verifyRenewedSession(backendUrl, { ...proof, address, nonce, leaseAuthorization }, { signal });
+      return {
+        verified: { token: verified.token, expiresIn: verified.expiresIn, address: verified.address },
+        effectiveEndMs: verified.renewal.effectiveEnd * 1000,
+      };
+    }),
   };
 }
 
@@ -592,6 +672,7 @@ export async function signInNative(
 
     const session = await openkey.signIn({
       capabilities: nativePermissions(manifest),
+      renewal: NATIVE_RENEWAL_ASK,
       siweNonce,
       ...hints,
     });
@@ -665,6 +746,10 @@ export async function restoreNativeAtBoot(
     let renewed = false;
     const grantExpiresAt = nativeGrantExpiryMs(session);
     if (!Number.isFinite(grantExpiresAt)) return { kind: "failed" };
+    if (Date.now() >= grantExpiresAt && nativeSessionLeased(session)) {
+      // TC-4601: a leased grant is past its signed window; the node's renewal under the admitted lease carries it.
+      return await restoreLeasedAtBoot(openkey, session, config, d);
+    }
     if (Date.now() >= grantExpiresAt) {
       // An expired delegation cannot authorize an SDK restore or a cached first paint.
       let siweNonce: string | undefined;
@@ -702,6 +787,50 @@ export async function restoreNativeAtBoot(
   }
 }
 
+/**
+ * TC-4601: restore a leased native grant past its signed window through its admitted lease, then reissue the backend
+ * bearer from the node's renewal record (/api/auth/verify-renewal). No admitted lease, or a node or backend that no
+ * longer renews it, ends the session (terminal); an outage leaves it for a later launch.
+ */
+async function restoreLeasedAtBoot(
+  openkey: OpenKeyNative,
+  session: NativeSession,
+  config: NativeSignInConfig,
+  d: NativeSignInDeps,
+): Promise<NativeBootOutcome> {
+  const address = session.delegation.address;
+  const storage = openkey.sessionStorageAdapter();
+  const lease = address && d.admittedLease ? await d.admittedLease(address, storage) : null;
+  if (!address || !lease || !d.verifyRenewed) throw leaseEnded("This device holds no admitted renewal for its OpenKey grant.");
+  let installed: Awaited<ReturnType<typeof installNativeSession>>;
+  try {
+    installed = await installNativeSession(openkey, session, config, d, undefined, true, true, undefined, lease);
+  } catch (error) {
+    if (terminalRenewalError(error)) d.forgetLease?.(address);
+    throw error;
+  }
+  try {
+    const renewed = await d.verifyRenewed(config.backendUrl, installed.tcw, address, lease);
+    if (renewed.verified.address.toLowerCase() !== installed.address.toLowerCase()) {
+      throw new Error("Backend verified a different OpenKey account");
+    }
+    rememberLeasedEnd(session.delegation.delegationCid, renewed.effectiveEndMs, Date.now(), Date.now() + renewed.verified.expiresIn * 1000);
+    return { kind: "restored", ...installed, session, openkey, verified: renewed.verified };
+  } catch (error) {
+    installed.tcw.cleanup();
+    logNativeOpenKeyError("backend renewal verification", error);
+    const status = (error as { status?: unknown } | null)?.status;
+    if (status === 401) {
+      d.forgetLease?.(address);
+      throw leaseEnded("The backend no longer accepts this OpenKey grant's renewal.");
+    }
+    if (status === 429 || (typeof status === "number" && status >= 500 && status <= 599)) {
+      return { kind: "unavailable" };
+    }
+    return { kind: isNetworkRestoreError(error) ? "unavailable" : "failed" };
+  }
+}
+
 export function isNetworkRestoreError(error: unknown): boolean {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
   const code = nativeCode(error);
@@ -721,6 +850,15 @@ async function handoffNativeSession(
   d: NativeSignInDeps,
 ): Promise<NativeSignInResult> {
   const installed = await installNativeSession(openkey, session, config, d);
+  // TC-4601: right after the grant is saved and restored, have the node admit OpenKey's lease (Renewal ON). Without it
+  // the leased grant lasts until its signed window ends.
+  if (nativeSessionLeased(session) && session.renewal && d.admitLease) {
+    const admitted = await d.admitLease({
+      tcw: installed.tcw, address: installed.address, renewal: session.renewal,
+      arrivedAt: session.renewalArrivedAt, storage: openkey.sessionStorageAdapter(),
+    }).catch(() => false);
+    if (!admitted) console.warn("[OpenKey native] renewal lease not admitted; the grant lasts until its signed end");
+  }
   // The SDK refuses an owner with no TinyCloud account on the first request to the node, not at restore (accountSetup.ts).
   try {
     await d.checkAccount?.(installed.tcw);
@@ -730,6 +868,29 @@ async function handoffNativeSession(
   }
   const verified = await d.verifySession(config.backendUrl, session.delegation.siwe!, session.delegation.signature!);
   return { ...installed, verified, delegationExpiresAt: delegationExpiryIso(session.delegation.expiresAt), session, openkey };
+}
+
+const TERMINAL_RENEWAL_RESTORE_NAMES = new Set([
+  "RenewalAuthorityInactiveError",
+  "RenewalLeaseExpiredError",
+  "RenewalRenewerChangedError",
+]);
+
+const TERMINAL_RENEWAL_RESTORE_CODES = new Set([
+  "RENEWAL_AUTHORITY_INACTIVE",
+  "RENEWAL_LEASE_EXPIRED",
+  "RENEWAL_RENEWER_CHANGED",
+]);
+
+function isTerminalRenewalRestore(restored: { status: string; error?: unknown }): boolean {
+  if (restored.status === "restored") return false;
+  // Keep storage-unavailable retryable so a locked keychain never wipes the admitted lease.
+  if (restored.status !== "restore-failed") return restored.status !== "storage-unavailable";
+  const err = restored.error as { name?: unknown; code?: unknown } | null | undefined;
+  return (
+    (typeof err?.name === "string" && TERMINAL_RENEWAL_RESTORE_NAMES.has(err.name))
+    || (typeof err?.code === "string" && TERMINAL_RENEWAL_RESTORE_CODES.has(err.code))
+  );
 }
 
 /** Reuse the same SDK instance and E1 handoff for every live renewal. */
@@ -745,6 +906,36 @@ export function nativeRenewalServices(
     install: async (session: NativeSession, tcw: TinyCloudWeb, isCurrent?: () => boolean) => {
       await installNativeSession(openkey, session, config, await services(), tcw, false, false, isCurrent);
     },
+    /**
+     * TC-4601: renew a leased grant without OpenKey: restore the live session through its admitted lease (the node
+     * says how far it now renews) and reissue the backend bearer from that renewal.
+     */
+    renewLeased: async (session: NativeSession, tcw: TinyCloudWeb, isCurrent: () => boolean): Promise<LeasedRenewal> => {
+      const d = await services();
+      const address = session.delegation.address;
+      const storage = openkey.sessionStorageAdapter();
+      const lease = address && d.admittedLease ? await d.admittedLease(address, storage) : null;
+      if (!address || !lease || !d.verifyRenewed) throw leaseEnded("This device holds no admitted renewal for its OpenKey grant.");
+      if (!isCurrent()) throw new NativeHandoffRetryError("TinyCloud renewal restore was cancelled");
+      const restored = await tcw.restoreSessionWithRenewal(lease, address);
+      if (restored.status !== "restored") {
+        if (isTerminalRenewalRestore(restored)) {
+          d.forgetLease?.(address);
+          throw leaseEnded("The node no longer renews this OpenKey grant.");
+        }
+        throw new NativeHandoffRetryError(restored.error?.message ?? "TinyCloud renewal restore failed");
+      }
+      if (!isCurrent()) throw new NativeHandoffRetryError("TinyCloud renewal restore was cancelled");
+      try {
+        return await d.verifyRenewed(config.backendUrl, tcw, address, lease);
+      } catch (error) {
+        if ((error as { status?: unknown } | null)?.status === 401) {
+          d.forgetLease?.(address);
+          throw leaseEnded("The backend no longer accepts this OpenKey grant's renewal.");
+        }
+        throw error;
+      }
+    },
   };
 }
 
@@ -758,6 +949,8 @@ export async function installNativeSession(
   alreadyStored = false,
   restoringExisting = false,
   isCurrent: () => boolean = () => true,
+  /** TC-4601: restore a leased grant past its signed window through this admitted lease. */
+  renewalLeaseAuthorization?: string,
 ): Promise<{ address: string; tcw: TinyCloudWeb; activate?: NativeActivation }> {
   if (!isCurrent()) throw new NativeHandoffRetryError("TinyCloud session install was cancelled");
   const { delegation, sessionKey } = session;
@@ -827,11 +1020,34 @@ export async function installNativeSession(
   }
   // The first SDK restore consumes the exact record inspected above. Any
   // later live restore reads the secure store again, including after renewal.
+  // Expose loadWithStatus and loadRenewalCandidate (via both `has` and `get`
+  // traps) so TinyCloudWeb.loadPersistedSession detects them and runs
+  // TinyCloudNode.restoreSessionWithRenewal for leased sessions before and past expiry.
   let initialRecord: typeof record | null = record;
+  const loadRaw = async (requested: string) =>
+    initialRecord && requested.toLowerCase() === address.toLowerCase() ? initialRecord : storage.load(requested);
+  const loadWithStatus = async (requested: string) => {
+    const data = await loadRaw(requested);
+    if (!data) return { status: "missing" as const, data: null };
+    const expiresMs = Date.parse(data.expiresAt);
+    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) return { status: "expired" as const, data: null };
+    return { status: "loaded" as const, data };
+  };
+  const loadRenewalCandidate = async (requested: string) => {
+    const data = await loadRaw(requested);
+    if (!data) return { status: "missing" as const, data: null };
+    const expiresMs = Date.parse(data.expiresAt);
+    if (!Number.isFinite(expiresMs)) return { status: "corrupt" as const, data: null };
+    return { status: "renewal-candidate" as const, data };
+  };
   const restoreStorage = new Proxy(storage, {
+    has(target, key) {
+      return key === "loadWithStatus" || key === "loadRenewalCandidate" || Reflect.has(target, key);
+    },
     get(target, key) {
-      if (key === "load") return async (requested: string) =>
-        initialRecord && requested.toLowerCase() === address.toLowerCase() ? initialRecord : target.load(requested);
+      if (key === "load") return loadRaw;
+      if (key === "loadWithStatus") return loadWithStatus;
+      if (key === "loadRenewalCandidate") return loadRenewalCandidate;
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -843,8 +1059,13 @@ export async function installNativeSession(
     uiPlatform: sdkUiPlatform(),
     sessionStorage: restoreStorage,
     provider: createNativeReadOnlyProvider(address, chainId),
+    ...(renewalLeaseAuthorization ? { renewalLeaseAuthorization } : {}),
   }).finally(() => { initialRecord = null; });
   if (restored.status !== "restored" || !restored.tcw) {
+    // TC-4601: the node no longer renews this lease or the persisted candidate/lease is gone or corrupt.
+    if (renewalLeaseAuthorization && isTerminalRenewalRestore(restored)) {
+      throw leaseEnded("The node no longer renews this OpenKey grant.");
+    }
     throw new NativeHandoffRetryError(restored.error?.message ?? "TinyCloud session restore failed");
   }
   const tcw = restored.tcw as TinyCloudWeb;

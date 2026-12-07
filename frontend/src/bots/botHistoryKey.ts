@@ -13,8 +13,8 @@ import { sessionAuthorityEnd } from "./botGrantLifetime";
 
 export { BOT_HISTORY_KEY_PATH };
 
-/** Longest lifetime for the bot-history key approval and signed descriptor: 7 days. */
-export const BOT_HISTORY_KEY_MAX_MS = 7 * 86_400_000;
+/** Longest lifetime for the bot-history key approval and signed descriptor: 30 days (TC-4601). */
+export const BOT_HISTORY_KEY_MAX_MS = 30 * 86_400_000;
 
 export interface BotHistoryKeyDescriptorPayload {
   v: 1;
@@ -54,7 +54,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 /**
  * Signs an owner-attested key descriptor with the active session key (no extra wallet prompt).
- * `exp` is capped at `min(sessionEnd, now + 7 d)`, where the session end is the signed one or the renewed one the
+ * `exp` is capped at `min(sessionEnd, now + 30 d)`, where the session end is the signed one or the renewed one the
  * backend bearer carries for this session key.
  */
 export async function signBotHistoryKeyDescriptor(

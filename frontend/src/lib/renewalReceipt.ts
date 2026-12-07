@@ -1,5 +1,5 @@
 import { loadRenewalReceipt, openKeyRenewalClient, saveRenewalReceipt, type ConnectWalletResult, type TinyCloudWebConfig } from "@tinyboilerplate/client";
-import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
+import { WEB_SIGN_IN_WINDOW_MS } from "@tinyboilerplate/core";
 import { parseSignedSiweCacao, pkhDid, principalDidEquals } from "@tinycloud/sdk-core";
 import { admitOwnerRenewalLease } from "@tinycloud/sdk-core/delegations/renewal";
 import { parseApprovalRenewal, type ApprovalRenewal } from "@tinycloud/share-envelope/links";
@@ -18,7 +18,11 @@ import { openKeyFailureOf } from "./authErrors";
 /** The 90-day renewal TinyCloud One asks OpenKey to offer at sign-in. */
 export const SIGN_IN_RENEWAL_ASK = { version: 1, leaseLifetimeSeconds: 90 * 24 * 60 * 60, purpose: "standing" } as const;
 
-const SENSITIVE_RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * OpenKey's longest renewed window for a grant that reaches secrets (its `SENSITIVE_RENEWAL_WINDOW_SECONDS`, 30 days).
+ * TC-4601: the sign-in carries no secrets, so this only guards a manifest that still would.
+ */
+const SENSITIVE_RENEWAL_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * Whether decrypt on an encryption network path reaches the whole network rather than one named key: the path has no
@@ -47,7 +51,10 @@ export function carriesWholeNetworkDecrypt(manifest: Manifest): boolean {
   return composedResources(manifest).some(isWholeNetworkDecrypt);
 }
 
-/** OpenKey limits each renewed window that can reach secrets to seven days. */
+/**
+ * Each signed window of the web/desktop sign-in: WEB_SIGN_IN_WINDOW_MS (30 days), renewed by its lease (Renewal ON).
+ * A manifest that reaches secrets is held to OpenKey's sensitive window as well.
+ */
 export function webSignInGrantWindow(manifest: Manifest): number {
   const reachesSecrets = composedResources(manifest).some((resource) => {
     const { service, space, path } = resource;
@@ -56,7 +63,7 @@ export function webSignInGrantWindow(manifest: Manifest): number {
     const keyPathStart = path.indexOf("/");
     return keyPathStart === -1 ? isWholeNetworkDecrypt(resource) : path.slice(keyPathStart + 1).startsWith("secrets/");
   });
-  return reachesSecrets ? Math.min(SESSION_EXPIRATION_MS, SENSITIVE_RENEWAL_WINDOW_MS) : SESSION_EXPIRATION_MS;
+  return reachesSecrets ? Math.min(WEB_SIGN_IN_WINDOW_MS, SENSITIVE_RENEWAL_WINDOW_MS) : WEB_SIGN_IN_WINDOW_MS;
 }
 
 /**

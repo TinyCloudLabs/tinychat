@@ -16,7 +16,7 @@ const DAY_MS = 86_400_000;
 const HOST = "http://127.0.0.1:9";
 const NONCE = "connectorRenewal1";
 
-// Connectors opens its secrets with their own keys here: the grant under test is the exact-key, leased one.
+// The grant under test is the leased web sign-in grant, which since TC-4601 carries no secret key at all.
 const buildEnv = import.meta.env as Record<string, unknown>;
 beforeAll(() => { buildEnv.VITE_CONNECTOR_NAMED_KEY_WRITES = "true"; });
 afterAll(() => { delete buildEnv.VITE_CONNECTOR_NAMED_KEY_WRITES; });
@@ -56,25 +56,24 @@ function input(address: string): Parameters<typeof reauthorizeHome>[1] {
   };
 }
 
-test("the web grant window is seven days for network decrypt or secrets and thirty days for a secrets-free restore manifest", async () => {
+test("the web grant window is thirty days: the sign-in carries no secrets, and OpenKey's sensitive window is thirty days too (TC-4601)", async () => {
   const { owner } = await fixture();
   const restoreBase = webRestoreManifest(WEB_APP_MANIFEST);
   const signInBase = webSignInManifest(WEB_APP_MANIFEST, [], owner.address);
   const connectors = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], owner.address);
   const decrypt = encryptionDecryptGrant(owner.address);
-  expect(webSignInGrantWindow(restoreBase)).toBe(30 * DAY_MS);
-  expect(webSignInGrantWindow(signInBase)).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow(connectors)).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...restoreBase, secrets: WEB_APP_MANIFEST.secrets })).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...restoreBase, permissions: [decrypt] })).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({ ...restoreBase, permissions: [{ ...decrypt, path: `${decrypt.path}/secrets/shared`, actions: ["key.create"] }] })).toBe(7 * DAY_MS);
-  expect(webSignInGrantWindow({
-    ...restoreBase,
-    permissions: [{ service: "tinycloud.kv", space: "secrets", path: "vault/secrets/EXAMPLE", skipPrefix: true, actions: ["get"] }],
-  })).toBe(7 * DAY_MS);
+  for (const manifest of [
+    restoreBase,
+    signInBase,
+    connectors,
+    { ...restoreBase, secrets: { EXAMPLE: { actions: ["read"] } } },
+    { ...restoreBase, permissions: [decrypt] },
+    { ...restoreBase, permissions: [{ ...decrypt, path: `${decrypt.path}/secrets/shared`, actions: ["key.create"] }] },
+    { ...restoreBase, permissions: [{ service: "tinycloud.kv", space: "secrets", path: "vault/secrets/EXAMPLE", skipPrefix: true, actions: ["get"] }] },
+  ] as typeof restoreBase[]) expect(webSignInGrantWindow(manifest)).toBe(30 * DAY_MS);
 });
 
-test("the SDK asks OpenKey for renewal with a seven-day draft and saves the approved Connectors session", async () => {
+test("the SDK asks OpenKey for renewal with a thirty-day draft and saves the approved session", async () => {
   const { owner } = await fixture();
   const restoreDom = installDom({ localStorage: new Window().localStorage });
   atOrigin();
@@ -114,7 +113,7 @@ test("the SDK asks OpenKey for renewal with a seven-day draft and saves the appr
     const { siwe } = authorize.mock.calls[0][0];
     const date = (field: string) => Date.parse(new RegExp(`^${field}: (.+)$`, "m").exec(siwe)![1]);
     const start = siwe.includes("\nNot Before: ") ? date("Not Before") : date("Issued At");
-    expect(date("Expiration Time") - start).toBe(7 * DAY_MS);
+    expect(date("Expiration Time") - start).toBe(30 * DAY_MS);
     expect(result.outcome).toBe("granted");
     expect(await new BrowserSessionStorage().load(owner.address)).toMatchObject({ siwe });
     if (result.outcome === "granted") result.tcw.cleanup();

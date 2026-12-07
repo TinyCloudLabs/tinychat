@@ -70,6 +70,18 @@ describe("a secret request in the supervisor's store", () => {
     expect(gw.pushes.at(-1)!.secrets).toEqual([{ id: A, name: "OPENAI_API_KEY", state: "pending", sites: ["api.openai.com"] }]);
   });
 
+  test("passes the hours Main asked for (TC-4601) to the gateway's link, and refuses a length outside 1 to 168 hours", async () => {
+    writeAsksEnabled(layout(), true);
+    const gw = fakeGateway([secret(A, { hours: 24 })]);
+    await sync(gw.adapter);
+    expect(gw.links).toEqual([{ id: A, request: { name: "OPENAI_API_KEY", sites: ["api.openai.com"], header: "authorization", why: WHY, hours: 24 } }]);
+    for (const hours of [0, 169, 1.5, "24"]) {
+      const bad = fakeGateway([{ ...secret(B), hours }]);
+      await sync(bad.adapter);
+      expect(bad.links).toEqual([]);
+    }
+  });
+
   test("keeps a known secret to its catalog site whatever the gateway handed over, and refuses a damaged one", async () => {
     writeAsksEnabled(layout(), true);
     const gw = fakeGateway([
@@ -283,6 +295,16 @@ describe("request_secret on the app MCP server", () => {
     expect(unknown).toMatchObject({ state: "pending", sites: ["api.stripe.com", "files.stripe.com"] });
     expect(gateway.drainAsks(BOT).map(request => request.kind === "secret" && request.sites)).toEqual([["api.openai.com"], ["api.stripe.com", "files.stripe.com"]]);
     expect(lines.join("\n")).not.toContain("UNIQUE-WHY");
+  });
+
+  test("takes an optional length in whole hours up to seven days (TC-4601) and refuses any other", async () => {
+    const gateway = setup();
+    on(gateway);
+    for (const hours of [0, 169, 1.5, "24"]) {
+      expect(await call(gateway, { name: "OPENAI_API_KEY", why: WHY, hours })).toEqual(refused(SECRET_ERRORS.hours()));
+    }
+    expect((await call(gateway, { name: "OPENAI_API_KEY", why: WHY, hours: 48 })).isError).toBe(false);
+    expect(gateway.drainAsks(BOT)).toEqual([expect.objectContaining({ kind: "secret", name: "OPENAI_API_KEY", hours: 48 })]);
   });
 
   test("is listed only while the owner's setting is on", async () => {

@@ -93,7 +93,7 @@ for (const via of ['--code', 'stdin']) test(`a short code pasted in chat (${via}
   assert.equal(parse(result).status, 'ready');
   const observed = JSON.parse(await readFile(receipt, 'utf8'));
   assert.equal(observed.input, 'AbCd-2345\n');
-  assert.deepEqual(observed.args, ['--profile', 'default', '--host', 'https://node.tinycloud.xyz', 'auth', 'request', ...TINYCHAT_CAPS.flatMap(cap => ['--cap', cap]), '--grant', '--paste', '--expiry', '30d']);
+  assert.deepEqual(observed.args, ['--profile', 'default', '--host', 'https://node.tinycloud.xyz', 'auth', 'request', ...TINYCHAT_CAPS.flatMap(cap => ['--cap', cap]), '--grant', '--paste', '--expiry', '90d']);
   assert.equal(parse(await run(['authorize'])).status, 'ready');
   await assert.rejects(readFile(tcCalled), { code: 'ENOENT' });
 });

@@ -3,6 +3,8 @@ import { composeManifestRequest, resourceCapabilitiesToSpaceAbilitiesMap } from 
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { initialized, tinycloud } from "@tinycloud/web-sdk-wasm";
 
+import { SECRET_STEP_UP_DEFAULT_MS } from "@tinyboilerplate/core";
+import { calendarLinkDecryptGrants } from "../connectors/encryptionGrant";
 import { homeFeatureCoverageEntries, webSignInManifest } from "../homeFeatures";
 import { WEB_APP_MANIFEST } from "../webSignInPrefetch";
 import { calendarLinkGrantMissing, calendarLinkPermissions, ensureCalendarLinkGrant } from "./calendarLinkStepUp";
@@ -17,8 +19,11 @@ const SIGN_IN_BYTES_0_23_12 = 15_632;
 const SIGN_IN_BYTES_0_23_14 = 16_591;
 /** The model's size of the narrowed sign-in (no applications KV root entry, the voice-note job folder added): 66 bytes over the live 0.23.12 message. */
 const SIGN_IN_BYTES_NARROWED = SIGN_IN_BYTES_0_23_12 + 66;
-/** The same, with Calendar linking's entries in it: 66 bytes over the live 0.23.14 message, still over the limit. */
-const SIGN_IN_BYTES_NARROWED_WITH_LINKING = SIGN_IN_BYTES_0_23_14 + 66;
+/**
+ * TC-4601: the sign-in no longer carries the connector keys' vault entries, their exact keys or the Bot History key (each
+ * is asked for on use), so its message is smaller than the narrowed one.
+ */
+const SIGN_IN_BYTES_SPLIT_SECRETS = 12_303;
 /**
  * The live message adds a fixed 2,000 bytes (statement, URI, nonce) to the one built here that no entry changes: the
  * model gives 13,632 for the 0.23.12 grant and 14,591 with Calendar linking in it, against the 15,632 and 16,591 measured.
@@ -50,7 +55,7 @@ function signedMessageBytes(manifest: ReturnType<typeof webSignInManifest>): num
 }
 
 describe("the sign-in grant leaves Calendar linking's entries to its own step-up", () => {
-  test("a default web sign-in carries no Calendar linking entry, keeps the narrowed size and stays inside the backend's limit", async () => {
+  test("a default web sign-in carries no Calendar linking entry, is smaller than the narrowed one and stays inside the backend's limit", async () => {
     await initialized;
     const signIn = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS);
     expect(JSON.stringify(composeManifestRequest([signIn], { includeAccountRegistryPermissions: true }).resources)).not.toContain(CALENDAR_PATH);
@@ -58,29 +63,22 @@ describe("the sign-in grant leaves Calendar linking's entries to its own step-up
     expect(homeFeatureCoverageEntries("connectors", ADDRESS).some((entry) => entry.path.includes(CALENDAR_PATH))).toBe(false);
 
     const bytes = signedMessageBytes(signIn);
-    const withLinking = signedMessageBytes(webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS, true));
-    console.log(`sign-in signed message: ${bytes} bytes (live 0.23.12: ${SIGN_IN_BYTES_0_23_12}); with Calendar linking in the sign-in: ${withLinking} bytes (live 0.23.14: ${SIGN_IN_BYTES_0_23_14}); backend limit ${MAX_SIWE_BYTES}; headroom ${MAX_SIWE_BYTES - bytes}`);
-    // The model reproduced both live sizes before the grant was narrowed (the narrowed sizes sit 66 bytes above them), so a number printed here is the number the backend would see.
-    expect(bytes).toBe(SIGN_IN_BYTES_NARROWED);
-    expect(withLinking).toBe(SIGN_IN_BYTES_NARROWED_WITH_LINKING);
+    console.log(`sign-in signed message: ${bytes} bytes (live 0.23.12: ${SIGN_IN_BYTES_0_23_12}; live 0.23.14 with Calendar linking: ${SIGN_IN_BYTES_0_23_14}); backend limit ${MAX_SIWE_BYTES}; headroom ${MAX_SIWE_BYTES - bytes}`);
+    // The model reproduced both live sizes before the grant was narrowed, so a number printed here is the number the backend would see.
+    expect(bytes).toBe(SIGN_IN_BYTES_SPLIT_SECRETS);
     // The next entry that lands in the sign-in fails here, not at the backend.
-    expect(bytes).toBeLessThanOrEqual(SIGN_IN_BYTES_NARROWED);
+    expect(bytes).toBeLessThan(SIGN_IN_BYTES_NARROWED);
     expect(bytes).toBeLessThan(MAX_SIWE_BYTES - 600);
   });
 
-  test("the step-up asks for the same two entries the sign-in used to carry, and nothing wider", () => {
+  test("the step-up asks for the vault entry and its exact key, and nothing wider", () => {
     const asked = calendarLinkPermissions(ADDRESS);
     expect(asked.map((entry) => [entry.service, entry.space ?? null])).toEqual([["tinycloud.kv", "secrets"], ["tinycloud.encryption", null]]);
     expect(asked[0]!.path).toBe("vault/secrets/scoped/google-calendar-link/REFRESH_TOKEN");
     expect(asked[1]!.path.endsWith("/secrets/scoped/google-calendar-link/refresh_token")).toBe(true);
     expect(asked[0]!.actions).toEqual(["get", "put", "del"]);
     expect(asked[1]!.actions).toEqual(["decrypt", "key.create"]);
-    const inSignIn = composeManifestRequest([webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS, true)], { includeAccountRegistryPermissions: true })
-      .resources as unknown as Resource[];
-    for (const entry of asked) {
-      const actions = entry.actions.map((action) => (action.includes("/") ? action : `${entry.service}/${action}`));
-      expect(inSignIn).toContainEqual(expect.objectContaining({ service: entry.service, path: expect.stringContaining(entry.path.slice(-30)), actions }));
-    }
+    expect(asked[1]).toEqual(calendarLinkDecryptGrants(ADDRESS)[0]);
   });
 });
 
@@ -106,6 +104,11 @@ describe("ensureCalendarLinkGrant", () => {
     expect(await ensureCalendarLinkGrant(tcw, approved)).toBe(true);
     expect(approved).toHaveBeenCalledTimes(1);
     expect(approved.mock.calls[0]![1]).toEqual(calendarLinkPermissions(ADDRESS));
+    // TC-4601 split-secrets policy: an hour unless the caller asks for longer.
+    expect(approved.mock.calls[0]![3]).toEqual({ maxExpiryMs: SECRET_STEP_UP_DEFAULT_MS });
+    const longer = mock(async () => true);
+    await ensureCalendarLinkGrant(tcw, longer, 24 * 60 * 60_000);
+    expect(longer.mock.calls[0]![3]).toEqual({ maxExpiryMs: 24 * 60 * 60_000 });
     expect(await ensureCalendarLinkGrant(tcw, async () => false)).toBe(false);
     expect(await ensureCalendarLinkGrant(tcw, async () => { throw new Error("one_apps_owner_changed"); })).toBe(false);
   });

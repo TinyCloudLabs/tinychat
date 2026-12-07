@@ -214,14 +214,32 @@ export {
 /** Default delegation expiry: 1 year */
 export const DEFAULT_DELEGATION_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * TinyCloud session lifetime for TinyChat: the backend's own node session, users' web
- * sessions, and the isolated sessions that mint agent delegations (a delegation cannot
- * outlive its parent session). Also the maximum lifetime of newly issued backend bearer
- * tokens, further capped by the signed SIWE expiration time. Existing bearers retain their
- * embedded expiry. 30 days.
+ * TC-4601: the longest TinyCloud session TinyChat holds: the backend's own node session, the isolated sessions
+ * that mint agent delegations (Notetaker, Calendar, hosted MCP, Feed; a delegation cannot outlive its parent
+ * session) and native iOS/Android grants. Also the maximum lifetime of newly issued backend bearer tokens,
+ * further capped by the signed SIWE expiration time. Existing bearers retain their embedded expiry. 90 days.
+ * The general web/desktop sign-in asks for less: WEB_SIGN_IN_WINDOW_MS.
  */
-export const SESSION_EXPIRATION_MS = 30 * 24 * 60 * 60 * 1000;
+export const SESSION_EXPIRATION_MS = 90 * DAY_MS;
+
+/**
+ * TC-4601: each signed window of the general web/desktop sign-in, renewed by its OpenKey renewal lease (Renewal
+ * ON). The sign-in carries no secrets and no decrypt outside `default/share/`, so OpenKey offers renewal by
+ * default and does not shorten the window. 30 days.
+ */
+export const WEB_SIGN_IN_WINDOW_MS = 30 * DAY_MS;
+
+/**
+ * TC-4601 split-secrets policy: a grant that reaches secrets or decrypts outside `default/share/` (connector keys,
+ * the bot-history key, calendar link, TrustBot secret asks) is asked on demand, never with the sign-in. It starts at
+ * SECRET_STEP_UP_DEFAULT_MS, a caller may ask longer up to OpenKey's cap, and renewal is opt-in and at most
+ * SECRET_RENEWAL_MAX_MS.
+ */
+export const SECRET_STEP_UP_DEFAULT_MS = 60 * 60 * 1000;
+export const SECRET_RENEWAL_MAX_MS = 30 * DAY_MS;
 
 /** DelegatedAccess cache TTL: 50 minutes (under 1-hour sub-session cap) */
 export const DELEGATION_CACHE_TTL_MS = 50 * 60 * 1000;

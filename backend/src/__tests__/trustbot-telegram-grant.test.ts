@@ -47,13 +47,13 @@ test("Telegram paths in applications or another owner's messages space are refus
   expect((await verify(messages, `${messages}/kv/${inbox}/sessions/`)).ok).toBe(false);
 });
 
-test("Telegram grant cannot exceed seven days or name another reader", async () => {
+test("Telegram grant cannot exceed thirty days or name another reader", async () => {
   const now = Date.now();
   const att: TranscriptAtt = {
     [`${messages}/sql/${inbox}/db/`]: { "tinycloud.sql/read": [{}] },
     [`${messages}/kv/${inbox}/media/`]: { "tinycloud.kv/get": [{}] },
   };
-  const grant = await makeSignedTranscriptGrant({ privateKey: key, now, att, expiresAt: Math.floor((now + 7 * 86400000 + 120000) / 1000) });
+  const grant = await makeSignedTranscriptGrant({ privateKey: key, now, att, expiresAt: Math.floor((now + 30 * 86400000 + 120000) / 1000) });
   const result = await verifyTranscriptWriterGrant({ ...grant, now, policy: "trustbot-read", expected: resources() }, { computeDelegationCid: grant.computeDelegationCid });
   expect(result.ok ? "accepted" : result.code).toBe("expiry_too_long");
   const wrongReader = await verifyTranscriptWriterGrant({ ...grant, now, backendDid: `did:pkh:eip155:1:0x${"33".repeat(20)}`, policy: "trustbot-read", expected: resources() }, { computeDelegationCid: grant.computeDelegationCid });

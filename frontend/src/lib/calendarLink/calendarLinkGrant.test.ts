@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { composeManifestRequest, resolveManifest, validateManifest } from "@tinycloud/sdk-core";
+import { composeManifestRequest } from "@tinycloud/sdk-core";
 
-import { connectorKeyDecryptGrants, encryptionDecryptGrant } from "../connectors/encryptionGrant";
+import { calendarLinkDecryptGrants, connectorKeyDecryptGrants, encryptionDecryptGrant } from "../connectors/encryptionGrant";
 import { homeFeatureCoverageEntries, webSignInManifest } from "../homeFeatures";
 import { WEB_APP_MANIFEST } from "../webSignInPrefetch";
 
@@ -9,45 +9,17 @@ const ADDRESS = "0x00000000000000000000000000000000000000A1";
 const decrypt = encryptionDecryptGrant(ADDRESS);
 
 describe("calendar-linking vault secret grant", () => {
-  test("when enabled, Connectors manifest and coverage include google-calendar-link/REFRESH_TOKEN KV and key decrypt grants", () => {
-    const before = JSON.stringify(WEB_APP_MANIFEST);
-    const manifest = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS, true);
-    expect(JSON.stringify(WEB_APP_MANIFEST)).toBe(before);
-    expect(() => resolveManifest(validateManifest(manifest))).not.toThrow();
-
-    const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
-    const kvPaths = resources
-      .filter((entry) => entry.space === "secrets" && entry.service === "tinycloud.kv")
-      .map((entry) => entry.path);
-    expect(kvPaths).toContain("vault/secrets/scoped/google-calendar-link/REFRESH_TOKEN");
-
+  test("its exact key is the calendar link's alone, on the owner's network", () => {
     const keyPaths = connectorKeyDecryptGrants(ADDRESS, 1, true).map((grant) => grant.path);
     expect(keyPaths).toContain(`${decrypt.path}/secrets/scoped/google-calendar-link/refresh_token`);
-
-    const coverage = homeFeatureCoverageEntries("connectors", ADDRESS, true);
-    for (const required of coverage) {
-      expect(resources).toContainEqual(expect.objectContaining(required));
-    }
-    expect(coverage).toContainEqual(expect.objectContaining({
-      service: "tinycloud.kv",
-      space: "secrets",
-      path: "vault/secrets/scoped/google-calendar-link/REFRESH_TOKEN",
-    }));
-    expect(coverage).toContainEqual(expect.objectContaining({
-      service: "tinycloud.encryption",
-      path: `${decrypt.path}/secrets/scoped/google-calendar-link/refresh_token`,
-    }));
+    expect(calendarLinkDecryptGrants(ADDRESS).map((grant) => grant.path)).toEqual([`${decrypt.path}/secrets/scoped/google-calendar-link/refresh_token`]);
   });
 
-  test("when disabled, Connectors manifest and coverage omit google-calendar-link secret grants", () => {
-    const manifest = webSignInManifest(WEB_APP_MANIFEST, ["connectors"], ADDRESS, false);
-    const resources = composeManifestRequest([manifest], { includeAccountRegistryPermissions: false }).resources;
-    const kvPaths = resources
-      .filter((entry) => entry.space === "secrets" && entry.service === "tinycloud.kv")
-      .map((entry) => entry.path);
-    expect(kvPaths).not.toContain("vault/secrets/scoped/google-calendar-link/REFRESH_TOKEN");
-
-    const coverage = homeFeatureCoverageEntries("connectors", ADDRESS, false);
-    expect(coverage.some((entry) => entry.path.includes("google-calendar-link"))).toBe(false);
+  test("no sign-in and no Connectors coverage carries it (TC-4601: it is asked for by its own step-up)", () => {
+    for (const flags of [[], ["connectors"]] as const) {
+      const resources = composeManifestRequest([webSignInManifest(WEB_APP_MANIFEST, flags, ADDRESS)], { includeAccountRegistryPermissions: false }).resources;
+      expect(resources.some((entry) => entry.path.includes("google-calendar-link"))).toBe(false);
+    }
+    expect(homeFeatureCoverageEntries("connectors", ADDRESS).some((entry) => entry.path.includes("google-calendar-link"))).toBe(false);
   });
 });

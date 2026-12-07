@@ -23,7 +23,7 @@ const descriptor = {
   publicEncryptionKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=", kind: "deletable", state: "active",
 } as const;
 
-test("all-v2 history requests only the exact key, capped at seven days", async () => {
+test("all-v2 history requests only the exact key, for one hour by default (TC-4601)", async () => {
   const prefix = await botHistoryDirectory(address, "main");
   const key = `${prefix}${generation}/1-${challenge}`;
   const requests: unknown[] = [];
@@ -51,7 +51,7 @@ test("all-v2 history requests only the exact key, capped at seven days", async (
   });
   expect(requests).toEqual([[[expect.objectContaining({
     path: `${networkId}/${BOT_HISTORY_KEY_PATH}`, actions: ["key.create", "decrypt"],
-  })], { expiryMs: 7 * 86_400_000 }]]);
+  })], { expiryMs: 60 * 60_000 }]]);
   expect(posted).toEqual([expect.objectContaining({ keyPath: BOT_HISTORY_KEY_PATH })]);
 });
 

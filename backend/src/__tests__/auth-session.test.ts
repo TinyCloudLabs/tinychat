@@ -14,7 +14,8 @@ const NOW = Date.parse("2026-10-08T12:00:00.000Z");
 const SECOND = 1_000;
 const HOUR = 60 * 60 * SECOND;
 const DAY = 24 * HOUR;
-const SESSION_SECONDS = 30 * DAY / SECOND;
+// TC-4601: a bearer lasts at most SESSION_EXPIRATION_MS, 90 days.
+const SESSION_SECONDS = 90 * DAY / SECOND;
 const KEY = "isolated-http-auth-session-signing-key";
 const account = privateKeyToAccount(`0x${"01".repeat(32)}`);
 const otherAccount = privateKeyToAccount(`0x${"02".repeat(32)}`);
@@ -178,13 +179,13 @@ describe("HTTP SIWE sessions", () => {
     });
   });
 
-  test("a signed 60-day cap still produces a 30-day bearer", async () => {
+  test("a signed 120-day cap still produces a 90-day bearer", async () => {
     setSystemTime(NOW);
     const base = await startAuthServer();
-    const session = await signIn(base, { expirationTime: new Date(NOW + 60 * DAY) });
+    const session = await signIn(base, { expirationTime: new Date(NOW + 120 * DAY) });
     expect(session.expiresIn).toBe(SESSION_SECONDS);
     expect(session.claims.exp).toBe(session.claims.iat! + SESSION_SECONDS);
-    setSystemTime(NOW + 30 * DAY);
+    setSystemTime(NOW + 90 * DAY);
     expect(await whoami(base, session.token)).toEqual({
       status: 401, body: { error: "invalid_token", message: "Token verification failed" },
     });
@@ -465,11 +466,11 @@ describe("HTTP SIWE sessions", () => {
     expect(store.getToken()).toBe(newSession.token);
     expect(newSession.token).not.toBe(oldSession.token);
     expect(newSession.claims.iat).toBe(NOW / SECOND + 10 * DAY / SECOND);
-    expect(newSession.claims.exp).toBe(NOW / SECOND + 40 * DAY / SECOND);
+    expect(newSession.claims.exp).toBe(NOW / SECOND + 100 * DAY / SECOND);
     expect(decodeJwt(oldSession.token).exp).toBe(NOW / SECOND + SESSION_SECONDS);
     expect((await whoami(base, oldSession.token)).status).toBe(200);
     expect((await whoami(base, newSession.token)).status).toBe(200);
-    setSystemTime(NOW + 30 * DAY);
+    setSystemTime(NOW + 90 * DAY);
     expect((await whoami(base, oldSession.token)).status).toBe(401);
     expect((await whoami(base, newSession.token)).status).toBe(200);
     expect(store.isExpired()).toBe(false);

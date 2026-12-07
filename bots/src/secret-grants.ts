@@ -1,7 +1,8 @@
 // Secret requests, gateway side. For each request the supervisor sends (PUT /bots/<botId>/secrets/<id>), the gateway:
 //  1. makes a fresh Ed25519 key that will hold the grant, and a P-256 key OpenKey encrypts the result to;
 //  2. signs a one-tap OpenKey approval request: read ONE secret (kv get vault/secrets/NAME in the owner's "secrets"
-//     space) and decrypt with the owner's default network, for at most MAX_GRANT_SECONDS (one hour);
+//     space) and decrypt with the owner's default network, suggesting one hour (or the hours Main asked for) and
+//     letting the owner pick up to MAX_GRANT_SECONDS (seven days, OpenKey's cap on a grant that reaches secrets);
 //  3. polls OpenKey for the result itself, checks it (below), seals it with the key and keeps it on its own volume;
 //  4. reports approved / declined / expired / failed to the supervisor when it drains (POST .../secrets/drain);
 //  5. reads the value only to make a call_with_secret call (secret-call.ts), and never returns it.
@@ -17,7 +18,7 @@ import type { ApprovalRequesterState, CheckedApprovalResult, CreatedLink, Ed2551
 import * as approvalLinks from "@tinycloud/share-envelope/links";
 import { getAddress, verifyMessage } from "viem";
 import { parseSiweMessage } from "viem/siwe";
-import { MAX_GRANT_MS, MAX_WHY_CHARS, type SecretPush } from "./asks";
+import { DEFAULT_GRANT_MS, grantHours, MAX_GRANT_MS, MAX_WHY_CHARS, type SecretPush } from "./asks";
 import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
 import { MAIN_BOT_NAME, OWNER_DID } from "./owner";
@@ -29,14 +30,15 @@ import { REQUEST_ID } from "./secret-store";
 import { toolText } from "./web";
 
 /**
- * Longest grant the gateway asks for: one hour (Naomi, 22 Nov, matching the secret card). One delegation can read the
- * secret for this long, and today the decrypt half covers the owner's whole default network, so it stays short; standing
- * access is a separate design. The owner can pick less; never more. The same number the supervisor's store and the
- * secret card use (asks.ts), so it is written once.
+ * Longest grant the gateway asks for (TC-4601 split-secrets policy): seven days, OpenKey's cap on a grant that reaches
+ * secrets. The approval screen starts at SUGGESTED_GRANT_SECONDS (or the hours Main asked for) and the owner picks the
+ * length, never more than this. The request asks for no renewal lease: the decrypt half still covers the owner's whole
+ * default network, which OpenKey and TinyCloud One never renew, and the gateway reads only within the signed end. The
+ * same number the supervisor's store uses (asks.ts), so it is written once.
  */
 export const MAX_GRANT_SECONDS = MAX_GRANT_MS / 1000;
-/** What the approval screen offers first. */
-export const SUGGESTED_GRANT_SECONDS = 3600;
+/** What the approval screen offers first when Main named no length: one hour. */
+export const SUGGESTED_GRANT_SECONDS = DEFAULT_GRANT_MS / 1000;
 /** How long the owner has to open the link. */
 export const LINK_MS = 24 * 3600 * 1000;
 /** OpenKey keeps an approved result this long (APPROVAL_RESULT_RETENTION_SECONDS=600 in its production compose). */
@@ -56,6 +58,8 @@ export interface SecretAsk {
   header: string;
   why: string;
   ownerDid: string;
+  /** How long Main asked to use it, in whole hours; absent means SUGGESTED_GRANT_SECONDS. */
+  hours?: number;
 }
 
 /** OpenKey's delegation, as `restoreSession` takes it. */
@@ -201,7 +205,9 @@ export function parseAsk(input: unknown): SecretAsk | undefined {
   if (known && (header !== known.header.name || sites.length !== 1 || sites[0] !== known.site)) return undefined;
   if (typeof why !== "string" || why.length > MAX_WHY_CHARS) return undefined;
   if (typeof ownerDid !== "string" || !OWNER_DID.test(ownerDid)) return undefined;
-  return { name, sites, header, why, ownerDid };
+  const hours = grantHours(input.hours);
+  if (input.hours !== undefined && hours === undefined) return undefined;
+  return { name, sites, header, why, ownerDid, ...(hours !== undefined ? { hours } : {}) };
 }
 
 /**
@@ -335,7 +341,7 @@ export class SecretGrants {
       permissions: secretPermissions(ask.name, ask.ownerDid),
       reason: `Use ${ask.name} with ${where}. ${ask.why}${writes}`.trim(),
       grantLifetimeSeconds: MAX_GRANT_SECONDS,
-      suggestedLifetimeSeconds: SUGGESTED_GRANT_SECONDS,
+      suggestedLifetimeSeconds: ask.hours !== undefined ? ask.hours * 3600 : SUGGESTED_GRANT_SECONDS,
       resultEncryptionPublicJwk: relay.publicJwk,
     };
     let created: CreatedLink & { record: LinkRecord };

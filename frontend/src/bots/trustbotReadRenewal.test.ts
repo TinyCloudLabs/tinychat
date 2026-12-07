@@ -23,5 +23,5 @@ test("read grants renew past half-life or on expiry only when the parent can ext
   const ended: ReadSettings = { ...saved, areas: { meetings: "ended", feed_chats: "ended" } };
   expect(readAreasDueForRenewal(ended, renewAfter, renewedSession, expiresAt)).toEqual(["meetings", "feed_chats"]);
   expect(botGrantLifetime(renewedSession, now)).toBe(2 * day);
-  expect(botGrantLifetime(siweUntil(now + 30 * day), now)).toBe(7 * day);
+  expect(botGrantLifetime(siweUntil(now + 45 * day), now)).toBe(30 * day);
 });

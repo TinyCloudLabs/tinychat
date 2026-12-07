@@ -1,11 +1,11 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { ConnectWalletResult, TinyCloudWebConfig } from "@tinyboilerplate/client";
-import { withConnectorKeyGrants } from "./connectors/encryptionGrant";
+import { baseSignInManifest } from "./homeFeatures";
 import { desktopSignInWithRenewal, webSignInRenewal } from "./renewalReceipt";
 import { WEB_APP_MANIFEST } from "./webSignInPrefetch";
 
 const ADDRESS = "0x0000000000000000000000000000000000000001";
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const REQUEST = {
   protocolVersion: 1 as const,
   siwe: "prepared desktop SIWE",
@@ -22,7 +22,7 @@ const APPROVED = {
 
 function desktopRenewal(authorizeTinyCloud: ConnectWalletResult["openkey"]["authorizeTinyCloud"]) {
   const openkey = { authorizeTinyCloud } as ConnectWalletResult["openkey"];
-  return webSignInRenewal(openkey, withConnectorKeyGrants(WEB_APP_MANIFEST, ADDRESS));
+  return webSignInRenewal(openkey, baseSignInManifest(WEB_APP_MANIFEST, ADDRESS));
 }
 
 function exerciseSignIn(config?: TinyCloudWebConfig) {
@@ -30,11 +30,11 @@ function exerciseSignIn(config?: TinyCloudWebConfig) {
 }
 
 describe("desktop sign-in renewal", () => {
-  test("asks in the iframe for a 90-day lease on a grant capped at seven days", async () => {
+  test("asks in the iframe for a 90-day lease on a 30-day grant (TC-4601: no secrets in the sign-in)", async () => {
     const authorize = mock(async () => APPROVED);
     const { config } = desktopRenewal(authorize);
-    expect(config.sessionExpirationMs).toBe(SEVEN_DAYS_MS);
-    expect(config.openkey.maxExpiresAt()).toBeLessThanOrEqual(Date.now() + SEVEN_DAYS_MS);
+    expect(config.sessionExpirationMs).toBe(THIRTY_DAYS_MS);
+    expect(config.openkey.maxExpiresAt()).toBeLessThanOrEqual(Date.now() + THIRTY_DAYS_MS);
     const signIn = mock(exerciseSignIn);
 
     expect(await desktopSignInWithRenewal(config, signIn)).toEqual(APPROVED);

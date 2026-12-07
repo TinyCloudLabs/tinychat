@@ -2,7 +2,10 @@
 // native sign-in builds from manifest.json to production OpenKey, the only place
 // the TinyCloud Home native client's ceiling lives. OpenKey refuses the whole
 // request if one entry is outside the ceiling, which is how #583 broke every
-// iOS and Android sign-in. The request is a throwaway PAR with a fresh session
+// iOS and Android sign-in. TC-4601: the request also carries the standing
+// renewal ask the app sends (NATIVE_RENEWAL_ASK), so a refusal of it fails here
+// too. The 90-day grant lifetime is the client ceiling's `grantLifetimeSeconds`,
+// which a PAR cannot ask for or observe. The request is a throwaway PAR with a fresh session
 // key and PKCE pair; nothing is signed and the request URI expires in 90s.
 //
 // Exit 1: OpenKey refused the request (a manifest or native-request change needs
@@ -12,7 +15,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Manifest } from "@tinycloud/sdk-core";
 import APP_MANIFEST from "../../manifest.json";
-import { nativePermissions } from "../src/lib/openkeyNative";
+import { NATIVE_RENEWAL_ASK, nativePermissions } from "../src/lib/openkeyNative";
 
 const env = Object.fromEntries(readFileSync(new URL("../.env.production", import.meta.url), "utf8").split("\n")
   .map((line) => line.trim()).filter((line) => line && !line.startsWith("#") && line.includes("="))
@@ -38,7 +41,10 @@ const form = new URLSearchParams({
   code_challenge: createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url"),
   code_challenge_method: "S256",
   scope: "openid offline_access tinycloud:delegation",
-  authorization_details: JSON.stringify([{ type: "tinycloud_delegation", session_key: { kty: "OKP", crv: "Ed25519", x }, permissions }]),
+  // The element @openkey/sdk-capacitor sends for signIn({ capabilities, renewal }) (no siwe_nonce: nothing is signed).
+  authorization_details: JSON.stringify([{
+    type: "tinycloud_delegation", session_key: { kty: "OKP", crv: "Ed25519", x }, permissions, renewal: NATIVE_RENEWAL_ASK,
+  }]),
 });
 
 let response: Response;
@@ -55,4 +61,4 @@ if (response.status !== 201) {
   for (const permission of permissions) console.log(`  ${permission.service} ${permission.path || '""'} ${permission.actions.join(",")}`);
   process.exit(1);
 }
-console.log(`OpenKey accepted the native request from manifest.json (${permissions.length} entries, HTTP 201).`);
+console.log(`OpenKey accepted the native request from manifest.json (${permissions.length} entries, standing renewal; HTTP 201).`);

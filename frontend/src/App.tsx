@@ -305,7 +305,8 @@ export function App() {
   const [captureReadyTcw, setCaptureReadyTcw] = useState<TinyCloudWeb | null>(null);
   const voiceNotePipeline = useMemo(() => tcw ? createVoiceNotePipeline(tcw) : null, [tcw]);
   useAudioCacheBoot(LOCAL_VALIDATION ? null : tcw);
-  // Connectors on the web asks for its secrets and decrypt grant in place (shell/homeFeatureAccess.tsx). Asking signs
+  // Connectors on the web asks for its storage in place when an older session lacks it (shell/homeFeatureAccess.tsx);
+  // its keys are never in a sign-in and are asked for on use (TC-4601, connectors/connectorSecrets.ts). Asking signs
   // in again on a separate instance, which replaces the session here only once it covers what was asked, is verified,
   // and the owner is still signed in with nothing running; anything else leaves this session, the feed, chat and
   // Recording exactly as they are. The phone and desktop apps never ask: their sign-ins are unchanged.
