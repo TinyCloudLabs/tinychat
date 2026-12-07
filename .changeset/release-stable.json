@@ -1,0 +1,8 @@
+{
+  "versions": {
+    "@tinychat/backend": "0.16.3"
+  },
+  "changesets": [
+    ".changeset/pre/tc-4629-upstream-failed-hop.md"
+  ]
+}
