@@ -1,5 +1,13 @@
 # @tinychat/backend
 
+## 0.16.8-beta.0
+
+### Patch Changes
+
+- 7d55591: A meeting question that ran out of credit during interpretation showed a generic retry line, which cannot succeed until the daily reset. The turn ends with the coded credit-limit stop and no reply text, so the app shows its credit-limit message with the reset time.
+
+  Details: TC-4631
+
 ## 0.16.7
 
 ### Patch Changes
