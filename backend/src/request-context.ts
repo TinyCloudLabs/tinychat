@@ -44,6 +44,11 @@ export type RequestEvent = {
   upstream_error_param?: string;
   /** Agent turns whose meeting interpretation step ran: its elapsed milliseconds, whatever the stream outcome. */
   interpretation_ms?: number;
+  /** `interpretation_timeout` and `upstream_incomplete` streams only, once the provider sent a body byte: milliseconds to the first body chunk and to the first content or tool-call frame, and the count and UTF-8 byte total of reasoning deltas (never their text). */
+  interp_ttfb_ms?: number;
+  interp_first_ms?: number;
+  interp_rsn_frames?: number;
+  interp_rsn_bytes?: number;
   /** Agent chat only: the resolved model id when the server offers it, else "other"; never the raw request value. */
   model?: string;
   /** Bucket of the credits recorded for this request, when any were charged. */
@@ -102,6 +107,10 @@ type RecordNotes = {
   upstreamError?: string;
   upstreamErrorParam?: string;
   interpretationMs?: number;
+  interpTtfbMs?: number;
+  interpFirstMs?: number;
+  interpRsnFrames?: number;
+  interpRsnBytes?: number;
   model?: string;
   credits?: number;
   holds: number;
@@ -112,6 +121,10 @@ const RECORD_CODE = /^[a-z][a-z0-9_]{0,59}$/;
 const RECORD_MODEL = /^[a-z0-9][a-z0-9._/:-]{0,63}$/;
 /** A provider error identifier is recorded only in this shape; any other string is recorded as `other`. */
 export const RECORD_UPSTREAM_ERROR = /^[a-z0-9_.-]{1,40}$/;
+/** Upper bounds of the interpretation stream timing fields: milliseconds, reasoning frames and reasoning bytes. */
+export const INTERP_MS_MAX = 600_000;
+export const INTERP_FRAMES_MAX = 1_000_000;
+export const INTERP_BYTES_MAX = 100_000_000;
 /** A held record is emitted anyway this long after the response ended, so a stuck handler never loses it. */
 const RECORD_HOLD_LIMIT_MS = 30_000;
 
@@ -244,10 +257,25 @@ export interface UpstreamFailureDetail {
   /** Failed meeting interpretation replies only: identifiers from the provider's error body. */
   error?: string;
   param?: string;
+  /** `interpretation_timeout` and `upstream_incomplete` meeting interpretation failures only: how the provider's stream behaved. */
+  interp?: InterpretationTiming;
 }
 
-/** Add the stream outcome, a fixed error code, the failure cause, the upstream failure hop and status, the interpretation time, the model id or charged credits to this response's request record. */
-export function noteRequestRecord(res: object, fields: { stream?: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: FailureHop; upstreamStatus?: number; upstreamError?: string; upstreamErrorParam?: string; interpretationMs?: number; model?: string; credits?: number }): void {
+/** What the request record may disclose of an interpretation call's stream; every field is set once a body byte arrived, none before. */
+export interface InterpretationTiming {
+  ttfbMs?: number;
+  firstMs?: number;
+  rsnFrames?: number;
+  rsnBytes?: number;
+}
+
+/** The two codes whose records carry the interpretation stream timing. */
+export function carriesInterpretationTiming(code: string | undefined): boolean {
+  return code === "interpretation_timeout" || code === "upstream_incomplete";
+}
+
+/** Add the stream outcome, a fixed error code, the failure cause, the upstream failure hop and status, the interpretation time and stream timing, the model id or charged credits to this response's request record. */
+export function noteRequestRecord(res: object, fields: { stream?: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: FailureHop; upstreamStatus?: number; upstreamError?: string; upstreamErrorParam?: string; interpretationMs?: number; interpTtfbMs?: number; interpFirstMs?: number; interpRsnFrames?: number; interpRsnBytes?: number; model?: string; credits?: number }): void {
   const note = notes.get(res);
   if (!note) return;
   if (fields.stream) note.stream = fields.stream;
@@ -258,6 +286,10 @@ export function noteRequestRecord(res: object, fields: { stream?: StreamOutcome;
   if (typeof fields.upstreamError === "string" && RECORD_UPSTREAM_ERROR.test(fields.upstreamError)) note.upstreamError = fields.upstreamError;
   if (typeof fields.upstreamErrorParam === "string" && RECORD_UPSTREAM_ERROR.test(fields.upstreamErrorParam)) note.upstreamErrorParam = fields.upstreamErrorParam;
   if (typeof fields.interpretationMs === "number" && Number.isInteger(fields.interpretationMs) && fields.interpretationMs >= 0 && fields.interpretationMs <= 600_000) note.interpretationMs = fields.interpretationMs;
+  if (typeof fields.interpTtfbMs === "number" && Number.isInteger(fields.interpTtfbMs) && fields.interpTtfbMs >= 0 && fields.interpTtfbMs <= INTERP_MS_MAX) note.interpTtfbMs = fields.interpTtfbMs;
+  if (typeof fields.interpFirstMs === "number" && Number.isInteger(fields.interpFirstMs) && fields.interpFirstMs >= 0 && fields.interpFirstMs <= INTERP_MS_MAX) note.interpFirstMs = fields.interpFirstMs;
+  if (typeof fields.interpRsnFrames === "number" && Number.isInteger(fields.interpRsnFrames) && fields.interpRsnFrames >= 0 && fields.interpRsnFrames <= INTERP_FRAMES_MAX) note.interpRsnFrames = fields.interpRsnFrames;
+  if (typeof fields.interpRsnBytes === "number" && Number.isInteger(fields.interpRsnBytes) && fields.interpRsnBytes >= 0 && fields.interpRsnBytes <= INTERP_BYTES_MAX) note.interpRsnBytes = fields.interpRsnBytes;
   if (typeof fields.model === "string" && (fields.model === "other" || RECORD_MODEL.test(fields.model))) note.model = fields.model;
   if (fields.credits !== undefined && Number.isSafeInteger(fields.credits) && fields.credits >= 0) {
     note.credits = (note.credits ?? 0) + fields.credits;
@@ -387,6 +419,7 @@ export function createRequestContextMiddleware(emit: EventSink = emitToStdout): 
         const correlation = res.getHeader("x-correlation-id");
         const address = req.user?.address;
         const accountHash = address ? requestLogAccountHash(address) : undefined;
+        const interp = note.stream === "error" && carriesInterpretationTiming(note.code);
         emit({
           event: "tinychat_request",
           request_id: requestId,
@@ -407,6 +440,10 @@ export function createRequestContextMiddleware(emit: EventSink = emitToStdout): 
           ...(note.stream === "error" && note.code === "upstream_failed" && note.upstreamErrorParam ? { upstream_error_param: note.upstreamErrorParam } : {}),
           ...(note.model ? { model: note.model } : {}),
           ...(note.interpretationMs !== undefined ? { interpretation_ms: note.interpretationMs } : {}),
+          ...(interp && note.interpTtfbMs !== undefined ? { interp_ttfb_ms: note.interpTtfbMs } : {}),
+          ...(interp && note.interpFirstMs !== undefined ? { interp_first_ms: note.interpFirstMs } : {}),
+          ...(interp && note.interpRsnFrames !== undefined ? { interp_rsn_frames: note.interpRsnFrames } : {}),
+          ...(interp && note.interpRsnBytes !== undefined ? { interp_rsn_bytes: note.interpRsnBytes } : {}),
           ...(note.credits !== undefined ? { credits: requestLogCreditsBucket(note.credits) } : {}),
           ...(accountHash ? { account_hash: accountHash } : {}),
         });
