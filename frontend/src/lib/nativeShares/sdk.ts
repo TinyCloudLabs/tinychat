@@ -9,6 +9,7 @@ import { deserializeDelegation, serializeDelegation, type PortableDelegation, ty
 
 import type { TinyCloudKv } from "@/lib/audio/audioStore";
 import { firstNonEmpty } from "@/lib/buildEnv";
+import { revokeDelegationAsOwner } from "@/apps/stepUp";
 import { SHARE_LINK_ORIGIN } from "./link";
 
 /** The links service that holds each link's sealed record. */
@@ -198,7 +199,7 @@ export async function countShareClaims(tcw: TinyCloudWeb, rootCid: string): Prom
 
 /** Owner, 1 wallet approval: stop sharing. Everyone who opened it loses access; the link stops working. */
 export async function revokeShare(tcw: TinyCloudWeb, rootCid: string): Promise<void> {
-  const result = await tcw.revokeDelegation(rootCid);
+  const result = await revokeDelegationAsOwner(tcw, rootCid);
   if (!result.ok) throw new Error(`stop sharing: ${result.error.code}`);
 }
 

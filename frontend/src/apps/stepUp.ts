@@ -5,7 +5,9 @@ import { connectWallet } from "@tinyboilerplate/client";
 import { APP_NAME } from "../lib/homeSite";
 import { openkeyPasskeysSupported } from "../lib/openkeyPasskeys";
 import { renewedSessionEndMs } from "../lib/renewalReceipt";
-import { bindRuntimeSigner, ownerMessageSigner, requestPermissionsDeclared, type OpenKeySignerConnection } from "../lib/openKeySigner";
+import { bindRuntimeSigner, isOwnerDecline, ownerMessageSigner, requestPermissionsDeclared, type OpenKeySignerConnection } from "../lib/openKeySigner";
+import { revokeWithOwnerSignature } from "../lib/ownerSignedRevoke";
+import { isReadOnlySession } from "../lib/replication/readOnlyAccountProvider";
 
 /** The slice of OpenKey's connect the step-up uses: the owner's address, OpenKey's key type and a byte-exact message signer. */
 export type StepUpConnect = (options: Parameters<typeof connectWallet>[0]) => Promise<{ address: string } & OpenKeySignerConnection>;
@@ -81,6 +83,34 @@ export function openKeyOwnerSignerOnce(tcw: TinyCloudWeb, connect: StepUpConnect
     if (!sameSession()) throw new Error("one_apps_owner_changed");
     return ownerMessageSigner(connected)(message);
   };
+}
+
+/**
+ * Revokes the delegation `cid` as the session's owner. A session whose wallet signs (a sign-in) revokes as the SDK does,
+ * with nothing asked of OpenKey. A restored session's wallet cannot sign (`isReadOnlySession`): OpenKey connects for the
+ * session's owner and shows its own approval screen for the one revocation message of this `cid`, and nothing else is
+ * signed (see `revokeWithOwnerSignature`). One connect and one approval per call; call it for one grant at a time.
+ * `onDecline` is called when the owner closes or cancels OpenKey's screen (the SDK reports that as a failed revoke, so
+ * the result alone cannot tell it from a node refusal).
+ */
+export async function revokeDelegationAsOwner<Revoked>(
+  tcw: { revokeDelegation(cid: string): Promise<Revoked> },
+  cid: string,
+  connect: StepUpConnect = connectWallet,
+  onDecline?: () => void,
+): Promise<Revoked> {
+  if (!isReadOnlySession(tcw)) return tcw.revokeDelegation(cid);
+  // Only a restored client is marked, so it is the whole client here.
+  const client = tcw as typeof tcw & TinyCloudWeb;
+  const sign = openKeyOwnerSignerOnce(client, connect);
+  return revokeWithOwnerSignature<Revoked>(client, cid, async (message) => {
+    try {
+      return await sign(message);
+    } catch (error) {
+      if (isOwnerDecline(error)) onDecline?.();
+      throw error;
+    }
+  });
 }
 
 /**

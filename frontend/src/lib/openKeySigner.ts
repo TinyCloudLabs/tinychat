@@ -37,6 +37,11 @@ function isWalletCancel(error: unknown): boolean {
   return false;
 }
 
+/** The owner closed or cancelled OpenKey's screen (`USER_CANCELLED`, anywhere in the cause chain), or the wallet inside OpenKey rejected the request (`4001` / `ACTION_REJECTED`). */
+export function isOwnerDecline(error: unknown): boolean {
+  return openKeyFailureOf(error).kind === "cancelled" || isWalletCancel(error);
+}
+
 /**
  * `tcw.requestPermissions`, where a cancel on OpenKey's sign screen (OpenKey rejects with `{ code: "USER_CANCELLED" }`)
  * or a wallet cancel inside OpenKey (`4001` / `ACTION_REJECTED`) resolves as a decline when OpenKey is declared as the
@@ -51,7 +56,7 @@ export async function requestPermissionsDeclared(
   try {
     return await tcw.requestPermissions(permissions, options);
   } catch (error) {
-    if (declared && (openKeyFailureOf(error).kind === "cancelled" || isWalletCancel(error))) return { approved: false };
+    if (declared && isOwnerDecline(error)) return { approved: false };
     throw error;
   }
 }
