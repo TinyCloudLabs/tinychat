@@ -228,7 +228,8 @@ export function evaluateAdaptiveFeed<T>(
       }
 
       const explicitWindows = card.display?.windows;
-      if (explicitWindows?.length && !explicitWindows.includes(activeWindow.id)) {
+      const explicitlyInWindow = Boolean(explicitWindows?.includes(activeWindow.id));
+      if (explicitWindows?.length && !explicitlyInWindow) {
         const targetWin = policy.windows.find((w) => w.id === explicitWindows[0])?.label ?? explicitWindows[0]!;
         laterToday.push({
           key: card.key,
@@ -240,8 +241,31 @@ export function evaluateAdaptiveFeed<T>(
         continue;
       }
 
-      const matchingActiveRule = activeRules.find((r) => matchesRule(card, r.match));
-      if (!matchingActiveRule) {
+      const positiveActiveRule = activeRules.find((r) => r.boost > 0 && matchesRule(card, r.match));
+      const strongSuppressRule = !positiveActiveRule
+        ? activeRules.find((r) => r.boost <= -50 && matchesRule(card, r.match))
+        : undefined;
+      if (strongSuppressRule) {
+        laterToday.push({
+          key: card.key,
+          item: card.item,
+          score: strongSuppressRule.boost,
+          urgent: false,
+          reason: `${activeWindow.label} · ${strongSuppressRule.label}`,
+        });
+        continue;
+      }
+      if (!positiveActiveRule) {
+        if (activeWindow.mode === "quiet" && !explicitlyInWindow) {
+          laterToday.push({
+            key: card.key,
+            item: card.item,
+            score: 0,
+            urgent: false,
+            reason: `Quiet ${activeWindow.label.toLowerCase()} · Held for Morning`,
+          });
+          continue;
+        }
         const heldReason = hiddenByOtherWindowRule(card, policy, activeWindow.id);
         if (heldReason) {
           laterToday.push({
@@ -302,6 +326,7 @@ export function evaluateAdaptiveFeed<T>(
           ? "Needs your response"
           : activeWindow.label;
 
+    const isCurated = Boolean((bestRule && bestRule.boost > 0) || card.display?.windows?.includes(activeWindow.id));
     scoredActive.push({
       ranked: {
         key: card.key,
@@ -310,6 +335,7 @@ export function evaluateAdaptiveFeed<T>(
         urgent,
         reason,
         ...(bestRule ? { slotId: bestRule.id } : {}),
+        ...(isCurated ? { curated: true } : {}),
         ...(keptByAlgo || seenBehavior === "keep" ? { keptByAlgo: true } : {}),
       },
       matchedRule: bestRule,

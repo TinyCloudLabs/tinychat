@@ -165,3 +165,14 @@ test("an answer held for a revision since replaced comes back with that revision
     expect(answered.choices?.[0]?.label).toBe("Open [link removed]");
   } finally { cleanup(); }
 });
+
+test("shownTitle remembers answers per title and per courier flag, without changing them", () => {
+  const secret = "Deploy with key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA now";
+  const first = shownTitle(secret);
+  expect(shownTitle(secret)).toBe(first);
+  expect(first).not.toContain("sk-ant-api03");
+  const plain = "Line one\nLine two";
+  expect(shownTitle(plain, true)).toBe("Line one");
+  expect(shownTitle(plain)).toBe(plain);
+  expect(shownTitle(plain, true)).toBe("Line one");
+});

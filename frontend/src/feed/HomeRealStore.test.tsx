@@ -447,6 +447,24 @@ test("a plain card's agent replies are read across stored revisions, each timed 
   expect([...thread.querySelectorAll("li p")].map((node) => node.textContent).filter((text) => text === "Two seats held." || text === "Aisle is free too.")).toEqual(["Two seats held.", "Aisle is free too."]);
 });
 
+test("a typed card carries no earlier typed revisions; a plain card below a typed one keeps its own", async () => {
+  // The local copy's size: nothing on Home reads a typed card's typed, reply-less revisions (earlierRevisions.ts).
+  const owner = await ownerFixture(); const agent = await owner.agent("typed-revisions");
+  const record = syntheticRecord("progress");
+  const first = { ...typedCard(record), needsResponse: false };
+  value(await publishFeedCard(agent.output, first));
+  value(await publishFeedCard(agent.output, { ...first, revision: 2, issuanceId: "typed-card-2", payload: { sitrep: { version: 1, record: { ...record, title: "Second" } } } }));
+  value(await publishFeedCard(agent.output, { ...first, revision: 3, issuanceId: "typed-card-3", payload: { sitrep: { version: 1, record: { ...record, title: "Third" } } } }));
+  value(await publishFeedCard(agent.output, plainCard()));
+  value(await publishFeedCard(agent.output, withReplies(2, ["Two seats held."], T2)));
+  const snapshot: HomeFeedSnapshot = await owner.fresh().source.load();
+  const typed = snapshot.entries.find((entry) => entry.state.card.cardId === "typed-card")!;
+  expect(typed.state.card.revision).toBe(3);
+  expect(typed.earlierRevisions).toEqual([]);
+  const plain = snapshot.entries.find((entry) => entry.state.card.cardId === "plain-card")!;
+  expect(plain.earlierRevisions?.map((card) => card.revision)).toEqual([1]);
+});
+
 test("a countdown on an untouched revision 1 re-targets to a reply-only revision 2 the store returns alone", async () => {
   const owner = await ownerFixture(); const agent = await owner.agent("retarget");
   value(await publishFeedCard(agent.output, plainCard()));

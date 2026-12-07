@@ -14,7 +14,7 @@ import { DROP_LABEL, SitrepCard } from "./SitrepCard";
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
 import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
-import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
+import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { AnsweredPanel, AnswerFailedLine, CardBody, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { AnswerOptions, EditAnswerBox, OWN_OPTION, OwnAnswerBox } from "./AnswerOptions";
@@ -26,7 +26,7 @@ import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feed
 import type { FeedRuleRecord } from "./feedRules";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
-import { CompactCard, type Replies } from "./CompactCard";
+import { MemoCompactCard, type Replies } from "./CompactCard";
 import { cardLead } from "./cardLead";
 import { shownTitle } from "./cardTitle";
 import { cardStatus } from "./cardStatus";
@@ -35,10 +35,10 @@ import { HistoryTimeline, historyFromEntry } from "./HistoryTimeline";
 import { FeedMap } from "./FeedMap";
 import { STREAM_COVER_PX, STREAM_HEADING_CLASS, STREAM_ROOM_CLASS, STREAM_STICKY_TOP, type StreamSection } from "./feedStream";
 import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
-import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
+import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_KEY, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
-import { activeTimeWindow, adaptiveFeedEnabled, evaluateAdaptiveFeed, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, readUnmarkedSeen, saveUnmarkedSeen, SeenIndicator, TuneFeedSheet, type FeedCompilerComplete, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
+import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, evaluateAdaptiveFeed, FeedOnboardingCard, FeedOnboardingSheet, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, readOnboardingCardDismissed, readUnmarkedSeen, saveOnboardingCardDismissed, saveUnmarkedSeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -66,9 +66,14 @@ import { labPageOf, postStatus } from "./postAnswers";
 import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
 import { HOME_EMPTY_BODY, HOME_EMPTY_CHAT, HOME_EMPTY_HOW, HOME_EMPTY_TITLE, NAV_LABEL_HOME } from "@/lib/homeStrings";
 import { markFeedFresh } from "@/lib/localFirst/requestLanes";
+import { markBoot } from "@/lib/bootMarks";
 import { AgentPrompt } from "@/home/AgentPromptCard";
 import { FEED_CARD_LINK_COPY, FEED_SKILL_URL, liveUpdatesOff } from "./strings";
 import { sameData, shareSnapshot } from "./snapshotSharing";
+import { updatesToday } from "./updatesToday";
+import { lastInteractionOf } from "./pendingItems";
+import { HISTORY_PAGE_SIZE, historyWindow } from "./historyWindow";
+import { entryKey as keyOf, isTypedPayload, lineageIndex, newestByLineage } from "./feedLineage";
 
 /** How long "Sent to <agent>" stays once an answer's held write has landed. */
 const SENT_NOTE_MS = 1400;
@@ -106,33 +111,7 @@ function SeenAfterUndo({ onSeen, children }: { onSeen: () => void; children: Rea
   return <>{children}</>;
 }
 
-// Entries are replaced, never edited in place, so a card's key is computed once per entry object: sorting, Set
-// lookups and the stream's derived lists call keyOf many times per render on every card.
-const entryKeys = new WeakMap<HomeFeedEntry, string>();
-function keyOf(entry: HomeFeedEntry): string {
-  const cached = entryKeys.get(entry);
-  if (cached !== undefined) return cached;
-  const card = entry.state.card;
-  const key = JSON.stringify([entry.source.sourceId, card.cardId, card.revision, card.issuanceId]);
-  entryKeys.set(entry, key);
-  return key;
-}
-/**
- * The newest revision of each lineage, by lineage key: one pass, so opening a post's page is a Map lookup instead of a
- * scan of every card against every other card (O(n²)). Of equal newest revisions the first in `entries` order wins.
- */
-export function newestByLineage(entries: readonly HomeFeedEntry[], lineageKey: (entry: HomeFeedEntry) => string): Map<string, HomeFeedEntry> {
-  const newest = new Map<string, HomeFeedEntry>();
-  for (const entry of entries) {
-    const lineage = lineageKey(entry);
-    const current = newest.get(lineage);
-    if (!current || entry.state.card.revision > current.state.card.revision) newest.set(lineage, entry);
-  }
-  return newest;
-}
-function isTypedPayload(entry: HomeFeedEntry): boolean {
-  return entry.state.card.payload?.sitrep !== undefined || entry.state.card.payload?.sitrepThread !== undefined;
-}
+export { newestByLineage };
 /** A typed card's revision whose board record is closed: the record's last word. */
 function closesRecord(entry: HomeFeedEntry): boolean {
   const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record;
@@ -529,6 +508,7 @@ type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetai
 
 export interface AdaptiveFeedConfig {
   enabled?: boolean;
+  accountKey?: string;
   policy?: FeedPolicyV1 | null;
   promptText?: string;
   connectedSources?: readonly string[];
@@ -536,8 +516,14 @@ export interface AdaptiveFeedConfig {
   courierPeersApi?: CourierPeersApi;
   courierThreadsApi?: CourierThreadsApi;
   defaultSort?: FeedSortBy;
+  onReloadPolicy?: () => void;
   onSavePolicy?: (policy: FeedPolicyV1, promptText: string) => Promise<void> | void;
   onClearPolicy?: () => Promise<void> | void;
+  onCheckOperatorReady?: () => Promise<FeedOperatorStatus | null>;
+  onReadCourierHandshake?: () => Promise<CourierHandshakeRecord | null>;
+  onSaveCourierHandshake?: (record: CourierHandshakeRecord) => Promise<void>;
+  onSyncBriefToAgents?: () => Promise<void>;
+  onSendOnboardingBrief?: (brief: FeedOnboardingBrief) => Promise<void> | void;
   onDiscussWithMain?: (prompt: string) => void;
 }
 
@@ -595,7 +581,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const activePolicy = adaptive?.policy !== undefined ? adaptive.policy : localAdaptivePolicy;
   const activePrompt = adaptive?.promptText !== undefined ? adaptive.promptText : localAdaptivePrompt;
   const [tuneOpen, setTuneOpen] = useState(false);
+  useEffect(() => {
+    if (tuneOpen && !activePolicy) {
+      adaptive?.onReloadPolicy?.();
+    }
+  }, [tuneOpen, activePolicy, adaptive?.onReloadPolicy]);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingMode, setOnboardingMode] = useState<CuratorMode>("courier_peer");
+  const [onboardingStep, setOnboardingStep] = useState<"connect" | "describe">("connect");
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() =>
+    adaptiveOn ? readOnboardingCardDismissed(adaptive?.accountKey) : false,
+  );
+  useEffect(() => {
+    if (adaptiveOn) setOnboardingDismissed(readOnboardingCardDismissed(adaptive?.accountKey));
+  }, [adaptiveOn, adaptive?.accountKey]);
   const [feedPreview, setFeedPreview] = useState<FeedPreviewRequest | null>(null);
+  const [showPreviewSamples, setShowPreviewSamples] = useState(true);
   const [applyingPreview, setApplyingPreview] = useState(false);
   const [revealedLater, setRevealedLater] = useState<ReadonlySet<string>>(() => new Set());
   const [unmarkedSeen, setUnmarkedSeen] = useState<ReadonlySet<string>>(() => (adaptiveOn ? readUnmarkedSeen() : new Set()));
@@ -604,6 +605,17 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [justSeen, setJustSeen] = useState<ReadonlySet<string>>(() => new Set());
   const [sortBy, setSortByState] = useState<FeedSortBy>(() => adaptive?.defaultSort ?? readFeedSort());
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
+  // When a saved feed_policy loads and the owner has never picked a different sort, default to "For you" (adaptive).
+  useEffect(() => {
+    if (!adaptiveOn || !activePolicy || adaptive?.defaultSort) return;
+    try {
+      if (typeof window !== "undefined" && window.localStorage && !window.localStorage.getItem(FEED_SORT_KEY)) {
+        setSortByState("adaptive");
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [adaptiveOn, activePolicy, adaptive?.defaultSort]);
   const sortOptions = useMemo(() => feedSortOptions(adaptiveOn && !!activePolicy), [adaptiveOn, activePolicy]);
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
@@ -630,6 +642,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   useEffect(() => {
     if (networkLoaded || snapshot?.historyPending) markFeedFresh();
   }, [networkLoaded, snapshot?.historyPending]);
+  // Boot milestones (lib/bootMarks.ts): the first committed card, and the first network load.
+  useEffect(() => { if (snapshot?.entries.length) markBoot("tc:feed_first_card"); }, [snapshot]);
+  useEffect(() => { if (networkLoaded) markBoot("tc:feed_network_fresh"); }, [networkLoaded]);
   const handledVisit = useRef<string | null>(null);
   const [missedVisit, setMissedVisit] = useState<string | null>(null);
   const [outlined, setOutlined] = useState<string | null>(null);
@@ -649,9 +664,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   // The post whose page is open over the feed.
   const [pageKey, setPageKey] = useState<string | null>(null);
   const [error, setError] = useState<{ lead: string; text: string } | null>(null);
+  // Calm background refresh state when cached cards are already on screen (replaces alarming "Feed didn't load" flashes).
+  const [refreshNotice, setRefreshNotice] = useState<"syncing" | "stale" | null>(null);
   const [viewBusy, setViewBusy] = useState(false);
   const [clock, setClock] = useState(Date.now());
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  // History mounts a page at a time (historyWindow.ts); "Show more" mounts the next.
+  const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
   // The agent view over the list: every agent ("list"), or one agent's page, by its agent key.
   const [agentPage, setAgentPage] = useState<string | null>(null);
   const refreshRef = useRef<() => void>(() => {});
@@ -802,12 +821,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     // flush beside it (two would read the same held entry and could send it twice).
     let flushing = false;
     let flushAgain = false;
+    let transientRetries = 0;
+    let retryTimer: number | undefined;
     committed.current.clear();
     activeRef.current = null;
     setNetworkLoaded(warm !== null && !warm.historyPending);
     shownSnapshot.current = warm;
-    setSnapshot(warm); setActive(null); setError(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
-    setExpandedGroups(new Set()); setAgentPage(null); ownDrafts.current.clear();
+    setSnapshot(warm); setActive(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
+    setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); ownDrafts.current.clear();
     const refresh = async () => {
       if (running) { dirty = true; return; }
       running = true;
@@ -847,12 +868,34 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           if (shared !== shown) { shownSnapshot.current = shared; setSnapshot(shared); setClock(now); }
           else setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
           setNetworkLoaded(!next.historyPending);
+          transientRetries = 0;
+          window.clearTimeout(retryTimer);
+          retryTimer = undefined;
+          setRefreshNotice(null);
           const nextError = next.connectionError ? liveUpdatesOff(navigator.onLine !== false) : null;
           setError((current) => sameData(current, nextError) ? current : nextError);
           markFeedFresh();
           flush();
         } catch {
-          if (alive) setError({ lead: `${NAV_LABEL_HOME} didn't load.`, text: "Check your connection, then try again." });
+          if (alive) {
+            if (shownSnapshot.current) {
+              // Saved cards are already on screen: never flash "Feed didn't load". Quietly retry once, then show a calm stale notice.
+              setError(null);
+              if (transientRetries === 0) {
+                transientRetries = 1;
+                setRefreshNotice("syncing");
+                window.clearTimeout(retryTimer);
+                retryTimer = window.setTimeout(() => {
+                  retryTimer = undefined;
+                  if (alive) void refresh();
+                }, 2_000);
+              } else {
+                setRefreshNotice("stale");
+              }
+            } else {
+              setError({ lead: `${NAV_LABEL_HOME} didn't load.`, text: "Check your connection, then try again." });
+            }
+          }
           markFeedFresh();
         }
       } while (alive && dirty);
@@ -896,6 +939,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     // live-update stream opens beside it, and its first ready compares the
     // load's fingerprint instead of loading again.
     if (!warm) void (source.cached?.() ?? Promise.resolve(null)).then((local) => {
+      markBoot("tc:feed_local_copy");
       if (!alive || loaded || !local) return;
       shownSnapshot.current = local;
       setSnapshot(local); setClock(Date.now());
@@ -907,97 +951,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       markFeedFresh();
       flush();
     }
-    return () => { alive = false; unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; };
+    return () => { alive = false; window.clearTimeout(retryTimer); unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; };
   }, [source]);
 
-  /**
-   * Pre-indexed revisions, reply chains, and lineage keys per (sourceId, cardId),
-   * avoiding O(N^3) rescans across every render/click/scroll.
-   */
-  const { revisionsOf, replyChain, lineageKey, answeredIn } = useMemo(() => {
-    const byCard = new Map<string, Map<number, HomeFeedEntry>>();
-    const allKnown = [
-      ...(snapshot?.entries ?? []),
-      ...(snapshot?.historicalEntries ?? []),
-      ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []),
-      ...(active ? [active] : []),
-    ];
-    for (const candidate of allKnown) {
-      const cardKey = `${candidate.source.sourceId}\0${candidate.state.card.cardId}`;
-      let map = byCard.get(cardKey);
-      if (!map) {
-        map = new Map<number, HomeFeedEntry>();
-        byCard.set(cardKey, map);
-      }
-      map.set(candidate.state.card.revision, candidate);
-    }
-    const sortedByCard = new Map<string, HomeFeedEntry[]>();
-    for (const [cardKey, map] of byCard) {
-      const sampleSource = map.values().next().value!.source;
-      const existing = [...map.values()];
-      for (const candidate of existing) {
-        for (const card of candidate.earlierRevisions ?? []) {
-          if (!map.has(card.revision)) map.set(card.revision, storedRevisionEntry(sampleSource, card));
-        }
-      }
-      sortedByCard.set(cardKey, [...map.values()].sort((a, b) => a.state.card.revision - b.state.card.revision));
-    }
-    const revisionsOfFn = (entry: HomeFeedEntry): HomeFeedEntry[] => {
-      const cardKey = `${entry.source.sourceId}\0${entry.state.card.cardId}`;
-      const base = byCard.get(cardKey);
-      if (base && base.get(entry.state.card.revision) === entry) {
-        return sortedByCard.get(cardKey)!;
-      }
-      const known = new Map<number, HomeFeedEntry>(base);
-      known.set(entry.state.card.revision, entry);
-      for (const card of entry.earlierRevisions ?? []) {
-        if (!known.has(card.revision)) known.set(card.revision, storedRevisionEntry(entry.source, card));
-      }
-      return [...known.values()].sort((a, b) => a.state.card.revision - b.state.card.revision);
-    };
-    const chainCache = new WeakMap<HomeFeedEntry, HomeFeedEntry[]>();
-    const replyChainFn = (entry: HomeFeedEntry): HomeFeedEntry[] => {
-      const cached = chainCache.get(entry);
-      if (cached) return cached;
-      if (isTypedPayload(entry)) {
-        const single = [entry];
-        chainCache.set(entry, single);
-        return single;
-      }
-      const chain = [entry];
-      const revisions = revisionsOfFn(entry);
-      for (let i = revisions.length - 1; i >= 0; i -= 1) {
-        const previous = revisions[i]!;
-        if (previous.state.card.revision >= entry.state.card.revision) continue;
-        if (!isReplyOnlyRevision(previous, chain[0]!)) break;
-        chain.unshift(previous);
-      }
-      chainCache.set(entry, chain);
-      return chain;
-    };
-    const lineageCache = new WeakMap<HomeFeedEntry, string>();
-    const lineageKeyFn = (entry: HomeFeedEntry): string => {
-      const cached = lineageCache.get(entry);
-      if (cached !== undefined) return cached;
-      const computed = keyOf(replyChainFn(entry)[0]!);
-      lineageCache.set(entry, computed);
-      return computed;
-    };
-    const answeredInFn = (entry: HomeFeedEntry) => {
-      if (isTypedPayload(entry)) return undefined;
-      const chain = replyChainFn(entry);
-      for (let i = chain.length - 1; i >= 0; i -= 1) {
-        if (chain[i]!.state.response) return chain[i];
-      }
-      return undefined;
-    };
-    return {
-      revisionsOf: revisionsOfFn,
-      replyChain: replyChainFn,
-      lineageKey: lineageKeyFn,
-      answeredIn: answeredInFn,
-    };
-  }, [snapshot, active]);
+  // Revisions, reply chains and lineage keys per card, indexed once per snapshot (feedLineage.ts). The card being worked
+  // on joins only when it is not already one of the snapshot's own entries (indexing the same object twice changes
+  // nothing): opening or closing a listed card then keeps the index, and every memo keyed on it, as it was.
+  const snapshotEntries = useMemo(() => new Set([
+    ...(snapshot?.entries ?? []),
+    ...(snapshot?.historicalEntries ?? []),
+    ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []),
+  ]), [snapshot]);
+  const activeOutside = active && !snapshotEntries.has(active) ? active : null;
+  const { revisionsOf, replyChain, lineageKey, answeredIn } = useMemo(() => lineageIndex([
+    ...snapshotEntries,
+    ...(activeOutside ? [activeOutside] : []),
+  ]), [snapshotEntries, activeOutside]);
   const contextFor = useMemo(() => {
     const entries = snapshot?.entries ?? [];
     const current = typedContexts(entries, snapshot?.sitrep, clock);
@@ -1106,7 +1075,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       consider(Date.parse(entry.view.snoozedUntil ?? ""));
       const timing = cardTiming(entry);
       consider(Date.parse(timing.expiresAt ?? ""));
-      const typed = contextFor(entry) ?? typedContexts([entry], undefined, clock)(entry);
+      // Only a typed (sitrep) payload can have a context: a plain card skips the one-entry projection.
+      const typed = contextFor(entry) ?? (isTypedPayload(entry) ? typedContexts([entry], undefined, clock)(entry) : undefined);
       if (!typed) continue;
       consider(typed.projection.expiryAt);
       if (typed.record.kind === "approval") consider(Date.parse(typed.record.expiresAt ?? ""));
@@ -1145,7 +1115,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const keepsNeeds = (entry: HomeFeedEntry) => sticky.get(lineageKey(entry)) === true && attention(entry);
   const needing = (entry: HomeFeedEntry) => (attention(entry) && !folded(entry)) || keepsNeeds(entry);
   // What waits out its undo window no longer counts: the count drops at the tap and comes back on Undo.
-  const needsCount = (snapshot?.entries ?? []).filter((entry) => matchesFilters(entry) && attention(entry) && !folded(entry) && !waits.has(lineageKey(entry)) && !undoBar.hidden(lineageKey(entry))).length;
+  const needsNow = (snapshot?.entries ?? []).filter((entry) => matchesFilters(entry) && attention(entry) && !folded(entry) && !waits.has(lineageKey(entry)) && !undoBar.hidden(lineageKey(entry)));
   /**
    * Answered and still open (Sam, 11-13): Waiting on its agent, Answered (its agent got it), or Done (or Failed) and not
    * yet acknowledged. In Needs you and All these leave the main flow for the Pending card at its end, so only what needs
@@ -1222,11 +1192,16 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     };
   }, [adaptiveOn, effectiveAdaptivePolicy, effectiveWindowOverride, feedPreview, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater, isCardSeen, seenThisSession, timingOf, contextFor]);
   const adaptiveRankByKey = useMemo(() => {
-    const map = new Map<string, { index: number; reason: string; keptByAlgo: boolean }>();
+    const map = new Map<string, { index: number; reason: string; keptByAlgo: boolean; curated: boolean; urgent: boolean }>();
     if (!adaptiveEvaluation) return map;
-    adaptiveEvaluation.active.forEach((ranked, index) => map.set(ranked.key, { index, reason: ranked.reason, keptByAlgo: !!ranked.keptByAlgo }));
+    adaptiveEvaluation.active.forEach((ranked, index) => map.set(ranked.key, { index, reason: ranked.reason, keptByAlgo: !!ranked.keptByAlgo, curated: !!ranked.curated, urgent: ranked.urgent }));
     return map;
   }, [adaptiveEvaluation]);
+  // The adaptive feed holds some cards in Later today (a Quiet window, a window rule): they wait there, not in Needs
+  // you, so the header and the island count only what needs the owner now; the held ones are said apart.
+  const heldKeys = useMemo(() => new Set(adaptiveEvaluation?.laterToday.map((ranked) => ranked.key) ?? []), [adaptiveEvaluation]);
+  const needsCount = heldKeys.size ? needsNow.filter((entry) => !heldKeys.has(keyOf(entry))).length : needsNow.length;
+  const heldNeedsCount = needsNow.length - needsCount;
   const { matching, historyList } = useMemo(() => {
     const compareNeeds = (a: HomeFeedEntry, b: HomeFeedEntry) => {
       const timingA = timingOf(a);
@@ -1254,6 +1229,26 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     () => (adaptiveOn && effectiveAdaptivePolicy ? activeTimeWindow(effectiveAdaptivePolicy, clock, effectiveWindowOverride) : null),
     [adaptiveOn, effectiveAdaptivePolicy, clock, effectiveWindowOverride],
   );
+  const previewSampleCards = useMemo(() => {
+    if (!adaptiveOn || !feedPreview || !showPreviewSamples || !adaptiveEvaluation) return [];
+    const activeProbes = adaptiveEvaluation.active.map((ranked) => ({
+      slotId: ranked.slotId,
+      display: parseCardDisplay(ranked.item.state.card.payload),
+      blockTypes: parseAdaptiveBlocks(ranked.item.state.card.payload).map((b) => b.type),
+    }));
+    const sources = adaptive?.connectedSources ?? (entries.length > 0 ? ["feed-overnight"] : []);
+    return buildPreviewSampleCards(feedPreview.policy, feedPreview.windowId, activeProbes, sources);
+  }, [adaptiveOn, feedPreview, showPreviewSamples, adaptiveEvaluation, adaptive?.connectedSources, entries.length]);
+  const calmFloorCard = useMemo(() => {
+    if (!adaptiveOn || feedPreview || !activePolicy || !activeWindowDef || !adaptiveEvaluation) return null;
+    const existingProbes = [...adaptiveEvaluation.active, ...adaptiveEvaluation.seenEarlier].map((ranked) => ({
+      slotId: ranked.slotId,
+      display: parseCardDisplay(ranked.item.state.card.payload),
+      blockTypes: parseAdaptiveBlocks(ranked.item.state.card.payload).map((b) => b.type),
+    }));
+    const dateStamp = new Date(clock).toISOString().slice(0, 10);
+    return buildCalmFloorCard(activePolicy, activeWindowDef.id, existingProbes, dateStamp);
+  }, [adaptiveOn, feedPreview, activePolicy, activeWindowDef, adaptiveEvaluation, clock]);
   const rowsOf = useCallback((list: HomeFeedEntry[]): Row[] => {
     const grouped = groupCards(list, (entry) => {
       const record = contextFor(entry)?.record;
@@ -1355,16 +1350,26 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       }, clock)
       : ordered(rows.filter(rowNeeds));
     const updateRows = ordered(rows.filter((row) => !rowNeeds(row)).sort((first, second) => newest(second) - newest(first)));
+    const adaptiveStreamActive = !!adaptiveEvaluation && (sortBy === "adaptive" || !!feedPreview);
+    const hasUrgentNeeds = adaptiveStreamActive && needsRows.some((row) =>
+      (row.kind === "card" ? [row.item] : row.items).some((entry) => adaptiveRankByKey.get(keyOf(entry))?.urgent),
+    );
+    const hasCuratedUpdates = adaptiveStreamActive && updateRows.some((row) =>
+      (row.kind === "card" ? [row.item] : row.items).some((entry) => adaptiveRankByKey.get(keyOf(entry))?.curated),
+    );
     const sections: StreamPart[] = snoozedOnly || expiredOnly
       ? [["", "", ordered([...rows].sort((first, second) => newest(second) - newest(first)))]]
       : decide
         // Decide: decisions, then Updates; Pending and History step aside until Decide is off.
         ? [["needs", DECIDE_COPY.heading, needsRows], ["updates", "Updates", updateRows]]
-        : [["needs", "Needs you", needsRows], ["updates", "Updates", updateRows], ["history", "History", historyRows]];
+        : adaptiveStreamActive && hasCuratedUpdates && !hasUrgentNeeds
+          // Adaptive rhythm: curated active-window updates lead when no P0/sev1 urgent decision demands immediate attention.
+          ? [["updates", activeWindowDef ? activeWindowDef.label : "Updates", updateRows], ["needs", "Needs you", needsRows], ["history", "History", historyRows]]
+          : [["needs", "Needs you", needsRows], ["updates", "Updates", updateRows], ["history", "History", historyRows]];
     return { sections, needsRows, updateRows, historyRows };
   }, [rows, rowsOf, historyList, snoozedOnly, expiredOnly, sortBy, timingOf, sticky, lineageKey,
     agent, kind, taskType, project, priorityMax, expired, contextFor, clock, answeredIn, closureOf,
-    adaptiveEvaluation, adaptiveRankByKey, decide, feedPreview]);
+    adaptiveEvaluation, adaptiveRankByKey, activeWindowDef, decide, feedPreview]);
   // The cards in the order the stream shows them, top to bottom (where focus goes when one is taken away), Pending before History.
   const listed = sections.flatMap(([, , list]) => list.flatMap((row) => row.kind === "card" ? [row.item] : row.items));
   const shown = [...listed, ...pendingEntries];
@@ -1593,6 +1598,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     setOpened((current) => lift ? new Set([...current].filter((other) => waits.has(other) || waitingKeysRef.current.has(other))).add(key) : withOpened(current, key));
   }
   /** Opens a card (in place, or lifted over the stream on a wide screen) and brings its row into view; in place, focus goes to its fold control, except from "See options", whose next stop is the first option. */
+  // One opener per row, stable across renders, so a memoized row (MemoCompactCard) is not rendered again just for a new
+  // closure. It opens the row's newest entry with this render's openCard.
+  const openCardRef = useRef(openCard);
+  openCardRef.current = openCard;
+  const rowEntries = useRef(new Map<string, HomeFeedEntry>());
+  const rowOpeners = useRef(new Map<string, () => void>());
+  function rowOpener(entry: HomeFeedEntry): () => void {
+    const key = keyOf(entry);
+    rowEntries.current.set(key, entry);
+    let opener = rowOpeners.current.get(key);
+    if (!opener) {
+      opener = () => { const latest = rowEntries.current.get(key); if (latest) openCardRef.current(latest); };
+      rowOpeners.current.set(key, opener);
+    }
+    return opener;
+  }
   function openCard(entry: HomeFeedEntry, moveFocus = true) {
     engage(entry);
     addOpen(lineageKey(entry));
@@ -1803,8 +1824,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const text = postOf(entry) ?? entry.state.card.title;
     const line = describe(entry);
     const suggestion = suggestedPreviewOf(entry);
-    return <CompactCard layout={viewMode === "cards" ? "tile" : "row"} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
-      text={text} now={clock} onOpen={() => openCard(entry)} controls={openCardId(lineageKey(entry))}
+    return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
+      text={text} now={clock} onOpen={rowOpener(entry)} controls={openCardId(lineageKey(entry))}
       {...(line !== text ? { note: line } : {})}
       {...(suggestion ? { suggestion } : {})}
       {...(priority !== undefined ? { priority } : {})} {...(replies ? { replies } : {})} {...(status ? { status } : {})} {...(due ? { due } : {})}
@@ -1818,6 +1839,38 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const status = postStatus(entry, page, statusOf(entry, author) ?? "", answeredIn(entry));
     return <PostPreview entry={entry} page={page} author={author} agentKey={agentKey(entry, context?.record)} onOpen={() => { engage(entry); setPageKey(lineageKey(entry)); }}
       {...(agentProfile(entry.state.card.payload)?.platform ? { platform: agentProfile(entry.state.card.payload)!.platform } : {})} {...(status ? { status } : {})} />;
+  }
+  /** A card's adaptive blocks (timer, metrics, schedule…), live: one-tap "Log session" sends the owner's own message (never auto-logged). */
+  function adaptiveBlocksOf(entry: HomeFeedEntry, key: string) {
+    return <AdaptiveBlocks
+      payload={entry.state.card.payload}
+      cardKey={key}
+      nowMs={clock}
+      frameless
+      trusted={!courierMessage(entry.source, entry.state.card.payload)}
+      onLogSession={source.sendMessage ? async (event: TimerLogEvent) => {
+        const card = entry.state.card;
+        const saved = await source.sendMessage!(
+          entry,
+          {
+            responseId: crypto.randomUUID(),
+            cardId: card.cardId,
+            revision: card.revision,
+            issuanceId: card.issuanceId,
+            kind: "message",
+            text: `Completed ${event.label} (${Math.max(1, Math.round(event.elapsedSec / 60))}m)`,
+            createdAt: event.completedAt,
+          },
+          { type: "feed.block_event", version: 1, data: { blockType: "timer", ...event } },
+        );
+        onSaved(entry, saved);
+      } : undefined}
+      onDiscussWithMain={adaptive?.onDiscussWithMain}
+      onOpenCardRef={(ref) => {
+        const target = all.find((c) => c.source.sourceId === ref.sourceId && c.state.card.cardId === ref.cardId);
+        if (target) openFromAgent(target);
+      }}
+    />;
   }
   /** A card open: its header, body, brief, answers, conversation and foot, with the page's refusal lines. */
   function fullCard(entry: HomeFeedEntry, retained = false, lifted = false) {
@@ -1911,37 +1964,39 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {/* The agent's one-page brief, read in the app beside the decision. */}
       {!draft && brief && <BriefButton brief={brief} readBody={source.readBody} className="mt-3" />}
       {!draft && <ReportLink entry={entry} readBody={source.readBody} />}
-      {adaptiveOn && (
-        <AdaptiveBlocks
-          payload={entry.state.card.payload}
-          cardKey={key}
-          nowMs={clock}
-          frameless
-          trusted={!courierMessage(entry.source, entry.state.card.payload)}
-          onLogSession={source.sendMessage ? async (event: TimerLogEvent) => {
-            const card = entry.state.card;
-            const saved = await source.sendMessage!(
-              entry,
-              {
-                responseId: crypto.randomUUID(),
-                cardId: card.cardId,
-                revision: card.revision,
-                issuanceId: card.issuanceId,
-                kind: "message",
-                text: `Completed ${event.label} (${Math.max(1, Math.round(event.elapsedSec / 60))}m)`,
-                createdAt: event.completedAt,
-              },
-              { type: "feed.block_event", version: 1, data: { blockType: "timer", ...event } },
-            );
-            onSaved(entry, saved);
-          } : undefined}
-          onDiscussWithMain={adaptive?.onDiscussWithMain}
-          onOpenCardRef={(ref) => {
-            const target = all.find((c) => c.source.sourceId === ref.sourceId && c.state.card.cardId === ref.cardId);
-            if (target) openFromAgent(target);
-          }}
-        />
-      )}
+      {adaptiveOn && adaptiveBlocksOf(entry, key)}
+      {adaptiveOn && (() => {
+        const proposal = parsePolicyProposal(entry.state.card.payload);
+        if (!proposal) return null;
+        return (
+          <PolicyProposalBlockView
+            proposal={proposal}
+            currentPolicy={activePolicy}
+            onPreview={(p) => {
+              const targetWin = activeTimeWindow(p.policy, clock).id;
+              setFeedPreview({
+                windowId: targetWin,
+                policy: p.policy,
+                promptText: p.promptText ?? activePrompt,
+                isDraft: true,
+              });
+              setRevealedLater(new Set());
+              setAgentPage(null);
+              mainRef.current?.scrollTo({ top: 0 });
+            }}
+            onApply={async (p) => {
+              if (adaptive?.onSavePolicy) {
+                await adaptive.onSavePolicy(p.policy, p.promptText ?? activePrompt);
+              } else {
+                setLocalAdaptivePolicy(p.policy);
+                if (p.promptText) setLocalAdaptivePrompt(p.promptText);
+              }
+              setFeedPreview(null);
+              setSortBy("adaptive");
+            }}
+          />
+        );
+      })()}
       {context
         ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
           onRefused={onRefused} onSaved={onSaved} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
@@ -1978,6 +2033,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const options = page || openHere || viewMode === "expanded" ? 0 : optionCountOf(entry);
     const kbFocused = focusedKey === keyOf(entry);
     const itemAdaptiveBlocks = adaptiveOn && openHere && !page ? parseAdaptiveBlocks(entry.state.card.payload) : [];
+    const inlineBlocks = adaptiveOn && !openHere && !page && !waiting && !!adaptiveRankByKey.get(keyOf(entry))?.curated && !attention(entry)
+      && parseAdaptiveBlocks(entry.state.card.payload).length > 0;
     const itemSurface: CardSurface = !itemAdaptiveBlocks.length
       ? "default"
       : itemAdaptiveBlocks[0]!.type === "excerpt" && itemAdaptiveBlocks.length === 1
@@ -1997,6 +2054,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         : <>
           {compactCard(entry)}
           {options > 0 && <OptionsToggle inset count={options} post={postOf(entry) ?? entry.state.card.title} open={false} controls={openCardId(key)} onToggle={() => openCard(entry, false)} />}
+          {/* A curated card of the active window that carries blocks (the evening meditation timer) is usable from its row. */}
+          {inlineBlocks && <div data-inline-blocks="" className="px-3 pb-3 sm:px-4">{adaptiveBlocksOf(entry, key)}</div>}
         </>}
       {/* The Snoozed list: each card can come back now without opening it. */}
       {snoozedOnly && !openHere && snoozedNow(entry, clock) && <div className="flex justify-end px-2 pb-2"><button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button></div>}
@@ -2052,10 +2111,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }, [snapshot, contextFor]);
   const filtersOn = [agent, kind, taskType, project, priorityMax].filter(Boolean).length + (snoozedOnly ? 1 : 0) + (expiredOnly ? 1 : 0);
   const sortLabel = feedSortLabel(sortBy);
-  const today = useMemo(() => {
-    const todayStr = new Date(clock).toDateString();
-    return (snapshot?.entries ?? []).filter((entry) => !attention(entry) && !expired(entry) && new Date(entry.state.card.createdAt).toDateString() === todayStr).length;
-  }, [snapshot, clock, contextFor, replyChain, answeredIn]);
+  // "N updates today" counts by when a card reached the Feed: a card scheduled for this morning (display.notBefore)
+  // counts today even if published last night, and one still scheduled for later does not count yet (updatesToday.ts).
+  const today = useMemo(() => updatesToday(snapshot?.entries ?? [], clock, !!adaptiveEvaluation, (entry) => !attention(entry) && !expired(entry)),
+    [snapshot, clock, contextFor, replyChain, answeredIn, adaptiveEvaluation]);
   // Home shows only the heading and its empty card until the first card arrives; while loading, the controls are
   // already in place so nothing moves when cards land.
   const bare = !!snapshot && !snapshot.entries.length && !snapshot.historicalEntries?.length;
@@ -2293,6 +2352,26 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
    */
   const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()}
     onLeave={() => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus())} /></div>;
+  // A History row stays mounted past the window while the owner works on it: open, linked, focused, or counting down.
+  const historyPinned = (row: Row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => {
+    const lineage = lineageKey(entry);
+    const key = keyOf(entry);
+    return opened.has(lineage) || waits.has(lineage) || lineage === outlined || lineage === pageKey || key === selectedKey || key === focusedKey;
+  });
+  /** A section's rows: History mounts its window and offers the next page; every other section mounts all of its rows. */
+  const sectionList = (id: StreamPart[0], list: Row[]) => {
+    if (id !== "history") return <ul className="space-y-2">{renderList(list)}</ul>;
+    const { shown: mounted, hidden } = historyWindow(list, historyLimit, historyPinned);
+    const next = Math.min(hidden, HISTORY_PAGE_SIZE);
+    return <>
+      <ul className="space-y-2">{renderList([...mounted])}</ul>
+      {hidden > 0 && <div className="mt-2 flex justify-center">
+        <button type="button" data-history-more aria-label={`Show ${next} more of ${hidden} older cards in History`} onClick={() => setHistoryLimit((limit) => Math.max(limit, mounted.length) + HISTORY_PAGE_SIZE)} className={quietClass}>
+          Show {next} more
+        </button>
+      </div>}
+    </>;
+  };
   const sectionNode = ([id, heading, list]: StreamPart) => {
     if (!list.length && !(id === "needs" && listed.length && !adaptiveOn)) return null;
     if (adaptiveOn) {
@@ -2316,7 +2395,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             )}
           </div>
         )}
-        {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
+        {list.length ? sectionList(id, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
       </section>;
     }
     return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
@@ -2336,7 +2415,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       </details>}
       {id === "needs" && decide && <p className="mb-2 px-1 text-[13px] text-muted-foreground">{DECIDE_COPY.hidden}</p>}
       {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
-      {list.length ? <ul className="space-y-2">{renderList(list)}</ul> : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
+      {list.length ? sectionList(id, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
       {id === "needs" && ruleSuggestionSlot()}
     </section>;
   };
@@ -2394,7 +2473,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             {!snapshot && !error && <span aria-hidden className="h-11 w-28 shrink-0 rounded-full bg-muted" />}
           </div>
           <p className={adaptiveOn ? "mt-1 text-[14px] leading-[20px] text-[var(--af-ink-secondary)]" : "mt-0.5 text-sm leading-[1.45] text-muted-foreground"}>{snapshot && !bare
-            ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : adaptiveOn ? <span>Nothing needs you.</span> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
+            ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : adaptiveOn ? <span>{heldNeedsCount ? "Nothing needs you now." : "Nothing needs you."}</span> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{heldNeedsCount > 0 && <span data-held-needs=""> {heldNeedsCount} {heldNeedsCount === 1 ? "decision" : "decisions"} held for later.</span>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
             : "Updates and decisions from your agents."}</p>
         </header>
         {/* Sort and Filter open popovers over the cards, so the list never moves under them. */}
@@ -2450,6 +2529,44 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       <div inert={!!pageEntry || !!liftedShown}>
       {ask}
       {finishSetup}
+      {adaptiveOn && !bare && !feedPreview && !activePolicy && !onboardingDismissed && agentPage === null && snapshot && (
+        <FeedOnboardingCard
+          cardCount={rawMatching.length}
+          onStartAgentOnboarding={() => {
+            setOnboardingMode("courier_peer");
+            setOnboardingStep("connect");
+            setOnboardingOpen(true);
+          }}
+          onUsePrivateAgent={() => {
+            setOnboardingMode("private_agent");
+            setOnboardingStep("describe");
+            setOnboardingOpen(true);
+          }}
+          onDismiss={() => {
+            setOnboardingDismissed(true);
+            saveOnboardingCardDismissed(true, adaptive?.accountKey);
+          }}
+        />
+      )}
+      {adaptiveOn && !feedPreview && activeWindowDef?.mode === "quiet" && adaptiveEvaluation && adaptiveEvaluation.laterToday.length > 0 && agentPage === null && (
+        <div
+          data-quiet-window-strip=""
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[18px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] px-4 py-2.5 text-[13px] text-[var(--af-ink-secondary)]"
+        >
+          <span>
+            <b className="font-medium text-[var(--af-ink-primary)]">Quiet {activeWindowDef.label.toLowerCase()}</b>
+            {" · "}
+            {adaptiveEvaluation.laterToday.length} {adaptiveEvaluation.laterToday.length === 1 ? "item" : "items"} held until Morning (P0 urgent alerts still break through).
+          </span>
+          <button
+            type="button"
+            onClick={() => setTuneOpen(true)}
+            className={`text-[12.5px] font-medium text-[var(--af-accent)] underline-offset-2 hover:underline ${focusRing}`}
+          >
+            Tune
+          </button>
+        </div>
+      )}
       {adaptiveOn && feedPreview && activeWindowDef && agentPage === null && (
         <section
           data-feed-preview-banner=""
@@ -2521,25 +2638,42 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Switch preview view">
-            {feedPreview.policy.windows.map((win) => {
-              const selected = win.id === feedPreview.windowId;
-              return (
-                <button
-                  key={win.id}
-                  type="button"
-                  aria-pressed={selected}
-                  data-banner-window-chip={win.id}
-                  onClick={() => {
-                    setFeedPreview((prev) => (prev ? { ...prev, windowId: win.id } : null));
-                    setRevealedLater(new Set());
-                  }}
-                  className={`af-chip h-8 px-3 text-[12px] ${selected ? "is-active" : ""} ${focusRing}`}
-                >
-                  {win.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Switch preview view">
+              {feedPreview.policy.windows.map((win) => {
+                const selected = win.id === feedPreview.windowId;
+                return (
+                  <button
+                    key={win.id}
+                    type="button"
+                    aria-pressed={selected}
+                    data-banner-window-chip={win.id}
+                    onClick={() => {
+                      setFeedPreview((prev) => (prev ? { ...prev, windowId: win.id } : null));
+                      setRevealedLater(new Set());
+                    }}
+                    className={`af-chip h-8 px-3 text-[12px] ${selected ? "is-active" : ""} ${focusRing}`}
+                  >
+                    {win.label}
+                    {win.mode === "quiet" ? " · Quiet" : ""}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showPreviewSamples}
+              data-toggle-preview-samples=""
+              onClick={() => setShowPreviewSamples((v) => !v)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--af-border-chip)] px-3 text-[12px] text-[var(--af-ink-secondary)] transition-colors hover:text-[var(--af-ink-primary)] ${focusRing}`}
+            >
+              <span
+                aria-hidden="true"
+                className={`size-2 rounded-full ${showPreviewSamples ? "bg-[var(--af-accent)]" : "bg-[var(--af-stroke-muted)]"}`}
+              />
+              Sample slots
+            </button>
           </div>
         </section>
       )}
@@ -2547,6 +2681,34 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         <TriangleAlertIcon aria-hidden className="mt-px size-5 shrink-0 text-warning" />
         <div className="min-w-0"><p><b className="font-semibold">{error.lead}</b> {error.text}</p><button type="button" onClick={() => { if (snapshot?.connectionError) source.reconnect?.(); refreshRef.current(); }} className="mt-2 min-h-11 underline">Try again</button></div>
       </div>}
+      {!error && refreshNotice && (
+        <div
+          role="status"
+          data-feed-refresh-notice={refreshNotice}
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-card/60 px-4 py-2.5 text-[13px] text-muted-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]"
+        >
+          <span className="inline-flex items-center gap-2">
+            {refreshNotice === "syncing" && (
+              <span aria-hidden="true" className="size-2 animate-pulse rounded-full bg-muted-foreground/60" />
+            )}
+            {refreshNotice === "syncing"
+              ? "Syncing latest updates…"
+              : "Showing saved cards · Couldn't refresh right now."}
+          </span>
+          {refreshNotice === "stale" && (
+            <button
+              type="button"
+              onClick={() => {
+                setRefreshNotice("syncing");
+                refreshRef.current();
+              }}
+              className="font-medium text-foreground underline underline-offset-2"
+            >
+              Refresh
+            </button>
+          )}
+        </div>
+      )}
       {linked && missedVisit === linked.visit && <div role="status" className="mb-4 flex items-start gap-3 rounded-2xl bg-card px-4 py-3 text-sm leading-[1.45] shadow-[inset_0_0_0_1px_hsl(var(--border))]">
         <InfoIcon aria-hidden className="mt-px size-5 shrink-0 text-muted-foreground" />
         <div className="min-w-0"><p><b className="font-semibold">{FEED_CARD_LINK_COPY.missingLead}</b> {FEED_CARD_LINK_COPY.missingRest}</p><button type="button" onClick={linked.dismiss} className="mt-2 min-h-11 underline">{FEED_CARD_LINK_COPY.dismiss}</button></div>
@@ -2571,7 +2733,48 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {snapshot && agentPage !== null && <LazyAgentView entries={all} page={agentPage} contextFor={contextFor} author={cardAuthor}
         agentKey={agentKey} lineageKey={lineageKey} needsYou={(entry) => attention(entry) && !folded(entry)}
         unread={(entry) => repliesOf(entry)?.unread ?? 0} now={clock} onPage={setAgentPage} onOpenCard={openFromAgent} />}
-      {snapshot && agentPage === null && !listed.length && (bare
+      {snapshot && agentPage === null && previewSampleCards.length > 0 && (
+        <div data-preview-sample-slots="" className="mb-5 space-y-4">
+          {previewSampleCards.map((sample) => (
+            <article
+              key={sample.id}
+              data-preview-sample-card={sample.slotId}
+              className="overflow-hidden rounded-[24px] border border-dashed border-[var(--af-accent-border)]/35 bg-[var(--af-bg-surface)] p-4 sm:p-5"
+            >
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="af-status-pill af-status-pill--accent">{sample.badge}</span>
+                <span className="text-[12px] text-[var(--af-ink-meta)]">{sample.reason}</span>
+              </div>
+              <AdaptiveBlocks
+                payload={sample.payload}
+                cardKey={sample.id}
+                nowMs={clock}
+                frameless
+                trusted
+              />
+            </article>
+          ))}
+        </div>
+      )}
+      {snapshot && agentPage === null && calmFloorCard && (
+        <article
+          data-calm-floor-card=""
+          className="mb-5 overflow-hidden rounded-[24px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] p-4 sm:p-5"
+        >
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="af-status-pill af-status-pill--ok">Quiet ritual</span>
+            <span className="text-[12px] text-[var(--af-ink-meta)]">{calmFloorCard.subtitle}</span>
+          </div>
+          <AdaptiveBlocks
+            payload={calmFloorCard.payload}
+            cardKey={calmFloorCard.id}
+            nowMs={clock}
+            frameless
+            trusted
+          />
+        </article>
+      )}
+      {snapshot && agentPage === null && !listed.length && !previewSampleCards.length && !calmFloorCard && (bare
         ? <section aria-labelledby="home-empty-title" className={cardClass}>
           <h2 id="home-empty-title" className="font-display text-[1.375rem] font-normal leading-[1.2]">{HOME_EMPTY_TITLE}</h2>
           <p className="mt-2 max-w-[60ch] text-base leading-[1.5]">{HOME_EMPTY_BODY}</p>
@@ -2596,7 +2799,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             {adaptiveEvaluation.laterToday.length > 0 && (
               <LaterTodayDrawer
                 urgentOverride={effectiveAdaptivePolicy?.urgentOverride}
-                items={adaptiveEvaluation.laterToday.map((ranked): LaterTodayItem => ({
+                items={{ count: adaptiveEvaluation.laterToday.length, build: () => adaptiveEvaluation.laterToday.map((ranked): LaterTodayItem => ({
                   key: ranked.key,
                   title: postOf(ranked.item) ?? ranked.item.state.card.title,
                   author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
@@ -2605,7 +2808,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                     setRevealedLater((current) => new Set(current).add(ranked.key));
                     openCard(ranked.item);
                   },
-                }))}
+                })) }}
               />
             )}
             {adaptiveEvaluation.seenEarlier.length > 0 && (
@@ -2613,7 +2816,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                 variant="seen-earlier"
                 title="Seen earlier"
                 subtitle="Hidden once seen · Click the iris mark to bring a card back"
-                items={adaptiveEvaluation.seenEarlier.map((ranked): LaterTodayItem => ({
+                items={{ count: adaptiveEvaluation.seenEarlier.length, build: () => adaptiveEvaluation.seenEarlier.map((ranked): LaterTodayItem => ({
                   key: ranked.key,
                   title: postOf(ranked.item) ?? ranked.item.state.card.title,
                   author: cardAuthor(ranked.item, contextFor(ranked.item)?.record).name,
@@ -2628,21 +2831,24 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                       onToggle={() => toggleSeen(ranked.item)}
                     />
                   ),
-                }))}
+                })) }}
               />
             )}
           </div>
         )}
-        {!!pendingEntries.length && !decide && <PendingCard items={pendingEntries.map((entry): PendingItem => {
-          const record = contextFor(entry)?.record;
-          const author = cardAuthor(entry, record).name;
-          const status = pendingStatus(entry)!;
-          const post = postOf(entry);
-          return { key: keyOf(entry), agentKey: agentKey(entry, record), author, title: entry.state.card.title, status, detail: describe(entry), at: (answeredIn(entry) ?? entry).state.response?.createdAt ?? entry.state.card.createdAt,
-            ...(post ? { post } : {}), ...(waits.has(lineageKey(entry)) ? { waiting: true } : {}),
-            onOpen: () => openCard(entry), ...(opened.has(lineageKey(entry)) && !lift ? { open: fullCard(entry) } : {}), ...(focusing && !opened.has(lineageKey(entry)) ? { dimmed: true } : {}),
-            ...(status.startsWith("Waiting") ? {} : { onAcknowledge: () => closeCard(entry, "acknowledge") }) };
-        })} />}
+        {/* Pending starts minimized: its rows (status, answer line, last interaction) are built only once it is open. */}
+        {!!pendingEntries.length && !decide && <PendingCard now={clock} items={{
+          count: pendingEntries.length,
+          anyOpen: !lift && pendingEntries.some((entry) => opened.has(lineageKey(entry))),
+          build: () => pendingEntries.map((entry): PendingItem => {
+            const record = contextFor(entry)?.record;
+            const lastInteraction = lastInteractionOf(entry, answeredIn(entry));
+            const post = postOf(entry);
+            return { key: keyOf(entry), agentKey: agentKey(entry, record), author: cardAuthor(entry, record).name, title: entry.state.card.title, status: pendingStatus(entry)!, detail: describe(entry), at: lastInteraction.at, lastInteraction,
+              ...(post ? { post } : {}), ...(waits.has(lineageKey(entry)) ? { waiting: true } : {}),
+              onOpen: () => openCard(entry), ...(opened.has(lineageKey(entry)) && !lift ? { open: fullCard(entry) } : {}), ...(focusing && !opened.has(lineageKey(entry)) ? { dimmed: true } : {}) };
+          }),
+        }} />}
         {sections.filter(([id]) => id === "history").map(sectionNode)}
       </div>}
       {/* With no Needs you section to follow, the suggested rule comes after everything that needs the owner. */}
@@ -2692,6 +2898,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         nowMs={clock}
         activePreview={feedPreview}
         connectedSources={adaptive?.connectedSources ?? (agents.length > 0 ? ["feed-overnight"] : [])}
+        onCheckOperatorReady={adaptive?.onCheckOperatorReady}
         complete={adaptive?.complete}
         courierPeersApi={adaptive?.courierPeersApi}
         courierThreadsApi={adaptive?.courierThreadsApi}
@@ -2721,6 +2928,44 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           }
           setFeedPreview(null);
           setSortBy(DEFAULT_FEED_SORT);
+        }}
+      />
+    )}
+    {adaptiveOn && (
+      <FeedOnboardingSheet
+        open={onboardingOpen}
+        onOpenChange={setOnboardingOpen}
+        initialMode={onboardingMode}
+        initialStep={onboardingStep}
+        policy={activePolicy}
+        promptText={activePrompt}
+        nowMs={clock}
+        connectedSources={adaptive?.connectedSources ?? (agents.length > 0 ? ["feed-overnight"] : [])}
+        complete={adaptive?.complete}
+        courierPeersApi={adaptive?.courierPeersApi}
+        onCheckOperatorReady={adaptive?.onCheckOperatorReady}
+        onReadCourierHandshake={adaptive?.onReadCourierHandshake}
+        onSaveCourierHandshake={adaptive?.onSaveCourierHandshake}
+        onSyncBriefToAgents={adaptive?.onSyncBriefToAgents}
+        onSendOnboardingBrief={adaptive?.onSendOnboardingBrief}
+        onDiscussWithMain={adaptive?.onDiscussWithMain}
+        onSavePolicy={async (nextPolicy, nextPrompt) => {
+          if (adaptive?.onSavePolicy) {
+            await adaptive.onSavePolicy(nextPolicy, nextPrompt);
+          } else {
+            setLocalAdaptivePolicy(nextPolicy);
+            setLocalAdaptivePrompt(nextPrompt);
+          }
+          setOnboardingDismissed(true);
+          saveOnboardingCardDismissed(true, adaptive?.accountKey);
+          setFeedPreview(null);
+          setSortBy("adaptive");
+        }}
+        onPreviewFeed={(previewRequest) => {
+          setFeedPreview(previewRequest);
+          setRevealedLater(new Set());
+          setAgentPage(null);
+          mainRef.current?.scrollTo({ top: 0 });
         }}
       />
     )}

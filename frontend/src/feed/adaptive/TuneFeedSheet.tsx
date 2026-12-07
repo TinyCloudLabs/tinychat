@@ -12,9 +12,10 @@ import {
   type FeedCompilerComplete,
 } from "./compiler";
 import { CuratorAssignmentCard } from "./CuratorAssignmentCard";
+import { DEFAULT_CURATOR_PROMPT, DEFAULT_TUNING_THREAD_SUBJECT } from "./curatorHandoff";
 import { activeTimeWindow } from "./engine";
 import { createDefaultFeedPolicy, parseCuratorBinding, parseFeedPolicy } from "./parse";
-import type { CuratorBinding, FeedPolicyV1, TimeWindowId } from "./types";
+import type { CuratorBinding, FeedOperatorStatus, FeedPolicyV1, TimeWindowId } from "./types";
 import "../blocks/tokens.css";
 
 export interface FeedPreviewRequest {
@@ -35,6 +36,10 @@ export interface TuneFeedSheetProps {
   activePreview?: FeedPreviewRequest | null;
   /** Source slugs already available in this account (e.g. "gene-keys", "feed-overnight", "meetings"). */
   connectedSources?: readonly string[];
+  /** Live TinyCloud operator status if already known. */
+  operatorStatus?: FeedOperatorStatus | null;
+  /** Optional probe for a connected TinyCloud Feed Agent (`operator_ready` KV / SQL). */
+  onCheckOperatorReady?: () => Promise<FeedOperatorStatus | null>;
   /** Optional model completion bridge; falls back seamlessly to deterministic local compilation. */
   complete?: FeedCompilerComplete;
   /** Optional Courier APIs for pairing & listing existing agents (defaults to live TinyCloud One APIs). */
@@ -48,6 +53,39 @@ export interface TuneFeedSheetProps {
   onReset?: () => Promise<void> | void;
 }
 
+function defaultCuratorDraft(
+  initialPolicy: FeedPolicyV1 | null,
+  operatorStatus: FeedOperatorStatus | null,
+): CuratorBinding {
+  if (initialPolicy?.curator) {
+    if (initialPolicy.curator.mode === "courier_peer" && operatorStatus?.ready) {
+      return {
+        ...initialPolicy.curator,
+        agentId: initialPolicy.curator.agentId ?? operatorStatus.agentId,
+        ...(initialPolicy.curator.agentLabel || operatorStatus.label
+          ? { agentLabel: initialPolicy.curator.agentLabel ?? operatorStatus.label }
+          : {}),
+        ...(initialPolicy.curator.peerHandle || operatorStatus.peerHandle
+          ? { peerHandle: initialPolicy.curator.peerHandle ?? operatorStatus.peerHandle }
+          : {}),
+      };
+    }
+    return initialPolicy.curator;
+  }
+  if (operatorStatus?.ready) {
+    return {
+      mode: "courier_peer",
+      agentId: operatorStatus.agentId,
+      ...(operatorStatus.label ? { agentLabel: operatorStatus.label } : {}),
+      ...(operatorStatus.peerHandle ? { peerHandle: operatorStatus.peerHandle } : {}),
+      ...(operatorStatus.roles ? { roles: operatorStatus.roles } : {}),
+      threadSubject: DEFAULT_TUNING_THREAD_SUBJECT,
+      curatorPrompt: DEFAULT_CURATOR_PROMPT,
+    };
+  }
+  return { mode: "private_agent" };
+}
+
 export function TuneFeedSheet({
   open,
   onOpenChange,
@@ -56,6 +94,8 @@ export function TuneFeedSheet({
   nowMs = Date.now(),
   activePreview = null,
   connectedSources = [],
+  operatorStatus = null,
+  onCheckOperatorReady,
   complete,
   courierPeersApi,
   courierThreadsApi,
@@ -64,10 +104,12 @@ export function TuneFeedSheet({
   onApply,
   onReset,
 }: TuneFeedSheetProps) {
+  const [liveOperator, setLiveOperator] = useState<FeedOperatorStatus | null>(operatorStatus);
   const [draftPrompt, setDraftPrompt] = useState(promptText);
   const [curatorDraft, setCuratorDraft] = useState<CuratorBinding>(
-    () => policy?.curator ?? { mode: "private_agent" },
+    () => defaultCuratorDraft(policy, operatorStatus),
   );
+  const curatorTouchedRef = useRef(false);
   const [preview, setPreview] = useState<FeedPolicyV1 | null>(null);
   const [selectedPreviewWindow, setSelectedPreviewWindow] = useState<TimeWindowId>(() =>
     activePreview?.windowId ?? activeTimeWindow(policy ?? createDefaultFeedPolicy("Daily Rhythm"), nowMs).id,
@@ -85,11 +127,16 @@ export function TuneFeedSheet({
   nowMsRef.current = nowMs;
 
   useEffect(() => {
+    setLiveOperator(operatorStatus);
+  }, [operatorStatus]);
+
+  useEffect(() => {
     if (!open) return;
+    curatorTouchedRef.current = false;
     const initialPolicy = activePreview?.isDraft ? activePreview.policy : policy;
     const initialPrompt = activePreview?.promptText ?? promptText;
     setDraftPrompt(initialPrompt);
-    setCuratorDraft(initialPolicy?.curator ?? policy?.curator ?? { mode: "private_agent" });
+    setCuratorDraft(defaultCuratorDraft(initialPolicy ?? policy, liveOperator ?? operatorStatus));
     setPreview(activePreview?.isDraft ? activePreview.policy : null);
     setSelectedPreviewWindow(
       activePreview?.windowId ??
@@ -101,6 +148,24 @@ export function TuneFeedSheet({
     setJsonError(null);
     setJsonDraft(JSON.stringify(initialPolicy ?? createDefaultFeedPolicy("Daily Rhythm"), null, 2));
   }, [open, promptText, policy, activePreview]);
+
+  useEffect(() => {
+    if (!open || !onCheckOperatorReady) return;
+    let alive = true;
+    void onCheckOperatorReady().then(
+      (found) => {
+        if (!alive) return;
+        setLiveOperator(found);
+        if (found?.ready && !curatorTouchedRef.current && !policy?.curator) {
+          setCuratorDraft((current) =>
+            current.mode === "private_agent" ? defaultCuratorDraft(null, found) : current,
+          );
+        }
+      },
+      () => { /* stay quiet if readiness probe fails */ },
+    );
+    return () => { alive = false; };
+  }, [open, onCheckOperatorReady, policy?.curator]);
 
   const effectivePolicy = useMemo(() => {
     const base = preview ?? policy ?? createDefaultFeedPolicy("Daily Rhythm");
@@ -221,8 +286,16 @@ export function TuneFeedSheet({
       }
     }
 
-    const validCurator = parseCuratorBinding(curatorDraft);
-    if (curatorDraft.mode === "courier_peer" && !validCurator) {
+    const enrichedCurator: CuratorBinding =
+      curatorDraft.mode === "courier_peer" && !curatorDraft.peerHandle?.trim() && !curatorDraft.agentId && liveOperator?.ready
+        ? {
+            ...curatorDraft,
+            agentId: liveOperator.agentId,
+            ...(liveOperator.label ? { agentLabel: liveOperator.label } : {}),
+          }
+        : curatorDraft;
+    const validCurator = parseCuratorBinding(enrichedCurator);
+    if (enrichedCurator.mode === "courier_peer" && !validCurator) {
       setErrorMessage("Enter a valid Courier agent handle (letters, numbers, hyphens, or underscores) or switch to Private Agent.");
       return;
     }
@@ -406,9 +479,11 @@ export function TuneFeedSheet({
           policy={effectivePolicy}
           promptText={draftPrompt}
           connectedSources={connectedSources}
+          operatorStatus={liveOperator}
           {...(courierPeersApi ? { peersApi: courierPeersApi } : {})}
           {...(courierThreadsApi ? { threadsApi: courierThreadsApi } : {})}
           onChange={(next) => {
+            curatorTouchedRef.current = true;
             setCuratorDraft(next);
             setErrorMessage(null);
             setStatusMessage(null);
@@ -467,12 +542,19 @@ export function TuneFeedSheet({
             <div className="grid grid-cols-1 gap-2.5 border-t border-[var(--af-border-subtle)] pt-3 sm:grid-cols-2">
               {windowLines.map((win) => (
                 <div key={win.windowId} className="min-w-0">
-                  <p className="text-[12.5px] font-medium text-[var(--af-ink-primary)]">
-                    {win.label}{" "}
-                    <span className="tnum font-normal text-[var(--af-ink-meta)]">{win.range}</span>
-                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-[12.5px] font-medium text-[var(--af-ink-primary)]">
+                      {win.label}{" "}
+                      <span className="tnum font-normal text-[var(--af-ink-meta)]">{win.range}</span>
+                    </p>
+                    {win.quiet && (
+                      <span className="rounded-full bg-[var(--af-bg-track)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--af-ink-meta)]">
+                        Quiet
+                      </span>
+                    )}
+                  </div>
                   <p className="mt-0.5 text-[12.5px] leading-[17px] text-[var(--af-ink-meta)]">
-                    {win.items.length ? win.items.join(" · ") : "Standard stream"}
+                    {win.items.length ? win.items.join(" · ") : win.quiet ? "Quiet · P0 only" : "Standard stream"}
                   </p>
                 </div>
               ))}

@@ -85,9 +85,9 @@ function hostOf(url: string): string { try { return new URL(url).hostname.replac
  * off inside its chip (the full address is its tooltip), so a chip never runs past the card's column.
  */
 function LinkChips({ links, tight = false }: { links: readonly { url: string; label?: string }[]; tight?: boolean }) {
-  return <nav aria-label="Card reports and sources" className={`${tight ? "mt-1.5" : "mt-3"} flex min-w-0 flex-wrap gap-x-1.5 gap-y-2.5`}>{links.map((link) => {
+  return <nav aria-label="Card reports and sources" className={`${tight ? "mt-1.5" : "mt-3"} flex min-w-0 flex-wrap gap-x-1.5 gap-y-2.5`}>{links.map((link, index) => {
     const host = hostOf(link.url);
-    return <FeedLink key={link.url} href={link.url} title={link.url} className={`relative inline-flex h-[26px] min-w-0 max-w-full items-center gap-[5px] whitespace-nowrap rounded border border-blue-700/35 px-[7px] font-mono text-xs leading-none text-blue-700 transition-colors after:absolute after:-inset-x-0.5 after:-inset-y-[5px] after:content-[''] hover:border-blue-700 hover:bg-blue-700/[0.06] dark:border-blue-400/40 dark:text-blue-400 dark:hover:border-blue-400 dark:hover:bg-blue-400/10 ${focusRing}`}>
+    return <FeedLink key={`${index}:${link.url}`} href={link.url} title={link.url} className={`relative inline-flex h-[26px] min-w-0 max-w-full items-center gap-[5px] whitespace-nowrap rounded border border-blue-700/35 px-[7px] font-mono text-xs leading-none text-blue-700 transition-colors after:absolute after:-inset-x-0.5 after:-inset-y-[5px] after:content-[''] hover:border-blue-700 hover:bg-blue-700/[0.06] dark:border-blue-400/40 dark:text-blue-400 dark:hover:border-blue-400 dark:hover:bg-blue-400/10 ${focusRing}`}>
       <span className="min-w-0 shrink overflow-hidden text-ellipsis font-semibold">{linkCaption(link as Parameters<typeof linkCaption>[0]).split(" · ")[0]}</span>
       {host && <><span aria-hidden className="shrink-0 opacity-50">·</span><span className="min-w-0 shrink-[2] overflow-hidden text-ellipsis">{host}</span></>}
       <ArrowUpRightIcon aria-hidden className="size-3 shrink-0" />
@@ -493,7 +493,7 @@ export function SitrepCard(props: Props) {
     </div>}
     {record.kind === "hold" && entry.state.card.needsResponse && <div className="mt-3.5 space-y-2">
       <label className="block text-[13px] font-semibold">Reason (optional)<input aria-label="Hold request reason" disabled={busy || locked} value={reason} onInput={(event) => setReason(event.currentTarget.value)} className={inputClass} /></label>
-      {record.unblockedBy.map((ref) => <div key={ref} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {record.unblockedBy.map((ref, index) => <div key={`${index}:${ref}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="text-sm">{ref}{record.clearedRefs?.some((cleared) => cleared.ref === ref) && " · Cleared"}{state?.clears?.some((clear) => clear.ref === ref) && " · Clear requested"}</span>
         <button type="button" className={buttonClass} disabled={busy || waiting || locked || closed || !!record.clearedRefs?.some((cleared) => cleared.ref === ref)} onClick={() => afterUndo("Mark blocker cleared", () => command({ clears: [{ id: id(), ref, at: new Date().toISOString(), ...(reason.trim() ? { reason: reason.trim() } : {}) }] }, `clear:${ref}:${reason}`))}>Mark blocker cleared</button>
       </div>)}
@@ -503,7 +503,7 @@ export function SitrepCard(props: Props) {
 
     {expanded && <div className="mt-4 space-y-3">
       {steer && <div className="space-y-1 text-sm"><p>{record.kind === "ask" && <>If you don't choose, {agent} goes ahead with <b className="font-semibold">{optionLabel(record.default) ?? "its plan"}</b>.</>}</p><p className="text-muted-foreground">{steer === "done" ? "It has gone ahead." : steer === "closed-proceeding" ? "The time to choose has passed; it is going ahead." : `You can still choose${record.kind === "ask" && record.decideBy ? ` until ${stamp(record.decideBy)}` : ""}.`}</p>{record.kind === "ask" && record.proceededAt && <p className="text-muted-foreground">Went ahead {stamp(record.proceededAt)}. A new answer can't undo that.</p>}</div>}
-      {!!dependencies.length && <div className="text-sm"><p className="font-semibold">Waiting on</p><ul className="mt-1 space-y-1">{dependencies.map((ref) => { const resolved = graph.resolve(ref); return <li key={ref}>{resolved.record ? depTitle(resolved.record) : ref} · {resolved.state}</li>; })}</ul></div>}
+      {!!dependencies.length && <div className="text-sm"><p className="font-semibold">Waiting on</p><ul className="mt-1 space-y-1">{dependencies.map((ref, index) => { const resolved = graph.resolve(ref); return <li key={`${index}:${ref}`}>{resolved.record ? depTitle(resolved.record) : ref} · {resolved.state}</li>; })}</ul></div>}
       {record.blocks && <p className="text-sm"><strong className="font-semibold">Holds up: </strong>{record.blocks}</p>}
       {record.kind === "incident" && <dl className="space-y-2 text-sm"><div><dt className="font-semibold">Impact · {record.severity ?? "Unrated"}</dt><dd>{record.impact}</dd></div><div><dt className="font-semibold">Started</dt><dd>{stamp(record.startedAt)}{record.resolvedAt && ` · Resolved ${stamp(record.resolvedAt)}`}</dd></div></dl>}
       {record.kind === "work" && <div className="space-y-2 text-sm"><p><strong className="font-semibold">Next: </strong>{record.next ?? "Not reported"}</p>{record.waitsOn && <p><strong className="font-semibold">Waiting on: </strong>{record.waitsOn}</p>}{!!record.askIds.length && <p>Answer its questions on their own cards.</p>}</div>}
@@ -512,7 +512,7 @@ export function SitrepCard(props: Props) {
       {record.kind === "claim" && <div className="space-y-2 text-sm">
         <p><FeedLink href={record.url} className="underline underline-offset-[3px]">{record.site}</FeedLink> · {record.location} · {record.severity}</p>
         <blockquote className="border-l border-border pl-4">{record.quote}</blockquote><p><strong className="font-semibold">True today: </strong>{record.trueToday}</p>
-        <ul>{record.evidence.map((evidence) => <li key={evidence.ref}>{safeUrl(evidence.ref) ? <FeedLink href={evidence.ref} className="underline underline-offset-[3px]">{evidence.label}</FeedLink> : <span>{evidence.label}: {evidence.ref}</span>}</li>)}</ul>
+        <ul>{record.evidence.map((evidence, index) => <li key={`${index}:${evidence.ref}`}>{safeUrl(evidence.ref) ? <FeedLink href={evidence.ref} className="underline underline-offset-[3px]">{evidence.label}</FeedLink> : <span>{evidence.label}: {evidence.ref}</span>}</li>)}</ul>
         {!!record.makeTrue.tc?.length && <p>To make it true: {record.makeTrue.tc.join(", ")}{record.makeTrue.effort && ` · ${record.makeTrue.effort}`}</p>}
         {!!claims.length && <ol aria-label="Your decisions" className="space-y-1">{claims.map((decision) => <li key={decision.sourceKey}>{decision.value.choice === "keep" ? "Keep" : decision.value.choice === "remove" ? "Remove" : "Ignore"} · {stamp(decision.value.at)}{decision.value.note && ` · ${decision.value.note}`}</li>)}</ol>}
       </div>}

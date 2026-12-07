@@ -72,15 +72,29 @@ function upsert(db: FeedDatabase, record: Omit<StoredFeedPolicy, "policy">) {
 const TABLE_PROBE = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'feed_policy'";
 
 /**
- * Reads the stored `feed_policy`, or `null` when the table does not exist, has no row, or holds invalid JSON.
- * Never throws on a fresh space that has not created `feed_policy` yet.
+ * Reads the stored `feed_policy` in a single query, or `null` when the table does not exist,
+ * has no row, or holds invalid JSON. Never throws on a fresh space that has not created `feed_policy` yet.
  */
 export async function readFeedPolicy(db: FeedDatabase): Promise<StoredFeedPolicy | null> {
-  const probe = unwrap(await db.query<string>(TABLE_PROBE));
-  if (probe.rows.length === 0) return null;
-  const row = unwrap(
-    await db.query<string>("SELECT policy_json, prompt_text, version, updated_at FROM feed_policy WHERE id = 1"),
-  ).rows[0];
+  let result;
+  try {
+    result = await db.query<string>("SELECT policy_json, prompt_text, version, updated_at FROM feed_policy WHERE id = 1");
+  } catch (error: unknown) {
+    if (error instanceof Error && /no such table:\s*feed_policy/i.test(error.message)) return null;
+    throw error;
+  }
+  if (!result.ok) {
+    const msg = result.error?.message ?? "";
+    const code = (result.error as { code?: string } | undefined)?.code;
+    if (code === "SQL_DATABASE_NOT_FOUND" || /no such table:\s*feed_policy/i.test(msg)) return null;
+    // Redacted SQL 400 errors omit the table name; probe sqlite_master only on that fallback path.
+    if (code === "SQL_ERROR") {
+      const probe = await db.query<string>(TABLE_PROBE);
+      if (probe.ok && probe.data.rows.length === 0) return null;
+    }
+    throw new Error(msg || "feed_policy storage failed");
+  }
+  const row = result.data.rows[0];
   if (!row) return null;
   const [policyJsonRaw, promptTextRaw, versionRaw, updatedAtRaw] = row;
   const policyJson = String(policyJsonRaw);

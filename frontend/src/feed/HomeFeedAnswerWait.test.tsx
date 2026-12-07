@@ -129,6 +129,10 @@ async function mount(source: HomeFeedSource): Promise<HTMLElement> {
 const rowOf = (host: HTMLElement, cardId: string) => [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((row) => row.dataset.cardKey?.includes(cardId))!;
 const rowsOf = (host: HTMLElement, cardId: string) => [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].filter((row) => row.dataset.cardKey?.includes(cardId));
 const pendingList = (host: HTMLElement) => host.querySelector('section[aria-label="Pending"]');
+async function expandPending(host: HTMLElement) {
+  const toggle = host.querySelector<HTMLButtonElement>('section[aria-label="Pending"] > button[aria-expanded="false"]');
+  if (toggle) await act(async () => toggle.click());
+}
 const inPending = (host: HTMLElement, cardId: string) => !!pendingList(host)?.querySelector(`li[data-card-key*="${cardId}"]`);
 /** The row's own button: the first with aria-expanded inside the item. */
 const rowButton = (row: HTMLElement) => row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
@@ -231,6 +235,7 @@ test("the answer is written once, when the count ends, and then the card is in P
   expect(feed.writes[0]).toMatchObject({ cardId: "alpha", choiceId: "proceed", kind: "answer" });
   await clock!.advance(10_000);
   expect(feed.writes).toHaveLength(1);
+  await expandPending(host);
   expect(inPending(host, "alpha")).toBe(true);
   const row = pendingList(host)!.querySelector("li")!;
   expect(row.textContent).toContain("You chose Proceed");
@@ -292,6 +297,7 @@ test("independent waits: a second answer keeps both undo pills counting down ind
   await clock!.advance(2000);
   expect(feed.writes).toHaveLength(2);
   expect(feed.writes[1]).toMatchObject({ cardId: "bravo", choiceId: "hold" });
+  await expandPending(host);
   expect(inPending(host, "alpha")).toBe(true);
   expect(inPending(host, "bravo")).toBe(true);
   const texts = [...pendingList(host)!.querySelectorAll("li")].map((row) => row.textContent);
@@ -334,6 +340,7 @@ test("an answered card leaves All for Pending; it does not also stay in the list
   const host = await mount(feed.source);
   await answer(host, "alpha", "Proceed");
   await clock!.advance(5000);
+  await expandPending(host);
   expect(rowsOf(host, "alpha")).toHaveLength(1);
   expect(inPending(host, "alpha")).toBe(true);
   expect(rowsOf(host, "bravo")).toHaveLength(1);
@@ -355,7 +362,8 @@ test("a Pending row opens its card with Change answer; changing the answer hides
   const host = await mount(feed.source);
   await answer(host, "alpha", "Proceed");
   await clock!.advance(5000);
-  await act(async () => pendingList(host)!.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  await expandPending(host);
+  await act(async () => pendingList(host)!.querySelector<HTMLButtonElement>("li button[aria-expanded]")!.click());
   const change = [...rowOf(host, "alpha").querySelectorAll("button")].find((node) => node.textContent === "Change answer")!;
   expect(change).toBeDefined();
   await act(async () => change.click());
@@ -386,6 +394,7 @@ test("the agent named after a send is the verified one the row uses: a card that
   await clock!.advance(5000);
   expect(lines(host).join("|")).toContain("Sent to Courier");
   expect(host.textContent).not.toContain("Sent to Mira");
+  await expandPending(host);
   const row = pendingList(host)!.querySelector("li")!;
   expect(row.textContent).toContain("Waiting on Courier");
   expect(row.textContent).not.toContain("Mira");
@@ -455,6 +464,7 @@ test("no See N options on a card with no options, an update, or an answered card
   expect(seeOptions(rowOf(host, "note"))).toBeUndefined();
   await answer(host, "done", "Proceed");
   await clock!.advance(5000);
+  await expandPending(host);
   expect(seeOptions(rowOf(host, "done"))).toBeUndefined();
 });
 
@@ -546,6 +556,7 @@ test("the agent replying to an answered card swaps the card in place in Pending,
   const host = await mount(feed.source);
   await answer(host, "alpha", "Hold");
   await clock!.advance(5000);
+  await expandPending(host);
   expect(inPending(host, "alpha")).toBe(true);
   await act(async () => feed.reply("alpha", "Noted, holding."));
   expect(host.textContent).not.toContain("A newer version of this card arrived");
@@ -599,12 +610,14 @@ test("a post page opened while an answer counts does not send it early: left alo
   expect(feed.writes[0]).toMatchObject({ cardId: "alpha", choiceId: "hold" });
 });
 
-test("a Pending row for a card with no title and no post shows only what was chosen, with no empty line under it", async () => {
+test("a Pending row for a card with no title and no post shows only what was chosen and its interaction time, with no empty line under it", async () => {
   const feed = store([entry("blank", "")]);
   const host = await mount(feed.source);
   await answer(host, "blank", "Hold");
   await clock!.advance(5000);
+  await expandPending(host);
   const column = rowOf(host, "blank").querySelector("button")!.children[1]!;
-  expect(column.textContent).toBe("You chose Hold");
-  expect(column.children).toHaveLength(1);
+  expect(column.children[0]!.textContent).toBe("You chose Hold");
+  expect(column.querySelector("[data-pending-interaction]")?.textContent).toContain("Answered");
+  expect(column.children).toHaveLength(2);
 });
