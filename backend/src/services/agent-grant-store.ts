@@ -1,33 +1,45 @@
 import type { EraseKv } from "./erase-store.js";
 
 /**
- * Where the backend keeps the id of each owner's accepted agent grant, in its own space. The folder sits under the
- * `delegations/` entry the backend's manifest already holds, so it adds no permission. The id is public (it names a
+ * Where the backend keeps the ids of each owner's agent grants, in its own space. The folder sits under the
+ * `delegations/` entry the backend's manifest already holds, so it adds no permission. An id is public (it names a
  * delegation on the node, it does not grant anything) and is returned only to the owner it belongs to, so the owner
- * can revoke that exact grant with their own signature.
+ * can revoke those exact grants with their own signature.
  */
 export const AGENT_GRANT_KEY_PREFIX = "delegations/agent-grant/";
 
-export interface AgentGrantRecord {
-  v: 1;
+export interface AgentGrantEntry {
   cid: string;
   /** Unix ms. */
   expiresAt: number;
+}
+
+export interface AgentGrantRecord {
+  v: 1;
+  grants: AgentGrantEntry[];
   /** Unix ms. */
   storedAt: number;
 }
 
-function parseRecord(raw: unknown): AgentGrantRecord | null {
+function parseEntry(raw: unknown): AgentGrantEntry | null {
   if (typeof raw !== "object" || raw === null) return null;
   const value = raw as Record<string, unknown>;
-  return value.v === 1 && typeof value.cid === "string" && value.cid.length > 0 &&
-    typeof value.expiresAt === "number" && Number.isFinite(value.expiresAt) &&
-    typeof value.storedAt === "number" && Number.isFinite(value.storedAt)
-    ? { v: 1, cid: value.cid, expiresAt: value.expiresAt, storedAt: value.storedAt }
+  return typeof value.cid === "string" && value.cid.length > 0 && typeof value.expiresAt === "number" && Number.isFinite(value.expiresAt)
+    ? { cid: value.cid, expiresAt: value.expiresAt }
     : null;
 }
 
-/** One row per owner. A later accepted grant replaces the earlier one. */
+function parseRecord(raw: unknown): AgentGrantEntry[] {
+  if (typeof raw !== "object" || raw === null) return [];
+  const value = raw as Record<string, unknown>;
+  if (value.v !== 1 || !Array.isArray(value.grants)) return [];
+  return value.grants.flatMap(entry => parseEntry(entry) ?? []);
+}
+
+/**
+ * One row per owner holding every grant id whose grant has not ended. A new id is added next to the earlier ones, never in
+ * place of them: each of those grants is still live on the node until it ends or the owner revokes it.
+ */
 export class AgentGrantStore {
   private readonly now: () => number;
 
@@ -39,13 +51,19 @@ export class AgentGrantStore {
     return `${AGENT_GRANT_KEY_PREFIX}${address.toLowerCase()}`;
   }
 
-  async put(address: string, cid: string, expiresAt: number): Promise<void> {
-    await this.kv.put(AgentGrantStore.rowFor(address), { v: 1, cid, expiresAt, storedAt: this.now() } satisfies AgentGrantRecord);
+  private async live(address: string): Promise<AgentGrantEntry[]> {
+    const now = this.now();
+    return parseRecord(await this.kv.get(AgentGrantStore.rowFor(address))).filter(entry => entry.expiresAt > now);
   }
 
-  /** The stored grant id, or null when none is stored, the row cannot be read as one, or the grant has ended. */
-  async current(address: string): Promise<{ cid: string; expiresAt: number } | null> {
-    const record = parseRecord(await this.kv.get(AgentGrantStore.rowFor(address)));
-    return record && record.expiresAt > this.now() ? { cid: record.cid, expiresAt: record.expiresAt } : null;
+  /** Adds `cid` to the owner's row (an id already in it keeps one entry) and drops the entries whose grant has ended. */
+  async add(address: string, cid: string, expiresAt: number): Promise<void> {
+    const kept = (await this.live(address)).filter(entry => entry.cid !== cid);
+    await this.kv.put(AgentGrantStore.rowFor(address), { v: 1, grants: [...kept, { cid, expiresAt }], storedAt: this.now() } satisfies AgentGrantRecord);
+  }
+
+  /** The ids of the owner's grants that have not ended: empty when none is stored or the row cannot be read as one. */
+  async current(address: string): Promise<string[]> {
+    return (await this.live(address)).map(entry => entry.cid);
   }
 }

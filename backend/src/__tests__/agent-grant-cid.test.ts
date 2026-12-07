@@ -25,20 +25,22 @@ function grantFor(address: string, options: { cid?: string | null; nonce?: strin
     [`${spaceOf(address)}/sql/${SQL_PATH}`]: { "tinycloud.sql/read": [] },
     [`${spaceOf(address)}/kv/${SQL_PATH}/`]: { "tinycloud.kv/get": [], "tinycloud.kv/list": [] },
   };
-  const payload = Buffer.from(JSON.stringify({ att, exp: Math.floor((Date.now() + 29 * DAY_MS) / 1000), nnc: options.nonce ?? "n" })).toString("base64url");
+  const expiryMs = Date.now() + 29 * DAY_MS;
+  const payload = Buffer.from(JSON.stringify({ att, exp: Math.floor(expiryMs / 1000), nnc: options.nonce ?? "n" })).toString("base64url");
   const authorization = `Bearer x.${payload}.x`;
   const cid = computeDelegationCid(authorization);
   return {
     cid,
+    expiresAt: expiryMs,
     serialized: JSON.stringify({
       ownerAddress: address, chainId: 1, primaryDid: `did:pkh:eip155:1:${address}`, delegateDID: SERVICE_DID,
-      expiry: new Date(Date.now() + 29 * DAY_MS).toISOString(), delegationHeader: { Authorization: authorization },
+      expiry: new Date(expiryMs).toISOString(), delegationHeader: { Authorization: authorization },
       ...(options.cid === null ? {} : { cid: options.cid ?? cid }),
     }),
   };
 }
 
-function setup(options: { failPut?: boolean; failGet?: boolean; clock?: { now: number } } = {}) {
+function setup(options: { failPut?: boolean; failGet?: boolean; failAccept?: boolean; clock?: { now: number } } = {}) {
   const kv = new MemoryEraseKv();
   const clock = options.clock ?? { now: NOW };
   if (options.failPut) kv.put = async () => { throw new Error("put_failed"); };
@@ -47,6 +49,7 @@ function setup(options: { failPut?: boolean; failGet?: boolean; clock?: { now: n
   const fetchImpl = (async (input: string | URL) => {
     const url = String(input);
     mcpCalls.push(url);
+    if (url.endsWith("/native/grant") && options.failAccept) return Response.json({ error: "boom" }, { status: 500 });
     if (url.endsWith("/native/grant")) return Response.json({ ownerDid: ownerDid(currentAddress.value), serviceDid: SERVICE_DID, expiresAt: ACCEPTED_EXPIRY }, { status: 201 });
     return Response.json({ jsonrpc: "2.0", id: 1, result: { structuredContent: { status: "ok", output: { columns: ["1"], rows: [[1]] } } } });
   }) as unknown as typeof fetch;
@@ -82,46 +85,61 @@ async function call(app: express.Express, path: string, init?: RequestInit & { a
 }
 const post = (app: express.Express, delegation: string, as = ADDRESS) =>
   call(app, "/api/agent/session", { method: "POST", as, body: JSON.stringify({ revision: "r", mcp: { delegation } }) });
-const get = async (app: express.Express, as = ADDRESS) => (await call(app, "/api/agent/session", { as })).json() as Promise<{ mcp: { serviceDid: string; grantCid?: string } }>;
+const get = async (app: express.Express, as = ADDRESS) => (await call(app, "/api/agent/session", { as })).json() as Promise<{ mcp: { serviceDid: string; grantCids?: string[] } }>;
 
-describe("the accepted agent grant's id", () => {
-  it("is stored for the owner when the grant is accepted and returned by GET with its serviceDid", async () => {
+describe("the agent grant ids", () => {
+  it("are stored for the owner when the grant is accepted and returned by GET with its serviceDid", async () => {
     const { app, kv } = setup();
-    const { cid, serialized } = grantFor(ADDRESS);
+    const { cid, serialized, expiresAt } = grantFor(ADDRESS);
     expect((await post(app, serialized)).status).toBe(200);
-    expect(JSON.parse(kv.rows.get(`${AGENT_GRANT_KEY_PREFIX}${ADDRESS}`)!)).toMatchObject({ v: 1, cid, expiresAt: Date.parse(ACCEPTED_EXPIRY) });
-    expect((await get(app)).mcp).toEqual({ serviceDid: SERVICE_DID, grantCid: cid });
+    expect(JSON.parse(kv.rows.get(`${AGENT_GRANT_KEY_PREFIX}${ADDRESS}`)!)).toMatchObject({ v: 1, grants: [{ cid, expiresAt }] });
+    expect((await get(app)).mcp).toEqual({ serviceDid: SERVICE_DID, grantCids: [cid] });
   });
 
-  it("is absent from GET when none is stored", async () => {
+  it("are absent from GET when none is stored", async () => {
     const { app } = setup();
     expect((await get(app)).mcp).toEqual({ serviceDid: SERVICE_DID });
   });
 
-  it("is absent from GET once the stored grant has ended", async () => {
+  it("are absent from GET once the stored grant has ended", async () => {
     const { app, clock } = setup();
-    await post(app, grantFor(ADDRESS).serialized);
-    expect((await get(app)).mcp.grantCid).toBeDefined();
-    clock.now = Date.parse(ACCEPTED_EXPIRY) + 1;
+    const { serialized, expiresAt } = grantFor(ADDRESS);
+    await post(app, serialized);
+    expect((await get(app)).mcp.grantCids).toHaveLength(1);
+    clock.now = expiresAt + 1;
     expect((await get(app)).mcp).toEqual({ serviceDid: SERVICE_DID });
   });
 
-  it("is replaced by a later accepted grant", async () => {
+  it("keep the earlier unexpired id next to a later accepted grant's, once each", async () => {
     const { app } = setup();
     const first = grantFor(ADDRESS, { nonce: "one" });
     const second = grantFor(ADDRESS, { nonce: "two" });
     expect(first.cid).not.toBe(second.cid);
     await post(app, first.serialized);
     await post(app, second.serialized);
-    expect((await get(app)).mcp.grantCid).toBe(second.cid);
+    await post(app, second.serialized);
+    expect((await get(app)).mcp.grantCids).toEqual([first.cid, second.cid]);
   });
 
-  it("is returned only to the owner it belongs to", async () => {
+  it("hold the new id even when the MCP does not accept the grant, and keep the earlier id", async () => {
+    const accepting = setup();
+    const first = grantFor(ADDRESS, { nonce: "one" });
+    expect((await post(accepting.app, first.serialized)).status).toBe(200);
+    const failing = setup({ failAccept: true });
+    for (const [key, value] of accepting.kv.rows) failing.kv.rows.set(key, value);
+    const second = grantFor(ADDRESS, { nonce: "two" });
+    expect((await post(failing.app, second.serialized)).status).toBe(502);
+    expect(failing.mcpCalls.some(url => url.endsWith("/native/grant"))).toBe(true);
+    // A grant the MCP might have taken is never live without a row naming it, and the live earlier grant keeps its row.
+    expect((await get(failing.app)).mcp.grantCids).toEqual([first.cid, second.cid]);
+  });
+
+  it("are returned only to the owner they belong to", async () => {
     const { app } = setup();
     const { cid, serialized } = grantFor(ADDRESS);
     await post(app, serialized);
     expect((await get(app, OTHER_ADDRESS)).mcp).toEqual({ serviceDid: SERVICE_DID });
-    expect((await get(app, ADDRESS)).mcp.grantCid).toBe(cid);
+    expect((await get(app, ADDRESS)).mcp.grantCids).toEqual([cid]);
   });
 
   it("rejects a grant whose cid summary is not the id of its signed authorization, and stores nothing", async () => {
@@ -150,6 +168,8 @@ describe("the accepted agent grant's id", () => {
     const failing = setup({ failPut: true });
     const res = await post(failing.app, grantFor(ADDRESS).serialized);
     expect([res.status, (await res.json() as { error: string }).error]).toEqual([503, "agent_grant_store_unavailable"]);
+    // Nothing is sent to the MCP when no row can name the grant.
+    expect(failing.mcpCalls).toEqual([]);
     const unreadable = setup({ failGet: true });
     expect((await get(unreadable.app)).mcp).toEqual({ serviceDid: SERVICE_DID });
   });
@@ -159,11 +179,24 @@ describe("account erase and the stored agent grant id", () => {
   it("removes the owner's id with the grants step and leaves another owner's", async () => {
     const kv = new MemoryEraseKv();
     const store = new AgentGrantStore(kv, { now: () => NOW });
-    await store.put(ADDRESS, "bafkr4icidofthefirstowner", NOW + DAY_MS);
-    await store.put(OTHER_ADDRESS, "bafkr4icidofthesecondowner", NOW + DAY_MS);
+    await store.add(ADDRESS, "bafkr4icidofthefirstowner", NOW + DAY_MS);
+    await store.add(ADDRESS, "bafkr4icidofthefirstownertwo", NOW + 2 * DAY_MS);
+    await store.add(OTHER_ADDRESS, "bafkr4icidofthesecondowner", NOW + DAY_MS);
     const step = createEraseSteps({ kv, sources: [], deleteCredential: async () => {}, removeGrants: [] }).find(candidate => candidate.name === "grants-and-exo")!;
     await step.run(ADDRESS, { results: [] } as never);
-    expect(await store.current(ADDRESS)).toBeNull();
-    expect((await store.current(OTHER_ADDRESS))?.cid).toBe("bafkr4icidofthesecondowner");
+    expect(await store.current(ADDRESS)).toEqual([]);
+    expect(await store.current(OTHER_ADDRESS)).toEqual(["bafkr4icidofthesecondowner"]);
+  });
+
+  it("the store hides the ids whose grant has ended, and an id added twice keeps one entry", async () => {
+    const clock = { now: NOW };
+    const store = new AgentGrantStore(new MemoryEraseKv(), { now: () => clock.now });
+    await store.add(ADDRESS, "ended", NOW + DAY_MS);
+    await store.add(ADDRESS, "live", NOW + 10 * DAY_MS);
+    clock.now = NOW + 2 * DAY_MS;
+    expect(await store.current(ADDRESS)).toEqual(["live"]);
+    await store.add(ADDRESS, "live", NOW + 10 * DAY_MS);
+    await store.add(ADDRESS, "newer", NOW + 20 * DAY_MS);
+    expect(await store.current(ADDRESS)).toEqual(["live", "newer"]);
   });
 });
