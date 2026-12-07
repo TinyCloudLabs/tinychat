@@ -14,7 +14,19 @@ export const OFFERED_CHAT_MODELS = [
 
 export type OfferedModelId = (typeof OFFERED_CHAT_MODELS)[number]["id"];
 
-export const DEFAULT_CHAT_MODEL: OfferedModelId = OFFERED_CHAT_MODELS[0].id;
+/**
+ * The order a new conversation walks to pick its model: the first one RedPill reports healthy.
+ * Kept apart from the picker order above, so the choice for new chats changes without reordering the picker.
+ * Every offered id appears exactly once.
+ */
+export const CHAT_MODEL_LADDER: readonly OfferedModelId[] = [
+  "z-ai/glm-5.3",
+  "moonshotai/kimi-k3",
+  "z-ai/glm-5.2",
+  "qwen/qwen3.6-35b-a3b",
+];
+
+export const DEFAULT_CHAT_MODEL: OfferedModelId = CHAT_MODEL_LADDER[0];
 
 const OFFERED_CHAT_MODEL_IDS: ReadonlySet<string> = new Set(
   OFFERED_CHAT_MODELS.map(({ id }) => id),
