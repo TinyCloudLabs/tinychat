@@ -42,7 +42,7 @@ export async function probeInterpretation(options: {
       const request = JSON.parse(String(init?.body));
       // The real controller builds the prompt, schema, budget and tool choice.
       // Stop locally on any continuation; no fabricated answer enters a score.
-      if (providerRequestCount || request.tool_choice?.function?.name !== "prepare_meeting_turn") throw new Error("probe_continuation_disabled");
+      if (providerRequestCount || request.tools?.[0]?.function?.name !== "prepare_meeting_turn") throw new Error("probe_continuation_disabled");
       delete request.reasoning_effort;
       request.reasoning = { enabled: false };
       const body = JSON.stringify(request);
