@@ -39,6 +39,9 @@ export type RequestEvent = {
   /** `upstream_failed` streams only: which hop failed, and the upstream HTTP status when a response was received. */
   failure_hop?: FailureHop;
   upstream_status?: number;
+  /** Failed meeting interpretation replies only: a short identifier from the provider's error body (its `code`, else `type`) and its `param`; never the message. */
+  upstream_error?: string;
+  upstream_error_param?: string;
   /** Agent turns whose meeting interpretation step ran: its elapsed milliseconds, whatever the stream outcome. */
   interpretation_ms?: number;
   /** Agent chat only: the resolved model id when the server offers it, else "other"; never the raw request value. */
@@ -96,6 +99,8 @@ type RecordNotes = {
   failureCause?: FailureCause;
   failureHop?: FailureHop;
   upstreamStatus?: number;
+  upstreamError?: string;
+  upstreamErrorParam?: string;
   interpretationMs?: number;
   model?: string;
   credits?: number;
@@ -105,6 +110,8 @@ type RecordNotes = {
 const notes = new WeakMap<object, RecordNotes>();
 const RECORD_CODE = /^[a-z][a-z0-9_]{0,59}$/;
 const RECORD_MODEL = /^[a-z0-9][a-z0-9._/:-]{0,63}$/;
+/** A provider error identifier is recorded only in this shape; any other string is recorded as `other`. */
+export const RECORD_UPSTREAM_ERROR = /^[a-z0-9_.-]{1,40}$/;
 /** A held record is emitted anyway this long after the response ended, so a stuck handler never loses it. */
 const RECORD_HOLD_LIMIT_MS = 30_000;
 
@@ -234,10 +241,13 @@ export type FailureHop = (typeof FAILURE_HOPS)[number];
 export interface UpstreamFailureDetail {
   hop?: FailureHop;
   status?: number;
+  /** Failed meeting interpretation replies only: identifiers from the provider's error body. */
+  error?: string;
+  param?: string;
 }
 
 /** Add the stream outcome, a fixed error code, the failure cause, the upstream failure hop and status, the interpretation time, the model id or charged credits to this response's request record. */
-export function noteRequestRecord(res: object, fields: { stream?: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: FailureHop; upstreamStatus?: number; interpretationMs?: number; model?: string; credits?: number }): void {
+export function noteRequestRecord(res: object, fields: { stream?: StreamOutcome; code?: string; failureCause?: FailureCause; failureHop?: FailureHop; upstreamStatus?: number; upstreamError?: string; upstreamErrorParam?: string; interpretationMs?: number; model?: string; credits?: number }): void {
   const note = notes.get(res);
   if (!note) return;
   if (fields.stream) note.stream = fields.stream;
@@ -245,6 +255,8 @@ export function noteRequestRecord(res: object, fields: { stream?: StreamOutcome;
   if (fields.failureCause === "model" || fields.failureCause === "ours") note.failureCause = fields.failureCause;
   if (typeof fields.failureHop === "string" && (FAILURE_HOPS as readonly string[]).includes(fields.failureHop)) note.failureHop = fields.failureHop;
   if (typeof fields.upstreamStatus === "number" && Number.isInteger(fields.upstreamStatus) && fields.upstreamStatus >= 100 && fields.upstreamStatus <= 599) note.upstreamStatus = fields.upstreamStatus;
+  if (typeof fields.upstreamError === "string" && RECORD_UPSTREAM_ERROR.test(fields.upstreamError)) note.upstreamError = fields.upstreamError;
+  if (typeof fields.upstreamErrorParam === "string" && RECORD_UPSTREAM_ERROR.test(fields.upstreamErrorParam)) note.upstreamErrorParam = fields.upstreamErrorParam;
   if (typeof fields.interpretationMs === "number" && Number.isInteger(fields.interpretationMs) && fields.interpretationMs >= 0 && fields.interpretationMs <= 600_000) note.interpretationMs = fields.interpretationMs;
   if (typeof fields.model === "string" && (fields.model === "other" || RECORD_MODEL.test(fields.model))) note.model = fields.model;
   if (fields.credits !== undefined && Number.isSafeInteger(fields.credits) && fields.credits >= 0) {
@@ -391,6 +403,8 @@ export function createRequestContextMiddleware(emit: EventSink = emitToStdout): 
           ...(note.stream === "error" && note.failureCause ? { failure_cause: note.failureCause } : {}),
           ...(note.stream === "error" && note.code === "upstream_failed" && note.failureHop ? { failure_hop: note.failureHop } : {}),
           ...(note.stream === "error" && note.code === "upstream_failed" && note.upstreamStatus !== undefined ? { upstream_status: note.upstreamStatus } : {}),
+          ...(note.stream === "error" && note.code === "upstream_failed" && note.upstreamError ? { upstream_error: note.upstreamError } : {}),
+          ...(note.stream === "error" && note.code === "upstream_failed" && note.upstreamErrorParam ? { upstream_error_param: note.upstreamErrorParam } : {}),
           ...(note.model ? { model: note.model } : {}),
           ...(note.interpretationMs !== undefined ? { interpretation_ms: note.interpretationMs } : {}),
           ...(note.credits !== undefined ? { credits: requestLogCreditsBucket(note.credits) } : {}),
