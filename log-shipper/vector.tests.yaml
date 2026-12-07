@@ -1208,3 +1208,29 @@ tests:
           - type: vrl
             source: |
               assert!(!exists(.model))
+  - name: "TC-4630 a failed interpretation record ships its provider error identifier and parameter"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"tinychat_request\",\"request_id\":\"0b6f2c1e-9d4a-4e7b-8c3f-2a1d5e6f7a8b\",\"method\":\"POST\",\"route\":\"/api/agent/chat\",\"status\":200,\"duration_ms\":1,\"stream\":\"error\",\"code\":\"upstream_failed\",\"failure_hop\":\"http_status\",\"upstream_status\":400,\"upstream_error\":\"invalid_request\",\"upstream_error_param\":\"tool_choice\"}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.upstream_error, "invalid_request")
+              assert_eq!(.upstream_error_param, "tool_choice")
+  - name: "TC-4630 a provider error identifier or parameter that does not match the pattern is omitted"
+    inputs:
+      - insert_at: redact
+        type: vrl
+        source: |
+          . = {"message": "{\"event\":\"tinychat_request\",\"request_id\":\"0b6f2c1e-9d4a-4e7b-8c3f-2a1d5e6f7a8b\",\"method\":\"POST\",\"route\":\"/api/agent/chat\",\"status\":200,\"duration_ms\":1,\"stream\":\"error\",\"code\":\"upstream_failed\",\"failure_hop\":\"http_status\",\"upstream_status\":400,\"upstream_error\":\"Has Space\",\"upstream_error_param\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}", "level": 6, "timestamp": now(), "_tc.logship": "tinychat-backend"}
+    outputs:
+      - extract_from: allowlist
+        conditions:
+          - type: vrl
+            source: |
+              assert!(!exists(.upstream_error))
+              assert!(!exists(.upstream_error_param))
