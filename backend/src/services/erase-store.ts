@@ -232,7 +232,7 @@ export class EraseStore {
   /**
    * Whether a session bearer for the address is refused. `issuedAt` is the token's `iat` in Unix seconds. A bearer issued
    * before the erase is refused; one issued after it (a fresh sign-in) is not. Without an `iat`, the address is
-   * blocked for 30 days after the erase and then released.
+   * blocked for 90 days (`SESSION_LIFETIME_MS`) after the erase and then released.
    */
   sessionRefused(address: string, issuedAt: number | undefined): boolean {
     const deletedAt = this.deletedAt(address);

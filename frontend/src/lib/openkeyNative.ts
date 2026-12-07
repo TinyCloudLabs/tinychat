@@ -819,9 +819,13 @@ async function restoreLeasedAtBoot(
   } catch (error) {
     installed.tcw.cleanup();
     logNativeOpenKeyError("backend renewal verification", error);
-    if ((error as { status?: unknown } | null)?.status === 401) {
+    const status = (error as { status?: unknown } | null)?.status;
+    if (status === 401) {
       d.forgetLease?.(address);
       throw leaseEnded("The backend no longer accepts this OpenKey grant's renewal.");
+    }
+    if (status === 429 || (typeof status === "number" && status >= 500 && status <= 599)) {
+      return { kind: "unavailable" };
     }
     return { kind: isNetworkRestoreError(error) ? "unavailable" : "failed" };
   }
@@ -993,11 +997,34 @@ export async function installNativeSession(
   }
   // The first SDK restore consumes the exact record inspected above. Any
   // later live restore reads the secure store again, including after renewal.
+  // Expose loadWithStatus and loadRenewalCandidate (via both `has` and `get`
+  // traps) so TinyCloudWeb.loadPersistedSession detects them and runs
+  // TinyCloudNode.restoreSessionWithRenewal for leased sessions before and past expiry.
   let initialRecord: typeof record | null = record;
+  const loadRaw = async (requested: string) =>
+    initialRecord && requested.toLowerCase() === address.toLowerCase() ? initialRecord : storage.load(requested);
+  const loadWithStatus = async (requested: string) => {
+    const data = await loadRaw(requested);
+    if (!data) return { status: "missing" as const, data: null };
+    const expiresMs = Date.parse(data.expiresAt);
+    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) return { status: "expired" as const, data: null };
+    return { status: "loaded" as const, data };
+  };
+  const loadRenewalCandidate = async (requested: string) => {
+    const data = await loadRaw(requested);
+    if (!data) return { status: "missing" as const, data: null };
+    const expiresMs = Date.parse(data.expiresAt);
+    if (!Number.isFinite(expiresMs)) return { status: "corrupt" as const, data: null };
+    return { status: "renewal-candidate" as const, data };
+  };
   const restoreStorage = new Proxy(storage, {
+    has(target, key) {
+      return key === "loadWithStatus" || key === "loadRenewalCandidate" || Reflect.has(target, key);
+    },
     get(target, key) {
-      if (key === "load") return async (requested: string) =>
-        initialRecord && requested.toLowerCase() === address.toLowerCase() ? initialRecord : target.load(requested);
+      if (key === "load") return loadRaw;
+      if (key === "loadWithStatus") return loadWithStatus;
+      if (key === "loadRenewalCandidate") return loadRenewalCandidate;
       const value = Reflect.get(target, key, target);
       return typeof value === "function" ? value.bind(target) : value;
     },

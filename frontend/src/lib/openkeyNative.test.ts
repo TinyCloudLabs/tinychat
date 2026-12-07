@@ -672,6 +672,12 @@ describe("native leased renewal (TC-4601)", () => {
     flow.deps.verifyRenewed = async () => { throw Object.assign(new Error("refused"), { status: 401 }); };
     expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("terminal");
     expect(forgotten).toEqual([ADDRESS]);
+    flow.deps.verifyRenewed = async () => { throw Object.assign(new Error("node down"), { status: 503 }); };
+    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("unavailable");
+    expect(forgotten).toEqual([ADDRESS]);
+    flow.deps.verifyRenewed = async () => { throw Object.assign(new Error("rate limited"), { status: 429 }); };
+    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("unavailable");
+    expect(forgotten).toEqual([ADDRESS]);
     flow.deps.verifyRenewed = async () => { throw new TypeError("Failed to fetch"); };
     expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("unavailable");
     expect(forgotten).toEqual([ADDRESS]);
@@ -686,6 +692,203 @@ describe("native leased renewal (TC-4601)", () => {
     (flow.deps.restoreSession as unknown) = async () => ({ tcw: null, status: "restore-failed", error: inactive });
     expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("terminal");
   });
+
+  test("restoreStorage exposes loadWithStatus and loadRenewalCandidate over a NativeSessionStorage-shaped adapter", async () => {
+    const flow = makeFlow();
+    let passedStorage: Record<string, unknown> | undefined;
+    flow.deps.restoreSession = async (_address, cfg) => {
+      passedStorage = cfg.sessionStorage as unknown as Record<string, unknown>;
+      expect("loadWithStatus" in passedStorage).toBe(true);
+      expect("loadRenewalCandidate" in passedStorage).toBe(true);
+      const loadWithStatus = passedStorage.loadWithStatus as (addr: string) => Promise<{ status: string; data: unknown }>;
+      const loadRenewalCandidate = passedStorage.loadRenewalCandidate as (addr: string) => Promise<{ status: string; data: unknown }>;
+      expect((await loadWithStatus(ADDRESS)).status).toBe("expired");
+      expect((await loadWithStatus("0x0000000000000000000000000000000000000099")).status).toBe("missing");
+      const candidate = await loadRenewalCandidate(ADDRESS);
+      expect(candidate.status).toBe("renewal-candidate");
+      expect((candidate.data as PersistedSessionData).tinycloudSession?.delegationCid).toBe(expired.delegationCid);
+      return { tcw: { fake: true }, status: "restored" } as never;
+    };
+    const stored = {
+      address: ADDRESS, chainId: 1, sessionKey: JSON.stringify(sessionKey.privateJwk),
+      siwe: expired.siwe!, signature: expired.signature!,
+      tinycloudSession: { delegationHeader: expired.delegationHeader!, delegationCid: expired.delegationCid!, spaceId: SPACE_ID, verificationMethod: expired.verificationMethod },
+      expiresAt: expired.expiresAt as string, createdAt: new Date().toISOString(), version: "1", tinycloudHosts: [HOST],
+    } satisfies PersistedSessionData;
+    flow.storage.load = async (addr) => addr.toLowerCase() === ADDRESS.toLowerCase() ? stored : null;
+    await installNativeSession(flow.openkey, leased(), config, flow.deps, undefined, true, true, undefined, "lease-auth");
+    // After initialRecord clears, loadWithStatus/loadRenewalCandidate fall back cleanly to storage.load.
+    const loadRenewalCandidate = passedStorage!.loadRenewalCandidate as (addr: string) => Promise<{ status: string; data: unknown }>;
+    expect((await loadRenewalCandidate(ADDRESS)).status).toBe("renewal-candidate");
+    const live = { ...delegation, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const storedLive = { ...stored, expiresAt: live.expiresAt as string };
+    flow.storage.load = async (addr) => addr.toLowerCase() === ADDRESS.toLowerCase() ? storedLive : null;
+    const loadWithStatus = passedStorage!.loadWithStatus as (addr: string) => Promise<{ status: string; data: unknown }>;
+    expect((await loadWithStatus(ADDRESS)).status).toBe("loaded");
+    expect((await loadRenewalCandidate(ADDRESS)).status).toBe("renewal-candidate");
+    flow.storage.load = async () => ({ ...stored, expiresAt: "not-a-date" });
+    expect((await loadWithStatus(ADDRESS)).status).toBe("expired");
+    expect((await loadRenewalCandidate(ADDRESS)).status).toBe("corrupt");
+  });
+
+  test("real @tinycloud/web-sdk restores expired and pre-expiry leased native sessions via node renewal", async () => {
+    const { ed25519 } = await import("@noble/curves/ed25519");
+    const { blake3 } = await import("@noble/hashes/blake3");
+    const { bases } = await import("multiformats/basics");
+    const { CID } = await import("multiformats/cid");
+    const { create: createDigest } = await import("multiformats/hashes/digest");
+    const { randomBytes } = await import("node:crypto");
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const { tinycloud, initialized } = await import("@tinycloud/web-sdk-wasm");
+    const { restoreTinyCloudWebSession } = await import("@tinyboilerplate/client");
+    await initialized;
+
+    const head = (major: number, n: number): number[] => n < 24 ? [(major << 5) | n] : n < 0x100 ? [(major << 5) | 24, n] : [(major << 5) | 25, n >> 8, n & 0xff];
+    const cbor = (value: unknown): number[] => {
+      if (typeof value === "number") return head(0, value);
+      if (typeof value === "string") { const bytes = new TextEncoder().encode(value); return [...head(3, bytes.length), ...bytes]; }
+      if (value instanceof Uint8Array) return [...head(2, value.length), ...value];
+      if (Array.isArray(value)) return [...head(4, value.length), ...value.flatMap(cbor)];
+      const entries = Object.entries(value as Record<string, unknown>).map(([k, v]) => [cbor(k), cbor(v)] as const)
+        .sort(([a], [b]) => a.length - b.length || (() => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; })());
+      return [...head(5, entries.length), ...entries.flatMap(([k, v]) => [...k, ...v])];
+    };
+    const didKey = (seed: Uint8Array) => `did:key:${bases.base58btc.encode(Uint8Array.from([0xed, 1, ...ed25519.getPublicKey(seed)]))}`;
+    const nodeSeed = randomBytes(32);
+    const renewerSeed = randomBytes(32);
+    const nodeIdentity = {
+      nodeDid: didKey(nodeSeed), renewerDid: didKey(renewerSeed),
+      renewerPublicKey: Buffer.from(ed25519.getPublicKey(renewerSeed)).toString("base64url"), renewerEpoch: 1,
+    };
+
+    const account = privateKeyToAccount(generatePrivateKey());
+    const spaceId = `tinycloud:pkh:eip155:1:${account.address}:applications`;
+    const makeSigned = async (issuedAtMs: number, expiresAtMs: number) => {
+      const prepared = tinycloud.prepareSession({
+        abilities: { kv: { "app/": ["tinycloud.kv/get"] } },
+        address: account.address, chainId: 1, domain: "tinycloud.chat", spaceId,
+        issuedAt: new Date(issuedAtMs).toISOString(), expirationTime: new Date(expiresAtMs).toISOString(),
+      });
+      const signature = await account.signMessage({ message: prepared.siwe });
+      const completed = tinycloud.completeSessionSetup({ ...prepared, signature });
+      const target = `urn:cid:${completed.delegationCid}`;
+      const iat = new Date(Math.floor(issuedAtMs / 1000) * 1000).toISOString();
+      const exp = new Date(Math.floor((Date.now() + 90 * 86_400_000) / 1000) * 1000).toISOString();
+      const preparedLease = tinycloud.prepareSession({
+        abilities: {},
+        rawAbilities: { [target]: ["tinycloud.delegation/renew"] },
+        address: account.address, chainId: 1, domain: "tinycloud.chat", spaceId,
+        delegateUri: nodeIdentity.renewerDid, issuedAt: iat, expirationTime: exp,
+      });
+      const leaseSig = await account.signMessage({ message: preparedLease.siwe });
+      const completedLease = tinycloud.completeSessionSetup({ ...preparedLease, signature: leaseSig });
+      const leaseAuth = completedLease.delegationHeader.Authorization.replace(/^Bearer\s+/i, "");
+      const leaseCid = completedLease.delegationCid;
+      const renewedEndSec = Math.floor((Date.now() + 30 * 86_400_000) / 1000);
+      const stampBytes = Uint8Array.from(cbor({
+        domain: "tinycloud/node/renewal-stamp/v1",
+        unsigned: { type: "TinyCloudRenewalStamp", newEnd: new Date(renewedEndSec * 1000).toISOString().replace(".000Z", "Z"), nodeDid: nodeIdentity.nodeDid, version: 1, leaseCid, originalCid: completed.delegationCid, renewerEpoch: 1, leaseGeneration: 1, previousStampCid: leaseCid },
+      }));
+      const stamp = {
+        cid: CID.createV1(0x55, createDigest(0x1e, blake3(stampBytes))).toString(),
+        lease_cid: leaseCid, generation: 1, previous_stamp_cid: leaseCid, new_end: renewedEndSec,
+        signed_bytes: Buffer.from(stampBytes).toString("base64url"),
+        signature: Buffer.from(ed25519.sign(stampBytes, renewerSeed)).toString("base64url"),
+      };
+      const rawJwk = prepared.jwk as unknown;
+      const jwk = (rawJwk instanceof Map ? Object.fromEntries(rawJwk) : rawJwk) as Record<string, string>;
+      return { completed, jwk, siwe: prepared.siwe, signature, leaseAuth, stamp, renewedEndSec, expiresAtIso: new Date(expiresAtMs).toISOString() };
+    };
+
+    const expiredGrant = await makeSigned(Date.now() - 2 * 86_400_000, Date.now() - 86_400_000);
+    const liveGrant = await makeSigned(Date.now() - 60_000, Date.now() + 3_600_000);
+    const byCid = new Map([[expiredGrant.completed.delegationCid, expiredGrant], [liveGrant.completed.delegationCid, liveGrant]]);
+    let activeFlag = true;
+    let statusCalls = 0;
+    const node = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        const pathname = new URL(request.url).pathname;
+        if (pathname === "/info") return Response.json({ version: "1.26.22", protocol: 1, nodeId: nodeIdentity.nodeDid, features: ["delegation"] });
+        if (pathname === "/.well-known/tinycloud/node-keys") return Response.json(nodeIdentity);
+        if (pathname === "/delegation/status") {
+          statusCalls++;
+          const { cid } = await request.json() as { cid: string };
+          const entry = byCid.get(cid);
+          if (!entry) return Response.json({ cid, exists: false }, { status: 404 });
+          return Response.json({ cid, status: activeFlag ? "active" : "revoked", exists: true, active: activeFlag, revoked: !activeFlag, expired: false, effective_expiry: entry.renewedEndSec, renewal_history: [entry.stamp] });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const restoreSdkGlobals = stubSdkDomGlobals();
+    try {
+      const nodeHost = `http://127.0.0.1:${node.port}`;
+      const realConfig = { ...config, tinycloudHost: nodeHost, tinycloudHosts: [nodeHost] };
+      const records = new Map<string, PersistedSessionData>();
+      // Pure NativeSessionStorage shape: NO loadWithStatus and NO loadRenewalCandidate.
+      const nativeOnlyStorage: ISessionStorage = {
+        save: async (addr, rec) => { records.set(addr.toLowerCase(), rec); },
+        load: async (addr) => records.get(addr.toLowerCase()) ?? null,
+        clear: async (addr) => { records.delete(addr.toLowerCase()); },
+        exists: (addr) => records.has(addr.toLowerCase()),
+        isAvailable: () => true,
+        activeAddress: () => account.address,
+      };
+      const makeSession = (grant: Awaited<ReturnType<typeof makeSigned>>): NativeSession => ({
+        tokens: { accessToken: "a", refreshToken: "r" },
+        sessionKey: { did: grant.completed.verificationMethod.split("#")[0], keyId: grant.completed.verificationMethod, publicJwk: { ...grant.jwk, d: undefined }, privateJwk: grant.jwk } as unknown as NativeSession["sessionKey"],
+        delegation: { address: account.address, chainId: 1, spaceId, verificationMethod: grant.completed.verificationMethod, siwe: grant.siwe, signature: grant.signature, delegationHeader: grant.completed.delegationHeader, delegationCid: grant.completed.delegationCid, expiresAt: grant.expiresAtIso, permissions: nativePermissions(APP_MANIFEST as unknown as Manifest), tinycloudHost: nodeHost },
+        renewalMode: "leased",
+      });
+      let expectedLease = expiredGrant.leaseAuth;
+      const baseDeps: NativeSignInDeps = {
+        readSignOutFence: () => false,
+        requestNonce: async () => "n1", loadManifest: async () => APP_MANIFEST as unknown as Manifest,
+        activateSession: async () => ({ success: true, status: 200, activated: [spaceId], skipped: [] }),
+        restoreSession: restoreTinyCloudWebSession, verifySession: async () => ({ token: "jwt", expiresIn: 3600, address: account.address }),
+        admittedLease: async () => expectedLease,
+        verifyRenewed: async (_url, tcw, addr, _lease) => {
+          expect(tcw.session()?.siwe).toBeDefined();
+          expect(tcw.accountAuthorizationCid()).toBeDefined();
+          return { verified: { token: "renewed-jwt", expiresIn: 86_400, address: addr }, effectiveEndMs: Date.now() + 30 * 86_400_000 };
+        },
+      };
+
+      // 1. Expired persisted leased session restores cleanly through real TinyCloudWeb.restoreSessionWithRenewal.
+      const openkeyExpired = { current: async () => makeSession(expiredGrant), sessionStorageAdapter: () => nativeOnlyStorage } as unknown as OpenKeyNative;
+      const bootExpired = await restoreNativeAtBoot(realConfig, true, { ...baseDeps, createOpenKeyNative: () => openkeyExpired });
+      expect(bootExpired.kind).toBe("restored");
+      expect(statusCalls).toBe(1);
+      if (bootExpired.kind === "restored") bootExpired.tcw.cleanup();
+
+      // 2. Proactive live renewLeased on a not-yet-expired leased session still invokes TinyCloudNode.restoreSessionWithRenewal.
+      records.clear();
+      expectedLease = liveGrant.leaseAuth;
+      const liveSess = makeSession(liveGrant);
+      const openkeyLive = { current: async () => liveSess, sessionStorageAdapter: () => nativeOnlyStorage } as unknown as OpenKeyNative;
+      const installed = await installNativeSession(openkeyLive, liveSess, realConfig, baseDeps);
+      const beforeRenewCalls = statusCalls;
+      const services = nativeRenewalServices(realConfig, openkeyLive, baseDeps);
+      const renewed = await services.renewLeased(liveSess, installed.tcw, () => true);
+      expect(renewed.verified.token).toBe("renewed-jwt");
+      expect(statusCalls).toBeGreaterThan(beforeRenewCalls);
+
+      // 3. Once the node reports revoked/inactive, both live renewLeased and boot restore fail closed as terminal.
+      activeFlag = false;
+      const forgotten: string[] = [];
+      await expect(nativeRenewalServices(realConfig, openkeyLive, { ...baseDeps, forgetLease: (a) => forgotten.push(a) }).renewLeased(liveSess, installed.tcw, () => true)).rejects.toMatchObject({ code: "CONSENT_REQUIRED" });
+      expect(forgotten).toEqual([account.address]);
+      installed.tcw.cleanup();
+      records.clear();
+      expectedLease = expiredGrant.leaseAuth;
+      expect((await restoreNativeAtBoot(realConfig, true, { ...baseDeps, createOpenKeyNative: () => openkeyExpired })).kind).toBe("terminal");
+    } finally {
+      restoreSdkGlobals();
+      node.stop(true);
+    }
+  }, 20_000);
 });
 
 describe("native boot", () => {

@@ -54,7 +54,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 /**
  * Signs an owner-attested key descriptor with the active session key (no extra wallet prompt).
- * `exp` is capped at `min(sessionEnd, now + 7 d)`, where the session end is the signed one or the renewed one the
+ * `exp` is capped at `min(sessionEnd, now + 30 d)`, where the session end is the signed one or the renewed one the
  * backend bearer carries for this session key.
  */
 export async function signBotHistoryKeyDescriptor(

@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { backendHistoryFixtureManifest } from "./helpers/transcript-grant";
+import { botHistoryOwnerPermissions } from "../../../frontend/src/bots/historyAuthorization";
 
 const host = process.env.BOT_HISTORY_TEST_NODE;
 test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt refusal, owner session and grant rotation", async () => {
@@ -39,18 +40,20 @@ test.skipIf(!host)("real TinyCloud: encrypted archival, KV-only backend decrypt 
   const root = mkdtempSync(join(tmpdir(), "history-network-"));
   try {
     await owner.signIn(); await owner.hostOwnedSpace("applications");
-    // The browser-composed sign-in session covers bot-history + network.create + exact connector keys, never whole-network decrypt.
+    // TC-4601 split-secrets: initial web sign-in asks only for network.create on the default network (never decrypt or bot-history key).
     const assertBaseEncryptionCaps = (client: TinyCloudNode) => {
       const enc = client.getVerifiedSessionCapabilities().filter(entry => entry.service === "tinycloud.encryption");
       const networkActions = enc.filter(entry => entry.path === network).flatMap(entry => entry.actions);
       expect(networkActions).toEqual(["tinycloud.encryption/network.create"]);
-      const historyActions = enc.filter(entry => entry.path === keyUrn).flatMap(entry => entry.actions).sort();
-      expect(historyActions).toEqual(["tinycloud.encryption/decrypt", "tinycloud.encryption/key.create"]);
-      // Every other encryption entry must be an exact /secrets/ named key (never whole-network decrypt).
-      expect(enc.every(entry => entry.path === network || entry.path.startsWith(`${network}/secrets/`))).toBe(true);
+      expect(enc.filter(entry => entry.path === keyUrn)).toEqual([]);
+      expect(enc.every(entry => entry.path === network)).toBe(true);
     };
     assertBaseEncryptionCaps(owner);
     const approve = async (client: TinyCloudNode) => {
+      await client.grantRuntimePermissions(botHistoryOwnerPermissions(address), {
+        expiry: 3_600_000,
+        signMessage: message => privateKeyToAccount(ownerKey).signMessage({ message }),
+      });
       if (!(await client.getEncryptionNetwork(network))) {
         await client.ensureEncryptionNetwork();
       }

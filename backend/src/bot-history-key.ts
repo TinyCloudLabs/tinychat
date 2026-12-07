@@ -195,7 +195,7 @@ export async function verifyBotHistoryKeyDescriptor(
   ) {
     return reject();
   }
-  // Cap at min(session, 7 d): descriptor exp must not outlive the session's signed or renewed end.
+  // Cap at min(session, 30 d): descriptor exp must not outlive the session's signed or renewed end.
   if (expMs > sessionEndMs) return reject("history_key_descriptor_lifetime_exceeded");
   const boundDid = session.uri.split("#")[0];
   if (boundDid !== signerDid) return reject();
