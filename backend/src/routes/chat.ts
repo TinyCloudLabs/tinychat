@@ -30,6 +30,7 @@ import {
   isBlocklistedModel,
   isOfferedModel,
   PICKER_MODELS,
+  withQwenNoThink,
   type BackgroundReasoningPreference,
   type CatalogModel,
 } from "../billing/catalog.js";
@@ -184,27 +185,6 @@ function gateAnnotation(
     allowed,
     ...(requiredTier && requiredTier !== "free" ? { requiredTier } : {}),
   };
-}
-
-function withQwenNoThink(messages: unknown[]): unknown[] {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message &&
-      typeof message === "object" &&
-      "role" in message &&
-      message.role === "user" &&
-      "content" in message &&
-      typeof message.content === "string"
-    ) {
-      return messages.map((entry, entryIndex) =>
-        entryIndex === index
-          ? { ...message, content: `/no_think\n${message.content}` }
-          : entry,
-      );
-    }
-  }
-  return messages;
 }
 
 // ── Router factory ───────────────────────────────────────────────────────────
