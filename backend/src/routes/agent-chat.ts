@@ -28,7 +28,7 @@ import {
   getUsage,
   isOverBudget,
 } from "../billing/usage.js";
-import { contextLengthFor, getCatalog, type CatalogModel } from "../billing/catalog.js";
+import { backgroundReasoningControlFor, contextLengthFor, getCatalog, withQwenNoThink, type CatalogModel } from "../billing/catalog.js";
 import { TRUNCATION_MARKER, truncateToolResults, trimConvoToBudget } from "../lib/contextGuard.js";
 import { FALLBACK_MODEL_RATES, ratesForModel, type ModelRates } from "../billing/credits.js";
 import { createReplyBudget, lengthStoppedByBudget, type ReplyBudget } from "../billing/reply-budget.js";
@@ -668,11 +668,20 @@ export async function orchestrateToolCalling(input: OrchestrateParams): Promise<
     completionTokens: Math.max(result.completionTokens, observed.completionTokens) };
 }
 
+/** Output cap for an interpretation call on a model whose lowest reasoning setting still reasons; the repo's cap for background calls at that setting. */
+const INTERPRETATION_REASONING_MAX_TOKENS = 4096;
+
 async function bufferedMeetingModelCall(params: OrchestrateParams, request: MeetingModelRequest): Promise<BufferedMeetingModelResult> {
   const maxChars = request.maxOutputTokens === 1024 ? 12288 : 24576;
   params.onPhase?.(request.phase);
-  const base = { model: params.model, provider: { aci_verified: true }, messages: request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, reasoning: { enabled: false } } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
-  const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, request.maxOutputTokens) : { maxTokens: request.maxOutputTokens, capped: false };
+  // Interpretation turns reasoning off with each model's own switch (the ones the classic background path uses): glm-5.2 `effort:"none"`,
+  // qwen the `/no_think` prompt prefix, glm-5.3 and kimi-k3 `effort:"low"` (their lowest setting: reasoning stays on). Any other model keeps `enabled:false`.
+  const control = request.tool ? backgroundReasoningControlFor(params.model, "off") ?? backgroundReasoningControlFor(params.model, "minimal") : undefined;
+  const toolReasoning = control?.kind === "parameter" ? { reasoning: { effort: control.effort } } : control?.kind === "qwen_no_think" ? {} : { reasoning: { enabled: false } };
+  // Reasoning tokens count inside max_tokens, so a model that keeps reasoning on gets room for it plus the plan.
+  const outputCap = control?.kind === "parameter" && control.effort !== "none" ? INTERPRETATION_REASONING_MAX_TOKENS : request.maxOutputTokens;
+  const base = { model: params.model, provider: { aci_verified: true }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
+  const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, outputCap) : { maxTokens: outputCap, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
   const upstream = await fetchForTurn(redpillFetch, `${params.config.redpillBaseUrl}/chat/completions`, {

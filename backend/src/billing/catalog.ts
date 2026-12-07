@@ -117,6 +117,28 @@ export function backgroundReasoningControlFor(
   return undefined;
 }
 
+/** Prefix the last user message with Qwen's prompt-level switch that turns its thinking off. */
+export function withQwenNoThink(messages: unknown[]): unknown[] {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message &&
+      typeof message === "object" &&
+      "role" in message &&
+      message.role === "user" &&
+      "content" in message &&
+      typeof message.content === "string"
+    ) {
+      return messages.map((entry, entryIndex) =>
+        entryIndex === index
+          ? { ...message, content: `/no_think\n${message.content}` }
+          : entry,
+      );
+    }
+  }
+  return messages;
+}
+
 /**
  * Static, in-code context-window map (tokens) used by the chat-compaction path.
  *
