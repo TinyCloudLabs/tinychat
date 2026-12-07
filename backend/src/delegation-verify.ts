@@ -142,8 +142,10 @@ export async function verifyTranscriptWriterGrant(input: GrantInput, deps: Grant
   if (resources.length !== policyExpected.length) return failure("insufficient_delegation");
   if (typeof payload.exp !== "number" || payload.exp * 1000 <= now + 60_000) return failure("expired");
   const isMessagesRead = policy === "trustbot-read" && policyExpected.some(entry => entry.space === "messages");
-  if (isMessagesRead && payload.exp * 1000 > now + 7 * 86_400_000) return failure("expiry_too_long");
-  const maxLifetimeMs = policy === "trustbot-read" && !isMessagesRead ? 90 * 86_400_000 : 30 * 86_400_000;
+  // TC-4601: a Telegram read grant (messages space) lasts at most 30 days (TELEGRAM_READ_GRANT_MAX_MS).
+  if (isMessagesRead && payload.exp * 1000 > now + 30 * 86_400_000) return failure("expiry_too_long");
+  // TC-4601: transcript-writer (Notetaker, Calendar autojoin), exo-sync and primary TrustBot reads all reach 90 days; messages stay on their own cap above.
+  const maxLifetimeMs = 90 * 86_400_000;
   if (payload.exp * 1000 > Math.min(sessionExpiry, now + maxLifetimeMs + 300_000)) return failure("expiry_too_long");
   if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || payload.nbf * 1000 > now + 60_000)) return failure("not_yet_valid");
   return { ok: true, verified: { cid: bundle.cid, authorization, ownerAddress: session.address.toLowerCase(), chainId: session.chainId, spaceId, sessionDid, backendDid: input.backendDid, policy, resources, expiresAt: new Date(payload.exp * 1000) } };

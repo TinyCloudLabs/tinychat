@@ -255,7 +255,7 @@ test("drops a stopped or replaced holder only after node confirms revocation", a
   expect(dropped).toEqual([grant.originalCid]);
 });
 
-test("refuses and drops a holder when node reports a window over seven days plus one minute", async () => {
+test("refuses and drops a holder when node reports a window over thirty days plus one minute", async () => {
   const { input, target, nodeIdentity } = await setup();
   const grant = await verifyStandingReadApproval(input);
   const dropped: string[] = [];
@@ -263,7 +263,7 @@ test("refuses and drops a holder when node reports a window over seven days plus
     config: input.config,
     now: () => input.now,
     fetch: (async (url: string) => url.endsWith("/node-keys") ? Response.json(nodeIdentity) : Response.json({
-      cid: grant.originalCid, exists: true, active: true, effective_expiry: input.now + 7 * 86_400 + 61, renewal_history: [],
+      cid: grant.originalCid, exists: true, active: true, effective_expiry: input.now + 30 * 86_400 + 61, renewal_history: [],
     })) as typeof fetch,
     store: {
       current: async () => ({

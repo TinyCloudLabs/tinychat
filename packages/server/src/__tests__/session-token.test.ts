@@ -5,27 +5,28 @@ import { issueSessionToken, verifySessionToken } from "../auth.js";
 const NOW = Date.parse("2026-10-08T12:00:00.000Z");
 const SECOND = 1_000;
 const DAY = 24 * 60 * 60;
-const THIRTY_DAYS = 30 * DAY;
+// TC-4601: SESSION_EXPIRATION_MS, the longest bearer, is 90 days.
+const NINETY_DAYS = 90 * DAY;
 const ADDRESS = "0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD";
 const KEY = "isolated-session-token-signing-key";
 
 afterEach(() => setSystemTime());
 
 describe("session JWT lifetime", () => {
-  test("an uncapped token lasts 30 days with matching response and JWT claims", async () => {
+  test("an uncapped token lasts 90 days with matching response and JWT claims", async () => {
     setSystemTime(NOW);
     const { token, expiresIn } = await issueSessionToken(ADDRESS, KEY);
     const claims = decodeJwt(token);
-    expect(expiresIn).toBe(THIRTY_DAYS);
+    expect(expiresIn).toBe(NINETY_DAYS);
     expect(claims).toMatchObject({
       sub: ADDRESS.toLowerCase(),
       address: ADDRESS.toLowerCase(),
       iat: NOW / SECOND,
-      exp: NOW / SECOND + THIRTY_DAYS,
+      exp: NOW / SECOND + NINETY_DAYS,
     });
-    setSystemTime(NOW + 25 * DAY * SECOND);
+    setSystemTime(NOW + 85 * DAY * SECOND);
     expect(await verifySessionToken(token, KEY)).toEqual({ address: ADDRESS.toLowerCase() });
-    setSystemTime(NOW + THIRTY_DAYS * SECOND);
+    setSystemTime(NOW + NINETY_DAYS * SECOND);
     await expect(verifySessionToken(token, KEY)).rejects.toThrow();
   });
 
@@ -38,13 +39,13 @@ describe("session JWT lifetime", () => {
     expect(decodeJwt(token).exp).toBe(NOW / SECOND + expiresIn);
   });
 
-  test("a signed 60-day deadline cannot lengthen the fresh token", async () => {
+  test("a signed 120-day deadline cannot lengthen the fresh token", async () => {
     setSystemTime(NOW);
     const { token, expiresIn } = await issueSessionToken(ADDRESS, KEY, {
-      notAfter: new Date(NOW + 60 * DAY * SECOND),
+      notAfter: new Date(NOW + 120 * DAY * SECOND),
     });
-    expect(expiresIn).toBe(THIRTY_DAYS);
-    expect(decodeJwt(token).exp).toBe(NOW / SECOND + THIRTY_DAYS);
+    expect(expiresIn).toBe(NINETY_DAYS);
+    expect(decodeJwt(token).exp).toBe(NOW / SECOND + NINETY_DAYS);
   });
 
   test("invalid and non-future whole-second deadlines cannot issue a token", async () => {

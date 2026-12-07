@@ -43,7 +43,9 @@ import {
   NATIVE_SIGN_IN_SPACE_MESSAGE,
   NATIVE_SIGN_IN_STORAGE_MESSAGE,
   type NativeSignInDeps,
+  NATIVE_RENEWAL_ASK,
 } from "./openkeyNative";
+import { clearLeasedEndsForTests, nativeEffectiveEndMs } from "./openkeyNativeRenewal";
 import APP_MANIFEST from "../../../manifest.json";
 import { APP_LOCK_PREFS_KEY, createAppLock, type AppLockNative, type UnlockResult } from "./appLock";
 import { durableKeyReady, hydrateDurableKeys, resetDurableKeysForTest, type DurableStore } from "./durableKeys";
@@ -98,7 +100,7 @@ interface Flow {
   deps: NativeSignInDeps;
   order: string[];
   storage: ReturnType<typeof fakeStorage>;
-  signInArgs: { capabilities: unknown; siweNonce?: string; loginHint?: string; loginMethod?: string }[];
+  signInArgs: { capabilities: unknown; siweNonce?: string; loginHint?: string; loginMethod?: string; ttlSeconds?: number; renewal?: unknown }[];
   nonceCalls: (string | undefined)[];
   activation: { host: string; header: { Authorization: string } }[];
   restore: { address: string; config: Record<string, unknown> }[];
@@ -121,7 +123,7 @@ function makeFlow(): Flow {
   flow.openkey = {
     current: async () => null,
     signOut: async () => { flow.order.push("signOut"); },
-    signIn: async (args: { capabilities: unknown; siweNonce?: string; loginHint?: string; loginMethod?: string }) => {
+    signIn: async (args: Flow["signInArgs"][number]) => {
       flow.order.push("signIn");
       flow.signInArgs.push(args);
       return { tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey };
@@ -260,7 +262,7 @@ describe("nativeClientOptions", () => {
   // Android System WebView before Chromium 130 (the API 34 emulator's stock
   // 113, unupdated phones) parses `xyz.tinycloud.exo://openkey/callback` with
   // host "" and pathname "//openkey/callback". The SDK must still find the
-  // host; patches/@openkey%2Fsdk-capacitor@0.2.0-beta.0.patch does that until
+  // host; patches/@openkey%2Fsdk-capacitor@0.2.0-beta.2.patch does that until
   // the SDK ships it.
   class LegacyChromiumURL extends URL {
     private readonly input: string;
@@ -577,6 +579,112 @@ describe("signInNative", () => {
     flow.deps.verifySession = async () => { throw new Error("SIWE verification failed: invalid_nonce"); };
     flow.openkey.signOut = async () => { throw new OpenKeyNativeError("NETWORK", "offline"); };
     await expect(signInNative(config, undefined, flow.deps)).rejects.toThrow(NATIVE_SIGN_IN_NONCE_MESSAGE);
+  });
+});
+
+describe("native leased renewal (TC-4601)", () => {
+  const RECEIPT = { version: 1, receipt: { leaseAuthorization: "lease-auth" } };
+  const expired = { ...delegation, issuedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(), expiresAt: new Date(Date.now() - 86_400_000).toISOString() };
+  const leased = (d: TinyCloudDelegation = expired): NativeSession => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation: d, sessionKey, renewalMode: "leased" });
+  afterEach(() => clearLeasedEndsForTests());
+
+  test("sign-in asks for standing 90-day renewal and leaves the delegation window to OpenKey", async () => {
+    const flow = makeFlow();
+    await signInNative(config, undefined, flow.deps);
+    expect(flow.signInArgs[0].renewal).toEqual({ version: 1, purpose: "standing", leaseLifetimeSeconds: 90 * 86_400 });
+    expect(flow.signInArgs[0].renewal).toBe(NATIVE_RENEWAL_ASK);
+    // `ttl_seconds` is the per-delegation window, capped by the client's max delegation TTL; OpenKey refuses 90 days.
+    expect("ttlSeconds" in flow.signInArgs[0]).toBe(false);
+  });
+
+  test("a leased sign-in has the node admit the lease against the saved record before backend verification", async () => {
+    const flow = makeFlow();
+    const admitted: unknown[] = [];
+    flow.openkey.signIn = async (args) => {
+      flow.order.push("signIn");
+      flow.signInArgs.push(args as Flow["signInArgs"][number]);
+      return { tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey, renewalMode: "leased", renewal: RECEIPT as never, renewalArrivedAt: 42 };
+    };
+    flow.deps.admitLease = async (input) => {
+      flow.order.push("admit");
+      admitted.push(input);
+      expect(input.storage).toBe(flow.storage);
+      return true;
+    };
+    const result = await signInNative(config, undefined, flow.deps);
+    expect(result.verified.token).toBe("jwt");
+    expect(flow.order).toEqual(["nonce", "signIn", "save", "activate", "restore", "admit", "verify"]);
+    expect(admitted[0]).toMatchObject({ address: ADDRESS, renewal: RECEIPT, arrivedAt: 42 });
+  });
+
+  test("a grant without a lease (renewal left off at OpenKey) admits nothing", async () => {
+    const flow = makeFlow();
+    flow.deps.admitLease = async () => { throw new Error("must not admit"); };
+    await signInNative(config, undefined, flow.deps);
+    expect(flow.order).not.toContain("admit");
+  });
+
+  test("a failed admission still signs in: the grant lasts until its signed end", async () => {
+    const flow = makeFlow();
+    flow.openkey.signIn = async () => ({ tokens: { accessToken: "a", refreshToken: "r" }, delegation, sessionKey, renewalMode: "leased", renewal: RECEIPT as never, renewalArrivedAt: 1 });
+    flow.deps.admitLease = async () => { throw new Error("node unavailable"); };
+    expect((await signInNative(config, undefined, flow.deps)).verified.token).toBe("jwt");
+  });
+
+  test("boot past the signed window restores through the admitted lease and reissues the bearer from the renewal", async () => {
+    const flow = makeFlow();
+    const end = Date.now() + 86_400_000;
+    flow.openkey.current = async () => leased();
+    flow.openkey.renew = async () => { throw new Error("a leased grant never renews through OpenKey"); };
+    flow.deps.admittedLease = async (address) => { expect(address).toBe(ADDRESS); return "lease-auth"; };
+    flow.deps.verifyRenewed = async (backendUrl, _tcw, address, lease) => {
+      flow.order.push("verify-renewal");
+      expect([backendUrl, address, lease]).toEqual([config.backendUrl, ADDRESS, "lease-auth"]);
+      return { verified: { token: "renewed-jwt", expiresIn: 86_400, address: ADDRESS }, effectiveEndMs: end };
+    };
+    const boot = await restoreNativeAtBoot(config, true, flow.deps);
+    expect(boot.kind).toBe("restored");
+    expect(flow.restore[0].config.renewalLeaseAuthorization).toBe("lease-auth");
+    expect(flow.order).toEqual(["save", "restore", "verify-renewal"]);
+    expect(flow.verify).toHaveLength(0);
+    if (boot.kind === "restored") {
+      expect(boot.verified?.token).toBe("renewed-jwt");
+      expect(nativeEffectiveEndMs(boot.session)).toBe(end);
+    }
+  });
+
+  test("boot past the signed window without an admitted lease ends the session", async () => {
+    const flow = makeFlow();
+    flow.openkey.current = async () => leased();
+    flow.deps.admittedLease = async () => null;
+    flow.deps.verifyRenewed = async () => { throw new Error("unreachable"); };
+    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("terminal");
+    expect(flow.restore).toHaveLength(0);
+  });
+
+  test("a renewal the backend refuses (401) ends the session and forgets the receipt; an outage does not", async () => {
+    const flow = makeFlow();
+    const forgotten: string[] = [];
+    flow.openkey.current = async () => leased();
+    flow.deps.admittedLease = async () => "lease-auth";
+    flow.deps.forgetLease = (address) => { forgotten.push(address); };
+    (flow.deps.restoreSession as unknown) = async () => ({ tcw: { cleanup: () => {} }, status: "restored" });
+    flow.deps.verifyRenewed = async () => { throw Object.assign(new Error("refused"), { status: 401 }); };
+    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("terminal");
+    expect(forgotten).toEqual([ADDRESS]);
+    flow.deps.verifyRenewed = async () => { throw new TypeError("Failed to fetch"); };
+    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("unavailable");
+    expect(forgotten).toEqual([ADDRESS]);
+  });
+
+  test("a node that no longer renews the lease ends the session", async () => {
+    const flow = makeFlow();
+    flow.openkey.current = async () => leased();
+    flow.deps.admittedLease = async () => "lease-auth";
+    flow.deps.verifyRenewed = async () => { throw new Error("unreachable"); };
+    const inactive = Object.assign(new Error("renewal inactive"), { name: "RenewalAuthorityInactiveError" });
+    (flow.deps.restoreSession as unknown) = async () => ({ tcw: null, status: "restore-failed", error: inactive });
+    expect((await restoreNativeAtBoot(config, true, flow.deps)).kind).toBe("terminal");
   });
 });
 

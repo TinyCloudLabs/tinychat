@@ -239,7 +239,7 @@ live("concurrent finalization of one C succeeds once and consumes the challenge"
   expect(refused).toEqual([expect.objectContaining({ code: "duplicate", status: 409 })]);
   const [runtime] = await store.listRuntime(owner);
   expect(runtime!.proof.cid.length).toBeGreaterThan(0);
-  expect(runtime!.delegationExpiresAt).toBeLessThanOrEqual(Date.now() + 7 * 86_400_000);
+  expect(runtime!.delegationExpiresAt).toBeLessThanOrEqual(Date.now() + 30 * 86_400_000);
   expect(await store.getPending(owner, "remote")).toBeUndefined();
 }, 90_000);
 

@@ -68,7 +68,7 @@ export function createSetup({ runTc = createTcRunner(), statePath, executable = 
     try { return JSON.parse(raw); } catch { fail('INVALID_RESPONSE'); }
   }
   const grantArgs = state => ['--profile', state.profile, '--host', state.config.host, 'auth', 'request',
-    ...TINYCHAT_CAPS.flatMap(cap => ['--cap', cap]), '--grant', '--paste', '--expiry', '30d'];
+    ...TINYCHAT_CAPS.flatMap(cap => ['--cap', cap]), '--grant', '--paste', '--expiry', '90d'];
   async function inspect(state, { access = false } = {}) {
     const listed = await json(['--json', 'profile', 'list']);
     if (!Array.isArray(listed.profiles)) fail('INVALID_RESPONSE');

@@ -248,8 +248,8 @@ export function useCalendarLinkSettings(input: {
       disconnect: (removeDetails) => disconnectCalendarLink({ tcw, backendUrl, sessionStore, removeDetails }),
       backfill: async () => {
         if (!await ensureCalendarLinkGrant(tcw)) return null;
-        if (!isSecretsUnlocked(tcw)) {
-          const unlocked = await unlockSecrets(tcw).catch(() => null);
+        if (!isSecretsUnlocked(tcw, "vault")) {
+          const unlocked = await unlockSecrets(tcw, "vault").catch(() => null);
           if (!unlocked?.ok) return null;
         }
         return (await calendarLinkRunner({ tcw, backendUrl, sessionStore })?.backfill()) ?? null;

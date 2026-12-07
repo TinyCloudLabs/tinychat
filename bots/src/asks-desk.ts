@@ -6,8 +6,8 @@
 
 import { randomBytes } from "node:crypto";
 import {
-  ASK_ERRORS, type AsksPush, DECLINE_COOLDOWN_MS, MAX_CHOICE_CHARS, MAX_CHOICES, MAX_PENDING, MAX_PER_DAY, MAX_QUESTION_CHARS, MAX_WHY_CHARS,
-  type NewRequest, plainAskText, questionHash, SECRET_ERRORS, type SecretPush, secretHash, sitesFor, utcDay,
+  ASK_ERRORS, type AsksPush, DECLINE_COOLDOWN_MS, grantHours, MAX_CHOICE_CHARS, MAX_CHOICES, MAX_GRANT_HOURS, MAX_PENDING, MAX_PER_DAY, MAX_QUESTION_CHARS,
+  MAX_WHY_CHARS, type NewRequest, plainAskText, questionHash, SECRET_ERRORS, type SecretPush, secretHash, sitesFor, utcDay,
 } from "./asks";
 import { MAX_SITES, SECRET_NAME } from "./secret-catalog";
 import { toolText } from "./web";
@@ -45,6 +45,10 @@ export const APP_TOOLS = [
         sites: {
           type: "array", maxItems: MAX_SITES, items: { type: "string" },
           description: "Host names, like api.example.com. Ignored for known services; their sites come from TinyCloud Secrets.",
+        },
+        hours: {
+          type: "integer", minimum: 1, maximum: MAX_GRANT_HOURS,
+          description: "How long you need it, in hours. Leave it out for one hour; ask longer only when the task needs it. The owner picks the final length.",
         },
       },
       required: ["name", "why"],
@@ -235,12 +239,14 @@ export class AskDesk {
     if (!ledger?.enabled) return refuse(SECRET_ERRORS.off(), "off");
 
     const name = args.name;
-    const extra = Object.keys(args).some(key => key !== "name" && key !== "why" && key !== "sites");
+    const extra = Object.keys(args).some(key => key !== "name" && key !== "why" && key !== "sites" && key !== "hours");
     if (typeof name !== "string" || !SECRET_NAME.test(name) || extra) return refuse(SECRET_ERRORS.name(), "invalid");
     const why = plainAskText(args.why, MAX_WHY_CHARS);
     if (why === undefined) return refuse(SECRET_ERRORS.why(), "invalid");
     const sites = sitesFor(name, args.sites);
     if (!sites) return refuse(SECRET_ERRORS.sites(), "invalid");
+    const hours = grantHours(args.hours);
+    if (args.hours !== undefined && hours === undefined) return refuse(SECRET_ERRORS.hours(), "invalid");
 
     const now = this.#now();
     const held = ledger.secrets.find(secret => secret.name === name);
@@ -251,7 +257,7 @@ export class AskDesk {
     if (capped) return refuse(SECRET_ERRORS.many(), capped === "pending" ? "too_many_pending" : "daily_limit");
 
     const id = randomBytes(12).toString("hex");
-    ledger.outbox.push({ kind: "secret", id, name, why, sites, askedAt: now, outside: ledger.outside });
+    ledger.outbox.push({ kind: "secret", id, name, why, sites, ...(hours !== undefined ? { hours } : {}), askedAt: now, outside: ledger.outside });
     log("asked");
     return toolText(JSON.stringify({ id, state: "pending", name, sites }));
   }

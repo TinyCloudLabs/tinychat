@@ -30,9 +30,9 @@ test("an approval may carry when it was used and how long its access lasts, and 
   expect(validateRecord("approval", { ...syntheticRecord("approval"), redeemedAt: REDEEMED, grantLifetime: "1h" }).ok).toBe(true);
 });
 
-test("a lifetime is a whole number of hours or days and at most 30 days", () => {
-  for (const good of ["1h", "12h", "24h", "720h", "1d", "7d", "30d"]) expect(validateRecord("approval", grant({ grantLifetime: good })).ok, good).toBe(true);
-  for (const bad of ["", "0h", "0d", "01h", "1", "h", "d", "1w", "1m", "1.5h", "-1h", "+1h", " 1h", "1h ", "1H", "1 h", "721h", "31d", "999999d", "1h1h", 12]) {
+test("a lifetime is a whole number of hours or days and at most 90 days", () => {
+  for (const good of ["1h", "12h", "24h", "720h", "2160h", "1d", "7d", "30d", "90d"]) expect(validateRecord("approval", grant({ grantLifetime: good })).ok, good).toBe(true);
+  for (const bad of ["", "0h", "0d", "01h", "1", "h", "d", "1w", "1m", "1.5h", "-1h", "+1h", " 1h", "1h ", "1H", "1 h", "2161h", "91d", "999999d", "1h1h", 12]) {
     expect(validateRecord("approval", grant({ grantLifetime: bad })).ok, String(bad)).toBe(false);
   }
   expect(grantLifetimeHours("7d")).toBe(168);
@@ -55,7 +55,7 @@ test("the two fields go on an approval only, and unknown fields are still refuse
 test("the Home card payload keeps both fields, and a bad one makes the payload unsupported", () => {
   const typed = parseSitrepCardPayload({ version: 1, record: grant({ redeemedAt: REDEEMED, grantLifetime: "7d" }) });
   expect(typed?.record.kind === "approval" && [typed.record.redeemedAt, typed.record.grantLifetime]).toEqual([REDEEMED, "7d"]);
-  expect(parseSitrepCardPayload({ version: 1, record: grant({ grantLifetime: "31d" }) })).toBe(null);
+  expect(parseSitrepCardPayload({ version: 1, record: grant({ grantLifetime: "91d" }) })).toBe(null);
   expect(parseSitrepCardPayload({ version: 1, record: grant({ redeemedAt: "yesterday" }) })).toBe(null);
 });
 
@@ -76,7 +76,7 @@ test("the import keeps an approval carrying both fields instead of quarantining 
   const good = await prepareSitrepImport(importOf(grant({ redeemedAt: REDEEMED, grantLifetime: "12h" }), true));
   expect(good.quarantine).toEqual([]);
   expect(good.cards.map((card) => card.record.kind === "approval" && card.record.grantLifetime)).toEqual(["12h"]);
-  const bad = await prepareSitrepImport(importOf(grant({ grantLifetime: "31d" }), false));
+  const bad = await prepareSitrepImport(importOf(grant({ grantLifetime: "91d" }), false));
   expect(bad.cards).toEqual([]);
   expect(bad.quarantine.map((item) => [item.sourceKey, item.reason])).toEqual([[cardKey, "invalid"]]);
 });
@@ -86,6 +86,6 @@ test("the archive accepts an approval carrying both fields and refuses one whose
   const archived = await validatePreparedOwnerArchive(JSON.parse(JSON.stringify(bundle)));
   expect(archived.cards[0]?.record.kind === "approval" && archived.cards[0].record.redeemedAt).toBe(REDEEMED);
   const tampered = JSON.parse(JSON.stringify(bundle));
-  tampered.cards[0].record.grantLifetime = "31d";
+  tampered.cards[0].record.grantLifetime = "91d";
   await expect(validatePreparedOwnerArchive(tampered)).rejects.toThrow();
 });

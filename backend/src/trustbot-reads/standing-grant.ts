@@ -7,7 +7,8 @@ import { fetchDelegationStatus, fetchNodeIdentity, isOnlyCapability, type Renewa
 import { areaResources } from "./areas.js";
 import type { OwnerDid, StandingArea } from "./standing-types.js";
 
-export const STANDING_READ_WINDOW_SECONDS = 7 * 86_400;
+/** TC-4601: each signed window of a standing read grant (30 days), renewed by the node under its lease (Renewal ON). */
+export const STANDING_READ_WINDOW_SECONDS = 30 * 86_400;
 export const STANDING_READ_LEASE_SECONDS = 90 * 86_400;
 const NODE_WINDOW_SLACK_SECONDS = 60;
 const RENEW = "tinycloud.delegation/renew";

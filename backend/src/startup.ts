@@ -31,8 +31,8 @@ export const TINYCHAT_BACKEND_MANIFEST: Manifest = {
   prefix: "",
   defaults: false,
   includePublicSpace: false,
-  // Matches the session lifetime (SESSION_EXPIRATION_MS) set in createBackendIdentity.
-  expiry: "30d",
+  // Matches the session lifetime (SESSION_EXPIRATION_MS, 90 days since TC-4601) set in createBackendIdentity.
+  expiry: "90d",
   permissions: [
     // Users' transcript-writer and exo-sync grants (delegation-store, exo/grant-holders).
     backendKv("delegations/", ["get", "put", "del", "list"]),

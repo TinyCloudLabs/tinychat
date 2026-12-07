@@ -3,6 +3,7 @@ import * as courier from "@tinycloud/courier";
 import { deserializeDelegation, type TinyCloudNode } from "@tinycloud/node-sdk";
 import { isRecord } from "../guards";
 import { verifyCourierGrant, type CourierGrant } from "./grant-store";
+import { COURIER_PEER_MAX_MS } from "./pairing";
 import type { CourierIdentity } from "./identity";
 
 export interface CourierContext {
@@ -195,7 +196,7 @@ export async function finalizePairing(ctx: CourierContext, pending: PairPending,
   const { value: saved, ref: savedRef } = await record(value, paired);
   const peer = saved.peer;
   if (!isRecord(peer) || !isRecord(peer.inbound) || peer.inbound.cid !== paired.delegationCid || typeof peer.inbound.delegation !== "string"
-    || paired.delegationExpiresAt <= Date.now() || paired.delegationExpiresAt - Date.now() > 7 * 86_400_000) throw new Error("invalid verified Courier peer");
+    || paired.delegationExpiresAt <= Date.now() || paired.delegationExpiresAt - Date.now() > COURIER_PEER_MAX_MS) throw new Error("invalid verified Courier peer");
   const proof: PairedPeer["proof"] = { cid: paired.delegationCid };
   const parts = deserializeDelegation(peer.inbound.delegation).delegationHeader.Authorization.replace(/^Bearer\s+/i, "").split(".");
   if (parts.length === 3) {
@@ -231,7 +232,7 @@ export async function sendMessage(ctx: CourierContext, peer: PairedPeer, threadI
   return library("sendMessage")(context(ctx), reference(peer), threadId, text, reply);
 }
 
-/** Finite seven-day pairing is v1; successor renewal is the explicitly deferred P1 library feature. */
+/** Finite pairing (at most COURIER_PEER_MAX_MS, 30 days) is v1; successor renewal is the explicitly deferred P1 library feature. */
 export async function renewPeer(_ctx: CourierContext, _peer: PairedPeer): Promise<PairedPeer> {
   throw new RenewalUnavailable();
 }

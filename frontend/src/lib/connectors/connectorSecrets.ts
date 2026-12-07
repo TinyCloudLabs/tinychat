@@ -7,13 +7,20 @@
 // A brand-new account has no encryption network, so the first save under its own key answers
 // `network_not_found`. Only then, and once per save, the owner is asked for `network.create` on
 // that network (nothing else), the network is made and the put is retried once (TC-4243).
+// TC-4601 split-secrets policy: no sign-in carries the connector keys. `unlockSecrets`, which only a user's action
+// reaches, first asks for them in place (`ensureConnectorSecretsGrant`, one hour by default); `isSecretsUnlocked`, which
+// every background path reads before touching a key, is false while the session lacks them, so background work waits
+// for the owner instead of prompting.
 
+import { SECRET_STEP_UP_DEFAULT_MS } from "@tinyboilerplate/core";
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { stepUpForApp } from "../../apps/stepUp";
 import { secretsAvailable, SECRETS_UNAVAILABLE_IN_APP_MESSAGE } from "../openkeyNative";
 import {
   CONNECTOR_NETWORK_SETUP_MAX_MS,
+  CONNECTOR_SECRETS_KV,
+  connectorKeyDecryptGrants,
   connectorNetworkSetupPermission,
 } from "./encryptionGrant";
 import { connectorNamedKeyWritesEnabled } from "./namedKeyWrites";
@@ -56,12 +63,79 @@ function isNotFoundShaped(err: unknown): boolean {
   return false;
 }
 
-export function isSecretsUnlocked(tcw: SecretsTcw): boolean {
+/**
+ * Which grant a vault use needs besides the open vault: "connectors" (Fireflies, Granola, Google Meet keys) or "vault"
+ * alone, for a caller that asks for its own key's grant first (Calendar linking, calendarLinkStepUp.ts).
+ */
+export type SecretsGrantScope = "connectors" | "vault";
+
+/** The connector keys' vault entries and their exact named keys, on the owner's own spaces: nothing wider. */
+export function connectorSecretsPermissions(address: string, chainId = 1): PermissionEntry[] {
+  return [
+    ...CONNECTOR_SECRETS_KV.map(({ path, description }) => ({
+      service: "tinycloud.kv",
+      space: "secrets",
+      path,
+      actions: ["get", "put", "del"],
+      skipPrefix: true,
+      description,
+    })),
+    ...connectorKeyDecryptGrants(address, chainId),
+  ] as PermissionEntry[];
+}
+
+/**
+ * True only when the session answers that it lacks the connector keys' grant. A session without that check (tests'
+ * fakes) or one that holds it (an older sign-in that carried it, or an approval this session) is covered. Never prompts.
+ */
+export function connectorSecretsGrantMissing(tcw: SecretsTcw): boolean {
+  if (typeof tcw.hasPermissions !== "function" || typeof tcw.session !== "function") return false;
+  try {
+    const session = tcw.session();
+    return session ? tcw.hasPermissions(connectorSecretsPermissions(session.address, session.chainId ?? 1)) === false : false;
+  } catch {
+    return false;
+  }
+}
+
+export interface ConnectorSecretsGrantOptions {
+  /** How long the grant lasts; SECRET_STEP_UP_DEFAULT_MS (one hour) when not given, never past the session. */
+  expiryMs?: number;
+  /** How the owner is asked; tests pass their own. Resolves true only when the session holds the grant afterwards. */
+  stepUp?: (permissions: PermissionEntry[], maxExpiryMs: number) => Promise<boolean>;
+}
+
+/**
+ * Asks for the connector keys' grant when the session lacks it. Foreground only: it opens an OpenKey approval. The
+ * grant starts at one hour; a caller may ask for longer (OpenKey caps a grant on secret keys and is the authority on
+ * that cap). It is not renewed: the SDK's runtime step-up carries no renewal lease. Resolves true when the session
+ * holds the grant afterwards; false when the owner declined or the request could not be made.
+ */
+export async function ensureConnectorSecretsGrant(tcw: SecretsTcw, options: ConnectorSecretsGrantOptions = {}): Promise<boolean> {
+  if (!connectorSecretsGrantMissing(tcw)) return true;
+  try {
+    const session = tcw.session?.();
+    if (!session) return false;
+    const stepUp = options.stepUp
+      ?? ((permissions, maxExpiryMs) => stepUpForApp(tcw as TinyCloudWeb, permissions, undefined, { maxExpiryMs }));
+    return await stepUp(connectorSecretsPermissions(session.address, session.chainId ?? 1), options.expiryMs ?? SECRET_STEP_UP_DEFAULT_MS);
+  } catch {
+    return false;
+  }
+}
+
+/** A property read, never a prompt: the vault is open and, for "connectors", the session holds the keys' grant. */
+export function isSecretsUnlocked(tcw: SecretsTcw, scope: SecretsGrantScope = "connectors"): boolean {
   // Native OpenKey sessions have no secrets space at all; report locked so
   // every deferred path stays a no-op instead of touching tcw.secrets.
   if (!secretsAvailable()) return false;
+  if (scope === "connectors" && connectorSecretsGrantMissing(tcw)) return false;
   return tcw.secrets.isUnlocked;
 }
+
+/** What a declined or failed ask for the connector keys' grant answers. */
+export const CONNECTOR_SECRETS_GRANT_DECLINED_MESSAGE =
+  "Your connector keys stay locked until you approve access to them in OpenKey.";
 
 /** Message we substitute for the cold-cache unlock failure. */
 export const UNLOCK_NEEDS_SIGN_IN_MESSAGE =
@@ -147,6 +221,8 @@ function notifySecretsUnlocked(): void {
 
 export async function unlockSecrets<E>(
   tcw: SecretsTcw,
+  scope: SecretsGrantScope = "connectors",
+  grantOptions: ConnectorSecretsGrantOptions = {},
 ): Promise<SecretsResult<void, E>> {
   // Choke-point gate (native OpenKey sessions carry no secrets capability):
   // every production unlock site funnels here, so one refusal covers them all.
@@ -156,7 +232,15 @@ export async function unlockSecrets<E>(
       error: { code: "secrets-unavailable", message: SECRETS_UNAVAILABLE_IN_APP_MESSAGE } as E,
     };
   }
-  const result = (await tcw.secrets.unlock()) as SecretsResult<void, E>;
+  // Every caller is a user's action, so the connector keys' grant is asked for here, once, before the vault opens.
+  if (scope === "connectors" && !(await ensureConnectorSecretsGrant(tcw, grantOptions))) {
+    return {
+      ok: false,
+      error: { code: "secrets-grant-declined", message: CONNECTOR_SECRETS_GRANT_DECLINED_MESSAGE } as E,
+    };
+  }
+  // An open vault that only lacked the grant needs no second unlock.
+  const result = (tcw.secrets.isUnlocked === true ? { ok: true, data: undefined } : await tcw.secrets.unlock()) as SecretsResult<void, E>;
   // Rewrite only this one error's message into something the user can act on.
   // The code and the rest of the error are preserved for logs — no swallowing,
   // no retry, no fallback.

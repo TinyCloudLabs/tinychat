@@ -66,7 +66,7 @@ async function mintGrant(
 }
 
 describe("TrustBot primary 90-day grants, persistent disabledAreas, and verified session renewal", () => {
-  test("accepts 90-day primary grants, refuses >90d, and keeps Telegram strictly capped at 7 days", async () => {
+  test("accepts 90-day primary grants, refuses >90d, and keeps Telegram strictly capped at 30 days", async () => {
     const store = memoryStore();
     const reader = {
       did: READER_DID,
@@ -84,7 +84,7 @@ describe("TrustBot primary 90-day grants, persistent disabledAreas, and verified
     });
 
     expect(PRIMARY_READ_GRANT_MAX_MS).toBe(90 * DAY);
-    expect(TELEGRAM_READ_GRANT_MAX_MS).toBe(7 * DAY);
+    expect(TELEGRAM_READ_GRANT_MAX_MS).toBe(30 * DAY);
 
     // 90-day combined grant for meetings + feed_chats succeeds in one call.
     const g90 = await mintGrant(["meetings", "feed_chats"], { expMs: NOW + 90 * DAY });
@@ -97,22 +97,22 @@ describe("TrustBot primary 90-day grants, persistent disabledAreas, and verified
     const g91 = await mintGrant(["meetings", "feed_chats"], { expMs: NOW + 91 * DAY });
     await expect(primary.enable(OWNER_ADDRESS, "meetings", g91.envelope)).rejects.toMatchObject({ code: "expiry_too_long" });
 
-    // 7-day Telegram grant succeeds, 8-day Telegram grant is refused.
-    const tg7 = await mintGrant(["telegram"], { expMs: NOW + 7 * DAY });
-    const statusTg7 = await telegram.enable(OWNER_ADDRESS, "telegram", tg7.envelope);
-    expect(statusTg7.areas).toEqual({ telegram: "on" });
-    const tg8 = await mintGrant(["telegram"], { expMs: NOW + 8 * DAY });
-    await expect(telegram.enable(OWNER_ADDRESS, "telegram", tg8.envelope)).rejects.toMatchObject({ code: "expiry_too_long" });
+    // 30-day Telegram grant succeeds, 31-day Telegram grant is refused.
+    const tg30 = await mintGrant(["telegram"], { expMs: NOW + 30 * DAY });
+    const statusTg30 = await telegram.enable(OWNER_ADDRESS, "telegram", tg30.envelope);
+    expect(statusTg30.areas).toEqual({ telegram: "on" });
+    const tg31 = await mintGrant(["telegram"], { expMs: NOW + 31 * DAY });
+    await expect(telegram.enable(OWNER_ADDRESS, "telegram", tg31.envelope)).rejects.toMatchObject({ code: "expiry_too_long" });
   });
 
-  test("transcript-writer policy stays strictly capped at 30 days in delegation-verify", async () => {
+  test("transcript-writer policy stays strictly capped at 90 days in delegation-verify (TC-4601)", async () => {
     const space = makePkhSpaceId(OWNER_ADDRESS, 1, "applications");
     const signed = await makeSignedTranscriptGrant({
       privateKey: OWNER_KEY,
       now: NOW,
       audience: READER_DID,
       expirationTime: new Date(NOW + 120 * DAY).toISOString(),
-      expiresAt: Math.floor((NOW + 31 * DAY) / 1000),
+      expiresAt: Math.floor((NOW + 91 * DAY) / 1000),
       att: {
         [`${space}/sql/${APP_ID}/connectors`]: { "tinycloud.sql/read": [{}], "tinycloud.sql/write": [{}] },
         [`${space}/kv/${APP_ID}/connectors/tinycloud-transcriber/`]: { "tinycloud.kv/get": [{}], "tinycloud.kv/put": [{}] },

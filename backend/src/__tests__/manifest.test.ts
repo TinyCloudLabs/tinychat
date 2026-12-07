@@ -26,54 +26,17 @@ describe("TinyChat manifest and backend policy", () => {
     expect(paths.some((path) => path.startsWith("keys/"))).toBe(false);
   });
 
-  // The `secrets` shorthand is a top-level sibling of `permissions`, not an
-  // entry in it: the SDK expands it into a `tinycloud.vault` grant on the
-  // owner's `secrets` space. Declaring it is what lets `secrets.put` skip
-  // runtime escalation.
-  //
-  // Source API keys use the same global names as Listen, so configuring either
-  // app updates one canonical secret. OAuth refresh tokens remain scoped to
-  // the connector because they are app/session credentials rather than shared
-  // source credentials.
-  //
-  // `delete` is granted UP FRONT rather than left to the SDK's escalation
-  // modal. Escalation calls grantRuntimePermissions, which needs a wallet
-  // signer; a restored session has none, so the modal renders and then fails
-  // on Approve — it is unusable, not merely inconvenient. Disconnect therefore
-  // has to carry the grant from sign-in consent. Verified against the SDK that
-  // this is sufficient: in network-encryption mode (the only mode the secrets
-  // vault runs in) DataVaultService.delete touches `vault/<key>` alone.
-  //
-  // INGEST-CUTOVER(plan §11) — re-rationalized, not relaxed. This declaration is about the
-  // BROWSER's copy of the Fireflies key, in the user's own secrets space, and that half survives
-  // the backend-ingest reversal untouched: a non-cohort user still syncs with it, and a cohort
-  // user's browser still uses it for the Option-C parity write (plan §8.1 W6). The credential the
-  // backend holds for a cohort address is a DIFFERENT one — an out-of-band OAuth token in the
-  // backend's own credential store, wrapped by `CONNECTOR_CREDENTIAL_MASTER` (plan §6.2). It is
-  // deliberately NOT here: routing backend custody through the user's secrets space would need a
-  // `tinycloud.secrets` grant this manifest must never declare, which is exactly the shape plan
-  // §9 row 3 excludes. This assertion remains a regression guard for browser-owned
-  // source credentials; it does not grant the backend access to the user's vault.
-  it("declares each connector secret with delete, so disconnect needs no escalation", () => {
+  // TC-4601 split-secrets policy: the served manifest declares no `secrets` block. OpenKey treats any grant that reaches
+  // secrets (or decrypts outside `default/share/`) as sensitive, which would turn the sign-in's renewal off by default;
+  // so the browser asks for each connector key's vault entry (with delete, so disconnect needs no second ask) and its
+  // exact named key on use (frontend/src/lib/connectors/connectorSecrets.ts, `ensureConnectorSecretsGrant`). Source API
+  // keys keep Listen's global names and OAuth refresh tokens stay scoped to their connector
+  // (frontend/src/lib/connectors/encryptionGrant.ts, `CONNECTOR_SECRETS_KV`). The backend's own custody of a cohort
+  // address's Fireflies credential (CONNECTOR_CREDENTIAL_MASTER, plan §6.2) never went through the user's secrets space.
+  it("declares no secrets block: connector keys are asked for on use", () => {
     const manifest = runtimeManifest();
-
-    const grants = Object.fromEntries(
-      Object.entries(manifest.secrets ?? {}).map(([name, { actions, scope }]) => [name, { actions, scope }]),
-    );
-    expect(grants).toEqual({
-      FIREFLIES_API_KEY: { actions: ["read", "write", "delete"], scope: undefined },
-      GRANOLA_API_KEY: { actions: ["read", "write", "delete"], scope: undefined },
-      REFRESH_TOKEN: { scope: "google-meet", actions: ["read", "write", "delete"] },
-    });
-  });
-
-  it("keeps source keys global and OAuth credentials scoped", () => {
-    const secrets = runtimeManifest().secrets ?? {};
-
-    expect(secrets.FIREFLIES_API_KEY?.scope).toBeUndefined();
-    expect(secrets.GRANOLA_API_KEY?.scope).toBeUndefined();
-    expect(secrets.ASSEMBLYAI_API_KEY).toBeUndefined();
-    expect(secrets.REFRESH_TOKEN?.scope).toBe("google-meet");
+    expect(manifest.secrets).toBeUndefined();
+    expect((manifest.permissions ?? []).some((permission) => permission.space === "secrets")).toBe(false);
   });
 
   it("derives and hashes backend policy from resolved runtime manifest permissions", () => {
@@ -82,7 +45,7 @@ describe("TinyChat manifest and backend policy", () => {
     const resolved = backendDelegationResolvedPermissions(backendDid);
 
     expect(config.name).toBe("TinyCloud One Backend");
-    expect(config.expiry).toBe("30d");
+    expect(config.expiry).toBe("90d");
     expect(config.permissions.map(({ service, path, actions }) => ({ service, path, actions }))).toEqual([
       { service: "tinycloud.sql", path: "connectors", actions: ["read", "write"] },
       { service: "tinycloud.kv", path: "connectors/tinycloud-transcriber/", actions: ["get", "put"] },

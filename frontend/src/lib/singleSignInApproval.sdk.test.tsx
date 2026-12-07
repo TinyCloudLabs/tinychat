@@ -10,7 +10,7 @@ import { authorizeBotHistory, botHistoryOwnerPermissions, clearHistoryDecline } 
 import { BOT_HISTORY_KEY_PATH } from "@/bots/botHistoryKey";
 import { readAreaPermissions } from "@/bots/trustbotReadAreas";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState } from "@/shell/homeFeatureAccess";
-import { resetVaultSecretCacheForTests, saveConnectorKey } from "./connectors/connectorSecrets";
+import { connectorSecretsGrantMissing, resetVaultSecretCacheForTests, saveConnectorKey } from "./connectors/connectorSecrets";
 import { connectorNetworkSetupPermission, encryptionDecryptGrant } from "./connectors/encryptionGrant";
 import { CANVAS_PERMISSIONS, ensureCanvasAccess } from "./conversationCanvasStore";
 import { baseSignInManifest, sessionCoversHomeFeature, webRestoreManifest, webSignInManifest } from "./homeFeatures";
@@ -102,7 +102,7 @@ function makeWallet(signCalls: string[]): EIP1193Provider {
 }
 
 describe("TinyCloud One single sign-in approval", () => {
-  test("fresh sign-in covers Connectors, Bot History, network.create, and Canvas in one approval with zero whole-network decrypt and zero follow-up prompts", async () => {
+  test("fresh sign-in covers Connectors' storage, network.create and Canvas in one approval; secret keys and Bot History's key are asked for on use (TC-4601)", async () => {
     const signCalls: string[] = [];
     const manifest = webSignInManifest(WEB_APP_MANIFEST, [], ADDRESS);
     expect(manifest).toEqual(baseSignInManifest(WEB_APP_MANIFEST, ADDRESS));
@@ -113,10 +113,11 @@ describe("TinyCloud One single sign-in approval", () => {
       await tcw.signIn();
       expect(signCalls).toHaveLength(1);
 
-      // 1. Zero whole-network decrypt, while exact permissions are all held.
+      // 1. Zero decrypt of any kind: not the whole network, not a connector key, not Bot History's key.
       expect(tcw.hasPermissions([encryptionDecryptGrant(ADDRESS)])).toBe(false);
       expect(sessionCoversHomeFeature(tcw, "connectors", ADDRESS)).toBe(true);
-      expect(tcw.hasPermissions(botHistoryOwnerPermissions(ADDRESS))).toBe(true);
+      expect(connectorSecretsGrantMissing(tcw)).toBe(true);
+      expect(tcw.hasPermissions(botHistoryOwnerPermissions(ADDRESS))).toBe(false);
       expect(tcw.hasPermissions([connectorNetworkSetupPermission(ADDRESS)])).toBe(true);
       expect(tcw.hasPermissions(CANVAS_PERMISSIONS)).toBe(true);
 
@@ -181,9 +182,11 @@ describe("TinyCloud One single sign-in approval", () => {
       expect(ensuredNetworks).toBe(1);
       expect(connectorApprovalPrompts).toBe(0);
 
-      // 5. Opening Main Bot authorizes history with zero connect / requestPermissions prompts.
+      // 5. Opening Main Bot asks once, in place, for Bot History's key alone, for an hour (network.create is held).
       let botConnectCalls = 0;
       let botRequestCalls = 0;
+      const botAsked: { permissions: PermissionEntry[]; expiryMs: number }[] = [];
+      let botGranted = false;
       let publishedCount = 0;
       const descriptor = {
         v: 1 as const,
@@ -200,8 +203,15 @@ describe("TinyCloud One single sign-in approval", () => {
       };
       const botTcw = {
         session: () => tcw.session(),
-        hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions),
-        requestPermissions: async () => { botRequestCalls++; return { approved: false }; },
+        hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions)
+          || (botGranted && permissions.every((entry) => botHistoryOwnerPermissions(ADDRESS).some((held) => held.path === entry.path))),
+        setRuntimePermissionSigner: () => {},
+        requestPermissions: async (permissions: PermissionEntry[], options: { expiryMs: number }) => {
+          botRequestCalls++;
+          botAsked.push({ permissions, expiryMs: options.expiryMs });
+          botGranted = true;
+          return { approved: true };
+        },
         getEncryptionNetwork: async () => null,
         ensureEncryptionNetwork: async () => ({}),
         keys: { ensureKey: async () => descriptor },
@@ -210,12 +220,14 @@ describe("TinyCloud One single sign-in approval", () => {
       } as unknown as TinyCloudWeb;
       await authorizeBotHistory(
         botTcw,
-        (async () => { botConnectCalls++; throw new Error("should not connect"); }) as never,
+        (async () => { botConnectCalls++; return { address: ADDRESS, openkey: {} }; }) as never,
         async () => ({ enabled: true, bots: [] } as never),
         { postDescriptor: async () => { publishedCount++; } },
       );
-      expect(botConnectCalls).toBe(0);
-      expect(botRequestCalls).toBe(0);
+      expect(botConnectCalls).toBe(1);
+      expect(botRequestCalls).toBe(1);
+      expect(botAsked[0]!.permissions).toEqual(botHistoryOwnerPermissions(ADDRESS));
+      expect(botAsked[0]!.expiryMs).toBe(60 * 60_000);
       expect(publishedCount).toBe(1);
 
       // 6. Enabling Canvas completes silently with zero requestPermissions prompts.
@@ -227,7 +239,7 @@ describe("TinyCloud One single sign-in approval", () => {
       await ensureCanvasAccess(canvasTcw);
       expect(canvasRequestCalls).toBe(0);
 
-      // Total wallet signatures across sign-in + all 4 features remains 1.
+      // Wallet signatures across sign-in and the features stay 1 (the Bot History ask above is OpenKey's, faked here).
       expect(signCalls).toHaveLength(1);
     } finally {
       tcw.cleanup();
@@ -253,7 +265,9 @@ describe("TinyCloud One single sign-in approval", () => {
     expect(restored.status).toBe("restored");
     const tcw = restored.tcw!;
     try {
-      expect(sessionCoversHomeFeature(tcw, "connectors", ADDRESS)).toBe(false);
+      // Connectors' storage was already in this legacy grant; its keys never are (TC-4601).
+      expect(sessionCoversHomeFeature(tcw, "connectors", ADDRESS)).toBe(true);
+      expect(connectorSecretsGrantMissing(tcw)).toBe(true);
       expect(tcw.hasPermissions(botHistoryOwnerPermissions(ADDRESS))).toBe(false);
       expect(tcw.hasPermissions([connectorNetworkSetupPermission(ADDRESS)])).toBe(false);
       expect(tcw.hasPermissions(CANVAS_PERMISSIONS)).toBe(false);

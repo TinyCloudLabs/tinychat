@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs";
 import type { Manifest } from "@tinycloud/web-sdk";
 
 import { webSignInManifest } from "../homeFeatures";
+import { connectorSecretsPermissions } from "./connectorSecrets";
 import {
   CONNECTOR_SECRET_KEYS,
+  CONNECTOR_SECRETS_KV,
   connectorKeyDecryptGrants,
   encryptionNetworkId,
-  withConnectorKeyGrants,
 } from "./encryptionGrant";
 import { CONNECTORS } from "./registry";
 
@@ -44,23 +45,28 @@ describe("connector secret keys", () => {
   });
 });
 
-describe("withConnectorKeyGrants", () => {
-  test("adds the exact keys and no grant on the whole network", () => {
-    const paths = (withConnectorKeyGrants(baseManifest(), LOWER).permissions ?? [])
-      .filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path);
-    expect(paths).toEqual([...connectorKeyDecryptGrants(LOWER).map((grant) => grant.path)]);
+describe("connector keys' step-up (TC-4601)", () => {
+  test("names each connector row's vault entry, scope in the path", () => {
+    const fromRows = CONNECTORS.flatMap((connector) => connector.secretName === undefined ? [] : [
+      `vault/secrets/${connector.secretScope === undefined ? "" : `scoped/${connector.secretScope}/`}${connector.secretName}`,
+    ]).sort();
+    expect(CONNECTOR_SECRETS_KV.map((entry) => entry.path).sort()).toEqual(fromRows);
   });
 
-  test("is idempotent", () => {
-    const once = withConnectorKeyGrants(baseManifest(), LOWER);
-    expect(withConnectorKeyGrants(once, LOWER)).toEqual(once);
+  test("asks for the vault entries and the exact keys, and no grant on the whole network", () => {
+    const asked = connectorSecretsPermissions(LOWER);
+    expect(asked.filter((entry) => entry.service === "tinycloud.kv")).toEqual(CONNECTOR_SECRETS_KV.map(({ path }) =>
+      expect.objectContaining({ space: "secrets", path, actions: ["get", "put", "del"], skipPrefix: true })));
+    expect(asked.filter((entry) => entry.service === "tinycloud.encryption").map((entry) => entry.path))
+      .toEqual(connectorKeyDecryptGrants(LOWER).map((grant) => grant.path));
+    expect(asked.some((entry) => entry.path === NETWORK)).toBe(false);
   });
 });
 
 describe("web sign-in", () => {
-  test("includes the three exact connector keys and the Bot History key on fresh sign-in", () => {
+  test("carries no secret key, whatever this device used (TC-4601)", () => {
     const exact = (manifest: Manifest) => (manifest.permissions ?? []).filter((entry) => String(entry.path).includes("/secrets/"));
-    expect(exact(webSignInManifest(baseManifest(), [], LOWER))).toHaveLength(4);
-    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER))).toHaveLength(4);
+    expect(exact(webSignInManifest(baseManifest(), [], LOWER))).toHaveLength(0);
+    expect(exact(webSignInManifest(baseManifest(), ["connectors"], LOWER))).toHaveLength(0);
   });
 });

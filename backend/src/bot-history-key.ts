@@ -10,8 +10,8 @@ import { getAddress } from "viem";
 
 export { BOT_HISTORY_KEY_PATH };
 
-/** Longest lifetime accepted for a bot-history key descriptor: 7 days. */
-export const BOT_HISTORY_KEY_MAX_MS = 7 * 86_400_000;
+/** Longest lifetime accepted for a bot-history key descriptor: 30 days (TC-4601). */
+export const BOT_HISTORY_KEY_MAX_MS = 30 * 86_400_000;
 const CLOCK_SKEW_MS = 300_000;
 
 export interface BotHistoryKeyDescriptorPayload {
