@@ -1,5 +1,17 @@
 # @tinychat/backend
 
+## 0.16.6-beta.0
+
+### Patch Changes
+
+- 4dbbda6: Record the model id on chat request records. An id the server does not admit is recorded as other.
+
+  Details: TC-4630
+
+- 4dbbda6: Record stream timing and reasoning counts on the request record when a meeting interpretation call times out or ends incomplete.
+
+  Details: TC-4630
+
 ## 0.16.5
 
 ### Patch Changes
