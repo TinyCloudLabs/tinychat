@@ -13,14 +13,20 @@ export interface LaterTodayItem {
   trailingControl?: ReactNode;
 }
 
+/** The drawer's rows built only when it opens: how many, and the rows (closed, the default, builds none). */
+export interface LaterTodayItemsSource {
+  count: number;
+  build: () => readonly LaterTodayItem[];
+}
+
 export function LaterTodayDrawer({
-  items,
+  items: given,
   urgentOverride,
   title = "Later today",
   subtitle,
   variant = "later-today",
 }: {
-  items: readonly LaterTodayItem[];
+  items: readonly LaterTodayItem[] | LaterTodayItemsSource;
   urgentOverride?: UrgentOverrideConfig;
   title?: string;
   subtitle?: string;
@@ -28,7 +34,9 @@ export function LaterTodayDrawer({
 }) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
-  if (items.length === 0) return null;
+  const count = Array.isArray(given) ? given.length : (given as LaterTodayItemsSource).count;
+  if (count === 0) return null;
+  const items = !open ? [] : Array.isArray(given) ? given as readonly LaterTodayItem[] : (given as LaterTodayItemsSource).build();
 
   const defaultNote = !urgentOverride?.enabled
     ? "Held for their windows"
@@ -64,10 +72,10 @@ export function LaterTodayDrawer({
               {title}
             </h2>
             <span
-              aria-label={`(${items.length})`}
+              aria-label={`(${count})`}
               className="inline-flex items-center rounded-full bg-[var(--af-bg-track)] px-2 py-0.5 text-[12px] font-medium leading-[16px] tabular-nums text-[var(--af-ink-meta)]"
             >
-              {items.length}
+              {count}
             </span>
           </div>
           <p className="mt-[3px] text-[12px] leading-[17px] text-[var(--af-ink-drawer-note)]">

@@ -135,6 +135,10 @@ test("an answered card is in Pending once, not also in History", async () => {
   await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.includes("Proceed"))!.click());
   await clock!.advance(6000);
   expect(feed.writes).toHaveLength(1);
+  // Pending starts minimized (PendingCard.tsx): while it is, the answered card is not listed anywhere else either.
+  expect(rowsOf(host, "ask")).toHaveLength(0);
+  const pending = section(host, "Pending")!.querySelector<HTMLButtonElement>(':scope > button[aria-expanded="false"]')!;
+  await act(async () => pending.click());
   expect(rowsOf(host, "ask")).toHaveLength(1);
   expect(section(host, "Pending")?.contains(rowsOf(host, "ask")[0]!)).toBe(true);
   expect(section(host, "History")?.contains(rowsOf(host, "ask")[0]!)).toBe(false);

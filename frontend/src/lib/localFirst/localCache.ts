@@ -11,6 +11,7 @@
  * the network as before. Writes are best effort for the same reason.
  */
 
+import { LAST_PROJECTION_PREFIX } from "../accountSignOutStorage";
 import { nativeProjectionStoreFor } from "../replication/nativeReplicaStore";
 
 const DB_NAME = "tinycloud-home-local";
@@ -69,21 +70,61 @@ export async function readLocal<T>(key: string): Promise<LocalEntry<T> | null> {
   }
 }
 
+type ProjectionKind = "home-feed" | "library";
+
+/** An early read by key: started at boot, taken once by the first readLocalProjection of that same key. */
+const prefetched = new Map<string, Promise<LocalEntry<unknown> | null>>();
+/** An early read nobody took (another account signed in) is let go, so its copy is not held in memory. */
+const PREFETCH_UNUSED_MS = 30_000;
+
+/**
+ * Boot: start reading the last signed-in account's copy of each kind before the session is restored, so the feed's
+ * first render does not wait for an IndexedDB read after sign-in. Only the exact key the account's own read asks for
+ * is ever handed out (`readLocalProjection`); the key is forgotten at sign-out. Never throws.
+ */
+export function prefetchLocalProjections(kinds: readonly ProjectionKind[] = ["home-feed"]): void {
+  for (const kind of kinds) {
+    let key: string | null | undefined;
+    try { key = globalThis.localStorage?.getItem(`${LAST_PROJECTION_PREFIX}${kind}`); } catch { key = null; }
+    if (!key || prefetched.has(key)) continue;
+    const read = readLocal<unknown>(key);
+    prefetched.set(key, read);
+    setTimeout(() => { if (prefetched.get(key) === read) prefetched.delete(key); }, PREFETCH_UNUSED_MS);
+  }
+}
+
+function takePrefetched<T>(key: string): Promise<LocalEntry<T> | null> | undefined {
+  const read = prefetched.get(key);
+  if (read) prefetched.delete(key);
+  return read as Promise<LocalEntry<T> | null> | undefined;
+}
+
+function rememberProjection(kind: ProjectionKind, key: string): void {
+  try { globalThis.localStorage?.setItem(`${LAST_PROJECTION_PREFIX}${kind}`, key); } catch { /* No early read next boot. */ }
+}
+
 /** Native iOS sessions use the encrypted bridge. Existing IndexedDB copies seed upgrades and other platforms. */
 export async function readLocalProjection<T>(
-  client: object, kind: "home-feed" | "library", key: string,
+  client: object, kind: ProjectionKind, key: string,
 ): Promise<LocalEntry<T> | null> {
   const store = nativeProjectionStoreFor(client);
+  if (!store) {
+    const early = takePrefetched<T>(key);
+    return (early && await early) ?? readLocal<T>(key);
+  }
   const native = await store?.read<T>(kind);
   const entry = native ?? (store?.isCurrent() === false ? null : await readLocal<T>(key));
   return store?.isCurrent() === false ? null : entry;
 }
 
 export async function writeLocalProjection<T>(
-  client: object, kind: "home-feed" | "library", key: string, value: T,
+  client: object, kind: ProjectionKind, key: string, value: T,
 ): Promise<void> {
   const store = nativeProjectionStoreFor(client);
-  if (!store) return writeLocal(key, value);
+  if (!store) {
+    rememberProjection(kind, key);
+    return writeLocal(key, value);
+  }
   if (await store.write(kind, value)) await deleteLocal(key);
 }
 
@@ -100,6 +141,8 @@ export async function readLocalKind<T>(account: string, kind: string): Promise<M
 }
 
 export async function writeLocal<T>(key: string, value: T): Promise<void> {
+  // A newer copy supersedes an early read of the old one.
+  prefetched.delete(key);
   try {
     await run("readwrite", (store) => { store.put({ key, savedAt: Date.now(), value } satisfies Row<T>); });
   } catch {
@@ -108,6 +151,7 @@ export async function writeLocal<T>(key: string, value: T): Promise<void> {
 }
 
 export async function deleteLocal(key: string): Promise<void> {
+  prefetched.delete(key);
   try {
     await run("readwrite", (store) => { store.delete(key); });
   } catch {
@@ -147,4 +191,5 @@ export function clearLocalMarker(key: string): void {
 /** Tests only: forget the open handle so a fresh IDBFactory is used. */
 export function resetLocalCacheForTests(): void {
   database = null;
+  prefetched.clear();
 }

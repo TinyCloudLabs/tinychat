@@ -2,6 +2,7 @@ import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tiny
 import { getAppSessionStore } from "../../lib/androidSessionStore";
 
 import { BotsError, BotsRouteMissing } from "../botsApi";
+import { normalizeCourierPairArtifact } from "./pairArtifact";
 
 export interface CourierPeer {
   handle: string;
@@ -82,7 +83,8 @@ export const courierPeersApi: CourierPeersApi = {
     return { peers: body.peers };
   },
   async pairPeer(input) {
-    const body = await request("POST", path, { artifact: input.artifact });
+    const artifact = normalizeCourierPairArtifact(input.artifact);
+    const body = await request("POST", path, { artifact });
     if (typeof body !== "object" || body === null) throw new BotsError("failed");
     if ("pending" in body && body.pending === true) {
       if (!("acceptArtifact" in body) || typeof body.acceptArtifact !== "string" || !body.acceptArtifact

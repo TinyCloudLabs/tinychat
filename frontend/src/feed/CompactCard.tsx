@@ -2,6 +2,7 @@
 // card's post (its title when the agent wrote none), cut at four lines; at the row's end its due date, its task type
 // and its status marks. Nothing else: the agent's name, the time and the options are in the open card. Also the status
 // mark the open card shares. Posts add a thumbnail.
+import { memo } from "react";
 import { AlarmClockIcon, ArrowUpRightIcon, CheckCheckIcon, CheckIcon, CircleAlertIcon, Clock3Icon, MailIcon, MessageCircleIcon, PlayIcon, TimerOffIcon, TriangleAlertIcon } from "lucide-react";
 
 import { AgentMark, PlatformName, type Platform } from "./AgentMark";
@@ -192,3 +193,23 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
     </span>}
   </button>;
 }
+
+/** The props a row shows as small objects, compared field by field; everything else is compared by identity. */
+const FIELD_PROPS = new Set(["replies", "courier", "suggestion", "thumb"]);
+const sameFields = (a: unknown, b: unknown) => {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const keysA = Object.keys(a); const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+};
+type CompactCardProps = Parameters<typeof CompactCard>[0];
+/**
+ * MemoCompactCard: a row that renders again only when what it shows changes, so opening one card, or any state the rows don't show,
+ * leaves the other rows alone. `onOpen` is compared by identity like every other prop: pass one that is stable per card.
+ */
+export function sameCompactRow(a: CompactCardProps, b: CompactCardProps): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof CompactCardProps>;
+  for (const key of keys) if (FIELD_PROPS.has(key) ? !sameFields(a[key], b[key]) : !Object.is(a[key], b[key])) return false;
+  return true;
+}
+export const MemoCompactCard = memo(CompactCard, sameCompactRow);

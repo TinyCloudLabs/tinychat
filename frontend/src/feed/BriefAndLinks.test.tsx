@@ -15,6 +15,9 @@ import { HomeCardView } from "./FeedView";
 import { HomeFeedEntries } from "./HomeFeedEntries";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
 import { PostPage } from "./PostPage";
+import { SitrepCard } from "./SitrepCard";
+import { syntheticRecord } from "./sitrep.fixtures";
+import { typedContexts } from "./sitrepProjection";
 
 const ONE_TAP = `https://openkey.so/a/${"a".repeat(26)}`;
 
@@ -223,4 +226,93 @@ test("BriefSheet avoids WebKit sm:h-fit collapse, LinkSheet layers above z-50 di
   });
   await clock.advance(100);
   expect(document.querySelectorAll("[role=dialog]")).toHaveLength(0);
+});
+
+test("SitrepCard renders duplicate link URLs without React duplicate-key warnings", async () => {
+  restore = installDom();
+  const duplicateUrl = "https://lightning-node-1.gecko-snares.ts.net/agent-secret-request/";
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+
+  try {
+    const record = {
+      ...syntheticRecord("ask"),
+      id: "dup-links-card",
+      title: "Approve agent secret request",
+      links: [
+        { url: duplicateUrl, label: "Open request" },
+        { url: duplicateUrl, label: "Audit log" },
+      ],
+    };
+    const entry: HomeFeedEntry = {
+      source: {
+        sourceId: "agent-a",
+        agentDid: "did:key:synthetic-publisher",
+        label: "Nimbus",
+        output: { spaceId: "isolated-owner", database: "xyz.tinycloud.tinychat/feed/feed_output_synthetic" },
+        responses: { spaceId: "isolated-owner", database: "xyz.tinycloud.tinychat/feed/feed_responses_synthetic" },
+      },
+      view: { sourceId: "agent-a", cardId: "dup-links-card", revision: 1, issuanceId: "iss-dup-links" },
+      state: {
+        card: {
+          cardId: "dup-links-card",
+          revision: 1,
+          issuanceId: "iss-dup-links",
+          kind: "ask",
+          title: "Approve agent secret request",
+          body: String(record.body),
+          urgency: 2,
+          needsResponse: true,
+          createdAt: String(record.createdAt),
+          payload: { sitrep: { version: 1, record } },
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+    };
+    const context = typedContexts([entry], undefined, Date.parse("2026-12-06T21:10:00Z"))(entry)!;
+    expect(context).toBeTruthy();
+
+    const source: HomeFeedSource = {
+      async load() { return { entries: [entry] }; },
+      async saveResponse() { throw new Error("unused"); },
+      async snooze() {},
+      subscribe() { return () => {}; },
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    roots.add(root);
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <SitrepCard
+            entry={entry}
+            record={context.record}
+            records={context.records}
+            entries={context.entries}
+            owner={context.owner}
+            projection={context.projection}
+            source={source}
+            now={Date.parse("2026-12-06T21:10:00Z")}
+            expanded
+            onSaved={() => {}}
+            onSnoozed={() => {}}
+            onGroup={() => {}}
+          />
+        </MemoryRouter>,
+      );
+    });
+
+    const renderedLinks = host.querySelectorAll(`a[href="${duplicateUrl}"]`);
+    expect(renderedLinks.length).toBeGreaterThanOrEqual(2);
+    expect(errors.some((line) => line.includes("same key"))).toBe(false);
+  } finally {
+    console.error = originalError;
+  }
 });

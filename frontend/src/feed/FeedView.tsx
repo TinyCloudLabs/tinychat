@@ -6,7 +6,20 @@ import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
 import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
-import { adaptiveFeedEnabled, syncFeedPolicy, useFeedPolicy } from "./adaptive";
+import {
+  adaptiveFeedEnabled,
+  checkFeedOperatorReady,
+  listRegisteredFeedAgents,
+  readCourierHandshake,
+  saveCourierHandshake,
+  saveFeedOnboardingBrief,
+  sendDirectMessageToFeedAgent,
+  syncFeedPolicy,
+  syncOnboardingBriefToAgents,
+  useFeedPolicy,
+  type FeedOperatorStatus,
+  type RegisteredFeedAgent,
+} from "./adaptive";
 import { botPath } from "@/bots/botPath";
 import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
@@ -22,7 +35,18 @@ import { ShortTime } from "./ShortTime";
 import { FeedLink, LinkSheetHost } from "./FeedLink";
 
 // Home's ask box, Main's chat and its question cards are a chunk of their own (TC-2882).
-const HomeAskBox = lazy(() => import("@/bots/HomeAskBox").then((m) => ({ default: m.HomeAskBox })));
+let homeAskBoxChunk: Promise<typeof import("@/bots/HomeAskBox")> | undefined;
+/**
+ * Starts loading the ask box's chunk, once. App calls it while a stored session restores, so the box's code is in hand
+ * when the Feed first renders instead of being fetched only then. Code only: no request carries the account.
+ */
+export function preloadHomeAskBox(): Promise<typeof import("@/bots/HomeAskBox")> {
+  const chunk = homeAskBoxChunk ??= import("@/bots/HomeAskBox");
+  // A failed early fetch is forgotten, so the Feed's own load tries again.
+  chunk.catch(() => { if (homeAskBoxChunk === chunk) homeAskBoxChunk = undefined; });
+  return chunk;
+}
+const HomeAskBox = lazy(() => preloadHomeAskBox().then((m) => ({ default: m.HomeAskBox })));
 const RegistryStatusBanner = lazy(() => import("./RegistryStatusBanner").then((m) => ({ default: m.RegistryStatusBanner })));
 
 function HomeAskBoxSkeleton() {
@@ -416,6 +440,41 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
+  const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
+  const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
+  useEffect(() => {
+    if (!tcw || !tcw.spaceId) {
+      setRegisteredAgents([]);
+      setOperatorStatus(null);
+      return;
+    }
+    let alive = true;
+    void inBackground(async () => {
+      const [agentsList, operator] = await Promise.all([
+        listRegisteredFeedAgents(tcw),
+        adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (!alive) return;
+      setRegisteredAgents(agentsList);
+      setOperatorStatus(operator);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  const handleSendToFeedAgent = useCallback(
+    async (agent: RegisteredFeedAgent, text: string) => {
+      if (!tcw) throw new Error("Sign in to message agents");
+      await sendDirectMessageToFeedAgent(tcw, agent, text);
+    },
+    [tcw],
+  );
+  const activeOperatorId =
+    feedPolicy.stored?.policy.curator?.mode === "courier_peer"
+      ? (feedPolicy.stored.policy.curator.peerHandle ?? feedPolicy.stored.policy.curator.agentId ?? operatorStatus?.agentId ?? null)
+      : (operatorStatus?.ready ? (operatorStatus.peerHandle ?? operatorStatus.agentId) : null);
+  const activeOperatorLabel =
+    feedPolicy.stored?.policy.curator?.mode === "courier_peer"
+      ? (feedPolicy.stored.policy.curator.agentLabel ?? operatorStatus?.label ?? null)
+      : (operatorStatus?.ready ? (operatorStatus.label ?? null) : null);
   // Agents connected since the last run get the owner's card.md the first time the Feed sees them, and a copy that
   // differs from it is rewritten: on open, and on a change at most every five minutes, behind the Feed's own reads.
   useEffect(() => {
@@ -432,24 +491,41 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
       }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
       if (adaptiveOn) {
         void inBackground(async () => {
-          if (tcw.did === did && tcw.spaceId === space) await syncFeedPolicy(tcw);
+          if (tcw.did === did && tcw.spaceId === space) {
+            await syncFeedPolicy(tcw);
+            await syncOnboardingBriefToAgents(tcw);
+          }
         }).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
       }
     };
     sync();
     return source.subscribe(sync);
   }, [tcw, source, adaptiveOn]);
-  const adaptiveConfig: AdaptiveFeedConfig | undefined = adaptiveOn
-    ? {
-        enabled: true,
-        policy: feedPolicy.stored?.policy ?? null,
-        promptText: feedPolicy.stored?.promptText ?? "",
-        onSavePolicy: async (nextPolicy, nextPrompt) => { await feedPolicy.save(nextPolicy, nextPrompt); },
-        onClearPolicy: async () => { await feedPolicy.clear(); },
-        onDiscussWithMain: discussWithMain,
-      }
-    : undefined;
+  const adaptiveConfig: AdaptiveFeedConfig | undefined = useMemo(
+    () =>
+      adaptiveOn
+        ? {
+            enabled: true,
+            accountKey: tcw ? `${tcw.did}:${tcw.spaceId}` : undefined,
+            policy: feedPolicy.stored?.policy ?? null,
+            promptText: feedPolicy.stored?.promptText ?? "",
+            onReloadPolicy: feedPolicy.reload,
+            onSavePolicy: async (nextPolicy, nextPrompt) => { await feedPolicy.save(nextPolicy, nextPrompt); },
+            onClearPolicy: async () => { await feedPolicy.clear(); },
+            onCheckOperatorReady: tcw ? () => checkFeedOperatorReady(tcw) : undefined,
+            onReadCourierHandshake: tcw ? () => readCourierHandshake(tcw) : undefined,
+            onSaveCourierHandshake: tcw ? (record) => saveCourierHandshake(tcw, record) : undefined,
+            onSyncBriefToAgents: tcw ? async () => {
+              await syncFeedPolicy(tcw);
+              await syncOnboardingBriefToAgents(tcw);
+            } : undefined,
+            onSendOnboardingBrief: tcw ? (brief) => saveFeedOnboardingBrief(tcw, brief) : undefined,
+            onDiscussWithMain: discussWithMain,
+          }
+        : undefined,
+    [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain],
+  );
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel} onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

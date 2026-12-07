@@ -37,6 +37,20 @@ describe("sameData", () => {
   });
 });
 
+describe("sameData key counting", () => {
+  test("undefined keys count as missing on either side, and only own keys count", () => {
+    expect(sameData({ a: 1, b: undefined }, { a: 1, c: 2 })).toBe(false);
+    expect(sameData({ a: 1, c: 2 }, { a: 1, b: undefined })).toBe(false);
+    expect(sameData({ a: 1 }, { a: 1, b: undefined, c: undefined })).toBe(true);
+    expect(sameData({ a: undefined }, {})).toBe(true);
+    expect(sameData({}, { a: 0 })).toBe(false);
+    const withNullProto = Object.assign(Object.create(null) as Record<string, unknown>, { a: [1] });
+    expect(sameData(withNullProto, { a: [1] })).toBe(true);
+    expect(sameData({ a: 1 }, [1])).toBe(false);
+    expect(sameData("1", 1)).toBe(false);
+  });
+});
+
 describe("shareSnapshot", () => {
   test("an unchanged load gives back the previous snapshot itself", () => {
     const previous = snapshot([card("c1", "One"), card("c2", "Two")], { historicalEntries: [card("c1", "One", 0)], sitrep: { answers: [], states: [] } as never });

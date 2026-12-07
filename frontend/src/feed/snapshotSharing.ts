@@ -4,6 +4,8 @@
 // itself (React then skips the render), and a load that changes one card keeps every other card's objects.
 import type { HomeFeedEntry, HomeFeedSnapshot } from "./feedStoreTypes";
 
+const hasOwn = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
@@ -17,30 +19,41 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
  */
 export function sameData(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
     for (let index = 0; index < a.length; index += 1) if (!sameData(a[index], b[index])) return false;
     return true;
   }
   if (!isPlainObject(a) || !isPlainObject(b)) return false;
-  const keysA = Object.keys(a).filter((key) => a[key] !== undefined);
-  const keysB = Object.keys(b).filter((key) => b[key] !== undefined);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) if (!Object.prototype.hasOwnProperty.call(b, key) || !sameData(a[key], b[key])) return false;
-  return true;
+  // One pass over each side's own keys, without allocating key lists: this runs on every object of every card on
+  // every load (a whole 3-9 MB snapshot on the first network load after boot).
+  let defined = 0;
+  for (const key in a) {
+    if (!hasOwn(a, key)) continue;
+    const value = a[key];
+    if (value === undefined) continue;
+    defined += 1;
+    if (!hasOwn(b, key) || !sameData(value, b[key])) return false;
+  }
+  for (const key in b) if (hasOwn(b, key) && b[key] !== undefined) defined -= 1;
+  return defined === 0;
 }
 
 const identityOf = (entry: HomeFeedEntry) => JSON.stringify([entry.source.sourceId, entry.state.card.cardId, entry.state.card.revision, entry.state.card.issuanceId]);
 
-/** `next`'s entries, each replaced by the previous object of the same issuance when the content is the same. */
-function shareEntries(previous: readonly HomeFeedEntry[] | undefined, next: HomeFeedEntry[] | undefined, known: Map<string, HomeFeedEntry[]>): HomeFeedEntry[] | undefined {
+/**
+ * `next`'s entries, each replaced by the previous object of the same issuance when the content is the same. The entry at
+ * the same position is tried first; the index by issuance (`known`, built on first need) only when that one differs.
+ */
+function shareEntries(previous: readonly HomeFeedEntry[] | undefined, next: HomeFeedEntry[] | undefined, known: () => Map<string, HomeFeedEntry[]>): HomeFeedEntry[] | undefined {
   if (!next) return next;
   let changed = !previous || previous.length !== next.length;
   const shared = next.map((entry, index) => {
-    const candidates = [previous?.[index], ...(known.get(identityOf(entry)) ?? [])];
-    const reused = candidates.find((candidate): candidate is HomeFeedEntry => !!candidate && sameData(candidate, entry));
-    if (reused !== previous?.[index]) changed = true;
-    return reused ?? entry;
+    const positional = previous?.[index];
+    if (positional && sameData(positional, entry)) return positional;
+    changed = true;
+    return known().get(identityOf(entry))?.find((candidate) => candidate !== positional && sameData(candidate, entry)) ?? entry;
   });
   return changed ? shared : previous as HomeFeedEntry[];
 }
@@ -51,16 +64,22 @@ function shareEntries(previous: readonly HomeFeedEntry[] | undefined, next: Home
  */
 export function shareSnapshot(previous: HomeFeedSnapshot | null, next: HomeFeedSnapshot): HomeFeedSnapshot {
   if (!previous) return next;
-  const known = new Map<string, HomeFeedEntry[]>();
-  const index = (entry: HomeFeedEntry | undefined) => {
-    if (!entry) return;
-    const key = identityOf(entry);
-    known.set(key, [...(known.get(key) ?? []), entry]);
+  let index: Map<string, HomeFeedEntry[]> | undefined;
+  const known = () => {
+    if (index) return index;
+    const built = new Map<string, HomeFeedEntry[]>();
+    const add = (entry: HomeFeedEntry | undefined) => {
+      if (!entry) return;
+      const key = identityOf(entry);
+      const list = built.get(key);
+      if (list) list.push(entry); else built.set(key, [entry]);
+    };
+    for (const entry of previous.entries) add(entry);
+    for (const entry of previous.historicalEntries ?? []) add(entry);
+    for (const entry of previous.relatedEntries ?? []) add(entry);
+    add(previous.focusedEntry);
+    return index = built;
   };
-  for (const entry of previous.entries) index(entry);
-  for (const entry of previous.historicalEntries ?? []) index(entry);
-  for (const entry of previous.relatedEntries ?? []) index(entry);
-  index(previous.focusedEntry);
 
   const entries = shareEntries(previous.entries, next.entries, known)!;
   const historicalEntries = shareEntries(previous.historicalEntries, next.historicalEntries, known);

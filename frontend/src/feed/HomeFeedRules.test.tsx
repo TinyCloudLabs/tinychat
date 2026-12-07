@@ -115,6 +115,11 @@ async function mount(source: HomeFeedSource): Promise<HTMLElement> {
   return host;
 }
 
+/** Pending starts minimized (PendingCard.tsx): an answered card waiting on its agent is listed once it is opened. */
+async function openPending(host: HTMLElement) {
+  const toggle = host.querySelector<HTMLButtonElement>('section[aria-label="Pending"] > button[aria-expanded="false"]');
+  if (toggle) await act(async () => toggle.click());
+}
 const rowOf = (host: HTMLElement, cardId: string) => [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((row) => row.dataset.cardKey?.includes(cardId));
 const button = (root: ParentNode, text: string) => [...root.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim() === text || node.getAttribute("aria-label") === text);
 async function openCard(host: HTMLElement, cardId: string) {
@@ -237,6 +242,7 @@ test("reason chips: optional, one tap sends the reason as a message, and only th
   const host = await mount(feed.source);
   await settle();
   await act(async () => button(host, "History")?.click());
+  await openPending(host);
   const row = rowOf(host, "chipcard");
   if (!row) throw new Error("answered card not listed");
   await openCard(host, "chipcard");
@@ -331,6 +337,7 @@ test("a reason chip keeps focus: on the Why line once it is sent", async () => {
   const host = await mount(store([chipCard, entry("open", "Something else?")]).source);
   await settle();
   await act(async () => button(host, "History")?.click());
+  await openPending(host);
   await openCard(host, "chipcard");
   await settle();
   const group = rowOf(host, "chipcard")!.querySelector<HTMLElement>('[aria-label="Why? (optional)"]')!;
