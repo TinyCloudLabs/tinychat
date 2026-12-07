@@ -1,0 +1,8 @@
+{
+  "versions": {
+    "@tinychat/backend": "0.16.5"
+  },
+  "changesets": [
+    ".changeset/pre/tc-4630-qwen-tool-choice.md"
+  ]
+}
