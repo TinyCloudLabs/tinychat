@@ -334,7 +334,7 @@ describe("defaultModel() override validation (ST11)", () => {
       // is unoffered — the default must heal to the curated baseline.
       process.env.REDPILL_DEFAULT_MODEL = "openai/gpt-5-mini";
       const value = defaultModel();
-      expect(value).toBe("moonshotai/kimi-k3");
+      expect(value).toBe("z-ai/glm-5.3");
       expect(isBlocklistedModel(value)).toBe(false);
       expect(warnings.some((w) => w.includes("REDPILL_DEFAULT_MODEL"))).toBe(true);
     } finally {
@@ -349,7 +349,7 @@ describe("defaultModel() override validation (ST11)", () => {
       // phala/glm-4.7 is on the mislabeled blocklist (see ST7 tests below).
       process.env.REDPILL_DEFAULT_MODEL = "phala/glm-4.7";
       expect(isBlocklistedModel("phala/glm-4.7")).toBe(true);
-      expect(defaultModel()).toBe("moonshotai/kimi-k3");
+      expect(defaultModel()).toBe("z-ai/glm-5.3");
     } finally {
       console.warn = originalWarn;
     }
@@ -363,7 +363,7 @@ describe("defaultModel() override validation (ST11)", () => {
       // so it is no longer offered — the default must not resolve to it.
       process.env.REDPILL_DEFAULT_MODEL = "phala/gpt-oss-120b";
       expect(isBlocklistedModel("phala/gpt-oss-120b")).toBe(false);
-      expect(defaultModel()).toBe("moonshotai/kimi-k3");
+      expect(defaultModel()).toBe("z-ai/glm-5.3");
     } finally {
       console.warn = originalWarn;
     }
@@ -1208,10 +1208,10 @@ test("model selection is no-store, probes only the four offered models, and neve
     const response = await request(createApp(), "/api/chat/model-selection");
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({ model: "moonshotai/kimi-k3", reason: "health-unverified" });
+    expect(await response.json()).toEqual({ model: "z-ai/glm-5.3", reason: "health-unverified" });
     expect(calls).toEqual([
-      "https://redpill.ai/api/models/moonshotai/kimi-k3/uptime",
       "https://redpill.ai/api/models/z-ai/glm-5.3/uptime",
+      "https://redpill.ai/api/models/moonshotai/kimi-k3/uptime",
       "https://redpill.ai/api/models/z-ai/glm-5.2/uptime",
       "https://redpill.ai/api/models/qwen/qwen3.6-35b-a3b/uptime",
     ]);
