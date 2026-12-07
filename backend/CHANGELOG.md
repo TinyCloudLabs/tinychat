@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.16.2-beta.0
+
+### Patch Changes
+
+- 1f546a2: Disconnect agent in Settings revokes the agent's access when the page has been reloaded by asking the owner's OpenKey to sign each revocation, and the backend stops listing each grant once it is revoked.
+
 ## 0.16.1
 
 ### Patch Changes
