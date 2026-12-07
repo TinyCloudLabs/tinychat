@@ -218,6 +218,16 @@
       "rule": "hex-32-bytes",
       "sha256": "35d08d612aad21977635a6d34b23c9676eee4546a8504c828fb305b924355fab",
       "reason": "2^256-1, MaxUint256 (ethers, viem)"
+    },
+    {
+      "rule": "hex-32-bytes",
+      "sha256": "cb8b346bcfe132ebb1f6ffca7fe3dd38de48eef28b80d237351db5b47fbdcb15",
+      "reason": "secp256k1 base point Gx (@noble/curves)"
+    },
+    {
+      "rule": "hex-32-bytes",
+      "sha256": "a0adb17b9b941f451b1233e57e38d0c01be4285a905ae0cc84b419b5702137a2",
+      "reason": "secp256k1 base point Gy (@noble/curves)"
     }
   ]
 }
