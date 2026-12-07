@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "@tinychat/backend": "0.16.6"
+  },
+  "changesets": [
+    ".changeset/pre/tc-4630-chat-model-record.md",
+    ".changeset/pre/tc-4630-interpretation-stream-timing.md"
+  ]
+}
