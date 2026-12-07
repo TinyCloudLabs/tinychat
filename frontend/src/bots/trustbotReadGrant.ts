@@ -3,6 +3,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
 import { getAppSessionStore } from "../lib/androidSessionStore";
 import { serializePortableDelegation, toPortableDelegation } from "../lib/agentDelegation";
+import { revokeDelegationAsOwner } from "../apps/stepUp";
 import { PRIMARY_READ_GRANT_MAX_MS, primaryReadGrantLifetime } from "./botGrantLifetime";
 
 import { BotsError, BotsRouteMissing } from "./botsApi";
@@ -131,7 +132,7 @@ const revokedReadGrant = new WeakMap<TinyCloudWeb, string>();
 /** Revokes a read grant at the node, as the owner who signed it: the node takes a revocation only from them. Opens the owner's sign window, so only the owner's click may call it. */
 export async function revokeReadGrant(tcw: TinyCloudWeb, cid: string): Promise<void> {
   if (revokedReadGrant.get(tcw) !== cid) {
-    const revoked = await tcw.revokeDelegation(cid);
+    const revoked = await revokeDelegationAsOwner(tcw, cid);
     if (!revoked.ok) throw new Error("read_revoke_failed");
     revokedReadGrant.set(tcw, cid);
   }
