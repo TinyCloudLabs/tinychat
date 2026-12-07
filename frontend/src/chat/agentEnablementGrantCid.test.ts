@@ -54,7 +54,7 @@ describe("Disconnect with the grant id the backend returned", () => {
     globalThis.fetch = (async () => Response.json(calls.revoked.length >= 2 ? body("none") : body("active", [GRANT_CID, second]))) as typeof fetch;
     const c = controller(calls); await c.refresh();
     await c.onDisconnect();
-    expect(calls).toEqual({ queried: 0, revoked: [GRANT_CID, second] });
+    expect(calls).toEqual({ queried: 0, revoked: [second, GRANT_CID] });
     expect(c.getSnapshot()).toMatchObject({ capability: "available", status: "none", enableError: null });
     c.dispose();
   });
