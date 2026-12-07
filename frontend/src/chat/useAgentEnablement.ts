@@ -4,7 +4,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { SessionStore } from "@tinyboilerplate/client";
 import {
   AgentOwnerMismatchError, AgentSessionError, clearAgentSessionCache, ensureAgentSession,
-  revokeMcpGrants, validGrantCid,
+  revokeMcpGrants, validGrantCids,
   isActiveAgentBundle, mintMcpSessionViaFreshSignIn,
   type AgentSessionStatus, type AgentSessionSnapshot, type McpSessionGrant,
 } from "../lib/agentDelegation";
@@ -32,8 +32,8 @@ export interface AgentSessionProbe {
   probeFailed: boolean;
   /** The MCP service DID when the backend serves this account through the MCP; absent otherwise (or when the probe could not tell). */
   mcpServiceDid?: string;
-  /** The id of the grant the backend accepted, for the owner's revoke; absent when the backend holds none or it is not a valid id. */
-  mcpGrantCid?: string;
+  /** The ids of the grants the backend accepted, for the owner's revoke; empty when the backend holds none or none is a valid id. */
+  mcpGrantCids?: string[];
 }
 export interface AgentAccessState extends AgentSessionProbe {
   enableError: string | null;
@@ -87,7 +87,7 @@ export async function probeAgentSession(backendUrl: string, token: string): Prom
       revision: typeof body.revision === "string" ? body.revision : null,
       probeFailed: false,
       mcpServiceDid: body.mcp?.serviceDid,
-      mcpGrantCid: validGrantCid(body.mcp?.grantCid),
+      mcpGrantCids: validGrantCids(body.mcp?.grantCids),
     };
   } catch { return { capability: "unavailable", status: null, revision: null, probeFailed: true }; }
 }
@@ -276,13 +276,13 @@ export function createAgentAccessController(opts: UseAgentEnablementOptions) {
         // read back from the MCP, so "Disconnected" is only shown once the MCP can no longer use the grant.
         // A connect whose grant is already on the wire cannot be cancelled: let it land first so it gets revoked too. Before that
         // point an invalidated connect posts nothing, and waiting on a sign-in popup could hang Disconnect.
-        let grantCid = state.mcpGrantCid;
+        let grantCids = state.mcpGrantCids;
         if (ceremony && replacementPending) {
           await ceremony.catch(() => {});
-          // That connect replaced the grant, so the id held here may be the earlier one: read the current one.
-          grantCid = (await probeAgentSession(opts.backendUrl, token)).mcpGrantCid;
+          // That connect added a grant, so the ids held here may be missing it: read the current ones.
+          grantCids = (await probeAgentSession(opts.backendUrl, token)).mcpGrantCids;
         }
-        const revoked = await revokeMcpGrants(opts.tcw, serviceDid, grantCid);
+        const revoked = await revokeMcpGrants(opts.tcw, serviceDid, grantCids);
         // Access that was connected but matched no grant means the match missed it: not a disconnect.
         if (revoked === 0 && wasEnabled) throw new Error(failure);
         const readBack = await probeAgentSession(opts.backendUrl, token);

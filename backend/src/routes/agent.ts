@@ -47,11 +47,11 @@ export interface AgentRoutesConfig {
    */
   chat?: AgentChatConfig;
   /**
-   * Keeps the id of each owner's accepted grant so the owner can revoke it with their own signature. Absent: nothing is
-   * stored and GET /session returns no id.
+   * Keeps the ids of each owner's agent grants so the owner can revoke them with their own signature. Absent: nothing is
+   * stored and GET /session returns no ids.
    */
   grants?: {
-    store: Pick<AgentGrantStore, "put" | "current">;
+    store: Pick<AgentGrantStore, "add" | "current">;
     /** The node's id for a delegation: the raw-codec hash of its signed authorization, without the `Bearer ` prefix. */
     computeDelegationCid(authorization: string): string;
   };
@@ -142,6 +142,19 @@ export function createAgentRouter(config: AgentRoutesConfig) {
     // The id the owner will revoke comes from the signed authorization, never from the unsigned summary field alone.
     const grantCid = config.grants ? signedGrantCid(delegation, config.grants.computeDelegationCid) : null;
     if (config.grants && grantCid === null) { res.status(400).json({ error: "grant_cid_mismatch" }); return; }
+    // The id is written BEFORE the MCP is asked to accept, next to the earlier unexpired ids. So no grant is ever live
+    // without a row naming it, and a failed accept cannot replace the id of a grant that is already live. If the accept
+    // fails the row may name an id the MCP never took: the owner's revoke of it is harmless (the node treats a revoke of
+    // an unknown or already-revoked id as ok), and the id drops from the row when its expiry passes.
+    if (config.grants && grantCid !== null) {
+      try {
+        await config.grants.store.add(user.address, grantCid, grantExpiryMs(delegation));
+      } catch {
+        console.error("[agent] grant_cid_store_failed route=post");
+        res.status(503).json({ error: "agent_grant_store_unavailable" });
+        return;
+      }
+    }
     invalidate(addressToEntityId(user.address, agentId));
     const startedAt = performance.now();
     try {
@@ -150,17 +163,6 @@ export function createAgentRouter(config: AgentRoutesConfig) {
       if (accepted.ownerDid !== mcp.mcpOwnerDidFor(user.address) || accepted.serviceDid !== mcp.mcpGrants.serviceDid) {
         res.status(502).json({ error: "mcp_grant_mismatch" });
         return;
-      }
-      if (config.grants && grantCid !== null) {
-        const expiresAt = Date.parse(accepted.expiresAt);
-        if (!Number.isFinite(expiresAt)) { res.status(502).json({ error: "mcp_grant_mismatch" }); return; }
-        try {
-          await config.grants.store.put(user.address, grantCid, expiresAt);
-        } catch {
-          console.error("[agent] grant_cid_store_failed route=post");
-          res.status(503).json({ error: "agent_grant_store_unavailable" });
-          return;
-        }
       }
       res.status(200).json({ status: "active", transcriptStatus: "active", revision: "mcp", expiresAt: accepted.expiresAt });
     } catch (error) {
@@ -196,16 +198,16 @@ export function createAgentRouter(config: AgentRoutesConfig) {
     const startedAt = performance.now();
     try {
       const status = await mcp.mcpMeetings.status(mcp.mcpOwnerDidFor(user.address), AbortSignal.timeout(config.sessionStatusTimeoutMs ?? MCP_STATUS_TIMEOUT_MS));
-      let grantCid: string | undefined;
+      let grantCids: string[] = [];
       if (config.grants) {
         try {
-          grantCid = (await config.grants.store.current(user.address))?.cid;
+          grantCids = await config.grants.store.current(user.address);
         } catch {
-          // The id is an addition: without it the owner's disconnect takes its other path.
+          // The ids are an addition: without them the owner's disconnect takes its other path.
           console.error("[agent] grant_cid_read_failed route=get");
         }
       }
-      res.status(200).json({ ...status, mcp: { serviceDid: mcp.mcpGrants.serviceDid, ...(grantCid ? { grantCid } : {}) } });
+      res.status(200).json({ ...status, mcp: { serviceDid: mcp.mcpGrants.serviceDid, ...(grantCids.length > 0 ? { grantCids } : {}) } });
     } catch (error) {
       logMcpUnavailable("get", error, startedAt);
       res.status(502).json({ error: "mcp_unavailable" });
@@ -231,6 +233,13 @@ function signedGrantCid(serialized: string, computeDelegationCid: (authorization
   } catch {
     return null;
   }
+}
+
+/** When the grant ends, as the validator reads it: the later of the signed expiry and the summary expiry (unix ms). */
+function grantExpiryMs(serialized: string): number {
+  const summary = Date.parse((JSON.parse(serialized) as { expiry?: string }).expiry ?? "");
+  const signed = signedPayload(serialized)?.exp;
+  return Math.max(Number.isFinite(summary) ? summary : 0, signed === null || signed === undefined ? 0 : signed * 1_000);
 }
 
 /**
