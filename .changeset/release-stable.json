@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "exo-desktop": "0.27.2",
+    "@tinychat/frontend": "0.27.2",
+    "@tinychat/backend": "0.16.1"
+  },
+  "changesets": [
+    ".changeset/pre/agent-disconnect-grant-id.md"
+  ]
+}
