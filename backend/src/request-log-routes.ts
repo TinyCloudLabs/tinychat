@@ -10,6 +10,7 @@ export const REQUEST_LOG_ROUTE_TEMPLATES: readonly string[] = [
   "/api/account/erase",
   "/api/agent/chat",
   "/api/agent/session",
+  "/api/agent/session/revoked",
   "/api/attestation/self",
   "/api/auth/nonce",
   "/api/auth/verify",
