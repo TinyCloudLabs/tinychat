@@ -17,7 +17,7 @@ import { openkeyPasskeysSupported } from "./openkeyPasskeys.js";
 import { sdkUiPlatform } from "./platform";
 import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 import { localValidationEnabled, prepareLocalSignIn } from "./localValidation";
-import { withOwnerSignature } from "./replication/readOnlyAccountProvider";
+import { revokeWithOwnerSignature } from "./ownerSignedRevoke";
 
 /**
  * Agent grant lifetime: 29 days. The MCP's native grant auth rejects a child grant that ends more than 30 days out
@@ -327,23 +327,9 @@ export async function revokeMcpGrants(
   options: McpRevokeOptions = {},
 ): Promise<number> {
   const { ownerSign, onRevoked } = options;
-  // The SDK's own SIWE parser. Loaded on use: a static web-sdk value import is avoided in this file (see its top).
-  const SiweMessage = ownerSign ? (await import("@tinycloud/web-sdk")).SiweMessage : undefined;
-  const revokeOne = async (cid: string): Promise<boolean> => {
-    const revoke = () => tcw.revokeDelegation(cid);
-    if (!ownerSign || !SiweMessage) return (await revoke()).ok;
-    // The owner's signer is asked for the one message the SDK signs to revoke this grant, field by field: the session
-    // owner on chain 1, the URI `ucan:<cid>`, and no statement, resources, request id or start time.
-    const owner = tcw.session()?.address.toLowerCase();
-    const accepts = (message: string) => {
-      let siwe: InstanceType<typeof SiweMessage>;
-      try { siwe = new SiweMessage(message); } catch { return false; }
-      return owner !== undefined && siwe.address.toLowerCase() === owner && siwe.chainId === 1 && siwe.version === "1"
-        && siwe.uri === `ucan:${cid}` && !siwe.statement && !siwe.resources?.length && !siwe.requestId && !siwe.notBefore
-        && siwe.prepareMessage() === message;
-    };
-    return (await withOwnerSignature(tcw, { accepts, sign: ownerSign }, revoke)).ok;
-  };
+  // Without an owner signer the session's own wallet signs (a session from a sign-in).
+  const revokeOne = async (cid: string): Promise<boolean> =>
+    (await (ownerSign ? revokeWithOwnerSignature(tcw, cid, ownerSign) : tcw.revokeDelegation(cid))).ok;
   const known = validGrantCids(grantCids) ?? [];
   if (known.length > 0) {
     let refused = false;
