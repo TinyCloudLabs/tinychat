@@ -1,5 +1,89 @@
 # @tinychat/backend
 
+## 0.16.9
+
+### Patch Changes
+
+- 823179d: A meeting request whose first model call returns no response byte within 15 seconds is cut off and sent a second time to the same model. A call that has started to answer, or that fails with an error, is not re-sent.
+
+  Details: TC-4630
+
+## 0.16.9-beta.0
+
+### Patch Changes
+
+- 823179d: A meeting request whose first model call returns no response byte within 15 seconds is cut off and sent a second time to the same model. A call that has started to answer, or that fails with an error, is not re-sent.
+
+  Details: TC-4630
+
+## 0.16.8
+
+### Patch Changes
+
+- 7d55591: A meeting question that ran out of credit during interpretation showed a generic retry line, which cannot succeed until the daily reset. The turn ends with the coded credit-limit stop and no reply text, so the app shows its credit-limit message with the reset time.
+
+  Details: TC-4631
+
+## 0.16.8-beta.0
+
+### Patch Changes
+
+- 7d55591: A meeting question that ran out of credit during interpretation showed a generic retry line, which cannot succeed until the daily reset. The turn ends with the coded credit-limit stop and no reply text, so the app shows its credit-limit message with the reset time.
+
+  Details: TC-4631
+
+## 0.16.7
+
+### Patch Changes
+
+- a361f19: Meeting questions on Kimi K3 and GLM 5.2 ran to the 60 s interpretation limit. The interpretation request sends `tool_choice: "auto"` for these two models, as it does for Qwen 3.6, and the plan check with its one correction round applies as for other models.
+
+  Details: TC-4630
+
+## 0.16.7-beta.0
+
+### Patch Changes
+
+- a361f19: Meeting questions on Kimi K3 and GLM 5.2 ran to the 60 s interpretation limit. The interpretation request sends `tool_choice: "auto"` for these two models, as it does for Qwen 3.6, and the plan check with its one correction round applies as for other models.
+
+  Details: TC-4630
+
+## 0.16.6
+
+### Patch Changes
+
+- 4dbbda6: Record the model id on chat request records. An id the server does not admit is recorded as other.
+
+  Details: TC-4630
+
+- 4dbbda6: Record stream timing and reasoning counts on the request record when a meeting interpretation call times out or ends incomplete.
+
+  Details: TC-4630
+
+## 0.16.6-beta.0
+
+### Patch Changes
+
+- 4dbbda6: Record the model id on chat request records. An id the server does not admit is recorded as other.
+
+  Details: TC-4630
+
+- 4dbbda6: Record stream timing and reasoning counts on the request record when a meeting interpretation call times out or ends incomplete.
+
+  Details: TC-4630
+
+## 0.16.5
+
+### Patch Changes
+
+- 7d49181: Qwen 3.6 meeting questions failed in about 170 ms with a 400 from the model service. The interpretation request sends `tool_choice: "auto"` for this model, and the plan check with its one correction round applies as for other models.
+
+## 0.16.5-beta.0
+
+### Patch Changes
+
+- 7d49181: Qwen 3.6 meeting questions failed in about 170 ms with a 400 from the model service. The interpretation request sends `tool_choice: "auto"` for this model, and the plan check with its one correction round applies as for other models.
+
 ## 0.16.4
 
 ### Patch Changes

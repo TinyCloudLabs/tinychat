@@ -46,7 +46,7 @@ const FORBIDDEN = [...Object.values(CANARY), ADDRESS, ADDRESS.toLowerCase(), ADD
 
 /** Every field the shipped tinychat_request record may carry (TC-2537 allow-list plus the svc/event/level/ts envelope). */
 const SHIPPED_FIELDS = [
-  "account_hash", "code", "credits", "duration_ms", "event", "level", "method", "request_id", "route_template", "status", "stream", "svc", "ts",
+  "account_hash", "code", "credits", "duration_ms", "event", "level", "method", "model", "request_id", "route_template", "status", "stream", "svc", "ts",
 ];
 
 const ORIGINAL_ENV = { ...process.env };
@@ -202,7 +202,7 @@ describe("TC-2537 request record", () => {
       expect(record).toEqual({
         event: "tinychat_request", request_id: REQUEST_ID, request_id_replaced: false, method: "POST",
         route: "/api/chat", status: 200, duration_ms: expect.any(Number), stream: "done", credits: "10-99",
-        account_hash: expectedHash,
+        model: "z-ai/glm-5.2", account_hash: expectedHash,
       });
       const line = JSON.stringify(record);
       for (const value of FORBIDDEN) expect(line).not.toContain(value);
