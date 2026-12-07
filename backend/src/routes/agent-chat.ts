@@ -612,6 +612,8 @@ export interface OrchestrateParams {
   onTerminalError?: (code: StreamErrorCode, cause: FailureCause, detail?: UpstreamFailureDetail) => void;
   /** Milliseconds the meeting interpretation step took; called once, only when that step ran. */
   onInterpretation?: (elapsedMs: number) => void;
+  /** Meeting interpretation only: milliseconds without a response body byte after which the first send is cut off and re-sent once; omitted means the default. */
+  interpretationFirstByteMs?: number;
 }
 
 export interface OrchestrateResult {
