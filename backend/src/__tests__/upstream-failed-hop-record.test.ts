@@ -106,7 +106,10 @@ describe("upstream_failed record: failing hop and upstream status", () => {
         if (status) expect(record.upstream_status).toBe(status);
         else expect(record).not.toHaveProperty("upstream_status");
         // TC-3031: nothing from the upstream, the request or the URL reaches the record.
-        const text = JSON.stringify(record);
+        // The offered model id is recorded only as `model` (TC-4629); it appears nowhere else.
+        const { model: recordedModel, ...rest } = record;
+        expect(recordedModel).toBe(model);
+        const text = JSON.stringify(rest);
         for (const forbidden of [MARKER, "upstream body", model, "provider.test", "Bearer", "Hello"]) expect(text).not.toContain(forbidden);
       });
     }

@@ -1394,7 +1394,10 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     }
 
     const resolvedModel = typeof model === "string" && model.trim() ? model : config.defaultModel();
-    if (!config.isModelOffered(resolvedModel)) {
+    const modelOffered = config.isModelOffered(resolvedModel);
+    // Only an id the server offers is recorded; a raw request value never is.
+    noteRequestRecord(res, { model: modelOffered ? resolvedModel : "other" });
+    if (!modelOffered) {
       res.status(403).json({
         error: "model_not_offered",
         message: `Model ${resolvedModel} is not offered. Only the curated verifiable models are available.`,
