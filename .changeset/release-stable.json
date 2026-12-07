@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "exo-desktop": "0.27.3",
+    "@tinychat/frontend": "0.27.3",
+    "@tinychat/backend": "0.16.2"
+  },
+  "changesets": [
+    ".changeset/pre/agent-disconnect-restored-session.md"
+  ]
+}
