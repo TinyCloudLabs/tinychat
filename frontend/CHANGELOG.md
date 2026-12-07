@@ -16,6 +16,14 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.28.1-beta.0
+
+### Patch Changes
+
+- 7c8243c: After a page reload the session's wallet cannot sign, so stopping a share, ending a bot read grant, withdrawing the Fireflies import permissions and the permission withdrawal in account deletion failed without reaching the node. Each of those revokes asks the owner to approve that one revocation on OpenKey's sign screen, and a session whose wallet signs revokes as it did.
+
+  Details: TC-4623
+
 ## 0.28.0
 
 ### Minor Changes
