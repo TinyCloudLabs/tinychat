@@ -671,9 +671,6 @@ export async function orchestrateToolCalling(input: OrchestrateParams): Promise<
 /** Output cap for an interpretation call on a model whose lowest reasoning setting still reasons; the repo's cap for background calls at that setting. */
 const INTERPRETATION_REASONING_MAX_TOKENS = 4096;
 
-/** Models whose interpretation request sends `tool_choice: "auto"` in place of the named function. */
-const AUTO_TOOL_CHOICE_MODELS: ReadonlySet<string> = new Set(["qwen/qwen3.6-35b-a3b", "moonshotai/kimi-k3", "z-ai/glm-5.2"]);
-
 async function bufferedMeetingModelCall(params: OrchestrateParams, request: MeetingModelRequest): Promise<BufferedMeetingModelResult> {
   const maxChars = request.maxOutputTokens === 1024 ? 12288 : 24576;
   params.onPhase?.(request.phase);
@@ -683,8 +680,8 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
   const toolReasoning = control?.kind === "parameter" ? { reasoning: { effort: control.effort } } : control?.kind === "qwen_no_think" ? {} : { reasoning: { enabled: false } };
   // Reasoning tokens count inside max_tokens, so a model that keeps reasoning on gets room for it plus the plan.
   const outputCap = control?.kind === "parameter" && control.effort !== "none" ? INTERPRETATION_REASONING_MAX_TOKENS : request.maxOutputTokens;
-  // These models got a 400 (qwen) or stalled to the deadline (kimi-k3, glm-5.2) on the request with a named `tool_choice` (TC-4630): they get "auto", and the plan validator with its correction round checks the call.
-  const toolChoice = AUTO_TOOL_CHOICE_MODELS.has(params.model) ? "auto" : { type: "function", function: { name: "prepare_meeting_turn" } };
+  // Qwen's endpoint returned a 400 to the request with a named `tool_choice` (TC-4630); it gets "auto", and the plan validator with its correction round checks the call.
+  const toolChoice = control?.kind === "qwen_no_think" ? "auto" : { type: "function", function: { name: "prepare_meeting_turn" } };
   const base = { model: params.model, provider: { aci_verified: true }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: toolChoice, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
   const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, outputCap) : { maxTokens: outputCap, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
