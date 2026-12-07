@@ -82,17 +82,18 @@ export function readOnlyAccountProvider(storedAddress: string): EIP1193Provider 
  * Runs `work` (a call on `client`) with `signature` answering the one message it needs signed. A restored client's wallet
  * cannot sign (above), and the SDK asks it for the owner's signature when it revokes a delegation; this is how the owner's
  * own signer (OpenKey's approval screen) answers that one request, and only that one. A client whose wallet is not a
- * restore's runs `work` as it is.
+ * restore's runs `work` as it is. Only one window is open per wallet: a call made while another is running is refused,
+ * so no window outlives the call that opened it.
  */
 export async function withOwnerSignature<T>(client: { provider?: unknown }, signature: OwnerSignature, work: () => Promise<T>): Promise<T> {
   const wallet = typeof client.provider === "object" && client.provider !== null ? windows.get(client.provider) : undefined;
   if (!wallet) return work();
-  const earlier = wallet.open;
+  if (wallet.open) throw new Error("An owner signature is already open for this session");
   wallet.open = signature;
   try {
     return await work();
   } finally {
-    wallet.open = earlier;
+    wallet.open = undefined;
   }
 }
 
