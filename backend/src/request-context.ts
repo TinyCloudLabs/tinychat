@@ -49,7 +49,7 @@ export type RequestEvent = {
   interp_first_ms?: number;
   interp_rsn_frames?: number;
   interp_rsn_bytes?: number;
-  /** Agent chat only: the resolved model id when the server offers it, else "other"; never the raw request value. */
+  /** Agent chat and plain chat: the resolved model id when the server admits it, else "other"; never the raw request value. */
   model?: string;
   /** Bucket of the credits recorded for this request, when any were charged. */
   credits?: CreditsBucket;

@@ -121,11 +121,11 @@ describe("agent chat record model", () => {
     expect(record).not.toHaveProperty("model");
   });
 
-  test("the classic chat route records no model", async () => {
+  test("the classic chat route records the offered model", async () => {
     globalThis.fetch = (async () => sse(answer, usage, "data: [DONE]\n\n")) as unknown as typeof fetch;
     const record = await served(app => { app.use("/api/chat", auth, createChatRouter({ redpillFetch: (input, init) => globalThis.fetch(input, init) })); }, "/api/chat", chatTurn);
     expect(record.stream).toBe("done");
-    expect(record).not.toHaveProperty("model");
+    expect(record.model).toBe(model);
   });
 
   test("noteRequestRecord keeps other and ids that match the pattern, and drops anything else", async () => {
