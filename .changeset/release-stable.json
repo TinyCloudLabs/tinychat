@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "exo-desktop": "0.27.1",
+    "@tinychat/frontend": "0.27.1"
+  },
+  "changesets": [
+    ".changeset/pre/agent-connect-grant-29d.md",
+    ".changeset/pre/web-audit-secp256k1-basepoint.md"
+  ]
+}
