@@ -346,6 +346,16 @@ services:
                   if length(upstream_error_param) <= 40 && match(upstream_error_param, r'^[a-z0-9_.-]{1,40}$$') { out.upstream_error_param = upstream_error_param }
                   interpretation_ms = int(j.interpretation_ms) ?? -1
                   if interpretation_ms >= 0 && interpretation_ms <= 600000 { out.interpretation_ms = interpretation_ms }
+                  if stream == "error" && includes(["interpretation_timeout", "upstream_incomplete"], code) {
+                    interp_ttfb_ms = int(j.interp_ttfb_ms) ?? -1
+                    if interp_ttfb_ms >= 0 && interp_ttfb_ms <= 600000 { out.interp_ttfb_ms = interp_ttfb_ms }
+                    interp_first_ms = int(j.interp_first_ms) ?? -1
+                    if interp_first_ms >= 0 && interp_first_ms <= 600000 { out.interp_first_ms = interp_first_ms }
+                    interp_rsn_frames = int(j.interp_rsn_frames) ?? -1
+                    if interp_rsn_frames >= 0 && interp_rsn_frames <= 1000000 { out.interp_rsn_frames = interp_rsn_frames }
+                    interp_rsn_bytes = int(j.interp_rsn_bytes) ?? -1
+                    if interp_rsn_bytes >= 0 && interp_rsn_bytes <= 100000000 { out.interp_rsn_bytes = interp_rsn_bytes }
+                  }
                   model_id = string(j.model) ?? ""
                   if length(model_id) <= 64 && match(model_id, r'^[a-z0-9][a-z0-9._/:-]{0,63}$$') { out.model = model_id }
                   credits = string(j.credits) ?? ""

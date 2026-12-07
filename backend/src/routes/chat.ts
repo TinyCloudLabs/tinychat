@@ -275,6 +275,13 @@ export function createChatRouter(options?: ChatRouterOptions) {
     }
 
     const resolvedModel = typeof model === "string" && model.trim() ? model : defaultModel();
+    // Only an id the server admits is recorded; a raw request value never is. Noted before any early return so a refused or failed row has it.
+    // A background model is admitted only for a request that sets both an output cap and a reasoning preference.
+    const admittedAsBackground =
+      isBackgroundModel(resolvedModel) &&
+      maxOutputTokens !== undefined &&
+      reasoningPreference !== undefined;
+    noteRequestRecord(res, { model: isOfferedModel(resolvedModel) || admittedAsBackground ? resolvedModel : "other" });
 
     // ── Blocklist (authoritative; enforced regardless of the paywall) ─────────
     // A mislabeled `phala/` alias serves a differently-named model than its id
@@ -301,10 +308,6 @@ export function createChatRouter(options?: ChatRouterOptions) {
     // fields are what make a call a bounded background call; without them any
     // signed-in client could hold an uncapped conversation with a model that is
     // not offered.
-    const admittedAsBackground =
-      isBackgroundModel(resolvedModel) &&
-      maxOutputTokens !== undefined &&
-      reasoningPreference !== undefined;
     if (!isOfferedModel(resolvedModel) && !admittedAsBackground) {
       res.status(403).json({
         error: "model_not_offered",
