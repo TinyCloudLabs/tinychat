@@ -1,0 +1,9 @@
+{
+  "versions": {
+    "exo-desktop": "0.28.0",
+    "@tinychat/frontend": "0.28.0"
+  },
+  "changesets": [
+    ".changeset/pre/adaptive-feed-ux-and-perf.md"
+  ]
+}
