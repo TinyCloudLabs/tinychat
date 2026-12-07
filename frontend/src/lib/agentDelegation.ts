@@ -3,8 +3,8 @@
 // After SIWE sign-in, on first agent use, the FRONTEND mints ONE read-only
 // connectors delegation from the user's wallet to the MCP service DID using an
 // isolated consent session, then couriers it to the backend via
-// POST /api/agent/session. Grants are minted for 89d so clock skew cannot push
-// them past the 90d ceiling (SESSION_EXPIRATION_MS, TC-4601).
+// POST /api/agent/session. Grants are minted for 29d so clock skew cannot push
+// them past the MCP's 30d native grant ceiling (TC-4601).
 
 // `serializeDelegation` stays lazy for both the agent and transcript couriers.
 // A static @tinycloud/web-sdk value import references HTMLElement at load and
@@ -19,17 +19,17 @@ import { SESSION_EXPIRATION_MS } from "@tinyboilerplate/core";
 import { localValidationEnabled, prepareLocalSignIn } from "./localValidation";
 
 /**
- * Agent grant lifetime: 89 days (TC-4601). The backend courier and MCP reject a
- * transcript grant that outlives their 90-day ceiling (SESSION_EXPIRATION_MS)
- * on THEIR clock. A full 90 days minted on a browser clock a few seconds fast
- * fails that check; the one-day margin absorbs skew. It also keeps each grant
- * inside its parent consent session (90d, MCP_CONSENT_MANIFEST.expiry).
+ * Agent grant lifetime: 29 days. The MCP's native grant auth rejects a child grant that ends more than 30 days out
+ * (`NATIVE_GRANT_MAX_LIFETIME_SECONDS` in js-sdk `packages/mcp/src/native-auth.ts`), checked on THEIR clock. A full 30 days
+ * minted on a browser clock a few seconds fast fails that check; the one-day margin absorbs skew. The 90-day backend
+ * ceiling (SESSION_EXPIRATION_MS) does not apply here. Each grant stays inside its parent consent session (90d,
+ * MCP_CONSENT_MANIFEST.expiry).
  *
  * No renewal lease: the grant is a child UCAN minted from a throwaway in-memory consent session, and the MCP checks
  * the child's own signed expiry. A node lease on that parent would not move the child's end, and nothing can re-mint
  * it without the owner's passkey, so the owner reconnects the agent when it ends.
  */
-export const AGENT_DELEGATION_EXPIRY_MS = SESSION_EXPIRATION_MS - 24 * 60 * 60 * 1000;
+export const AGENT_DELEGATION_EXPIRY_MS = 29 * 24 * 60 * 60 * 1000;
 
 const TINYCHAT_DATA_SPACE = "applications";
 
@@ -52,7 +52,7 @@ export const MCP_CONSENT_MANIFEST: Manifest = {
   includePublicSpace: false,
   space: TINYCHAT_DATA_SPACE,
   prefix: "",
-  // The parent consent session (SESSION_EXPIRATION_MS). Grants minted from it last 89d (AGENT_DELEGATION_EXPIRY_MS).
+  // The parent consent session (SESSION_EXPIRATION_MS). Grants minted from it last 29d (AGENT_DELEGATION_EXPIRY_MS).
   expiry: "90d",
   permissions: [...TRANSCRIPT_PERMISSIONS],
 };
