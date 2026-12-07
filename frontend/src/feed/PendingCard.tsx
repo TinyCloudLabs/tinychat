@@ -74,7 +74,7 @@ export function PendingCard({ items: given, now = Date.now() }: { items: readonl
         aria-expanded={isOpen}
         aria-controls="home-feed-pending"
         onClick={() => setExpanded((current) => !current)}
-        className="mb-2 flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-1 text-[11.5px] font-medium uppercase tracking-[0.07em] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="mb-2 flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-1 text-[11.5px] font-medium uppercase tracking-[0.07em] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="inline-flex items-center gap-1.5">
           <ChevronDownIcon
