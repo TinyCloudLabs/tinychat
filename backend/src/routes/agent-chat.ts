@@ -680,7 +680,9 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
   const toolReasoning = control?.kind === "parameter" ? { reasoning: { effort: control.effort } } : control?.kind === "qwen_no_think" ? {} : { reasoning: { enabled: false } };
   // Reasoning tokens count inside max_tokens, so a model that keeps reasoning on gets room for it plus the plan.
   const outputCap = control?.kind === "parameter" && control.effort !== "none" ? INTERPRETATION_REASONING_MAX_TOKENS : request.maxOutputTokens;
-  const base = { model: params.model, provider: { aci_verified: true }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: { type: "function", function: { name: "prepare_meeting_turn" } }, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
+  // Qwen's endpoint returned a 400 to the request with a named `tool_choice` (TC-4630); it gets "auto", and the plan validator with its correction round checks the call.
+  const toolChoice = control?.kind === "qwen_no_think" ? "auto" : { type: "function", function: { name: "prepare_meeting_turn" } };
+  const base = { model: params.model, provider: { aci_verified: true }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: toolChoice, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
   const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, outputCap) : { maxTokens: outputCap, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
