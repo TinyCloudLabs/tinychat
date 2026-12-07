@@ -1,4 +1,4 @@
-// TC-4630: the interpretation request turns reasoning off with the gateway effort switch on glm-5.2 and with `enabled:false` on every other model.
+// TC-4630: the interpretation request turns reasoning off with each model's own switch and sizes its output cap for it.
 import { expect, test } from "bun:test";
 import { orchestrateToolCalling, type AgentChatConfig } from "../routes/agent-chat.js";
 import { mockMcpFromFetch } from "./mcp-test-helpers.js";
@@ -33,16 +33,35 @@ async function run(draft: unknown, metadata = false, model = "test-model") {
   return { requests, answer, traces };
 }
 
-test("interpretation turns reasoning off with the effort switch on glm-5.2", async () => {
+test("glm-5.2 turns reasoning off with the effort switch and keeps the 1024-token cap", async () => {
   const result = await run({ claims: [] }, false, "z-ai/glm-5.2");
   expect(result.requests[0].reasoning).toEqual({ effort: "none" });
   expect(result.requests[0].reasoning_effort).toBeUndefined();
+  expect(result.requests[0].max_tokens).toBe(1024);
   for (const request of result.requests.slice(1)) expect(request.reasoning_effort).toBe("low");
 });
 
-test("interpretation keeps enabled:false on a model without an effort switch", async () => {
-  for (const model of ["moonshotai/kimi-k3", "z-ai/glm-5.3", "qwen/qwen3.6-35b-a3b"]) {
+test("glm-5.3 and kimi-k3 ask for their lowest reasoning setting and get room for it", async () => {
+  for (const model of ["z-ai/glm-5.3", "moonshotai/kimi-k3"]) {
     const result = await run({ claims: [] }, false, model);
-    expect(result.requests[0].reasoning).toEqual({ enabled: false });
+    expect(result.requests[0].reasoning).toEqual({ effort: "low" });
+    expect(result.requests[0].reasoning_effort).toBeUndefined();
+    expect(result.requests[0].max_tokens).toBe(4096);
+    expect(result.requests.slice(1).map(request => request.max_tokens)).toEqual([2048, 2048]);
   }
+});
+
+test("qwen turns thinking off in the prompt and sends no reasoning field", async () => {
+  const result = await run({ claims: [] }, false, "qwen/qwen3.6-35b-a3b");
+  expect(result.requests[0]).not.toHaveProperty("reasoning");
+  expect(result.requests[0]).not.toHaveProperty("reasoning_effort");
+  expect(result.requests[0].messages.at(-1)).toEqual({ role: "user", content: "/no_think\nSummarize it." });
+  expect(result.requests[0].max_tokens).toBe(1024);
+  for (const request of result.requests.slice(1)) expect(JSON.stringify(request.messages)).not.toContain("/no_think");
+});
+
+test("a model without a known switch keeps enabled:false", async () => {
+  const result = await run({ claims: [] }, false, "test-model");
+  expect(result.requests[0].reasoning).toEqual({ enabled: false });
+  expect(result.requests[0].max_tokens).toBe(1024);
 });
