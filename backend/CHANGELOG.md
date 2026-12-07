@@ -1,5 +1,13 @@
 # @tinychat/backend
 
+## 0.16.4-beta.1
+
+### Patch Changes
+
+- 757f697: Record a short provider error identifier and parameter when a meeting interpretation call fails with an upstream HTTP error.
+
+  Details: TC-4630
+
 ## 0.16.4-beta.0
 
 ### Patch Changes
