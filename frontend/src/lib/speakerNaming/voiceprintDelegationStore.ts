@@ -4,12 +4,13 @@
 // Each delegation lives under `biometrics/delegations/v1/<delegateId>` and each pending invite under
 // `biometrics/pending-invites/v1/<linkId>` in the user's app TinyCloud space (`tcw.kv`).
 // All KV operations run sequentially (TinyCloud drops concurrent requests on one space).
+import { CONNECTORS_KV_PREFIX } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { scheduledSpace } from "@/lib/spaceQueue";
 import type { VoiceprintDelegationCandidate } from "./voiceprintMatchClient";
 
-export const VOICEPRINT_DELEGATION_PREFIX = "biometrics/delegations/v1/";
-export const VOICEPRINT_PENDING_INVITE_PREFIX = "biometrics/pending-invites/v1/";
+export const VOICEPRINT_DELEGATION_PREFIX = `${CONNECTORS_KV_PREFIX}/biometrics/delegations/v1/`;
+export const VOICEPRINT_PENDING_INVITE_PREFIX = `${CONNECTORS_KV_PREFIX}/biometrics/pending-invites/v1/`;
 const STASHED_CONSENT_HASH_KEY = "tinychat.pendingBiometricConsentHash";
 const DELEGATE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const LINK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -232,13 +233,21 @@ export async function saveVoiceprintDelegation(
   return res.ok;
 }
 
+async function kvDeleteKey(tcw: TinyCloudWeb, key: string): Promise<boolean> {
+  const space = scheduledSpace(tcw);
+  const kv = space.kv as {
+    delete?: (k: string) => Promise<{ ok: boolean }>;
+    del?: (k: string) => Promise<{ ok: boolean }>;
+  };
+  const fn = kv.delete ?? kv.del;
+  if (!fn) return false;
+  const res = await fn.call(space.kv, key);
+  return res.ok;
+}
+
 export async function deleteVoiceprintDelegation(tcw: TinyCloudWeb, delegateId: string): Promise<boolean> {
   if (!DELEGATE_ID_RE.test(delegateId)) return false;
-  const space = scheduledSpace(tcw);
-  const del = (space.kv as { del?: (k: string) => Promise<{ ok: boolean }> }).del;
-  if (!del) return false;
-  const res = await del.call(space.kv, voiceprintDelegationKey(delegateId));
-  return res.ok;
+  return kvDeleteKey(tcw, voiceprintDelegationKey(delegateId));
 }
 
 /**
@@ -250,7 +259,7 @@ export async function loadActiveVoiceprintDelegations(
 ): Promise<VoiceprintDelegationCandidate[]> {
   const space = scheduledSpace(tcw);
   const nowMs = options.nowMs ?? Date.now();
-  const listed = await space.kv.list({ path: VOICEPRINT_DELEGATION_PREFIX });
+  const listed = await space.kv.list({ path: VOICEPRINT_DELEGATION_PREFIX, source: "network" });
   if (!listed.ok || !Array.isArray(listed.data?.keys)) return [];
 
   const candidates: VoiceprintDelegationCandidate[] = [];
@@ -294,7 +303,7 @@ export async function listPendingVoiceprintInvites(
 ): Promise<PendingVoiceprintInvite[]> {
   const space = scheduledSpace(tcw);
   const nowMs = options.nowMs ?? Date.now();
-  const listed = await space.kv.list({ path: VOICEPRINT_PENDING_INVITE_PREFIX });
+  const listed = await space.kv.list({ path: VOICEPRINT_PENDING_INVITE_PREFIX, source: "network" });
   if (!listed.ok || !Array.isArray(listed.data?.keys)) return [];
   const out: PendingVoiceprintInvite[] = [];
   for (const key of listed.data.keys) {
@@ -309,9 +318,7 @@ export async function listPendingVoiceprintInvites(
 }
 
 async function removePendingInvite(tcw: TinyCloudWeb, linkId: string): Promise<void> {
-  const space = scheduledSpace(tcw);
-  const del = (space.kv as { del?: (k: string) => Promise<{ ok: boolean }> }).del;
-  if (del) await del.call(space.kv, voiceprintPendingInviteKey(linkId));
+  await kvDeleteKey(tcw, voiceprintPendingInviteKey(linkId));
 }
 
 export interface CreatePeerInviteOptions {
@@ -387,7 +394,24 @@ export interface PollPendingInvitesResult {
  * Checks all pending peer consent links against OpenKey `GET /api/biometrics/consent-links/:id/result`.
  * Approved links are saved to `tcw.kv` (including opaque `sealedVoiceprint`) and acknowledged via `DELETE /:id/result`.
  */
-export async function pollPendingVoiceprintInvites(options: {
+const inFlightPolls = new WeakMap<TinyCloudWeb, Promise<PollPendingInvitesResult>>();
+
+export function pollPendingVoiceprintInvites(options: {
+  tcw: TinyCloudWeb;
+  openkeyApiUrl: string;
+  fetchImpl?: typeof fetch;
+  nowMs?: number;
+}): Promise<PollPendingInvitesResult> {
+  const existing = inFlightPolls.get(options.tcw);
+  if (existing) return existing;
+  const run = runPollPendingVoiceprintInvites(options).finally(() => {
+    if (inFlightPolls.get(options.tcw) === run) inFlightPolls.delete(options.tcw);
+  });
+  inFlightPolls.set(options.tcw, run);
+  return run;
+}
+
+async function runPollPendingVoiceprintInvites(options: {
   tcw: TinyCloudWeb;
   openkeyApiUrl: string;
   fetchImpl?: typeof fetch;
@@ -397,7 +421,7 @@ export async function pollPendingVoiceprintInvites(options: {
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const nowMs = options.nowMs ?? Date.now();
   const space = scheduledSpace(options.tcw);
-  const listed = await space.kv.list({ path: VOICEPRINT_PENDING_INVITE_PREFIX });
+  const listed = await space.kv.list({ path: VOICEPRINT_PENDING_INVITE_PREFIX, source: "network" });
   if (!listed.ok || !Array.isArray(listed.data?.keys)) return { claimed: 0, pending: 0, cleared: 0 };
 
   let claimed = 0;

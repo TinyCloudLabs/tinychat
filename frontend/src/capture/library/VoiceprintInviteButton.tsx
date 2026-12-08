@@ -23,7 +23,8 @@ export interface VoiceprintInviteButtonProps {
 
 export function VoiceprintInviteButton({ tcw, openkeyHost }: VoiceprintInviteButtonProps) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recipientHint, setRecipientHint] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -33,22 +34,20 @@ export function VoiceprintInviteButton({ tcw, openkeyHost }: VoiceprintInviteBut
   const openkeyApiUrl = resolveOpenKeyApiOrigin(openkeyHost);
 
   const refreshLists = useCallback(async (pollRemote: boolean) => {
-    setBusy(true);
+    setRefreshing(true);
     setError(null);
     try {
       if (pollRemote) {
         await pollPendingVoiceprintInvites({ tcw, openkeyApiUrl }).catch(() => undefined);
       }
-      const [activeList, pendingList] = await Promise.all([
-        loadActiveVoiceprintDelegations(tcw),
-        listPendingVoiceprintInvites(tcw),
-      ]);
+      const activeList = await loadActiveVoiceprintDelegations(tcw);
+      const pendingList = await listPendingVoiceprintInvites(tcw);
       setDelegations(activeList);
       setPending(pendingList);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load voiceprints.");
     } finally {
-      setBusy(false);
+      setRefreshing(false);
     }
   }, [tcw, openkeyApiUrl]);
 
@@ -68,7 +67,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost }: VoiceprintInviteBut
   }, []);
 
   const handleCreateInvite = useCallback(async () => {
-    setBusy(true);
+    setCreating(true);
     setError(null);
     try {
       const created = await createPeerVoiceprintInvite({
@@ -79,22 +78,22 @@ export function VoiceprintInviteButton({ tcw, openkeyHost }: VoiceprintInviteBut
         recipientHint: recipientHint.trim() || undefined,
       });
       setRecipientHint("");
+      setPending((prev) => [created, ...prev.filter((p) => p.linkId !== created.linkId)]);
       await copyLink(created.linkId, created.shareUrl);
-      await refreshLists(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign in to OpenKey first to create an invite link.");
     } finally {
-      setBusy(false);
+      setCreating(false);
     }
   }, [tcw, openkeyApiUrl, openkeyHost, recipientHint, copyLink, refreshLists]);
 
   const handleDelete = useCallback(async (delegateId: string) => {
-    setBusy(true);
+    setRefreshing(true);
     try {
       await deleteVoiceprintDelegation(tcw, delegateId);
       await refreshLists(false);
     } finally {
-      setBusy(false);
+      setRefreshing(false);
     }
   }, [tcw, refreshLists]);
 
@@ -125,11 +124,11 @@ export function VoiceprintInviteButton({ tcw, openkeyHost }: VoiceprintInviteBut
               <button
                 type="button"
                 onClick={() => void refreshLists(true)}
-                disabled={busy}
+                disabled={refreshing}
                 aria-label="Check pending invites"
                 className="rounded-md p-1 text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"
               >
-                <RefreshCwIcon className={`size-3.5 ${busy ? "animate-spin" : ""}`} />
+                <RefreshCwIcon className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
               </button>
               <button
                 type="button"
@@ -157,7 +156,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost }: VoiceprintInviteBut
             <button
               type="button"
               onClick={() => void handleCreateInvite()}
-              disabled={busy}
+              disabled={creating}
               data-testid="create-voiceprint-invite-btn"
               className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-foreground px-2.5 py-1.5 text-xs font-medium text-background disabled:opacity-50"
             >
@@ -205,7 +204,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost }: VoiceprintInviteBut
                     <button
                       type="button"
                       onClick={() => void handleDelete(d.delegateId)}
-                      disabled={busy}
+                      disabled={refreshing}
                       aria-label={`Remove ${d.displayName}`}
                       className="rounded p-1 text-muted-foreground hover:bg-surface-2 hover:text-red-500"
                     >

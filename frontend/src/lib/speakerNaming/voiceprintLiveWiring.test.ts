@@ -227,7 +227,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
     (space.tcw.kv as any).put = async (k: string, v: string, o?: any) => { kvMap.set(k, v); return origPut(k, v, o); };
     (space.tcw.kv as any).get = async (k: string) => kvMap.has(k) ? origGet(k) : { ok: false, error: { code: "KV_NOT_FOUND", message: "missing" } };
     (space.tcw.kv as any).list = async ({ path }: { path: string }) => ({ ok: true, data: { keys: [...kvMap.keys()].filter((k) => k.startsWith(path)), truncated: false } });
-    (space.tcw.kv as any).del = async (k: string) => { kvMap.delete(k); return { ok: true, data: {} }; };
+    (space.tcw.kv as any).delete = async (k: string) => { kvMap.delete(k); return { ok: true, data: {} }; };
     void origList;
 
     let phase: "pending" | "approved" = "pending";
