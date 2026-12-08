@@ -11,7 +11,7 @@
 // wrote to `speaker_names`, marked "Suggested". The two keys are kept apart and are never merged.
 import { cleanSpeakerName, type SpeakerNames } from "@/capture/library/speakerNames";
 
-import { NAMING_BASES, type SuggestedName } from "./parseNaming";
+import { NAMING_BASES, VOICEPRINT_BASIS, type SuggestedName } from "./parseNaming";
 
 export const NAME_SUGGESTIONS_KEY = "speaker_name_suggestions";
 /**
@@ -56,7 +56,9 @@ export function readNameSuggestions(metadata: unknown): NameSuggestions | null {
     const entry = record(value);
     const name = typeof entry?.name === "string" ? cleanSpeakerName(entry.name) : "";
     if (name === "" || name === label) return [];
-    const basis = NAMING_BASES.find((known) => known === entry?.basis) ?? "inferred";
+    const basis = entry?.basis === VOICEPRINT_BASIS
+      ? VOICEPRINT_BASIS
+      : (NAMING_BASES.find((known) => known === entry?.basis) ?? "inferred");
     return [[label, { name, basis, quote: typeof entry?.quote === "string" ? entry.quote : "" }] as const];
   });
   return {

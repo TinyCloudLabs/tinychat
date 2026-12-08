@@ -33,6 +33,7 @@ export const SPEAKER_NAMES_COPY = {
     thanked: "Someone thanks them by name:",
     inferred: "Worked out from what is said:",
     invited: "Invited to this meeting",
+    voiceprint: "Matched by voiceprint",
   },
   quote: (words: string) => `“${words}”`,
   suggestionsFound: (count: number) => `Names suggested for ${count} speakers.`,

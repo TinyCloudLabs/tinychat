@@ -20,7 +20,12 @@ export const NAMING_BASES = ["self-introduction", "introduced", "thanked", "infe
  * writes it is read as "inferred".
  */
 export const INVITED_BASIS = "invited";
-export type NamingBasis = (typeof NAMING_BASES)[number] | typeof INVITED_BASIS;
+/**
+ * The basis of a name matched acoustically via Track 1 voiceprints (`POST /v1/biometrics/voiceprint/match`).
+ * Kept outside `NAMING_BASES` so an LLM reply can never forge a voiceprint basis.
+ */
+export const VOICEPRINT_BASIS = "voiceprint";
+export type NamingBasis = (typeof NAMING_BASES)[number] | typeof INVITED_BASIS | typeof VOICEPRINT_BASIS;
 
 export interface SuggestedName {
   name: string;
