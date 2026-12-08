@@ -190,7 +190,7 @@ describe("DesktopRecorder", () => {
     const local = { id: "on-device" as const, identifySpeakers: false, source: "default" as const };
     const html = render({ signedIn: false, transcriber: local });
     expect(html).toContain('aria-valuetext="Local"');
-    expect(html).toContain("Whisper on this Mac, after you stop.");
+    expect(html).toContain("On this Mac, after you stop.");
     expect([...html.matchAll(/data-available="(true|false)"/g)].map((m) => m[1])).toEqual(["false", "true", "false", "false"]);
     expect(html).not.toContain("Just the recording, kept on this Mac.");
   });

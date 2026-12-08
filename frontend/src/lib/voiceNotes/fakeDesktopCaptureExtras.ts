@@ -1,6 +1,6 @@
 // A scripted DesktopCaptureExtras for tests and the harness. The app never registers it: it is for TC-880's
 // absence, not a stand-in for it.
-import { LOCAL_PARAKEET_MODEL, LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
+import { LOCAL_APPLE_SPEECH_MODEL, LOCAL_PARAKEET_MODEL, LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
 import type {
   CallNamesPermission,
   DesktopCaptureExtras,
@@ -28,7 +28,9 @@ export interface FakeDesktopCaptureExtrasOptions {
     speaking?: Record<string, unknown> };
   /** The call prompt's setting (on by default, supported by default). Without it the fake has no `callPrompt`. */
   callPrompt?: { enabled?: boolean; supported?: boolean };
-  /** Lists Parakeet after the Whisper models, as the app does. Off by default. */
+  /** Lists Apple Speech first when available. Off by default. */
+  appleSpeech?: boolean;
+  /** Lists Parakeet before the Whisper models, as the app does. Off by default. */
   parakeet?: boolean;
 }
 
@@ -110,8 +112,9 @@ export function createFakeDesktopCaptureExtras(
   };
 
   const catalog: { id: WhisperModelId; label: string; sizeBytes: number }[] = [
-    ...LOCAL_WHISPER_MODELS.map((model) => ({ id: model.id, label: model.label, sizeBytes: model.approxSizeMb * 1_000_000 })),
+    ...(options.appleSpeech ? [LOCAL_APPLE_SPEECH_MODEL] : []),
     ...(options.parakeet ? [LOCAL_PARAKEET_MODEL] : []),
+    ...LOCAL_WHISPER_MODELS.map((model) => ({ id: model.id, label: model.label, sizeBytes: model.approxSizeMb * 1_000_000 })),
   ];
   const info = (): WhisperModelInfo[] =>
     catalog.map((model) => ({

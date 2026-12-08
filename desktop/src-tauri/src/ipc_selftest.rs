@@ -67,6 +67,8 @@ const SCRIPT: &str = r#"(async () => {
     ["recorder_whisper_start:missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "QuantizedTinyEn" }],
     ["recorder_local_stt_start:traversal", { id: "../x", stageId: "whisper-bad", model: "soniqo-parakeet-batch" }],
     ["recorder_local_stt_start:missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "soniqo-parakeet-batch" }],
+    ["recorder_local_stt_start:apple_speech_traversal", { id: "../x", stageId: "whisper-bad", model: "apple-speech" }],
+    ["recorder_local_stt_start:apple_speech_missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "apple-speech" }],
     ["recorder_status", {}],
     ["recorder_take_start_request", {}],
     ["recorder_take_stop_request", {}],
@@ -145,6 +147,14 @@ fn assert_results(value: &serde_json::Value) -> bool {
             "recording_unavailable",
         ),
         ("recorder_local_stt_start:missing", "recording_unavailable"),
+        (
+            "recorder_local_stt_start:apple_speech_traversal",
+            "recording_unavailable",
+        ),
+        (
+            "recorder_local_stt_start:apple_speech_missing",
+            "recording_unavailable",
+        ),
     ] {
         let actual = value
             .get(label)

@@ -520,7 +520,7 @@ describe("useTranscriptionChoice on the Mac with Whisper", () => {
   test("signed out with Whisper but no model name yet: the generic caption, never a made-up model", () => {
     const { result } = desktop(false, { ready: true, modelLabel: null }, "on-device");
     expect(result.caption).toBe(FINAL_COPY.modes.localDesktopCaption);
-    expect(FINAL_COPY.modes.localDesktopCaption).toBe("Whisper on this Mac, after you stop.");
+    expect(FINAL_COPY.modes.localDesktopCaption).toBe("On this Mac, after you stop.");
   });
 
   test("the modes card names the model, or points to Settings without one", () => {

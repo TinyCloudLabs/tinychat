@@ -1,6 +1,9 @@
 //! Exo-owned commands: the webview supplies identifiers, never paths or hosts.
 
 use anlg_language::Language;
+use anlg_transcribe_speechanalyzer::{
+    AppleSpeechModel, ModelDownloadState as AppleSpeechDownloadState,
+};
 use exo_local_transcription::request::RequestSpec;
 use serde::Serialize;
 
@@ -11,6 +14,26 @@ use tauri_plugin_transcription::{
 };
 
 use crate::session_audio;
+
+pub(crate) const APPLE_SPEECH_MODEL_ID: &str = anlg_transcribe_speechanalyzer::MODEL_ID;
+
+/// Non-Whisper local models the desktop recorder runs in-process without a Whisper server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub enum LocalSttModel {
+    #[serde(rename = "soniqo-parakeet-batch")]
+    ParakeetBatch,
+    #[serde(rename = "apple-speech")]
+    AppleSpeech,
+}
+
+impl LocalSttModel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ParakeetBatch => SoniqoModel::ParakeetBatch.as_str(),
+            Self::AppleSpeech => APPLE_SPEECH_MODEL_ID,
+        }
+    }
+}
 
 /// Soniqo runs in this process. The transcription request takes this in place of a server URL
 /// (`anlg_transcribe_soniqo::LOCAL_BASE_URL`); the Soniqo batch runner does not read it.
@@ -112,6 +135,48 @@ fn whisper_transcription_params(
     )
 }
 
+fn parse_languages(languages: Vec<String>) -> Result<Vec<Language>, LocalError> {
+    languages
+        .into_iter()
+        .map(|language| {
+            language
+                .parse::<Language>()
+                .map_err(|e| LocalError::new("start_failed", format!("English language: {e}")))
+        })
+        .collect()
+}
+
+pub(crate) async fn resolve_apple_speech_locale() -> Result<Option<String>, String> {
+    let languages = parse_languages(RequestSpec::production(APPLE_SPEECH_MODEL_ID).languages)
+        .map_err(|e| e.message)?;
+    tokio::task::spawn_blocking(move || {
+        if !AppleSpeechModel::Default.is_available_on_current_platform() {
+            return None;
+        }
+        anlg_transcribe_speechanalyzer::resolve_session_locale(&languages)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) async fn apple_speech_download_state(
+    locale: String,
+) -> Result<AppleSpeechDownloadState, String> {
+    tokio::task::spawn_blocking(move || {
+        anlg_transcribe_speechanalyzer::model_download_state(&locale).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub(crate) async fn start_apple_speech_download(locale: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        anlg_transcribe_speechanalyzer::start_model_download(&locale).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn params_from_request(
     request: RequestSpec,
     session_id: String,
@@ -123,14 +188,7 @@ fn params_from_request(
         model,
         keywords,
     } = request;
-    let languages = languages
-        .into_iter()
-        .map(|language| {
-            language
-                .parse::<Language>()
-                .map_err(|e| LocalError::new("start_failed", format!("English language: {e}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let languages = parse_languages(languages)?;
     Ok(TranscriptionParams {
         session_id,
         provider: TranscriptionProvider::WhisperLocal,
@@ -146,22 +204,16 @@ fn params_from_request(
     })
 }
 
-/// Parakeet (Soniqo) on the staged recording, after the recording stopped. The same admission as
-/// `recorder_whisper_start`; no server is started or stopped, so a Whisper server that another
-/// job holds keeps running.
+/// In-process local STT (`Parakeet` or `Apple Speech`) on the staged recording, after the
+/// recording stopped. The same admission as `recorder_whisper_start`; no server is started or
+/// stopped, so a Whisper server that another job holds keeps running.
 #[tauri::command]
 pub async fn recorder_local_stt_start(
     app: AppHandle,
     id: String,
     stage_id: String,
-    model: SoniqoModel,
+    model: LocalSttModel,
 ) -> Result<(), LocalError> {
-    if model != SoniqoModel::ParakeetBatch {
-        return Err(LocalError::new(
-            "unsupported_model",
-            format!("{model} is not offered for recordings"),
-        ));
-    }
     if crate::recorder::files::valid_recording_id(&id) {
         tracing::info!(target: "exo_dev::whisper", kind = "pipeline", source_id = %id, operation = "local_stt", phase = "start");
     }
@@ -192,24 +244,59 @@ pub async fn recorder_local_stt_start(
     result
 }
 
+async fn ensure_local_stt_ready(app: &AppHandle, model: LocalSttModel) -> Result<(), LocalError> {
+    match model {
+        LocalSttModel::ParakeetBatch => {
+            // Without the model on disk the bridge would start downloading it inside the transcription.
+            let downloaded = app
+                .local_stt()
+                .is_model_downloaded(&LocalModel::Soniqo(SoniqoModel::ParakeetBatch))
+                .await
+                .map_err(|e| LocalError::new("model_unavailable", e.to_string()))?;
+            if !downloaded {
+                return Err(LocalError::new(
+                    "model_unavailable",
+                    "The Parakeet model is not downloaded",
+                ));
+            }
+            Ok(())
+        }
+        LocalSttModel::AppleSpeech => {
+            let locale = resolve_apple_speech_locale()
+                .await
+                .map_err(|error| {
+                    tracing::warn!(target: "exo_dev::whisper", operation = "local_stt",
+                        model = APPLE_SPEECH_MODEL_ID, error = %error);
+                    LocalError::new("model_unavailable", "Apple Speech is unavailable on this Mac")
+                })?
+                .ok_or_else(|| {
+                    LocalError::new("model_unavailable", "Apple Speech is unavailable on this Mac")
+                })?;
+            let state = apple_speech_download_state(locale)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(target: "exo_dev::whisper", operation = "local_stt",
+                        model = APPLE_SPEECH_MODEL_ID, error = %error);
+                    LocalError::new("model_unavailable", "Apple Speech is unavailable on this Mac")
+                })?;
+            if state.status != "ready" {
+                return Err(LocalError::new(
+                    "model_unavailable",
+                    "Apple Speech assets are not installed for this language",
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn start_local_stt_transcription(
     app: &AppHandle,
     session_id: String,
     file_path: String,
-    model: SoniqoModel,
+    model: LocalSttModel,
 ) -> Result<(), LocalError> {
-    // Without the model on disk the bridge would start downloading it inside the transcription.
-    let downloaded = app
-        .local_stt()
-        .is_model_downloaded(&LocalModel::Soniqo(model))
-        .await
-        .map_err(|e| LocalError::new("model_unavailable", e.to_string()))?;
-    if !downloaded {
-        return Err(LocalError::new(
-            "model_unavailable",
-            "The Parakeet model is not downloaded",
-        ));
-    }
+    ensure_local_stt_ready(app, model).await?;
     let params = local_stt_transcription_params(model, session_id, file_path)?;
     app.listener2()
         .start_transcription(params)
@@ -217,19 +304,28 @@ async fn start_local_stt_transcription(
         .map_err(|e| LocalError::new("start_failed", e.to_string()))
 }
 
-/// The same production request as Whisper (English, no keywords), for the Soniqo provider.
+/// The same production request as Whisper (English, no keywords), for Soniqo or Apple Speech.
 fn local_stt_transcription_params(
-    model: SoniqoModel,
+    model: LocalSttModel,
     session_id: String,
     file_path: String,
 ) -> Result<TranscriptionParams, LocalError> {
+    let (provider, base_url) = match model {
+        LocalSttModel::ParakeetBatch => {
+            (TranscriptionProvider::Soniqo, SONIQO_LOCAL_URL.to_string())
+        }
+        LocalSttModel::AppleSpeech => (
+            TranscriptionProvider::AppleSpeech,
+            anlg_transcribe_speechanalyzer::LOCAL_BASE_URL.to_string(),
+        ),
+    };
     let mut params = params_from_request(
         RequestSpec::production(model.as_str()),
         session_id,
         file_path,
-        SONIQO_LOCAL_URL.to_string(),
+        base_url,
     )?;
-    params.provider = TranscriptionProvider::Soniqo;
+    params.provider = provider;
     Ok(params)
 }
 
@@ -294,7 +390,7 @@ mod tests {
     #[test]
     fn local_stt_transcription_params_map_parakeet_to_soniqo_in_process() {
         let params = local_stt_transcription_params(
-            SoniqoModel::ParakeetBatch,
+            LocalSttModel::ParakeetBatch,
             "note".into(),
             "/staged/audio.mp3".into(),
         )
@@ -313,12 +409,42 @@ mod tests {
     }
 
     #[test]
-    fn the_parakeet_command_takes_the_plugins_model_id() {
-        let model: SoniqoModel =
+    fn local_stt_transcription_params_map_apple_speech_in_process() {
+        let params = local_stt_transcription_params(
+            LocalSttModel::AppleSpeech,
+            "note".into(),
+            "/staged/audio.mp3".into(),
+        )
+        .unwrap();
+        assert!(matches!(
+            params.provider,
+            TranscriptionProvider::AppleSpeech
+        ));
+        assert_eq!(params.model, Some("apple-speech".into()));
+        assert_eq!(params.languages, vec!["en".parse::<Language>().unwrap()]);
+        assert_eq!(params.keywords, Vec::<String>::new());
+        assert_eq!(params.base_url, "apple-speech://local");
+        assert_eq!(params.session_id, "note");
+        assert_eq!(params.file_path, "/staged/audio.mp3");
+        assert!(params.api_key.is_empty());
+        assert!(params.num_speakers.is_none());
+        assert!(params.min_speakers.is_none());
+        assert!(params.max_speakers.is_none());
+    }
+
+    #[test]
+    fn the_local_stt_command_accepts_parakeet_and_apple_speech_only() {
+        let parakeet: LocalSttModel =
             serde_json::from_value(serde_json::json!("soniqo-parakeet-batch")).unwrap();
-        assert_eq!(model, SoniqoModel::ParakeetBatch);
-        assert!(
-            serde_json::from_value::<SoniqoModel>(serde_json::json!("QuantizedTinyEn")).is_err()
-        );
+        assert_eq!(parakeet, LocalSttModel::ParakeetBatch);
+        let apple: LocalSttModel =
+            serde_json::from_value(serde_json::json!("apple-speech")).unwrap();
+        assert_eq!(apple, LocalSttModel::AppleSpeech);
+        for other in ["QuantizedTinyEn", "soniqo-parakeet-streaming", ""] {
+            assert!(
+                serde_json::from_value::<LocalSttModel>(serde_json::json!(other)).is_err(),
+                "{other}"
+            );
+        }
     }
 }
