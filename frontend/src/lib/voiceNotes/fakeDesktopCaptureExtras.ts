@@ -1,6 +1,8 @@
 // A scripted DesktopCaptureExtras for tests and the harness. The app never registers it: it is for TC-880's
 // absence, not a stand-in for it.
-import { LOCAL_APPLE_SPEECH_MODEL, LOCAL_PARAKEET_MODEL, LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
+import {
+  LOCAL_APPLE_SPEECH_MODEL, LOCAL_COHERE_2B_MODEL, LOCAL_COHERE_NANO_MODEL, LOCAL_PARAKEET_MODEL, LOCAL_WHISPER_MODELS,
+} from "@/lib/localTranscriber";
 import type {
   CallNamesPermission,
   DesktopCaptureExtras,
@@ -32,6 +34,10 @@ export interface FakeDesktopCaptureExtrasOptions {
   appleSpeech?: boolean;
   /** Lists Parakeet before the Whisper models, as the app does. Off by default. */
   parakeet?: boolean;
+  /** Lists Cohere Transcribe 2.0 Nano after Apple Speech and before Parakeet, as the app does. Off by default. */
+  cohereNano?: boolean;
+  /** Lists Cohere Transcribe 2.0 after Parakeet and before the Whisper models, as the app does. Off by default. */
+  cohere2B?: boolean;
 }
 
 export type FakeCall =
@@ -113,7 +119,9 @@ export function createFakeDesktopCaptureExtras(
 
   const catalog: { id: WhisperModelId; label: string; sizeBytes: number }[] = [
     ...(options.appleSpeech ? [LOCAL_APPLE_SPEECH_MODEL] : []),
+    ...(options.cohereNano ? [LOCAL_COHERE_NANO_MODEL] : []),
     ...(options.parakeet ? [LOCAL_PARAKEET_MODEL] : []),
+    ...(options.cohere2B ? [LOCAL_COHERE_2B_MODEL] : []),
     ...LOCAL_WHISPER_MODELS.map((model) => ({ id: model.id, label: model.label, sizeBytes: model.approxSizeMb * 1_000_000 })),
   ];
   const info = (): WhisperModelInfo[] =>

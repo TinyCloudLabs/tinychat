@@ -17,6 +17,8 @@ const LABELS: Record<string, string> = {
   "speech-transcriber": "Apple SpeechTranscriber",
   "dictation-transcriber": "Apple Dictation",
   "apple-speech": "Apple Speech",
+  "cohere-transcribe-2.0-nano": "Cohere Transcribe 2.0 Nano",
+  "cohere-transcribe-2.0": "Cohere Transcribe 2.0",
   "whisper-large-v3-turbo": "Whisper Large v3 Turbo (Tinfoil)",
   "universal-3-5-pro": `${POWERFUL_PROVIDER_NAME} Universal-3.5 Pro`,
   "universal-2": `${POWERFUL_PROVIDER_NAME} Universal-2`,

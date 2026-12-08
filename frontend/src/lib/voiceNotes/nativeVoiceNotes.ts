@@ -83,7 +83,7 @@ export interface NoteLedger {
 }
 export interface NoteSttState {
   state: "waiting_for_model" | "queued" | "running" | "done" | "failed" | "cancelled";
-  pack: "full" | "small" | null; engine: "parakeet" | "apple-speech" | "whisper" | null;
+  pack: "full" | "small" | null; engine: "parakeet" | "apple-speech" | "cohere" | "whisper" | null;
   segmentsDone: number; windowsDone: number; error: string | null; rerunRev?: number | null;
   rerunBaseRev?: number | null; rerunBaseHash?: string | null;
   /** Set by the native enqueue (`ResumableWork.requested`, TranscriptionCore.swift:44, ResumableWork.kt:20-21) when the user chose Local for this note. */
@@ -91,7 +91,8 @@ export interface NoteSttState {
 }
 export interface LocalTranscript {
   version: 1 | 2; noteId: string; transcriber: TranscriberId; rev: number;
-  engine: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-110m-en" | "apple-speech" | "whispercpp" | "assemblyai" | "tinycloud-private-transcription";
+  engine: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-110m-en" | "apple-speech" | "cohere-transcribe-2.0-nano" | "cohere-transcribe-2.0"
+    | "whispercpp" | "assemblyai" | "tinycloud-private-transcription";
   model: string | null; language: string | null; outcome: "transcribed" | "no_speech"; diarized: boolean;
   /** start/end are milliseconds: the native sidecar's canonical-JSON writer only accepts integers. */
   segments: { start: number; end: number; text: string; speaker: string | null;

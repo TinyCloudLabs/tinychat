@@ -1,30 +1,38 @@
 import { mountedVoiceNoteDid } from "../accountContext";
 import type { BatchResponse, TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
-import { APPLE_SPEECH_MODEL_ID, PARAKEET_MODEL_ID, type LocalSttModel, type WhisperModel } from "@/lib/localTranscriber";
+import { APPLE_SPEECH_MODEL_ID, COHERE_2B_MODEL_ID, COHERE_NANO_MODEL_ID, PARAKEET_MODEL_ID, type LocalSttModel,
+  type WhisperModel } from "@/lib/localTranscriber";
 import { leaseWhisperServer, SHARED_WHISPER_SERVER_SCOPE, type WhisperServerLease } from "@/lib/whisperServerLease";
 import type { LocalTranscript, NoteSttState, VoiceNoteRecording } from "../nativeVoiceNotes";
 import type { WebStore } from "../web/webStore";
 import type { DesktopBridge } from "./desktopVoiceNotes";
+import { commandAbsent } from "./tauriDesktopCaptureExtras";
 import { whisperLocalTranscript } from "./whisperTranscript";
 
 const MODEL_IDS = new Set<LocalSttModel>(["QuantizedTinyEn", "QuantizedTiny", "QuantizedBaseEn", "QuantizedBase",
-  "QuantizedSmallEn", "QuantizedSmall", "QuantizedLargeTurbo", PARAKEET_MODEL_ID, APPLE_SPEECH_MODEL_ID]);
+  "QuantizedSmallEn", "QuantizedSmall", "QuantizedLargeTurbo", PARAKEET_MODEL_ID, APPLE_SPEECH_MODEL_ID, COHERE_NANO_MODEL_ID, COHERE_2B_MODEL_ID]);
 type WhisperEvent = TranscriptionEvent;
 
-export type InProcessLocalSttModel = typeof PARAKEET_MODEL_ID | typeof APPLE_SPEECH_MODEL_ID;
+export type InProcessLocalSttModel = typeof PARAKEET_MODEL_ID | typeof APPLE_SPEECH_MODEL_ID
+  | typeof COHERE_NANO_MODEL_ID | typeof COHERE_2B_MODEL_ID;
+
+const isCohereModel = (model: LocalSttModel): model is typeof COHERE_NANO_MODEL_ID | typeof COHERE_2B_MODEL_ID =>
+  model === COHERE_NANO_MODEL_ID || model === COHERE_2B_MODEL_ID;
 
 const isInProcessLocalModel = (model: LocalSttModel): model is InProcessLocalSttModel =>
-  model === PARAKEET_MODEL_ID || model === APPLE_SPEECH_MODEL_ID;
+  model === PARAKEET_MODEL_ID || model === APPLE_SPEECH_MODEL_ID || isCohereModel(model);
 
 const engineForModel = (model: LocalSttModel): Exclude<NoteSttState["engine"], null> =>
   model === PARAKEET_MODEL_ID ? "parakeet"
     : model === APPLE_SPEECH_MODEL_ID ? "apple-speech"
+    : isCohereModel(model) ? "cohere"
     : "whisper";
 
 const engineLabel = (model: LocalSttModel): string =>
   model === PARAKEET_MODEL_ID ? "Parakeet"
     : model === APPLE_SPEECH_MODEL_ID ? "Apple Speech"
+    : isCohereModel(model) ? "Cohere Transcribe"
     : "Whisper";
 
 /** Local STT commands and Exo's session-id-only recorder transcription command. */
@@ -33,7 +41,7 @@ export interface DesktopWhisperBridge {
   startServer(model: WhisperModel): Promise<string>;
   stopServer(): Promise<void>;
   startTranscription(params: { id: string; stageId: string; model: WhisperModel }): Promise<void>;
-  /** Parakeet or Apple Speech on the same staged recording: no Whisper server. Absent where unsupported. */
+  /** Parakeet, Apple Speech or Cohere Transcribe on the same staged recording: no Whisper server. Absent where unsupported. */
   startLocalStt?(params: { id: string; stageId: string; model: InProcessLocalSttModel }): Promise<void>;
   stopTranscription(id: string): Promise<void>;
   onTranscription(cb: (event: WhisperEvent) => void): Promise<() => void>;
@@ -54,7 +62,14 @@ export async function loadDesktopWhisperBridge(): Promise<DesktopWhisperBridge> 
     stopServer: async () => { unwrap(await localStt.commands.stopServer("internal")); },
     startTranscription: async (params) => { await invoke("recorder_whisper_start", params); },
     startLocalStt: async (params) => { await invoke("recorder_local_stt_start", params); },
-    stopTranscription: async (id) => { unwrap(await transcription.commands.stopTranscription(id)); },
+    // `recorder_local_stt_stop` stops the note's Cohere helper and any plugin transcription; older apps lack it.
+    stopTranscription: async (id) => {
+      try { await invoke("recorder_local_stt_stop", { id }); }
+      catch (error) {
+        if (!commandAbsent("recorder_local_stt_stop", error)) throw error;
+        unwrap(await transcription.commands.stopTranscription(id));
+      }
+    },
     onTranscription: async (cb) => {
       const stop = await transcription.events.transcriptionEvent.listen(({ payload }) => cb(payload));
       return () => stop();
@@ -198,7 +213,7 @@ export function createDesktopWhisperQueue(args: {
   let activeRun: Promise<void> | null = null;
   let transcribing = false;
   let serverLease: WhisperServerLease | null = null;
-  /** Notes whose current job runs in-process without a Whisper server (`parakeet` or `apple-speech`). */
+  /** Notes whose current job runs without a Whisper server (`parakeet`, `apple-speech` or `cohere`). */
   const jobEngines = new Map<string, NoteSttState["engine"]>();
   let disposed = false;
   let stopping = false;
@@ -251,7 +266,7 @@ export function createDesktopWhisperQueue(args: {
         return;
       }
       const model = await selectedModel();
-      // Parakeet and Apple Speech run without a Whisper server: no Whisper server is leased or started.
+      // Parakeet, Apple Speech and Cohere Transcribe run without a Whisper server: none is leased or started.
       const engine = engineForModel(model);
       if (isInProcessLocalModel(model)) {
         engineName = engineLabel(model);
