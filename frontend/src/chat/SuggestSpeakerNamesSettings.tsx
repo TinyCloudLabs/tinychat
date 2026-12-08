@@ -3,9 +3,11 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useEffect, useState } from "react";
 
 import { SPEAKER_NAMES_COPY as COPY } from "@/capture/library/speakerNamesCopy";
+import { VoiceprintInviteButton } from "@/capture/library/VoiceprintInviteButton";
+import { voiceprintNamingEnabled } from "@/lib/speakerNaming/voiceprintFeature";
 import { readSuggestSpeakerNames, writeSuggestSpeakerNames } from "@/lib/speakerNaming/suggestSpeakerNames";
 
-export function SuggestSpeakerNamesSettings({ tcw }: { tcw: TinyCloudWeb }) {
+export function SuggestSpeakerNamesSettings({ tcw, openkeyHost }: { tcw: TinyCloudWeb; openkeyHost?: string }) {
   // null until the synced value is read: the control stays disabled rather than showing the default.
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +47,8 @@ export function SuggestSpeakerNamesSettings({ tcw }: { tcw: TinyCloudWeb }) {
         />
         <span>{COPY.setting}</span>
       </label>
-      <p className="text-muted-foreground">{COPY.settingHelp}</p>
+      <p className="text-muted-foreground">{voiceprintNamingEnabled() ? COPY.settingHelpWithVoiceprints : COPY.settingHelp}</p>
+      {voiceprintNamingEnabled() && openkeyHost && <VoiceprintInviteButton tcw={tcw} openkeyHost={openkeyHost} variant="inline" />}
       {error && <p role="alert" className="text-destructive">{error}</p>}
     </div>
   );

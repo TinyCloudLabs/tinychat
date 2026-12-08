@@ -283,7 +283,7 @@ export function SettingsPage({
           {(nativeVoiceNotesAvailable() || appPlatform() === "web" || appPlatform() === "tauri") && (
             <SectionCard icon={MicIcon} title="Voice notes">
               <VoiceNotesTranscriberSettings />
-              {speakerNameSuggestionsEnabled() && <SuggestSpeakerNamesSettings tcw={tcw} />}
+              {speakerNameSuggestionsEnabled() && <SuggestSpeakerNamesSettings tcw={tcw} openkeyHost={openkeyHost} />}
             </SectionCard>
           )}
           <SectionCard icon={ShieldCheckIcon} title="Infrastructure">

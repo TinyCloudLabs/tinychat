@@ -62,6 +62,8 @@ import { createNamingRunner } from "@/lib/speakerNaming/namingRunner";
 import type { VoiceprintMatcher } from "@/lib/speakerNaming/voiceprintCascade";
 import { voiceprintNamingEnabled } from "@/lib/speakerNaming/voiceprintFeature";
 import { VoiceprintInviteButton } from "./library/VoiceprintInviteButton";
+import { VoiceprintInviteContext, type VoiceprintInviteActions } from "./library/SpeakerLabel";
+import { createPeerVoiceprintInvite, formatVoiceprintShareMessage, resolveOpenKeyApiOrigin } from "@/lib/speakerNaming/voiceprintDelegationStore";
 import { readSuggestSpeakerNames } from "@/lib/speakerNaming/suggestSpeakerNames";
 import { scheduledSpace } from "@/lib/spaceQueue";
 import { combinedModel, useNotePipelines, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
@@ -146,6 +148,26 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
   // One naming runner per signed-in space, beside the summary runner and stopped with it; none in a build without
   // suggested speaker names. It is asked about a voice note whenever one changes (a transcript landed) and, by the
   // note's page, when one is opened.
+  const voiceprintInviteActions = useMemo<VoiceprintInviteActions | undefined>(() => {
+    if (!voiceprintNamingEnabled() || !openkeyHost) return undefined;
+    const apiOrigin = resolveOpenKeyApiOrigin(openkeyHost);
+    return {
+      openkeyHost,
+      createInviteForName: async (name: string) => {
+        const created = await createPeerVoiceprintInvite({
+          tcw,
+          openkeyApiUrl: apiOrigin,
+          openkeyWebUrl: openkeyHost,
+          requesterName: "TinyCloud One",
+          recipientHint: name.trim() || undefined,
+        });
+        return {
+          shareUrl: created.shareUrl,
+          message: formatVoiceprintShareMessage(created.shareUrl, name),
+        };
+      },
+    };
+  }, [tcw, openkeyHost]);
   const naming = useMemo(
     () => speakerNameSuggestionsEnabled()
       ? createNamingRunner({
@@ -472,6 +494,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             onBack={() => goUp(navigate, noteBackTarget(location.state, notePage))}
           />
         ) : noteScreen || (recentNoteId !== null && openNote !== null) ? (
+          <VoiceprintInviteContext.Provider value={voiceprintInviteActions}>
           <NoteDetail
             key={screen.noteId ?? recentNoteId}
             library={library}
@@ -493,6 +516,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             calendarLinks={calendarLinks}
             onGranolaDeleted={() => showNotice("Meeting deleted")}
           />
+          </VoiceprintInviteContext.Provider>
         ) : wide ? (
           empty ? (
             <FirstUse platform={platform} className="px-6 pt-10 expanded:px-8" />

@@ -14,6 +14,8 @@ import {
 export interface VoiceprintDelegationCandidate extends VoiceprintDelegationRef {
   /** Opaque v1 or sealed template payload forwarded directly to the attested PTX CVM (never logged). */
   voiceprint: unknown;
+  /** Optional ISO expiry timestamp for UI display (stripped before sending to PTX). */
+  expiresAt?: string;
 }
 
 export interface VoiceprintAudioTrack {
