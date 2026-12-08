@@ -230,7 +230,24 @@ export async function saveVoiceprintDelegation(
     voiceprint: input.voiceprint,
   };
   const res = await space.kv.put(voiceprintDelegationKey(record.delegateId), JSON.stringify(record));
-  return res.ok;
+  if (!res.ok) return false;
+  // Supersede older delegations for the same peer (ownerDid) so two identical templates never tie in PTX margin scoring.
+  if (record.ownerDid) {
+    const listed = await space.kv.list({ path: VOICEPRINT_DELEGATION_PREFIX, source: "network" });
+    if (listed.ok && Array.isArray(listed.data?.keys)) {
+      const ownKey = voiceprintDelegationKey(record.delegateId);
+      for (const key of listed.data.keys) {
+        if (key === ownKey || !key.startsWith(VOICEPRINT_DELEGATION_PREFIX)) continue;
+        const item = await space.kv.get(key);
+        if (!item.ok) continue;
+        const entry = parseStoredEntry(item.data?.data);
+        if (entry && entry.ownerDid === record.ownerDid && entry.delegateId !== record.delegateId) {
+          await kvDeleteKey(tcw, key).catch(() => undefined);
+        }
+      }
+    }
+  }
+  return true;
 }
 
 async function kvDeleteKey(tcw: TinyCloudWeb, key: string): Promise<boolean> {
@@ -262,7 +279,7 @@ export async function loadActiveVoiceprintDelegations(
   const listed = await space.kv.list({ path: VOICEPRINT_DELEGATION_PREFIX, source: "network" });
   if (!listed.ok || !Array.isArray(listed.data?.keys)) return [];
 
-  const candidates: VoiceprintDelegationCandidate[] = [];
+  const entries: StoredVoiceprintDelegation[] = [];
   for (const key of listed.data.keys) {
     if (options.signal?.aborted) break;
     if (!key.startsWith(VOICEPRINT_DELEGATION_PREFIX)) continue;
@@ -271,6 +288,17 @@ export async function loadActiveVoiceprintDelegations(
     const entry = parseStoredEntry(item.data?.data);
     if (!entry) continue;
     if (Date.parse(entry.expiresAt) <= nowMs) continue;
+    entries.push(entry);
+  }
+  // Keep only the newest active delegation per ownerDid so re-enrolling/renewing a peer never causes a PTX margin tie.
+  entries.sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt) || Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
+  const seenOwners = new Set<string>();
+  const candidates: VoiceprintDelegationCandidate[] = [];
+  for (const entry of entries) {
+    if (entry.ownerDid) {
+      if (seenOwners.has(entry.ownerDid)) continue;
+      seenOwners.add(entry.ownerDid);
+    }
     candidates.push({
       delegateId: entry.delegateId,
       displayName: entry.displayName,
