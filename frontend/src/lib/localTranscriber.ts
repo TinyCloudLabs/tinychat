@@ -22,8 +22,14 @@ export type WhisperModel =
 /** Parakeet TDT v3, run on this Mac by the desktop app's Soniqo runtime: an option next to the Whisper models. */
 export const PARAKEET_MODEL_ID = "soniqo-parakeet-batch";
 
+/** Built-in macOS 26+ on-device SpeechAnalyzer engine: zero download from TinyCloud or HF. */
+export const APPLE_SPEECH_MODEL_ID = "apple-speech";
+
 /** A model the desktop recorder can transcribe with after a recording stops. */
-export type LocalSttModel = WhisperModel | typeof PARAKEET_MODEL_ID;
+export type LocalSttModel = WhisperModel | typeof PARAKEET_MODEL_ID | typeof APPLE_SPEECH_MODEL_ID;
+
+/** The Apple Speech row as the app lists it (desktop/src-tauri/src/recorder/extras.rs). */
+export const LOCAL_APPLE_SPEECH_MODEL = { id: APPLE_SPEECH_MODEL_ID, label: "Apple Speech", sizeBytes: 0 } as const;
 
 /** The Parakeet row as the app lists it (desktop/src-tauri/src/recorder/extras.rs): its label and download bytes. */
 export const LOCAL_PARAKEET_MODEL = { id: PARAKEET_MODEL_ID, label: "Parakeet TDT 0.6B v3", sizeBytes: 674_356_069 } as const;

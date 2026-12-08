@@ -1,6 +1,6 @@
 import type { LocalSttModel } from "@/lib/localTranscriber";
 
-/** A Whisper model, or Parakeet. */
+/** A Whisper model, Parakeet, or Apple Speech. */
 export type WhisperModelId = LocalSttModel;
 
 export interface WhisperModelInfo {

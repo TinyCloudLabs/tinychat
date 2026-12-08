@@ -60,8 +60,8 @@ export const legacyScreens: HarnessScreen[] = [
     layout: "pane",
     displayTitle: true,
     path: "/chat/settings",
-    // The Appearance card (System · Light · Dark), the part of Settings this redesign adds.
-    scrollTo: "section:has(> div > svg.lucide-sun)",
+    // The Appearance control (System · Light · Dark), inline in Preferences.
+    scrollTo: '[data-testid="settings-appearance"]',
     render: () => (
       <LegacyShell>
         <StaticRecorderProvider>

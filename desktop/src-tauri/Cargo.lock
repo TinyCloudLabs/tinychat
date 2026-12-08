@@ -2916,7 +2916,7 @@ dependencies = [
 
 [[package]]
 name = "exo-desktop"
-version = "0.28.2"
+version = "0.28.3"
 dependencies = [
  "audio-actual",
  "block2",
@@ -2953,6 +2953,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "transcribe-speechanalyzer",
  "transcription-core",
  "url",
  "uuid",

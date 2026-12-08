@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { logPipelineError } from "@/lib/debugLog";
 import { captureEvents } from "@/capture/captureEvents";
 import { assertAccountContext, captureAccountContext } from "./accountContext";
+import { captureEngineAvailable } from "./captureEngine";
 import { nativeRecordingSource, VoiceNotes, type VoiceNoteRecording } from "./nativeVoiceNotes";
 import { reconcileSavedVoiceNoteAudio, VOICE_NOTE_SOURCE } from "./voiceNoteStore";
 import { isVerifiedSpaceReceipt, trimCachedAudio } from "./audioPlaybackCache";
@@ -85,7 +86,7 @@ export async function upgradeSavedAudioReceipt(tcw: TinyCloudWeb, note: VoiceNot
 
 /** Shared boot and Settings pass. Sequential space reads and a yield every few files keep it quiet. */
 export function reconcileAudioCache(tcw: TinyCloudWeb | null = account, force = false): Promise<void> {
-  if (!tcw) return Promise.resolve();
+  if (!tcw || !captureEngineAvailable()) return Promise.resolve();
   const existing = running.get(tcw);
   if (existing) return existing;
   const key = passKey(tcw);
