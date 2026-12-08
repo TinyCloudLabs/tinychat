@@ -10,7 +10,10 @@ import {
   parseBiometricConsentCallbackHash,
   saveBiometricConsentCallback,
   createPeerVoiceprintInvite,
+  deletePendingVoiceprintInvite,
+  formatVoiceprintShareMessage,
   listPendingVoiceprintInvites,
+  OpenKeyAuthRequiredError,
   pollPendingVoiceprintInvites,
   saveVoiceprintDelegation,
   stashPendingConsentHash,
@@ -357,5 +360,42 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
     const active = await loadActiveVoiceprintDelegations(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") });
     expect(active).toHaveLength(1);
     expect(active[0]).toMatchObject({ delegateId: "bafkreinew222", displayName: "Alice New" });
+  });
+
+  test("throws OpenKeyAuthRequiredError on 401/terms_required, formats share message, and cancels pending invites", async () => {
+    const space = namingSpace();
+    const kvMap = new Map<string, string>();
+    const origPut = space.tcw.kv.put.bind(space.tcw.kv);
+    const origGet = space.tcw.kv.get.bind(space.tcw.kv);
+    (space.tcw.kv as any).put = async (k: string, v: string, o?: any) => { kvMap.set(k, v); return origPut(k, v, o); };
+    (space.tcw.kv as any).get = async (k: string) => kvMap.has(k) ? origGet(k) : { ok: false, error: { code: "KV_NOT_FOUND", message: "missing" } };
+    (space.tcw.kv as any).list = async ({ path }: { path: string }) => ({ ok: true, data: { keys: [...kvMap.keys()].filter((k) => k.startsWith(path)), truncated: false } });
+    (space.tcw.kv as any).delete = async (k: string) => { kvMap.delete(k); return { ok: true, data: {} }; };
+
+    await expect(createPeerVoiceprintInvite({
+      tcw: space.tcw,
+      openkeyApiUrl: "https://api.openkey.so",
+      openkeyWebUrl: "https://openkey.so",
+      requesterName: "TinyCloud One",
+      fetchImpl: (async () => new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 })) as unknown as typeof fetch,
+    })).rejects.toBeInstanceOf(OpenKeyAuthRequiredError);
+
+    const created = await createPeerVoiceprintInvite({
+      tcw: space.tcw,
+      openkeyApiUrl: "https://api.openkey.so",
+      openkeyWebUrl: "https://openkey.so",
+      requesterName: "TinyCloud One",
+      recipientHint: "Alice",
+      fetchImpl: (async () => new Response(JSON.stringify({
+        linkId: "bcl_cancel_999",
+        path: "/a/bcl_cancel_999",
+        expiresAt: "2027-01-01T00:00:00Z",
+      }), { status: 201 })) as unknown as typeof fetch,
+    });
+    expect(formatVoiceprintShareMessage(created.shareUrl, "Alice")).toContain("Hi Alice —");
+    expect(formatVoiceprintShareMessage(created.shareUrl)).toContain(created.shareUrl);
+    expect(await listPendingVoiceprintInvites(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") })).toHaveLength(1);
+    expect(await deletePendingVoiceprintInvite(space.tcw, "bcl_cancel_999")).toBe(true);
+    expect(await listPendingVoiceprintInvites(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") })).toHaveLength(0);
   });
 });

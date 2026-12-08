@@ -6,7 +6,6 @@
 // All KV operations run sequentially (TinyCloud drops concurrent requests on one space).
 import { CONNECTORS_KV_PREFIX } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { scheduledSpace } from "@/lib/spaceQueue";
 import type { VoiceprintDelegationCandidate } from "./voiceprintMatchClient";
 
 export const VOICEPRINT_DELEGATION_PREFIX = `${CONNECTORS_KV_PREFIX}/biometrics/delegations/v1/`;
@@ -217,7 +216,7 @@ export async function saveVoiceprintDelegation(
   input: Omit<StoredVoiceprintDelegation, "schema" | "savedAt"> & { savedAt?: string },
 ): Promise<boolean> {
   if (!DELEGATE_ID_RE.test(input.delegateId) || !input.displayName.trim() || !input.voiceprint) return false;
-  const space = scheduledSpace(tcw);
+  const space = tcw;
   const record: StoredVoiceprintDelegation = {
     schema: "tinycloud.tinychat.voiceprint-delegation/v1",
     delegateId: input.delegateId,
@@ -251,7 +250,7 @@ export async function saveVoiceprintDelegation(
 }
 
 async function kvDeleteKey(tcw: TinyCloudWeb, key: string): Promise<boolean> {
-  const space = scheduledSpace(tcw);
+  const space = tcw;
   const kv = space.kv as {
     delete?: (k: string) => Promise<{ ok: boolean }>;
     del?: (k: string) => Promise<{ ok: boolean }>;
@@ -270,17 +269,26 @@ export async function deleteVoiceprintDelegation(tcw: TinyCloudWeb, delegateId: 
 /**
  * Loads all non-expired voiceprint delegations from `tcw.kv` sequentially (respecting TinyCloud's single-lane rule).
  */
+async function kvListKeys(tcw: TinyCloudWeb, path: string): Promise<string[] | null> {
+  const first = await tcw.kv.list({ path, source: "network" });
+  if (first.ok && Array.isArray(first.data?.keys)) return first.data.keys;
+  await new Promise((r) => setTimeout(r, 350));
+  const retry = await tcw.kv.list({ path, source: "network" });
+  if (retry.ok && Array.isArray(retry.data?.keys)) return retry.data.keys;
+  return null;
+}
+
 export async function loadActiveVoiceprintDelegations(
   tcw: TinyCloudWeb,
   options: { signal?: AbortSignal; nowMs?: number } = {},
 ): Promise<VoiceprintDelegationCandidate[]> {
-  const space = scheduledSpace(tcw);
+  const space = tcw;
   const nowMs = options.nowMs ?? Date.now();
-  const listed = await space.kv.list({ path: VOICEPRINT_DELEGATION_PREFIX, source: "network" });
-  if (!listed.ok || !Array.isArray(listed.data?.keys)) return [];
+  const keys = await kvListKeys(space, VOICEPRINT_DELEGATION_PREFIX);
+  if (!keys) return [];
 
   const entries: StoredVoiceprintDelegation[] = [];
-  for (const key of listed.data.keys) {
+  for (const key of keys) {
     if (options.signal?.aborted) break;
     if (!key.startsWith(VOICEPRINT_DELEGATION_PREFIX)) continue;
     const item = await space.kv.get(key);
@@ -304,6 +312,7 @@ export async function loadActiveVoiceprintDelegations(
       displayName: entry.displayName,
       lastUsedAt: entry.lastUsedAt ?? entry.savedAt,
       voiceprint: entry.voiceprint,
+      expiresAt: entry.expiresAt,
     });
   }
   return candidates;
@@ -329,12 +338,12 @@ export async function listPendingVoiceprintInvites(
   tcw: TinyCloudWeb,
   options: { nowMs?: number } = {},
 ): Promise<PendingVoiceprintInvite[]> {
-  const space = scheduledSpace(tcw);
+  const space = tcw;
   const nowMs = options.nowMs ?? Date.now();
-  const listed = await space.kv.list({ path: VOICEPRINT_PENDING_INVITE_PREFIX, source: "network" });
-  if (!listed.ok || !Array.isArray(listed.data?.keys)) return [];
+  const keys = await kvListKeys(space, VOICEPRINT_PENDING_INVITE_PREFIX);
+  if (!keys) return [];
   const out: PendingVoiceprintInvite[] = [];
-  for (const key of listed.data.keys) {
+  for (const key of keys) {
     if (!key.startsWith(VOICEPRINT_PENDING_INVITE_PREFIX)) continue;
     const item = await space.kv.get(key);
     if (!item.ok) continue;
@@ -343,6 +352,33 @@ export async function listPendingVoiceprintInvites(
     out.push(inv);
   }
   return out;
+}
+
+export class OpenKeyAuthRequiredError extends Error {
+  constructor(
+    readonly status: 401 | 403,
+    readonly termsUrl?: string,
+    message?: string,
+  ) {
+    super(
+      message ??
+        (status === 403
+          ? "Accept OpenKey Terms of Service to create voiceprint invites."
+          : "Sign in to OpenKey first (or allow OpenKey cookies) to create voiceprint invites."),
+    );
+    this.name = "OpenKeyAuthRequiredError";
+  }
+}
+
+export function formatVoiceprintShareMessage(shareUrl: string, recipientHint?: string): string {
+  const name = recipientHint?.trim();
+  const greeting = name ? `Hi ${name} — ` : "";
+  return `${greeting}tap this OpenKey link to share a match-only voiceprint so my meeting notes label your voice automatically (no app install, revocable anytime): ${shareUrl}`;
+}
+
+export async function deletePendingVoiceprintInvite(tcw: TinyCloudWeb, linkId: string): Promise<boolean> {
+  if (!LINK_ID_RE.test(linkId)) return false;
+  return kvDeleteKey(tcw, voiceprintPendingInviteKey(linkId));
 }
 
 async function removePendingInvite(tcw: TinyCloudWeb, linkId: string): Promise<void> {
@@ -391,6 +427,15 @@ export async function createPeerVoiceprintInvite(options: CreatePeerInviteOption
       biometricOnly: true,
     }),
   });
+  if (response.status === 401) {
+    throw new OpenKeyAuthRequiredError(401);
+  }
+  if (response.status === 403) {
+    const errBody = (await response.json().catch(() => null)) as { error?: unknown; terms_url?: unknown } | null;
+    if (errBody?.error === "terms_required") {
+      throw new OpenKeyAuthRequiredError(403, typeof errBody.terms_url === "string" ? errBody.terms_url : undefined);
+    }
+  }
   if (!response.ok) {
     throw new Error(`Could not create voiceprint invite (${response.status})`);
   }
@@ -407,7 +452,7 @@ export async function createPeerVoiceprintInvite(options: CreatePeerInviteOption
     createdAt: new Date().toISOString(),
     expiresAt: created.expiresAt,
   };
-  const space = scheduledSpace(options.tcw);
+  const space = options.tcw;
   await space.kv.put(voiceprintPendingInviteKey(pending.linkId), JSON.stringify(pending));
   return pending;
 }
@@ -448,7 +493,7 @@ async function runPollPendingVoiceprintInvites(options: {
   const fetcher = options.fetchImpl ?? fetch.bind(globalThis);
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const nowMs = options.nowMs ?? Date.now();
-  const space = scheduledSpace(options.tcw);
+  const space = options.tcw;
   const listed = await space.kv.list({ path: VOICEPRINT_PENDING_INVITE_PREFIX, source: "network" });
   if (!listed.ok || !Array.isArray(listed.data?.keys)) return { claimed: 0, pending: 0, cleared: 0 };
 

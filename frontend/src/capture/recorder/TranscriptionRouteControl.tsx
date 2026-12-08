@@ -209,11 +209,11 @@ export function TranscriptionRouteControl(props: {
   let line: string;
   if (askingNow) line = "";
   else if (route === "on-device") {
-    if (isOnDeviceReady(sttStatus)) line = `Transcribed on ${deviceName(platform)}.`;
+    if (isOnDeviceReady(sttStatus)) line = offered ? `Transcribed on ${deviceName(platform)}. Switch to ${ROUTE_NAME["private-cloud"]} to separate and name speakers.` : `Transcribed on ${deviceName(platform)}.`;
     else if (isAppleSpeech(sttStatus)) line = modelLine.text;
     else line = `Transcribed on ${deviceName(platform)}, once the model finishes downloading. ${modelLine.text}`;
   }
-  else if (offered && consented) line = `${ROUTE_NAME["private-cloud"]} transcribes your notes.`;
+  else if (offered && consented) line = `${ROUTE_NAME["private-cloud"]} transcribes your notes. Separates speakers automatically.`;
   else if (transcription?.availability === "checking" && consented) line = `Checking ${ROUTE_NAME["private-cloud"]}…`;
   else if (transcription?.availability === "failed" && (consented || transcription.checkErrorCode === "native_status_failed"))
     line = transcription.checkErrorCode === "native_status_failed"

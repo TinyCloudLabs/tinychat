@@ -42,6 +42,8 @@ export const SPEAKER_NAMES_COPY = {
   // Settings → Voice notes.
   setting: "Suggest speaker names",
   settingHelp: "A name is suggested from the note's transcript and the names in your meetings, and nothing is renamed until you choose Use. A suggestion uses credits like a chat message. Off: names are suggested only when you choose Suggest names in a note's transcript menu.",
+  settingHelpWithVoiceprints: "Consented peer voiceprints match first at zero credit cost. For any remaining speakers, a name is suggested from the transcript and your meeting participants (using credits like a chat message). Nothing is renamed until you choose Use.",
+
   settingUnread: "Could not read this setting.",
   settingUnsaved: "Could not save this setting. Try again.",
 } as const;
