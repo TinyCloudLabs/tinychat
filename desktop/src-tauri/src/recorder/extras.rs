@@ -6,11 +6,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Listener, Manager};
-use tauri_plugin_local_stt::{LocalModel, LocalSttPluginExt, SoniqoModel, WhisperModel};
+use tauri_plugin_local_stt::{
+    AppleSpeechModel, LocalModel, LocalSttPluginExt, SoniqoModel, WhisperModel,
+};
 use tauri_plugin_settings::SettingsPluginExt;
 
 const PROGRESS_EVENT: &str = "exo://recorder-model-progress";
 const UPSTREAM_PROGRESS_EVENT: &str = "plugin:local-stt:download-progress-payload";
+const MODEL_SELECTION_EVENT: &str = "exo://recorder-model-selection";
 const MODEL_IDS: [&str; 7] = [
     "QuantizedTinyEn",
     "QuantizedTiny",
@@ -20,6 +23,8 @@ const MODEL_IDS: [&str; 7] = [
     "QuantizedSmall",
     "QuantizedLargeTurbo",
 ];
+const APPLE_SPEECH_MODEL_ID: &str = crate::local::APPLE_SPEECH_MODEL_ID;
+const APPLE_SPEECH_LABEL: &str = "Apple Speech";
 /// Parakeet TDT v3, run in this process by the plugin's Soniqo runtime (speech-swift, Core ML).
 /// An option next to the Whisper models; `recorder_local_stt_start` transcribes with it.
 const PARAKEET_MODEL_ID: &str = "soniqo-parakeet-batch";
@@ -211,13 +216,22 @@ fn parse_model(id: &str) -> Result<LocalModel, String> {
     Ok(LocalModel::Whisper(model))
 }
 
-/// Whether the recorder offers this model: a Whisper model, or Parakeet.
-fn is_recorder_model(id: &str) -> bool {
+/// Models whose download lifecycle emits `UPSTREAM_PROGRESS_EVENT`.
+fn is_upstream_download_model(id: &str) -> bool {
     MODEL_IDS.contains(&id) || id == PARAKEET_MODEL_ID
 }
 
-/// `parse_model` for the Whisper models, and Parakeet. No other Soniqo model is offered.
+/// Whether the recorder offers this model: Apple Speech, Parakeet, or a Whisper model.
+#[cfg(test)]
+fn is_recorder_model(id: &str) -> bool {
+    is_upstream_download_model(id) || id == APPLE_SPEECH_MODEL_ID
+}
+
+/// `parse_model` for Apple Speech, Whisper models, and Parakeet.
 fn parse_recorder_model(id: &str) -> Result<LocalModel, String> {
+    if id == APPLE_SPEECH_MODEL_ID {
+        return Ok(LocalModel::AppleSpeech(AppleSpeechModel::Default));
+    }
     if id == PARAKEET_MODEL_ID {
         return Ok(LocalModel::Soniqo(SoniqoModel::ParakeetBatch));
     }
@@ -305,7 +319,7 @@ pub fn install(app: &tauri::AppHandle) {
         let Some(id) = value["model"].as_str() else {
             return;
         };
-        if !is_recorder_model(id) {
+        if !is_upstream_download_model(id) {
             return;
         }
         if value["status"] == "completed" {
@@ -373,11 +387,54 @@ pub fn install(app: &tauri::AppHandle) {
     });
 }
 
+fn active_progress(app: &tauri::AppHandle, id: &str) -> Option<f32> {
+    app.state::<ExtrasState>()
+        .progress
+        .lock()
+        .unwrap()
+        .get(id)
+        .filter(|p| p.status == "downloading")
+        .map(|p| p.fraction)
+}
+
+fn clear_stale_progress(app: &tauri::AppHandle, id: &str) {
+    let state = app.state::<ExtrasState>();
+    let mut progress = state.progress.lock().unwrap();
+    if progress.get(id).is_some_and(|p| p.status != "downloading") {
+        progress.remove(id);
+    }
+}
+
+fn effective_selected(stored: Option<&str>, rows: &[ModelRow]) -> Option<String> {
+    match stored {
+        None => rows
+            .iter()
+            .find(|row| row.id == APPLE_SPEECH_MODEL_ID && row.downloaded)
+            .map(|row| row.id.clone()),
+        Some(APPLE_SPEECH_MODEL_ID) => {
+            if rows.iter().any(|row| row.id == APPLE_SPEECH_MODEL_ID) {
+                Some(APPLE_SPEECH_MODEL_ID.to_string())
+            } else {
+                rows.iter()
+                    .find(|row| row.downloaded)
+                    .map(|row| row.id.clone())
+            }
+        }
+        Some(other) => Some(other.to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn recorder_models_list(app: tauri::AppHandle) -> Result<Vec<ModelRow>, String> {
     super::ensure(&app);
-    let selected = preferences(&app).await?.selected_model;
+    let stored = preferences(&app).await?.selected_model;
     let mut rows = Vec::new();
+    if let Some(row) = apple_speech_row(&app).await {
+        rows.push(row);
+    }
+    if let Some(row) = parakeet_row(&app).await {
+        rows.push(row);
+    }
     for id in MODEL_IDS {
         let model = parse_model(id)?;
         let info = tauri_plugin_local_stt::stt_model_info(&model);
@@ -393,13 +450,7 @@ pub async fn recorder_models_list(app: tauri::AppHandle) -> Result<Vec<ModelRow>
                 .await
                 .map_err(|e| e.to_string())?;
         let progress = if downloading {
-            app.state::<ExtrasState>()
-                .progress
-                .lock()
-                .unwrap()
-                .get(id)
-                .filter(|p| p.status == "downloading")
-                .map(|p| p.fraction)
+            active_progress(&app, id)
         } else {
             None
         };
@@ -408,20 +459,68 @@ pub async fn recorder_models_list(app: tauri::AppHandle) -> Result<Vec<ModelRow>
             label: info.display_name,
             size_bytes: info.size_bytes.unwrap_or(0),
             downloaded,
-            selected: selected.as_deref() == Some(id),
+            selected: false,
             downloading,
             progress,
         });
     }
-    if let Some(row) = parakeet_row(&app, selected.as_deref()).await {
-        rows.push(row);
+    let selected = effective_selected(stored.as_deref(), &rows);
+    for row in &mut rows {
+        row.selected = selected.as_deref() == Some(row.id.as_str());
     }
     Ok(rows)
 }
 
-/// The Parakeet row, after the Whisper rows. When the Soniqo bridge cannot say whether the model
-/// is on disk, the row is left out and the Whisper rows are still listed.
-async fn parakeet_row(app: &tauri::AppHandle, selected: Option<&str>) -> Option<ModelRow> {
+/// Built-in macOS 26+ Apple Speech row, ordered first when available for an English locale in
+/// System Settings. Hidden when unsupported so invalid states remain unrepresentable.
+async fn apple_speech_row(app: &tauri::AppHandle) -> Option<ModelRow> {
+    let locale = match crate::local::resolve_apple_speech_locale().await {
+        Ok(Some(locale)) => locale,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::warn!(target: "exo_dev::whisper", operation = "models_list",
+                model = APPLE_SPEECH_MODEL_ID, error = %error);
+            return None;
+        }
+    };
+    let state = match crate::local::apple_speech_download_state(locale).await {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(target: "exo_dev::whisper", operation = "models_list",
+                model = APPLE_SPEECH_MODEL_ID, error = %error);
+            return None;
+        }
+    };
+    if state.status == "error" {
+        tracing::warn!(target: "exo_dev::whisper", operation = "models_list",
+            model = APPLE_SPEECH_MODEL_ID, error = %state.error.as_deref().unwrap_or("unavailable"));
+        return None;
+    }
+    let downloaded = state.status == "ready";
+    let downloading = !downloaded && state.status == "downloading";
+    let progress = if downloading {
+        active_progress(app, APPLE_SPEECH_MODEL_ID).or_else(|| {
+            state
+                .progress_percent
+                .map(|pct| (f32::from(pct) / 100.0).clamp(0.0, 1.0))
+        })
+    } else {
+        None
+    };
+    Some(ModelRow {
+        id: APPLE_SPEECH_MODEL_ID.into(),
+        label: APPLE_SPEECH_LABEL.into(),
+        size_bytes: 0,
+        downloaded,
+        selected: false,
+        downloading,
+        progress,
+    })
+}
+
+/// The Parakeet row, before the Whisper rows. When the Soniqo bridge cannot say whether the model
+/// is on disk, the row is left out and the remaining rows are still listed.
+async fn parakeet_row(app: &tauri::AppHandle) -> Option<ModelRow> {
     let model = LocalModel::Soniqo(SoniqoModel::ParakeetBatch);
     let (downloaded, downloading) = match download_state(app, &model).await {
         Ok(state) => state,
@@ -432,13 +531,7 @@ async fn parakeet_row(app: &tauri::AppHandle, selected: Option<&str>) -> Option<
         }
     };
     let progress = if downloading {
-        app.state::<ExtrasState>()
-            .progress
-            .lock()
-            .unwrap()
-            .get(PARAKEET_MODEL_ID)
-            .filter(|p| p.status == "downloading")
-            .map(|p| p.fraction)
+        active_progress(app, PARAKEET_MODEL_ID)
     } else {
         None
     };
@@ -447,7 +540,7 @@ async fn parakeet_row(app: &tauri::AppHandle, selected: Option<&str>) -> Option<
         label: PARAKEET_LABEL.into(),
         size_bytes: PARAKEET_DOWNLOAD_BYTES,
         downloaded,
-        selected: selected == Some(PARAKEET_MODEL_ID),
+        selected: false,
         downloading,
         progress,
     })
@@ -471,26 +564,71 @@ async fn download_state(
     Ok((downloaded, downloading))
 }
 
+async fn first_downloaded_fallback(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+    if parakeet_row(app).await.is_some_and(|row| row.downloaded) {
+        return Ok(Some(PARAKEET_MODEL_ID.to_string()));
+    }
+    for id in MODEL_IDS {
+        let model = parse_model(id)?;
+        if app
+            .local_stt()
+            .is_model_downloaded(&model)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(Some(id.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 #[tauri::command]
 pub async fn recorder_models_get(app: tauri::AppHandle) -> Result<Option<String>, String> {
     super::ensure(&app);
-    Ok(preferences(&app).await?.selected_model)
+    let stored = preferences(&app).await?.selected_model;
+    match stored.as_deref() {
+        None => Ok(apple_speech_row(&app)
+            .await
+            .filter(|row| row.downloaded)
+            .map(|row| row.id)),
+        Some(APPLE_SPEECH_MODEL_ID) => {
+            if apple_speech_row(&app).await.is_some() {
+                Ok(Some(APPLE_SPEECH_MODEL_ID.to_string()))
+            } else {
+                first_downloaded_fallback(&app).await
+            }
+        }
+        Some(_) => Ok(stored),
+    }
 }
 
 #[tauri::command]
 pub async fn recorder_models_select(app: tauri::AppHandle, id: String) -> Result<(), String> {
     super::ensure(&app);
-    let model = parse_recorder_model(&id)?;
-    if !app
-        .local_stt()
-        .is_model_downloaded(&model)
-        .await
-        .map_err(|e| e.to_string())?
-    {
-        return Err("model_not_downloaded".into());
+    if id == APPLE_SPEECH_MODEL_ID {
+        let Some(locale) = crate::local::resolve_apple_speech_locale().await? else {
+            return Err("unsupported_model".into());
+        };
+        if crate::local::apple_speech_download_state(locale)
+            .await?
+            .status
+            != "ready"
+        {
+            return Err("model_not_downloaded".into());
+        }
+    } else {
+        let model = parse_recorder_model(&id)?;
+        if !app
+            .local_stt()
+            .is_model_downloaded(&model)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            return Err("model_not_downloaded".into());
+        }
     }
     save_preferences(&app, |prefs| prefs.selected_model = Some(id.clone())).await?;
-    let _ = app.emit("exo://recorder-model-selection", id);
+    let _ = app.emit(MODEL_SELECTION_EVENT, id);
     Ok(())
 }
 
@@ -509,8 +647,12 @@ pub async fn recorder_models_progress(app: tauri::AppHandle) -> Vec<Progress> {
 #[tauri::command]
 pub async fn recorder_models_download(app: tauri::AppHandle, id: String) -> Result<(), String> {
     super::ensure(&app);
-    let model = parse_recorder_model(&id)?;
-    let result = download_model_until_done(app.clone(), id.clone(), model).await;
+    let result = if id == APPLE_SPEECH_MODEL_ID {
+        download_apple_speech_until_done(app.clone()).await
+    } else {
+        let model = parse_recorder_model(&id)?;
+        download_model_until_done(app.clone(), id.clone(), model).await
+    };
     if let Err(error) = &result {
         let fraction = app
             .state::<ExtrasState>()
@@ -531,6 +673,135 @@ pub async fn recorder_models_download(app: tauri::AppHandle, id: String) -> Resu
         );
     }
     result
+}
+
+async fn notify_apple_speech_selection_if_active(app: &tauri::AppHandle) {
+    let selected = preferences(app)
+        .await
+        .ok()
+        .and_then(|prefs| prefs.selected_model);
+    if selected.is_none() || selected.as_deref() == Some(APPLE_SPEECH_MODEL_ID) {
+        let _ = app.emit(MODEL_SELECTION_EVENT, APPLE_SPEECH_MODEL_ID);
+    }
+}
+
+async fn download_apple_speech_until_done(app: tauri::AppHandle) -> Result<(), String> {
+    let locale = crate::local::resolve_apple_speech_locale()
+        .await?
+        .ok_or_else(|| "model_unavailable".to_string())?;
+    let state = crate::local::apple_speech_download_state(locale.clone()).await?;
+    if state.status == "ready" {
+        clear_stale_progress(&app, APPLE_SPEECH_MODEL_ID);
+        report_progress(
+            &app,
+            Progress {
+                id: APPLE_SPEECH_MODEL_ID.into(),
+                fraction: 1.0,
+                status: "done",
+                error: None,
+            },
+        );
+        notify_apple_speech_selection_if_active(&app).await;
+        return Ok(());
+    }
+    if state.status == "error" {
+        return Err(state
+            .error
+            .unwrap_or_else(|| "Apple Speech is unavailable on this Mac".to_string()));
+    }
+    app.state::<ExtrasState>()
+        .failures
+        .lock()
+        .unwrap()
+        .remove(APPLE_SPEECH_MODEL_ID);
+    clear_stale_progress(&app, APPLE_SPEECH_MODEL_ID);
+    if state.status != "downloading" {
+        report_progress(
+            &app,
+            Progress {
+                id: APPLE_SPEECH_MODEL_ID.into(),
+                fraction: 0.0,
+                status: "downloading",
+                error: None,
+            },
+        );
+        if let Err(error) = crate::local::start_apple_speech_download(locale.clone()).await {
+            report_progress(
+                &app,
+                Progress {
+                    id: APPLE_SPEECH_MODEL_ID.into(),
+                    fraction: 0.0,
+                    status: "error",
+                    error: Some(error.clone()),
+                },
+            );
+            return Err(error);
+        }
+    } else if active_progress(&app, APPLE_SPEECH_MODEL_ID).is_none() {
+        let fraction = state
+            .progress_percent
+            .map(|pct| (f32::from(pct) / 100.0).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        report_progress(
+            &app,
+            Progress {
+                id: APPLE_SPEECH_MODEL_ID.into(),
+                fraction,
+                status: "downloading",
+                error: None,
+            },
+        );
+    }
+
+    let mut inactive_polls = 0;
+    for _ in 0..3600 {
+        let state = crate::local::apple_speech_download_state(locale.clone()).await?;
+        match state.status.as_str() {
+            "ready" => {
+                report_progress(
+                    &app,
+                    Progress {
+                        id: APPLE_SPEECH_MODEL_ID.into(),
+                        fraction: 1.0,
+                        status: "done",
+                        error: None,
+                    },
+                );
+                notify_apple_speech_selection_if_active(&app).await;
+                return Ok(());
+            }
+            "error" => {
+                return Err(state
+                    .error
+                    .unwrap_or_else(|| "Apple Speech asset install failed".to_string()));
+            }
+            "downloading" => {
+                inactive_polls = 0;
+                if let Some(pct) = state.progress_percent {
+                    report_progress(
+                        &app,
+                        Progress {
+                            id: APPLE_SPEECH_MODEL_ID.into(),
+                            fraction: (f32::from(pct) / 100.0).clamp(0.0, 1.0),
+                            status: "downloading",
+                            error: None,
+                        },
+                    );
+                }
+            }
+            _ => {
+                if let Some(error) = state.error {
+                    return Err(error);
+                }
+                inactive_polls += 1;
+                if inactive_polls >= 4 {
+                    return Err("model_download_cancelled".into());
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err("Apple Speech asset install timed out".into())
 }
 
 async fn download_model_until_done(
@@ -885,5 +1156,99 @@ mod tests {
             Some(PARAKEET_MODEL_ID)
         );
         assert!(parse_recorder_model(PARAKEET_MODEL_ID).is_ok());
+    }
+
+    #[test]
+    fn apple_speech_is_offered_alongside_parakeet_and_whisper() {
+        assert_eq!(
+            parse_recorder_model("apple-speech"),
+            Ok(LocalModel::AppleSpeech(AppleSpeechModel::Default))
+        );
+        assert!(is_recorder_model("apple-speech"));
+        assert!(!is_upstream_download_model("apple-speech"));
+    }
+
+    #[test]
+    fn apple_speech_selection_survives_preferences_roundtrip() {
+        let prefs = Preferences {
+            selected_model: Some(APPLE_SPEECH_MODEL_ID.into()),
+            ..Preferences::default()
+        };
+        let stored = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(stored["selectedModel"], "apple-speech");
+        let relaunched = parse_preferences(&serde_json::json!({ "exo_recorder": stored })).unwrap();
+        assert_eq!(
+            relaunched.selected_model.as_deref(),
+            Some(APPLE_SPEECH_MODEL_ID)
+        );
+        assert!(parse_recorder_model(APPLE_SPEECH_MODEL_ID).is_ok());
+    }
+
+    fn test_row(id: &str, downloaded: bool) -> ModelRow {
+        ModelRow {
+            id: id.to_string(),
+            label: id.to_string(),
+            size_bytes: if id == APPLE_SPEECH_MODEL_ID { 0 } else { 1 },
+            downloaded,
+            selected: false,
+            downloading: false,
+            progress: None,
+        }
+    }
+
+    #[test]
+    fn effective_selected_auto_selects_installed_apple_speech_when_none_stored() {
+        let installed = vec![
+            test_row("apple-speech", true),
+            test_row("QuantizedTinyEn", true),
+        ];
+        assert_eq!(
+            effective_selected(None, &installed).as_deref(),
+            Some("apple-speech")
+        );
+
+        let needs_install = vec![
+            test_row("apple-speech", false),
+            test_row("QuantizedTinyEn", true),
+        ];
+        assert_eq!(effective_selected(None, &needs_install), None);
+    }
+
+    #[test]
+    fn effective_selected_falls_back_when_stored_apple_speech_is_unavailable() {
+        let unavailable_with_whisper = vec![
+            test_row("soniqo-parakeet-batch", false),
+            test_row("QuantizedTinyEn", true),
+        ];
+        assert_eq!(
+            effective_selected(Some("apple-speech"), &unavailable_with_whisper).as_deref(),
+            Some("QuantizedTinyEn")
+        );
+
+        let unavailable_none_downloaded = vec![
+            test_row("soniqo-parakeet-batch", false),
+            test_row("QuantizedTinyEn", false),
+        ];
+        assert_eq!(
+            effective_selected(Some("apple-speech"), &unavailable_none_downloaded),
+            None
+        );
+    }
+
+    #[test]
+    fn effective_selected_keeps_explicit_whisper_or_parakeet_selection() {
+        let rows = vec![
+            test_row("apple-speech", true),
+            test_row("soniqo-parakeet-batch", true),
+            test_row("QuantizedTinyEn", true),
+        ];
+        assert_eq!(
+            effective_selected(Some("QuantizedTinyEn"), &rows).as_deref(),
+            Some("QuantizedTinyEn")
+        );
+        assert_eq!(
+            effective_selected(Some("soniqo-parakeet-batch"), &rows).as_deref(),
+            Some("soniqo-parakeet-batch")
+        );
     }
 }

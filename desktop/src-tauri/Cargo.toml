@@ -111,6 +111,12 @@ git = "https://github.com/fastrepl/anarlog"
 rev = "864ddc1f692116d128eea2692fd72b0a51007768"
 optional = true
 
+[dependencies.anlg-transcribe-speechanalyzer]
+package = "transcribe-speechanalyzer"
+git = "https://github.com/fastrepl/anarlog"
+rev = "864ddc1f692116d128eea2692fd72b0a51007768"
+optional = true
+
 [dependencies.parking_lot]
 version = "0.12"
 optional = true
@@ -217,6 +223,7 @@ transcription = [
     "dep:futures-util",
     "dep:anlg-language",
     "dep:anlg-transcription-core",
+    "dep:anlg-transcribe-speechanalyzer",
     "dep:parking_lot",
     # Record shortcut and menu-bar item (src/record_launch.rs). The tray is
     # created in code, not tauri.conf.json, so its tauri features are enabled

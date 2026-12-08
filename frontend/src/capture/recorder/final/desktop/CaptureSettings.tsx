@@ -249,7 +249,7 @@ function ModelSection({
   return (
     <section aria-labelledby="cs-model-h">
       <h3 id="cs-model-h" className="cs-h">
-        Local model (Whisper on this Mac)
+        Local model on this Mac
       </h3>
       {radios.length > 0 ? (
         <div role="radiogroup" aria-labelledby="cs-model-h" onKeyDown={key}>
