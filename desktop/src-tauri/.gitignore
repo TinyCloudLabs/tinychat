@@ -1,2 +1,5 @@
 target/
 gen/schemas/
+# Staged by ../cohere-asr/build-helper.sh (build.rs); bundled through tauri.macos.conf.json.
+bin/
+resources/
