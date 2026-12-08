@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { transcriptionModelLabel } from "./transcriptionModelLabel";
-import { LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
-import { LOCAL_PARAKEET_MODEL } from "@/lib/localTranscriber";
+import { LOCAL_APPLE_SPEECH_MODEL, LOCAL_PARAKEET_MODEL, LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
 
 describe("transcriptionModelLabel", () => {
   test("names each Whisper model the desktop records, with the casing the desktop shows", () => {
@@ -75,6 +74,11 @@ describe("transcriptionModelLabel", () => {
     for (const model of LOCAL_WHISPER_MODELS) {
       expect(model.label).toBe(PICKER_WORDING_DRIFT[model.id] ?? transcriptionModelLabel(model.id));
     }
+  });
+
+  test("names Apple Speech on Mac as its settings row does", () => {
+    expect(transcriptionModelLabel("apple-speech")).toBe("Apple Speech");
+    expect(transcriptionModelLabel(LOCAL_APPLE_SPEECH_MODEL.id)).toBe(LOCAL_APPLE_SPEECH_MODEL.label);
   });
 
   test("names Parakeet on the Mac (the Soniqo model id the desktop records) as its settings row does", () => {

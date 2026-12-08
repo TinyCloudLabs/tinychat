@@ -1,5 +1,5 @@
 import type { BatchResponse, StreamResponse } from "@/lib/anarlog/transcription.gen";
-import { PARAKEET_MODEL_ID, type LocalSttModel } from "@/lib/localTranscriber";
+import { APPLE_SPEECH_MODEL_ID, PARAKEET_MODEL_ID, type LocalSttModel } from "@/lib/localTranscriber";
 import { localTranscriptSentences } from "@/lib/localTranscriptTurns";
 import type { LocalTranscript } from "../nativeVoiceNotes";
 import { splitLongTimedSegment } from "../timedSegments";
@@ -48,7 +48,9 @@ export function whisperLocalTranscript(
       text: part, start: 0, end: note.durationMs / 1000, channel: 0, timing: "none" as const,
     }));
   }
-  const engine = model === PARAKEET_MODEL_ID ? "parakeet-tdt-0.6b-v3" as const : "whispercpp" as const;
+  const engine = model === PARAKEET_MODEL_ID ? "parakeet-tdt-0.6b-v3" as const
+    : model === APPLE_SPEECH_MODEL_ID ? "apple-speech" as const
+    : "whispercpp" as const;
   return { version: 2, noteId: note.id, transcriber: "on-device", rev, engine, model, language: "en",
     outcome: segments.length ? "transcribed" : "no_speech", diarized: note.channels === 2, segments, createdAt: new Date().toISOString(),
     ...(rerunBase ? { rerunBase } : {}) };

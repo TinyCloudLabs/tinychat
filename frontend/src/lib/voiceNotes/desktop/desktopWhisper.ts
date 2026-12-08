@@ -1,7 +1,7 @@
 import { mountedVoiceNoteDid } from "../accountContext";
 import type { BatchResponse, TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
-import { PARAKEET_MODEL_ID, type LocalSttModel, type WhisperModel } from "@/lib/localTranscriber";
+import { APPLE_SPEECH_MODEL_ID, PARAKEET_MODEL_ID, type LocalSttModel, type WhisperModel } from "@/lib/localTranscriber";
 import { leaseWhisperServer, SHARED_WHISPER_SERVER_SCOPE, type WhisperServerLease } from "@/lib/whisperServerLease";
 import type { LocalTranscript, NoteSttState, VoiceNoteRecording } from "../nativeVoiceNotes";
 import type { WebStore } from "../web/webStore";
@@ -9,8 +9,23 @@ import type { DesktopBridge } from "./desktopVoiceNotes";
 import { whisperLocalTranscript } from "./whisperTranscript";
 
 const MODEL_IDS = new Set<LocalSttModel>(["QuantizedTinyEn", "QuantizedTiny", "QuantizedBaseEn", "QuantizedBase",
-  "QuantizedSmallEn", "QuantizedSmall", "QuantizedLargeTurbo", PARAKEET_MODEL_ID]);
+  "QuantizedSmallEn", "QuantizedSmall", "QuantizedLargeTurbo", PARAKEET_MODEL_ID, APPLE_SPEECH_MODEL_ID]);
 type WhisperEvent = TranscriptionEvent;
+
+export type InProcessLocalSttModel = typeof PARAKEET_MODEL_ID | typeof APPLE_SPEECH_MODEL_ID;
+
+const isInProcessLocalModel = (model: LocalSttModel): model is InProcessLocalSttModel =>
+  model === PARAKEET_MODEL_ID || model === APPLE_SPEECH_MODEL_ID;
+
+const engineForModel = (model: LocalSttModel): Exclude<NoteSttState["engine"], null> =>
+  model === PARAKEET_MODEL_ID ? "parakeet"
+    : model === APPLE_SPEECH_MODEL_ID ? "apple-speech"
+    : "whisper";
+
+const engineLabel = (model: LocalSttModel): string =>
+  model === PARAKEET_MODEL_ID ? "Parakeet"
+    : model === APPLE_SPEECH_MODEL_ID ? "Apple Speech"
+    : "Whisper";
 
 /** Local STT commands and Exo's session-id-only recorder transcription command. */
 export interface DesktopWhisperBridge {
@@ -18,8 +33,8 @@ export interface DesktopWhisperBridge {
   startServer(model: WhisperModel): Promise<string>;
   stopServer(): Promise<void>;
   startTranscription(params: { id: string; stageId: string; model: WhisperModel }): Promise<void>;
-  /** Parakeet on the same staged recording: no Whisper server. Absent where the app cannot do it. */
-  startLocalStt?(params: { id: string; stageId: string; model: typeof PARAKEET_MODEL_ID }): Promise<void>;
+  /** Parakeet or Apple Speech on the same staged recording: no Whisper server. Absent where unsupported. */
+  startLocalStt?(params: { id: string; stageId: string; model: InProcessLocalSttModel }): Promise<void>;
   stopTranscription(id: string): Promise<void>;
   onTranscription(cb: (event: WhisperEvent) => void): Promise<() => void>;
 }
@@ -183,8 +198,8 @@ export function createDesktopWhisperQueue(args: {
   let activeRun: Promise<void> | null = null;
   let transcribing = false;
   let serverLease: WhisperServerLease | null = null;
-  /** Notes whose current job runs on Parakeet; every other job is Whisper. */
-  const parakeetJobs = new Set<string>();
+  /** Notes whose current job runs in-process without a Whisper server (`parakeet` or `apple-speech`). */
+  const jobEngines = new Map<string, NoteSttState["engine"]>();
   let disposed = false;
   let stopping = false;
 
@@ -205,17 +220,17 @@ export function createDesktopWhisperQueue(args: {
   };
   const mark = async (id: string, state: NoteSttState["state"], error: string | null = null, progress = 0,
     rerun: DesktopWhisperRerun | null = reruns.get(id) ?? failedReruns.get(id) ?? null) => {
-    await store.updateStt(id, stt(state, error, rerun, parakeetJobs.has(id) ? "parakeet" : "whisper"));
+    await store.updateStt(id, stt(state, error, rerun, jobEngines.get(id) ?? "whisper"));
     publish(id, state === "running" ? "transcribing" : state === "waiting_for_model" ? "failed"
       : state === "cancelled" ? "queued" : state, error,
       state === "running" ? progress : null);
   };
   const selectedModel = async (): Promise<LocalSttModel> => {
     const id = await files.invoke<string | null>("recorder_models_get");
-    if (!id || !MODEL_IDS.has(id as LocalSttModel)) throw new Error("unavailable: select a downloaded Whisper model in Capture settings");
+    if (!id || !MODEL_IDS.has(id as LocalSttModel)) throw new Error("unavailable: select a downloaded local model in Capture settings");
     const models = await files.invoke<{ id: string; downloaded: boolean }[]>("recorder_models_list");
     if (!models.some((row) => row.id === id && row.downloaded))
-      throw new Error(`unavailable: the selected ${id === PARAKEET_MODEL_ID ? "Parakeet" : "Whisper"} model is not downloaded`);
+      throw new Error(`unavailable: the selected ${engineLabel(id as LocalSttModel)} model is not downloaded`);
     return id as LocalSttModel;
   };
   const stageAudio = async (id: string, stagedId: string): Promise<void> => {
@@ -236,19 +251,19 @@ export function createDesktopWhisperQueue(args: {
         return;
       }
       const model = await selectedModel();
-      // Parakeet runs in the app's process: no Whisper server is leased or started for it.
-      const engine = model === PARAKEET_MODEL_ID ? "parakeet" : "whisper";
-      if (model === PARAKEET_MODEL_ID) {
-        if (!whisper.startLocalStt) throw new Error("unavailable: this app cannot run Parakeet; select a Whisper model in Capture settings");
-        parakeetJobs.add(id);
-        engineName = "Parakeet";
+      // Parakeet and Apple Speech run without a Whisper server: no Whisper server is leased or started.
+      const engine = engineForModel(model);
+      if (isInProcessLocalModel(model)) {
+        engineName = engineLabel(model);
+        if (!whisper.startLocalStt) throw new Error(`unavailable: this app cannot run ${engineName}; select a Whisper model in Capture settings`);
+        jobEngines.set(id, engine);
       }
       logPipeline("transcription", id, "start", { engine });
       await mark(id, "running");
       stagedId = await stageId(id);
       await stageAudio(id, stagedId);
       if (disposed || stopping || captureLive()) throw new Error("capture_has_priority");
-      if (model !== PARAKEET_MODEL_ID) {
+      if (!isInProcessLocalModel(model)) {
         const lease = leaseWhisperServer(model, () => whisper.startServer(model), () => whisper.stopServer(),
           whisper.serverScope ?? whisper);
         serverLease = lease;
@@ -302,7 +317,7 @@ export function createDesktopWhisperQueue(args: {
             stop = await whisper.onTranscription(finish);
             if (settled) { stop(); return; }
             transcribing = true;
-            if (model === PARAKEET_MODEL_ID) await whisper.startLocalStt!({ id, stageId: stagedId!, model });
+            if (isInProcessLocalModel(model)) await whisper.startLocalStt!({ id, stageId: stagedId!, model });
             else await whisper.startTranscription({ id, stageId: stagedId!, model });
           } catch (error) { if (!settled) { settled = true; clearTimeout(timer); stop(); reject(error); } }
         })();
@@ -340,7 +355,7 @@ export function createDesktopWhisperQueue(args: {
       }
     } finally {
       transcribing = false;
-      parakeetJobs.delete(id);
+      jobEngines.delete(id);
       serverLease?.release();
       serverLease = null;
       if (stagedId) {

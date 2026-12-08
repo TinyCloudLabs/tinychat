@@ -141,7 +141,7 @@ const model = (dialog: Locator, label: string) =>
   });
 
 const modelGroup = (dialog: Locator) =>
-  dialog.getByRole("radiogroup", { name: "Local model (Whisper on this Mac)" });
+  dialog.getByRole("radiogroup", { name: "Local model on this Mac" });
 
 describe.serial(`capture settings (${engine.name()})`, () => {
   test("opens from the gear with a labelled dialog, focus on the selected model; Escape closes and returns focus", async () => {

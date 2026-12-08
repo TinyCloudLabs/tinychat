@@ -135,7 +135,7 @@ export const FINAL_COPY = {
     skipExplanation:
       "Saves the recording without a transcript. Audio follows your Upload audio to TinyCloud setting.",
     localPhoneCaption: "Nothing leaves it; a little slower.",
-    localDesktopCaption: "Whisper on this Mac, after you stop.",
+    localDesktopCaption: "On this Mac, after you stop.",
     get localPhoneExplanation() { return `${captureDeviceName().replace(/^t/, "T")} transcribes it after you stop. Nothing leaves it.`; },
     localDesktopExplanation: (model: string) =>
       `Whisper ${model} transcribes on this Mac after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.`,

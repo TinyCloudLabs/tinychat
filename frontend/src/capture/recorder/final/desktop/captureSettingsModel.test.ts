@@ -27,6 +27,9 @@ describe("formatModelSize", () => {
     expect(formatModelSize(999_400_000)).toBe("999 MB");
     expect(formatModelSize(1_550_000_000)).toBe("1.6 GB");
   });
+  test("labels 0 bytes as Built-in", () => {
+    expect(formatModelSize(0)).toBe("Built-in");
+  });
   test("rejects a size that is not a size", () => {
     expect(() => formatModelSize(-1)).toThrow(RangeError);
     expect(() => formatModelSize(Number.NaN)).toThrow(RangeError);

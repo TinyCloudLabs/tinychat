@@ -6,7 +6,7 @@ import { createFakeDesktopCaptureExtras, type FakeDesktopCaptureExtrasOptions } 
 import { installDom } from "@/test/dom";
 import { CaptureSettings } from "./CaptureSettings";
 
-// Parakeet in the ⚙︎ popover: a row in the same model list as Whisper, after it, with Get, progress and select like
+// Parakeet in the ⚙︎ popover: a row in the same model list as Whisper, ahead of it, with Get, progress and select like
 // the others, and nothing but its name and size.
 
 const PARAKEET = "soniqo-parakeet-batch";
@@ -37,10 +37,10 @@ async function open(options: FakeDesktopCaptureExtrasOptions) {
 }
 
 describe("CaptureSettings, Parakeet", () => {
-  test("the model list ends with Parakeet: its name and size only, and Get", async () => {
+  test("the available list starts with Parakeet ahead of Whisper: its name and size only, and Get", async () => {
     const { section, row } = await open({ downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
-    const rows = [...section().querySelectorAll<HTMLElement>("[data-model]")].map((el) => el.dataset.model);
-    expect(rows.at(-1)).toBe(PARAKEET);
+    const rows = [...section().querySelectorAll<HTMLElement>('[role="group"] [data-model]')].map((el) => el.dataset.model);
+    expect(rows.at(0)).toBe(PARAKEET);
     expect(row()?.closest('[role="group"]')?.getAttribute("aria-label")).toBe("Available to download");
     expect(row()?.querySelector(".cs-name")?.textContent).toBe("Parakeet TDT 0.6B v3");
     expect(row()?.querySelector("small")?.textContent).toBe("674 MB");
