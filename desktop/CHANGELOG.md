@@ -1,5 +1,11 @@
 # exo-desktop
 
+## 0.28.3-beta.1
+
+### Patch Changes
+
+- 33ff3c8: Add macOS 26+ on-device Apple Speech (`apple-speech`) as a zero-download option in the desktop local transcription model picker, generalize local picker labels and copy for multi-engine models, and validate Apple Speech readiness against the active macOS transcription locale.
+
 ## 0.28.3-beta.0
 
 No changes in this release.
