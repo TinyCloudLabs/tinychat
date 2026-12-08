@@ -323,4 +323,39 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
     expect(takeStashedConsentHash()).toBe(hash);
     expect(takeStashedConsentHash()).toBeNull();
   });
+
+  test("supersedes older delegations for the same ownerDid so re-inviting a peer never causes a PTX margin tie", async () => {
+    const space = namingSpace();
+    const kvMap = new Map<string, string>();
+    const origPut = space.tcw.kv.put.bind(space.tcw.kv);
+    const origGet = space.tcw.kv.get.bind(space.tcw.kv);
+    (space.tcw.kv as any).put = async (k: string, v: string, o?: any) => { kvMap.set(k, v); return origPut(k, v, o); };
+    (space.tcw.kv as any).get = async (k: string) => kvMap.has(k) ? origGet(k) : { ok: false, error: { code: "KV_NOT_FOUND", message: "missing" } };
+    (space.tcw.kv as any).list = async ({ path }: { path: string }) => ({ ok: true, data: { keys: [...kvMap.keys()].filter((k) => k.startsWith(path)), truncated: false } });
+    (space.tcw.kv as any).delete = async (k: string) => { kvMap.delete(k); return { ok: true, data: {} }; };
+
+    const ownerDid = "did:pkh:eip155:1:0x7F2176e7a10F20a38fD06488Db8A41AbBCeA52ce";
+    await saveVoiceprintDelegation(space.tcw, {
+      delegateId: "bafkreiold111",
+      displayName: "Alice Old",
+      ownerDid,
+      delegation: "dlg-old",
+      expiresAt: "2027-01-01T00:00:00Z",
+      savedAt: "2026-12-01T00:00:00Z",
+      voiceprint: SEALED_ENVELOPE,
+    });
+    await saveVoiceprintDelegation(space.tcw, {
+      delegateId: "bafkreinew222",
+      displayName: "Alice New",
+      ownerDid,
+      delegation: "dlg-new",
+      expiresAt: "2027-06-01T00:00:00Z",
+      savedAt: "2026-12-08T00:00:00Z",
+      voiceprint: SEALED_ENVELOPE,
+    });
+
+    const active = await loadActiveVoiceprintDelegations(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") });
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ delegateId: "bafkreinew222", displayName: "Alice New" });
+  });
 });
