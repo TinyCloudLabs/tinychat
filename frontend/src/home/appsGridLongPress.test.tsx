@@ -74,26 +74,28 @@ describe("long press on the phone's re-sorting grid", () => {
     return where();
   };
 
-  test("pinning the last tile moves it first, and the tap that ends the press opens no other app", async () => {
-    const last = TILES.length - 1;
+  const LAST_PIN = "app:xyz.tinycloud.share";
+
+  test("pinning the last tile moves it first into the Pinned dock, and the tap that ends the press opens no other app", async () => {
+    const last = tiles().length - 1;
     expect(await pressAt(last, LONG_PRESS_MS + 80)).toBe("/");
-    expect(calls).toEqual([`pin ${TILES[last]!.pin}`]);
+    expect(calls).toEqual([`pin ${LAST_PIN}`]);
     expect(tiles()[0]!.hasAttribute("data-pinned")).toBe(true);
   });
 
-  test("unpinning the first tile moves it back, and the tap that ends the press opens no other app", async () => {
-    const last = TILES.length - 1;
+  test("unpinning the first tile removes it from the Pinned dock, and the tap that ends the press opens no other app", async () => {
+    const last = tiles().length - 1;
     await pressAt(last, LONG_PRESS_MS + 80);
     expect(await pressAt(0, LONG_PRESS_MS + 80)).toBe("/");
-    expect(calls).toEqual([`pin ${TILES[last]!.pin}`, `unpin ${TILES[last]!.pin}`]);
+    expect(calls).toEqual([`pin ${LAST_PIN}`, `unpin ${LAST_PIN}`]);
     expect(tiles().some((tile) => tile.hasAttribute("data-pinned"))).toBe(false);
   });
 
   test("after a long press, the next short tap opens its app", async () => {
-    const last = TILES.length - 1;
+    const last = tiles().length - 1;
     await pressAt(last, LONG_PRESS_MS + 80);
     expect(await pressAt(1, 60)).toBe(TILES[0]!.path);
-    expect(calls).toEqual([`pin ${TILES[last]!.pin}`]);
+    expect(calls).toEqual([`pin ${LAST_PIN}`]);
   });
 
   test("a finger lifted off the grid still ends the press: a keyboard Enter a moment later opens its app", async () => {
