@@ -385,4 +385,56 @@ describe("createPtxVoiceprintMatcher", () => {
     });
     expect(await disabledMatcher({ sourceId: "note-1", eligibleLabels: ["Them 1"], candidateNames: [] }, new AbortController().signal)).toEqual([]);
   });
+
+  test("encodes speaker labels containing spaces to collision-free PTX REF wire IDs and maps responses back", async () => {
+    const PTX_REF = /^[A-Za-z0-9._:-]{1,128}$/;
+    let sentTrackIds: string[] = [];
+
+    const echoingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { tracks: { track_id: string }[] };
+      sentTrackIds = body.tracks.map((t) => t.track_id);
+      return new Response(JSON.stringify({
+        model_id: "nemo-en-titanet-small",
+        model_version: "1",
+        results: body.tracks.map((t, idx) => ({
+          track_id: t.track_id,
+          delegate_id: idx === 0 ? "dlg-hunter" : "dlg-roman",
+          display_name: idx === 0 ? "Hunter Horsfall" : "Roman Svistel",
+          confidence: 0.88,
+          matched: true,
+          abstained: false,
+        })),
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const matcher = createPtxVoiceprintMatcher({
+      ptxOrigin: "https://ptx.tinycloud.xyz",
+      getAuthToken: async () => "tc_live_bio_token",
+      loadDelegations: async () => [
+        { delegateId: "dlg-hunter", displayName: "Hunter Horsfall", voiceprint: { schema: "tinycloud.biometrics.voiceprint/v1" } },
+      ],
+      loadTracks: async () => ({
+        tracks: [
+          { track_id: "Them 1", track_mode: "isolated_opted_in", encoding: "wav", sample_rate: 16000, audio_b64: "AAAA" },
+          { track_id: "track_0", track_mode: "isolated_opted_in", encoding: "wav", sample_rate: 16000, audio_b64: "BBBB" },
+        ],
+      }),
+      fetchImpl: echoingFetch,
+    });
+
+    const results = await matcher(
+      { sourceId: "note-2", eligibleLabels: ["Them 1", "track_0"], candidateNames: [] },
+      new AbortController().signal,
+    );
+
+    expect(sentTrackIds).toHaveLength(2);
+    expect(new Set(sentTrackIds).size).toBe(2);
+    for (const id of sentTrackIds) expect(PTX_REF.test(id)).toBe(true);
+    expect(sentTrackIds[0]).toBe("track_1");
+    expect(sentTrackIds[1]).toBe("track_0");
+    expect(results.map((r) => ({ track_id: r.track_id, display_name: r.display_name }))).toEqual([
+      { track_id: "Them 1", display_name: "Hunter Horsfall" },
+      { track_id: "track_0", display_name: "Roman Svistel" },
+    ]);
+  });
 });
