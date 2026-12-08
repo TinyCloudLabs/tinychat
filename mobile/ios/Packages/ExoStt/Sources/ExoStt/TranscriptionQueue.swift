@@ -48,7 +48,10 @@ public final class TranscriptionQueue {
     public init() {
         let library = CaptureLibrary()
         let assets = AppleSpeechAssets.shared
-        core = TranscriptionCore(library: library, backend: AppleSpeechBackend(assets: assets, audioURL: library.audioURL))
+        let gate = ForegroundMetalGate.shared
+        core = TranscriptionCore(library: library,
+                                 backend: LocalModelBackend(assets: assets, store: ModelStore.shared, gate: gate, audioURL: library.audioURL),
+                                 foregroundGate: gate)
         // The launch-time asset check runs in the background; the worker waits for it (rather than
         // concluding the speech assets are missing) and this restarts the queue and refreshes the UI once done.
         Task { [weak self] in
@@ -92,6 +95,16 @@ public final class TranscriptionQueue {
     /// Pushed by `CaptureEngine` (via `captureSessionEnded`) once a session has fully ended (Stop,
     /// Discard, or a start that never acquired the mic): resumes the queue from its checkpoint.
     public func captureEnded() { core.captureEnded() }
+
+    /// The app is open again: notes paused while it was in the background run again.
+    public func resumeFromBackground() { core.resumeFromBackground() }
+
+    /// The chosen model changed, finished downloading or was removed: waiting notes are looked at again, and a
+    /// note decoding with the previous model restarts with the new one at its next checkpoint.
+    public func modelSelectionChanged() { core.modelSelectionChanged() }
+
+    /// `background` while notes wait for the app to be open again, else nil.
+    public var pausedReason: String? { core.pausedReason }
 }
 
 /// The shared capture engine's note library, seen through the queue's narrow `TranscriptionLibrary`.
@@ -106,25 +119,69 @@ private final class CaptureLibrary: TranscriptionLibrary {
     func putTranscript(_ id: String, object: [String: Any]) throws { try capture.library.putTranscript(id, object: object) }
 }
 
-/// Where Apple's speech assets come from: `makeSession` returns nil (the note waits) until the OS has them
-/// installed for this phone's language. Readiness is re-read from the OS at every pump, since the OS can
-/// drop assets nothing is using.
-private final class AppleSpeechBackend: TranscriptionBackend {
+/// The chosen model (`ModelStore.selectedModelId`), asked again at every pump. Apple Speech: `makeSession` returns
+/// nil (the note waits) until the OS has its assets installed for this phone's language; readiness is re-read from
+/// the OS each time, since the OS can drop assets nothing is using. A downloaded model: nil until it is on the
+/// phone; its files are checked against the manifest before its weights load, and the loaded session is kept
+/// for the next pass until another model is chosen or it is removed. Called on the queue's work queue only.
+private final class LocalModelBackend: TranscriptionBackend {
     private let assets: AppleSpeechAssets
+    private let store: ModelStore
+    private let gate: ForegroundMetalGate
     private let audioURL: (String) -> URL
+    private var loaded: (id: String, session: TranscriptionSession)?
 
-    init(assets: AppleSpeechAssets, audioURL: @escaping (String) -> URL) {
+    init(assets: AppleSpeechAssets, store: ModelStore, gate: ForegroundMetalGate, audioURL: @escaping (String) -> URL) {
         self.assets = assets
+        self.store = store
+        self.gate = gate
         self.audioURL = audioURL
     }
 
-    var isChecking: Bool { !assets.hasChecked }
+    var isChecking: Bool {
+        store.selectedModelId == OnDeviceModelCatalog.appleSpeechId && !assets.hasChecked
+    }
+
+    var generation: Int { store.generation }
 
     func makeSession() throws -> TranscriptionSession? {
-        let target = BlockingResult<AppleSpeechAssets.Target?>()
-        Task.detached(priority: .utility) { [assets] in target.finish(.success(await assets.refresh())) }
-        guard let ready = try target.wait() else { return nil }
-        return AppleSpeechSession(target: ready, audioURL: audioURL)
+        let id = store.selectedModelId
+        if let loaded, loaded.id != id || store.status(loaded.id).state != .ready {
+            release()
+        }
+        if id == OnDeviceModelCatalog.appleSpeechId {
+            let target = BlockingResult<AppleSpeechAssets.Target?>()
+            Task.detached(priority: .utility) { [assets] in target.finish(.success(await assets.refresh())) }
+            guard let ready = try target.wait() else { return nil }
+            return AppleSpeechSession(target: ready, audioURL: audioURL)
+        }
+        guard store.status(id).state == .ready else { return nil }
+        if let loaded, loaded.id == id { return loaded.session }
+        let folder: URL
+        do {
+            folder = try store.verifiedDirectory(id)
+        } catch {
+            NSLog("ExoStt model check failed id=%@ error=%@", id, String(describing: error))
+            store.markBroken(id, error: error)
+            return nil
+        }
+        let session: TranscriptionSession
+        switch id {
+        case OnDeviceModelCatalog.parakeetId:
+            session = try ParakeetCoreMLSession.load(directory: folder, audioURL: audioURL)
+        case OnDeviceModelCatalog.cohereNanoId:
+            session = try CohereMlxSession.load(directory: folder, gate: gate, audioURL: audioURL)
+        default:
+            return nil
+        }
+        loaded = (id, session)
+        return session
+    }
+
+    private func release() {
+        let wasCohere = loaded?.id == OnDeviceModelCatalog.cohereNanoId
+        loaded = nil
+        if wasCohere { CohereMlxSession.releaseMemory() }
     }
 }
 #endif

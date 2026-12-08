@@ -1,5 +1,6 @@
-import { isAppleSpeech, type OnDeviceSttStatus } from "@/lib/voiceNotes/onDeviceStt";
+import { isAppleSpeech, isIosOnDevice, localModelName, selectedLocalModel, type OnDeviceSttStatus } from "@/lib/voiceNotes/onDeviceStt";
 import {
+  iosMegabytes,
   onDeviceDownloadTotalBytes,
   primaryOnDeviceModel,
 } from "@/lib/voiceNotes/onDeviceSttStore";
@@ -32,6 +33,25 @@ function appleSpeechGuide(model: OnDeviceSttStatus, start: StopAction["run"]): {
   }
 }
 
+/** The iPhone's chosen downloadable model (Parakeet, Cohere): downloaded only when the user asks. */
+function iosModelGuide(model: OnDeviceSttStatus, get: (label: string) => StopAction): { reason: string; action?: StopAction } {
+  const chosen = selectedLocalModel(model);
+  if (!chosen) return { reason: FINAL_COPY.modelUnavailable };
+  const name = localModelName(chosen);
+  switch (chosen.state) {
+    case "ready": return { reason: "Ready" };
+    case "failed": return { reason: chosen.error ? `Couldn't download ${name}: ${chosen.error}` : `Couldn't download ${name}`, action: get(FINAL_COPY.modelTryAgain) };
+    case "verifying":
+    case "checking": return { reason: `Checking ${name}…` };
+    case "queued":
+    case "downloading": {
+      const percent = chosen.totalBytes > 0 ? Math.min(100, Math.round((chosen.bytes / chosen.totalBytes) * 100)) : null;
+      return { reason: percent === null ? `Downloading ${name}` : `Downloading ${name} · ${percent}%` };
+    }
+    case "absent": return { reason: `${name} isn't downloaded (${iosMegabytes(chosen.totalBytes)})`, action: get(FINAL_COPY.modelUnavailable) };
+  }
+}
+
 /**
  * What the Local row says while the on-device model is not ready: where the
  * download stands, and the control that moves it on. With no status there is
@@ -47,6 +67,7 @@ export function localModelGuide(
     return { reason: download.error.startsWith("Couldn't download the on-device model") ? download.error : `Couldn't download the on-device model: ${download.error}`, action: get(FINAL_COPY.modelTryAgain) };
   }
   if (isAppleSpeech(model)) return appleSpeechGuide(model, download.start);
+  if (isIosOnDevice(model)) return iosModelGuide(model, get);
   const needed = [primaryOnDeviceModel(model), model.models.find((m) => m.id === "silero-vad")].filter(
     (entry): entry is OnDeviceSttStatus["models"][number] => entry !== null && entry !== undefined,
   );
@@ -92,5 +113,6 @@ export function modelActionLabel(action: StopAction): string {
 export function waitingForModelSentence(model: OnDeviceSttStatus | null, guide: { reason: string; action?: StopAction }): string {
   if (guide.action?.label !== FINAL_COPY.modelUnavailable) return guide.reason;
   const total = model ? onDeviceDownloadTotalBytes(model) : 0;
-  return total > 0 ? `Transcribe on ${deviceName()} — needs a ${mb(total)} MB download` : `Transcribe on ${deviceName()} — needs the on-device model`;
+  const size = model && isIosOnDevice(model) ? iosMegabytes(total) : `${mb(total)} MB`;
+  return total > 0 ? `Transcribe on ${deviceName()} — needs a ${size} download` : `Transcribe on ${deviceName()} — needs the on-device model`;
 }

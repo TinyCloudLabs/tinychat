@@ -94,6 +94,8 @@ export const LOCAL_COPY = {
   speechLocaleUnsupported: "On-device transcription doesn't support this language yet",
   modelFailed: (detail: string | null | undefined) => withDetail("The on-device model couldn't download", detail),
   queued: (position: number | null) => (position === null ? "Queued" : `Queued · ${place(position)}`),
+  /** The iPhone's foreground-only model waits for TinyCloud One to be open again; it continues by itself then. */
+  pausedBackground: "Paused · open TinyCloud One to continue",
   transcribing: (fraction: number | null) => (fraction === null ? "Transcribing…" : `Transcribing · ${percentText(fraction)}`),
   transcribingOnMac: (fraction: number | null) => (fraction === null ? "Transcribing on this Mac…" : `Transcribing on this Mac · ${percentText(fraction)}`),
   adding: "Adding to this note…",
