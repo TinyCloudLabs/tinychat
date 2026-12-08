@@ -2,6 +2,7 @@ import { readableError } from "@/lib/readableError";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   isOnDeviceReady,
+  selectedLocalModelName,
   isOnDeviceStatusLoaded,
   OnDeviceStt,
   type OnDeviceSttStatus,
@@ -177,6 +178,7 @@ export function useTranscriptionChoice({
   const [retry, setRetry] = useState<ModeId | null>(null);
   const consented = retry === "powerful" ? transcription?.powerfulConsented ?? false : transcription?.consented ?? false;
 
+  const phoneLocalName = shell === "phone" && model?.selectedModel !== undefined ? selectedLocalModelName(model) : null;
   const localModelStatus: { reason?: string; action?: StopAction } =
     shell === "phone" && model && !isOnDeviceReady(model)
       ? localModelGuide(model, download)
@@ -331,13 +333,18 @@ export function useTranscriptionChoice({
       : desktop && mode === "local"
         ? localDesktopCaption(whisper.modelLabel)
         : null,
-    /** The Mac's explanations for the modes card, where the shell's state makes the default untrue or incomplete. */
+    /**
+     * The modes card's explanations where the shell's state makes the default untrue or incomplete: the Mac's, and an
+     * iPhone that offers a choice of local model names the one it transcribes with.
+     */
     explanationFor: desktop
       ? {
           ...(desktopSignedOut ? { skip: DESKTOP_SIGNED_OUT_CAPTION } : {}),
           local: localDesktopExplanation(whisperReady ? whisper.modelLabel : null),
         }
-      : undefined,
+      : phoneLocalName !== null
+        ? { local: FINAL_COPY.modes.localPhoneNamedExplanation(phoneLocalName) }
+        : undefined,
     stops,
     modelNote,
     privateDiarization: transcription?.diarization === true,

@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { captureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import { VoiceNotes, type NoteSttState } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { isOnDeviceStatusLoaded, OnDeviceStt, type OnDeviceSttStatus } from "@/lib/voiceNotes/onDeviceStt";
+import { LOCAL_COPY } from "@/lib/voiceNotes/notePipelineCopy";
 import {
   downloadOnDeviceModel,
   onDeviceSttStore,
@@ -26,7 +27,8 @@ import { TranscribeAction } from "./TranscribeAction";
 export type OnDeviceNote =
   | { kind: "none" }
   | { kind: "waiting_for_model" }
-  | { kind: "queued" }
+  /** `paused`: the iPhone's foreground-only model waits for TinyCloud One to be open again. */
+  | { kind: "queued"; paused?: true }
   | { kind: "running"; percent: number | null }
   | { kind: "failed"; reason: string }
   | { kind: "no_speech" }
@@ -158,7 +160,7 @@ export function onDeviceNote(scan: Scan | null, live: Live | null, jobEntry: Que
     case "waiting_for_model":
       return { kind: "waiting_for_model" };
     case "queued":
-      return { kind: "queued" };
+      return job?.pausedReason === "background" ? { kind: "queued", paused: true } : { kind: "queued" };
     case "running":
       return { kind: "running", percent: job?.percent ?? (live?.kind === "running" ? live.percent : null) };
     case "failed":
@@ -269,7 +271,7 @@ export function OnDeviceNoteStatusView(props: {
       case "waiting_for_model":
         return <p role="status" className="text-callout text-muted-foreground">Waiting for the on-device model before retrying…</p>;
       case "queued":
-        return <p role="status" className="text-callout text-muted-foreground">Queued to transcribe on this phone…</p>;
+        return <p role="status" className="text-callout text-muted-foreground">{note.paused ? LOCAL_COPY.pausedBackground : "Queued to transcribe on this phone…"}</p>;
       case "running":
         return <p role="status" className="flex items-center gap-2 text-callout text-muted-foreground"><Loader2Icon className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden /> Transcribing on this phone{note.percent === null ? "…" : `… ${Math.round(note.percent)}%`}</p>;
       case "failed":
@@ -286,6 +288,9 @@ export function OnDeviceNoteStatusView(props: {
     case "waiting_for_model":
       return <WaitingForModel onUsePrivate={props.onUsePrivate} />;
     case "queued":
+      if (note.paused) {
+        return <p role="status" className="text-callout text-muted-foreground" data-testid="voice-note-on-device-paused">{LOCAL_COPY.pausedBackground}</p>;
+      }
       return (
         <p role="status" className="flex items-center gap-2 text-callout text-muted-foreground" data-testid="voice-note-on-device-queued">
           <Loader2Icon className="size-4 shrink-0 motion-safe:animate-spin" aria-hidden /> Queued to transcribe on {deviceName()}…

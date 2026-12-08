@@ -83,7 +83,9 @@ export interface NoteLedger {
 }
 export interface NoteSttState {
   state: "waiting_for_model" | "queued" | "running" | "done" | "failed" | "cancelled";
-  pack: "full" | "small" | null; engine: "parakeet" | "apple-speech" | "cohere" | "whisper" | null;
+  /** Android's RAM-tier pack; an iPhone's downloaded model id (`runPatch` in the native sessions). */
+  pack: "full" | "small" | "parakeet-tdt-0.6b-v3-coreml" | "cohere-transcribe-2.0-nano" | null;
+  engine: "parakeet" | "apple-speech" | "cohere" | "whisper" | null;
   segmentsDone: number; windowsDone: number; error: string | null; rerunRev?: number | null;
   rerunBaseRev?: number | null; rerunBaseHash?: string | null;
   /** Set by the native enqueue (`ResumableWork.requested`, TranscriptionCore.swift:44, ResumableWork.kt:20-21) when the user chose Local for this note. */

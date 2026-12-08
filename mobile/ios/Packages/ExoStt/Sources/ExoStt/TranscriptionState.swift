@@ -32,6 +32,9 @@ final class TranscriptionState {
     private struct PendingNote {
         let id: String
         var state: String
+        /// Why the note waits although it was started: `background` while the app is not open for a model that
+        /// only runs then. In memory only; the sidecar keeps `queued`.
+        var pausedReason: String? = nil
     }
 
     private struct Running {
@@ -122,16 +125,29 @@ final class TranscriptionState {
         return true
     }
 
-    /// Ends an orderly yield to capture: puts the running note back at the head of the queue, unless a
-    /// cancel was accepted meanwhile. In that case the note stays the running note, so nothing else
-    /// can pick it up, until the caller has written its `cancelled` state and calls `finishCurrent()`.
-    func yieldCurrent() -> YieldOutcome {
+    /// Ends an orderly yield (to capture, to the app leaving the foreground, or to a model change): puts the
+    /// running note back at the head of the queue, unless a cancel was accepted meanwhile. In that case the
+    /// note stays the running note, so nothing else can pick it up, until the caller has written its
+    /// `cancelled` state and calls `finishCurrent()`. `pausedReason` is what the requeued note shows.
+    func yieldCurrent(pausedReason: String? = nil) -> YieldOutcome {
         lock.lock(); defer { lock.unlock() }
         guard let running = current else { return .requeued }
         if running.cancelRequested { return .cancelled }
         current = nil
-        pending.insert(PendingNote(id: running.id, state: "queued"), at: 0)
+        pending.insert(PendingNote(id: running.id, state: "queued", pausedReason: pausedReason), at: 0)
         return .requeued
+    }
+
+    /// Marks every pending note as waiting for `reason` (or clears it with nil).
+    func setPausedReason(_ reason: String?) {
+        lock.lock(); defer { lock.unlock() }
+        for index in pending.indices { pending[index].pausedReason = reason }
+    }
+
+    /// `background` while any pending note waits for the app to be open again, else nil.
+    var pausedReason: String? {
+        lock.lock(); defer { lock.unlock() }
+        return pending.lazy.compactMap(\.pausedReason).first
     }
 
     /// Whether `id` is queued and showing `state` (nothing has taken it or cancelled it since).
@@ -205,10 +221,12 @@ final class TranscriptionState {
         lock.lock(); defer { lock.unlock() }
         var entries: [[String: Any]] = []
         if let running = current {
-            entries.append(["id": running.id, "state": "running", "percent": running.percent, "error": NSNull()])
+            entries.append(["id": running.id, "state": "running", "percent": running.percent, "error": NSNull(),
+                            "pausedReason": NSNull()])
         }
         for note in pending {
-            entries.append(["id": note.id, "state": note.state, "percent": NSNull(), "error": NSNull()])
+            entries.append(["id": note.id, "state": note.state, "percent": NSNull(), "error": NSNull(),
+                            "pausedReason": note.pausedReason.map { $0 as Any } ?? NSNull()])
         }
         return entries
     }
