@@ -137,6 +137,8 @@ export const FINAL_COPY = {
     localPhoneCaption: "Nothing leaves it; a little slower.",
     localDesktopCaption: "On this Mac, after you stop.",
     get localPhoneExplanation() { return `${captureDeviceName().replace(/^t/, "T")} transcribes it after you stop. Nothing leaves it.`; },
+    /** The same, naming the iPhone's chosen local model ("Apple Speech", "Parakeet TDT 0.6B v3"). */
+    localPhoneNamedExplanation: (label: string) => `${label} transcribes it on ${captureDeviceName()} after you stop. Nothing leaves it.`,
     localDesktopExplanation: (model: string) =>
       `Whisper ${model} transcribes on this Mac after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.`,
     /** The same, for a model whose label names its engine ("Parakeet TDT 0.6B v3"). */
