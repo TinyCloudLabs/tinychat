@@ -483,7 +483,7 @@ export function SettingsPanel({
         </p>
         <MicrophoneSection microphone={microphone} />
         <StopSection />
-        <AudioCacheSettings />
+        <AudioCacheSettings showHeading />
       </>
     );
   if (!extrasAvailable)
@@ -522,7 +522,7 @@ export function SettingsPanel({
       )}
       <MicrophoneSection microphone={microphone} />
       <StopSection />
-      <AudioCacheSettings />
+      <AudioCacheSettings showHeading />
       {load.status === "ready" && (
         <section aria-labelledby="cs-meet-h">
           <h3 id="cs-meet-h" className="cs-h">

@@ -669,6 +669,7 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
                   await page.getByRole("button", { name: "Chats", exact: true }).click();
                   await page.getByRole("dialog", { name: "Chats", exact: true }).getByRole("link", { name: "Settings", exact: true }).click();
                 }
+                await page.getByRole("link", { name: /Agent Access & Setup/ }).click();
                 const connect = page.locator("#agent-access").getByRole("button", { name: "Connect agent", exact: true });
                 await connect.waitFor();
                 await connect.focus();
@@ -687,6 +688,7 @@ describe.serial(`exo-ui screens (${engineName}, motion ${motion})`, () => {
                 if (viewport.id === "desktop") {
                   await page.getByRole("link", { name: "Chat", exact: true }).click();
                 } else {
+                  await page.getByRole("button", { name: "Back", exact: true }).click();
                   await page.getByRole("button", { name: "Back", exact: true }).click();
                 }
                 await page.locator('[data-surface="chat"]').getByRole("textbox").waitFor();

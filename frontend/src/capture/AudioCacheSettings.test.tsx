@@ -50,6 +50,7 @@ test("Settings reports retained local recording bytes separately from playback c
     for (let attempt = 0; attempt < 10 && !host.querySelector("[data-testid=cached-audio-pinned]"); attempt++)
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
+    expect(host.querySelector("h3")).toBeNull();
     expect(host.textContent).toContain("32 B in saved recordings; kept when playback cache is cleared.");
     expect(host.textContent).toContain("32 B stored; 500 MB soft playback-cache limit");
   } finally {
@@ -61,6 +62,37 @@ test("Settings reports retained local recording bytes separately from playback c
     globalThis.indexedDB = originalIndexedDb;
     if (originalStorage === undefined) Reflect.deleteProperty(globalThis, "localStorage");
     else Object.defineProperty(globalThis, "localStorage", { configurable: true, value: originalStorage });
+    restoreDom();
+  }
+});
+
+test("on web without an installed capture engine, AudioCacheSettings renders without a duplicate heading or VoiceNotes error", async () => {
+  globalThis.indexedDB = new IDBFactory() as unknown as IDBFactory;
+  const restoreDom = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    __setVoiceNotesForTests({
+      ...VoiceNotes,
+      listPending: async () => { throw new Error('"VoiceNotes" plugin is not implemented on web'); },
+    } as never, { available: false });
+    __resetCaptureEngineForTests();
+    setAudioCacheAccount(null);
+
+    await act(async () => { root.render(<AudioCacheSettings />); });
+    for (let attempt = 0; attempt < 10 && !host.textContent?.includes("0 B stored"); attempt++)
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    expect(host.querySelector("h3")).toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("0 B stored; 500 MB soft playback-cache limit");
+  } finally {
+    await act(async () => root.unmount());
+    setAudioCacheAccount(null);
+    __setVoiceNotesForTests(originalVoiceNotes, { available: null });
+    __resetCaptureEngineForTests();
+    globalThis.indexedDB = originalIndexedDb;
     restoreDom();
   }
 });

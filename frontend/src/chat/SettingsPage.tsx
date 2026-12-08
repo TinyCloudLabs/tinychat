@@ -1,22 +1,33 @@
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { AgentSetupCard } from "./AgentSetupCard";
-import { useAgentAccess } from "./useAgentEnablement";
+import { agentAccessStatusLabel, useAgentAccess } from "./useAgentEnablement";
 import { AgentAccessControls } from "./AgentEnablementBanner";
 import {
+  AudioLinesIcon,
   BookOpenIcon,
   BrainIcon,
   ChevronRightIcon,
   CreditCardIcon,
   DatabaseIcon,
+  DownloadIcon,
+  HardDriveIcon,
+  HelpCircleIcon,
   LayoutGridIcon,
+  LockIcon,
   LogOutIcon,
   MicIcon,
   RefreshCwIcon,
+  ServerIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  SpellCheckIcon,
   SunIcon,
   UserIcon,
+  WrenchIcon,
+  type LucideIcon,
 } from "lucide-react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { StorageFullMessage } from "./StorageFullDialog";
 import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage";
 import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
@@ -56,7 +67,7 @@ import { appPlatform } from "../lib/platform";
 import { useSizeClass } from "../lib/sizeClass";
 import { PageHeader } from "../shell/PageHeader";
 import { ONE_NAV_ENABLED } from "../shell/navPins";
-import { PATHS } from "../shell/routes";
+import { PATHS, settingsSectionPath } from "../shell/routes";
 import { FirstScreenControl } from "../home/FirstScreenControl";
 import { ChatViewSetting } from "../bots/ChatViewControl";
 import { TinyCloudSettings } from "./TinyCloudSettings";
@@ -67,9 +78,84 @@ import { LegacyDataLinks } from "./LegacyDataLinks";
 import { CardMdSettings } from "@/feed/CardMdSettings";
 import { adaptiveFeedEnabled, FeedPolicySettings } from "@/feed/adaptive";
 import { ReportBugSettings } from "./ReportBugSettings";
+import { useAppLock } from "@/lib/appLock";
+import { readDefaultUploadEngine } from "@/lib/audioUpload";
+import { TRANSCRIBER_NAME } from "@/capture/recorder/final/finalCopy";
+import { useWordFixes } from "@/lib/wordFixes/wordFixesStore";
+import { readMemoryCache } from "@/lib/threadStore";
 
 /** An InfoTip beside a card title: a 44 px target on touch that doesn't push the title row taller. */
 const TITLE_TIP = "-my-3 -ml-2 fine:-my-1 fine:-ml-1";
+
+export type SettingsSection =
+  | "app-lock"
+  | "plan"
+  | "recording"
+  | "summaries"
+  | "word-fixes"
+  | "agents"
+  | "memory"
+  | "feed"
+  | "privacy"
+  | "account"
+  | "advanced";
+
+const VALID_SECTIONS: ReadonlySet<string> = new Set<SettingsSection>([
+  "app-lock",
+  "plan",
+  "recording",
+  "summaries",
+  "word-fixes",
+  "agents",
+  "memory",
+  "feed",
+  "privacy",
+  "account",
+  "advanced",
+]);
+
+const HASH_SECTION: Readonly<Record<string, SettingsSection>> = {
+  "#agent-access": "agents",
+  "#registry": "privacy",
+  "#audio-storage": "privacy",
+  "#import-data": "privacy",
+};
+
+const SUBSCREEN_TITLE: Readonly<Record<SettingsSection, string>> = {
+  "app-lock": "App lock",
+  plan: "Plan & Credits",
+  recording: "Transcription & Audio",
+  summaries: "Summaries & Speaker Names",
+  "word-fixes": "Word Fixes",
+  agents: "Agent Access & Setup",
+  memory: "Assistant Memory",
+  feed: "Feed Preferences",
+  privacy: "Privacy & Data",
+  account: "Account & Deletion",
+  advanced: "Advanced & Developer",
+};
+
+const COLUMN_CLASS = "mx-auto w-full max-w-2xl px-4 sm:px-6";
+const CONTENT_CLASS =
+  "mx-auto w-full max-w-2xl px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1.5rem)] sm:px-6";
+
+/** Resolves the active Settings sub-screen from the pathname and deep-link hash; null means the Settings root. */
+export function resolveSettingsSection(pathname: string, hash: string): SettingsSection | null {
+  const path = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+  if (path.startsWith(`${PATHS.settings}/`)) {
+    const raw = path.slice(PATHS.settings.length + 1).split("/")[0] ?? "";
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      decoded = raw;
+    }
+    if (VALID_SECTIONS.has(decoded)) return decoded as SettingsSection;
+  }
+  const fromHash = HASH_SECTION[hash];
+  if (fromHash) return fromHash;
+  return null;
+}
 
 interface SettingsPageProps {
   address: string | null;
@@ -121,9 +207,23 @@ export function SettingsPage({
   openkey,
   openkeyHost,
 }: SettingsPageProps) {
-  const { hash } = useLocation();
+  const { pathname, hash, state: locationState } = useLocation();
+  const navigate = useNavigate();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const previousSectionRef = useRef<SettingsSection | null | undefined>(undefined);
+  const activeSection = resolveSettingsSection(pathname, hash);
+  const fromSettingsRoot =
+    typeof locationState === "object" &&
+    locationState !== null &&
+    (locationState as { fromSettingsRoot?: boolean }).fromSettingsRoot === true;
+  const backToSettingsRoot = () => {
+    if (fromSettingsRoot) navigate(-1);
+    else navigate(PATHS.settings, { replace: true });
+  };
+
   const agentAccess = useAgentAccess();
-  const conversationCanvas = useConversationCanvasFeature(tcw, billingStatus);
+  const appLockState = useAppLock();
+  const wordFixes = useWordFixes();
   const compact = useSizeClass().size === "compact";
   const usage = billingStatus?.usage;
   const hasLimit = !!usage && usage.limit > 0;
@@ -136,84 +236,351 @@ export function SettingsPage({
   // The iOS and Android apps show usage only: no Manage storage, Upgrade or Manage plan (App Store 3.1.1, Play Payments).
   const billingLinks = billingLinksAllowed(useContext(PlatformContext));
   const resetsLabel = usage?.resetsAt ? formatResetsAt(usage.resetsAt) : null;
+  const showVoiceNotes = nativeVoiceNotesAvailable() || appPlatform() === "web" || appPlatform() === "tauri";
+
+  // Deep-link hash redirect: `/chat/settings#agent-access` -> `/chat/settings/agents#agent-access`,
+  // `/chat/settings#registry` -> `/chat/settings/privacy#registry`. Rendering already picks the
+  // right sub-screen synchronously; replacing the URL keeps Back/Android hardware back consistent.
   useEffect(() => {
-    if (hash !== "#agent-access" && hash !== "#registry") return;
-    const card = document.getElementById(hash.slice(1));
-    const heading = card?.querySelector("h2");
-    if (!card || !heading) return;
-    card.scrollIntoView({ block: "start" });
-    heading.focus({ preventScroll: true });
-  }, [hash]);
+    const trimmed = pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+    const hashTarget = HASH_SECTION[hash];
+    if (trimmed === PATHS.settings && hashTarget) {
+      navigate(`${settingsSectionPath(hashTarget)}${hash}`, { replace: true });
+    }
+  }, [pathname, hash, navigate]);
+
+  // Focus & scroll management: deep-link hashes scroll to and focus their section heading;
+  // regular sub-screen transitions reset scroll to top and focus the page title.
+  useEffect(() => {
+    const previous = previousSectionRef.current;
+    previousSectionRef.current = activeSection;
+
+    if (hash && HASH_SECTION[hash]) {
+      const card = document.getElementById(hash.slice(1));
+      const heading = card?.querySelector("h2");
+      if (card && heading) {
+        const scroller = scrollRef.current;
+        const header = scroller?.querySelector<HTMLElement>(":scope > header");
+        const cardRect = card.getBoundingClientRect();
+        const headingRect = heading.getBoundingClientRect();
+        const headerBottom = header?.getBoundingClientRect().bottom ?? 0;
+        const clearOfHeader = headingRect.top >= headerBottom + 8;
+        const inViewport = cardRect.top >= headerBottom && cardRect.bottom <= window.innerHeight;
+        if (!clearOfHeader || !inViewport) {
+          if (scroller && header) {
+            const nextTop = Math.max(0, scroller.scrollTop + (cardRect.top - headerBottom - 16));
+            scroller.scrollTo({ top: nextTop });
+          } else {
+            card.scrollIntoView({ block: "start" });
+          }
+        }
+        heading.focus({ preventScroll: true });
+        return;
+      }
+    }
+
+    if (previous !== undefined && previous !== activeSection) {
+      scrollRef.current?.scrollTo({ top: 0 });
+      const titleHeading = scrollRef.current?.querySelector<HTMLElement>("h1");
+      titleHeading?.focus({ preventScroll: true });
+    }
+  }, [activeSection, hash]);
+
+  const statusTone =
+    state === "ready"
+      ? "bg-green-500"
+      : state === "recoverableError"
+        ? "bg-destructive"
+        : "bg-muted-foreground";
+
+  const agentConnected = agentAccess.capability === "enabled";
+  const agentDotTone = agentConnected
+    ? "bg-green-500"
+    : agentAccess.capability === "unavailable" && agentAccess.probeFailed
+      ? "bg-destructive"
+      : "bg-muted-foreground";
+  const agentStatusText = agentAccessStatusLabel(agentAccess);
+
+  const defaultUploadEngine = readDefaultUploadEngine();
+  const transcriptionSummary = TRANSCRIBER_NAME[defaultUploadEngine];
+  const wordFixesSummary =
+    wordFixes.length === 0 ? "None" : wordFixes.length === 1 ? "1 rule" : `${wordFixes.length} rules`;
+  const cachedMemory = memoryRef.current ?? readMemoryCache(tcw);
+  const memorySummary =
+    cachedMemory && cachedMemory.trim().length > 0
+      ? `${cachedMemory.length.toLocaleString()} chars`
+      : "Empty";
+  const appLockEnabled = appLockState.device?.deviceSecure === true && appLockState.prefs.enabled === true;
+
+  if (activeSection !== null) {
+    return (
+      <div ref={scrollRef} className="relative h-full overflow-y-auto" data-scroll-root data-bottom-chrome="self">
+        <PageHeader
+          title={SUBSCREEN_TITLE[activeSection]}
+          back={backToSettingsRoot}
+          className={COLUMN_CLASS}
+        />
+        <div className={CONTENT_CLASS}>
+          <div className="flex flex-col gap-4">
+            {activeSection === "app-lock" && <AppLockSettings />}
+
+            {activeSection === "plan" && (
+              <SectionCard icon={CreditCardIcon} title="Plan & Usage">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                  <span className="text-xs text-muted-foreground">Current plan</span>
+                  <span className="text-sm font-medium">{billingTierName ?? "—"}</span>
+                </div>
+                {hasLimit && (
+                  <div className="mt-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs">
+                      <span className="text-muted-foreground">Usage</span>
+                      <span className="tabular-nums">
+                        {usage.used.toLocaleString()} / {formatCredits(usage.limit)}
+                      </span>
+                    </div>
+                    <span
+                      className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                      aria-hidden
+                    >
+                      <span
+                        className={`block h-full rounded-full ${near ? "bg-destructive" : "bg-primary"}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </span>
+                    {resetsLabel && (
+                      <p className="mt-1.5 text-xs text-muted-foreground">Resets {resetsLabel}</p>
+                    )}
+                  </div>
+                )}
+                {!billingLinks && (
+                  <p className="mt-3 text-xs text-muted-foreground">{NATIVE_PLAN_NOTE}</p>
+                )}
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {billingLinks && (
+                    <Button
+                      variant="default"
+                      size="sm"
+                      onClick={onManagePlan}
+                      aria-haspopup="dialog"
+                    >
+                      Manage plan
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onOpenRates}
+                    aria-haspopup="dialog"
+                  >
+                    How credits work
+                  </Button>
+                </div>
+              </SectionCard>
+            )}
+
+            {activeSection === "recording" && (
+              <>
+                <TranscriptionSettings tcw={tcw} />
+                {showVoiceNotes && (
+                  <SectionCard icon={MicIcon} title="Voice notes">
+                    <VoiceNotesTranscriberSettings />
+                  </SectionCard>
+                )}
+              </>
+            )}
+
+            {activeSection === "summaries" && (
+              <>
+                <SectionCard icon={BookOpenIcon} title="Meeting summaries">
+                  <AutomaticSummariesSettings tcw={tcw} />
+                </SectionCard>
+                {showVoiceNotes && speakerNameSuggestionsEnabled() && (
+                  <SectionCard icon={MicIcon} title="Speaker names">
+                    <SuggestSpeakerNamesSettings tcw={tcw} />
+                  </SectionCard>
+                )}
+              </>
+            )}
+
+            {activeSection === "word-fixes" && <WordFixesSettings tcw={tcw} />}
+
+            {activeSection === "agents" && (
+              <>
+                <SectionCard
+                  id="agent-access"
+                  icon={ShieldCheckIcon}
+                  title="Agent access"
+                  aside={
+                    <InfoTip label="About agent access" className={TITLE_TIP}>
+                      Lets the agent read your meeting transcripts and remember things between chats. Public web search works without it.
+                    </InfoTip>
+                  }
+                >
+                  <AgentAccessControls {...agentAccess} />
+                </SectionCard>
+                <AgentSetupCard />
+              </>
+            )}
+
+            {activeSection === "memory" && (
+              <SectionCard icon={BrainIcon} title="Memory">
+                <MemoryPanel
+                  variant="inline"
+                  tcw={tcw}
+                  memoryRef={memoryRef}
+                  onMemoryUpdated={onMemoryUpdated}
+                />
+              </SectionCard>
+            )}
+
+            {activeSection === "feed" && adaptiveFeedEnabled() && <FeedPolicySettings tcw={tcw} />}
+
+            {activeSection === "privacy" && (
+              <>
+                <SectionCard id="audio-storage" icon={HardDriveIcon} title="Audio storage">
+                  <AudioCacheSettings />
+                </SectionCard>
+                <RegistrySection did={did} openkey={openkey} openkeyHost={openkeyHost} />
+                <SectionCard id="import-data" icon={DatabaseIcon} title="Data">
+                  <p className="text-xs text-muted-foreground">
+                    Bring your Claude conversation history into this space.
+                  </p>
+                  <div className="mt-3">
+                    <ImportDialog tcw={tcw} onImported={onImported} />
+                  </div>
+                  <LegacyDataLinks />
+                </SectionCard>
+              </>
+            )}
+
+            {activeSection === "account" && (
+              <SectionCard icon={UserIcon} title="Account">
+                <div className="flex items-center gap-2 text-xs">
+                  <span
+                    role="img"
+                    aria-label={stateLabel(state)}
+                    className={`size-1.5 rounded-full ${statusTone}`}
+                  />
+                  <span className="text-muted-foreground">{stateLabel(state)}</span>
+                </div>
+                <details className="group mt-3">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                    <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+                    Account identifiers
+                  </summary>
+                  <div className="flex flex-col gap-2 pb-2 pl-6 text-xs">
+                    <AccountRow label="Address" value={address ?? "none"} />
+                    <AccountRow label="DID" value={did ?? "none"} />
+                    <AccountRow label="Space" value={spaceId ?? "none"} />
+                  </div>
+                </details>
+                {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+                <div className="mt-4">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onSignOut}
+                    disabled={signingOut}
+                    aria-label="Sign out"
+                    className="gap-1.5"
+                  >
+                    <LogOutIcon className="size-4" />
+                    <span>{signingOut ? "Signing out…" : "Sign out"}</span>
+                  </Button>
+                </div>
+                {/* App Store 5.1.1(v): the account lives on OpenKey, so deletion opens OpenKey's own
+                    deletion page, which asks for a fresh passkey or email code. Desktop has no
+                    fixed-URL opener for it yet, so the row is phone and web only. */}
+                {appPlatform() !== "tauri" && (
+                  <div className="mt-4 border-t border-border pt-4">
+                    <div className="mb-4">
+                      <DeleteRecordingsStep backendUrl={backendUrl} sessionStore={sessionStore} />
+                    </div>
+                    {accountEraseEnabled ? (
+                      <EraseAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
+                    ) : (
+                      <>
+                        <DeleteOpenKeyAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+                <div className="mt-4 border-t border-border pt-3 fine:pt-4">
+                  <PrivacyPolicyLink />
+                  <ReportBugSettings />
+                </div>
+              </SectionCard>
+            )}
+
+            {activeSection === "advanced" && (
+              <AdvancedSettingsContent
+                did={did}
+                tcw={tcw}
+                billingStatus={billingStatus}
+                backendUrl={backendUrl}
+                sessionStore={sessionStore}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     // `relative`: the containing block for sr-only/absolute descendants, so they
     // scroll and clip with this pane instead of stretching the document (see
     // ConnectorsPage).
-    <div className="relative h-full overflow-y-auto" data-scroll-root>
+    <div ref={scrollRef} className="relative h-full overflow-y-auto" data-scroll-root data-bottom-chrome="self">
       {/* Pushed over the app on a phone (Back, no tab bar); a pane beside the
           navigation on wider screens, so no Back there. One Apps: You's tab on
           a phone (the pill shows), so no Back either. */}
-      <PageHeader title="Settings" back={compact && !ONE_NAV_ENABLED ? onBack : undefined} className="mx-auto w-full max-w-2xl px-4 sm:px-6" />
-      <div className="mx-auto w-full max-w-2xl px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 sm:px-6">
+      <PageHeader title="Settings" back={compact && !ONE_NAV_ENABLED ? onBack : undefined} className={COLUMN_CLASS} />
+      <div className={CONTENT_CLASS}>
         {storageFull && (
-          <div role="region" aria-label="Storage full" className="mb-4 rounded-xl border border-border bg-muted p-4 text-sm">
+          <div role="region" aria-label="Storage full" className="mb-5 rounded-xl border border-border bg-muted p-4 text-sm">
             <p>
               <strong>Storage full</strong> <StorageFullMessage detail />
             </p>
             {billingLinks ? (
-              <>
-                <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => void openManageStorage()}>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => void openManageStorage()}>
                   Manage storage
                 </Button>
                 {canUpgrade && (
-                  <Button type="button" variant="outline" size="sm" className="ml-2 mt-3" onClick={() => void openManageStorage()}>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void openManageStorage()}>
                     Upgrade
                   </Button>
                 )}
-              </>
+              </div>
             ) : (
               <p className="mt-3 text-muted-foreground">{NATIVE_PLAN_NOTE}</p>
             )}
           </div>
         )}
-        <div className="flex flex-col gap-4">
-          <SectionCard icon={SunIcon} title="Appearance">
-            <AppearanceControl />
-          </SectionCard>
-          <AppLockSettings />
-          <SectionCard icon={LayoutGridIcon} title="Start screen">
-            <FirstScreenControl tcw={tcw} did={did} />
-          </SectionCard>
-          <ChatViewSetting account={did} />
-          <SectionCard icon={UserIcon} title="Account">
-            <div className="flex items-center gap-2 text-xs">
-              <span
-                role="img"
-                aria-label={stateLabel(state)}
-                className={`size-1.5 rounded-full ${
-                  state === "ready"
-                    ? "bg-green-500"
-                    : state === "recoverableError"
-                      ? "bg-destructive"
-                      : "bg-muted-foreground"
-                }`}
-              />
-              <span className="text-muted-foreground">{stateLabel(state)}</span>
-            </div>
-            <details className="group mt-3">
-              <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground group-open:rotate-90" />
-                Account identifiers
-              </summary>
-              <div className="flex flex-col gap-2 pb-2 pl-6 text-xs">
-                <AccountRow label="Address" value={address ?? "none"} />
-                <AccountRow label="DID" value={did ?? "none"} />
-                <AccountRow label="Space" value={spaceId ?? "none"} />
+
+        <div className="flex flex-col gap-6">
+          {/* Compact Account & Plan header card */}
+          <section
+            aria-label="Account and plan"
+            data-testid="settings-account-card"
+            className="rounded-xl border border-border bg-card p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span
+                  role="img"
+                  aria-label={stateLabel(state)}
+                  className={`size-2 shrink-0 rounded-full ${statusTone}`}
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold tracking-tight text-foreground">Account</p>
+                  <p className="text-xs text-muted-foreground">{stateLabel(state)}</p>
+                </div>
               </div>
-            </details>
-            {error && (
-              <p className="mt-2 text-xs text-destructive">{error}</p>
-            )}
-            <div className="mt-4">
               <Button
                 variant="outline"
                 size="sm"
@@ -226,176 +593,285 @@ export function SettingsPage({
                 <span>{signingOut ? "Signing out…" : "Sign out"}</span>
               </Button>
             </div>
-            {/* App Store 5.1.1(v): the account lives on OpenKey, so deletion opens OpenKey's own
-                deletion page, which asks for a fresh passkey or email code. Desktop has no
-                fixed-URL opener for it yet, so the row is phone and web only. */}
-            {appPlatform() !== "tauri" && (
-              <div className="mt-4 border-t border-border pt-4">
-                <div className="mb-4">
-                  <DeleteRecordingsStep backendUrl={backendUrl} sessionStore={sessionStore} />
+            {error && <p className="mt-2.5 text-xs text-destructive">{error}</p>}
+            {paywallEnabled && (
+              <div className="mt-3 border-t border-border pt-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                  <span className="text-xs text-muted-foreground">Current plan</span>
+                  <span className="text-sm font-medium">{billingTierName ?? "—"}</span>
                 </div>
-                {accountEraseEnabled ? (
-                  <EraseAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
-                ) : (
-                  <>
-                    <DeleteOpenKeyAccountButton backendUrl={backendUrl} sessionStore={sessionStore} tcw={tcw} />
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      Permanently deletes your OpenKey account and destroys its keys. You'll confirm on openkey.so.
-                    </p>
-                  </>
+                {hasLimit && (
+                  <div className="mt-2.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs">
+                      <span className="text-muted-foreground">Usage</span>
+                      <span className="tabular-nums">
+                        {usage.used.toLocaleString()} / {formatCredits(usage.limit)}
+                      </span>
+                    </div>
+                    <span
+                      className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                      aria-hidden
+                    >
+                      <span
+                        className={`block h-full rounded-full ${near ? "bg-destructive" : "bg-primary"}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </span>
+                    {resetsLabel && (
+                      <p className="mt-1.5 text-xs text-muted-foreground">Resets {resetsLabel}</p>
+                    )}
+                  </div>
+                )}
+                {!billingLinks && (
+                  <p className="mt-2.5 text-xs text-muted-foreground">{NATIVE_PLAN_NOTE}</p>
                 )}
               </div>
             )}
-            <div className="mt-4 border-t border-border pt-3 fine:pt-4">
-              <PrivacyPolicyLink />
-              <ReportBugSettings />
+          </section>
+
+          {/* Group 1 — Preferences */}
+          <SettingsGroup title="Preferences" testId="settings-group-preferences">
+            <div className="px-4 py-3.5" data-testid="settings-appearance">
+              <div className="mb-2.5 flex items-center gap-2.5">
+                <SunIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                <span className="text-sm font-medium text-foreground">Appearance</span>
+              </div>
+              <AppearanceControl />
             </div>
-          </SectionCard>
-          <RegistrySection did={did} openkey={openkey} openkeyHost={openkeyHost} />
-          <SectionCard
-            id="agent-access"
-            icon={ShieldCheckIcon}
-            title="Agent access"
-            aside={
-              <InfoTip label="About agent access" className={TITLE_TIP}>
-                Lets the agent read your meeting transcripts and remember things between chats. Public web search works without it.
-              </InfoTip>
-            }
-          >
-            <AgentAccessControls {...agentAccess} />
-          </SectionCard>
-          <CardMdSettings tcw={tcw} />
-          {adaptiveFeedEnabled() && <FeedPolicySettings tcw={tcw} />}
-          <AgentSetupCard />
-          <SectionCard icon={BrainIcon} title="Memory">
-            <MemoryPanel
-              variant="inline"
-              tcw={tcw}
-              memoryRef={memoryRef}
-              onMemoryUpdated={onMemoryUpdated}
+            {appLockState.supported && (
+              <SettingsLinkRow
+                to={settingsSectionPath("app-lock")}
+                icon={LockIcon}
+                label="App Lock"
+                summary={appLockEnabled ? "On" : "Off"}
+              />
+            )}
+            {paywallEnabled && billingLinks && (
+              <SettingsButtonRow
+                icon={CreditCardIcon}
+                label="Manage plan"
+                onClick={onManagePlan}
+                ariaHasPopup="dialog"
+              />
+            )}
+            {paywallEnabled && (
+              <SettingsButtonRow
+                icon={HelpCircleIcon}
+                label="How credits work"
+                onClick={onOpenRates}
+                ariaHasPopup="dialog"
+              />
+            )}
+          </SettingsGroup>
+
+          {/* Group 2 — Recording & Meetings */}
+          <SettingsGroup title="Recording & Meetings" testId="settings-group-recording">
+            <SettingsLinkRow
+              to={settingsSectionPath("recording")}
+              icon={AudioLinesIcon}
+              label="Transcription & Audio"
+              summary={transcriptionSummary}
             />
-          </SectionCard>
-          <TranscriptionSettings tcw={tcw} />
-          <WordFixesSettings tcw={tcw} />
-          <SectionCard icon={BookOpenIcon} title="Meeting summaries">
-            <AutomaticSummariesSettings tcw={tcw} />
-          </SectionCard>
-          {(nativeVoiceNotesAvailable() || appPlatform() === "web" || appPlatform() === "tauri") && (
-            <SectionCard icon={MicIcon} title="Voice notes">
-              <VoiceNotesTranscriberSettings />
-              {speakerNameSuggestionsEnabled() && <SuggestSpeakerNamesSettings tcw={tcw} />}
-            </SectionCard>
-          )}
-          <SectionCard icon={ShieldCheckIcon} title="Infrastructure">
-            <BackendAttestationPanel
-              backendUrl={backendUrl}
-              sessionStore={sessionStore}
+            <SettingsLinkRow
+              to={settingsSectionPath("summaries")}
+              icon={SparklesIcon}
+              label="Summaries & Speaker Names"
             />
-          </SectionCard>
-          <DebugLogRow />
-          <SectionCard icon={DatabaseIcon} title="Audio storage">
-            <AudioCacheSettings />
-          </SectionCard>
-          <ReplicationSettings tcw={tcw} />
-          <SectionCard icon={DatabaseIcon} title="Data">
-            <p className="text-xs text-muted-foreground">
-              Bring your Claude conversation history into this space.
-            </p>
-            <div className="mt-3">
-              <ImportDialog tcw={tcw} onImported={onImported} />
-            </div>
-            <LegacyDataLinks />
-          </SectionCard>
-          {paywallEnabled && (
-            <SectionCard icon={CreditCardIcon} title="Plan & Usage">
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="text-xs text-muted-foreground">Current plan</span>
-                <span className="text-sm font-medium">
-                  {billingTierName ?? "—"}
+            <SettingsLinkRow
+              to={settingsSectionPath("word-fixes")}
+              icon={SpellCheckIcon}
+              label="Word Fixes"
+              summary={wordFixesSummary}
+            />
+          </SettingsGroup>
+
+          {/* Group 3 — Agents & Feed */}
+          <SettingsGroup title="Agents & Feed" testId="settings-group-agents">
+            <SettingsLinkRow
+              to={settingsSectionPath("agents")}
+              icon={ShieldCheckIcon}
+              label="Agent Access & Setup"
+              summary={
+                <span className="inline-flex items-center gap-1.5">
+                  <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${agentDotTone}`} />
+                  <span>{agentStatusText}</span>
                 </span>
-              </div>
-              {hasLimit && (
-                <div className="mt-3">
-                  <div className="flex items-baseline justify-between gap-3 text-xs">
-                    <span className="text-muted-foreground">Usage</span>
-                    <span className="tabular-nums">
-                      {usage.used.toLocaleString()} / {formatCredits(usage.limit)}
-                    </span>
-                  </div>
-                  <span
-                    className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-muted"
-                    aria-hidden
-                  >
-                    <span
-                      className={`block h-full rounded-full ${near ? "bg-destructive" : "bg-primary"}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </span>
-                  {resetsLabel && (
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      Resets {resetsLabel}
-                    </p>
-                  )}
-                </div>
-              )}
-              {!billingLinks && (
-                <p className="mt-3 text-xs text-muted-foreground">{NATIVE_PLAN_NOTE}</p>
-              )}
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                {billingLinks && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={onManagePlan}
-                    aria-haspopup="dialog"
-                  >
-                    Manage plan
-                  </Button>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={onOpenRates}
-                  aria-haspopup="dialog"
-                >
-                  How credits work
-                </Button>
-              </div>
-            </SectionCard>
-          )}
-          <TinyCloudSettings tcw={tcw} />
-          {conversationCanvas.eligible && (
-            <SectionCard icon={DatabaseIcon} title="Experimental Features">
-                <div data-testid="canvas-setting-row" className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 items-center">
-                  <p className="text-sm font-medium">Conversation Canvas</p>
-                  <InfoTip label="About Conversation Canvas" className="-my-3 fine:-my-1">
-                    Explore branches and pin immutable Markdown context in a visual chat.
-                  </InfoTip>
-                </div>
-                {/* A 44 px target on touch around the 44x24 track. */}
-                <button type="button" role="switch" aria-checked={conversationCanvas.enabled} aria-label="Enable Conversation Canvas" disabled={conversationCanvas.loading} onClick={() => void conversationCanvas.setEnabled(!conversationCanvas.enabled)} className="-my-2.5 flex h-11 w-12 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:my-0 fine:h-6 fine:w-11">
-                  <span aria-hidden className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${conversationCanvas.enabled ? "bg-primary" : "bg-muted"}`}>
-                    <span className={`absolute top-1 size-4 rounded-full bg-background transition-transform ${conversationCanvas.enabled ? "left-6" : "left-1"}`} />
-                  </span>
-                </button>
-                </div>
-                {conversationCanvas.error && <p role="alert" className="mt-2 text-xs text-destructive">{conversationCanvas.error}</p>}
-            </SectionCard>
-          )}
-          <Link
-            to={PATHS.about}
-            className="tap-transparent flex min-h-14 items-center gap-2 rounded-lg border border-border bg-card px-4 text-sm font-semibold tracking-tight transition-colors hover:bg-surface-2 active:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-12"
-          >
-            <BookOpenIcon aria-hidden className="size-4 text-muted-foreground" />
-            <span className="flex-1">How it works</span>
-            <ChevronRightIcon aria-hidden className="size-4 text-muted-foreground" />
-          </Link>
-          {/* The build line at the bottom of Settings (TC-840); seven taps reveal playback diagnostics (TC-2857). */}
-          <SettingsBuildFooter />
+              }
+            />
+            <SettingsLinkRow
+              to={settingsSectionPath("memory")}
+              icon={BrainIcon}
+              label="Assistant Memory"
+              summary={memorySummary}
+            />
+            {adaptiveFeedEnabled() && (
+              <SettingsLinkRow
+                to={settingsSectionPath("feed")}
+                icon={SlidersHorizontalIcon}
+                label="Feed Preferences"
+              />
+            )}
+          </SettingsGroup>
+
+          {/* Group 4 — Privacy & Data */}
+          <SettingsGroup title="Privacy & Data" testId="settings-group-privacy">
+            <SettingsLinkRow
+              to={`${settingsSectionPath("privacy")}#audio-storage`}
+              icon={HardDriveIcon}
+              label="Storage & Audio Cache"
+            />
+            <SettingsLinkRow
+              to={`${settingsSectionPath("privacy")}#registry`}
+              icon={ServerIcon}
+              label="Where Your Data Lives"
+            />
+            <SettingsLinkRow
+              to={`${settingsSectionPath("privacy")}#import-data`}
+              icon={DownloadIcon}
+              label="Import History & Legacy Data"
+            />
+            <SettingsLinkRow
+              to={settingsSectionPath("account")}
+              icon={UserIcon}
+              label="Account, Privacy & Deletion"
+            />
+            <SettingsLinkRow
+              to={PATHS.about}
+              icon={BookOpenIcon}
+              label="How TinyCloud One Works"
+            />
+          </SettingsGroup>
+
+          {/* Collapsed row — Advanced & Developer */}
+          <div className="divide-y divide-border rounded-xl border border-border bg-card" data-testid="settings-advanced-link">
+            <SettingsLinkRow
+              to={settingsSectionPath("advanced")}
+              icon={WrenchIcon}
+              label="Advanced & Developer"
+            />
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+function SettingsGroup(props: { title: string; testId?: string; children: ReactNode }) {
+  const headingId = props.testId ? `${props.testId}-heading` : undefined;
+  return (
+    <section aria-labelledby={headingId} data-testid={props.testId}>
+      <h2
+        id={headingId}
+        className="px-1 pb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+      >
+        {props.title}
+      </h2>
+      <div className="divide-y divide-border rounded-xl border border-border bg-card">
+        {props.children}
+      </div>
+    </section>
+  );
+}
+
+const ROW_BASE =
+  "tap-transparent flex min-h-11 w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-2/70 active:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring first:rounded-t-xl last:rounded-b-xl motion-reduce:transition-none fine:min-h-10";
+
+function SettingsRowInner(props: { icon: LucideIcon; label: string; summary?: ReactNode }) {
+  const Icon = props.icon;
+  return (
+    <>
+      <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+        <span className="text-sm font-medium text-foreground [overflow-wrap:anywhere]">{props.label}</span>
+        {props.summary !== undefined && (
+          <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{props.summary}</span>
+        )}
+      </span>
+      <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+    </>
+  );
+}
+
+function SettingsLinkRow(props: { to: string; icon: LucideIcon; label: string; summary?: ReactNode; fromSettingsRoot?: boolean }) {
+  const isSettingsSubroute = props.fromSettingsRoot ?? props.to.startsWith(`${PATHS.settings}/`);
+  return (
+    <Link to={props.to} state={isSettingsSubroute ? { fromSettingsRoot: true } : undefined} className={ROW_BASE}>
+      <SettingsRowInner icon={props.icon} label={props.label} summary={props.summary} />
+    </Link>
+  );
+}
+
+function SettingsButtonRow(props: {
+  icon: LucideIcon;
+  label: string;
+  summary?: ReactNode;
+  onClick: () => void;
+  ariaHasPopup?: "dialog";
+}) {
+  return (
+    <button type="button" onClick={props.onClick} aria-haspopup={props.ariaHasPopup} className={ROW_BASE}>
+      <SettingsRowInner icon={props.icon} label={props.label} summary={props.summary} />
+    </button>
+  );
+}
+
+function AdvancedSettingsContent({
+  did,
+  tcw,
+  billingStatus,
+  backendUrl,
+  sessionStore,
+}: {
+  did: string | null;
+  tcw: TinyCloudWeb;
+  billingStatus: BillingStatus | null;
+  backendUrl: string;
+  sessionStore: SessionStore;
+}) {
+  const conversationCanvas = useConversationCanvasFeature(tcw, billingStatus);
+  return (
+    <>
+      <SectionCard icon={ShieldCheckIcon} title="Infrastructure">
+        <BackendAttestationPanel backendUrl={backendUrl} sessionStore={sessionStore} />
+      </SectionCard>
+      <CardMdSettings tcw={tcw} />
+      <ReplicationSettings tcw={tcw} />
+      <SectionCard icon={LayoutGridIcon} title="Start screen">
+        <FirstScreenControl tcw={tcw} did={did} />
+      </SectionCard>
+      <ChatViewSetting account={did} />
+      <TinyCloudSettings tcw={tcw} />
+      {conversationCanvas.eligible && (
+        <SectionCard icon={DatabaseIcon} title="Experimental Features">
+          <div data-testid="canvas-setting-row" className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-center">
+              <p className="text-sm font-medium">Conversation Canvas</p>
+              <InfoTip label="About Conversation Canvas" className="-my-3 fine:-my-1">
+                Explore branches and pin immutable Markdown context in a visual chat.
+              </InfoTip>
+            </div>
+            {/* A 44 px target on touch around the 44x24 track. */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={conversationCanvas.enabled}
+              aria-label="Enable Conversation Canvas"
+              disabled={conversationCanvas.loading}
+              onClick={() => void conversationCanvas.setEnabled(!conversationCanvas.enabled)}
+              className="-my-2.5 flex h-11 w-12 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:my-0 fine:h-6 fine:w-11"
+            >
+              <span aria-hidden className={`relative h-6 w-11 shrink-0 rounded-full transition-colors motion-reduce:transition-none ${conversationCanvas.enabled ? "bg-primary" : "bg-muted"}`}>
+                <span className={`absolute top-1 size-4 rounded-full bg-background transition-transform motion-reduce:transition-none ${conversationCanvas.enabled ? "left-6" : "left-1"}`} />
+              </span>
+            </button>
+          </div>
+          {conversationCanvas.error && <p role="alert" className="mt-2 text-xs text-destructive">{conversationCanvas.error}</p>}
+        </SectionCard>
+      )}
+      <DebugLogRow />
+      {/* The build line and 7-tap playback diagnostics (TC-840, TC-2857). */}
+      <SettingsBuildFooter />
+    </>
   );
 }
 
