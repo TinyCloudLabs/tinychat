@@ -93,7 +93,8 @@ export interface NoteSttState {
 }
 export interface LocalTranscript {
   version: 1 | 2; noteId: string; transcriber: TranscriberId; rev: number;
-  engine: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-110m-en" | "apple-speech" | "cohere-transcribe-2.0-nano" | "whispercpp" | "assemblyai" | "tinycloud-private-transcription";
+  engine: "parakeet-tdt-0.6b-v3" | "parakeet-tdt-110m-en" | "apple-speech" | "cohere-transcribe-2.0-nano" | "cohere-transcribe-2.0"
+    | "whispercpp" | "assemblyai" | "tinycloud-private-transcription";
   model: string | null; language: string | null; outcome: "transcribed" | "no_speech"; diarized: boolean;
   /** start/end are milliseconds: the native sidecar's canonical-JSON writer only accepts integers. */
   segments: { start: number; end: number; text: string; speaker: string | null;

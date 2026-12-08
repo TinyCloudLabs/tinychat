@@ -16,7 +16,8 @@ name: Desktop build (TinyCloud One)
 # Cache: GitHub-owned actions/cache stores Cargo downloads and compiler artifacts keyed by Cargo.lock, rustc version,
 # and the Apple Silicon target. PR, tag and release builds restore; only main CI builds may save. Only compilation directories are cached:
 # Tauri bundles (including ad-hoc-signed .app and .dmg outputs) are excluded. SwiftPM's repository cache
-# (mlx-swift, speech-swift, WhisperKit clones) is separate, keyed on Cargo.lock.
+# (mlx-swift, speech-swift, WhisperKit clones, and exo-cohere-asr's packages, which desktop/src-tauri/build.rs builds
+# with xcodebuild) is separate, keyed on Cargo.lock and desktop/cohere-asr/Package.swift.
 #
 # Jobs. The Developer ID certificate and the App Store Connect key are never on a runner that runs project or
 # third-party build code (bun install and its postinstall scripts, the Vite build, cargo and every crate's build
@@ -256,7 +257,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-macos-arm64-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          key: swiftpm-macos-arm64-${{ hashFiles('desktop/src-tauri/Cargo.lock', 'desktop/cohere-asr/Package.swift') }}
           restore-keys: swiftpm-macos-arm64-
 
       - name: Install JS deps
