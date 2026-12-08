@@ -90,6 +90,7 @@ export function LibraryScreen(props: {
   activityViews?: ReadonlyMap<string, NotePipelineView>;
   platform?: AppPlatform;
   activityControl?: ReactNode;
+  headerAction?: ReactNode;
   /** Reads the local-audio filter's recordings (tests). */
   countLocalWork?: () => Promise<LocalRecordingWork>;
 }) {
@@ -97,7 +98,7 @@ export function LibraryScreen(props: {
   useEffect(() => { if (visible) preloadSavedNote(); }, [visible]);
   const only = useLocalAudioFilter(library.all, props.countLocalWork ?? countLocalOnlyRecordingWork);
   const shared = useReceivedShares();
-  const refresh = <div className="flex flex-wrap items-center gap-1">{props.activityControl}<RefreshButton onClick={library.refresh} busy={library.listing} /></div>;
+  const refresh = <div className="flex flex-wrap items-center gap-1">{props.activityControl}{props.headerAction}<RefreshButton onClick={library.refresh} busy={library.listing} /></div>;
   return (
     <>
       {props.pushed ? (
