@@ -93,7 +93,22 @@ export function createPtxVoiceprintMatcher(options: VoiceprintMatchClientOptions
     if (selected.length === 0) return [];
 
     const { tracks, allParticipantsOptedIn } = await options.loadTracks(sourceId, eligibleLabels, signal);
-    const boundedTracks = tracks.slice(0, MAX_TRACKS).map((t) => ({ ...t }));
+    // PTX validates `track_id` against `/^[A-Za-z0-9._:-]{1,128}$/` (no spaces), whereas TinyChat speaker labels
+    // include spaces (e.g. "Them 1", "Speaker 2"). Map non-REF labels to collision-free wire IDs and restore on reply.
+    const PTX_TRACK_REF = /^[A-Za-z0-9._:-]{1,128}$/;
+    const slicedTracks = tracks.slice(0, MAX_TRACKS);
+    const usedWireIds = new Set<string>(slicedTracks.map((t) => t.track_id).filter((id) => PTX_TRACK_REF.test(id)));
+    const wireToLabel = new Map<string, string>();
+    let seq = 0;
+    const boundedTracks = slicedTracks.map((t) => {
+      let wireId = t.track_id;
+      if (!PTX_TRACK_REF.test(wireId)) {
+        do { wireId = `track_${seq++}`; } while (usedWireIds.has(wireId));
+        usedWireIds.add(wireId);
+      }
+      wireToLabel.set(wireId, t.track_id);
+      return { ...t, track_id: wireId };
+    });
     if (boundedTracks.length === 0) return [];
 
     const payload: Record<string, unknown> = {
@@ -127,6 +142,9 @@ export function createPtxVoiceprintMatcher(options: VoiceprintMatchClientOptions
 
     if (response.status === 404) return [];
     if (!response.ok) throw new Error(`voiceprint match failed (${response.status})`);
-    return parseMatchResults(await response.json());
+    return parseMatchResults(await response.json()).map((row) => ({
+      ...row,
+      track_id: wireToLabel.get(row.track_id) ?? row.track_id,
+    }));
   };
 }
