@@ -103,51 +103,69 @@ describe("the Apps grid", () => {
 
   const noop = () => {};
 
-  test("with Add an app on, ends with it, which no one can pin; each app tile has its own Pin, and in the phone app no tile leaves One", () => {
+  /** Every `<a …>` across all category lists (`data-category="…"`), excluding the Pinned shelf and header action. */
+  const directoryLinks = (markup: string) => {
+    const categories = [...markup.matchAll(/<section[^>]*data-category="[^"]*"[^>]*>([\s\S]*?)<\/section>/g)];
+    return categories.flatMap((match) => [...match[1]!.matchAll(/<a [^>]*>/g)].map((m) => m[0]));
+  };
+
+  test("with Add an app on, offers it in the header (never pinned); shows the Pinned dock for pinned apps, each directory card has its Pin, and in the phone app no tile leaves One", () => {
     const tiles = gridTiles(0, oneAppsFor("web", true));
     const markup = ssr(<AppsGrid tiles={tiles} pins={["app:xyz.tinycloud.tinydrive"]} canPin onPin={noop} onUnpin={noop} addApp />, PATHS.apps);
-    const anchors = links(markup, "<ul", "</ul>");
-    expect(anchors).toHaveLength(tiles.length + 1);
-    expect(anchors.map((tag) => attr(tag, "href"))).toEqual([...tiles.map((tile) => tile.path), PATHS.addApp]);
+    const headerAnchors = links(markup, "<header", "</header>");
+    expect(headerAnchors.map((tag) => attr(tag, "href"))).toEqual([PATHS.addApp]);
     expect(markup).toContain(ADD_APP_TITLE);
-    for (const tag of anchors) expect(tag).not.toContain("target=");
+    const pinnedAnchors = links(markup, 'data-testid="apps-pinned-dock"', "</section>");
+    expect(pinnedAnchors.map((tag) => attr(tag, "href"))).toEqual(["/chat/apps/xyz.tinycloud.tinydrive"]);
+    const anchors = directoryLinks(markup);
+    expect(anchors).toHaveLength(tiles.length);
+    expect(new Set(anchors.map((tag) => attr(tag, "href")))).toEqual(new Set(tiles.map((tile) => tile.path)));
+    for (const tag of [...headerAnchors, ...pinnedAnchors, ...anchors]) expect(tag).not.toContain("target=");
+    // Every directory card has its Pin/Unpin button, plus the Pinned dock chip has its Unpin button.
     const pinButtons = [...markup.matchAll(/<button [^>]*aria-label="([^"]*)"/g)].map((match) => match[1]);
-    expect(pinButtons).toEqual(tiles.map((tile) => (tile.pin === "app:xyz.tinycloud.tinydrive" ? unpinApp(tile.name) : pinApp(tile.name))));
+    expect(pinButtons.filter((label) => label === unpinApp(APP_NAMES["xyz.tinycloud.tinydrive"]))).toHaveLength(2);
+    for (const tile of tiles) {
+      if (tile.pin !== "app:xyz.tinycloud.tinydrive") expect(pinButtons).toContain(pinApp(tile.name));
+    }
     expect(ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp />, PATHS.apps)).not.toContain("<button");
   });
 
-  test("with Add an app off, the grid ends with Connectors and nothing leads to it", () => {
+  test("with Add an app off, all apps are listed across categories and nothing leads to Add an app", () => {
     const tiles = gridTiles(0, oneAppsFor("web", true));
     const markup = ssr(<AppsGrid tiles={tiles} pins={[]} canPin onPin={noop} onUnpin={noop} addApp={false} />, PATHS.apps);
-    expect(links(markup, "<ul", "</ul>").map((tag) => attr(tag, "href"))).toEqual(tiles.map((tile) => tile.path));
+    const anchors = directoryLinks(markup);
+    expect(anchors).toHaveLength(tiles.length);
+    expect(new Set(anchors.map((tag) => attr(tag, "href")))).toEqual(new Set(tiles.map((tile) => tile.path)));
     expect(markup).not.toContain(ADD_APP_TITLE);
+    expect(markup).not.toContain(PATHS.addApp);
   });
 
   test("on the web an app One can't frame here opens its own page in a new tab straight from its tile, marked, with no screen between", () => {
     const apps = oneAppsFor("web", true);
     const tiles = gridTiles(0, apps, "https://tinycloud.one");
-    const anchors = links(ssr(<AppsGrid tiles={tiles} pins={[]} canPin onPin={noop} onUnpin={noop} addApp={false} />, PATHS.apps), "<ul", "</ul>");
+    const markup = ssr(<AppsGrid tiles={tiles} pins={[]} canPin onPin={noop} onUnpin={noop} addApp={false} />, PATHS.apps);
+    const anchors = directoryLinks(markup);
     const framedHere: readonly string[] = ["xyz.tinycloud.tinydrive", "xyz.tinycloud.account", "xyz.tinycloud.courier", "xyz.tinycloud.rocinante.ledger"];
-    apps.forEach((app, index) => {
-      const tag = anchors[index]!;
+    for (const app of apps) {
+      const expectedHref = app.kind === "native" || framedHere.includes(app.id) ? appRoute(app) : appUrl(app);
+      const tag = anchors.find((a) => attr(a, "href") === expectedHref);
+      expect(tag).toBeDefined();
       if (app.kind === "native" || framedHere.includes(app.id)) {
-        expect(attr(tag, "href")).toBe(appRoute(app));
         expect(tag).not.toContain("target=");
       } else {
-        expect(attr(tag, "href")).toBe(appUrl(app));
         expect(tag).toContain('target="_blank"');
         expect(tag).toContain('rel="noopener noreferrer"');
       }
-    });
+    }
     expect(apps.filter((app) => app.kind !== "native" && !framedHere.includes(app.id)).map((app) => app.id)).toEqual([
       "xyz.tinycloud.secrets",
       "xyz.tinycloud.opencredentials",
       "xyz.tinycloud.share",
     ]);
     // Each opens-out tile says so to a screen reader and carries the ↗ mark; the others don't.
-    const markup = ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp={false} />, PATHS.apps);
-    expect(markup.split(`(${APPS_OPENS_NEW_TAB})`)).toHaveLength(4);
-    expect(markup.split("lucide-arrow-up-right")).toHaveLength(4);
+    const unpinnedMarkup = ssr(<AppsGrid tiles={tiles} pins={[]} canPin={false} onPin={noop} onUnpin={noop} addApp={false} />, PATHS.apps);
+    expect(unpinnedMarkup.split(`(${APPS_OPENS_NEW_TAB})`)).toHaveLength(4);
+    expect(unpinnedMarkup.split("lucide-arrow-up-right")).toHaveLength(4);
     // The phone app has no tabs: every tile opens its screen in One.
     expect(gridTiles(0, oneAppsFor("ios", true), null).every((tile) => tile.newTab === undefined)).toBe(true);
     // On Mac desktop (tauri://localhost), every app not framed there opens directly from its tile, while Recording and Connectors stay inside One.
