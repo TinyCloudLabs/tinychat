@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
+import { biometricsMatchTokenConfigFromEnv, createBiometricsMatchTokenRouter } from "./biometrics-match-token.js";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 
 import {
@@ -345,6 +346,8 @@ export function createPrivateCloudTranscriptionRouter(options: PrivateCloudTrans
       return { status: 204 };
     }),
   );
+
+  router.use("/biometrics/match-token", createBiometricsMatchTokenRouter({ config: biometricsMatchTokenConfigFromEnv(process.env) }));
 
   return router;
 }
