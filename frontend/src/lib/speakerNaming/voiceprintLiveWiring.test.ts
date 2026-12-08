@@ -9,7 +9,12 @@ import {
   loadActiveVoiceprintDelegations,
   parseBiometricConsentCallbackHash,
   saveBiometricConsentCallback,
+  createPeerVoiceprintInvite,
+  listPendingVoiceprintInvites,
+  pollPendingVoiceprintInvites,
   saveVoiceprintDelegation,
+  stashPendingConsentHash,
+  takeStashedConsentHash,
 } from "./voiceprintDelegationStore";
 import { clipSpeakerTracks } from "./voiceprintTrackLoader";
 import { createLiveVoiceprintMatcher } from "./voiceprintLiveMatcher";
@@ -208,5 +213,114 @@ describe("createLiveVoiceprintMatcher", () => {
       abstained: false,
     }]);
     expect(r2).toEqual(r1);
+  });
+});
+
+describe("cross-device peer voiceprint invite & claim loop", () => {
+  test("creates pending invite, polls pending -> approved, saves sealed delegation to tcw.kv, and DELETEs /result", async () => {
+    const space = namingSpace();
+    // Add del() to namingSpace mock kv
+    const kvMap = new Map<string, string>();
+    const origPut = space.tcw.kv.put.bind(space.tcw.kv);
+    const origGet = space.tcw.kv.get.bind(space.tcw.kv);
+    const origList = space.tcw.kv.list.bind(space.tcw.kv);
+    (space.tcw.kv as any).put = async (k: string, v: string, o?: any) => { kvMap.set(k, v); return origPut(k, v, o); };
+    (space.tcw.kv as any).get = async (k: string) => kvMap.has(k) ? origGet(k) : { ok: false, error: { code: "KV_NOT_FOUND", message: "missing" } };
+    (space.tcw.kv as any).list = async ({ path }: { path: string }) => ({ ok: true, data: { keys: [...kvMap.keys()].filter((k) => k.startsWith(path)), truncated: false } });
+    (space.tcw.kv as any).del = async (k: string) => { kvMap.delete(k); return { ok: true, data: {} }; };
+    void origList;
+
+    let phase: "pending" | "approved" = "pending";
+    let deletedResult = false;
+    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      if (target === "https://api.openkey.so/api/biometrics/consent-links" && init?.method === "POST") {
+        return new Response(JSON.stringify({
+          linkId: "bcl_peer_12345",
+          path: "/a/bcl_peer_12345",
+          expiresAt: "2027-01-01T00:00:00Z",
+        }), { status: 201, headers: { "content-type": "application/json" } });
+      }
+      if (target === "https://api.openkey.so/api/biometrics/consent-links/bcl_peer_12345/result" && init?.method === "GET") {
+        if (phase === "pending") return new Response(JSON.stringify({ status: "pending", linkId: "bcl_peer_12345" }), { status: 200 });
+        return new Response(JSON.stringify({
+          status: "approved",
+          linkId: "bcl_peer_12345",
+          callback: {
+            delegationCid: "bafkreipeerhunter123",
+            delegation: "eyJzaXdlIjoiLi4uIn0",
+            ownerDid: "did:pkh:eip155:1:0x7F2176e7a10F20a38fD06488Db8A41AbBCeA52ce",
+            optionalDisplayName: "Hunter Horsfall",
+            purpose: "voiceprint_peer_match",
+            expiresAt: "2027-01-01T00:00:00Z",
+            biometricOnly: true,
+            linkId: "bcl_peer_12345",
+            sealedVoiceprint: SEALED_ENVELOPE,
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (target === "https://api.openkey.so/api/biometrics/consent-links/bcl_peer_12345/result" && init?.method === "DELETE") {
+        deletedResult = true;
+        return new Response(JSON.stringify({ consumed: true, linkId: "bcl_peer_12345" }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${init?.method} ${target}`);
+    }) as unknown as typeof fetch;
+
+    const created = await createPeerVoiceprintInvite({
+      tcw: space.tcw,
+      openkeyApiUrl: "https://api.openkey.so",
+      openkeyWebUrl: "https://openkey.so",
+      requesterName: "Roman",
+      recipientHint: "Hunter",
+      fetchImpl: fakeFetch,
+    });
+    expect(created.shareUrl).toBe("https://openkey.so/a/bcl_peer_12345");
+    expect(await listPendingVoiceprintInvites(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") })).toHaveLength(1);
+
+    // Poll while pending
+    const p1 = await pollPendingVoiceprintInvites({
+      tcw: space.tcw, openkeyApiUrl: "https://api.openkey.so", fetchImpl: fakeFetch, nowMs: Date.parse("2026-12-08T12:00:00Z"),
+    });
+    expect(p1).toEqual({ claimed: 0, pending: 1, cleared: 0 });
+
+    // Peer approves on their device -> creator polls -> claimed & saved & deleted on OpenKey
+    phase = "approved";
+    const p2 = await pollPendingVoiceprintInvites({
+      tcw: space.tcw, openkeyApiUrl: "https://api.openkey.so", fetchImpl: fakeFetch, nowMs: Date.parse("2026-12-08T12:00:00Z"),
+    });
+    expect(p2).toEqual({ claimed: 1, pending: 0, cleared: 0 });
+    expect(deletedResult).toBe(true);
+    expect(await listPendingVoiceprintInvites(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") })).toHaveLength(0);
+
+    const active = await loadActiveVoiceprintDelegations(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") });
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ delegateId: "bafkreipeerhunter123", displayName: "Hunter Horsfall", voiceprint: SEALED_ENVELOPE });
+  });
+
+  test("stashes and drains #biometric_consent hash across sign-in via sessionStorage", () => {
+    const store = new Map<string, string>();
+    (globalThis as unknown as { sessionStorage: Storage }).sessionStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); },
+      key: () => null,
+      length: 0,
+    };
+    const cb = {
+      delegationCid: "bafkreistash123",
+      delegation: "dlg",
+      ownerDid: "did:pkh:eip155:1:0x7F2176e7a10F20a38fD06488Db8A41AbBCeA52ce",
+      optionalDisplayName: "Hunter",
+      purpose: "voiceprint_peer_match",
+      expiresAt: "2027-01-01T00:00:00Z",
+      biometricOnly: true,
+      linkId: "bcl_stash",
+      sealedVoiceprint: SEALED_ENVELOPE,
+    };
+    const hash = `#biometric_consent=${Buffer.from(JSON.stringify(cb), "utf8").toString("base64url")}`;
+    expect(stashPendingConsentHash(hash)).toBe(true);
+    expect(takeStashedConsentHash()).toBe(hash);
+    expect(takeStashedConsentHash()).toBeNull();
   });
 });

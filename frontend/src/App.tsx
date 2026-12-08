@@ -64,7 +64,14 @@ import {
 import { openkeyPasskeysSupported } from "./lib/openkeyPasskeys";
 import { useVisualViewportFit } from "./lib/useVisualViewport";
 import { voiceprintNamingEnabled } from "./lib/speakerNaming/voiceprintFeature";
-import { parseBiometricConsentCallbackHash, saveBiometricConsentCallback } from "./lib/speakerNaming/voiceprintDelegationStore";
+import {
+  parseBiometricConsentCallbackHash,
+  pollPendingVoiceprintInvites,
+  resolveOpenKeyApiOrigin,
+  saveBiometricConsentCallback,
+  stashPendingConsentHash,
+  takeStashedConsentHash,
+} from "./lib/speakerNaming/voiceprintDelegationStore";
 import { createLiveVoiceprintMatcher } from "./lib/speakerNaming/voiceprintLiveMatcher";
 import { createWebSignInPrefetch, WEB_APP_MANIFEST, type WebSignInPrefetch } from "./lib/webSignInPrefetch";
 import { createEarlyVerify, type EarlyVerify } from "./lib/webSignInEarlyVerify";
@@ -1748,22 +1755,41 @@ export function App() {
     });
   }, [tcw]);
 
-  // Persist an OpenKey biometric consent-link callback (`#biometric_consent=<base64url JSON>`) into `tcw.kv`
-  // once signed in, then scrub the fragment from browser history.
+  // Persist an OpenKey biometric consent-link callback (`#biometric_consent=<base64url JSON>`) into `tcw.kv`.
+  // If the redirect lands while signed out, stash it in sessionStorage until sign-in completes so OAuth redirects
+  // do not drop the fragment. Also claim any approved cross-device peer invites on sign-in and window focus.
   useEffect(() => {
-    if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) return;
+    if (LOCAL_VALIDATION || !voiceprintNamingEnabled()) return;
     const rawHash = window.location.hash;
-    const parsed = parseBiometricConsentCallbackHash(rawHash);
-    if (!parsed) return;
-    let cancelled = false;
-    void saveBiometricConsentCallback(tcw, parsed).then(() => {
-      if (cancelled) return;
-      if (window.location.hash === rawHash) {
+    if (!tcw) {
+      if (stashPendingConsentHash(rawHash)) {
         const clean = `${window.location.pathname}${window.location.search}`;
         window.history.replaceState(window.history.state, "", clean);
       }
-    }).catch(() => undefined);
-    return () => { cancelled = true; };
+      return;
+    }
+    let cancelled = false;
+    const candidateHash = parseBiometricConsentCallbackHash(rawHash) ? rawHash : (takeStashedConsentHash() ?? "");
+    const parsed = parseBiometricConsentCallbackHash(candidateHash);
+    if (parsed) {
+      void saveBiometricConsentCallback(tcw, parsed).then(() => {
+        if (cancelled) return;
+        if (window.location.hash === candidateHash) {
+          const clean = `${window.location.pathname}${window.location.search}`;
+          window.history.replaceState(window.history.state, "", clean);
+        }
+      }).catch(() => undefined);
+    }
+    const openkeyApiUrl = resolveOpenKeyApiOrigin(OPENKEY_HOST);
+    const poll = () => {
+      if (!cancelled) void pollPendingVoiceprintInvites({ tcw, openkeyApiUrl }).catch(() => undefined);
+    };
+    poll();
+    window.addEventListener("focus", poll);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", poll);
+    };
   }, [tcw]);
 
   const onSelectionAuthFailure = useCallback(() => {
@@ -1889,6 +1915,7 @@ export function App() {
                 active={screen.destination === "capture"}
                 onSummarySettled={refreshBillingStatus}
                 matchVoiceprints={liveVoiceprintMatcher}
+                openkeyHost={OPENKEY_HOST}
                 screen={screen}
                 meetingsSlot={
                   <MeetingsSection
