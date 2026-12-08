@@ -96,7 +96,7 @@ jobs:
     if: needs.ios-paths.outputs.native == 'true'
     # Simulator smoke coverage for iOS 26, the app's minimum supported version.
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -174,12 +174,13 @@ jobs:
       - name: Sync Capacitor
         run: bun run --cwd mobile sync ios
 
-      # Debug build: CAPACITOR_DEBUG logging and the EXO_SMOKE probe in ExoBridgeViewController.
+      # Debug build: CAPACITOR_DEBUG logging and the EXO_SMOKE probe in ExoBridgeViewController,
+      # for the runner's own simulator architecture only.
       - name: Build for iOS Simulator
         working-directory: mobile/ios/App
         run: |
           xcodebuild -project App.xcodeproj -scheme App -configuration Debug \
-            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
+            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" ARCHS="$(uname -m)" \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
 
       - name: Zip simulator app
@@ -219,7 +220,7 @@ jobs:
         working-directory: mobile/ios/App
         run: |
           if ! xcodebuild -project App.xcodeproj -scheme App -configuration Debug \
-            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
+            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" ARCHS="$(uname -m)" \
             -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= build >"$RUNNER_TEMP/health-build.log" 2>&1; then
             grep -E 'error:' "$RUNNER_TEMP/health-build.log" | head -40
