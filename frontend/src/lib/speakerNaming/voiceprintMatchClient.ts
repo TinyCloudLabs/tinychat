@@ -123,7 +123,7 @@ export function createPtxVoiceprintMatcher(options: VoiceprintMatchClientOptions
     };
     if (allParticipantsOptedIn === true) payload.all_participants_opted_in = true;
 
-    let bodyJson = "";
+    let bodyJson: string;
     try {
       bodyJson = JSON.stringify(payload);
     } finally {
