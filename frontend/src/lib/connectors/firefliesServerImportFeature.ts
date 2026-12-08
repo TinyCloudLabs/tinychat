@@ -1,6 +1,8 @@
 // Opt-in flag for reading Fireflies server-imported KV-only records in Library.
 // OFF by default until the release go-ahead after per-secret keys (TC-3284) and terminal grants (TC-3810) are live.
 
+import { fetchServerInfo } from "../serverInfo";
+
 export interface FirefliesServerImportCapabilities {
   firefliesServerImport?: boolean;
 }
@@ -22,23 +24,11 @@ export function firefliesServerImportEnabled(
  */
 export async function fetchFirefliesServerImportCapability(
   backendUrl: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
   signal?: AbortSignal,
 ): Promise<FirefliesServerImportCapabilities> {
-  const base = backendUrl.replace(/\/+$/, "");
-  if (!base) return { firefliesServerImport: false };
-  try {
-    const response = await fetchImpl(`${base}/api/server-info`, {
-      method: "GET",
-      headers: { accept: "application/json" },
-      ...(signal ? { signal } : {}),
-    });
-    if (!response.ok) return { firefliesServerImport: false };
-    const body = (await response.json()) as { capabilities?: { firefliesServerImport?: unknown } } | null;
-    return { firefliesServerImport: body?.capabilities?.firefliesServerImport === true };
-  } catch {
-    return { firefliesServerImport: false };
-  }
+  const body = await fetchServerInfo(backendUrl, { fetchImpl, signal });
+  return { firefliesServerImport: body?.capabilities?.firefliesServerImport === true };
 }
 
 function readViteEnv(): Record<string, unknown> {
