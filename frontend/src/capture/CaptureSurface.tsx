@@ -59,6 +59,7 @@ import type { GenerateDeps } from "@/lib/meetingSummary/generateSummary";
 import { chatReadings } from "@/lib/speakerNaming/namingChat";
 import { speakerNameSuggestionsEnabled } from "@/lib/speakerNaming/namingFeature";
 import { createNamingRunner } from "@/lib/speakerNaming/namingRunner";
+import type { VoiceprintMatcher } from "@/lib/speakerNaming/voiceprintCascade";
 import { readSuggestSpeakerNames } from "@/lib/speakerNaming/suggestSpeakerNames";
 import { scheduledSpace } from "@/lib/spaceQueue";
 import { combinedModel, useNotePipelines, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
@@ -91,6 +92,8 @@ export interface CaptureSurfaceProps {
   summaryComplete?: GenerateDeps["complete"];
   /** Runs after a summary run ends, or a naming run's model calls return, so the parent can re-read billing (both spend credits). */
   onSummarySettled?: () => void;
+  /** Optional Track 1 voiceprint matcher (active only when `VITE_BIOMETRICS_VOICEPRINTS === "true"`). */
+  matchVoiceprints?: VoiceprintMatcher;
 }
 
 const SCROLLER = "relative h-full overflow-y-auto";
@@ -125,7 +128,7 @@ export function CaptureSurface(props: CaptureSurfaceProps) {
   );
 }
 
-function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, meetingsSlot, summaryComplete, onSummarySettled, soft, desktopHome }: CaptureSurfaceProps & { soft: boolean; desktopHome: boolean }) {
+function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, meetingsSlot, summaryComplete, onSummarySettled, matchVoiceprints, soft, desktopHome }: CaptureSurfaceProps & { soft: boolean; desktopHome: boolean }) {
   const navigate = useNavigate();
   // One summary runner per signed-in space: another account (tcw) or unmount stops every run.
   // The settle hook is read through a ref so a new parent callback identity does not rebuild the runner.
@@ -141,9 +144,15 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
   // note's page, when one is opened.
   const naming = useMemo(
     () => speakerNameSuggestionsEnabled()
-      ? createNamingRunner({ tcw, read: chatReadings(backendUrl, sessionStore), automatic: () => readSuggestSpeakerNames(tcw), onSpent: () => settledRef.current?.() })
+      ? createNamingRunner({
+        tcw,
+        read: chatReadings(backendUrl, sessionStore),
+        automatic: () => readSuggestSpeakerNames(tcw),
+        onSpent: () => settledRef.current?.(),
+        matchVoiceprints,
+      })
       : undefined,
-    [tcw, backendUrl, sessionStore],
+    [tcw, backendUrl, sessionStore, matchVoiceprints],
   );
   useEffect(() => {
     if (naming === undefined) return;

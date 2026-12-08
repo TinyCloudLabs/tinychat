@@ -25,6 +25,7 @@ import {
   type VoiceprintDelegationRef,
   type VoiceprintMatcher,
 } from "./voiceprintCascade";
+import { createPtxVoiceprintMatcher } from "./voiceprintMatchClient";
 
 const sentence = (speaker_name: string, start_time: number, end_time: number, text: string, channel = 1, speaker_id = "spk"): FirefliesSentence => ({
   index: start_time,
@@ -312,5 +313,76 @@ describe("createNamingRunner voiceprint cascade", () => {
     expect(llmCalls).toBe(1);
     const saved = space.metadata("call").speaker_name_suggestions as NameSuggestions;
     expect(saved.names["Speaker 1"]?.name).toBe("Alice Chen");
+  });
+});
+
+describe("createPtxVoiceprintMatcher", () => {
+  test("posts prioritized <=30 candidates directly to PTX /v1/biometrics/voiceprint/match, strips extra fields, and handles 404 disabled", async () => {
+    let seenUrl = "";
+    let seenAuth = "";
+    let seenBody: { tracks: { track_id: string; audio_b64: string }[]; candidates: { delegate_id: string; display_name: string }[] } | null = null;
+
+    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url);
+      seenAuth = String((init?.headers as Record<string, string>)?.authorization ?? "");
+      seenBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(JSON.stringify({
+        model_id: "nemo-en-titanet-small",
+        model_version: "1",
+        results: [
+          {
+            track_id: "Them 1",
+            delegate_id: "dlg-hunter",
+            display_name: "Hunter Horsfall",
+            confidence: 0.91,
+            matched: true,
+            abstained: false,
+            unexpected_extra_field: "must-be-stripped",
+          },
+        ],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as unknown as typeof fetch;
+
+    const matcher = createPtxVoiceprintMatcher({
+      ptxOrigin: "https://ptx.tinycloud.xyz/",
+      getAuthToken: async () => "tc_live_bio_token",
+      loadDelegations: async () => [
+        ...Array.from({ length: 35 }, (_, i) => ({
+          delegateId: `dlg-${i}`,
+          displayName: `Contact ${i}`,
+          voiceprint: { schema: "tinycloud.biometrics.voiceprint/v1", id: i },
+        })),
+        { delegateId: "dlg-hunter", displayName: "Hunter Horsfall", voiceprint: { schema: "tinycloud.biometrics.voiceprint/v1", id: "h" } },
+      ],
+      loadTracks: async () => ({
+        tracks: [{ track_id: "Them 1", track_mode: "isolated_opted_in", encoding: "pcm_s16le", sample_rate: 16000, audio_b64: "AAAA" }],
+      }),
+      fetchImpl: fakeFetch,
+    });
+
+    const results = await matcher(
+      { sourceId: "note-1", eligibleLabels: ["Them 1"], candidateNames: ["Hunter Horsfall"] },
+      new AbortController().signal,
+    );
+
+    expect(seenUrl).toBe("https://ptx.tinycloud.xyz/v1/biometrics/voiceprint/match");
+    expect(seenAuth).toBe("Bearer tc_live_bio_token");
+    expect(seenBody!.candidates).toHaveLength(30);
+    expect(seenBody!.candidates[0]!.delegate_id).toBe("dlg-hunter");
+    expect(results).toEqual([
+      { track_id: "Them 1", delegate_id: "dlg-hunter", display_name: "Hunter Horsfall", confidence: 0.91, matched: true, abstained: false },
+    ]);
+
+    // 404 biometrics_disabled returns [] cleanly (lets Calendar + Kimi take over).
+    const disabledMatcher = createPtxVoiceprintMatcher({
+      ptxOrigin: "https://ptx.tinycloud.xyz",
+      getAuthToken: async () => "tc_live_bio_token",
+      loadDelegations: async () => [{ delegateId: "dlg-hunter", displayName: "Hunter Horsfall", voiceprint: {} }],
+      loadTracks: async () => ({
+        tracks: [{ track_id: "Them 1", track_mode: "isolated_opted_in", encoding: "pcm_s16le", sample_rate: 16000, audio_b64: "AAAA" }],
+      }),
+      fetchImpl: (async () => new Response(JSON.stringify({ error: "biometrics_disabled" }), { status: 404 })) as unknown as typeof fetch,
+    });
+    expect(await disabledMatcher({ sourceId: "note-1", eligibleLabels: ["Them 1"], candidateNames: [] }, new AbortController().signal)).toEqual([]);
   });
 });
