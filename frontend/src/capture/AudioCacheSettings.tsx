@@ -11,7 +11,7 @@ const sizeText = (bytes: number) => bytes < 1024 * 1024
     ? `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
     : `${Math.round(bytes / (1024 * 1024))} MB`;
 
-export function AudioCacheSettings() {
+export function AudioCacheSettings({ showHeading = false }: { showHeading?: boolean } = {}) {
   const [size, setSize] = useState<{ bytes: number; pinnedBytes: number; limit: number } | null>(null);
   const [clearSummary, setClearSummary] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function AudioCacheSettings() {
     finally { setBusy(false); }
   };
   return <section aria-label="Audio cache" className="space-y-2">
-    <h3 className="font-medium">Audio storage</h3>
+    {showHeading && <h3 className="font-medium">Audio storage</h3>}
     <p className="text-sm text-muted-foreground" data-testid="cached-audio-size">
       {size ? `${sizeText(size.bytes + size.pinnedBytes)} stored; ${sizeText(size.limit)} soft playback-cache limit`
         : "Checking audio storage…"}
