@@ -38,7 +38,7 @@ async function renderSettings(platform: AppPlatform): Promise<HTMLDivElement> {
   const noop = () => {};
   const page = document.createElement("div");
   page.innerHTML = renderToStaticMarkup(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={["/chat/settings/account"]}>
       <PlatformContext.Provider value={platform}>
         <StaticRecorderProvider value={{ signedIn: true, available: false }}>
           <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">

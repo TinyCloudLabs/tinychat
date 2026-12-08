@@ -316,16 +316,16 @@ export const shellScreens: HarnessScreen[] = [
     id: "shell-settings-scrolled",
     path: "/chat/settings",
     platform: "ios",
-    scrollTo: "section:has(> div > svg.lucide-sun)",
+    scrollTo: '[data-testid="settings-advanced-link"]',
     render: () => <Shell />,
   },
-  // Settings -> Voice notes (TC-1618) as each platform shows it: the web and desktop app (no native
-  // transcriber control) and the phone app (with it).
-  ...(["web", "tauri", "ios"] as const).map((platform) => ({
+  // Settings -> Recording & Meetings -> Voice notes (TC-1618) as each platform shows it: the web and desktop app (no native
+  // transcriber control) and the phone apps (with it).
+  ...(["web", "tauri", "ios", "android"] as const).map((platform) => ({
     ...SHELL,
     displayTitle: false,
     id: `shell-settings-voice-notes-${platform}`,
-    path: "/chat/settings",
+    path: "/chat/settings/recording",
     platform,
     scrollTo: "section:has(> div > svg.lucide-mic)",
     render: () => <Shell />,
@@ -359,12 +359,12 @@ export const shellScreens: HarnessScreen[] = [
     platform: "ios",
     render: () => <Shell state="offline" />,
   },
-  // The build line (TC-840) at the bottom of Settings — and, from 1024 px, at
+  // The build line (TC-840) in Settings -> Advanced & Developer — and, from 1024 px, at
   // the sidebar's foot beside it.
   {
     ...SHELL,
     id: "shell-settings-build-info",
-    path: "/chat/settings",
+    path: "/chat/settings/advanced",
     platform: "ios",
     scrollTo: '[data-surface="settings"] [data-testid="build-info"]',
     render: () => <Shell />,
