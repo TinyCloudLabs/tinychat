@@ -20,6 +20,7 @@
     "allow-recorder-audio-envelope",
     "allow-recorder-whisper-start",
     "allow-recorder-local-stt-start",
+    "allow-recorder-local-stt-stop",
     "allow-recorder-diarize-channel",
     "allow-recorder-whisper-cleanup-stages",
     "allow-delete-audio-file",

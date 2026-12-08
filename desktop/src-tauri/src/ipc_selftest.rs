@@ -69,6 +69,11 @@ const SCRIPT: &str = r#"(async () => {
     ["recorder_local_stt_start:missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "soniqo-parakeet-batch" }],
     ["recorder_local_stt_start:apple_speech_traversal", { id: "../x", stageId: "whisper-bad", model: "apple-speech" }],
     ["recorder_local_stt_start:apple_speech_missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "apple-speech" }],
+    ["recorder_local_stt_start:cohere_nano_traversal", { id: "../x", stageId: "whisper-bad", model: "cohere-transcribe-2.0-nano" }],
+    ["recorder_local_stt_start:cohere_nano_missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "cohere-transcribe-2.0-nano" }],
+    ["recorder_local_stt_start:cohere_2b_traversal", { id: "../x", stageId: "whisper-bad", model: "cohere-transcribe-2.0" }],
+    ["recorder_local_stt_start:cohere_2b_missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "cohere-transcribe-2.0" }],
+    ["recorder_local_stt_stop:invalid", { id: "../x" }],
     ["recorder_status", {}],
     ["recorder_take_start_request", {}],
     ["recorder_take_stop_request", {}],
@@ -85,7 +90,7 @@ const SCRIPT: &str = r#"(async () => {
   }
   const results = {};
   for (const [label, args] of probes) {
-    const cmd = /^recorder_(whisper|local_stt)_start:/.test(label) ? label.split(":")[0] : label;
+    const cmd = /^recorder_(whisper_start|local_stt_start|local_stt_stop):/.test(label) ? label.split(":")[0] : label;
     try {
       results[label] = { ok: true, value: await window.__TAURI_INTERNALS__.invoke(cmd, args) };
     } catch (error) {
@@ -155,6 +160,23 @@ fn assert_results(value: &serde_json::Value) -> bool {
             "recorder_local_stt_start:apple_speech_missing",
             "recording_unavailable",
         ),
+        (
+            "recorder_local_stt_start:cohere_nano_traversal",
+            "recording_unavailable",
+        ),
+        (
+            "recorder_local_stt_start:cohere_nano_missing",
+            "recording_unavailable",
+        ),
+        (
+            "recorder_local_stt_start:cohere_2b_traversal",
+            "recording_unavailable",
+        ),
+        (
+            "recorder_local_stt_start:cohere_2b_missing",
+            "recording_unavailable",
+        ),
+        ("recorder_local_stt_stop:invalid", "recording_unavailable"),
     ] {
         let actual = value
             .get(label)
