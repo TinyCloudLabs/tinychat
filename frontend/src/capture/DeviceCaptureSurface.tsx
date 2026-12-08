@@ -15,7 +15,7 @@ import { combinedModel, type NotePipelineView } from "@/lib/voiceNotes/useNotePi
 import { onDeviceQueuePlace } from "@/lib/voiceNotes/onDeviceQueue";
 import { downloadOnDeviceModel, retryOnDeviceNote } from "@/lib/voiceNotes/onDeviceSttStore";
 import { VoiceNotes, type LocalTranscript } from "@/lib/voiceNotes/nativeVoiceNotes";
-import { isAppleSpeech, isOnDeviceReady, OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
+import { isAppleSpeech, isBackgroundPaused, isOnDeviceReady, OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
 import { onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
 import { useLocalNotes } from "./local/useLocalNotes";
 import { EarlierVersionNotes } from "./local/EarlierVersionNotes";
@@ -66,7 +66,8 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
     for (const note of waiting) enqueued.current.add(note.id);
     if (isAppleSpeech(status)) {
       // iOS's existing waiting jobs are already reserved. Installing ready assets is a
-      // no-op, then the native plugin reconciles and wakes the queue.
+      // no-op, then the native plugin reconciles and wakes the queue. A downloaded iPhone
+      // model (Parakeet, Cohere) has nothing to install: its waiting notes are enqueued below.
       void OnDeviceStt.installSpeechAssets().then(refresh, () => {
         for (const note of waiting) enqueued.current.delete(note.id);
       });
@@ -96,7 +97,7 @@ export function DeviceCaptureSurface({ did, offline, error, resign = false, onSi
       space: { saved: !note.ownerUnknown && note.ledger?.audio?.state === "saved", pending: devicePendingForNote(pending, note.ownerUnknown === true, did, offline, error), lane: { busy: false, depth: 0 } },
       transcript: { inSpace: null, cloud: route === "private-cloud" ? recorder.transcription?.jobs.get(note.id) ?? null : null,
         onDevice: route === "on-device" ? { stt: queue ? { state: queue.entry.state, error: queue.entry.error } : note.stt ? { state: note.stt.state, error: note.stt.error } : null,
-          queue: queue ? { position: queue.position, inLine: queue.inLine, percent: queue.percent } : null, model: combinedModel(status), download: status.download.state, sync: null } : null },
+          queue: queue ? { position: queue.position, inLine: queue.inLine, percent: queue.percent } : null, model: combinedModel(status), download: status.download.state, ...(isBackgroundPaused(status, note.id) ? { paused: "background" as const } : {}), sync: null } : null },
       notes: { state: "idle" },
     };
     const pipeline = notePipeline(input);
@@ -199,7 +200,7 @@ export function DeviceCaptureSettings({ onBack, onSignIn, offline = false }: { o
     <PageHeader title="Settings" back={onBack} className="mx-auto w-full max-w-2xl px-4" />
     <div className="mx-auto w-full max-w-2xl space-y-4 px-4 pb-8 pt-2">
       <SectionCard icon={UserIcon} title="Account"><p className="text-callout text-muted-foreground">{offline ? "TinyCloud One will sync when it reconnects." : "Sign in to sync your recordings."}</p><Button className="mt-3" onClick={onSignIn}>{offline ? "Try again" : "Sign in"}</Button><div className="mt-3"><PrivacyPolicyLink /></div></SectionCard>
-      <SectionCard icon={MicIcon} title="Voice notes"><VoiceNotesTranscriberSettings /></SectionCard>
+      <SectionCard icon={MicIcon} title="Voice notes"><VoiceNotesTranscriberSettings localAlways /></SectionCard>
       <SectionCard icon={MicIcon} title="Storage"><AudioCacheSettings /></SectionCard>
     </div>
   </div>;

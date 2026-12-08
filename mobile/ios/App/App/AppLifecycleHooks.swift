@@ -9,6 +9,8 @@ enum AppLifecycleHooks {
                                    options: [UIApplication.LaunchOptionsKey: Any]?) {
         CaptureLiveActivity.ensureInstalled()
         ExoSttBootstrap.start()
+        // GPU transcription (Cohere) stops when the app resigns active and resumes when it is active again.
+        MainActor.assumeIsolated { ForegroundMetalGate.shared.installObservers() }
         ExoCaptureBootstrap.start()
         UNUserNotificationCenter.current().delegate = app.delegate as? UNUserNotificationCenterDelegate
         #if DEBUG

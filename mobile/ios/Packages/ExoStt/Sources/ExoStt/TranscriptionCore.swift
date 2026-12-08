@@ -13,19 +13,32 @@ protocol TranscriptionLibrary: AnyObject {
 /// Where the models come from. `makeSession` returns nil while they are not usable.
 protocol TranscriptionBackend: AnyObject {
     var isChecking: Bool { get }
+    /// Moves on whenever the chosen model changes or is removed: a running pass then yields at its next
+    /// checkpoint and the next pass asks `makeSession` again.
+    var generation: Int { get }
     func makeSession() throws -> TranscriptionSession?
+}
+
+extension TranscriptionBackend {
+    var generation: Int { 0 }
 }
 
 /// One loaded recognizer, scoped to a single `pump()` pass.
 protocol TranscriptionSession {
     /// Written to a note's sidecar when an attempt starts (which model pack ran it).
     var runPatch: [String: Any] { get }
+    /// Runs on the GPU, so only while the app is open: the queue pauses it when the app leaves the foreground.
+    var foregroundOnly: Bool { get }
     /// Decodes the note and returns its transcript object. `checkCapturing` is called at every
     /// checkpoint and throws to stop the decode; `onProgress(percent, windowsDone)` when the percent
     /// moves; `onSegment(segmentsDone)` after each recognized speech segment.
     func transcribe(id: String, checkCapturing: @escaping () throws -> Void,
                     onProgress: @escaping (Int, Int) -> Void,
                     onSegment: @escaping (Int) -> Void) throws -> [String: Any]
+}
+
+extension TranscriptionSession {
+    var foregroundOnly: Bool { false }
 }
 
 /// Whether a note's sidecar says on-device transcription is owed. A note committed to on-device always
@@ -53,6 +66,10 @@ enum ResumableWork {
 
 enum TranscriptionQueueError: Error {
     case captureStarted
+    /// A foreground-only model stopped because the app left the foreground; the note resumes when it is open again.
+    case backgroundPaused
+    /// The chosen model changed or was removed; the note restarts with the model chosen now.
+    case modelChanged
     case cancelled
     case modelFilesMissing
     case decodeFailed
@@ -72,6 +89,7 @@ final class TranscriptionCore {
     private let library: TranscriptionLibrary
     private let backend: TranscriptionBackend
     private let captureGate = CapturePauseGate()
+    let foregroundGate: ForegroundMetalGate
     /// Orders the sidecar writes that are conditional on a note's queue state against every change to
     /// that state. A conditional write (`writeIfPending`) checks its precondition and writes while
     /// holding it; every transition that takes a note out of that state (`transition`) takes it too, so
@@ -85,9 +103,11 @@ final class TranscriptionCore {
     var onTranscribed: ((String, String) -> Void)?
     var onFailed: ((String, String, String) -> Void)?
 
-    init(library: TranscriptionLibrary, backend: TranscriptionBackend, label: String = "xyz.tinycloud.exo.stt") {
+    init(library: TranscriptionLibrary, backend: TranscriptionBackend, label: String = "xyz.tinycloud.exo.stt",
+         foregroundGate: ForegroundMetalGate = ForegroundMetalGate()) {
         self.library = library
         self.backend = backend
+        self.foregroundGate = foregroundGate
         workQueue = DispatchQueue(label: "\(label).queue", qos: .utility)
         controlQueue = DispatchQueue(label: "\(label).control")
     }
@@ -187,6 +207,26 @@ final class TranscriptionCore {
         kickWorker()
     }
 
+    /// The app is open again: notes paused for the background run again.
+    func resumeFromBackground() {
+        controlQueue.async { [self] in
+            state.setPausedReason(nil)
+            onQueueChanged?()
+            kickWorker()
+        }
+    }
+
+    /// The chosen model changed, finished downloading or was removed: the queue asks the backend again.
+    func modelSelectionChanged() {
+        controlQueue.async { [self] in
+            onQueueChanged?()
+            kickWorker()
+        }
+    }
+
+    /// `background` while notes wait for the app to be open again, else nil.
+    var pausedReason: String? { state.pausedReason }
+
     func kickWorker() {
         workQueue.async { [self] in pump() }
     }
@@ -196,9 +236,13 @@ final class TranscriptionCore {
         guard state.hasPending else { return }
         guard !captureGate.isActive() else { return } // Resumed by `captureEnded()`.
         guard !backend.isChecking else { return } // Resumed by the store's `onInitialCheckFinished`.
+        let generation = backend.generation
         let session: TranscriptionSession?
         do {
             session = try backend.makeSession()
+        } catch TranscriptionQueueError.backgroundPaused {
+            pauseForBackground() // Loading a GPU model waits for the app to be open; resumed by `resumeFromBackground()`.
+            return
         } catch {
             for id in transition({ state.removeAllPending() }) {
                 fail(id, code: "model_load_failed", message: String(describing: error)) { state.finishRemoved(id) }
@@ -213,10 +257,17 @@ final class TranscriptionCore {
             return
         }
         transition { state.markAllPending(state: "queued") }
+        if session.foregroundOnly, !foregroundGate.isForeground {
+            pauseForBackground()
+            return
+        }
+        state.setPausedReason(nil)
+        let backgrounded = { session.foregroundOnly && !self.foregroundGate.isForeground }
+        let modelChanged = { self.backend.generation != generation }
         CaptureYieldingLoop.run(
             hasNext: { state.hasPending },
             next: { transition { state.takeNext() } },
-            isPaused: { captureGate.isActive() }
+            isPaused: { captureGate.isActive() || backgrounded() || modelChanged() }
         ) { next in
             guard let id = next else { return } // cancelled between hasNext and next
             defer { state.finishCurrent() }
@@ -237,16 +288,19 @@ final class TranscriptionCore {
             }
             onQueueChanged?()
             do {
-                try process(id: id, session: session)
-            } catch TranscriptionQueueError.captureStarted {
-                // Not a failed attempt: an orderly yield to a resumed recording. Restore the
-                // attempt count so being interrupted repeatedly never burns the crash-loop budget.
+                try process(id: id, session: session, generation: generation)
+            } catch let yield as TranscriptionQueueError where yield == .captureStarted || yield == .backgroundPaused || yield == .modelChanged {
+                // Not a failed attempt: an orderly yield to a resumed recording, to the app leaving the
+                // foreground, or to another model. Restore the attempt count so being interrupted repeatedly
+                // never burns the crash-loop budget; the sidecar stays `queued`, so the work is still owed.
                 try? library.updateStt(id, patch: ["state": "queued", "attempts": previousAttempts])
-                if state.yieldCurrent() == .cancelled {
+                if state.yieldCurrent(pausedReason: yield == .backgroundPaused ? "background" : nil) == .cancelled {
                     // A cancel accepted during the rollback wins: the note must not run again. It stays
                     // owned by this worker until `cancelled` is durable, so no scan can re-add it meanwhile.
                     try? library.updateStt(id, patch: ["state": "cancelled", "attempts": previousAttempts])
                     state.finishCurrent()
+                    onQueueChanged?()
+                } else if yield != .captureStarted {
                     onQueueChanged?()
                 }
             } catch TranscriptionQueueError.cancelled {
@@ -257,7 +311,20 @@ final class TranscriptionCore {
                 fail(id, code: "decode_failed", message: String(describing: error)) { state.finishCurrent() }
             }
         }
-        if state.hasPending { workQueue.asyncAfter(deadline: .now() + 2) { [weak self] in self?.pump() } }
+        guard state.hasPending else { return }
+        if modelChanged() {
+            kickWorker() // The next pass loads the model chosen now.
+        } else if backgrounded() {
+            pauseForBackground()
+        } else {
+            workQueue.asyncAfter(deadline: .now() + 2) { [weak self] in self?.pump() }
+        }
+    }
+
+    /// Leaves the pending notes queued (their sidecars say `queued`) and shows them paused until the app is open.
+    private func pauseForBackground() {
+        state.setPausedReason("background")
+        onQueueChanged?()
     }
 
     /// Writes the pending notes' `waiting_for_model` state on the control queue, where it is ordered
@@ -296,12 +363,14 @@ final class TranscriptionCore {
         onQueueChanged?()
     }
 
-    private func process(id: String, session: TranscriptionSession) throws {
+    private func process(id: String, session: TranscriptionSession, generation: Int) throws {
         var transcript = try session.transcribe(
             id: id,
             checkCapturing: { [self] in
                 if state.isCancelRequested(id) { throw TranscriptionQueueError.cancelled }
                 guard !captureGate.isActive() else { throw TranscriptionQueueError.captureStarted }
+                if session.foregroundOnly, !foregroundGate.isForeground { throw TranscriptionQueueError.backgroundPaused }
+                guard backend.generation == generation else { throw TranscriptionQueueError.modelChanged }
             },
             onProgress: { [self] percent, windowsDone in
                 try? library.updateStt(id, patch: ["windowsDone": windowsDone])

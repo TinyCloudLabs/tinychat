@@ -12,6 +12,8 @@ const LABELS: Record<string, string> = {
   "parakeet-tdt-0.6b-v3": "Parakeet TDT 0.6B v3",
   "soniqo-parakeet-batch": "Parakeet TDT 0.6B v3",
   "parakeet-tdt-0.6b-v3-int8": "Parakeet TDT 0.6B v3",
+  "parakeet-tdt-0.6b-v3-coreml": "Parakeet TDT 0.6B v3",
+  "cohere-transcribe-2.0-nano": "Cohere Transcribe 2.0 Nano",
   "parakeet-tdt-110m-en": "Parakeet TDT 110M (English)",
   "parakeet-tdt-110m-en-int8": "Parakeet TDT 110M (English)",
   "speech-transcriber": "Apple SpeechTranscriber",

@@ -62,7 +62,7 @@ import { useAudioInputs, type AudioInputsSource } from "./useAudioInputs";
 import { useSilencedSince } from "./useSilencedSince";
 import { MicDeniedAction } from "./shell/MicDeniedAction";
 import { openSettingsFailedLine } from "./shell/micDeniedCopy";
-import { isAppleSpeech, type OnDeviceSttStatus } from "@/lib/voiceNotes/onDeviceStt";
+import { isAppleSpeech, selectedLocalModelName, type OnDeviceSttStatus } from "@/lib/voiceNotes/onDeviceStt";
 import {
   useOnDeviceModel,
   useTranscriptionChoice,
@@ -408,7 +408,9 @@ export function PhoneRecorder({
               message:
                 onDevice.model && isAppleSpeech(onDevice.model)
                   ? "Speech from iOS is ready."
-                  : "The on-device model is ready.",
+                  : onDevice.model?.selectedModel !== undefined
+                    ? `${selectedLocalModelName(onDevice.model)} is ready.`
+                    : "The on-device model is ready.",
             }
           : current,
       );
@@ -836,6 +838,7 @@ export function PhoneRecorder({
                 stops={choice.stops}
                 mode={choice.mode}
                 shell={shell}
+                explanationFor={choice.explanationFor}
                 identifySpeakers={choice.identifySpeakers}
                 privateDiarization={choice.privateDiarization}
                 opener={opener}

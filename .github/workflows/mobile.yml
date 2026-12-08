@@ -127,6 +127,13 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      # Clones of the native packages' Swift dependencies (FluidAudio, mlx-swift, swift-transformers): saves fetching
+      # them every run. Only the download cache; every package is still resolved and built from its pinned version.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('mobile/ios/Packages/*/Package.swift', 'mobile/ios/App/CapApp-SPM/Package.swift') }}
+          restore-keys: swiftpm-${{ runner.os }}-
       - name: Require pinned Xcode
         run: test -d "$DEVELOPER_DIR"
 
@@ -272,6 +279,13 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      # Clones of the native packages' Swift dependencies (FluidAudio, mlx-swift, swift-transformers): saves fetching
+      # them every run. Only the download cache; every package is still resolved and built from its pinned version.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('mobile/ios/Packages/*/Package.swift', 'mobile/ios/App/CapApp-SPM/Package.swift') }}
+          restore-keys: swiftpm-${{ runner.os }}-
       - name: Require pinned Xcode
         run: test -d "$DEVELOPER_DIR"
 
