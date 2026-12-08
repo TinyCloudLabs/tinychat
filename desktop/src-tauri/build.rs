@@ -27,6 +27,36 @@ fn main() {
         }
     }
 
+    // Cohere Transcribe 2.0's helper (desktop/cohere-asr) and MLX's shader bundle, built and staged
+    // in bin/ and resources/ before tauri-build copies them (tauri.macos.conf.json: externalBin →
+    // Contents/MacOS/exo-cohere-asr, resources → Contents/Resources/mlx-swift_Cmlx.bundle).
+    #[cfg(all(target_os = "macos", feature = "transcription"))]
+    {
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+            && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
+        {
+            build_cohere_helper();
+        }
+    }
+    // Without transcription there is no helper to bundle: tauri-build merges TAURI_CONFIG (the
+    // tauri CLI's own `--config` included), where null removes the two entries.
+    #[cfg(not(feature = "transcription"))]
+    {
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+            let mut config = std::env::var("TAURI_CONFIG")
+                .ok()
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({}));
+            if !config["bundle"].is_object() {
+                config["bundle"] = serde_json::json!({});
+            }
+            config["bundle"]["externalBin"] = serde_json::Value::Null;
+            config["bundle"]["resources"] = serde_json::Value::Null;
+            std::env::set_var("TAURI_CONFIG", config.to_string());
+        }
+    }
+
     // Declaring the app's commands puts every one of them behind the capability
     // ACL (instead of Tauri's default of allowing all app commands), so each
     // command is callable only where a capability grants it.
@@ -58,6 +88,7 @@ fn main() {
             "recorder_audio_envelope",
             "recorder_whisper_start",
             "recorder_local_stt_start",
+            "recorder_local_stt_stop",
             "recorder_diarize_channel",
             "recorder_whisper_cleanup_stages",
             "delete_audio_file",
@@ -105,4 +136,26 @@ fn main() {
         ]),
     ))
     .expect("failed to run tauri-build");
+}
+
+/// Runs `../cohere-asr/build-helper.sh` (xcodebuild, checks, staging). Its output goes to
+/// cargo's build log.
+#[cfg(all(target_os = "macos", feature = "transcription"))]
+fn build_cohere_helper() {
+    let helper = std::path::Path::new("../cohere-asr");
+    for path in ["Package.swift", "Sources", "build-helper.sh"] {
+        println!("cargo:rerun-if-changed=../cohere-asr/{path}");
+    }
+    if helper.join("Package.resolved").exists() {
+        println!("cargo:rerun-if-changed=../cohere-asr/Package.resolved");
+    }
+    let status = std::process::Command::new("bash")
+        .arg(helper.join("build-helper.sh"))
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("failed to run desktop/cohere-asr/build-helper.sh");
+    assert!(
+        status.success(),
+        "desktop/cohere-asr/build-helper.sh failed ({status}); see its output above"
+    );
 }

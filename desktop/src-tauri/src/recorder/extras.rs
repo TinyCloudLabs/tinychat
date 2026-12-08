@@ -34,6 +34,10 @@ const PARAKEET_LABEL: &str = "Parakeet TDT 0.6B v3";
 /// (33,699,183 bytes), as the two repositories list them on 2026-11-20. The plugin's figure
 /// (632 MiB) leaves the diarization bundle out.
 const PARAKEET_DOWNLOAD_BYTES: u64 = 674_356_069;
+/// Cohere Transcribe 2.0, run by the `exo-cohere-asr` helper (src/local.rs). Nano is listed before
+/// Parakeet, 2.0 after it; each only on a Mac that runs it (src/cohere_models.rs).
+const COHERE_NANO_MODEL_ID: &str = crate::cohere_models::NANO_ID;
+const COHERE_2B_MODEL_ID: &str = crate::cohere_models::TWO_B_ID;
 
 #[derive(Default)]
 pub struct ExtrasState {
@@ -41,6 +45,8 @@ pub struct ExtrasState {
     pub progress: Mutex<HashMap<String, Progress>>,
     pub failures: Mutex<HashMap<String, String>>,
     pub watching: Mutex<HashSet<String>>,
+    /// Cohere models being downloaded: one download per model at a time.
+    pub cohere_downloads: Mutex<HashSet<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,10 +227,18 @@ fn is_upstream_download_model(id: &str) -> bool {
     MODEL_IDS.contains(&id) || id == PARAKEET_MODEL_ID
 }
 
-/// Whether the recorder offers this model: Apple Speech, Parakeet, or a Whisper model.
+/// Whether the recorder offers this model: Apple Speech, Cohere, Parakeet, or a Whisper model.
 #[cfg(test)]
 fn is_recorder_model(id: &str) -> bool {
-    is_upstream_download_model(id) || id == APPLE_SPEECH_MODEL_ID
+    is_upstream_download_model(id)
+        || id == APPLE_SPEECH_MODEL_ID
+        || crate::cohere_models::is_cohere_model(id)
+}
+
+/// Models listed only on a Mac that runs them: a stored choice of one that is not listed falls
+/// back to a downloaded model.
+fn is_gated_model(id: &str) -> bool {
+    id == APPLE_SPEECH_MODEL_ID || crate::cohere_models::is_cohere_model(id)
 }
 
 /// `parse_model` for Apple Speech, Whisper models, and Parakeet.
@@ -411,9 +425,9 @@ fn effective_selected(stored: Option<&str>, rows: &[ModelRow]) -> Option<String>
             .iter()
             .find(|row| row.id == APPLE_SPEECH_MODEL_ID && row.downloaded)
             .map(|row| row.id.clone()),
-        Some(APPLE_SPEECH_MODEL_ID) => {
-            if rows.iter().any(|row| row.id == APPLE_SPEECH_MODEL_ID) {
-                Some(APPLE_SPEECH_MODEL_ID.to_string())
+        Some(gated) if is_gated_model(gated) => {
+            if rows.iter().any(|row| row.id == gated) {
+                Some(gated.to_string())
             } else {
                 rows.iter()
                     .find(|row| row.downloaded)
@@ -432,7 +446,13 @@ pub async fn recorder_models_list(app: tauri::AppHandle) -> Result<Vec<ModelRow>
     if let Some(row) = apple_speech_row(&app).await {
         rows.push(row);
     }
+    if let Some(row) = cohere_row(&app, &crate::cohere_models::NANO) {
+        rows.push(row);
+    }
     if let Some(row) = parakeet_row(&app).await {
+        rows.push(row);
+    }
+    if let Some(row) = cohere_row(&app, &crate::cohere_models::TWO_B) {
         rows.push(row);
     }
     for id in MODEL_IDS {
@@ -546,6 +566,52 @@ async fn parakeet_row(app: &tauri::AppHandle) -> Option<ModelRow> {
     })
 }
 
+/// A Cohere row, only on a Mac that runs the model with the helper installed. Downloaded when all
+/// five files are there at their pinned sizes; each transcription checks their digests.
+fn cohere_row(
+    app: &tauri::AppHandle,
+    spec: &'static crate::cohere_models::ModelSpec,
+) -> Option<ModelRow> {
+    if !crate::local::cohere_eligible(app, spec) {
+        return None;
+    }
+    let downloading = app
+        .state::<ExtrasState>()
+        .cohere_downloads
+        .lock()
+        .unwrap()
+        .contains(spec.id);
+    let downloaded = !downloading && cohere_downloaded(app, spec);
+    Some(ModelRow {
+        id: spec.id.into(),
+        label: spec.label.into(),
+        size_bytes: spec.total_bytes,
+        downloaded,
+        selected: false,
+        downloading,
+        progress: if downloading {
+            active_progress(app, spec.id)
+        } else {
+            None
+        },
+    })
+}
+
+fn cohere_downloaded(app: &tauri::AppHandle, spec: &crate::cohere_models::ModelSpec) -> bool {
+    crate::local::cohere_models_root(app)
+        .map(|root| {
+            crate::cohere_models::is_present(&crate::cohere_models::model_dir(&root, spec), spec)
+        })
+        .unwrap_or(false)
+}
+
+/// The eligible, downloaded Cohere model with this id.
+fn cohere_ready(app: &tauri::AppHandle, id: &str) -> bool {
+    crate::cohere_models::spec(id).is_some_and(|spec| {
+        crate::local::cohere_eligible(app, spec) && cohere_downloaded(app, spec)
+    })
+}
+
 async fn download_state(
     app: &tauri::AppHandle,
     model: &LocalModel,
@@ -565,8 +631,14 @@ async fn download_state(
 }
 
 async fn first_downloaded_fallback(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+    if cohere_ready(app, COHERE_NANO_MODEL_ID) {
+        return Ok(Some(COHERE_NANO_MODEL_ID.to_string()));
+    }
     if parakeet_row(app).await.is_some_and(|row| row.downloaded) {
         return Ok(Some(PARAKEET_MODEL_ID.to_string()));
+    }
+    if cohere_ready(app, COHERE_2B_MODEL_ID) {
+        return Ok(Some(COHERE_2B_MODEL_ID.to_string()));
     }
     for id in MODEL_IDS {
         let model = parse_model(id)?;
@@ -598,6 +670,14 @@ pub async fn recorder_models_get(app: tauri::AppHandle) -> Result<Option<String>
                 first_downloaded_fallback(&app).await
             }
         }
+        Some(id) if crate::cohere_models::is_cohere_model(id) => {
+            let spec = crate::cohere_models::spec(id).expect("a Cohere model");
+            if crate::local::cohere_eligible(&app, spec) {
+                Ok(Some(id.to_string()))
+            } else {
+                first_downloaded_fallback(&app).await
+            }
+        }
         Some(_) => Ok(stored),
     }
 }
@@ -614,6 +694,13 @@ pub async fn recorder_models_select(app: tauri::AppHandle, id: String) -> Result
             .status
             != "ready"
         {
+            return Err("model_not_downloaded".into());
+        }
+    } else if let Some(spec) = crate::cohere_models::spec(&id) {
+        if !crate::local::cohere_eligible(&app, spec) {
+            return Err("unsupported_model".into());
+        }
+        if !cohere_downloaded(&app, spec) {
             return Err("model_not_downloaded".into());
         }
     } else {
@@ -649,6 +736,8 @@ pub async fn recorder_models_download(app: tauri::AppHandle, id: String) -> Resu
     super::ensure(&app);
     let result = if id == APPLE_SPEECH_MODEL_ID {
         download_apple_speech_until_done(app.clone()).await
+    } else if let Some(spec) = crate::cohere_models::spec(&id) {
+        download_cohere_until_done(app.clone(), spec).await
     } else {
         let model = parse_recorder_model(&id)?;
         download_model_until_done(app.clone(), id.clone(), model).await
@@ -802,6 +891,132 @@ async fn download_apple_speech_until_done(app: tauri::AppHandle) -> Result<(), S
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     Err("Apple Speech asset install timed out".into())
+}
+
+/// Clears the model's download mark when the download ends, however it ends.
+struct CohereDownloadGuard {
+    app: tauri::AppHandle,
+    id: &'static str,
+}
+
+impl Drop for CohereDownloadGuard {
+    fn drop(&mut self) {
+        self.app
+            .state::<ExtrasState>()
+            .cohere_downloads
+            .lock()
+            .unwrap()
+            .remove(self.id);
+    }
+}
+
+/// Downloads a Cohere model (src/cohere_models.rs) with progress on `PROGRESS_EVENT`. A second
+/// request while one runs waits for it.
+async fn download_cohere_until_done(
+    app: tauri::AppHandle,
+    spec: &'static crate::cohere_models::ModelSpec,
+) -> Result<(), String> {
+    if !crate::local::cohere_eligible(&app, spec) {
+        return Err("unsupported_model".into());
+    }
+    let started = app
+        .state::<ExtrasState>()
+        .cohere_downloads
+        .lock()
+        .unwrap()
+        .insert(spec.id.to_string());
+    if !started {
+        while app
+            .state::<ExtrasState>()
+            .cohere_downloads
+            .lock()
+            .unwrap()
+            .contains(spec.id)
+        {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        return if cohere_downloaded(&app, spec) {
+            Ok(())
+        } else {
+            Err(app
+                .state::<ExtrasState>()
+                .failures
+                .lock()
+                .unwrap()
+                .get(spec.id)
+                .cloned()
+                .unwrap_or_else(|| "model_download_cancelled".into()))
+        };
+    }
+    let _guard = CohereDownloadGuard {
+        app: app.clone(),
+        id: spec.id,
+    };
+    app.state::<ExtrasState>()
+        .failures
+        .lock()
+        .unwrap()
+        .remove(spec.id);
+    app.state::<ExtrasState>()
+        .progress
+        .lock()
+        .unwrap()
+        .remove(spec.id);
+    if cohere_downloaded(&app, spec) {
+        report_progress(
+            &app,
+            Progress {
+                id: spec.id.into(),
+                fraction: 1.0,
+                status: "done",
+                error: None,
+            },
+        );
+        return Ok(());
+    }
+    let root = crate::local::cohere_models_root(&app)?;
+    let reporter = app.clone();
+    let last = Mutex::new(-1.0f32);
+    let result = crate::cohere_models::download(spec, &root, move |fraction| {
+        let mut last = last.lock().unwrap();
+        if fraction - *last < 0.005 && fraction < 1.0 {
+            return;
+        }
+        *last = fraction;
+        drop(last);
+        report_progress(
+            &reporter,
+            Progress {
+                id: spec.id.into(),
+                fraction,
+                status: "downloading",
+                error: None,
+            },
+        );
+    })
+    .await;
+    match result {
+        Ok(_) => {
+            report_progress(
+                &app,
+                Progress {
+                    id: spec.id.into(),
+                    fraction: 1.0,
+                    status: "done",
+                    error: None,
+                },
+            );
+            Ok(())
+        }
+        Err(error) => {
+            app.state::<ExtrasState>()
+                .failures
+                .lock()
+                .unwrap()
+                .insert(spec.id.into(), error.clone());
+            Err(error)
+        }
+    }
 }
 
 async fn download_model_until_done(
@@ -1249,6 +1464,77 @@ mod tests {
         assert_eq!(
             effective_selected(Some("soniqo-parakeet-batch"), &rows).as_deref(),
             Some("soniqo-parakeet-batch")
+        );
+    }
+    #[test]
+    fn cohere_models_are_offered_but_never_downloaded_by_the_plugin() {
+        for id in ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"] {
+            assert!(is_recorder_model(id), "{id}");
+            assert!(is_gated_model(id), "{id}");
+            assert!(!is_upstream_download_model(id), "{id}");
+            assert!(
+                parse_recorder_model(id).is_err(),
+                "{id} is not a plugin model"
+            );
+        }
+        assert_eq!(COHERE_NANO_MODEL_ID, "cohere-transcribe-2.0-nano");
+        assert_eq!(COHERE_2B_MODEL_ID, "cohere-transcribe-2.0");
+        for other in [
+            "cohere-transcribe-2.0-8bit",
+            "cohere-transcribe-2.0-nano-8bit",
+            "mlx-community/cohere-transcribe-2.0-6bit",
+        ] {
+            assert!(!is_recorder_model(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn effective_selected_keeps_a_listed_cohere_choice_and_falls_back_otherwise() {
+        let eligible = vec![
+            test_row("cohere-transcribe-2.0-nano", true),
+            test_row("soniqo-parakeet-batch", false),
+            test_row("cohere-transcribe-2.0", false),
+            test_row("QuantizedTinyEn", true),
+        ];
+        assert_eq!(
+            effective_selected(Some("cohere-transcribe-2.0-nano"), &eligible).as_deref(),
+            Some("cohere-transcribe-2.0-nano")
+        );
+        assert_eq!(
+            effective_selected(Some("cohere-transcribe-2.0"), &eligible).as_deref(),
+            Some("cohere-transcribe-2.0"),
+            "listed, so kept while it downloads"
+        );
+        // An 8 GB Mac: no 2.0 row, so a stored 2.0 choice falls back to a downloaded model.
+        let without_2b = vec![
+            test_row("cohere-transcribe-2.0-nano", false),
+            test_row("soniqo-parakeet-batch", true),
+            test_row("QuantizedTinyEn", true),
+        ];
+        assert_eq!(
+            effective_selected(Some("cohere-transcribe-2.0"), &without_2b).as_deref(),
+            Some("soniqo-parakeet-batch")
+        );
+        // macOS 14: no Cohere rows at all.
+        let none = vec![test_row("QuantizedTinyEn", false)];
+        assert_eq!(
+            effective_selected(Some("cohere-transcribe-2.0-nano"), &none),
+            None
+        );
+    }
+
+    #[test]
+    fn a_cohere_selection_survives_preferences_roundtrip() {
+        let prefs = Preferences {
+            selected_model: Some(COHERE_NANO_MODEL_ID.into()),
+            ..Preferences::default()
+        };
+        let stored = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(stored["selectedModel"], "cohere-transcribe-2.0-nano");
+        let relaunched = parse_preferences(&serde_json::json!({ "exo_recorder": stored })).unwrap();
+        assert_eq!(
+            relaunched.selected_model.as_deref(),
+            Some(COHERE_NANO_MODEL_ID)
         );
     }
 }

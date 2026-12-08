@@ -13,6 +13,8 @@ mod call_names;
 mod call_prompt;
 #[cfg(feature = "transcription")]
 mod channel_diarizer;
+#[cfg(feature = "transcription")]
+mod cohere_models;
 #[cfg(debug_assertions)]
 mod dev_log;
 mod google_oauth;
@@ -115,6 +117,8 @@ pub fn run() {
             )
             .manage(record_launch::StartRequest::default())
             .manage(record_launch::StopRequest::default())
+            // Running Cohere Transcribe helpers, ended on exit (src/local.rs).
+            .manage(local::LocalSttJobs::default())
             .plugin(tauri_plugin_settings::init())
             .plugin(tauri_plugin_transcription::init())
             .plugin(tauri_plugin_local_stt::init(
@@ -153,6 +157,7 @@ pub fn run() {
             recorder::files::recorder_whisper_cleanup_stages,
             local::recorder_whisper_start,
             local::recorder_local_stt_start,
+            local::recorder_local_stt_stop,
             channel_diarizer::recorder_diarize_channel,
             recorder::files::delete_audio_file,
             recorder::engine::recorder_start,
@@ -225,6 +230,7 @@ pub fn run() {
             recorder::files::recorder_whisper_cleanup_stages,
             local::recorder_whisper_start,
             local::recorder_local_stt_start,
+            local::recorder_local_stt_stop,
             channel_diarizer::recorder_diarize_channel,
             recorder::files::delete_audio_file,
             recorder::engine::recorder_start,
@@ -347,11 +353,13 @@ pub fn run() {
                     call_prompt::main_window_destroyed(app);
                     in_app_webview::close_in_app_webview(app);
                 }
-                // The call-names reader puts back what it changed in a browser.
+                // The call-names reader puts back what it changed in a browser; a running Cohere
+                // Transcribe helper is ended.
                 tauri::RunEvent::Exit => {
                     in_app_webview::close_in_app_webview(app);
                     call_prompt::stop(app);
                     call_names::stop(app);
+                    local::kill_local_stt_jobs(app);
                 }
                 _ => {}
             }
