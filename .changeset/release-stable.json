@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "exo-desktop": "0.28.3",
+    "@tinychat/frontend": "0.28.3"
+  },
+  "changesets": [
+    ".changeset/pre/settings-grouped-subscreens.md",
+    ".changeset/pre/tc-4637-apple-speech-picker.md"
+  ]
+}
