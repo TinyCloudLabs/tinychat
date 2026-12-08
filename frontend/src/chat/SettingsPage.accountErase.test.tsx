@@ -52,7 +52,7 @@ async function renderSettings(accountEraseEnabled: boolean | undefined): Promise
   roots.push(root);
   await act(async () => {
     root.render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/chat/settings/account"]}>
         <PlatformContext.Provider value="web">
           <StaticRecorderProvider value={{ signedIn: true, available: false }}>
             <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">

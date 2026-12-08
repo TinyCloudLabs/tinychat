@@ -458,6 +458,9 @@ html [data-vaul-overlay][data-state="closed"] {
 }
 /* Under the pill every scroller ends its content above the pill (and the island), so nothing hides behind it.
    Chat's thread pads its sticky composer instead (data-bottom-chrome="self"). */
+html[data-pill] main [data-scroll-root] {
+  scroll-padding-bottom: calc(var(--tc-bottom-chrome) + 1rem);
+}
 html[data-pill] main [data-scroll-root]:not([data-bottom-chrome="self"]) {
   padding-bottom: var(--tc-bottom-chrome);
 }

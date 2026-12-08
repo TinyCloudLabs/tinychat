@@ -489,7 +489,7 @@ describe.serial(`shell invariants (${name})`, () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.port}/chat/settings`);
+    await page.goto(`http://127.0.0.1:${server.port}/chat/settings/agents`);
     await page.waitForFunction(() => window.shellHarness !== undefined);
     if (process.env.INFOTIP_DEBUG) {
       page.on("console", (message) => console.log("[page]", message.text()));
@@ -551,7 +551,7 @@ describe.serial(`shell invariants (${name})`, () => {
     // An outside tap closes it.
     await trigger.tap();
     await isOpen("a third tap opens it again");
-    await page.getByRole("heading", { name: "Account", exact: true }).tap();
+    await page.getByRole("heading", { name: "Use with your agent", exact: true }).tap();
     await isClosed("an outside tap closes it");
 
     // Escape closes it.

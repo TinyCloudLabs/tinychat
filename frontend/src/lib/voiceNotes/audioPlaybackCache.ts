@@ -2,6 +2,7 @@ import { request, transact } from "./web/idb";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
 import { Capacitor } from "@capacitor/core";
 import { VoiceNotes, type VoiceNoteRecording } from "./nativeVoiceNotes";
+import { captureEngineAvailable } from "./captureEngine";
 import { currentAccountGeneration, mountedVoiceNoteDid } from "./accountContext";
 
 type CacheRow = { key: string; blob?: Blob; size: number; playedAt: number; identity?: string;
@@ -125,6 +126,7 @@ function accountContextChanged(context: EvictionContext): boolean {
 }
 
 async function savedRecordings(): Promise<SavedAudio[]> {
+  if (!captureEngineAvailable()) return [];
   const notes = (await VoiceNotes.listPending()).recordings;
   const sizes = await Promise.all(notes.map((note) => VoiceNotes.localAudioSize({ id: note.id })));
   return sizes.flatMap(({ size }) => size > 0 ? [{ size }] : []);

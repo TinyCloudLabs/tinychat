@@ -566,7 +566,7 @@ describe("Settings -> Where your data lives (RegistrySection)", () => {
     const noop = () => {};
     const page = document.createElement("div");
     page.innerHTML = renderToStaticMarkup(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/chat/settings#registry"]}>
         <PlatformContext.Provider value="web">
           <StaticRecorderProvider value={{ signedIn: true, available: false }}>
             <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">

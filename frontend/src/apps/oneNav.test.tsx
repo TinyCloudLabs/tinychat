@@ -242,6 +242,16 @@ describe("the phone's pill", () => {
     expect(row).toContain(`>${PILL_LABELS.you}<`);
     expect(row).toContain("lucide-user-round");
     expect(row).not.toContain(">Settings<");
+
+    // Tablet / landscape NavRail also renders YouAvatar when oneNav is enabled.
+    const rail = shell(PATHS.chat, { size: "medium", land: false });
+    expect(rail).toContain('data-testid="nav-rail"');
+    const railLinks = links(rail, 'data-testid="nav-rail"', "</nav>");
+    const railSettingsTag = railLinks.find((link) => attr(link, "href") === PATHS.settings)!;
+    const railSettings = rail.slice(rail.indexOf(railSettingsTag), rail.indexOf("</a>", rail.indexOf(railSettingsTag)));
+    expect(attr(railSettingsTag, "aria-label")).toBe(PILL_LABELS.you);
+    expect(railSettings).toContain("lucide-user-round");
+    expect(railSettings).not.toContain("lucide-settings");
   });
 });
 

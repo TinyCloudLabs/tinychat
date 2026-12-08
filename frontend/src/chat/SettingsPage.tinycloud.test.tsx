@@ -20,7 +20,7 @@ test("Settings has a TinyCloud section with the button toggle and the panel row"
   const noop = () => {};
   const page = document.createElement("div");
   page.innerHTML = renderToStaticMarkup(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={["/chat/settings/advanced"]}>
       <PlatformContext.Provider value="web">
         <StaticRecorderProvider value={{ signedIn: true, available: false }}>
           <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">

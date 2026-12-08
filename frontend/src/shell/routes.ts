@@ -42,6 +42,8 @@ export interface Screen {
   noteId: string | null;
   /** One Apps: the app id an `/chat/apps/<appId>` address names (decoded); absent elsewhere. */
   appId?: string;
+  /** Settings sub-screen section in `/chat/settings/<section>` (decoded); absent on root `/chat/settings` and elsewhere. */
+  settingsSection?: string;
 }
 
 /** Connectors, one page (its address before the shell, kept for the links that name it). */
@@ -52,6 +54,11 @@ export const CONNECTORS_LIBRARY_PATH = "/chat/connectors/library";
 /** The address of one note in the Library (the id is URL-encoded). */
 export function notePath(id: string): string {
   return `${PATHS.library}/${encodeURIComponent(id)}`;
+}
+
+/** The address of one Settings sub-screen (the section is URL-encoded). */
+export function settingsSectionPath(section: string): string {
+  return `${PATHS.settings}/${encodeURIComponent(section)}`;
 }
 
 const CARD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -116,6 +123,16 @@ export function screenFor(pathname: string, addApp: boolean = ONE_ADD_APP_ENABLE
   const legacy = legacyRedirectFor(pathname);
   const path = legacy ? legacy.to : trim(pathname);
   if (path === PATHS.settings) return { id: "settings", destination: null, noteId: null };
+  if (path.startsWith(`${PATHS.settings}/`)) {
+    const raw = path.slice(PATHS.settings.length + 1);
+    let settingsSection: string;
+    try {
+      settingsSection = decodeURIComponent(raw);
+    } catch {
+      settingsSection = raw;
+    }
+    return { id: "settings", destination: null, noteId: null, settingsSection };
+  }
   if (path === PATHS.about) return { id: "about", destination: null, noteId: null };
   if (path === PATHS.feed || path.startsWith(`${PATHS.feed}/`)) return { id: "feed", destination: "feed", noteId: null };
   if (addApp && path === PATHS.addApp) return { id: "addApp", destination: "apps", noteId: null };
@@ -178,7 +195,8 @@ export function isPushed(screen: Screen, _size: SizeClass): boolean {
 export function parentPath(screen: Screen): string | null {
   if (screen.id === "note") return PATHS.library;
   if (screen.id === "library") return PATHS.capture;
-  if (screen.id === "settings" || screen.id === "about") return null;
+  if (screen.id === "settings") return screen.settingsSection ? PATHS.settings : null;
+  if (screen.id === "about") return null;
   return screen.destination ? DESTINATION_ROOTS[screen.destination] : null;
 }
 
