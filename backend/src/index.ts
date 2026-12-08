@@ -100,6 +100,11 @@ import {
   type AssemblyAiHostedConfig,
 } from "./services/assemblyai-hosted.js";
 import { createPrivateCloudTranscriptionRouter } from "./routes/private-cloud-transcription.js";
+import {
+  BIOMETRICS_MATCH_TOKEN_MOUNT,
+  biometricsMatchTokenConfigFromEnv,
+  createBiometricsMatchTokenRouter,
+} from "./routes/biometrics-match-token.js";
 import { createCalendarAutojoinRouter } from "./routes/calendar-autojoin.js";
 import { CalendarAutojoinConnection } from "./services/calendar-autojoin-connection.js";
 import { kvCalendarAutojoinStores, TenantCoordinator, type CalendarAutojoinStore } from "./services/calendar-autojoin-store.js";
@@ -1294,6 +1299,11 @@ async function main() {
 
   // Exo private cloud transcription (routes/private-cloud-transcription.ts). A different PTX
   // deployment (`ptx-batch`) and key from the meeting transcriber above.
+  app.use(
+    BIOMETRICS_MATCH_TOKEN_MOUNT,
+    authMiddleware,
+    createBiometricsMatchTokenRouter({ config: biometricsMatchTokenConfigFromEnv(process.env) }),
+  );
   app.use(
     PRIVATE_CLOUD_TRANSCRIPTION_MOUNT,
     authMiddleware,

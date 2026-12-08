@@ -63,6 +63,9 @@ import {
 } from "./lib/sessionSignOutFence";
 import { openkeyPasskeysSupported } from "./lib/openkeyPasskeys";
 import { useVisualViewportFit } from "./lib/useVisualViewport";
+import { voiceprintNamingEnabled } from "./lib/speakerNaming/voiceprintFeature";
+import { parseBiometricConsentCallbackHash, saveBiometricConsentCallback } from "./lib/speakerNaming/voiceprintDelegationStore";
+import { createLiveVoiceprintMatcher } from "./lib/speakerNaming/voiceprintLiveMatcher";
 import { createWebSignInPrefetch, WEB_APP_MANIFEST, type WebSignInPrefetch } from "./lib/webSignInPrefetch";
 import { createEarlyVerify, type EarlyVerify } from "./lib/webSignInEarlyVerify";
 import { ModelPicker, type ModelOption } from "./chat/ModelPicker";
@@ -1735,6 +1738,34 @@ export function App() {
     }
   }, [navigate]);
 
+  // Track 1 voiceprint matcher (live browser audio clipper + KV delegation index + short-lived PTX match token).
+  const liveVoiceprintMatcher = useMemo(() => {
+    if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) return undefined;
+    return createLiveVoiceprintMatcher({
+      tcw,
+      backendUrl: BACKEND_URL,
+      sessionStore: sessionStoreRef.current,
+    });
+  }, [tcw]);
+
+  // Persist an OpenKey biometric consent-link callback (`#biometric_consent=<base64url JSON>`) into `tcw.kv`
+  // once signed in, then scrub the fragment from browser history.
+  useEffect(() => {
+    if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) return;
+    const rawHash = window.location.hash;
+    const parsed = parseBiometricConsentCallbackHash(rawHash);
+    if (!parsed) return;
+    let cancelled = false;
+    void saveBiometricConsentCallback(tcw, parsed).then(() => {
+      if (cancelled) return;
+      if (window.location.hash === rawHash) {
+        const clean = `${window.location.pathname}${window.location.search}`;
+        window.history.replaceState(window.history.state, "", clean);
+      }
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [tcw]);
+
   const onSelectionAuthFailure = useCallback(() => {
     void (async () => {
       try { await clearSessionAfterHandoff(sessionStoreRef.current); }
@@ -1857,6 +1888,7 @@ export function App() {
                 sessionStore={sessionStoreRef.current}
                 active={screen.destination === "capture"}
                 onSummarySettled={refreshBillingStatus}
+                matchVoiceprints={liveVoiceprintMatcher}
                 screen={screen}
                 meetingsSlot={
                   <MeetingsSection
