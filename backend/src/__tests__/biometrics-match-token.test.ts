@@ -2,12 +2,12 @@ import { describe, expect, test } from "bun:test";
 import express from "express";
 import {
   biometricsMatchTokenConfigFromEnv,
-  createBiometricsMatchTokenRouter,
+  createBiometricsMatchTokenHandler,
 } from "../routes/biometrics-match-token.js";
 
 async function postMatchToken(router: express.Router) {
   const app = express();
-  app.use("/bio", router);
+  app.post("/bio/match-token", router);
   const server = app.listen(0, "127.0.0.1");
   try {
     const addr = server.address() as { port: number };
@@ -43,7 +43,7 @@ describe("biometricsMatchTokenConfigFromEnv", () => {
 
 describe("POST /api/transcriber/private-cloud/biometrics/match-token", () => {
   test("returns 503 no-store when unconfigured", async () => {
-    const res = await postMatchToken(createBiometricsMatchTokenRouter({ config: { enabled: false } }));
+    const res = await postMatchToken(createBiometricsMatchTokenHandler({ config: { enabled: false } }));
     expect(res.status).toBe(503);
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(res.body).toMatchObject({ error: { code: "biometrics_unconfigured" } });
@@ -63,7 +63,7 @@ describe("POST /api/transcriber/private-cloud/biometrics/match-token", () => {
       }), { status: 201, headers: { "content-type": "application/json" } });
     }) as unknown as typeof fetch;
 
-    const res = await postMatchToken(createBiometricsMatchTokenRouter({
+    const res = await postMatchToken(createBiometricsMatchTokenHandler({
       config: { enabled: true, baseUrl: "http://127.0.0.1:4200", apiKey: "tc_live_bio" },
       fetchImpl: fakeFetch,
     }));
@@ -80,14 +80,14 @@ describe("POST /api/transcriber/private-cloud/biometrics/match-token", () => {
   });
 
   test("relays 404 biometrics_disabled cleanly and masks other upstream errors as 502", async () => {
-    const disabled = await postMatchToken(createBiometricsMatchTokenRouter({
+    const disabled = await postMatchToken(createBiometricsMatchTokenHandler({
       config: { enabled: true, baseUrl: "http://127.0.0.1:4200", apiKey: "tc_live_bio" },
       fetchImpl: (async () => new Response(JSON.stringify({ error: "biometrics_disabled" }), { status: 404 })) as unknown as typeof fetch,
     }));
     expect(disabled.status).toBe(404);
     expect(disabled.body).toMatchObject({ error: { code: "biometrics_disabled" } });
 
-    const broken = await postMatchToken(createBiometricsMatchTokenRouter({
+    const broken = await postMatchToken(createBiometricsMatchTokenHandler({
       config: { enabled: true, baseUrl: "http://127.0.0.1:4200", apiKey: "tc_live_bio" },
       fetchImpl: (async () => new Response("secret internal error", { status: 500 })) as unknown as typeof fetch,
     }));

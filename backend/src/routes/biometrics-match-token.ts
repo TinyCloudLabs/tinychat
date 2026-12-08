@@ -1,7 +1,7 @@
 // Server-to-server broker that mints short-lived, match-only PTX capabilities (`tcbm_*`) so TinyChat's browser
 // client can send isolated voiceprint tracks directly to the attested PTX CVM without holding a long-lived API key
 // or routing raw audio through the TinyChat backend.
-import { Router } from "express";
+import type { RequestHandler } from "express";
 
 export const BIOMETRICS_MATCH_TOKEN_MOUNT = "/api/transcriber/private-cloud/biometrics";
 const DEFAULT_TTL_SECONDS = 300;
@@ -48,11 +48,10 @@ export interface BiometricsMatchTokenRouterOptions {
   fetchImpl?: typeof fetch;
 }
 
-export function createBiometricsMatchTokenRouter(options: BiometricsMatchTokenRouterOptions): Router {
-  const router = Router();
+export function createBiometricsMatchTokenHandler(options: BiometricsMatchTokenRouterOptions): RequestHandler {
   const fetcher = options.fetchImpl ?? fetch;
 
-  router.post("/match-token", async (_req, res) => {
+  return async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (!options.config.enabled) {
       res.status(503).json({
@@ -107,7 +106,5 @@ export function createBiometricsMatchTokenRouter(options: BiometricsMatchTokenRo
         error: { code: "biometrics_token_unavailable", message: "Could not obtain a voiceprint match token." },
       });
     }
-  });
-
-  return router;
+  };
 }
