@@ -25,7 +25,7 @@ import { THREADS_SQL_DB_NAME } from "../lib/threadKeys";
 import { accountCacheKey, clearLocalMarker, hasLocalMarker, readLocalProjection, setLocalMarker, writeLocalProjection } from "../lib/localFirst/localCache";
 import { afterFeedFirst, foregroundDatabase } from "../lib/localFirst/requestLanes";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedLoadOptions, HomeFeedSaveOptions, HomeFeedSnapshot, HomeFeedSource, HomeFeedViewEvent } from "./feedStoreTypes";
-import { emptySitrepOwnerData, isClosed, jsonValue, ownerThreadResponseKey, parseSitrepCardPayload, parseOfficerThreadEvent, validPreparedIdentity, validateSitrepAction, safeSitrepActionSummary, type SitrepAction } from "@tinyboilerplate/core/feed/sitrep";
+import { emptySitrepOwnerData, expiryOf, isClosed, jsonValue, mergeSitrepStates, stateFor, type SamState, ownerThreadResponseKey, parseSitrepCardPayload, parseOfficerThreadEvent, validPreparedIdentity, validateSitrepAction, safeSitrepActionSummary, type SitrepAction } from "@tinyboilerplate/core/feed/sitrep";
 import { OWNER_EVENT_SCHEMA, privateOwnerStateFromRows, savePrivateOwnerState, savePrivateHeldNote, savePrivateGroupPriority, combineOwnerData } from "./sitrepOwnerStore";
 import { OWNER_IMPORT_SCHEMA, OwnerArchiveCache } from "./sitrepArchiveStore";
 import { enrichTypedEntry } from "./loadTypedFeed";
@@ -40,7 +40,7 @@ import { observeFeedFailures, recordAnswerFailure } from "./feedFailures";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { ownerActionMessage, type OwnerAction } from "./ownerActions";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
-import { editRefusal } from "./cardLifecycle";
+import { editRefusal, lifecycleOver } from "./cardLifecycle";
 import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
 
@@ -497,6 +497,9 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     if (!latest || !answered || !latest.needsResponse) return "closed";
     const typed = parseSitrepCardPayload(latest.payload?.sitrep);
     if (typed && isClosed(typed.record)) return "closed";
+    // Past its expiry (or resolved by its agent) the card no longer takes an answer: a late one is not sent.
+    if (!typed && lifecycleOver(latest, Date.now())) return "closed";
+    if (typed?.record.kind === "approval" && typed.record.expiresAt && Date.parse(typed.record.expiresAt) <= Date.now()) return "closed";
     if (sameIdentity(latest, held)) return latest;
     if (typed || latest.payload?.sitrepThread !== undefined) return "replaced";
     let previous = answered;
@@ -506,6 +509,36 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     }
     if (!sameIdentity(previous, latest)) return "replaced";
     return held.supersedesResponseId ? answered : latest;
+  }
+
+  /**
+   * A typed ask or task past its expiry, as the Feed shows it (loadTypedFeed.ts): the owner's snoozes push it back and a
+   * fully ticked task never expires, so the owner's state for the card (archived, private, and its snooze history) is
+   * read when the bare record has expired.
+   */
+  async function typedCardExpired(source: FeedSource, latest: FeedCard): Promise<boolean> {
+    const typed = parseSitrepCardPayload(latest.payload?.sitrep);
+    const record = typed?.record;
+    if (!record || (record.kind !== "ask" && record.kind !== "task")) return false;
+    const now = Date.now();
+    // Owner state only ever postpones expiry (or ends it): unexpired on the record alone is unexpired.
+    const bare = expiryOf(record);
+    if (bare === null || bare > now) return false;
+    const key = ownerCardKey(source.sourceId, latest);
+    const registryRead = await readRegistry(registry);
+    const imported = await archives.load(sources);
+    const privateOwner = privateOwnerStateFromRows(registryRead.ownerEvents, imported.scopes).byCard[key];
+    const owned = stateFor(mergeSitrepStates([...(imported.owners.get(key)?.states ?? []), ...(privateOwner?.states ?? [])]), record.kind, record.id);
+    const snoozes = registryRead.views.flatMap((row) => {
+      const [sourceId, cardId, revision, issuanceId, kind, at, until] = row as unknown[];
+      return sourceId === source.sourceId && cardId === latest.cardId && Number(revision) === latest.revision && issuanceId === latest.issuanceId
+        && kind === "snoozed" && typeof until === "string" ? [{ at: String(at), until }] : [];
+    });
+    const state: SamState | undefined = owned || snoozes.length
+      ? { kind: record.kind, id: record.id, steps: {}, updatedAt: latest.createdAt, ...owned, snoozes: [...(owned?.snoozes ?? []), ...snoozes] }
+      : undefined;
+    const expiry = expiryOf(record, state);
+    return expiry !== null && expiry <= now;
   }
 
   function loadFeed(focused?: HomeFeedEntry, options?: HomeFeedLoadOptions): Promise<HomeFeedSnapshot> {
@@ -858,6 +891,8 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           };
           const target = heldAnswerTarget(source, held, revisions, latest);
           if (typeof target === "string") { refuse(target); continue; }
+          // A follow-up replaces an answer already given: an answered card does not expire.
+          if (latest && !held.supersedesResponseId && await typedCardExpired(source, latest)) { refuse("closed"); continue; }
           // Nothing newer may be overwritten: the owner may have answered since, on another device or tab.
           // A held answer goes only to a card not answered from its answered revision on; a held follow-up
           // only while the answer it replaces is still the newest on its issuance.

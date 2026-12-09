@@ -149,6 +149,11 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
     case "hold": base.needsAction = record.status === "active" && record.releasedBy === "sam" && !state?.lift; break;
     case "work": base.needsAction = waitingReport({ records: [...records], answers, states: owner.states }, now, lookup).waiting.some((item) => item.kind === "work" && item.record.id === record.id); break;
   }
+  // An open ask or task past its (snooze-adjusted) expiry no longer waits on Sam, even before the watcher marks it
+  // expired on the board. An answered ask, a done, dismissed or fully ticked task, and "never" stay as they are.
+  if ((record.kind === "ask" || record.kind === "task") && (record.kind === "ask" ? !base.answer : base.needsAction) && base.expiryAt !== undefined && base.expiryAt !== null && base.expiryAt <= now) {
+    base.needsAction = false; base.attention = "expired"; return base;
+  }
   base.attention = base.needsAction ? "needs-action" : base.request ? "handled" : "information";
   return base;
 }

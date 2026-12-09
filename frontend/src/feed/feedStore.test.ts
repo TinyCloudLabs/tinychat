@@ -6,7 +6,7 @@ import { installDom } from "@/test/dom";
 import type { HomeFeedEntry, HomeFeedSnapshot } from "./feedStoreTypes";
 import { useLocalThreadStorage } from "../lib/threadStore";
 import { createHomeFeedSource, HOME_FEED_RESOURCE } from "./feedStore";
-import { heldAnswerKey, heldAnswers } from "./answerOutbox";
+import { heldAnswerKey, heldAnswers, unsentAnswers } from "./answerOutbox";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
 import { syntheticRecord, SITREP_NOW } from "./sitrep.fixtures";
 import { compactStamp, NOTE_HISTORY_MAX, projectSitrepCard, parseSitrepCardPayload } from "@tinyboilerplate/core/feed/sitrep";
@@ -512,4 +512,55 @@ test("a held post answer replays its feed.page payload, and the load reads it ba
   const loaded = (await next.load()).entries[0]!;
   expect(loaded.responses?.map((response) => [response.responseId, response.payloadType])).toEqual([["held-post-answer", "feed.page"]]);
   expect(loaded.responsePayloads).toEqual({ "held-post-answer": payload });
+});
+
+/** Puts an answer in the outbox as a page that closed mid-write would have left it. */
+function holdFor(card: Pick<FeedCard, "cardId" | "revision" | "issuanceId">, extra: { choiceId?: string; text?: string; action?: "answer" } = { text: "Late answer" }) {
+  const held = { version: 2 as const, sourceId: "isolated-agent", cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, responseId: `held-${card.issuanceId}`, at: new Date().toISOString(), ...extra };
+  window.localStorage.setItem(heldAnswerKey(SPACE, held), JSON.stringify(held));
+  return held;
+}
+
+test("a held answer to a plain card past its expiresAt is not sent late: it is kept as Not sent, closed", async () => {
+  cleanups.push(installDom());
+  const fixture = await agentFixture();
+  const card = { ...fixture.card, revision: 2, issuanceId: "expired-plain", payload: { expiresAt: "2026-01-01T00:00:00.000Z" } };
+  value(await publishFeedCard(fixture.output, card));
+  await fixture.source.load();
+  holdFor(card);
+  expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "closed", text: "Late answer" }]);
+  expect(heldAnswers(SPACE)).toEqual([]);
+  expect(unsentAnswers(SPACE)).toEqual([expect.objectContaining({ cardId: card.cardId, outcome: "closed", text: "Late answer" })]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
+});
+
+test("a held answer to a typed ask past its expiry is not sent late; one its owner snoozed past that expiry still goes", async () => {
+  cleanups.push(installDom());
+  const fixture = await agentFixture();
+  const record = { ...syntheticRecord("ask"), expiresAt: "2026-01-01T00:00:00.000Z" };
+  if (typeof record.id !== "string") throw new Error("Invalid synthetic ask identity");
+  const card = { ...fixture.card, revision: 2, issuanceId: "expired-typed-ask", payload: { sitrep: { version: 1, record } } };
+  value(await publishFeedCard(fixture.output, card));
+  const entry = (await fixture.source.load()).entries[0]!;
+  holdFor(card, { choiceId: "careful", action: "answer" });
+  expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "closed", choiceLabel: "Careful option" }]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
+
+  // Snoozed until well after: its expiry moves past the snooze, so the answer is still on time.
+  await fixture.source.snooze(entry, "2099-01-01T00:00:00.000Z");
+  const held = holdFor(card, { choiceId: "careful", action: "answer" });
+  expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "sent" }]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([[held.responseId]]);
+});
+
+test("a held answer to a typed approval past its expiresAt is not sent late", async () => {
+  cleanups.push(installDom());
+  const fixture = await agentFixture();
+  const record = { ...syntheticRecord("approval"), approvalType: "openkey", approvalKind: undefined, codeExpected: true, url: "https://openkey.so/delegate?fixture=synthetic", expiresAt: "2026-01-01T00:00:00.000Z" };
+  const card = { ...fixture.card, revision: 2, issuanceId: "expired-approval", kind: "approval", payload: { sitrep: { version: 1, record } } };
+  value(await publishFeedCard(fixture.output, card));
+  await fixture.source.load();
+  holdFor(card, { text: "123456" });
+  expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "closed", text: "123456" }]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
 });

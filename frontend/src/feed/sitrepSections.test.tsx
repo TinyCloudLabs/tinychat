@@ -1,6 +1,6 @@
 // The open card's sections (Feed, slice 7): what the owner sees in "Known so far", an approval's steps, the expiry
 // line, the options' legend, size and "Suggested" mark, the missing second button, who a comment is for, the link chip.
-import { afterEach, expect, mock, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,6 +9,9 @@ import { installFakeClock } from "@/test/fakeClock.fixture";
 import type { NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { HomeFeedEntry, HomeFeedMessageDraft, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 import { SITREP_NOW, syntheticRecord } from "./sitrep.fixtures";
+
+// The synthetic records date from SITREP_NOW: on the real clock their default expiry has long passed and they would read Expired.
+beforeEach(() => { setSystemTime(new Date(SITREP_NOW)); });
 
 // Same stand-in for the sheet chrome as SitrepFeed.test.tsx (Radix portals do not attach in this DOM).
 mock.module("../components/ui/responsive-sheet", () => ({

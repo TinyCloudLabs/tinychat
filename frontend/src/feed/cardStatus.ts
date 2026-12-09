@@ -30,7 +30,9 @@ export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undef
   const payloadExpired = Number.isFinite(payloadExpiresAt) && payloadExpiresAt <= now;
   if (typed) {
     const recordStatus = typed.record && "status" in typed.record ? typed.record.status : undefined;
-    if (typed.attention === "expired" || recordStatus === "expired" || payloadExpired) return "Expired";
+    if (typed.attention === "expired" || recordStatus === "expired") return "Expired";
+    // A payload expiry only ends a card still waiting on Sam: never one closed, snoozed, not needed or handled.
+    if (payloadExpired && (typed.attention === "needs-action" || typed.attention === "information")) return "Expired";
     switch (typed.attention) {
       case "closed": {
         // The board's own outcome, not only this revision's answer: closing an ask publishes a new revision, and Sam's
@@ -48,7 +50,9 @@ export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undef
   // The agent's own word that the card is over (cardLifecycle.ts): Resolved, Superseded or Expired.
   const resolution = resolutionOf(entry.state.card);
   if (resolution) return RESOLUTION_WORD[resolution.state];
-  if (payloadExpired) return "Expired";
+  // An answered card keeps its answer's word after its expiry passes: only an unanswered one expires.
+  const answered = entry.state.card.needsResponse && Boolean(entry.state.response);
+  if (payloadExpired && !answered) return "Expired";
   if (snoozed) return "Snoozed";
   if (!entry.state.card.needsResponse) return "Information";
   if (!entry.state.response) return "Needs you";

@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,6 +9,9 @@ import type { HomeFeedEntry, HomeFeedMessageDraft, HomeFeedSnapshot, HomeFeedSou
 import { SITREP_CREATED, SITREP_NOW, SITREP_REASKED, syntheticRecord } from "./sitrep.fixtures";
 import { emptySitrepOwnerData, foldsInto, parseSitrepCardPayload } from "@tinyboilerplate/core/feed/sitrep";
 import { homeFeedKey } from "./feedIdentity";
+
+// The synthetic records date from SITREP_NOW: on the real clock their default expiry has long passed and they would read Expired.
+beforeEach(() => { setSystemTime(new Date(SITREP_NOW)); });
 
 // Radix portals do not attach in this DOM (happy-dom), so the sheet's chrome (BottomSheet / Dialog) is swapped for an
 // inline stand-in with the same props. Everything inside it, and every component around it, is the real one; the
@@ -226,14 +229,18 @@ test("an expired go cannot be submitted and the earlier issuance is not treated 
   const fixture = typedFixture(record);
   fixture.owner.answers.push({ sourceKey: "legacy-stale-go", card: { kind: "approval", id: record.id }, value: { askId: record.id, action: "done", issuedAt: SITREP_CREATED, text: "", at: SITREP_CREATED } });
   const view = await mount(fixture.source);
-  // Past its expiry the card is hidden from default views and lives under the Expired filter.
+  // Past its expiry the card is out of the live sections, in History and under the Expired filter.
   const filterButton = view.host.querySelector<HTMLButtonElement>('button[aria-controls="home-feed-filters"]')!;
   await act(async () => filterButton.click());
   const expiredToggle = [...view.host.querySelectorAll<HTMLButtonElement>("#home-feed-filters button")]
     .find((node) => node.textContent?.startsWith("Expired"))!;
   await act(async () => expiredToggle.click());
   await openAll(view.host);
-  expect(button(card(view.host, String(record.title)), "Give the go").disabled).toBe(true);
+  // Nothing to give the go on: the action is gone, and the expiry reads in the past tense.
+  const article = card(view.host, String(record.title));
+  expect(hasButton(article, "Give the go")).toBe(false);
+  expect(article.textContent).toMatch(/Expired \d{1,2} \w{3}/);
+  expect(article.textContent).not.toContain("Expires");
   expect(answeredPanel(view.host)).toBeNull();
   expect(fixture.saved).toEqual([]);
 });
@@ -499,6 +506,7 @@ test("matching display labels never turn an unresolved owner into an authenticat
   expect(fixture.saved).toEqual([]);
   expect(fixture.owner.heldNotes).toContainEqual(expect.objectContaining({ intendedRecipient: "SyntheticOfficer", text: "Keep this held until its actual recipient is mapped." }));
   timer.restore(); clock = undefined;
+  setSystemTime(new Date(SITREP_NOW));
   await view.unmount();
   const reopened = await mount(fixture.source);
   const thread = card(reopened.host, String(fixture.entry.state.card.title)).querySelector('section[aria-label="Comments"]');

@@ -164,7 +164,12 @@ function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadlin
   const record = context?.record as { deadline?: unknown; expiresAt?: unknown } | undefined;
   const priority = typeof payload.priority === "number" && Number.isInteger(payload.priority) && payload.priority >= 0 && payload.priority <= 5 ? payload.priority : undefined;
   const deadline = isoField(payload.deadline) ?? isoField(record?.deadline);
-  const expiresAt = isoField(payload.expiresAt) ?? isoField(record?.expiresAt);
+  // A typed ask or task expires when its projection says (explicit expiresAt, else its urgency default, pushed back by
+  // a deadline, decideBy or snooze); none when it never expires ("never", every step ticked), whatever the payload says.
+  const projected = context?.projection.expiryAt;
+  const expiresAt = context && (context.record.kind === "ask" || context.record.kind === "task")
+    ? projected != null && Number.isFinite(projected) ? new Date(projected).toISOString() : undefined
+    : context ? isoField(record?.expiresAt) ?? isoField(payload.expiresAt) : isoField(payload.expiresAt);
   return { ...(deadline ? { deadline } : {}), ...(expiresAt ? { expiresAt } : {}), ...(priority !== undefined ? { priority } : {}) };
 }
 /** An agent's link, as it was posted: one that looks like a secret or an approval link (an OpenKey one-tap link, a code in its query) is not shown, as the board would not have written it. */
@@ -441,13 +446,14 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const timing = cardTiming(entry);
   const timingLine = [
     timing.deadline && `Due ${shortTime(timing.deadline, now)}`,
-    timing.expiresAt && (expired ? `Expired ${shortTime(timing.expiresAt, now)}` : `Matters until ${shortTime(timing.expiresAt, now)}`),
+    // Expired: the banner above says when. Answered or closed past its expiry: no "until" a time already gone.
+    !expired && timing.expiresAt && !((saved || closed) && Date.parse(timing.expiresAt) <= now) && `Matters until ${shortTime(timing.expiresAt, now)}`,
     !adaptiveQuiet && timing.priority !== undefined && `Priority P${timing.priority}`,
   ].filter(Boolean).join(" · ");
   const quietFootBtn = adaptiveQuiet
     ? "inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)] disabled:opacity-50"
     : footActionClass;
-  const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage ? entry.source.label : undefined} stale={locked}
+  const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
   return <div className={adaptiveQuiet ? "mt-3 space-y-3" : "mt-4 space-y-4"}>
@@ -459,14 +465,14 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
       {...(saved.choiceId ? { choiceId: saved.choiceId } : {})} {...(reasonSent(target) ? { sent: reasonSent(target)! } : {})}
       send={async (message, payload) => { onSaved(target, await source.sendMessage!(target, message, payload)); }} />}
     {asking && followup && <p className="text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {entry.source.label} already did.</p>}
-    {asking && <AnswerOptions options={(card.choices ?? []).map((option) => choiceEdit(card, option.id) ? { ...option, editable: true } : option)} suggested={recommended}
+    {asking && !(expired && !card.choices?.length) && <AnswerOptions options={(card.choices ?? []).map((option) => choiceEdit(card, option.id) ? { ...option, editable: true } : option)} suggested={recommended}
       {...(editing && choiceEdit(card, editing.choiceId) ? { editor: { choiceId: editing.choiceId, box: <EditAnswerBox label={editing.label} text={editText} maxLength={choiceEdit(card, editing.choiceId)!.maxLength}
         {...(choiceEdit(card, editing.choiceId)!.placeholder ? { placeholder: choiceEdit(card, editing.choiceId)!.placeholder } : {})}
         disabled={locked || !!countdown.pending || saving} onText={(value) => { setEditText(editing.choiceId, value); pendingResponse.current = null; }} onSend={sendEdit}
         onCancel={() => { drafts.delete(editDraftKey(editing.choiceId)); setEditing(null); setEditTextState(""); pendingResponse.current = null; }}
         state={choice === editing.choiceId ? (saving ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void save(editing.choiceId)} /> } } : {})} pending={countdown.pending && choice ? { choiceId: choice, seconds: countdown.pending.seconds } : null}
       saving={saving ? choice : undefined} chosen={failed ? choice : undefined} disabled={locked} onChoose={(id, label) => choose(id, label)} onUndo={undo} onSendNow={countdown.flush}
-      own={setupChoice ? undefined : { open: ownOpen, onOpen: (open) => { if (open) setEditing(null); setOwnOpen(open); }, box: <OwnAnswerBox text={text} disabled={locked || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
+      own={expired || setupChoice ? undefined : { open: ownOpen, onOpen: (open) => { if (open) setEditing(null); setOwnOpen(open); }, box: <OwnAnswerBox text={text} disabled={locked || !!countdown.pending || saving} onText={(value) => { setText(value); pendingResponse.current = null; }} onSend={sendOwn} onCancel={() => { setText(""); setOwnOpen(false); pendingResponse.current = null; }}
         state={choice === OWN_OPTION.id ? (saving ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void save(OWN_OPTION.id)} /> }} />}
     {draftFirst && <>{draftFirst.below}{timingLine && <p className="text-xs text-muted-foreground">{timingLine}</p>}</>}
     {thread}
@@ -620,7 +626,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [active, setActive] = useState<HomeFeedEntry | null>(null);
-  const [sticky, setSticky] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  // Cards the owner engaged with in this view, by lineage: whether each needed them then, and whether it was still live
+  // (not expired) then, so one that expires while open stays in place until folded.
+  const [sticky, setSticky] = useState<ReadonlyMap<string, { needs: boolean; live: boolean }>>(() => new Map());
   // Cards opened in place, by lineage.
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   // The id of an open card's wrapper, which its "See N options" / "Hide options" button controls.
@@ -1002,15 +1010,6 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       return timing;
     };
   }, [contextFor]);
-  const expired = useCallback((entry: HomeFeedEntry) => {
-    const at = timingOf(entry).expiresAt;
-    if (at && Date.parse(at) <= clock) return true;
-    if (!isTypedPayload(entry) && resolutionOf(entry.state.card)?.state === "expired") return true;
-    const context = contextFor(entry);
-    if (context?.projection.attention === "expired") return true;
-    const record = context?.record as { status?: unknown } | undefined;
-    return record?.status === "expired";
-  }, [clock, contextFor, timingOf]);
   /**
    * Dropped or acknowledged by the owner, on any revision of the run (a reply-only revision doesn't reopen it). A typed
    * ask is dropped by its answer: "Drop this card" sends the agent a drop, and the card leaves with it.
@@ -1023,6 +1022,33 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       return closures.get(entry);
     };
   }, [contextFor, replyChain]);
+  /**
+   * Past its expiry and still waiting on the owner. A card answered, closed, resolved, dropped, snoozed, handled or not
+   * needed stays what it is after its original expiry passes; one its agent marked expired is expired whatever else.
+   */
+  const expired = useCallback((entry: HomeFeedEntry) => {
+    const at = timingOf(entry).expiresAt;
+    const past = Boolean(at && Date.parse(at) <= clock);
+    const context = contextFor(entry);
+    if (context) {
+      const attention = context.projection.attention;
+      if (attention === "expired" || (context.record as { status?: unknown }).status === "expired") return true;
+      if (attention === "closed" || attention === "handled" || attention === "not-needed" || attention === "snoozed") return false;
+      if (closureOf(entry) || answeredIn(entry) || entry.state.response) return false;
+      return past;
+    }
+    if (!isTypedPayload(entry)) {
+      const resolution = resolutionOf(entry.state.card)?.state;
+      if (resolution === "expired") return true;
+      if (resolution === "resolved" || resolution === "superseded") return false;
+      if (closureOf(entry)) return false;
+      if (entry.state.card.needsResponse && (entry.state.response || answeredIn(entry))) return false;
+      return past;
+    }
+    // A typed payload this Feed cannot project.
+    if (closureOf(entry) || answeredIn(entry) || entry.state.response) return false;
+    return past;
+  }, [clock, contextFor, timingOf, closureOf, answeredIn]);
   /** A plain card its agent resolved or superseded (`payload.resolution`, cardLifecycle.ts): over, with the agent's reason. */
   const resolvedOf = (entry: HomeFeedEntry) => {
     if (isTypedPayload(entry)) return undefined;
@@ -1112,7 +1138,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const inDone = (entry: HomeFeedEntry) => !!closureOf(entry) || agentClosed(entry) || entry.state.card.payload?.sitrepThread !== undefined || !!entry.responses?.length || !!entry.state.response || !!answeredIn(entry) || !!entry.viewEvents?.some((event) => event.kind === "snoozed") || !!entry.owner?.answers.length || !!entry.owner?.claimDecisions.length || !!entry.owner?.threads.length || !!entry.owner?.outboundNotes?.length || !!entry.owner?.heldNotes?.length || !!entry.historicalCommands?.length || !!entry.owner?.states.some((state) => state.notes?.length || state.snoozes?.length || state.doneAt || state.dismissedAt || Object.keys(state.steps).length) || snoozedNow(entry, clock);
   // A card the owner touched in this view keeps its place until its answer is saved, so an answer counting down stays
   // on screen (out of sight, mounted); once saved it moves to Pending, in every view, and the next card opens in its place.
-  const keepsNeeds = (entry: HomeFeedEntry) => sticky.get(lineageKey(entry)) === true && attention(entry);
+  const keepsNeeds = (entry: HomeFeedEntry) => sticky.get(lineageKey(entry))?.needs === true && attention(entry);
   const needing = (entry: HomeFeedEntry) => (attention(entry) && !folded(entry)) || keepsNeeds(entry);
   // What waits out its undo window no longer counts: the count drops at the tap and comes back on Undo.
   const needsNow = (snapshot?.entries ?? []).filter((entry) => matchesFilters(entry) && attention(entry) && !folded(entry) && !waits.has(lineageKey(entry)) && !undoBar.hidden(lineageKey(entry)));
@@ -1202,6 +1228,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const heldKeys = useMemo(() => new Set(adaptiveEvaluation?.laterToday.map((ranked) => ranked.key) ?? []), [adaptiveEvaluation]);
   const needsCount = heldKeys.size ? needsNow.filter((entry) => !heldKeys.has(keyOf(entry))).length : needsNow.length;
   const heldNeedsCount = needsNow.length - needsCount;
+  const activeKey = active ? keyOf(active) : null;
+  const openSelected = entries.find((entry) => keyOf(entry) === activeKey)
+    ?? (snapshot?.focusedEntry && keyOf(snapshot.focusedEntry) === activeKey ? snapshot.focusedEntry : active);
+  /**
+   * The open card that expired while the owner had it open (it was live when engaged): it stays mounted in place, marked
+   * expired, until folded, so it is not in History meanwhile.
+   */
+  const retainsExpired = (current: HomeFeedEntry) => {
+    const key = lineageKey(current);
+    return sticky.get(key)?.live === true && expired(current) && !expiredOnly
+      && (opened.has(key) || waits.has(key) || (viewMode === "expanded" && !labPageOf(current))) && !undoBar.hidden(key);
+  };
+  const expiredRetainedKey = openSelected && retainsExpired(openSelected) ? keyOf(openSelected) : null;
   const { matching, historyList } = useMemo(() => {
     const compareNeeds = (a: HomeFeedEntry, b: HomeFeedEntry) => {
       const timingA = timingOf(a);
@@ -1219,12 +1258,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const matching = adaptiveEvaluation
       ? adaptiveEvaluation.active.map((ranked) => ranked.item)
       : [...rawMatching].sort(compareMatching);
-    // History, the stream's last section: what is done, answered or snoozed, and is not already a row above, in Pending, or expired.
+    // History, the stream's last section: what is done, answered, snoozed or expired, and is not already a row above or
+    // in Pending. An open card that expired in front of the owner joins it once folded.
     const shownAbove = new Set([...matching.map(keyOf), ...pendingKeys]);
-    const historyList = snoozedOnly || expiredOnly ? [] : deduplicatedAll.filter((entry) => visible(entry) && !shownAbove.has(keyOf(entry)) && !expired(entry) && inDone(entry)).sort(sortBy === "recent" ? compareCreatedDesc : compare);
+    if (expiredRetainedKey) shownAbove.add(expiredRetainedKey);
+    const historyList = snoozedOnly || expiredOnly ? [] : deduplicatedAll.filter((entry) => visible(entry) && !shownAbove.has(keyOf(entry)) && (inDone(entry) || expired(entry))).sort(sortBy === "recent" ? compareCreatedDesc : compare);
     return { matching, historyList };
   }, [adaptiveEvaluation, rawMatching, pendingKeys, deduplicatedAll, agent, kind, taskType, project, priorityMax, undoBar.hidden, lineageKey,
-    clock, contextFor, timingOf, expired, closureOf, answeredIn, sortBy, snoozedOnly, expiredOnly, sticky]);
+    clock, contextFor, timingOf, expired, closureOf, answeredIn, sortBy, snoozedOnly, expiredOnly, sticky, expiredRetainedKey]);
   const activeWindowDef = useMemo(
     () => (adaptiveOn && effectiveAdaptivePolicy ? activeTimeWindow(effectiveAdaptivePolicy, clock, effectiveWindowOverride) : null),
     [adaptiveOn, effectiveAdaptivePolicy, clock, effectiveWindowOverride],
@@ -1267,9 +1308,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }, [contextFor, sortBy]);
   const groupedRows = useMemo(() => rowsOf(matching), [matching, rowsOf]);
   let rows = groupedRows;
-  const activeKey = active ? keyOf(active) : null;
-  let selected = entries.find((entry) => keyOf(entry) === activeKey)
-    ?? (snapshot?.focusedEntry && keyOf(snapshot.focusedEntry) === activeKey ? snapshot.focusedEntry : active);
+  let selected = openSelected;
   let promotedFromLineage: string | null = null;
   // A card the owner is working on stays bound to its exact issuance when a newer one arrives: it keeps its place (in
   // place of its successor) until the owner moves on. A successor that only appends agent replies swaps in place. An
@@ -1292,7 +1331,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       rows = groupedRows.slice();
       rows[successor] = { kind: "card", item: current, retained: true };
     }
-    else if (expired(current) && !expiredOnly && (opened.has(lineageKey(current)) || waits.has(lineageKey(current)) || (viewMode === "expanded" && !labPageOf(current))) && !undoBar.hidden(lineageKey(current))) {
+    else if (retainsExpired(current)) {
       rows = [{ kind: "card", item: current, expiredRetained: true }, ...groupedRows];
     }
     else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = [{ kind: "card", item: current, retained: true }, ...groupedRows];
@@ -1316,7 +1355,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }, [selectedKey, activeKey, promotedFromLineage, selectedLineage]);
   // The stream: Needs you, Updates, Pending, then History. Snoozed and Expired each replace the stream with their own list.
   const rowNeeds = (row: Row) => row.kind === "card" && row.expiredRetained
-    ? sticky.get(lineageKey(row.item)) === true
+    ? sticky.get(lineageKey(row.item))?.needs === true
     : (row.kind === "card" ? [row.item] : row.items).some(needing);
   const rowKey = (row: Row) => row.kind === "card" ? keyOf(row.item) : row.name;
   const newest = (row: Row) => Math.max(...(row.kind === "card" ? [row.item] : row.items).map((entry) => {
@@ -1590,7 +1629,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   function engage(entry: HomeFeedEntry) {
     if (keyOf(entry) !== activeKey) setActive(entry);
     const key = lineageKey(entry);
-    if (!sticky.has(key)) setSticky((current) => new Map(current).set(key, attention(entry)));
+    if (!sticky.has(key)) setSticky((current) => new Map(current).set(key, { needs: attention(entry), live: !expired(entry) }));
   }
   /** Marks a card open. On a wide screen one card is lifted at a time: the others fold, except cards whose answers are counting down (kept mounted, out of sight). */
   function addOpen(key: string) {
@@ -1629,7 +1668,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   function fold(entry: HomeFeedEntry, fromFoot = false) {
     const key = lineageKey(entry);
     setOpened((current) => { const next = new Set(current); next.delete(key); return next; });
-    if (!expiredOnly && expired(entry)) {
+    // A card that expired while open goes to History once folded; one opened already expired (from History) stays there.
+    if (sticky.get(key)?.live === true && !expiredOnly && expired(entry)) {
       release(entry);
       return;
     }
@@ -1941,9 +1981,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         ? <SeenAfterUndo onSeen={seenUnsent}><NotSent label={refusedLabel} changed={refused.has(key) || unsent?.outcome !== "closed"} {...wordsOf(refusedLabel)} /></SeenAfterUndo>
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
       {!retained && isExpired && <p role="status" className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground">
-        <span>This card expired.</span>
+        <span>{timing.expiresAt ? `This card is now expired · ${shortTime(timing.expiresAt, clock)}` : "This card is now expired."}</span>
         {resolution?.state === "expired" && resolution.reason !== RESOLUTION_WORD.expired && <span>{resolution.reason}</span>}
-        {timing.expiresAt && <span>Expired · {shortTime(timing.expiresAt, clock)}</span>}
       </p>}
       {/* Resolved or superseded by its agent: the reason, as plain text, and the item it waited on. */}
       {!retained && !isExpired && resolved && <p role="status" className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground">
