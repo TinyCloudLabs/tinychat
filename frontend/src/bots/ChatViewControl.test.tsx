@@ -52,12 +52,10 @@ test("an account the backend lets into bots defaults to Bots and can switch back
   expect(readChatView(ACCOUNT)).toBe("bots");
 });
 
-test("for any other account Bots is off and says why, even with Bots saved", async () => {
-  const { host, radio } = await render(false);
+test("for any other account the control stays hidden, even with Bots saved", async () => {
+  const { host } = await render(false);
   await act(async () => saveChatView(ACCOUNT, "bots"));
   expect(readChatView(ACCOUNT)).toBe("bots");
-  expect(radio("Bots").disabled).toBe(true);
-  expect(radio("Classic").checked).toBe(true);
-  expect(document.getElementById(radio("Bots").getAttribute("aria-describedby")!)?.textContent).toBe(NOT_ADMITTED);
-  expect(host.textContent).toContain(HELPER);
+  expect(host.querySelector("[data-chat-view-setting]")).toBeNull();
+  expect(host.textContent).toBe("");
 });

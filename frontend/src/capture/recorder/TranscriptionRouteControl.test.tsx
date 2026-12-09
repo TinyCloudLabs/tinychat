@@ -11,6 +11,7 @@ import { aboutHref } from "@/lib/about";
 import { __setVoiceNotesForTests, type CaptureStatus, type VoiceNotesPlugin } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { __setOnDeviceSttForTests } from "@/lib/voiceNotes/onDeviceStt";
 import { createFakeOnDeviceStt } from "@/lib/voiceNotes/fakeOnDeviceStt";
+import { __resetOnDeviceSttStoreForTests, onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
 import { requestRecordingRoute, routeUnavailable, SIGNED_OUT_ROUTE, TranscriptionRouteControl, useLiveRouteOverride } from "./TranscriptionRouteControl";
 import type { SetTranscriberResult } from "./voiceNoteRecorderController";
 import type { VoiceNoteTranscriptionProps } from "./transcriptionProps";
@@ -99,6 +100,22 @@ describe("TranscriptionRouteControl", () => {
     );
     expect(html).toContain(">Local</span>");
     expect(segments(html)).toBe(3);
+  });
+
+  test("an iPhone with a choice of local model names the one that transcribes, and what a missing one needs", async () => {
+    const fake = createFakeOnDeviceStt();
+    fake.controls.useIosModels({ ramBytes: 8_000_000_000, ready: ["parakeet-tdt-0.6b-v3-coreml"], selected: "parakeet-tdt-0.6b-v3-coreml" });
+    __setOnDeviceSttForTests(fake.plugin);
+    __resetOnDeviceSttStoreForTests();
+    await onDeviceSttStore.refresh();
+    const line = () => renderToStaticMarkup(<MemoryRouter><TranscriptionRouteControl transcription={undefined} signedIn /></MemoryRouter>);
+    expect(line()).toContain("Transcribed on this browser with Parakeet TDT 0.6B v3.");
+    await fake.plugin.selectModel({ id: "cohere-transcribe-2.0-nano" });
+    await onDeviceSttStore.refresh();
+    const missing = line();
+    expect(missing).toContain("with Cohere Transcribe 2.0 Nano once it&#x27;s downloaded. Not downloaded (567 MB)");
+    expect(missing).toContain(">Download</button>");
+    __resetOnDeviceSttStoreForTests();
   });
 
   test("the explanation is a link to How it works → Where your audio goes", () => {

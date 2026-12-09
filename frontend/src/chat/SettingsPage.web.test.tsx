@@ -44,7 +44,7 @@ test("signed-in web Settings shows the audio upload switch and browser storage w
   const sessionStore = { getToken: () => "signed-in-token" } as unknown as SessionStore;
   const noop = () => {};
   const markup = renderToStaticMarkup(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={["/chat/settings/recording"]}>
       <PlatformContext.Provider value="web">
         <StaticRecorderProvider value={{ signedIn: true, available: false }}>
           <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">
@@ -82,7 +82,7 @@ test("Mac Settings shows the Voice notes card with Stop recording after and the 
     const noop = () => {};
     const page = document.createElement("div");
     page.innerHTML = renderToStaticMarkup(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/chat/settings/recording"]}>
         <PlatformContext.Provider value="tauri">
           <StaticRecorderProvider value={{ signedIn: true, available: true }}>
             <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">
@@ -112,7 +112,7 @@ test("Mac Settings shows the Voice notes card with Stop recording after and the 
   }
 });
 
-test("mounted Settings keeps the agent-access block and one detailed storage notice", async () => {
+test("mounted Settings keeps one detailed storage notice on root and opens agent-access via hash deep-link", async () => {
   __setVoiceNotesForTests(null, { available: false });
   __resetStorageStatusForTests();
   reportStoragePlanTier("free");
@@ -133,7 +133,7 @@ test("mounted Settings keeps the agent-access block and one detailed storage not
   try {
     await act(async () => {
       root.render(
-        <MemoryRouter>
+        <MemoryRouter initialEntries={["/chat/settings"]}>
           <PlatformContext.Provider value="web">
             <StaticRecorderProvider value={{ signedIn: true, available: false }}>
               <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">
@@ -155,7 +155,45 @@ test("mounted Settings keeps the agent-access block and one detailed storage not
     expect(storageRegions).toHaveLength(1);
     expect(storageRegions[0]?.textContent).toContain(STORAGE_FULL_DETAIL.free);
     expect(host.textContent).not.toContain(STORAGE_READ_ONLY_NOTICE);
-    expect(host.querySelector("#agent-access")?.textContent).toContain("Agent access");
+    expect(host.querySelector('[data-testid="settings-account-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="settings-group-preferences"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="settings-group-recording"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="settings-group-agents"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="settings-group-privacy"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="settings-advanced-link"]')).not.toBeNull();
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.textContent).not.toContain("Delete OpenKey account");
+    expect(host.querySelector('[data-testid="build-info"]')).toBeNull();
+
+    // Deep-link hash `/chat/settings#agent-access` opens the Agents sub-screen and focuses its heading.
+    await act(async () => {
+      root.render(
+        <MemoryRouter key="agent-access" initialEntries={["/chat/settings#agent-access"]}>
+          <PlatformContext.Provider value="web">
+            <StaticRecorderProvider value={{ signedIn: true, available: false }}>
+              <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">
+                <SettingsPage
+                  address={tcw.address()} did={tcw.did} spaceId={tcw.spaceId} state="ready" error={null}
+                  onSignOut={noop} signingOut={false} paywallEnabled={false} onBack={noop}
+                  tcw={tcw} memoryRef={createRef<string | null>()} onMemoryUpdated={noop} onImported={noop}
+                  billingStatus={null} billingTierName={null} onManagePlan={noop} onOpenRates={noop}
+                  backendUrl="http://localhost" sessionStore={sessionStore}
+                />
+              </AgentAccessProvider>
+            </StaticRecorderProvider>
+          </PlatformContext.Provider>
+        </MemoryRouter>,
+      );
+    });
+    const agentCard = host.querySelector("#agent-access");
+    expect(agentCard?.textContent).toContain("Agent access");
+    expect(document.activeElement).toBe(agentCard?.querySelector("h2"));
+
+    // Clicking Back returns to Settings root.
+    const backBtn = [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Back");
+    expect(backBtn).toBeDefined();
+    await act(async () => { backBtn!.click(); });
+    expect(host.querySelector('[data-testid="settings-group-preferences"]')).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -176,7 +214,7 @@ test("Conversation Canvas toggle is off by default under Experimental Features f
   const billingStatus: BillingStatus = { tier: "free", usage: { used: 0, limit: 0, resetsAt: "" }, subscription: null };
   const noop = () => {};
   const markup = renderToStaticMarkup(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={["/chat/settings/advanced"]}>
       <PlatformContext.Provider value="web">
         <StaticRecorderProvider value={{ signedIn: true, available: false }}>
           <AgentAccessProvider backendUrl="http://localhost" sessionStore={sessionStore} tcw={tcw} appName="TinyCloud One" openkeyHost="http://localhost">

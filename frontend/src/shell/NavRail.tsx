@@ -5,6 +5,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { SettingsIcon } from "lucide-react";
 
+import { PILL_LABELS } from "@/apps/strings";
 import { CaptureDot } from "@/capture/recorder/final/CaptureDot";
 import { cn } from "@/lib/utils";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
@@ -14,6 +15,7 @@ import { NavLink } from "./NavLink";
 import { navTarget } from "./navItems";
 import { PATHS } from "./routes";
 import type { NavProps } from "./TabBar";
+import { YouAvatar } from "./YouAvatar";
 
 export function NavRail({
   items,
@@ -22,11 +24,14 @@ export function NavRail({
   onReselect,
   settings,
   live = null,
+  you = false,
 }: NavProps & {
   /** Settings is reachable (it is null in local validation). */
   settings: boolean;
   /** The minimised recorder, above Settings. */
   live?: ReactNode;
+  /** One's new navigation: Settings is You, with its avatar, as on the phone's pill and sidebar. */
+  you?: boolean;
 }) {
   const storageFull = useStorageReadOnly();
   const { pathname } = useLocation();
@@ -80,7 +85,7 @@ export function NavRail({
         {settings && (
           <Link
             to={PATHS.settings}
-            aria-label="Settings"
+            aria-label={you ? PILL_LABELS.you : "Settings"}
             aria-current={onSettings ? "page" : undefined}
             className="tap-transparent group relative flex size-12 items-center justify-center"
           >
@@ -90,10 +95,14 @@ export function NavRail({
                 onSettings ? "bg-selected" : "group-hover:bg-surface-2 group-active:bg-surface-2",
               )}
             >
-              <SettingsIcon
-                aria-hidden
-                className={cn("size-6", onSettings ? "text-foreground [stroke-width:2.25]" : "text-muted-foreground")}
-              />
+              {you ? (
+                <YouAvatar active={onSettings} />
+              ) : (
+                <SettingsIcon
+                  aria-hidden
+                  className={cn("size-6", onSettings ? "text-foreground [stroke-width:2.25]" : "text-muted-foreground")}
+                />
+              )}
             </span>
             {storageFull && <span role="img" aria-label="Storage full" className="absolute right-2 top-2 size-2.5 rounded-full bg-destructive ring-2 ring-background" />}
           </Link>

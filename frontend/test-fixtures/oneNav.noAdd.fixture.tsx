@@ -43,15 +43,13 @@ describe("One's new navigation on, Add an app off", () => {
     expect(ONE_ADD_APP_ENABLED).toBe(false);
   });
 
-  test("the grid has no Add an app tile and ends with Connectors; nothing on the page links to /chat/apps/add", () => {
+  test("the launcher lists Connectors and Share with no Add an app action; nothing on the page links to /chat/apps/add", () => {
     const markup = shell(PATHS.apps);
     expect(markup).toContain('data-testid="pill-bar"');
     expect(markup).toContain(`>${APP_NAMES["xyz.tinycloud.share"]}<`);
+    expect(markup).toContain(`>${CONNECTORS_NAME}<`);
     expect(markup).not.toContain(ADD_APP_TITLE);
     expect(markup).not.toContain(`href="${PATHS.addApp}"`);
-    const grid = markup.slice(markup.indexOf("<ul", markup.indexOf('data-surface="apps"')));
-    const names = [...grid.slice(0, grid.indexOf("</ul>")).matchAll(/<a [^>]*>[\s\S]*?<\/a>/g)].map((match) => match[0]);
-    expect(names.at(-1)).toContain(`>${CONNECTORS_NAME}<`);
   });
 
   test("/chat/apps/add does not route: it is an unknown app id, which falls back like any other", () => {

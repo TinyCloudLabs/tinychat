@@ -1,7 +1,8 @@
-// The One Apps icon family: every glyph is built from the TinyCloud cloud (cream), with an olive part that says what
-// the app does, on a navy tile. `AppTileIcon` is the launcher's full-colour tile; `GLYPH_ICONS` are the same glyphs in
-// one colour (currentColor), for the navigation.
-import type { ComponentType, ReactNode } from "react";
+// The One Apps icon family ("Swiss Ink & Paper"): tactile neutral keycap tiles with crisp charcoal/bone geometry
+// and one restrained semantic accent per app. `AppTileIcon` renders the full keycap tile (launcher, AppBar, Handoff,
+// FramedAppScreen); `GLYPH_ICONS` renders dedicated 24×24 monochrome stroke glyphs matched optically to Lucide's
+// 1.75px stroke weight for the Sidebar, NavRail and PillTabBar.
+import type { ComponentType, CSSProperties, ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -11,189 +12,250 @@ export type AppIcon = LucideIcon | ComponentType<{ className?: string; "aria-hid
 
 export type GlyphId = "recording" | "secrets" | "credentials" | "drive" | "account" | "courier" | "ledger" | "share" | "connectors";
 
-const n = (value: number) => Math.round(value * 100) / 100;
-
-/** The cloud: three bumps on a flat base. At s=1 its box is x 9..42, y 11..35 from (ox, oy). */
-function cloud(ox: number, oy: number, s: number): ReactNode {
-  return (
-    <>
-      <circle cx={n(ox + 16 * s)} cy={n(oy + 28 * s)} r={n(7 * s)} />
-      <circle cx={n(ox + 25 * s)} cy={n(oy + 21 * s)} r={n(10 * s)} />
-      <circle cx={n(ox + 34 * s)} cy={n(oy + 27 * s)} r={n(8 * s)} />
-      <rect x={n(ox + 16 * s)} y={n(oy + 24 * s)} width={n(18 * s)} height={n(11 * s)} />
-    </>
-  );
-}
-
-/** A cloud of scale s whose box is centred on cx with its top at `top`. */
-const cloudAt = (cx: number, top: number, s: number) => cloud(cx - 25.5 * s, top - 11 * s, s);
-
-const line = (d: string, width = 3.2) => (
-  <path key={d} d={d} fill="none" strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />
-);
-
-interface GlyphParts {
-  /** The cream cloud. */
-  cloud?: ReactNode;
-  /** The olive part. */
-  tool?: ReactNode;
-  /** Olive strokes under everything. */
-  underTool?: ReactNode;
-  /** Navy fills on top. */
-  overInk?: ReactNode;
-  /** Navy strokes on top. */
-  overInkLine?: ReactNode;
-  /** A cream cloud on top. */
-  overCloud?: ReactNode;
-  /** Olive strokes on top. */
-  overTool?: ReactNode;
-}
-
-const GLYPHS: Readonly<Record<GlyphId, GlyphParts>> = {
-  // The cloud rains a waveform.
-  recording: {
-    cloud: cloudAt(24, 5.5, 0.82),
-    overTool: ["M11 32v4.5", "M17.5 32v10", "M24 32v6", "M30.5 32v11", "M37 32v3.5"].map((d) => line(d, 3.4)),
-  },
-  // A key whose bow is the cloud.
-  secrets: {
-    tool: (
-      <>
-        <rect x="21.2" y="19" width="5.6" height="25" rx="2.8" />
-        <rect x="25" y="30.5" width="9" height="5" rx="1.6" />
-        <rect x="25" y="38" width="6.5" height="5" rx="1.6" />
-      </>
-    ),
-    cloud: cloudAt(24, 4.5, 0.74),
-    overInk: <circle cx="23.6" cy="14.4" r="2.8" />,
-  },
-  // A cloud seal with a tick and two ribbon tails.
-  credentials: {
-    tool: (
-      <>
-        <polygon points="14.5,24 22.5,24 20.5,43.5 16.8,39.6 12.2,42.5" />
-        <polygon points="25.5,24 33.5,24 35.8,42.5 31.2,39.6 27.5,43.5" />
-      </>
-    ),
-    cloud: cloudAt(24, 5, 0.9),
-    overInkLine: line("M17.3 18.6l4.6 4.5 8.6-9", 3.3),
-  },
-  // A folder that holds the cloud.
-  drive: {
-    tool: <path d="M6.5 16.5a3 3 0 0 1 3-3h8.8l4.2 4.5H38.5a3 3 0 0 1 3 3V39a3 3 0 0 1-3 3h-29a3 3 0 0 1-3-3z" />,
-    cloud: cloudAt(24, 21.5, 0.68),
-  },
-  // A person whose shoulders are the cloud.
-  account: {
-    tool: <circle cx="24.6" cy="11.4" r="6.6" />,
-    cloud: cloudAt(24, 20.6, 0.94),
-  },
-  // Two clouds talking.
-  courier: {
-    tool: (
-      <>
-        {cloud(21.6, -1.6, 0.54)}
-        <polygon points="35,15 41.5,15 42.5,22" />
-      </>
-    ),
-    cloud: (
-      <>
-        {cloud(-3.6, 8.2, 0.84)}
-        <polygon points="8.5,35 17,35 8,43.5" />
-      </>
-    ),
-    overInk: (
-      <>
-        <circle cx="10.4" cy="31" r="1.9" />
-        <circle cx="17" cy="31" r="1.9" />
-        <circle cx="23.6" cy="31" r="1.9" />
-      </>
-    ),
-  },
-  // A list card with the cloud as its clip.
-  ledger: {
-    tool: <rect x="11" y="15" width="26" height="30" rx="3" />,
-    cloud: cloudAt(24, 3.5, 0.62),
-    overInkLine: ["M16.5 27.5h15", "M16.5 33.5h15", "M16.5 39.5h9"].map((d) => line(d, 3)),
-  },
-  // The cloud hands out two links.
-  share: {
-    underTool: [line("M17 21.5L39 10.5", 3.2), line("M17 27L39 37.5", 3.2)],
-    tool: (
-      <>
-        <circle cx="39" cy="10.5" r="5.4" />
-        <circle cx="39" cy="37.5" r="5.4" />
-      </>
-    ),
-    cloud: cloud(-2.6, 8.8, 0.66),
-  },
-  // A plug on the cloud's lead.
-  connectors: {
-    tool: (
-      <>
-        <rect x="22" y="20" width="4" height="12" />
-        <rect x="15.5" y="29.5" width="17" height="8.5" rx="3" />
-        <rect x="18.6" y="36" width="3.8" height="8.6" rx="1.7" />
-        <rect x="25.6" y="36" width="3.8" height="8.6" rx="1.7" />
-      </>
-    ),
-    cloud: cloudAt(24, 4.5, 0.8),
-  },
+/** One restrained accent per app: deep editorial ink in Day, luminous muted tint in Night. */
+const ACCENTS: Readonly<Record<GlyphId, { light: string; dark: string }>> = {
+  recording: { light: "#dc2626", dark: "#f87171" },
+  connectors: { light: "#d97706", dark: "#fbbf24" },
+  drive: { light: "#2563eb", dark: "#60a5fa" },
+  courier: { light: "#0d9488", dark: "#2dd4bf" },
+  secrets: { light: "#b45309", dark: "#f5c26b" },
+  credentials: { light: "#059669", dark: "#34d399" },
+  ledger: { light: "#4f46e5", dark: "#818cf8" },
+  share: { light: "#0284c7", dark: "#38bdf8" },
+  account: { light: "#52525b", dark: "#a1a1aa" },
 };
 
-/** The family's colours: navy tile, cream cloud, olive detail, deep navy shadow. */
-const NAVY = "#282f4b";
-const CREAM = "#fdf9d2";
-const OLIVE = "#cdd48e";
-const DEEP = "#171b30";
+const STROKE = {
+  fill: "none",
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+};
 
-interface Palette {
-  cloud: string;
-  tool: string;
-  /** The keyline around each part and the navy details on top. */
-  ink: string;
-  shadow: string | null;
-  keyWidth: number;
+/** Full-colour 48×48 keycap glyphs: currentColor structural ink + var(--tc-glyph-accent) focal mark. */
+function tileArtwork(id: GlyphId): ReactNode {
+  switch (id) {
+    case "recording":
+      return (
+        <>
+          <path d="M11 21v6M17.5 16v16M30.5 16.5v15M37 21v6" {...STROKE} stroke="currentColor" strokeWidth="3.1" />
+          <path d="M24 11v26" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="3.5" />
+        </>
+      );
+    case "connectors":
+      return (
+        <g transform="rotate(-45 24 24)">
+          <rect x="8" y="18" width="17.5" height="12" rx="6" {...STROKE} stroke="currentColor" strokeWidth="3" />
+          <rect x="22.5" y="18" width="17.5" height="12" rx="6" {...STROKE} stroke="currentColor" strokeWidth="3" />
+          <circle cx="24" cy="24" r="3.4" fill="var(--tc-glyph-accent)" />
+        </g>
+      );
+    case "drive":
+      return (
+        <>
+          <path
+            d="M9.5 15.5a3 3 0 0 1 3-3h6.4c1 0 1.9.5 2.5 1.3l1.4 1.9H35.5a3 3 0 0 1 3 3V34a3 3 0 0 1-3 3h-23a3 3 0 0 1-3-3Z"
+            {...STROKE}
+            stroke="currentColor"
+            strokeWidth="2.9"
+          />
+          <path d="M9.5 21.5h29" {...STROKE} stroke="currentColor" strokeWidth="2.4" opacity="0.35" />
+          <rect x="19" y="27.2" width="10" height="3.2" rx="1.6" fill="var(--tc-glyph-accent)" />
+        </>
+      );
+    case "courier":
+      return (
+        <>
+          <path
+            d="M19 18v-4a3.5 3.5 0 0 1 3.5-3.5h12A3.5 3.5 0 0 1 38 14v8.5a3.5 3.5 0 0 1-3.5 3.5H31"
+            {...STROKE}
+            stroke="currentColor"
+            strokeWidth="2.8"
+            opacity="0.45"
+          />
+          <path
+            d="M10 21.5a3.5 3.5 0 0 1 3.5-3.5h14a3.5 3.5 0 0 1 3.5 3.5v9a3.5 3.5 0 0 1-3.5 3.5H17l-5.5 4.2V34H13.5A3.5 3.5 0 0 1 10 30.5Z"
+            {...STROKE}
+            stroke="currentColor"
+            strokeWidth="2.9"
+          />
+          <circle cx="16.5" cy="26" r="1.9" fill="var(--tc-glyph-accent)" />
+          <circle cx="22.5" cy="26" r="1.9" fill="var(--tc-glyph-accent)" />
+        </>
+      );
+    case "secrets":
+      return (
+        <g transform="rotate(-45 24 24)">
+          <circle cx="15" cy="24" r="6.5" {...STROKE} stroke="currentColor" strokeWidth="3.1" />
+          <circle cx="15" cy="24" r="2.2" fill="var(--tc-glyph-accent)" />
+          <path d="M21.5 24H38" {...STROKE} stroke="currentColor" strokeWidth="3.1" />
+          <path d="M31.5 24v5.5M36 24v4" {...STROKE} stroke="currentColor" strokeWidth="3.1" />
+        </g>
+      );
+    case "credentials":
+      return (
+        <>
+          <path
+            d="M24 9.5 36 14v9.2c0 7.5-4.9 12.8-12 15.3-7.1-2.5-12-7.8-12-15.3V14Z"
+            {...STROKE}
+            stroke="currentColor"
+            strokeWidth="2.9"
+          />
+          <path d="m18.5 24.4 3.8 3.8 7.6-8" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="3.3" />
+        </>
+      );
+    case "ledger":
+      return (
+        <>
+          <rect x="11.5" y="9.5" width="25" height="29" rx="4.5" {...STROKE} stroke="currentColor" strokeWidth="2.8" />
+          <circle cx="17.5" cy="17.5" r="2" fill="var(--tc-glyph-accent)" />
+          <path d="M22.5 17.5h9" {...STROKE} stroke="currentColor" strokeWidth="2.8" />
+          <circle cx="17.5" cy="24.5" r="2" fill="var(--tc-glyph-accent)" />
+          <path d="M22.5 24.5h9" {...STROKE} stroke="currentColor" strokeWidth="2.8" />
+          <circle cx="17.5" cy="31.5" r="1.8" fill="currentColor" opacity="0.32" />
+          <path d="M22.5 31.5h6.5" {...STROKE} stroke="currentColor" strokeWidth="2.8" opacity="0.45" />
+        </>
+      );
+    case "share":
+      return (
+        <>
+          <path
+            d="M34.5 26.5V34a3 3 0 0 1-3 3H14a3 3 0 0 1-3-3V16.5a3 3 0 0 1 3-3h7.5"
+            {...STROKE}
+            stroke="currentColor"
+            strokeWidth="2.9"
+          />
+          <path d="M27.5 11.5h9v9" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="3.1" />
+          <path d="M21.5 26.5 36 12" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="3.1" />
+        </>
+      );
+    case "account":
+      return (
+        <>
+          <circle cx="24" cy="24" r="14.5" {...STROKE} stroke="currentColor" strokeWidth="2.8" />
+          <circle cx="24" cy="19" r="4.3" {...STROKE} stroke="currentColor" strokeWidth="2.8" />
+          <path d="M15.4 33.8c1.7-4 4.8-6.1 8.6-6.1s6.9 2.1 8.6 6.1" {...STROKE} stroke="var(--tc-glyph-accent)" strokeWidth="2.9" />
+        </>
+      );
+  }
 }
 
-const COLOUR: Palette = { cloud: CREAM, tool: OLIVE, ink: NAVY, shadow: DEEP, keyWidth: 2.4 };
-// One colour for the navigation: the parts in the text colour, keylines in the surface behind them (--mono-bg), wider
-// so the parts stay apart at nav size.
-const MONO: Palette = { cloud: "currentColor", tool: "currentColor", ink: "var(--mono-bg, hsl(var(--chrome)))", shadow: null, keyWidth: 3.2 };
+/** Dedicated 24×24 monochrome stroke glyphs for navigation (Lucide optical grid, 1.75px default stroke). */
+function monoArtwork(id: GlyphId): ReactNode {
+  switch (id) {
+    case "recording":
+      return (
+        <>
+          <path d="M4 10v4" />
+          <path d="M8 7v10" />
+          <path d="M12 4v16" />
+          <path d="M16 7.5v9" />
+          <path d="M20 10v4" />
+        </>
+      );
+    case "connectors":
+      return (
+        <>
+          <path d="M9.5 14.5 14.5 9.5" />
+          <path d="M10.5 6.5 12.6 4.4a3.5 3.5 0 0 1 5 5l-2.1 2.1" />
+          <path d="M13.5 17.5 11.4 19.6a3.5 3.5 0 0 1-5-5l2.1-2.1" />
+        </>
+      );
+    case "drive":
+      return (
+        <>
+          <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.9c.7 0 1.4.35 1.8.95l1 1.45c.4.6 1.1.95 1.8.95h4.5A2.5 2.5 0 0 1 21 10.85V17.5A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5Z" />
+          <path d="M3 11.5h18" opacity="0.55" />
+        </>
+      );
+    case "courier":
+      return (
+        <>
+          <path d="M4 11.5A2.5 2.5 0 0 1 6.5 9h7A2.5 2.5 0 0 1 16 11.5v4A2.5 2.5 0 0 1 13.5 18H8.4L5 20.5V18h-.5A.5.5 0 0 1 4 17.5Z" />
+          <path d="M9 9V6.5A2.5 2.5 0 0 1 11.5 4h6A2.5 2.5 0 0 1 20 6.5v4a2.5 2.5 0 0 1-2.5 2.5H16" />
+        </>
+      );
+    case "secrets":
+      return (
+        <>
+          <circle cx="8.5" cy="15.5" r="4" />
+          <path d="m11.4 12.6 8.1-8.1" />
+          <path d="m16.5 7.5 2.2 2.2" />
+          <path d="m19 5 2 2" />
+        </>
+      );
+    case "credentials":
+      return (
+        <>
+          <path d="M12 3 19.5 6v5.5c0 4.8-3.1 8.2-7.5 9.5-4.4-1.3-7.5-4.7-7.5-9.5V6Z" />
+          <path d="m9 12.2 2.1 2.1 4.2-4.4" />
+        </>
+      );
+    case "ledger":
+      return (
+        <>
+          <rect x="4.5" y="3.5" width="15" height="17" rx="2.5" />
+          <path d="M8.5 8.5h7" />
+          <path d="M8.5 12.5h7" />
+          <path d="M8.5 16.5h4.5" />
+        </>
+      );
+    case "share":
+      return (
+        <>
+          <path d="M19 13.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4.5" />
+          <path d="M14 4h6v6" />
+          <path d="M11 13 20 4" />
+        </>
+      );
+    case "account":
+      return (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <circle cx="12" cy="9.5" r="2.75" />
+          <path d="M7.2 18.6a5.5 5.5 0 0 1 9.6 0" />
+        </>
+      );
+  }
+}
 
-/** The glyph alone, on a 48 × 48 box. Back to front: under-lines, shadows, each part over its keyline, then details. */
+/** The glyph alone: 24×24 monochrome stroke for navigation (`mono`), or 48×48 duotone ink for tiles. */
 export function AppGlyph({ id, mono = false, className }: { id: GlyphId; mono?: boolean; className?: string }) {
-  const glyph = GLYPHS[id];
-  const colours = mono ? MONO : COLOUR;
-  const part = (shape: ReactNode, fill: string) =>
-    shape ? (
-      <>
-        <g fill={colours.ink} stroke={colours.ink} strokeWidth={colours.keyWidth} strokeLinejoin="round">{shape}</g>
-        <g fill={fill} stroke="none">{shape}</g>
-      </>
-    ) : null;
-  const shadow = (shape: ReactNode) =>
-    shape && colours.shadow ? (
-      <g transform="translate(1.5 2)" fill={colours.shadow} stroke={colours.shadow} strokeWidth={2.4} strokeLinejoin="round">{shape}</g>
-    ) : null;
-  const tool = part(glyph.tool, colours.tool);
-  const body = part(glyph.cloud, colours.cloud);
+  if (mono) {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.75}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        focusable="false"
+        className={cn("lucide", className)}
+      >
+        {monoArtwork(id)}
+      </svg>
+    );
+  }
+  const accent = ACCENTS[id];
+  const style = {
+    "--tc-glyph-accent-light": accent.light,
+    "--tc-glyph-accent-dark": accent.dark,
+  } as CSSProperties;
   return (
-    <svg viewBox="0 0 48 48" aria-hidden="true" focusable="false" className={cn("overflow-visible", className)}>
-      {glyph.underTool ? <g stroke={colours.tool}>{glyph.underTool}</g> : null}
-      {shadow(glyph.tool)}
-      {shadow(glyph.cloud)}
-      {tool}
-      {body}
-      {glyph.overInk ? <g fill={colours.ink}>{glyph.overInk}</g> : null}
-      {glyph.overInkLine ? <g stroke={colours.ink}>{glyph.overInkLine}</g> : null}
-      {glyph.overCloud ? <g fill={colours.cloud}>{glyph.overCloud}</g> : null}
-      {glyph.overTool ? <g stroke={colours.tool}>{glyph.overTool}</g> : null}
+    <svg
+      viewBox="0 0 48 48"
+      aria-hidden="true"
+      focusable="false"
+      style={style}
+      className={cn("tc-glyph", className)}
+    >
+      {tileArtwork(id)}
     </svg>
   );
 }
 
-/** The app icon: the glyph on its navy tile. Size it with `size-*`; the glyph fills 74% of it. */
+/** The app icon: the duotone ink glyph on a tactile keycap tile. Size it with `size-*`; the glyph fills 74% of it. */
 export function AppTileIcon({ id, className }: { id: GlyphId; className?: string }) {
   return (
     <span aria-hidden="true" data-icon={id} className={cn("tc-app-tile", className)}>

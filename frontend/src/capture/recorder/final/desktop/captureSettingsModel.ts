@@ -4,10 +4,11 @@ import type {
   WhisperModelInfo,
 } from "@/lib/voiceNotes/desktopCaptureExtras";
 
-/** "44 MB", "874 MB", "1.2 GB": decimal units, as the downloads are quoted. */
+/** "Built-in", "44 MB", "874 MB", "1.2 GB": decimal units, as the downloads are quoted. */
 export function formatModelSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0)
     throw new RangeError("bytes must be a non-negative finite number");
+  if (bytes === 0) return "Built-in";
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
   return `${Math.round(bytes / 1e6)} MB`;
 }

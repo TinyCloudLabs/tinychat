@@ -1,5 +1,43 @@
 # exo-desktop
 
+## 0.29.0-beta.1
+
+No changes in this release.
+
+## 0.29.0-beta.0
+
+### Minor Changes
+
+- a6b9fa0: Add Cohere Transcribe 2.0 Nano and Cohere Transcribe 2.0 as on-device transcription models on Apple silicon Macs running macOS 15 or later (Cohere Transcribe 2.0 on Macs with 12 GB of memory or more), and a stop command for local transcription.
+
+## 0.28.3
+
+### Patch Changes
+
+- 33ff3c8: Add macOS 26+ on-device Apple Speech (`apple-speech`) as a zero-download option in the desktop local transcription model picker, generalize local picker labels and copy for multi-engine models, and validate Apple Speech readiness against the active macOS transcription locale.
+
+## 0.28.3-beta.1
+
+### Patch Changes
+
+- 33ff3c8: Add macOS 26+ on-device Apple Speech (`apple-speech`) as a zero-download option in the desktop local transcription model picker, generalize local picker labels and copy for multi-engine models, and validate Apple Speech readiness against the active macOS transcription locale.
+
+## 0.28.3-beta.0
+
+No changes in this release.
+
+## 0.28.2
+
+No changes in this release.
+
+## 0.28.2-beta.1
+
+No changes in this release.
+
+## 0.28.2-beta.0
+
+No changes in this release.
+
 ## 0.28.1
 
 No changes in this release.

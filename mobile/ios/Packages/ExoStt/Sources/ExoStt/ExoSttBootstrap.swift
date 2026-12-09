@@ -18,18 +18,41 @@ public enum ExoSttBootstrap {
             committed: { TranscriptionQueue.shared.reconcile() },
             startup: { TranscriptionQueue.shared.reconcileAtLaunch() }
         )
-        DispatchQueue.global(qos: .utility).async { removeDownloadedModels() }
+        // The lifecycle observers themselves are installed by the app (`ForegroundMetalGate.installObservers()`).
+        ForegroundMetalGate.shared.onForeground { TranscriptionQueue.shared.resumeFromBackground() }
+        DispatchQueue.global(qos: .utility).async {
+            UserDefaults.standard.removeObject(forKey: "exo.stt.autoDownload")
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            removeLegacyModels(applicationSupport: support)
+        }
     }()
-
-    /// Builds before TC-919 transcribed with a downloaded Parakeet model (~640 MB) kept under
-    /// Application Support/models; Apple's built-in speech replaced it, so any left on this phone is deleted.
-    private static func removeDownloadedModels() {
-        UserDefaults.standard.removeObject(forKey: "exo.stt.autoDownload")
-        let models = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("models", isDirectory: true)
-        guard FileManager.default.fileExists(atPath: models.path) else { return }
-        do { try FileManager.default.removeItem(at: models) }
-        catch { NSLog("ExoStt could not remove the old downloaded models: %@", String(describing: error)) }
-    }
     #endif
+
+    /// The sherpa-onnx models builds before TC-919 downloaded (about 640 MB) under `Application Support/models`.
+    /// Only these folders are ever removed; today's models live in `exo-stt-models`, which this never touches.
+    static let legacyModelFolders = ["parakeet-tdt-0.6b-v3-int8", "parakeet-tdt-110m-en-int8", "silero-vad", "diarization"]
+
+    /// The legacy folders to remove: each one that exists as a real folder (a link is left alone, not followed).
+    static func legacyModelDirectories(applicationSupport: URL) -> [URL] {
+        let models = applicationSupport.appendingPathComponent("models", isDirectory: true)
+        guard !ModelStore.isSymbolicLink(models) else { return [] }
+        return legacyModelFolders.map { models.appendingPathComponent($0, isDirectory: true) }.filter { folder in
+            var info = stat()
+            guard lstat(folder.path, &info) == 0 else { return false }
+            return (info.st_mode & S_IFMT) == S_IFDIR
+        }
+    }
+
+    /// Removes the legacy downloaded models, then `models` itself once it is empty.
+    static func removeLegacyModels(applicationSupport: URL) {
+        let fileManager = FileManager.default
+        for folder in legacyModelDirectories(applicationSupport: applicationSupport) {
+            do { try fileManager.removeItem(at: folder) }
+            catch { NSLog("ExoStt could not remove an old downloaded model: %@", String(describing: error)) }
+        }
+        let models = applicationSupport.appendingPathComponent("models", isDirectory: true)
+        guard !ModelStore.isSymbolicLink(models),
+              let remaining = try? fileManager.contentsOfDirectory(atPath: models.path), remaining.isEmpty else { return }
+        try? fileManager.removeItem(at: models)
+    }
 }
