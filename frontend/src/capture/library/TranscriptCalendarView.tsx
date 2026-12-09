@@ -3,7 +3,7 @@
 // day shows its recordings; choosing it shows only that day in the list below,
 // and choosing it again (or clearing the chip) shows every day again. Only days
 // with recordings can be chosen: an empty day is a plain square.
-import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
+import { memo, useEffect, useMemo, useRef, type KeyboardEvent } from "react";
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -24,17 +24,49 @@ const LEVEL_CLASS: Record<DensityLevel, string> = {
 
 const WEEKDAY_LABELS: Record<number, string> = { 1: "Mon", 3: "Wed", 5: "Fri" };
 
+/** A day square: larger under a coarse pointer (touch), GitHub-sized under a mouse. */
+const CELL = "size-3.5 fine:size-[11px]";
+
+// Built once: a year of names, every render, would otherwise build a formatter per day.
+const LONG_DAY = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+const SHORT_DAY = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+const SHORT_DAY_YEAR = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+
 export function recordingCount(count: number): string {
   return count === 1 ? "1 recording" : `${count} recordings`;
 }
 
 export function longDay(date: Date): string {
-  return date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  return LONG_DAY.format(date);
 }
 
-/** A chosen day's chip and its cell's name: "Tue, Dec 9". */
-export function shortDay(date: Date): string {
-  return date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+/**
+ * A chosen day's chip and its cell's name: "Tue, Dec 9", with the year when it is not this year's (a year of weeks
+ * shows the same date twice).
+ */
+export function shortDay(date: Date, now: Date): string {
+  return (date.getFullYear() === now.getFullYear() ? SHORT_DAY : SHORT_DAY_YEAR).format(date);
+}
+
+/** Epoch milliseconds, oldest for a missing or unreadable time. */
+function startedMs(item: { startedAt: string | null }): number {
+  const ms = item.startedAt ? Date.parse(item.startedAt) : Number.NaN;
+  return Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms;
+}
+
+/** Newest first, by the moment each started (not its text: offsets and fractions differ). */
+export function newestFirst<T extends { startedAt: string | null }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => {
+    const left = startedMs(a);
+    const right = startedMs(b);
+    return left === right ? 0 : right > left ? 1 : -1;
+  });
+}
+
+/** Local midnight of a "2026-12-09" key. */
+export function dateOfKey(key: string): Date {
+  const [year, month, day] = key.split("-").map(Number);
+  return new Date(year!, month! - 1, day!);
 }
 
 function dayLine(day: CalendarDay<LibraryItem>): string {
@@ -44,9 +76,9 @@ function dayLine(day: CalendarDay<LibraryItem>): string {
 
 export function DayPreview(props: { day: CalendarDay<LibraryItem> }) {
   const { day } = props;
-  const newestFirst = [...day.items].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
-  const shown = newestFirst.slice(0, DAY_PREVIEW_LIMIT);
-  const more = newestFirst.length - shown.length;
+  const ordered = newestFirst(day.items);
+  const shown = ordered.slice(0, DAY_PREVIEW_LIMIT);
+  const more = ordered.length - shown.length;
   return (
     <div className="flex max-w-64 flex-col gap-1" data-testid="calendar-day-preview">
       <p className="font-semibold">{longDay(day.date)}</p>
@@ -64,16 +96,19 @@ export function DayPreview(props: { day: CalendarDay<LibraryItem> }) {
   );
 }
 
-export function TranscriptCalendarView(props: {
+export const TranscriptCalendarView = memo(function TranscriptCalendarView(props: {
   items: readonly LibraryItem[];
-  now: Date;
+  /** Today's local day key ("2026-12-09"): a string, so a new clock reading that is still today re-renders nothing. */
+  today: string;
   /** The chosen day's key, or null for every day. */
   selected: string | null;
   onSelect: (day: CalendarDay<LibraryItem> | null) => void;
 }) {
-  const { items, now, selected, onSelect } = props;
+  const { items, today, selected, onSelect } = props;
+  const now = useMemo(() => dateOfKey(today), [today]);
   const calendar = useMemo(() => buildTranscriptCalendar(items, now), [items, now]);
   const active = useMemo(() => [...calendar.days.keys()].sort(), [calendar]);
+  const monthAt = useMemo(() => new Map(calendar.months.map((month) => [month.week, month.label])), [calendar]);
   const scroller = useRef<HTMLDivElement>(null);
   const cells = useRef(new Map<string, HTMLButtonElement>());
 
@@ -112,22 +147,22 @@ export function TranscriptCalendarView(props: {
         {recordingCount(calendar.total)} in the last year
       </p>
       <TooltipProvider delayDuration={150} skipDelayDuration={600} disableHoverableContent>
-        <div ref={scroller} className="overflow-x-auto pb-1 [scrollbar-width:thin]">
+        <div ref={scroller} className="overflow-x-auto px-1 pb-1.5 pt-1 [scrollbar-width:thin]">
           <div className="inline-flex gap-[3px] text-[10px] leading-none text-muted-foreground">
-            <div className="mt-[14px] grid grid-rows-7 gap-[3px] pr-1" aria-hidden="true">
+            <div className="mt-[17px] fine:mt-[14px] grid grid-rows-7 gap-[3px] pr-1" aria-hidden="true">
               {Array.from({ length: 7 }, (_, weekday) => (
-                <span key={weekday} className="flex h-[11px] items-center">{WEEKDAY_LABELS[weekday] ?? ""}</span>
+                <span key={weekday} className="flex h-3.5 items-center fine:h-[11px]">{WEEKDAY_LABELS[weekday] ?? ""}</span>
               ))}
             </div>
             {calendar.weeks.map((week, index) => {
-              const month = calendar.months.find((candidate) => candidate.week === index);
+              const month = monthAt.get(index);
               return (
                 <div key={index} className="flex flex-col gap-[3px]">
-                  <span aria-hidden="true" className="h-[11px] w-[11px] overflow-visible whitespace-nowrap">{month?.label ?? ""}</span>
+                  <span aria-hidden="true" className={cn(CELL, "overflow-visible whitespace-nowrap")}>{month ?? ""}</span>
                   {week.map((day, weekday) => {
-                    if (!day) return <span key={weekday} className="size-[11px]" />;
+                    if (!day) return <span key={weekday} className={CELL} />;
                     if (day.items.length === 0) {
-                      return <span key={day.key} aria-hidden="true" className={cn("size-[11px] rounded-[2px]", LEVEL_CLASS[0])} />;
+                      return <span key={day.key} aria-hidden="true" className={cn(CELL, "rounded-[2px]", LEVEL_CLASS[0])} />;
                     }
                     const chosen = day.key === selected;
                     return (
@@ -141,14 +176,14 @@ export function TranscriptCalendarView(props: {
                             type="button"
                             tabIndex={day.key === focusable ? 0 : -1}
                             aria-pressed={chosen}
-                            aria-label={`${shortDay(day.date)}: ${dayLine(day)}`}
+                            aria-label={`${shortDay(day.date, now)}: ${dayLine(day)}`}
                             data-testid="calendar-day"
                             data-day={day.key}
                             data-level={day.level}
                             onClick={() => onSelect(chosen ? null : day)}
                             onKeyDown={(event) => move(event, day.key)}
                             className={cn(
-                              "size-[11px] rounded-[2px] outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring",
+                              CELL, "rounded-[2px] outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-ring",
                               LEVEL_CLASS[day.level],
                               chosen && "ring-2 ring-foreground ring-offset-1 ring-offset-background",
                             )}
@@ -175,4 +210,4 @@ export function TranscriptCalendarView(props: {
       </div>
     </section>
   );
-}
+});
