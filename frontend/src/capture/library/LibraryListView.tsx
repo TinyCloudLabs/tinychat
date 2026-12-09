@@ -4,6 +4,7 @@
 // offers Try again (never "nothing here"); an empty filter says what it holds.
 import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import { CheckIcon, RefreshCwIcon, XIcon } from "lucide-react";
+import { useEffect } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
@@ -16,6 +17,8 @@ import { useSoftHome } from "../home/softHome";
 import { groupByDay } from "./formatters";
 import { LIBRARY_FILTERS, SHARED_FILTER, emptyFilterText, matchesFilter, type LibraryFilter } from "./libraryKinds";
 import { LibraryRow, type LibraryItem } from "./LibraryRow";
+import { dayKeyOf } from "./transcriptCalendar";
+import { TranscriptCalendarView, shortDay } from "./TranscriptCalendarView";
 import type { ReceivedRecordingShare } from "@/lib/nativeShares/receivedShares";
 import type { RecordStoreSnapshot } from "@/lib/nativeShares/spaceRecords";
 import { SharedLibraryRows } from "../share/SharedLibraryRows";
@@ -46,6 +49,12 @@ export interface LibraryListViewProps {
   only?: { label: string; empty: string; ids: ReadonlySet<string> | null; onClear: () => void };
   /** The signed-in Library: recordings shared with this account, behind the "Shared with me" filter (TC-3195). */
   shared?: RecordStoreSnapshot<ReceivedRecordingShare>;
+  /**
+   * The day chosen on the recording calendar ("2026-12-09", local), or null for every day. With `onDayChange`, the
+   * calendar shows above the list; without it, there is none.
+   */
+  day?: { key: string; date: Date } | null;
+  onDayChange?: (day: { key: string; date: Date } | null) => void;
 }
 
 /**
@@ -90,9 +99,9 @@ export function LibraryFilterControl(props: { value: LibraryFilter; onValueChang
 }
 
 /** A named filter that is on, with its name and a way to clear it. */
-function OnlyFilterChip(props: { label: string; onClear: () => void }) {
+function OnlyFilterChip(props: { label: string; onClear: () => void; testId?: string }) {
   return (
-    <div className="flex flex-wrap gap-1.5" data-testid="library-only-filter">
+    <div className="flex flex-wrap gap-1.5" data-testid={props.testId ?? "library-only-filter"}>
       <span className="flex min-h-11 items-center gap-1.5 rounded-full border border-primary bg-selected pl-3 text-callout font-semibold text-foreground fine:min-h-8">
         <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
         {props.label}
@@ -111,9 +120,18 @@ function OnlyFilterChip(props: { label: string; onClear: () => void }) {
 
 export function LibraryListView(props: LibraryListViewProps) {
   const { status, items, filter, now, only } = props;
-  const shown = only
+  const ofKind = only
     ? items.filter((item) => item.source === VOICE_NOTE_SOURCE && only.ids?.has(item.sourceId) === true)
     : items.filter((item) => matchesFilter(item.source, filter));
+  const calendarOn = props.onDayChange !== undefined && !only && filter !== "shared";
+  // A chosen day counts only while it still has recordings of this kind; otherwise it is let go (never an empty day).
+  const day = calendarOn && props.day && ofKind.some((item) => dayKeyOf(item.startedAt) === props.day!.key) ? props.day : null;
+  const { onDayChange } = props;
+  const stale = props.day != null && day === null && status === "ready";
+  useEffect(() => {
+    if (stale) onDayChange?.(null);
+  }, [stale, onDayChange]);
+  const shown = day ? ofKind.filter((item) => dayKeyOf(item.startedAt) === day.key) : ofKind;
   // Soft skin only: recordings with a capture issue and no row yet, under the voice-note filters.
   const soft = useSoftHome();
   const orphans = soft && !only && matchesFilter(VOICE_NOTE_SOURCE, filter) ? orphanIssues(items, soft.issues) : [];
@@ -125,6 +143,15 @@ export function LibraryListView(props: LibraryListViewProps) {
       {...(soft ? { role: "region", "aria-label": "Library", tabIndex: -1, "data-return-focus": "" } : {})}
     >
       {only ? <OnlyFilterChip label={only.label} onClear={only.onClear} /> : <LibraryFilterControl value={filter} onValueChange={props.onFilterChange} withShared={props.shared !== undefined} />}
+      {calendarOn && (
+        <TranscriptCalendarView
+          items={ofKind}
+          now={now}
+          selected={day?.key ?? null}
+          onSelect={(next) => onDayChange?.(next ? { key: next.key, date: next.date } : null)}
+        />
+      )}
+      {day && <OnlyFilterChip label={shortDay(day.date)} onClear={() => onDayChange?.(null)} testId="library-day-filter" />}
       {!only && filter === "shared" && props.shared ? (
         <SharedLibraryRows shared={props.shared} now={now} selectedId={props.selectedId} />
       ) : (status === "loading" && items.length === 0 && orphans.length === 0) || only?.ids === null ? (
