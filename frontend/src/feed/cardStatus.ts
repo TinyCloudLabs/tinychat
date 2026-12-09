@@ -31,8 +31,10 @@ export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undef
   if (typed) {
     const recordStatus = typed.record && "status" in typed.record ? typed.record.status : undefined;
     if (typed.attention === "expired" || recordStatus === "expired") return "Expired";
-    // A payload expiry only ends a card still waiting on Sam: never one closed, snoozed, not needed or handled.
-    if (payloadExpired && (typed.attention === "needs-action" || typed.attention === "information")) return "Expired";
+    // A typed ask or task expires by its projection alone (its "never", snooze or deadline stand over the payload). For
+    // other kinds, a payload expiry only ends a card still waiting on Sam: never one closed, snoozed, not needed or handled.
+    const projectedKind = typed.record?.kind === "ask" || typed.record?.kind === "task";
+    if (!projectedKind && payloadExpired && (typed.attention === "needs-action" || typed.attention === "information")) return "Expired";
     switch (typed.attention) {
       case "closed": {
         // The board's own outcome, not only this revision's answer: closing an ask publishes a new revision, and Sam's

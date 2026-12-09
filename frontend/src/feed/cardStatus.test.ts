@@ -94,3 +94,11 @@ test("a handled, closed, snoozed or not-needed typed card stays as it is past it
   expect(cardStatus(value, typed("needs-action"), now, "Rocinante")).toBe("Expired");
   expect(cardStatus(value, typed("information"), now, "Rocinante")).toBe("Expired");
 });
+
+test("a typed ask or task expires by its projection alone: a stale payload expiry does not end one that never expires or was pushed back", () => {
+  const value = entry(expiresAt(past));
+  const kinded = (kind: "ask" | "task", attention: SitrepProjection["attention"]) => ({ attention, record: { kind } }) as unknown as SitrepProjection;
+  expect(cardStatus(value, kinded("ask", "needs-action"), now, "Rocinante")).toBe("Needs you");
+  expect(cardStatus(value, kinded("task", "needs-action"), now, "Rocinante")).toBe("Needs you");
+  expect(cardStatus(value, kinded("ask", "expired"), now, "Rocinante")).toBe("Expired");
+});
