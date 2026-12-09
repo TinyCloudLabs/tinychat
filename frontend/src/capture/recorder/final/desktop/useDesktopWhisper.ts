@@ -17,22 +17,22 @@ export function whisperModelName(label: string): string {
   return label.replace(/^Whisper\s+/, "");
 }
 
-/** Parakeet's label names its engine, so the copy does not put "Whisper" in front of it. */
-const parakeetLabel = (label: string): boolean => /^Parakeet\b/.test(label);
+/** Engines whose label already names the engine ("Parakeet TDT 0.6B v3", "Apple Speech"). */
+const isWhisperLabel = (label: string): boolean => /^Whisper\b/.test(label);
 
 export const localDesktopCaption = (modelLabel: string | null): string =>
   modelLabel
-    ? parakeetLabel(modelLabel) ? `${modelLabel} on this Mac, after you stop.`
-      : `Whisper ${whisperModelName(modelLabel)} on this Mac, after you stop.`
+    ? isWhisperLabel(modelLabel) ? `Whisper ${whisperModelName(modelLabel)} on this Mac, after you stop.`
+      : `${modelLabel} on this Mac, after you stop.`
     : FINAL_COPY.modes.localDesktopCaption;
 
 export const LOCAL_DESKTOP_NO_MODEL_EXPLANATION =
-  "Whisper transcribes on this Mac after you stop, and nothing leaves the machine. Get a model in ⚙︎ Settings.";
+  "Transcribes on this Mac after you stop, and nothing leaves the machine. Get a model in ⚙︎ Settings.";
 
 export const localDesktopExplanation = (modelLabel: string | null): string =>
   modelLabel
-    ? parakeetLabel(modelLabel) ? FINAL_COPY.modes.localDesktopNamedExplanation(modelLabel)
-      : FINAL_COPY.modes.localDesktopExplanation(whisperModelName(modelLabel))
+    ? isWhisperLabel(modelLabel) ? FINAL_COPY.modes.localDesktopExplanation(whisperModelName(modelLabel))
+      : FINAL_COPY.modes.localDesktopNamedExplanation(modelLabel)
     : LOCAL_DESKTOP_NO_MODEL_EXPLANATION;
 
 async function readSelectedLabel(): Promise<string | null> {

@@ -249,7 +249,7 @@ function ModelSection({
   return (
     <section aria-labelledby="cs-model-h">
       <h3 id="cs-model-h" className="cs-h">
-        Local model (Whisper on this Mac)
+        Local model on this Mac
       </h3>
       {radios.length > 0 ? (
         <div role="radiogroup" aria-labelledby="cs-model-h" onKeyDown={key}>
@@ -483,7 +483,7 @@ export function SettingsPanel({
         </p>
         <MicrophoneSection microphone={microphone} />
         <StopSection />
-        <AudioCacheSettings />
+        <AudioCacheSettings showHeading />
       </>
     );
   if (!extrasAvailable)
@@ -522,7 +522,7 @@ export function SettingsPanel({
       )}
       <MicrophoneSection microphone={microphone} />
       <StopSection />
-      <AudioCacheSettings />
+      <AudioCacheSettings showHeading />
       {load.status === "ready" && (
         <section aria-labelledby="cs-meet-h">
           <h3 id="cs-meet-h" className="cs-h">

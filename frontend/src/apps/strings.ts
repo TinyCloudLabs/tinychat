@@ -159,6 +159,14 @@ export const APP_CAPTIONS: Readonly<Record<GlyphId, string>> = {
 
 export const CONNECTORS_NAME = "Connectors";
 
+/** Launcher section headings (Swiss Ink & Paper + Pinned Dock). */
+export const APPS_SECTION_PINNED = "Pinned";
+export const APPS_SECTION_PINNED_NOTE = "Synced to navigation";
+export const APPS_SECTION_WORKSPACE = "Workspace";
+export const APPS_SECTION_SECURITY = "Security & Identity";
+export const APPS_SECTION_AGENTS = "Agents & Sharing";
+export const APPS_SECTION_MORE = "More";
+
 export const pinApp = (app: string) => `Pin ${app}`;
 export const unpinApp = (app: string) => `Unpin ${app}`;
 

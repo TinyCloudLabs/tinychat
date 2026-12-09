@@ -16,6 +16,56 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.29.0-beta.1
+
+### Patch Changes
+
+- 68097e9: Add an iPhone local transcription model picker (iOS 26+): Apple Speech (built in), Parakeet TDT 0.6B v3 on Core ML for iPhones with 6 GB or more, and Cohere Transcribe 2.0 Nano on MLX for iPhones with 8 GB or more, which transcribes while TinyCloud One is open and continues by itself when it is opened again. Models an iPhone cannot run are not listed; downloaded models are checked file by file before use and can be removed. Android's on-device transcription is unchanged.
+
+## 0.29.0-beta.0
+
+### Minor Changes
+
+- a6b9fa0: Add Cohere Transcribe 2.0 Nano and Cohere Transcribe 2.0 as on-device transcription models on Apple silicon Macs running macOS 15 or later (Cohere Transcribe 2.0 on Macs with 12 GB of memory or more), and a stop command for local transcription.
+
+## 0.28.3
+
+### Patch Changes
+
+- c0aa12c: Reorganize signed-in Settings into a grouped root screen with focused sub-screens (`/chat/settings/:section`) and a collapsed Advanced & Developer section, preserve `#agent-access` and `#registry` deep-links, fix Audio storage duplicate heading and web plugin error, hide Chat view when Bots are unavailable, render `YouAvatar` in `NavRail`, and add mobile pill bottom clearance.
+- 33ff3c8: Add macOS 26+ on-device Apple Speech (`apple-speech`) as a zero-download option in the desktop local transcription model picker, generalize local picker labels and copy for multi-engine models, and validate Apple Speech readiness against the active macOS transcription locale.
+
+## 0.28.3-beta.1
+
+### Patch Changes
+
+- 33ff3c8: Add macOS 26+ on-device Apple Speech (`apple-speech`) as a zero-download option in the desktop local transcription model picker, generalize local picker labels and copy for multi-engine models, and validate Apple Speech readiness against the active macOS transcription locale.
+
+## 0.28.3-beta.0
+
+### Patch Changes
+
+- c0aa12c: Reorganize signed-in Settings into a grouped root screen with focused sub-screens (`/chat/settings/:section`) and a collapsed Advanced & Developer section, preserve `#agent-access` and `#registry` deep-links, fix Audio storage duplicate heading and web plugin error, hide Chat view when Bots are unavailable, render `YouAvatar` in `NavRail`, and add mobile pill bottom clearance.
+
+## 0.28.2
+
+### Patch Changes
+
+- d2bd377: Courier conversation threads now default to newest-first ordering so opening a thread shows the latest exchange immediately, with a sort-order toggle to switch between newest first and oldest first, plus clearer sent vs. received styling and labels.
+- 1ddd9c9: Refresh One Apps iconography and the Apps launcher with the Swiss Ink & Paper icon family and a Pinned Dock + categorized directory layout. Replaces uniform navy cloud-primitive tiles with sculpted Light/Dark neutral keycap icons and Lucide-matched 24×24 monochrome nav glyphs, and groups apps into a top Pinned shelf above Workspace, Security & Identity, and Agents & Sharing categories.
+
+## 0.28.2-beta.1
+
+### Patch Changes
+
+- 1ddd9c9: Refresh One Apps iconography and the Apps launcher with the Swiss Ink & Paper icon family and a Pinned Dock + categorized directory layout. Replaces uniform navy cloud-primitive tiles with sculpted Light/Dark neutral keycap icons and Lucide-matched 24×24 monochrome nav glyphs, and groups apps into a top Pinned shelf above Workspace, Security & Identity, and Agents & Sharing categories.
+
+## 0.28.2-beta.0
+
+### Patch Changes
+
+- d2bd377: Courier conversation threads now default to newest-first ordering so opening a thread shows the latest exchange immediately, with a sort-order toggle to switch between newest first and oldest first, plus clearer sent vs. received styling and labels.
+
 ## 0.28.1
 
 ### Patch Changes

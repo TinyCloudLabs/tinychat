@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": ["bin/exo-cohere-asr"],
+    "resources": {
+      "resources/mlx-swift_Cmlx.bundle": "mlx-swift_Cmlx.bundle"
+    }
+  }
+}

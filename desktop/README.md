@@ -40,6 +40,14 @@ Build notes:
   when run under `desktop/src-tauri` (the tauri CLI does).
 - `[profile.release.build-override] strip = "none"` works around macOS 27
   rejecting stripped proc-macro dylibs (rust-lang/rust#157750).
+- On Apple Silicon, `src-tauri/build.rs` runs `cohere-asr/build-helper.sh`,
+  which builds the Cohere Transcribe 2.0 helper (`exo-cohere-asr`, MLX) with
+  xcodebuild and stages it in `src-tauri/bin/` and MLX's shaders in
+  `src-tauri/resources/mlx-swift_Cmlx.bundle` (both git-ignored).
+  `src-tauri/tauri.macos.conf.json` bundles them as
+  `Contents/MacOS/exo-cohere-asr` and `Contents/Resources/mlx-swift_Cmlx.bundle`.
+  `cohere-asr/build-helper.sh --test` runs the helper's unit tests. See
+  `cohere-asr/PROVENANCE.md` and `cohere-asr/THIRD_PARTY_NOTICES.md`.
 
 `bun run build:desktop` produces installers with local transcription enabled
 (builds the frontend first with production env: `VITE_BACKEND_URL=https://api.tinycloud.chat`).

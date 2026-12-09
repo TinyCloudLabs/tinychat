@@ -17,6 +17,7 @@ import {
   parentPath,
   redirectsWhenSignedOut,
   screenFor,
+  settingsSectionPath,
 } from "./routes";
 import { ABOUT_PATH, aboutHref } from "../lib/about";
 
@@ -38,11 +39,13 @@ describe("screenFor", () => {
     expect(screenFor("/chat/capture/elsewhere")).toMatchObject({ id: "capture" });
   });
 
-  test("Connectors spans its subtree; Settings is global", () => {
+  test("Connectors spans its subtree; Settings is global and supports sub-screens", () => {
     expect(screenFor("/chat/connectors")).toEqual({ id: "connectors", destination: "connectors", noteId: null });
     expect(screenFor("/chat/connectors/")).toMatchObject({ id: "connectors" });
     expect(screenFor("/chat/settings")).toEqual({ id: "settings", destination: null, noteId: null });
     expect(screenFor("/chat/settings/")).toMatchObject({ id: "settings" });
+    expect(screenFor("/chat/settings/recording")).toEqual({ id: "settings", destination: null, noteId: null, settingsSection: "recording" });
+    expect(screenFor(settingsSectionPath("word-fixes"))).toEqual({ id: "settings", destination: null, noteId: null, settingsSection: "word-fixes" });
   });
 
   test("How it works is /chat/about: global, like Settings, and its section anchors don't change the screen", () => {
@@ -105,9 +108,10 @@ describe("pushed screens and their parents", () => {
     }
   });
 
-  test("Back goes up: a note to the Library, the Library to Capture, Settings and How it works home", () => {
+  test("Back goes up: a note to the Library, the Library to Capture, Settings sub-screens to Settings, Settings and How it works home", () => {
     expect(parentPath(at(notePath("x")))).toBe(PATHS.library);
     expect(parentPath(at(PATHS.library))).toBe(PATHS.capture);
+    expect(parentPath(at(settingsSectionPath("agents")))).toBe(PATHS.settings);
     expect(parentPath(at(PATHS.settings))).toBeNull();
     expect(parentPath(at(PATHS.about))).toBeNull();
   });
@@ -130,8 +134,9 @@ describe("the old Connectors addresses", () => {
 });
 
 describe("signed out", () => {
-  test("Settings and Connectors send a settled signed-out user home; Capture and Chat never redirect", () => {
+  test("Settings (including sub-screens) and Connectors send a settled signed-out user home; Capture and Chat never redirect", () => {
     expect(redirectsWhenSignedOut(screenFor(PATHS.settings))).toBe(true);
+    expect(redirectsWhenSignedOut(screenFor(settingsSectionPath("privacy")))).toBe(true);
     expect(redirectsWhenSignedOut(screenFor(PATHS.connectors))).toBe(true);
     expect(redirectsWhenSignedOut(screenFor(PATHS.capture))).toBe(false);
     expect(redirectsWhenSignedOut(screenFor(PATHS.library))).toBe(false);

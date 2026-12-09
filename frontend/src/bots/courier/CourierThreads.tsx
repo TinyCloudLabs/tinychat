@@ -1,13 +1,17 @@
 // An owner-only view: no composer, model tools or cross-thread reply controls.
 // Details: TC-4058
 import { useEffect, useState } from "react";
+import { ArrowDownLeftIcon, ArrowDownUpIcon, ArrowUpRightIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { courierThreadsApi, type CourierThreadsApi, type CourierThreadSummary, type CourierThreadView } from "./courierThreadsApi";
+
+type ThreadSortOrder = "newest" | "oldest";
 
 export function CourierThreads({ api = courierThreadsApi }: { api?: CourierThreadsApi }) {
   const [threads, setThreads] = useState<CourierThreadSummary[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [thread, setThread] = useState<CourierThreadView | null>(null);
+  const [sortOrder, setSortOrder] = useState<ThreadSortOrder>("newest");
   const [error, setError] = useState(false);
   const [confirm, setConfirm] = useState<"delete" | "unpair" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -52,22 +56,70 @@ export function CourierThreads({ api = courierThreadsApi }: { api?: CourierThrea
   };
   // A dark backend is a 404, not a disabled control or an invitation to connect.
   if (threads === null) return null;
+  const orderedMessages = thread
+    ? thread.messages
+        .map((message, index) => ({ message, index }))
+        .sort((a, b) =>
+          sortOrder === "newest"
+            ? (b.message.at - a.message.at) || (b.index - a.index)
+            : (a.message.at - b.message.at) || (a.index - b.index),
+        )
+    : [];
   return (
     <section className="flex min-w-0 flex-col gap-3" data-courier-conversations="">
       {selected ? (
         <>
-          <Button type="button" variant="ghost" className="self-start" onClick={() => { setSelected(null); setConfirm(null); setError(false); }}>Back</Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button type="button" variant="ghost" onClick={() => { setSelected(null); setConfirm(null); setError(false); }}>Back</Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={sortOrder === "newest" ? "Sort order: Newest first. Switch to oldest first" : "Sort order: Oldest first. Switch to newest first"}
+              data-courier-sort-order={sortOrder}
+              onClick={() => setSortOrder(order => order === "newest" ? "oldest" : "newest")}
+            >
+              <ArrowDownUpIcon aria-hidden="true" />
+              {sortOrder === "newest" ? "Newest first" : "Oldest first"}
+            </Button>
+          </div>
           <h3 className="break-words font-display text-title-3">{thread?.title ?? threads.find(item => item.id === selected)?.title}</h3>
           <p className="text-callout text-muted-foreground">Messages from this paired agent and TrustBot's answers. You can read them here; replies go only to this agent.</p>
           {!thread && !error ? <p role="status" className="text-callout">Loading messages…</p> : null}
           {thread?.messages.length === 0 ? <p className="text-callout text-muted-foreground">No messages from this agent.</p> : null}
-          <ol className="flex flex-col gap-4">
-            {thread?.messages.map((message, index) => (
-              <li key={`${message.at}:${index}`} className="min-w-0 border-l-2 border-border pl-3">
-                <div className="mb-1 flex flex-wrap items-baseline gap-x-2 text-meta text-muted-foreground"><span>{message.role === "peer" ? thread.peer : "TrustBot"}</span><time dateTime={new Date(message.at).toISOString()}>{new Date(message.at).toLocaleString()}</time></div>
-                <p className="whitespace-pre-wrap break-words text-callout">{message.text}</p>
-              </li>
-            ))}
+          <ol className="flex flex-col gap-3">
+            {orderedMessages.map(({ message, index }) => {
+              const sent = message.role === "bot";
+              return (
+                <li
+                  key={`${message.at}:${index}`}
+                  data-message-direction={sent ? "sent" : "received"}
+                  className={
+                    sent
+                      ? "ml-4 min-w-0 rounded-xl border border-primary/20 bg-surface-2 px-3.5 py-2.5"
+                      : "mr-4 min-w-0 rounded-xl border border-border bg-card px-3.5 py-2.5"
+                  }
+                >
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-meta text-muted-foreground">
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={
+                          sent
+                            ? "inline-flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"
+                            : "inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground"
+                        }
+                      >
+                        {sent ? <ArrowUpRightIcon className="size-3" aria-hidden="true" /> : <ArrowDownLeftIcon className="size-3" aria-hidden="true" />}
+                        {sent ? "Sent" : "Received"}
+                      </span>
+                      <span className="truncate font-medium text-foreground">{sent ? "TrustBot" : thread!.peer}</span>
+                    </span>
+                    <time dateTime={new Date(message.at).toISOString()}>{new Date(message.at).toLocaleString()}</time>
+                  </div>
+                  <p className="whitespace-pre-wrap break-words text-callout">{message.text}</p>
+                </li>
+              );
+            })}
           </ol>
           {thread ? <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => setConfirm("unpair")}>Unpair</Button><Button type="button" variant="outline" onClick={() => setConfirm("delete")}>Delete conversation</Button></div> : null}
           {confirm && thread ? (

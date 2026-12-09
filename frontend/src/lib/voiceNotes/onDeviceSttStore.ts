@@ -4,7 +4,10 @@ import { logPipeline } from "@/lib/debugLog";
 // pattern as `pendingStore` in recorderSaves.ts. Used by the recorder's transcription route
 // control and by the Settings "Voice notes" card, so both show the same model state live.
 import { localTranscriptionUnavailable } from "./captureEngine";
-import { isAppleSpeech, isOnDeviceReady, isOnDeviceStatusLoaded, OnDeviceStt, type OnDeviceSttStatus } from "./onDeviceStt";
+import {
+  isAppleSpeech, isIosOnDevice, isOnDeviceReady, isOnDeviceStatusLoaded, localModelName, OnDeviceStt, selectedLocalModel,
+  selectedLocalModelId, type IosLocalModelId, type OnDeviceSttStatus,
+} from "./onDeviceStt";
 
 const EMPTY_STATUS: OnDeviceSttStatus = {
   models: [],
@@ -27,6 +30,10 @@ let downloadPoll: ReturnType<typeof setInterval> | null = null;
 let downloadGeneration = 0;
 // Set once Local was chosen or recorded on: the download then follows the status until the model is ready.
 let modelWanted = false;
+// iPhone model downloads the user started, one per model, and why the last one of each failed. `modelErrors` is
+// replaced (never mutated) on every change so `useSyncExternalStore` sees it move.
+const modelDownloads = new Map<IosLocalModelId, Promise<string | null>>();
+let modelErrors: Readonly<Partial<Record<IosLocalModelId, string>>> = {};
 
 export function __setDownloadPollMsForTests(ms: number): void {
   downloadPollMs = ms;
@@ -100,6 +107,10 @@ export const onDeviceSttStore = {
   downloadError(): string | null {
     return downloadError;
   },
+  /** iPhone only: why each model's last download failed, by model id. */
+  localModelErrors(): Readonly<Partial<Record<IosLocalModelId, string>>> {
+    return modelErrors;
+  },
 };
 
 /** Tests only: forgets the plugin the store followed, so the next subscriber follows the current one from an empty snapshot. */
@@ -111,12 +122,18 @@ export function __resetOnDeviceSttStoreForTests(): void {
   downloadError = null;
   downloadGeneration += 1;
   modelWanted = false;
+  modelDownloads.clear();
+  modelErrors = {};
   if (downloadPoll) clearInterval(downloadPoll);
   downloadPoll = null;
 }
 
-/** The primary model this phone's RAM tier uses (plan §2.9: full ≥ 6 GB RAM, else small). */
+/**
+ * The primary model this phone's RAM tier uses (plan §2.9: full ≥ 6 GB RAM, else small). On the iPhone, the chosen
+ * downloadable model; null while Apple Speech (nothing to download) is chosen.
+ */
 export function primaryOnDeviceModel(status: OnDeviceSttStatus): OnDeviceSttStatus["models"][number] | null {
+  if (isIosOnDevice(status)) return isAppleSpeech(status) ? null : selectedLocalModel(status);
   const id = status.pack === "full" ? "parakeet-tdt-0.6b-v3-int8" : "parakeet-tdt-110m-en-int8";
   return status.models.find((model) => model.id === id) ?? null;
 }
@@ -124,6 +141,7 @@ export function primaryOnDeviceModel(status: OnDeviceSttStatus): OnDeviceSttStat
 /** Bytes for the primary model plus Silero VAD (what "Download" actually fetches). */
 export function onDeviceDownloadTotalBytes(status: OnDeviceSttStatus): number {
   const primary = primaryOnDeviceModel(status);
+  if (isIosOnDevice(status)) return primary?.totalBytes ?? 0;
   const vad = status.models.find((model) => model.id === "silero-vad");
   return (primary?.totalBytes ?? 0) + (vad?.totalBytes ?? 0);
 }
@@ -140,9 +158,34 @@ function appleSpeechLine(status: OnDeviceSttStatus): string {
   }
 }
 
+/** Megabytes as iOS counts them (1,000,000 bytes), for the iPhone's model sizes. */
+export function iosMegabytes(bytes: number): string {
+  return `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
+}
+
+/** One line for the iPhone's chosen downloadable model (Parakeet, Cohere): its download, check and readiness. */
+function iosModelLine(status: OnDeviceSttStatus): { text: string; percent: number | null } {
+  const model = selectedLocalModel(status);
+  if (!model) return { text: "Not on this iPhone", percent: null };
+  const size = iosMegabytes(model.totalBytes);
+  switch (model.state) {
+    case "ready": return { text: "Ready", percent: null };
+    case "failed": return { text: model.error ? `Couldn't download: ${model.error}` : `Couldn't download ${localModelName(model)}`, percent: null };
+    case "verifying":
+    case "checking": return { text: "Checking the downloaded model…", percent: null };
+    case "queued":
+    case "downloading": {
+      const percent = model.totalBytes > 0 ? Math.min(100, Math.round((model.bytes / model.totalBytes) * 100)) : null;
+      return { text: `Downloading… ${size}`, percent };
+    }
+    case "absent": return { text: `Not downloaded (${size})`, percent: null };
+  }
+}
+
 /** One line describing the primary model's state, for the recorder and Settings. */
 export function onDeviceModelLine(status: OnDeviceSttStatus): { text: string; percent: number | null } {
   if (isAppleSpeech(status)) return { text: appleSpeechLine(status), percent: null };
+  if (isIosOnDevice(status)) return iosModelLine(status);
   const primary = primaryOnDeviceModel(status);
   const totalMb = Math.round(onDeviceDownloadTotalBytes(status) / (1024 * 1024));
   if (!primary || primary.state === "absent") return { text: `Not downloaded (${totalMb} MB)`, percent: null };
@@ -161,6 +204,9 @@ export function onDeviceModelLine(status: OnDeviceSttStatus): { text: string; pe
  * arrive through the status. On iOS the same call has the OS install its speech assets for this phone's language.
  */
 export function downloadOnDeviceModel(): Promise<string | null> {
+  // An iPhone with a downloadable model chosen fetches that model; only Apple Speech goes through the OS install below.
+  const chosen = selectedLocalModelId(snapshot);
+  if (chosen !== null && !isAppleSpeech(snapshot)) return downloadLocalModel(chosen);
   if (downloadInFlight) return downloadInFlight;
   downloadError = null;
   const poll = downloadPoll = setInterval(() => {
@@ -225,6 +271,9 @@ export function ensureOnDeviceModel({ retry = false }: { retry?: boolean } = {})
   if (downloadInFlight) return;
   const status = snapshot;
   if (!isOnDeviceStatusLoaded(status) || isOnDeviceReady(status)) return;
+  // An iPhone model the user chose to download is fetched only from its own Download control: a choice, a recording
+  // or a waiting note never starts a download of hundreds of megabytes by itself.
+  if (isIosOnDevice(status) && !isAppleSpeech(status)) return;
   if (isAppleSpeech(status)) {
     // Only missing assets are fetched; "unsupported" and "locale_unsupported" have nothing to install.
     if (status.appleSpeech !== "asset_missing" || status.download.state === "running") return;
@@ -241,7 +290,8 @@ export function ensureOnDeviceModel({ retry = false }: { retry?: boolean } = {})
 
 /**
  * iOS's speech assets are OS-managed and free, so a phone whose default is Local fetches them at launch instead of at
- * the first recording. Android's model download is never started by a default: it waits for a choice or a note.
+ * the first recording, but only while Apple Speech is the iPhone's chosen model: a downloadable model is fetched only
+ * when the user asks. Android's model download is never started by a default: it waits for a choice or a note.
  */
 export async function ensureAppleSpeechAssets(): Promise<void> {
   if (localTranscriptionUnavailable()) return;
@@ -269,4 +319,91 @@ export async function cancelOnDeviceNote(id: string): Promise<string | null> {
     console.error("[OnDeviceStt] cancel failed", id, caught);
     return `Could not stop the on-device transcription: ${readableError(caught)}`;
   }
+}
+
+function setModelError(id: IosLocalModelId, error: string | null): void {
+  const next = { ...modelErrors };
+  if (error === null) delete next[id];
+  else next[id] = error;
+  modelErrors = next;
+}
+
+/** iPhone only: whether this model's download was started here and has not finished. */
+export function localModelDownloadInFlight(id: IosLocalModelId): boolean {
+  return modelDownloads.has(id);
+}
+
+/** iPhone only: transcribe with this model from now on. The reason it could not, or null. Never starts a download. */
+export async function selectLocalModel(id: IosLocalModelId): Promise<string | null> {
+  try {
+    await OnDeviceStt.selectModel({ id });
+  } catch (caught) {
+    console.error("[OnDeviceStt] selectModel failed", id, caught);
+    await onDeviceSttStore.refresh().catch(() => undefined);
+    return `Couldn't switch the local model: ${readableError(caught)}`;
+  }
+  await onDeviceSttStore.refresh().catch((caught: unknown) => console.warn("[OnDeviceStt] status() failed after a model switch", caught));
+  return null;
+}
+
+/**
+ * iPhone only: downloads and checks this model, resolving with why it could not, or null once it is ready (also null
+ * when the user stopped it). A download already running is joined. Bytes and states arrive through the status.
+ */
+export function downloadLocalModel(id: IosLocalModelId): Promise<string | null> {
+  const running = modelDownloads.get(id);
+  if (running) return running;
+  setModelError(id, null);
+  const poll = setInterval(() => {
+    onDeviceSttStore.refresh().catch((caught: unknown) => console.warn("[OnDeviceStt] status() failed while downloading", caught));
+  }, downloadPollMs);
+  const generation = downloadGeneration;
+  const run = (async (): Promise<string | null> => {
+    try {
+      await OnDeviceStt.downloadModel({ id });
+      return null;
+    } catch (caught) {
+      if ((caught as { code?: unknown } | null)?.code === "download_cancelled") return null;
+      console.error("[OnDeviceStt] downloadModel failed", id, caught);
+      return `Couldn't download: ${readableError(caught)}`;
+    }
+  })().then(async (error) => {
+    clearInterval(poll);
+    if (generation !== downloadGeneration) return error;
+    await onDeviceSttStore.refresh().catch((caught: unknown) => console.warn("[OnDeviceStt] status() failed after a download", caught));
+    modelDownloads.delete(id);
+    setModelError(id, error);
+    notifyListeners();
+    return error;
+  });
+  modelDownloads.set(id, run);
+  notifyListeners();
+  return run;
+}
+
+/** iPhone only: stops this model's download. The reason it could not, or null. */
+export async function cancelLocalModelDownload(id: IosLocalModelId): Promise<string | null> {
+  try {
+    await OnDeviceStt.cancelDownload({ id });
+  } catch (caught) {
+    console.error("[OnDeviceStt] cancelDownload failed", id, caught);
+    return `Couldn't stop the download: ${readableError(caught)}`;
+  }
+  await onDeviceSttStore.refresh().catch((caught: unknown) => console.warn("[OnDeviceStt] status() failed after stopping a download", caught));
+  return null;
+}
+
+/** iPhone only: removes a downloaded model (never Apple Speech). The reason it could not, or null. */
+export async function removeLocalModel(id: IosLocalModelId): Promise<string | null> {
+  try {
+    await OnDeviceStt.deleteModel({ id });
+  } catch (caught) {
+    console.error("[OnDeviceStt] deleteModel failed", id, caught);
+    await onDeviceSttStore.refresh().catch(() => undefined);
+    return `Couldn't remove the model: ${readableError(caught)}`;
+  }
+  setModelError(id, null);
+  await onDeviceSttStore.refresh().catch((caught: unknown) => console.warn("[OnDeviceStt] status() failed after removing a model", caught));
+  notifyListeners();
+  return null;
 }
