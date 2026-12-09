@@ -19,10 +19,10 @@ describe("GetTheAppLinks", () => {
     expect(html).toContain('aria-label="Join the iPhone beta"');
   });
 
-  test("the desktop app leaves out Mac, the iPhone app leaves out iPhone", () => {
+  test("the desktop app leaves out Mac, the phone apps leave out iPhone", () => {
     expect(appLinksFor("tauri").map((link) => link.id)).toEqual(["iphone"]);
     expect(appLinksFor("ios").map((link) => link.id)).toEqual(["mac"]);
-    expect(appLinksFor("android").map((link) => link.id)).toEqual(["mac", "iphone"]);
+    expect(appLinksFor("android").map((link) => link.id)).toEqual(["mac"]);
     expect(render("tauri")).not.toContain(MAC_APP_URL);
     expect(render("ios")).not.toContain(IPHONE_BETA_URL);
   });
