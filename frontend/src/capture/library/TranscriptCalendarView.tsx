@@ -148,7 +148,7 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
       </p>
       <TooltipProvider delayDuration={150} skipDelayDuration={600} disableHoverableContent>
         <div ref={scroller} className="overflow-x-auto px-1 pb-1.5 pt-1 [scrollbar-width:thin]">
-          <div className="inline-flex gap-[3px] text-[10px] leading-none text-muted-foreground">
+          <div className="inline-flex gap-[3px] text-[11px] leading-none text-muted-foreground">
             <div className="mt-[17px] fine:mt-[14px] grid grid-rows-7 gap-[3px] pr-1" aria-hidden="true">
               {Array.from({ length: 7 }, (_, weekday) => (
                 <span key={weekday} className="flex h-3.5 items-center fine:h-[11px]">{WEEKDAY_LABELS[weekday] ?? ""}</span>
@@ -201,7 +201,7 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
           </div>
         </div>
       </TooltipProvider>
-      <div aria-hidden="true" className="flex items-center justify-end gap-[3px] text-[10px] text-muted-foreground">
+      <div aria-hidden="true" className="flex items-center justify-end gap-[3px] text-[11px] text-muted-foreground">
         <span className="pr-1">Fewer</span>
         {([0, 1, 2, 3, 4] as const).map((level) => (
           <span key={level} className={cn("size-[11px] rounded-[2px]", LEVEL_CLASS[level])} />
