@@ -158,6 +158,9 @@ services:
       PRIVATE_CLOUD_TRANSCRIPTION_API_URL: ${PRIVATE_CLOUD_TRANSCRIPTION_API_URL:-}
       PRIVATE_CLOUD_TRANSCRIPTION_API_KEY: ${PRIVATE_CLOUD_TRANSCRIPTION_API_KEY:-}
       PRIVATE_CLOUD_TRANSCRIPTION_TENANT_KEY: ${PRIVATE_CLOUD_TRANSCRIPTION_TENANT_KEY:-}
+      # Track 1 opt-in voiceprint match-token broker (dedicated biometrics:* key; empty = disabled).
+      PRIVATE_CLOUD_BIOMETRICS_API_URL: ${PRIVATE_CLOUD_BIOMETRICS_API_URL:-}
+      PRIVATE_CLOUD_BIOMETRICS_API_KEY: ${PRIVATE_CLOUD_BIOMETRICS_API_KEY:-}
       # Hosted AssemblyAI (TinyCloud's key) is ON: API key and handle key both set = on; either
       # empty = off. Never leaves this process.
       ASSEMBLYAI_API_KEY: ${ASSEMBLYAI_API_KEY:-}

@@ -31,7 +31,7 @@ export function biometricsMatchTokenConfigFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): BiometricsMatchTokenConfig {
   const apiKey = env.PRIVATE_CLOUD_BIOMETRICS_API_KEY?.trim() ?? "";
-  const rawUrl = (env.PRIVATE_CLOUD_BIOMETRICS_API_URL ?? env.PRIVATE_CLOUD_TRANSCRIPTION_API_URL)?.trim() ?? "";
+  const rawUrl = env.PRIVATE_CLOUD_BIOMETRICS_API_URL?.trim() || env.PRIVATE_CLOUD_TRANSCRIPTION_API_URL?.trim() || "";
   if (!apiKey) return { enabled: false };
   if (!rawUrl || /\s/.test(apiKey)) {
     throw new Error("PRIVATE_CLOUD_BIOMETRICS_API_KEY requires a valid PRIVATE_CLOUD_BIOMETRICS_API_URL (or PRIVATE_CLOUD_TRANSCRIPTION_API_URL)");

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { load as loadYaml } from "js-yaml";
 import { describe, expect, test } from "bun:test";
 import express from "express";
 import {
@@ -30,6 +33,15 @@ describe("biometricsMatchTokenConfigFromEnv", () => {
       PRIVATE_CLOUD_BIOMETRICS_API_KEY: "tc_live_bio",
     });
     expect(cfg).toEqual({ enabled: true, baseUrl: "http://127.0.0.1:4200", apiKey: "tc_live_bio" });
+
+    // Empty PRIVATE_CLOUD_BIOMETRICS_API_URL (as rendered by docker-compose.phala.yml) must also fall back.
+    const cfgEmptyUrl = biometricsMatchTokenConfigFromEnv({
+      PRIVATE_CLOUD_BIOMETRICS_API_URL: "",
+      PRIVATE_CLOUD_TRANSCRIPTION_API_URL: "http://127.0.0.1:4200",
+      PRIVATE_CLOUD_TRANSCRIPTION_API_KEY: "tc_live_transcribe",
+      PRIVATE_CLOUD_BIOMETRICS_API_KEY: "tc_live_bio",
+    });
+    expect(cfgEmptyUrl).toEqual({ enabled: true, baseUrl: "http://127.0.0.1:4200", apiKey: "tc_live_bio" });
 
     expect(() =>
       biometricsMatchTokenConfigFromEnv({
@@ -93,5 +105,29 @@ describe("POST /api/transcriber/private-cloud/biometrics/match-token", () => {
     }));
     expect(broken.status).toBe(502);
     expect(JSON.stringify(broken.body)).not.toContain("secret internal error");
+  });
+});
+
+describe("Phala deploy environment (biometrics)", () => {
+  const root = resolve(import.meta.dir, "../../..");
+  const KEYS = ["PRIVATE_CLOUD_BIOMETRICS_API_URL", "PRIVATE_CLOUD_BIOMETRICS_API_KEY"] as const;
+
+  test("workflow env, printf writer, compose and .env.example carry every biometrics setting", () => {
+    const workflow = loadYaml(readFileSync(resolve(root, ".github/workflows/deploy-backend-phala.yml"), "utf8")) as {
+      jobs: { deploy: { steps: { name?: string; env?: Record<string, string>; run?: string }[] } };
+    };
+    const deploy = workflow.jobs.deploy.steps.find((s) => s.name === "Deploy to Phala Cloud")!;
+    const compose = loadYaml(readFileSync(resolve(root, "docker-compose.phala.yml"), "utf8")) as {
+      services: Record<string, { environment: Record<string, string> }>;
+    };
+    const example = readFileSync(resolve(root, "backend/.env.example"), "utf8");
+    for (const key of KEYS) {
+      expect(Object.hasOwn(deploy.env ?? {}, key)).toBe(true);
+      expect(deploy.run).toContain(`"${key}=`);
+      expect(compose.services["tinychat-backend"]!.environment[key]).toStartWith(`\${${key}:-`);
+      expect(example).toMatch(new RegExp(`^${key}=`, "m"));
+    }
+    expect(deploy.env!.PRIVATE_CLOUD_BIOMETRICS_API_URL).toContain("vars.PRIVATE_CLOUD_BIOMETRICS_API_URL");
+    expect(deploy.env!.PRIVATE_CLOUD_BIOMETRICS_API_KEY).toContain("secrets.PRIVATE_CLOUD_BIOMETRICS_API_KEY");
   });
 });
