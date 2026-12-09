@@ -25,7 +25,7 @@ import { THREADS_SQL_DB_NAME } from "../lib/threadKeys";
 import { accountCacheKey, clearLocalMarker, hasLocalMarker, readLocalProjection, setLocalMarker, writeLocalProjection } from "../lib/localFirst/localCache";
 import { afterFeedFirst, foregroundDatabase } from "../lib/localFirst/requestLanes";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedLoadOptions, HomeFeedSaveOptions, HomeFeedSnapshot, HomeFeedSource, HomeFeedViewEvent } from "./feedStoreTypes";
-import { emptySitrepOwnerData, expiryOf, isClosed, jsonValue, mergeSitrepStates, stateFor, type SamState, ownerThreadResponseKey, parseSitrepCardPayload, parseOfficerThreadEvent, validPreparedIdentity, validateSitrepAction, safeSitrepActionSummary, type SitrepAction } from "@tinyboilerplate/core/feed/sitrep";
+import { emptySitrepOwnerData, expiryOf, isClosed, jsonValue, mergeSitrepStates, projectSitrepCard, stateFor, type SamState, ownerThreadResponseKey, parseSitrepCardPayload, parseOfficerThreadEvent, validPreparedIdentity, validateSitrepAction, safeSitrepActionSummary, type SitrepAction } from "@tinyboilerplate/core/feed/sitrep";
 import { OWNER_EVENT_SCHEMA, privateOwnerStateFromRows, savePrivateOwnerState, savePrivateHeldNote, savePrivateGroupPriority, combineOwnerData } from "./sitrepOwnerStore";
 import { OWNER_IMPORT_SCHEMA, OwnerArchiveCache } from "./sitrepArchiveStore";
 import { enrichTypedEntry } from "./loadTypedFeed";
@@ -110,6 +110,24 @@ async function allResponses(responses: FeedReadDatabase): Promise<FeedResponse[]
 
 /** The feed's definitive no to a write (invalid for this card), as opposed to a failed transport. */
 class RefusedWrite extends Error {}
+
+/**
+ * Why a card takes no first answer at `now`, as the Feed shows it: a plain card past its `expiresAt` or resolved by its
+ * agent (cardLifecycle.ts); a typed ask with no answer, or a task still to do, that the board marked expired or that
+ * is past its (snooze-adjusted) expiry. A typed entry without the owner's data (the held-answer flush's, which reads the owner's
+ * state itself: typedCardExpired) goes by the board's status alone. Undefined while it still takes one.
+ */
+function answerClosed(entry: HomeFeedEntry, now: number): string | undefined {
+  const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+  if (!typed) {
+    const over = lifecycleOver(entry.state.card, now);
+    return over === "expired" ? "This card has expired" : over ? "This card is closed" : undefined;
+  }
+  const record = typed.record;
+  if (record.kind !== "ask" && record.kind !== "task") return undefined;
+  if (record.status === "expired") return "This card has expired";
+  return entry.owner && projectSitrepCard(record, [record], entry.owner, now).attention === "expired" ? "This card has expired" : undefined;
+}
 
 /** An option's label as the answered revision published it (a typed question's, or the card's choice). */
 function optionLabel(card: FeedCard, choiceId: string): string | undefined {
@@ -438,11 +456,15 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     // Edited words on an editable choice keep to its limit here too, not only in the text box.
     const refusal = editRefusal(entry.state.card, response);
     if (refusal) throw new RefusedWrite(refusal);
+    // An expired card takes no answers, checked against the clock now (an answer counting down when it expired, or sent
+    // as the page closes) and before it is held, so nothing sends it later. A change to an answer given in time still goes.
+    const closedTo = !response.supersedesResponseId && !entry.state.response ? answerClosed(entry, Date.now()) : undefined;
+    if (closedTo) throw new RefusedWrite(closedTo);
     let approval = false;
     if (payload?.type.startsWith("sitrep.")) {
       const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
       if (!typed || payload.version !== 1) throw new Error("Unsupported typed Home response");
-      const action = validateSitrepAction(typed.record, payload.type, payload.data, new Date().toISOString());
+      const action = validateSitrepAction(typed.record, payload.type, payload.data, new Date().toISOString(), entry.owner);
       if (action.type !== "sitrep.answer" && action.type !== "sitrep.claim") throw new Error("Owner updates must not be submitted as question answers");
       approval = typed.record.kind === "approval";
       response = { ...response, text: safeSitrepActionSummary(action) };

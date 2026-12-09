@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { appendFeedMessage, appendFeedResponse, feedResourceNames, initializeFeedDatabases, publishFeedCard, readFeedResponseHandling, readFeedResponsePayload, recordFeedHandling, type FeedCard, type FeedDatabase, type FeedHooks } from "@tinycloud/sdk-services/feed";
@@ -563,4 +563,50 @@ test("a held answer to a typed approval past its expiresAt is not sent late", as
   holdFor(card, { text: "123456" });
   expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "closed", text: "123456" }]);
   expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
+});
+
+test("an expired plain card takes no answer, and none is held to send later; a change to an answer given in time still goes", async () => {
+  cleanups.push(installDom());
+  const fixture = await agentFixture();
+  const card = { ...fixture.card, revision: 2, issuanceId: "expiring-plain", payload: { expiresAt: "2026-11-01T00:00:00.000Z" } };
+  value(await publishFeedCard(fixture.output, card));
+  const loadCard = async () => (await fixture.source.load()).entries.find((entry) => entry.state.card.cardId === card.cardId)!;
+  const entry = await loadCard();
+  const answer = (responseId: string, extra: object = {}) => ({ cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, responseId, kind: "answer" as const, text: "Go ahead", createdAt: new Date().toISOString(), ...extra });
+  const rows = async () => value(await fixture.responses.query("SELECT response_id FROM feed_responses ORDER BY response_id DESC")).rows;
+  try {
+    setSystemTime(new Date("2026-11-01T00:00:00.000Z"));
+    await expect(fixture.source.saveResponse(entry, answer("late"), undefined, { hold: true })).rejects.toThrow("This card has expired");
+    expect(heldAnswers(SPACE)).toEqual([]);
+    expect(await rows()).toEqual([]);
+
+    setSystemTime(new Date("2026-10-31T23:59:59.000Z"));
+    await fixture.source.saveResponse(entry, answer("on-time"), undefined, { hold: true });
+    setSystemTime(new Date("2026-11-02T00:00:00.000Z"));
+    const answered = await loadCard();
+    expect(answered.state.response?.responseId).toBe("on-time");
+    await fixture.source.saveResponse(answered, answer("changed", { kind: "followup", supersedesResponseId: "on-time" }));
+    expect(await rows()).toEqual([["on-time"], ["changed"]]);
+  } finally { setSystemTime(); }
+});
+
+test("an expired typed ask takes no answer, and none is held; one its owner snoozed past that expiry still takes one", async () => {
+  cleanups.push(installDom());
+  const fixture = await agentFixture();
+  const record = { ...syntheticRecord("ask"), expiresAt: "2026-01-01T00:00:00.000Z" };
+  if (typeof record.id !== "string") throw new Error("Invalid synthetic ask identity");
+  const card = { ...fixture.card, revision: 2, issuanceId: "expired-typed-ask", payload: { sitrep: { version: 1, record } } };
+  value(await publishFeedCard(fixture.output, card));
+  const entry = (await fixture.source.load()).entries[0]!;
+  const at = new Date().toISOString();
+  const header = (responseId: string) => ({ cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, responseId, kind: "answer" as const, text: "Careful", createdAt: at });
+  const payload = { type: "sitrep.answer", version: 1 as const, data: { askId: record.id, action: "answer", choice: "careful", text: "", at } };
+  await expect(fixture.source.saveResponse(entry, header("late-typed"), payload, { hold: true })).rejects.toThrow("This card has expired");
+  expect(heldAnswers(SPACE)).toEqual([]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
+
+  await fixture.source.snooze(entry, "2099-01-01T00:00:00.000Z");
+  const snoozed = (await fixture.source.load()).entries[0]!;
+  await fixture.source.saveResponse(snoozed, header("snoozed-typed"), payload, { hold: true });
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([["snoozed-typed"]]);
 });

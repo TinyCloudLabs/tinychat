@@ -36,9 +36,12 @@ function Media({ media }: { media: LabPageMedia }) {
   </figure>;
 }
 
-/** One question on the page: the ask, its media right above the answers, the options as the feed draws them, a note. */
-function PageQuestionView({ question, index, count, answer, disabled, onChange }: {
-  question: LabPageQuestion; index: number; count: number; answer: PageAnswer; disabled: boolean; onChange: (answer: PageAnswer) => void;
+/**
+ * One question on the page: the ask, its media right above the answers, the options as the feed draws them, a note.
+ * On a page that can no longer be sent (`closed`) the options stay to read, disabled, and only a note already written shows.
+ */
+function PageQuestionView({ question, index, count, answer, disabled, closed, onChange }: {
+  question: LabPageQuestion; index: number; count: number; answer: PageAnswer; disabled: boolean; closed: boolean; onChange: (answer: PageAnswer) => void;
 }) {
   const options = question.options ?? [];
   function toggle(label: string) {
@@ -66,9 +69,9 @@ function PageQuestionView({ question, index, count, answer, disabled, onChange }
         </button>;
       })}
     </fieldset>}
-    <textarea rows={2} aria-label={`Note: ${question.header ?? question.question}`} placeholder={question.notePrompt ?? (options.length ? "Add a note (optional)" : "Write your answer")} value={answer.note} disabled={disabled}
+    {!(closed && !answer.note) && <textarea rows={2} aria-label={`Note: ${question.header ?? question.question}`} placeholder={question.notePrompt ?? (options.length ? "Add a note (optional)" : "Write your answer")} value={answer.note} disabled={disabled}
       onInput={(event) => onChange({ ...answer, note: event.currentTarget.value })}
-      className="block min-h-12 w-full resize-y rounded-lg border border-border bg-background p-3 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />
+      className="block min-h-12 w-full resize-y rounded-lg border border-border bg-background p-3 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" />}
   </section>;
 }
 
@@ -101,7 +104,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
   /** The card around the page. */
   card: (children: ReactNode) => ReactNode;
   status: ReactNode; footer: ReactNode;
-  /** A newer issuance replaced this card: its answers stay, but they can no longer be sent. */
+  /** A newer issuance replaced this card, or it expired or was resolved: its answers stay, but they can no longer be sent. */
   stale?: boolean;
   /** Answers whose countdown ended after the card was replaced: nothing was written. */
   onRefused: (label: string) => void;
@@ -226,7 +229,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
                     {!page.questions[0]?.media?.length && <img src={page.image} alt={page.imageAlt} className="block aspect-video w-full rounded-xl border border-border bg-muted object-cover" />}
                     {status}
                     <div ref={firstNote} className="space-y-5">{page.questions.map((question, index) => <PageQuestionView key={question.id} question={question} index={index} count={page.questions.length}
-                      answer={answers[question.id] ?? EMPTY_ANSWER} disabled={waiting} onChange={(answer) => change(question.id, answer)} />)}</div>
+                      answer={answers[question.id] ?? EMPTY_ANSWER} disabled={waiting || stale} closed={stale} onChange={(answer) => change(question.id, answer)} />)}</div>
                     {footer}
                   </div>)}
                 </div>
@@ -240,11 +243,13 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
                     : countdown.pending ? `Sending to ${author} in ${countdown.pending.seconds}s` : saving ? "Sending…"
                     : handling && !dirty ? <span className="font-medium text-foreground">{handling.outcome?.phase === "succeeded" ? "Done" : handling.outcome?.phase === "failed" ? "Failed" : handling.acknowledgement ? `${author} received it` : "Sent"}</span>
                     : `${count} of ${page.questions.length} answered`}</p>
+                  {/* A page that can no longer be sent has no send control: its answers stay to read. */}
                   {countdown.pending
                     ? <Button type="button" variant="outline" onClick={undo} className="min-h-11">Undo</Button>
+                    : stale ? null
                     // Once sent and unchanged, adding more is the quiet way back in (design critique #7).
                     : sent && !dirty ? <button type="button" onClick={() => firstNote.current?.querySelector("textarea")?.focus()} className="min-h-11 shrink-0 px-1 text-sm font-medium underline decoration-border underline-offset-4">Add to your answer</button>
-                    : <Button type="button" disabled={!count || saving || stale} onClick={hold} className="min-h-11">{sent ? "Send again" : "Send answers"}</Button>}
+                    : <Button type="button" disabled={!count || saving} onClick={hold} className="min-h-11">{sent ? "Send again" : "Send answers"}</Button>}
                 </div>
                 <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announce}</p>
               </div>

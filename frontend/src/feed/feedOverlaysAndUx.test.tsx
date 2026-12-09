@@ -342,3 +342,47 @@ describe("Feed keyboard guards, overlays, and card UX", () => {
     expect([...postDialog.querySelectorAll("div")].some((d) => d.className.includes("pb-[max(1.5rem,env(safe-area-inset-bottom))]"))).toBe(true);
   });
 });
+
+describe("An expired post", () => {
+  test("its page keeps its questions to read, says it expired, and has no Send answers and no comment box", async () => {
+    setSystemTime(new Date("2026-11-10T12:00:00.000Z"));
+    const page = { image: "https://example.org/a.png", imageAlt: "A picture", questions: [{ id: "q1", question: "Which one?", options: [{ label: "Left" }, { label: "Right" }] }] };
+    const post = (cardId: string, title: string, expiresAt: string) => {
+      const entry = makeEntry(cardId, title);
+      entry.state.card.choices = undefined;
+      entry.state.card.payload = { summary: title, expiresAt, page };
+      return entry;
+    };
+    const open = async (cardId: string, expiresAt: string) => {
+      const store = createStore([post(cardId, `Post ${cardId}`, expiresAt)]);
+      store.source.sendMessage = async (_entry, message) => ({ ...message, sequence: 1 }) as FeedResponse;
+      const host = await mountFeed(store.source);
+      await act(async () => [...host.querySelectorAll<HTMLButtonElement>("li[data-card-key] button")].find((node) => node.getAttribute("aria-haspopup") === "dialog")!.click());
+      for (let tick = 0; tick < 5; tick++) await act(async () => {});
+      const dialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((node) => node.textContent?.includes("Which one?"));
+      expect(dialog).toBeDefined();
+      return { dialog: dialog!, store };
+    };
+    const buttons = (scope: HTMLElement, label: string) => [...scope.querySelectorAll<HTMLButtonElement>("button")].filter((node) => node.textContent?.trim() === label);
+
+    // A live post, for contrast, offers what the expired one must not.
+    const live = (await open("post-live", "2026-11-11T12:00:00.000Z")).dialog;
+    expect(buttons(live, "Send answers")).toHaveLength(1);
+    expect(live.textContent).toContain("Leave a comment for");
+    expect(live.querySelector("textarea")).not.toBeNull();
+    expect(live.textContent).not.toContain("This card is now expired");
+    for (const root of roots) await act(async () => root.unmount());
+    roots.clear();
+    document.body.replaceChildren();
+
+    const { dialog, store } = await open("post-expired", "2026-11-10T11:00:00.000Z");
+    expect(dialog.textContent).toContain("This card is now expired · ");
+    expect(buttons(dialog, "Send answers")).toHaveLength(0);
+    expect(buttons(dialog, "Add to your answer")).toHaveLength(0);
+    expect(dialog.textContent).not.toContain("Leave a comment for");
+    expect(dialog.querySelector("textarea")).toBeNull();
+    const option = [...dialog.querySelectorAll<HTMLButtonElement>("fieldset button")].find((node) => node.textContent?.includes("Left"));
+    expect(option?.disabled).toBe(true);
+    expect(store.writes).toEqual([]);
+  });
+});

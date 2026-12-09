@@ -188,7 +188,10 @@ export function SitrepCard(props: Props) {
   // The option (or OWN_OPTION.id for a written answer) whose countdown or save is running, or whose save failed.
   const [chosen, setChosen] = useState<string>();
   const [justSaved, setJustSaved] = useState(false);
-  const countdown = usePendingSend({ stale: locked, onRefused });
+  // An ask with no answer yet, or a task still to do, takes nothing once past its expiry, even an answer already counting
+  // down; a change to an answer given in time still goes.
+  const expiresAt = (record.kind === "ask" ? !projection.answer : record.kind === "task" && projection.needsAction) && projection.expiryAt != null ? projection.expiryAt : undefined;
+  const countdown = usePendingSend({ stale: locked, ...(expiresAt !== undefined ? { expiresAt } : {}), onRefused });
   // Once the undo window ends the card stays out of sight until the write settles; an answer then says it was sent.
   const wait = useContext(CardWaitContext);
   const [sending, setSending] = useState(false);
@@ -225,7 +228,7 @@ export function SitrepCard(props: Props) {
   async function send(type: string, data: unknown, operationKey: string, message = false, responseId?: string, hold = false) {
     // A replaced or expired issuance is never answered.
     if (locked) throw new Error(isExpired ? "This card expired." : "This card was replaced by a newer one.");
-    const action = validateSitrepAction(record, type, data, new Date().toISOString());
+    const action = validateSitrepAction(record, type, data, new Date().toISOString(), owner);
     let draft = pending.current?.key === operationKey ? pending.current : undefined;
     if (!draft) {
       const card = entry.state.card;
@@ -461,7 +464,7 @@ export function SitrepCard(props: Props) {
         const matches = entries.filter((candidate) => { const typed = parseSitrepCardPayload(candidate.state.card.payload?.sitrep); return typed?.record.kind === "approval" && typed.record.id === step.approval.id; });
         const target = matches.length === 1 ? matches[0] : undefined;
         return <div key={step.approval.id} className="space-y-1"><p className="font-semibold">{step.approval.title}</p><p className={fineClass}>{STEP_WORDS[stepState(part, step)]}{part.notNeeded && ` · ${part.notNeeded}`}</p>
-          {target ? <ApprovalActions entry={target} approval={step.approval} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} showStatus inactive={stepState(part, step) !== "pending"} /> : stepState(part, step) === "pending" && <OpenFoldedApproval approval={step.approval} source={source} sourceId={entry.source.sourceId} onNavigate={props.onNavigate} />}
+          {target ? <ApprovalActions entry={target} approval={step.approval} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} showStatus inactive={stepState(part, step) !== "pending"} /> : !isExpired && stepState(part, step) === "pending" && <OpenFoldedApproval approval={step.approval} source={source} sourceId={entry.source.sourceId} onNavigate={props.onNavigate} />}
         </div>;
       })}</section>)}
     </>}

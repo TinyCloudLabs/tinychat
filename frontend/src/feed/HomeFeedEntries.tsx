@@ -336,7 +336,10 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const [later, setLater] = useState(false);
   const [commenting, setCommenting] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
-  const countdown = usePendingSend({ stale: locked, onRefused });
+  // An unanswered card past its expiry takes no answer, even one already counting down; a change to an answer given
+  // in time still goes.
+  const expiresAt = (answered ?? entry).state.response ? Number.NaN : Date.parse(cardTiming(entry).expiresAt ?? "");
+  const countdown = usePendingSend({ stale: locked, ...(Number.isFinite(expiresAt) ? { expiresAt } : {}), onRefused });
   const wait = useContext(CardWaitContext);
   const pendingResponse = useRef<{ key: string; response: NewFeedResponse } | null>(null);
   const pendingMessage = useRef<{ text: string; message: NewFeedMessage } | null>(null);
@@ -1415,8 +1418,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const isOpen = (entry: HomeFeedEntry) => opened.has(lineageKey(entry));
   // On a phone with a card open, the other rows dim: the open one is the focus (an answer still counting is out of sight, so it is not).
   const focusing = single && shown.some((entry) => isOpen(entry) && !waits.has(lineageKey(entry)));
-  /** An update the owner can acknowledge: nothing to answer, not closed yet, and drawn as a card (a post opens its own page). */
-  const canAcknowledge = (entry: HomeFeedEntry, retained = false) => !retained && !entry.state.card.needsResponse && !closureOf(entry) && !labPageOf(entry) && !(isTypedPayload(entry) && !contextFor(entry));
+  /** An update the owner can acknowledge: nothing to answer, not closed or expired yet, and drawn as a card (a post opens its own page). */
+  const canAcknowledge = (entry: HomeFeedEntry, retained = false) => !retained && !expired(entry) && !entry.state.card.needsResponse && !closureOf(entry) && !labPageOf(entry) && !(isTypedPayload(entry) && !contextFor(entry));
   // What Approve several can offer: cards in Needs you, shown as themselves (not kept for a newer version), waiting on
   // nothing, and passing the risk rule (batchApprovalOf). The card's own opt-in is never enough on its own.
   const batchable = (sections.find(([id]) => id === "needs")?.[2] ?? [])
@@ -2916,11 +2919,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     {pageEntry && pageOpen && (() => {
       const author = cardAuthor(pageEntry).name;
       const status = statusOf(pageEntry, author);
-      return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} onSaved={onSaved} onClose={() => setPageKey(null)}
+      // An expired or resolved post keeps its page, its answers and its thread readable; nothing on it can be sent.
+      const pageExpired = expired(pageEntry);
+      const pageLocked = pageExpired || !!resolvedOf(pageEntry);
+      const pageExpiresAt = timingOf(pageEntry).expiresAt;
+      return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} onSaved={onSaved} onClose={() => setPageKey(null)} stale={pageLocked}
         onRefused={(label) => setRefused((current) => new Map(current).set(lineageKey(pageEntry), label))}
         card={(children) => <HomeCardView plain card={cardView(pageEntry)} sample={false} readBody={source.readBody} agent={{ key: agentKey(pageEntry), profile: agentProfile(pageEntry.state.card.payload) }} {...(status ? { status } : {})}>{children}</HomeCardView>}
-        status={(answeredIn(pageEntry) ?? pageEntry).state.response ? <ResponseStatus entry={answeredIn(pageEntry) ?? pageEntry} focusOnMount={false} /> : null}
-        footer={<CardConversation lines={plainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)))} to={source.sendMessage ? pageEntry.source.label : undefined}
+        status={<>
+          {pageExpired && <p role="status" className="text-[13px] text-muted-foreground">{pageExpiresAt ? `This card is now expired · ${shortTime(pageExpiresAt, clock)}` : "This card is now expired."}</p>}
+          {(answeredIn(pageEntry) ?? pageEntry).state.response && <ResponseStatus entry={answeredIn(pageEntry) ?? pageEntry} focusOnMount={false} />}
+        </>}
+        footer={<CardConversation lines={plainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)))} to={source.sendMessage && !pageLocked ? pageEntry.source.label : undefined} stale={pageLocked} disabled={pageLocked}
           onSend={async (text) => {
             if (!source.sendMessage) return false;
             const card = pageEntry.state.card;

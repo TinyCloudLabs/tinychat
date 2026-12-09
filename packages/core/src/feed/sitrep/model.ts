@@ -160,8 +160,12 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
 
 function invalid(message: string): never { throw new Error(message); }
 
-/** Validate the addressed domain action before any real SQL write. */
-export function validateSitrepAction(record: BoardRecord, type: string, data: unknown, now: string): SitrepAction {
+/**
+ * Validate the addressed domain action before any real SQL write. An expired ask takes no answer: one the board marked
+ * expired, and, given the owner's data (`owner`: their answers, and the state whose snoozes push expiry back), one past
+ * its expiry at `now` with no answer yet. Without it the expiry is not known here, so only the board's status counts.
+ */
+export function validateSitrepAction(record: BoardRecord, type: string, data: unknown, now: string, owner?: Pick<SitrepOwnerData, "answers" | "states">): SitrepAction {
   if (type === "sitrep.answer") {
     const parsed = validateAnswer(data);
     if (!parsed.ok) return invalid("Invalid typed Home answer");
@@ -170,6 +174,11 @@ export function validateSitrepAction(record: BoardRecord, type: string, data: un
     if (record.kind === "ask") {
       if (!["answer", "drop", "accept-default"].includes(answer.action)) return invalid("This action is not a question response");
       if (answer.choice && !record.options.some((option) => option.id === answer.choice)) return invalid("Unknown question option");
+      if (record.status === "expired") return invalid("This question has expired");
+      if (owner && !currentAnswer(record, ownerAnswerLookup(owner)("ask", record.id))) {
+        const expiry = expiryOf(record, stateFor(owner.states, "ask", record.id));
+        if (expiry !== null && expiry <= Date.parse(now)) return invalid("This question has expired");
+      }
     } else {
       if (answer.issuedAt !== record.issuedAt) return invalid("The approval was re-issued; open its current issuance");
       if (answer.action !== "code" && answer.action !== "done") return invalid("This approval requires a code or confirmation");

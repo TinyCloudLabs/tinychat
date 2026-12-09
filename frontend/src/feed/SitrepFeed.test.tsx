@@ -447,6 +447,36 @@ test("a folded approval step opens its own card after an ambiguous snapshot is r
   expect([...view.host.querySelectorAll("article")].some((article) => [...article.children].some((child) => child.tagName === "H2" && child.textContent === approval.title))).toBe(true);
 });
 
+test("an expired ask's folded approval step offers no way to open its own card", async () => {
+  restore ??= installDom();
+  const { SitrepCard } = await import("./SitrepCard");
+  const { projectSitrepCard } = await import("@tinyboilerplate/core/feed/sitrep");
+  const ask = syntheticRecord("ask");
+  const approval = { ...syntheticRecord("approval"), id: "folded-unlisted", title: "Unlisted synthetic approval", approvalType: "secret", name: "SYNTHETIC_KEY", url: "https://secrets.tinycloud.xyz/request?fixture=synthetic", forAsk: { id: ask.id, skipOn: ["quick"] } };
+  delete approval.approvalKind;
+  const fixture = typedFixture(ask);
+  const render = async (expiresAt: string) => {
+    const parsed = parseSitrepCardPayload({ version: 1, record: { ...ask, expiresAt } })!.record;
+    const folded = parseSitrepCardPayload({ version: 1, record: approval })!.record;
+    const owner = emptySitrepOwnerData();
+    const projection = projectSitrepCard(parsed, [parsed, folded], owner, Date.parse(SITREP_NOW));
+    const host = document.createElement("div"); document.body.append(host);
+    const root = createRoot(host); roots.add(root);
+    // The step's own card is not among the Feed's entries here, so the step offers to find and open it.
+    await act(async () => root.render(<SitrepCard entry={fixture.entry} record={parsed} records={[parsed, folded]} entries={[fixture.entry]} owner={owner} projection={projection}
+      source={fixture.source} now={Date.parse(SITREP_NOW)} expanded onSaved={() => {}} onSnoozed={() => {}} onNavigate={() => {}} />));
+    const step = host.querySelector<HTMLElement>('[aria-label="Folded approval step"]');
+    expect(step?.textContent).toContain("Unlisted synthetic approval");
+    return { host, step: step! };
+  };
+  // Live, for contrast, it offers the way.
+  const live = await render("2099-01-01T00:00:00.000Z");
+  expect(live.step.querySelector("button")?.textContent).toBe("Open this step's own card.");
+  const expired = await render("2026-01-01T00:00:00.000Z");
+  expect([...expired.host.querySelectorAll<HTMLButtonElement>("fieldset button")].every((node) => node.disabled)).toBe(true);
+  expect(expired.step.querySelector("button")).toBeNull();
+});
+
 test("a typed question's foot is one row (Ask me later, Drop this card, Details) under its closed comment box", async () => {
   const fixture = typedFixture(syntheticRecord("ask"));
   const view = await mount(fixture.source);

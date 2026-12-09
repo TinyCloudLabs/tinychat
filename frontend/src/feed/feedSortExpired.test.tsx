@@ -604,3 +604,58 @@ describe("Cards that are over keep their word past their original expiry", () =>
     expect(plain.textContent).not.toContain("Matters until");
   });
 });
+
+describe("An expired card takes no answers", () => {
+  test("a plain answer counting down when its card expires is not sent, even when the page is hidden before the clock moves", async () => {
+    restoreDom = installDom();
+    fakeClock = installFakeClock();
+    setSystemTime(new Date(NOW));
+    const soon = new Date(Date.parse(NOW) + 2000).toISOString();
+    const feed = makeFeed([plainEntry("plain-soon", "Expiring plain card", { expiresAt: soon }), plainEntry("plain-later", "Later plain card", { expiresAt: "2026-11-11T12:00:00.000Z" })]);
+    const host = await mountFeed(feed.source);
+    for (const [cardId, title] of [["plain-soon", "Expiring plain card"], ["plain-later", "Later plain card"]] as const) {
+      if (!host.querySelector(`li[data-card-key*="${cardId}"] article`)) await openRow(host, cardId);
+      const approve = [...article(host, title).querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.includes("Approve"))!;
+      await act(async () => approve.click());
+    }
+    // Past the expiry by the wall clock, before the Feed's own clock has moved: the page closes and every count ends.
+    setSystemTime(new Date(Date.parse(NOW) + 2500));
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(feed.saved).toEqual([expect.objectContaining({ cardId: "plain-later", choiceId: "yes" })]);
+  });
+
+  test("a typed answer counting down when its ask expires is not sent, even when the page is hidden before the clock moves", async () => {
+    restoreDom = installDom();
+    fakeClock = installFakeClock();
+    setSystemTime(new Date(NOW));
+    const soon = new Date(Date.parse(NOW) + 2000).toISOString();
+    const feed = makeFeed([typedEntry("card-soon", { ...syntheticRecord("ask"), id: "ask-soon", title: "Expiring typed ask", expiresAt: soon })]);
+    const host = await mountFeed(feed.source);
+    if (!host.querySelector('li[data-card-key*="card-soon"] article')) await openRow(host, "card-soon");
+    const option = [...article(host, "Expiring typed ask").querySelectorAll<HTMLButtonElement>("fieldset button")].find((node) => node.textContent?.startsWith("Careful option"))!;
+    await act(async () => option.click());
+    setSystemTime(new Date(Date.parse(NOW) + 2500));
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    await fakeClock.advance(6000);
+    expect(feed.saved).toEqual([]);
+  });
+
+  test("the a key acknowledges a live update but not an expired one", async () => {
+    setSystemTime(new Date(NOW));
+    const feed = makeFeed([
+      plainEntry("update-live", "Live update", { kind: "update", expiresAt: "2026-11-11T12:00:00.000Z" }),
+      plainEntry("update-expired", "Expired update", { kind: "update", expiresAt: "2026-11-10T11:00:00.000Z" }),
+    ]);
+    const host = await mountFeed(feed.source);
+    const pressA = async (cardId: string) => {
+      host.querySelector<HTMLElement>(`li[data-card-key*="${cardId}"] button`)!.focus();
+      await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })); });
+    };
+    await pressA("update-expired");
+    expect(host.textContent).not.toMatch(/Acknowledged|Acknowledging this card/);
+    expect(rowText(host, "update-expired")).toContain("Expired");
+    // The live update, for contrast, goes.
+    await pressA("update-live");
+    expect(host.textContent).toMatch(/Acknowledged|Acknowledging this card/);
+  });
+});
