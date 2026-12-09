@@ -5,13 +5,13 @@
 // with recordings can be chosen: an empty day is a plain square. Under a touch
 // pointer the year is a picture of density only: a day square is far below a
 // 44 pt target, and a year of 44 pt squares is no longer a glance.
-import { memo, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { formatSpokenDuration, timeOfDay } from "./formatters";
 import { libraryRowTitle, type LibraryItem } from "./LibraryRow";
-import { buildTranscriptCalendar, type CalendarDay, type DensityLevel } from "./transcriptCalendar";
+import { buildTranscriptCalendar, CALENDAR_WEEKS, type CalendarDay, type DensityLevel } from "./transcriptCalendar";
 
 /** Titles a day's preview lists before "and N more". */
 export const DAY_PREVIEW_LIMIT = 3;
@@ -36,6 +36,34 @@ function subscribeCoarse(onChange: () => void): () => void {
 /** True under a touch pointer, where a day square is too small to tap. */
 function useCoarsePointer(): boolean {
   return useSyncExternalStore(subscribeCoarse, () => typeof window !== "undefined" && !!window.matchMedia?.(COARSE).matches, () => false);
+}
+
+/** The gap between weeks, in px (gap-[3px]). */
+const WEEK_GAP = 3;
+
+/**
+ * How many of the newest weeks fit the frame without a sideways scroll (a phone
+ * shows a few months, a wide pane the whole year). Measured, so the square size
+ * of either pointer and the text size of the weekday names are both counted.
+ */
+function useFittingWeeks(shown: boolean, frame: RefObject<HTMLElement | null>, weekdays: RefObject<HTMLElement | null>, firstWeek: RefObject<HTMLElement | null>): number {
+  const [weeks, setWeeks] = useState(CALENDAR_WEEKS);
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const fit = () => {
+      const week = firstWeek.current?.getBoundingClientRect().width ?? 0;
+      if (week <= 0) return;
+      const style = getComputedStyle(element);
+      const room = element.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight) - (weekdays.current?.getBoundingClientRect().width ?? 0);
+      setWeeks(Math.max(1, Math.min(CALENDAR_WEEKS, Math.floor(room / (week + WEEK_GAP)))));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [shown, frame, weekdays, firstWeek]);
+  return weeks;
 }
 
 const WEEKDAY_LABELS: Record<number, string> = { 1: "Mon", 3: "Wed", 5: "Fri" };
@@ -122,19 +150,17 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
 }) {
   const { items, today, selected, onSelect } = props;
   const now = useMemo(() => dateOfKey(today), [today]);
-  const calendar = useMemo(() => buildTranscriptCalendar(items, now), [items, now]);
+  const year = useMemo(() => buildTranscriptCalendar(items, now), [items, now]);
+  const shown = year.total > 0;
+  const frame = useRef<HTMLDivElement>(null);
+  const weekdays = useRef<HTMLDivElement>(null);
+  const firstWeek = useRef<HTMLDivElement>(null);
+  const weeks = useFittingWeeks(shown, frame, weekdays, firstWeek);
+  const calendar = useMemo(() => (weeks === CALENDAR_WEEKS ? year : buildTranscriptCalendar(items, now, weeks)), [year, items, now, weeks]);
   const active = useMemo(() => [...calendar.days.keys()].sort(), [calendar]);
   const monthAt = useMemo(() => new Map(calendar.months.map((month) => [month.week, month.label])), [calendar]);
-  const scroller = useRef<HTMLDivElement>(null);
   const cells = useRef(new Map<string, HTMLButtonElement>());
   const touch = useCoarsePointer();
-
-  // The newest weeks are on the right: start there when the year is wider than the column.
-  const shown = calendar.total > 0;
-  useEffect(() => {
-    const element = scroller.current;
-    if (element) element.scrollLeft = element.scrollWidth;
-  }, [shown]);
 
   if (!shown) return null;
   // The one day in the tab order: the chosen one, else the latest with recordings.
@@ -161,12 +187,12 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
   return (
     <section aria-label="Recordings by day" data-testid="transcript-calendar" className="flex flex-col gap-1.5">
       <p className="text-meta text-muted-foreground">
-        {recordingCount(calendar.total)} in the last year
+        {recordingCount(calendar.total)} {weeks === CALENDAR_WEEKS ? "in the last year" : `since ${shortDay(calendar.weeks[0]![0]!.date, now)}`}
       </p>
       <TooltipProvider delayDuration={150} skipDelayDuration={600} disableHoverableContent>
-        <div ref={scroller} className="overflow-x-auto px-1 pb-1.5 pt-1 [scrollbar-width:thin]">
+        <div ref={frame} className="overflow-hidden px-1 pb-1.5 pt-1">
           <div className="inline-flex gap-[3px] text-[11px] leading-none text-muted-foreground">
-            <div className="mt-[17px] fine:mt-[14px] grid grid-rows-7 gap-[3px] pr-1" aria-hidden="true">
+            <div ref={weekdays} className="mt-[17px] fine:mt-[14px] grid grid-rows-7 gap-[3px] pr-1" aria-hidden="true">
               {Array.from({ length: 7 }, (_, weekday) => (
                 <span key={weekday} className="flex h-3.5 items-center fine:h-[11px]">{WEEKDAY_LABELS[weekday] ?? ""}</span>
               ))}
@@ -174,7 +200,7 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
             {calendar.weeks.map((week, index) => {
               const month = monthAt.get(index);
               return (
-                <div key={index} className="flex flex-col gap-[3px]">
+                <div key={index} ref={index === 0 ? firstWeek : undefined} className="flex flex-col gap-[3px]">
                   <span aria-hidden="true" className={cn(CELL, "overflow-visible whitespace-nowrap")}>{month ?? ""}</span>
                   {week.map((day, weekday) => {
                     if (!day) return <span key={weekday} className={CELL} />;
