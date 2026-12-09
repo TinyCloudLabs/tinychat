@@ -102,3 +102,20 @@ test("a typed ask or task expires by its projection alone: a stale payload expir
   expect(cardStatus(value, kinded("task", "needs-action"), now, "Rocinante")).toBe("Needs you");
   expect(cardStatus(value, kinded("ask", "expired"), now, "Rocinante")).toBe("Expired");
 });
+
+test("an ask or task the board marked expired reads Expired until answered late, then never again", () => {
+  const value = entry();
+  const marked = (kind: "ask" | "task", attention: SitrepProjection["attention"]) => ({ attention, record: { kind, status: "expired" } }) as unknown as SitrepProjection;
+  expect(cardStatus(value, marked("ask", "expired"), now, "Rocinante")).toBe("Expired");
+  expect(cardStatus(value, marked("ask", "handled"), now, "Rocinante")).toBe("Waiting on Rocinante");
+  expect(cardStatus(value, marked("task", "handled"), now, "Rocinante")).toBe("Waiting on Rocinante");
+  expect(cardStatus(entry(acknowledged()), marked("ask", "handled"), now, "Rocinante")).toBe("Answered");
+  expect(cardStatus(entry(outcome("succeeded")), marked("task", "handled"), now, "Rocinante")).toBe("Done");
+  expect(cardStatus(entry(outcome("failed")), marked("ask", "handled"), now, "Rocinante")).toBe("Failed");
+});
+
+test("a plain card its agent marked expired keeps its answer's word once answered", () => {
+  const resolvedExpired = (value: HomeFeedEntry) => { value.state.card.payload = { ...value.state.card.payload, resolution: { state: "expired" } }; };
+  expect(cardStatus(entry(resolvedExpired), undefined, now, "Test agent")).toBe("Expired");
+  expect(cardStatus(entry((value) => { resolvedExpired(value); answered(value); }), undefined, now, "Test agent")).toBe("Waiting on Test agent");
+});

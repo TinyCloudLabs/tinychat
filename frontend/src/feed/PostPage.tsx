@@ -93,7 +93,7 @@ const isWide = () => typeof matchMedia === "function" && matchMedia(WIDE).matche
  * over the dimmed feed. Unsent answers stay on the device (postAnswers.ts), so leaving the page loses none.
  * It rises a little as it fades in.
  */
-export function PostPage({ entry, answered, page, source, author, card, status, footer, stale = false, onRefused, onSaved, onClose }: {
+export function PostPage({ entry, answered, page, source, author, card, status, footer, stale = false, expired = false, onRefused, onSaved, onClose }: {
   entry: HomeFeedEntry;
   /**
    * The revision that holds the card's stored answer, when an earlier revision was answered and only agent
@@ -104,8 +104,10 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
   /** The card around the page. */
   card: (children: ReactNode) => ReactNode;
   status: ReactNode; footer: ReactNode;
-  /** A newer issuance replaced this card, or it expired or was resolved: its answers stay, but they can no longer be sent. */
+  /** A newer issuance replaced this card, or its agent resolved it: its answers stay, but they can no longer be sent. */
   stale?: boolean;
+  /** The card expired: its answers can still be sent, and the page says the agent may no longer be waiting for them. */
+  expired?: boolean;
   /** Answers whose countdown ended after the card was replaced: nothing was written. */
   onRefused: (label: string) => void;
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void; onClose: () => void;
@@ -202,6 +204,10 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
     setAnnounce("Undone. Nothing was sent.");
   }
   const handling = sent && (target.responseHandling?.[sent.responseId] ?? target.state);
+  // Once, right above the send: before a late answer, that it can still go; after it, until the agent takes it up.
+  const lateLine = !expired || stale ? undefined
+    : !sent ? `You can still answer. ${author} may no longer be waiting for it.`
+    : !handling || (!handling.acknowledgement && !handling.outcome) ? `You answered after it expired. ${author} may not act on it.` : undefined;
   const title = entry.state.card.title;
   const fade = reduce ? { duration: 0 } : { duration: 0.2, ease: [0.2, 0, 0, 1] as const };
   const surface = { initial: { opacity: 0, y: reduce ? 0 : 24 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: reduce ? 0 : 24 }, transition: fade };
@@ -236,6 +242,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
               </div>
               {/* One send for the whole page, at the bottom where the answers are. */}
               <div className="shrink-0 border-t border-border bg-background px-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 sm:pb-3">
+                {lateLine && <p className="mx-auto mb-2 w-full max-w-2xl text-sm text-muted-foreground">{lateLine}</p>}
                 <div className="mx-auto flex w-full max-w-2xl items-center gap-3">
                   {/* Once sent, where the person is: Sent, then "{agent} received it", then Done (QA, 1f17120: the
                       status at the top of the page was off-screen after sending from the bottom). */}

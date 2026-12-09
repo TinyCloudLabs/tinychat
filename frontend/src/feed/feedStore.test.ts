@@ -521,36 +521,51 @@ function holdFor(card: Pick<FeedCard, "cardId" | "revision" | "issuanceId">, ext
   return held;
 }
 
-test("a held answer to a plain card past its expiresAt is not sent late: it is kept as Not sent, closed", async () => {
+// Changed: a held answer to an expired card used to be dropped as Not sent. A late answer is now sent; its agent may
+// no longer be waiting for it, which the card says.
+test("a held answer to a plain card past its expiresAt is still sent", async () => {
   cleanups.push(installDom());
   const fixture = await agentFixture();
   const card = { ...fixture.card, revision: 2, issuanceId: "expired-plain", payload: { expiresAt: "2026-01-01T00:00:00.000Z" } };
   value(await publishFeedCard(fixture.output, card));
   await fixture.source.load();
+  const held = holdFor(card);
+  expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "sent" }]);
+  expect(heldAnswers(SPACE)).toEqual([]);
+  expect(unsentAnswers(SPACE)).toEqual([]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([[held.responseId]]);
+});
+
+test("a held answer to a stale plain card, one its agent resolved, is still dropped as Not sent, closed", async () => {
+  cleanups.push(installDom());
+  const fixture = await agentFixture();
+  const card = { ...fixture.card, revision: 2, issuanceId: "resolved-plain", payload: { expiresAt: "2026-01-01T00:00:00.000Z", resolution: { state: "resolved", reason: "Merged upstream" } } };
+  value(await publishFeedCard(fixture.output, card));
+  await fixture.source.load();
   holdFor(card);
   expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "closed", text: "Late answer" }]);
-  expect(heldAnswers(SPACE)).toEqual([]);
   expect(unsentAnswers(SPACE)).toEqual([expect.objectContaining({ cardId: card.cardId, outcome: "closed", text: "Late answer" })]);
   expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
 });
 
-test("a held answer to a typed ask past its expiry is not sent late; one its owner snoozed past that expiry still goes", async () => {
+test("a held answer to a typed ask past its expiry is still sent, as is one marked expired on the board", async () => {
   cleanups.push(installDom());
   const fixture = await agentFixture();
   const record = { ...syntheticRecord("ask"), expiresAt: "2026-01-01T00:00:00.000Z" };
   if (typeof record.id !== "string") throw new Error("Invalid synthetic ask identity");
   const card = { ...fixture.card, revision: 2, issuanceId: "expired-typed-ask", payload: { sitrep: { version: 1, record } } };
   value(await publishFeedCard(fixture.output, card));
-  const entry = (await fixture.source.load()).entries[0]!;
-  holdFor(card, { choiceId: "careful", action: "answer" });
-  expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "closed", choiceLabel: "Careful option" }]);
-  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
-
-  // Snoozed until well after: its expiry moves past the snooze, so the answer is still on time.
-  await fixture.source.snooze(entry, "2099-01-01T00:00:00.000Z");
+  await fixture.source.load();
   const held = holdFor(card, { choiceId: "careful", action: "answer" });
   expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "sent" }]);
   expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([[held.responseId]]);
+
+  const boardExpired = { ...fixture.card, revision: 3, issuanceId: "board-expired-ask", payload: { sitrep: { version: 1, record: { ...record, status: "expired", expiredAt: "2026-01-01T00:00:00.000Z" } } } };
+  value(await publishFeedCard(fixture.output, boardExpired));
+  await fixture.source.load();
+  const again = holdFor(boardExpired, { choiceId: "quick", action: "answer" });
+  expect(await fixture.source.flushHeldAnswers?.()).toEqual([{ sourceId: "isolated-agent", cardId: card.cardId, outcome: "sent" }]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses ORDER BY response_id")).rows).toEqual([[again.responseId], [held.responseId]].sort());
 });
 
 test("a held answer to a typed approval past its expiresAt is not sent late", async () => {
@@ -565,7 +580,8 @@ test("a held answer to a typed approval past its expiresAt is not sent late", as
   expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
 });
 
-test("an expired plain card takes no answer, and none is held to send later; a change to an answer given in time still goes", async () => {
+// Changed: an expired plain card used to refuse an answer with "This card has expired". It now takes a late one.
+test("an expired plain card still takes an answer, held until written; a resolved one is refused as closed", async () => {
   cleanups.push(installDom());
   const fixture = await agentFixture();
   const card = { ...fixture.card, revision: 2, issuanceId: "expiring-plain", payload: { expiresAt: "2026-11-01T00:00:00.000Z" } };
@@ -576,21 +592,25 @@ test("an expired plain card takes no answer, and none is held to send later; a c
   const rows = async () => value(await fixture.responses.query("SELECT response_id FROM feed_responses ORDER BY response_id DESC")).rows;
   try {
     setSystemTime(new Date("2026-11-01T00:00:00.000Z"));
-    await expect(fixture.source.saveResponse(entry, answer("late"), undefined, { hold: true })).rejects.toThrow("This card has expired");
+    await fixture.source.saveResponse(entry, answer("late"), undefined, { hold: true });
     expect(heldAnswers(SPACE)).toEqual([]);
-    expect(await rows()).toEqual([]);
-
-    setSystemTime(new Date("2026-10-31T23:59:59.000Z"));
-    await fixture.source.saveResponse(entry, answer("on-time"), undefined, { hold: true });
-    setSystemTime(new Date("2026-11-02T00:00:00.000Z"));
+    expect(await rows()).toEqual([["late"]]);
     const answered = await loadCard();
-    expect(answered.state.response?.responseId).toBe("on-time");
-    await fixture.source.saveResponse(answered, answer("changed", { kind: "followup", supersedesResponseId: "on-time" }));
-    expect(await rows()).toEqual([["on-time"], ["changed"]]);
+    expect(answered.state.response?.responseId).toBe("late");
+    await fixture.source.saveResponse(answered, answer("changed", { kind: "followup", supersedesResponseId: "late" }));
+    expect(await rows()).toEqual([["late"], ["changed"]]);
+
+    // Resolved by its agent, the card is closed, expired or not.
+    const resolved = { ...card, revision: 3, issuanceId: "resolved-plain-3", payload: { ...card.payload, resolution: { state: "resolved", reason: "Done elsewhere" } } };
+    value(await publishFeedCard(fixture.output, resolved));
+    const closed = await loadCard();
+    await expect(fixture.source.saveResponse(closed, { ...answer("after-resolve"), revision: 3, issuanceId: "resolved-plain-3" }, undefined, { hold: true })).rejects.toThrow("This card is closed");
+    expect(heldAnswers(SPACE)).toEqual([]);
   } finally { setSystemTime(); }
 });
 
-test("an expired typed ask takes no answer, and none is held; one its owner snoozed past that expiry still takes one", async () => {
+// Changed: an expired typed ask used to refuse an answer with "This card has expired". It now takes a late one.
+test("an expired typed ask still takes an answer; one its owner snoozed past that expiry takes one too", async () => {
   cleanups.push(installDom());
   const fixture = await agentFixture();
   const record = { ...syntheticRecord("ask"), expiresAt: "2026-01-01T00:00:00.000Z" };
@@ -601,12 +621,14 @@ test("an expired typed ask takes no answer, and none is held; one its owner snoo
   const at = new Date().toISOString();
   const header = (responseId: string) => ({ cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, responseId, kind: "answer" as const, text: "Careful", createdAt: at });
   const payload = { type: "sitrep.answer", version: 1 as const, data: { askId: record.id, action: "answer", choice: "careful", text: "", at } };
-  await expect(fixture.source.saveResponse(entry, header("late-typed"), payload, { hold: true })).rejects.toThrow("This card has expired");
+  await fixture.source.saveResponse(entry, header("late-typed"), payload, { hold: true });
   expect(heldAnswers(SPACE)).toEqual([]);
-  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([]);
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([["late-typed"]]);
+  const answered = (await fixture.source.load()).entries[0]!;
+  expect(answered.state.response?.responseId).toBe("late-typed");
 
-  await fixture.source.snooze(entry, "2099-01-01T00:00:00.000Z");
+  await fixture.source.snooze(answered, "2099-01-01T00:00:00.000Z");
   const snoozed = (await fixture.source.load()).entries[0]!;
-  await fixture.source.saveResponse(snoozed, header("snoozed-typed"), payload, { hold: true });
-  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses")).rows).toEqual([["snoozed-typed"]]);
+  await fixture.source.saveResponse(snoozed, { ...header("snoozed-typed"), kind: "followup", supersedesResponseId: "late-typed" }, payload, { hold: true });
+  expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses ORDER BY response_id")).rows).toEqual([["late-typed"], ["snoozed-typed"]]);
 });

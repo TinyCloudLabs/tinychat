@@ -469,24 +469,21 @@ test("an answered ask, a finished task, a closed record and a never-expiring car
   expect(projectSitrepCard(never, [never], emptySitrepOwnerData(), Date.parse("2027-01-01T00:00:00.000Z"))).toMatchObject({ attention: "needs-action", expiryAt: null });
 });
 
-test("an expired ask takes no answer: marked expired on the board, or past its expiry with none given yet", () => {
+// Changed: this used to assert that an expired ask refuses an answer. A late answer is now accepted; the card says its
+// agent may no longer be waiting for it.
+test("an expired ask still takes an answer: marked expired on the board, or past its expiry with none given yet", () => {
   const expiresAt = "2026-10-29T11:00:00.000Z";
   const reply = (at: string) => ({ askId: "ask-synthetic", action: "answer", choice: "careful", text: "Go careful", at });
   const before = "2026-10-29T10:59:59.999Z";
   const ask = checked("ask", { expiresAt });
-  const owner = emptySitrepOwnerData();
-  // With the owner's data the expiry is known: on time it goes, past it it doesn't.
-  expect(validateSitrepAction(ask, "sitrep.answer", reply(before), before, owner).type).toBe("sitrep.answer");
-  expect(() => validateSitrepAction(ask, "sitrep.answer", reply(SITREP_NOW), SITREP_NOW, owner)).toThrow("This question has expired");
-  // A snooze pushes expiry back, so the answer is still on time.
-  const snoozed = { ...owner, states: [{ kind: "ask" as const, id: ask.id, steps: {}, updatedAt: before, snoozes: [{ at: before, until: "2099-01-01T00:00:00.000Z" }] }] };
-  expect(validateSitrepAction(ask, "sitrep.answer", reply(SITREP_NOW), SITREP_NOW, snoozed).type).toBe("sitrep.answer");
-  // A change to an answer given in time still goes.
-  const answered = { ...owner, answers: [{ sourceKey: "answer", card: { kind: "ask" as const, id: ask.id }, value: answer("2026-10-29T10:30:00.000Z", "Go careful", { choice: "careful" }) }] };
-  expect(validateSitrepAction(ask, "sitrep.answer", reply(SITREP_NOW), SITREP_NOW, answered).type).toBe("sitrep.answer");
-  // Without the owner's data only the board's status counts.
+  expect(validateSitrepAction(ask, "sitrep.answer", reply(before), before).type).toBe("sitrep.answer");
   expect(validateSitrepAction(ask, "sitrep.answer", reply(SITREP_NOW), SITREP_NOW).type).toBe("sitrep.answer");
-  const marked = { ...ask, status: "expired" as const };
-  expect(() => validateSitrepAction(marked, "sitrep.answer", reply(before), before)).toThrow("This question has expired");
-  expect(() => validateSitrepAction(marked, "sitrep.answer", { ...reply(before), action: "drop" }, before)).toThrow("This question has expired");
+  const marked = { ...ask, status: "expired" as const, expiredAt: expiresAt };
+  expect(validateSitrepAction(marked, "sitrep.answer", reply(SITREP_NOW), SITREP_NOW).type).toBe("sitrep.answer");
+  // Past expiry and unanswered it reads expired; answered late it waits on its agent, and never reads expired again.
+  const owner = emptySitrepOwnerData();
+  expect(projectSitrepCard(marked, [marked], owner, Date.parse(SITREP_NOW)).attention).toBe("expired");
+  const answered = { ...owner, answers: [{ sourceKey: "answer", card: { kind: "ask" as const, id: ask.id }, value: answer(SITREP_NOW, "Go careful", { choice: "careful" }) }] };
+  expect(projectSitrepCard(marked, [marked], answered, Date.parse(SITREP_NOW)).attention).toBe("handled");
+  expect(projectSitrepCard(ask, [ask], answered, Date.parse(SITREP_NOW)).attention).toBe("handled");
 });

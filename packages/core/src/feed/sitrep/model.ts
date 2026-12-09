@@ -1,6 +1,6 @@
 import { askParts, currentAnswer, isSnoozedCard, openApprovals, partPending, partSteps, stateFor, waitingReport, type ApprovalView, type AskPartView } from "./board";
 import { expiryOf } from "./expiry";
-import { isClosed, isKind, validateAnswer, validateClaimDecision, validateRecord, validateState, type Answer, type BoardRecord, type ClaimDecision, type Kind, type SamState } from "./schema";
+import { isClosed, isKind, threadClosed, validateAnswer, validateClaimDecision, validateRecord, validateState, type Answer, type BoardRecord, type ClaimDecision, type Kind, type SamState } from "./schema";
 import { goStale } from "./transitions";
 import { decodeOwnerThreadMessage, type OwnerThreadMessage } from "./thread-payload";
 import type { SitrepCardPayload, SitrepOwnerData, SitrepMessageDelivery } from "./model-types";
@@ -138,8 +138,10 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
     }
     base.answer = base.approval?.answer;
   }
-  if (record.status === "expired" || base.approval?.expired) { base.attention = "expired"; return base; }
-  if (isClosed(record)) { base.attention = "closed"; return base; }
+  // An expired ask Sam answered late, or an expired task he marked done late, waits on its agent like any other answer.
+  const answeredLate = record.status === "expired" && ((record.kind === "ask" && !!base.answer) || (record.kind === "task" && !!(state?.doneAt || state?.dismissedAt)));
+  if ((record.status === "expired" && !answeredLate) || base.approval?.expired) { base.attention = "expired"; return base; }
+  if (isClosed(record) && !answeredLate) { base.attention = "closed"; return base; }
   if (isSnoozedCard("urgencyRaisedAt" in record ? record : undefined, state, now)) { base.attention = "snoozed"; return base; }
   switch (record.kind) {
     case "ask": base.needsAction = !base.answer || parts.some(partPending); break;
@@ -154,6 +156,7 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
   if ((record.kind === "ask" || record.kind === "task") && (record.kind === "ask" ? !base.answer : base.needsAction) && base.expiryAt !== undefined && base.expiryAt !== null && base.expiryAt <= now) {
     base.needsAction = false; base.attention = "expired"; return base;
   }
+  if (answeredLate) { base.needsAction = false; base.attention = "handled"; return base; }
   base.attention = base.needsAction ? "needs-action" : base.request ? "handled" : "information";
   return base;
 }
@@ -161,11 +164,10 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
 function invalid(message: string): never { throw new Error(message); }
 
 /**
- * Validate the addressed domain action before any real SQL write. An expired ask takes no answer: one the board marked
- * expired, and, given the owner's data (`owner`: their answers, and the state whose snoozes push expiry back), one past
- * its expiry at `now` with no answer yet. Without it the expiry is not known here, so only the board's status counts.
+ * Validate the addressed domain action before any real SQL write. An expired ask still takes an answer, and an expired
+ * ask or task still takes a comment: its agent may no longer be waiting for either.
  */
-export function validateSitrepAction(record: BoardRecord, type: string, data: unknown, now: string, owner?: Pick<SitrepOwnerData, "answers" | "states">): SitrepAction {
+export function validateSitrepAction(record: BoardRecord, type: string, data: unknown, now: string): SitrepAction {
   if (type === "sitrep.answer") {
     const parsed = validateAnswer(data);
     if (!parsed.ok) return invalid("Invalid typed Home answer");
@@ -174,11 +176,6 @@ export function validateSitrepAction(record: BoardRecord, type: string, data: un
     if (record.kind === "ask") {
       if (!["answer", "drop", "accept-default"].includes(answer.action)) return invalid("This action is not a question response");
       if (answer.choice && !record.options.some((option) => option.id === answer.choice)) return invalid("Unknown question option");
-      if (record.status === "expired") return invalid("This question has expired");
-      if (owner && !currentAnswer(record, ownerAnswerLookup(owner)("ask", record.id))) {
-        const expiry = expiryOf(record, stateFor(owner.states, "ask", record.id));
-        if (expiry !== null && expiry <= Date.parse(now)) return invalid("This question has expired");
-      }
     } else {
       if (answer.issuedAt !== record.issuedAt) return invalid("The approval was re-issued; open its current issuance");
       if (answer.action !== "code" && answer.action !== "done") return invalid("This approval requires a code or confirmation");
@@ -206,7 +203,7 @@ export function validateSitrepAction(record: BoardRecord, type: string, data: un
   }
   if (type === "sitrep.thread") {
     const decoded = decodeOwnerThreadMessage(record, data);
-    if (isClosed(record)) return invalid("This card is closed; no new thread message can be sent");
+    if (threadClosed(record)) return invalid("This card is closed; no new thread message can be sent");
     return { type, value: decoded.message, ...(decoded.delivery ? { delivery: decoded.delivery } : {}) };
   }
   return invalid("Unsupported typed Home response payload");

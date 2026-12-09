@@ -326,17 +326,19 @@ describe("Expired feed cards lifecycle", () => {
     expect(sectionCardIds(host, "Expired")).toEqual(["exp-2", "exp-1"]);
     expect(host.textContent).toContain("Expired");
 
-    // Open expired card: says it is now expired and when, Details readable, options disabled.
+    // Open expired card: says it is now expired and when, and can still be answered late, with a line saying the
+    // agent may no longer be waiting. Ask me later stays hidden. (Changed: an expired card used to lock its options.)
     const expRow = host.querySelector<HTMLButtonElement>('li[data-card-key*="exp-1"] button[data-card-row]')!;
     await act(async () => expRow.click());
     expect(host.textContent).toContain("This card is now expired · ");
     expect(host.textContent).not.toContain("Matters until");
-    expect(host.textContent).not.toContain("Your own answer");
+    expect(host.textContent).toContain("You can still answer. Avery may no longer be waiting for it.");
+    expect(host.textContent).toContain("Your own answer");
     expect(hasButton(host, "Ask me later")).toBe(false);
     const approveBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
       node.textContent?.includes("Approve"),
     );
-    expect(approveBtn?.disabled).toBe(true);
+    expect(approveBtn?.disabled).toBe(false);
     const detailsBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
       node.textContent?.includes("Details"),
     );
@@ -366,16 +368,18 @@ describe("Expired feed cards lifecycle", () => {
     expect(sectionCardIds(host, "Needs you")).toEqual(["exp-open"]);
     expect(sectionCardIds(host, "History")).toEqual(["exp-folded"]);
     expect(rowText(host, "exp-folded")).toContain("Expired");
-    // Open card stays mounted in place (not also in History), says it is now expired, and its actions are locked.
+    // Open card stays mounted in place (not also in History), says it is now expired, and the late-answer line appears
+    // live while its options stay usable. (Changed: the open card used to lock its actions at expiry.)
     expect(host.textContent).toContain("Open expiring card");
     expect(host.textContent).toContain("This card is now expired · ");
     expect(host.textContent).not.toContain("Matters until");
+    expect(host.textContent).toContain("You can still answer. Avery may no longer be waiting for it.");
     const approveBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((node) =>
       node.textContent?.includes("Approve"),
     );
-    expect(approveBtn?.disabled).toBe(true);
-    expect(host.textContent).not.toContain("Your own answer");
-    expect(host.textContent).not.toContain("Leave a comment for");
+    expect(approveBtn?.disabled).toBe(false);
+    expect(host.textContent).toContain("Your own answer");
+    expect(hasButton(host, "Ask me later")).toBe(false);
 
     // Folding the open card moves it to History.
     const collapseBtn = host.querySelector<HTMLButtonElement>("button[data-card-fold]")!;
@@ -454,13 +458,18 @@ async function openDetails(scope: HTMLElement) {
   await act(async () => toggle!.click());
 }
 
-/** An open typed ask or task past its expiry: it says so once, in the past, with nothing left to act on. */
-function expectLockedExpired(card: HTMLElement) {
+/**
+ * An open typed ask past its expiry: it says so once, in the past, and can still be answered late, with a line saying
+ * the agent may no longer be waiting. Snooze, drop and go-ahead stay hidden. (Changed: an expired ask used to offer
+ * nothing to act on; the spec now lets a late answer through.)
+ */
+function expectExpiredAsk(card: HTMLElement) {
   expect(card.textContent).toContain("This card is now expired · ");
   expect(card.textContent).not.toMatch(/Expires /);
-  expect(card.textContent).not.toContain("Your own answer");
-  expect(card.textContent).not.toContain("Leave a comment for");
-  for (const label of ["Ask me later", "Drop this card", "Fine, go ahead", "Mark done", "Comment"]) expect(hasButton(card, label)).toBe(false);
+  expect(card.textContent).toContain("You can still answer. Avery may no longer be waiting for it.");
+  expect(card.textContent).toContain("Your own answer");
+  expect(card.textContent).toContain("Leave a comment for");
+  for (const label of ["Ask me later", "Drop this card", "Fine, go ahead"]) expect(hasButton(card, label)).toBe(false);
   expect(card.textContent).not.toContain("goes ahead with");
 }
 
@@ -470,7 +479,7 @@ const owner = (answers: { action: "answer" | "drop"; at: string; choice?: string
 });
 
 describe("Typed cards past their expiry", () => {
-  test("a typed ask past its explicit expiresAt is in History, marked Expired, with its proposals shown but locked", async () => {
+  test("a typed ask past its explicit expiresAt is in History, marked Expired, its options still answerable, with snooze, drop and pin hidden", async () => {
     setSystemTime(new Date(NOW));
     const ask = { ...syntheticRecord("ask"), id: "ask-explicit", title: "Explicitly expired ask", expiresAt: "2026-11-10T11:00:00.000Z" };
     const live = { ...syntheticRecord("ask"), id: "ask-live", title: "Live typed ask", expiresAt: "2026-11-11T11:00:00.000Z" };
@@ -480,7 +489,7 @@ describe("Typed cards past their expiry", () => {
     expect(sectionCardIds(host, "History")).toEqual(["card-explicit"]);
     expect(rowText(host, "card-explicit")).toContain("Expired");
 
-    // The live ask, for contrast, offers what the expired one must not.
+    // The live ask, for contrast, offers snooze, drop and pin, which the expired one does not.
     if (!host.querySelector('li[data-card-key*="card-live"] article')) await openRow(host, "card-live");
     const liveCard = article(host, "Live typed ask");
     expect(hasButton(liveCard, "Ask me later")).toBe(true);
@@ -490,9 +499,9 @@ describe("Typed cards past their expiry", () => {
 
     await openRow(host, "card-explicit");
     const card = article(host, "Explicitly expired ask");
-    expectLockedExpired(card);
+    expectExpiredAsk(card);
     const option = [...card.querySelectorAll<HTMLButtonElement>("fieldset button")].find((node) => node.textContent?.startsWith("Careful option"));
-    expect(option?.disabled).toBe(true);
+    expect(option?.disabled).toBe(false);
     await openDetails(card);
     expect(hasButton(card, "Pin to top")).toBe(false);
     expect(card.textContent).not.toContain("Your agents don't see this.");
@@ -520,11 +529,15 @@ describe("Typed cards past their expiry", () => {
     expect(rowText(host, "card-task")).toContain("Expired");
 
     await openRow(host, "card-default");
-    expectLockedExpired(article(host, "Urgent ask left a day"));
+    expectExpiredAsk(article(host, "Urgent ask left a day"));
     await openRow(host, "card-task");
     const taskCard = article(host, "Expired typed task");
-    expectLockedExpired(taskCard);
+    // An expired task can still be marked done late. (Changed: Mark done used to be hidden.)
+    expect(taskCard.textContent).toContain("This card is now expired · ");
+    expect(hasButton(taskCard, "Mark done")).toBe(true);
+    expect(taskCard.textContent).toContain("You can still mark it done. Avery may no longer be waiting for it.");
     expect(taskCard.textContent).not.toContain("Goes to");
+    for (const label of ["Ask me later", "Drop this card"]) expect(hasButton(taskCard, label)).toBe(false);
   });
 
   test("a live clock past a typed ask's expiry moves a folded card to History and keeps the open one in place until folded", async () => {
@@ -550,7 +563,7 @@ describe("Typed cards past their expiry", () => {
     expect(sectionCardIds(host, "Needs you")).toEqual(["card-open"]);
     expect(sectionCardIds(host, "History")).toEqual(["card-folded"]);
     expect(rowText(host, "card-folded")).toContain("Expired");
-    expectLockedExpired(article(host, "Open typed ask"));
+    expectExpiredAsk(article(host, "Open typed ask"));
 
     const fold = article(host, "Open typed ask").querySelector<HTMLButtonElement>("button[data-card-fold]")!;
     await act(async () => fold.click());
@@ -605,8 +618,9 @@ describe("Cards that are over keep their word past their original expiry", () =>
   });
 });
 
-describe("An expired card takes no answers", () => {
-  test("a plain answer counting down when its card expires is not sent, even when the page is hidden before the clock moves", async () => {
+// Changed: these used to assert that an answer counting down at expiry is dropped. A late answer is now sent.
+describe("An answer counting down at expiry still goes", () => {
+  test("a plain answer counting down when its card expires is sent, even when the page is hidden before the clock moves", async () => {
     restoreDom = installDom();
     fakeClock = installFakeClock();
     setSystemTime(new Date(NOW));
@@ -621,10 +635,11 @@ describe("An expired card takes no answers", () => {
     // Past the expiry by the wall clock, before the Feed's own clock has moved: the page closes and every count ends.
     setSystemTime(new Date(Date.parse(NOW) + 2500));
     await act(async () => { window.dispatchEvent(new Event("pagehide")); });
-    expect(feed.saved).toEqual([expect.objectContaining({ cardId: "plain-later", choiceId: "yes" })]);
+    expect(feed.saved).toEqual(expect.arrayContaining([expect.objectContaining({ cardId: "plain-soon", choiceId: "yes" }), expect.objectContaining({ cardId: "plain-later", choiceId: "yes" })]));
+    expect(feed.saved).toHaveLength(2);
   });
 
-  test("a typed answer counting down when its ask expires is not sent, even when the page is hidden before the clock moves", async () => {
+  test("a typed answer counting down when its ask expires is sent, even when the page is hidden before the clock moves", async () => {
     restoreDom = installDom();
     fakeClock = installFakeClock();
     setSystemTime(new Date(NOW));
@@ -637,7 +652,7 @@ describe("An expired card takes no answers", () => {
     setSystemTime(new Date(Date.parse(NOW) + 2500));
     await act(async () => { window.dispatchEvent(new Event("pagehide")); });
     await fakeClock.advance(6000);
-    expect(feed.saved).toEqual([]);
+    expect(feed.saved).toEqual([expect.objectContaining({ cardId: "card-soon", text: "Selected careful" })]);
   });
 
   test("the a key acknowledges a live update but not an expired one", async () => {

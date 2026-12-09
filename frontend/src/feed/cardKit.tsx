@@ -295,10 +295,9 @@ export const PendingSendContext = createContext<Set<() => void> | null>(null);
  * An answer that waits UNDO_SECONDS before it is sent. `start` shows it at once;
  * `undo` drops it unsent; at 0 (or when the card unmounts, the view changes or the page
  * closes) `send` runs exactly once, unless the card's issuance was replaced meanwhile
- * (`guard.stale` at that moment) or the card expired (`guard.expiresAt`, ms, read against the clock then, not at the
- * last render): then nothing is written and `guard.onRefused` runs.
+ * (`guard.stale` at that moment): then nothing is written and `guard.onRefused` runs.
  */
-export function usePendingSend(guard: { stale: boolean; expiresAt?: number; onRefused: (label: string) => void }) {
+export function usePendingSend(guard: { stale: boolean; onRefused: (label: string) => void }) {
   const [pending, setPending] = useState<{ label: string; seconds: number } | null>(null);
   // An answer waiting out its undo window is in memory only, and the page-close flush below would write it to this
   // origin's storage after the move cleared it. A held page does not move while one waits; once it is sent, it is held
@@ -315,9 +314,8 @@ export function usePendingSend(guard: { stale: boolean; expiresAt?: number; onRe
     const armed = send.current;
     if (!armed) return;
     send.current = null; stop(); setPending(null);
-    // No write may carry a replaced card's identity, and an expired card takes no answers.
-    const { stale, expiresAt, onRefused } = latest.current;
-    if (stale || (expiresAt !== undefined && expiresAt <= Date.now())) onRefused(armed.label);
+    // No write may carry a replaced card's identity.
+    if (latest.current.stale) latest.current.onRefused(armed.label);
     else armed.run();
   }, [stop]);
   const undo = useCallback(() => {

@@ -473,7 +473,10 @@ test("an expired ask's folded approval step offers no way to open its own card",
   const live = await render("2099-01-01T00:00:00.000Z");
   expect(live.step.querySelector("button")?.textContent).toBe("Open this step's own card.");
   const expired = await render("2026-01-01T00:00:00.000Z");
-  expect([...expired.host.querySelectorAll<HTMLButtonElement>("fieldset button")].every((node) => node.disabled)).toBe(true);
+  // Changed: the expired ask's own options used to be locked. A late answer is now taken, with a line saying the
+  // agent may no longer be waiting; the folded approval step still offers no way to its own card.
+  expect([...expired.host.querySelectorAll<HTMLButtonElement>("fieldset button")].some((node) => !node.disabled)).toBe(true);
+  expect(expired.host.textContent).toContain("may no longer be waiting for it.");
   expect(expired.step.querySelector("button")).toBeNull();
 });
 
@@ -906,4 +909,118 @@ test("a card open in its row is one article inside the list's own item, not a ca
   expect(article.parentElement!.closest("article")).toBeNull();
   expect(article.querySelector("article")).toBeNull();
   expect(article.closest("li")!.parentElement!.tagName).toBe("UL");
+});
+
+// Late answers (TC-4645). An expired ask or task can still be answered; the card says its agent may no longer be waiting.
+const PAST = "2026-10-29T11:00:00.000Z";
+const STILL = "You can still answer. SyntheticOfficer may no longer be waiting for it.";
+const LATE = "You answered after it expired. SyntheticOfficer may not act on it.";
+function sectionIds(host: ParentNode, label: string) {
+  return [...host.querySelectorAll<HTMLElement>(`section[aria-label="${label}"] li[data-card-key]`)].map((node) => (JSON.parse(node.dataset.cardKey!) as [string, string])[1]);
+}
+function rowOf(host: ParentNode, cardId: string) {
+  return [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((node) => (JSON.parse(node.dataset.cardKey!) as [string, string])[1] === cardId)!;
+}
+/** The agent's receipt for the card's latest answer, as Home reads it back from the agent's output. */
+function takeUp(fixture: ReturnType<typeof typedFixture>, how: "acknowledgement" | "outcome") {
+  const response = fixture.entry.state.response!;
+  const at = { cardId: response.cardId, revision: response.revision, issuanceId: response.issuanceId, responseId: response.responseId, createdAt: SITREP_NOW };
+  const sourceKey = `owner-response/${response.responseId}`;
+  Object.assign(fixture.owner, { responseOrigins: { [response.responseId]: { sourceKey, eventKey: sourceKey } } });
+  fixture.entry.responses = [response as never];
+  if (how === "acknowledgement") fixture.entry.state.acknowledgement = at as never;
+  else fixture.entry.state.outcome = { ...at, phase: "succeeded" } as never;
+}
+
+for (const how of ["acknowledgement", "outcome"] as const) {
+  test(`a late answer to an expired ask is sent, stays in History waiting on its agent, and says it may not act until its ${how}`, async () => {
+    const record = { ...syntheticRecord("ask"), expiresAt: PAST };
+    const fixture = typedFixture(record);
+    const view = await mount(fixture.source);
+    const cardId = fixture.entry.state.card.cardId;
+    expect(sectionIds(view.host, "History")).toEqual([cardId]);
+    expect(rowOf(view.host, cardId).textContent).toContain("Expired");
+    let article = card(view.host, String(record.title));
+    expect(article.textContent).toContain(STILL);
+    expect(article.textContent).not.toContain(LATE);
+
+    const timer = installFakeClock(); clock = timer;
+    await act(async () => option(article, "Quick option").click());
+    await timer.advance(5000);
+    expect(fixture.saved.map((write) => write.payload?.type)).toEqual(["sitrep.answer"]);
+    expect(fixture.saved[0]?.payload?.data).toMatchObject({ askId: record.id, action: "answer", choice: "quick" });
+
+    await act(async () => fixture.notify());
+    await openAll(view.host);
+    // No new pill: it reads Waiting on its agent, not Expired, and stays in History.
+    expect(sectionIds(view.host, "History")).toEqual([cardId]);
+    expect(sectionIds(view.host, "Needs you")).toEqual([]);
+    // The row's pill is the short form of cardStatus's "Waiting on SyntheticOfficer" (cardStatus.test.ts).
+    expect(rowOf(view.host, cardId).textContent).toContain("Waiting");
+    expect(rowOf(view.host, cardId).textContent).not.toContain("Expired");
+    article = card(view.host, String(record.title));
+    expect(article.textContent).toContain(LATE);
+    expect(article.textContent).not.toContain(STILL);
+    expect(article.textContent).toContain("This card is now expired · ");
+
+    takeUp(fixture, how);
+    await act(async () => fixture.notify());
+    await openAll(view.host);
+    article = card(view.host, String(record.title));
+    expect(article.textContent).not.toContain(LATE);
+    expect(sectionIds(view.host, "History")).toEqual([cardId]);
+    expect(rowOf(view.host, cardId).textContent).not.toContain("Expired");
+  });
+}
+
+test("a comment on an expired ask is sent to its agent", async () => {
+  const record = { ...syntheticRecord("ask"), status: "expired", expiredAt: PAST };
+  const fixture = typedFixture(record);
+  const view = await mount(fixture.source);
+  const article = card(view.host, String(record.title));
+  await act(async () => button(article, "Leave a comment for SyntheticOfficer").click());
+  await enter(article, "Leave a comment for SyntheticOfficer", "Is this still useful?");
+  const timer = installFakeClock(); clock = timer;
+  await act(async () => button(article, "Send").click());
+  await timer.advance(5000);
+  expect(fixture.saved.map((write) => [write.response.kind, write.payload?.type])).toEqual([["message", "sitrep.thread"]]);
+  expect(fixture.saved[0]?.payload?.data).toMatchObject({ side: "sam", kind: "ask", id: record.id, text: "Is this still useful?" });
+});
+
+test("an expired ask that already went ahead says only that, once, and still takes an answer", async () => {
+  const record = { ...syntheticRecord("ask"), mode: "proceeding", default: "quick", decideBy: "2026-10-29T10:00:00.000Z", proceededAt: "2026-10-29T10:01:00.000Z", status: "expired", expiredAt: PAST };
+  const fixture = typedFixture(record);
+  const view = await mount(fixture.source);
+  const article = card(view.host, String(record.title));
+  expect(article.textContent).toContain("This card is now expired · ");
+  await details(article);
+  expect(article.textContent?.split("A new answer can't undo that.").length).toBe(2);
+  expect(article.textContent).toMatch(/Went ahead .+\. A new answer can't undo that\./);
+  expect(article.textContent).not.toContain(STILL);
+  expect(answers(article) !== null).toBe(true);
+  expect(option(article, "Careful option").disabled).toBe(false);
+  for (const label of ["Fine, go ahead", "Ask me later", "Drop this card", "Pin to top"]) expect(hasButton(article, label)).toBe(false);
+});
+
+test("an expired task can still be marked done, and then says its agent may not act on it until it takes it up", async () => {
+  const record = { ...syntheticRecord("task"), expiresAt: PAST };
+  const fixture = typedFixture(record);
+  const view = await mount(fixture.source);
+  let article = card(view.host, String(record.title));
+  expect(article.textContent).toContain("You can still mark it done. SyntheticOfficer may no longer be waiting for it.");
+  expect(article.textContent).not.toContain("Goes to SyntheticOfficer.");
+  for (const label of ["Ask me later", "Drop this card", "Pin to top"]) expect(hasButton(article, label)).toBe(false);
+  const timer = installFakeClock(); clock = timer;
+  await act(async () => button(article, "Mark done").click());
+  await timer.advance(5000);
+  expect(fixture.ownerWrites[0]?.state).toMatchObject({ kind: "task", doneAt: expect.any(String) });
+  await act(async () => fixture.notify());
+  await openAll(view.host);
+  article = card(view.host, String(record.title));
+  expect(article.textContent).toContain(LATE);
+  expect(sectionIds(view.host, "History")).toEqual([fixture.entry.state.card.cardId]);
+  fixture.entry.state.acknowledgement = { cardId: fixture.entry.state.card.cardId, revision: 1, issuanceId: "synthetic-issuance", responseId: "task-done", createdAt: SITREP_NOW } as never;
+  await act(async () => fixture.notify());
+  await openAll(view.host);
+  expect(card(view.host, String(record.title)).textContent).not.toContain(LATE);
 });
