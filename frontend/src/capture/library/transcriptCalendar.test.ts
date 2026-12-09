@@ -21,7 +21,7 @@ describe("buildTranscriptCalendar", () => {
 
   test("counts recordings per local day, sums their length, and leaves out undated and out-of-range ones", () => {
     const calendar = buildTranscriptCalendar([
-      row(at(11, 9, 9), 120), row(at(11, 9, 15), null), row(at(11, 8)), row(null), row("not a date"), row(at(0, 1, 10).replace("2026", "2024")),
+      row(at(11, 9, 9), 120), row(at(11, 9, 15), null), row(at(11, 8)), row(null), row("not a date"), row(new Date(2024, 0, 1, 10).toISOString()),
     ], NOW);
     expect(calendar.total).toBe(3);
     expect(calendar.days.get("2026-12-09")?.items).toHaveLength(2);

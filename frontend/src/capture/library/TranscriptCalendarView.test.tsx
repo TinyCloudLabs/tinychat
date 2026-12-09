@@ -7,8 +7,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 
 import { installDom } from "@/test/dom";
+import { SoftHomeProvider } from "../home/softHome";
 import { LibraryListView } from "./LibraryListView";
-import { DayPreview } from "./TranscriptCalendarView";
+import { DayPreview, newestFirst, shortDay } from "./TranscriptCalendarView";
 import { buildTranscriptCalendar } from "./transcriptCalendar";
 import type { LibraryItem } from "./LibraryRow";
 import type { LibraryFilter } from "./libraryKinds";
@@ -24,12 +25,12 @@ const ITEMS: LibraryItem[] = [
 
 const hrefs = (root: ParentNode) => [...root.querySelectorAll("a[href]")].map((link) => link.getAttribute("href")).sort();
 
-function Harness(props: { items?: LibraryItem[] }) {
+function Harness(props: { items?: LibraryItem[]; status?: "ready" | "failed" | "loading" }) {
   const [day, setDay] = useState<{ key: string; date: Date } | null>(null);
   const [filter, setFilter] = useState<LibraryFilter>("all");
   return (
     <MemoryRouter>
-      <LibraryListView status="ready" items={props.items ?? ITEMS} filter={filter} onFilterChange={setFilter} onRetry={noop} now={NOW} day={day} onDayChange={setDay} />
+      <LibraryListView status={props.status ?? "ready"} items={props.items ?? ITEMS} filter={filter} onFilterChange={setFilter} onRetry={noop} now={NOW} day={day} onDayChange={setDay} />
     </MemoryRouter>
   );
 }
@@ -68,6 +69,34 @@ describe("the recording calendar", () => {
     expect(text.indexOf("Weekly sync")).toBeLessThan(text.indexOf("Standup 12"));
     expect(text).not.toContain("Groceries");
     expect(text).toContain("and 2 more");
+  });
+
+  test("newest first by the moment each started, across offsets and fractions of a second", () => {
+    const rows = [
+      { id: "a", startedAt: "2026-12-09T14:00:00-05:00" }, // 19:00Z
+      { id: "b", startedAt: "2026-12-09T15:00:00Z" },
+      { id: "c", startedAt: "2026-12-09T10:00:00.500Z" },
+      { id: "d", startedAt: "2026-12-09T10:00:00Z" },
+      { id: "e", startedAt: null },
+    ];
+    expect(newestFirst(rows).map((row) => row.id)).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
+  test("capture-issue rows (recordings with no row yet, so no day) show for every day, not a chosen one", () => {
+    const list = (day: { key: string; date: Date } | null) => renderToStaticMarkup(
+      <MemoryRouter>
+        <SoftHomeProvider enabled issues={{ "rec-lost": { kind: "recoveryFailed", detail: "x" } }} onDismissIssue={() => true}>
+          <LibraryListView status="ready" items={ITEMS} filter="all" onFilterChange={noop} onRetry={noop} now={NOW} day={day} onDayChange={noop} />
+        </SoftHomeProvider>
+      </MemoryRouter>,
+    );
+    expect(list(null)).toContain('data-source-id="rec-lost"');
+    expect(list({ key: "2026-12-02", date: new Date(2026, 11, 2) })).not.toContain('data-source-id="rec-lost"');
+  });
+
+  test("a day's name carries its year when it is not this year's", () => {
+    expect(shortDay(new Date(2026, 11, 9), NOW)).not.toContain("2026");
+    expect(shortDay(new Date(2025, 11, 9), NOW)).toContain("2025");
   });
 
   describe("in the page", () => {
@@ -111,6 +140,26 @@ describe("the recording calendar", () => {
       expect(host.querySelector('[data-testid="library-day-filter"]')).toBeNull();
       expect(host.querySelector('[data-testid="library-empty"]')).toBeNull();
       expect(hrefs(host)).toEqual(["/chat/capture/library/row-2"]);
+    });
+
+    test("Escape lets the chosen day go, and clearing the chip puts focus back on that day", () => {
+      act(() => root.render(<Harness />));
+      act(() => cell("2026-12-02").click());
+      act(() => { cell("2026-12-02").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      expect(host.querySelector('[data-testid="library-day-filter"]')).toBeNull();
+      act(() => cell("2026-12-02").click());
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="library-day-filter"] button')!.click());
+      expect(document.activeElement).toBe(cell("2026-12-02"));
+    });
+
+    test("a day the kind filter empties is let go even when the last refresh failed, and does not come back", () => {
+      act(() => root.render(<Harness status="failed" />));
+      act(() => cell("2026-12-02").click());
+      const radio = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((item) => item.textContent?.includes(name))!;
+      act(() => radio("Meeting").click());
+      act(() => radio("All").click());
+      expect(host.querySelector('[data-testid="library-day-filter"]')).toBeNull();
+      expect(hrefs(host)).toHaveLength(3);
     });
 
     test("one day is in the tab order, and the arrow keys move between days with recordings", () => {
