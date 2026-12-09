@@ -27,6 +27,7 @@ import {
   DismissControl,
   FilterChips,
   RecentRow,
+  RecentView,
   WhisperRetryControl,
   type DesktopCaptureHomeProps,
 } from "./DesktopCaptureHome";
@@ -262,6 +263,27 @@ describe("the unsaved-voice-notes card", () => {
 });
 
 describe("Recent", () => {
+  test("the recording calendar sits under the filters, and a chosen day lists only its recordings under a clearable chip", () => {
+    const older: LibraryItem = { ...note(2), id: "row-old", startedAt: new Date(2026, 9, 2, 10).toISOString() };
+    const all = home({ props: { recent: { status: "ready", items: [note(1), older] } } });
+    expect(all).toContain('data-testid="transcript-calendar"');
+    expect(all).toContain('data-testid="calendar-toggle"');
+    expect(all.indexOf("recent-filter-all")).toBeLessThan(all.indexOf("transcript-calendar"));
+    expect(all.match(/data-testid="calendar-day"/g)).toHaveLength(2);
+    const day = renderToStaticMarkup(
+      <MemoryRouter>
+        <PlatformContext.Provider value="tauri">
+          <RecentView status="ready" items={[note(1), older]} issues={{}} filter="all" onFilter={noop} onRetry={noop}
+            onDismiss={() => true} onOpenIssue={noop} now={NOW} day={{ key: "2026-10-02", date: new Date(2026, 9, 2) }} onDay={noop} />
+        </PlatformContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(day).toContain('data-testid="recent-day-filter"');
+    expect(day).toContain("Clear filter: ");
+    expect(day).toContain('href="/chat/capture/library/row-old"');
+    expect(day).not.toContain('href="/chat/capture/library/row-1"');
+  });
+
   test("empty: one dim line", () => {
     expect(home()).toContain("Your recordings appear here");
   });
