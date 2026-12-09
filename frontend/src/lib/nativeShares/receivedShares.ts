@@ -7,7 +7,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { TinyCloudKv } from "@/lib/audio/audioStore";
 import { CONNECTORS_KV_PREFIX } from "@/lib/connectors/connectorStore";
 import { parseRecordingDisplay, type RecordingShareDisplay } from "./display";
-import { openSharedKv, type ClaimedShare, type OpenedShareLink } from "./sdk";
+import type { ClaimedShare, OpenedShareLink } from "./sdk";
 import { sentShares } from "./sentShares";
 import { createSpaceRecordStore, type RecordSpace, type RecordStoreSnapshot } from "./spaceRecords";
 
@@ -126,7 +126,7 @@ export function sharedReader(tcw: TinyCloudWeb, record: ReceivedRecordingShare):
   const key = `${tcw.did ?? ""}\n${record.id}`;
   let reader = readers.get(key);
   if (!reader) {
-    reader = openSharedKv(tcw, record.delegation);
+    reader = import("./sdk").then(({ openSharedKv }) => openSharedKv(tcw, record.delegation));
     readers.set(key, reader);
     reader.catch(() => readers.delete(key));
   }
