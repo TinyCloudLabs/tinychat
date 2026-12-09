@@ -2,10 +2,15 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { act, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
+import { installDom } from "@/test/dom";
+import { localDayKey } from "../../library/transcriptCalendar";
+import type { RecentFilter } from "./desktopRecent";
 import type { InProgressRowsViewProps } from "../../InProgressRows";
 import type { RecorderCaptureIssue } from "../../recorder/recorderReducer";
 import type { LibraryItem } from "../../library/LibraryRow";
@@ -282,6 +287,56 @@ describe("Recent", () => {
     expect(day).toContain("Clear filter: ");
     expect(day).toContain('href="/chat/capture/library/row-old"');
     expect(day).not.toContain('href="/chat/capture/library/row-1"');
+  });
+
+  test("a chosen day keeps its recordings' own failure notices, but not rows with no recording yet", () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <PlatformContext.Provider value="tauri">
+          <RecentView status="ready" items={[note(1)]} filter="all" onFilter={noop} onRetry={noop}
+            issues={{ "rec-1": { kind: "recoveryFailed", detail: "x" }, orphan: { kind: "recoveryFailed", detail: "y" } }}
+            onDismiss={() => true} onOpenIssue={noop} now={NOW} day={{ key: localDayKey(NOW), date: NOW }} onDay={noop} />
+        </PlatformContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(html).toContain('data-testid="recent-day-filter"');
+    expect(html).toContain("Needs attention");
+    expect(html).not.toContain('href="/chat/capture/library/row-1"');
+    expect(html).not.toContain('data-source-id="orphan"');
+  });
+
+  test("a day the kind filter empties is let go, and does not come back on All", () => {
+    const restore = installDom();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const meeting: LibraryItem = { id: "row-m", source: "fireflies", sourceId: "ff-1", title: "Sync", startedAt: new Date(2026, 9, 2, 10).toISOString(), durationSecs: 60 };
+    function Harness() {
+      const [filter, setFilter] = useState<RecentFilter>("all");
+      const [day, setDay] = useState<{ key: string; date: Date } | null>(null);
+      return (
+        <MemoryRouter>
+          <PlatformContext.Provider value="tauri">
+            <RecentView status="ready" items={[note(1), meeting]} issues={{}} filter={filter} onFilter={setFilter} onRetry={noop}
+              onDismiss={() => true} onOpenIssue={noop} now={NOW} day={day} onDay={setDay} />
+          </PlatformContext.Provider>
+        </MemoryRouter>
+      );
+    }
+    try {
+      act(() => root.render(<Harness />));
+      act(() => host.querySelector<HTMLButtonElement>(`[data-day="${localDayKey(NOW)}"]`)!.click());
+      expect(host.querySelector('[data-testid="recent-day-filter"]')).not.toBeNull();
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="recent-filter-meeting"]')!.click());
+      expect(host.querySelector('[data-testid="recent-day-filter"]')).toBeNull();
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="recent-filter-all"]')!.click());
+      expect(host.querySelector('[data-testid="recent-day-filter"]')).toBeNull();
+      expect(host.querySelectorAll('[data-testid="recent-item"]')).toHaveLength(2);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      restore();
+    }
   });
 
   test("empty: one dim line", () => {

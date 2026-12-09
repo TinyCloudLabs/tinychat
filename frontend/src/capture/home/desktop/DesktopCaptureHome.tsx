@@ -15,7 +15,7 @@ import {
   VideoIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useContext, useId, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { Skeleton } from "@/components/ui/skeleton";
@@ -628,17 +628,33 @@ export function RecentView(props: {
     () => (chosen ? all.filter((item) => dayKeyOf(item.startedAt) === chosen.key) : null),
     [all, chosen],
   );
+  // Let a day this kind empties go for good, unless the first rows are still loading (they may hold it).
+  const stale = props.day != null && chosen === null && !(props.status === "loading" && all.length === 0);
+  useEffect(() => {
+    if (stale) onDay?.(null);
+  }, [stale, onDay]);
+  // After the chip clears its day, focus goes back to that day on the calendar rather than to the page.
+  const refocus = useRef<string | null>(null);
+  useEffect(() => {
+    const key = refocus.current;
+    if (!key || props.day) return;
+    refocus.current = null;
+    document.querySelector<HTMLElement>(`[data-testid="capture-recent"] [data-testid="calendar-day"][data-day="${key}"]`)?.focus();
+  });
   const select = useCallback(
     (next: { key: string; date: Date } | null) => onDay?.(next ? { key: next.key, date: next.date } : null),
     [onDay],
   );
+  // A chosen day keeps its recordings' own failure and partial-audio notices, but not the rows with no recording yet
+  // (they have no day).
   const recent = desktopRecent(
     ofDay ?? all,
-    ofDay ? {} : props.issues,
+    props.issues,
     filter,
     ofDay ? Number.POSITIVE_INFINITY : undefined,
   );
-  const { attention, items } = recent;
+  const attention = ofDay ? [] : recent.attention;
+  const { items } = recent;
   const none = attention.length === 0 && items.length === 0;
   const groups = groupByDay(items, props.now);
   return (
@@ -676,7 +692,10 @@ export function RecentView(props: {
               type="button"
               className="dch-chip-clear"
               aria-label={`Clear filter: ${shortDay(chosen.date, props.now)}`}
-              onClick={() => onDay?.(null)}
+              onClick={() => {
+                refocus.current = chosen.key;
+                onDay?.(null);
+              }}
             >
               <XIcon aria-hidden="true" />
             </button>
