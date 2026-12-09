@@ -1,4 +1,5 @@
 import { clearSessionAfterHandoff } from "./sessionSignedOut";
+import { fetchServerInfo } from "./serverInfo";
 import type { SessionStore } from "@tinyboilerplate/client";
 
 const REQUEST_HEADER_NAME = "X-Requested-With";
@@ -39,17 +40,8 @@ export type BackendAttestationClientResult =
 export async function fetchServerInfoDid(
   backendUrl: string,
 ): Promise<string | null> {
-  try {
-    const response = await fetch(`${backendUrl}/api/server-info`, {
-      method: "GET",
-      headers: { [REQUEST_HEADER_NAME]: REQUEST_HEADER_VALUE },
-    });
-    if (!response.ok) return null;
-    const body = (await response.json()) as { did?: unknown };
-    return typeof body?.did === "string" ? body.did : null;
-  } catch {
-    return null;
-  }
+  const body = await fetchServerInfo(backendUrl);
+  return typeof body?.did === "string" ? body.did : null;
 }
 
 export function createBackendAttestationNonce(): string {
