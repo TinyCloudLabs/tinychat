@@ -116,6 +116,24 @@ describe("the recording calendar", () => {
     });
     const cell = (key: string) => host.querySelector<HTMLButtonElement>(`[data-day="${key}"]`)!;
 
+    test("under a touch pointer the year shows density only: no day squares to tap", () => {
+      const original = window.matchMedia;
+      window.matchMedia = ((query: string) => ({
+        matches: query === "(pointer: coarse)", media: query, onchange: null,
+        addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+      try {
+        act(() => root.render(<Harness />));
+        expect(host.querySelector('[data-testid="transcript-calendar"]')).not.toBeNull();
+        expect(host.querySelectorAll('[data-testid="calendar-day"]')).toHaveLength(0);
+        const shades = [...host.querySelectorAll('[data-testid="calendar-day-shade"]')].map((shade) => shade.getAttribute("data-level"));
+        expect(shades.sort()).toEqual(["2", "4"]);
+        expect(hrefs(host)).toHaveLength(3);
+      } finally {
+        window.matchMedia = original;
+      }
+    });
+
     test("choosing a day lists only its recordings under a clearable chip; choosing it again shows every day", () => {
       act(() => root.render(<Harness />));
       expect(hrefs(host)).toHaveLength(3);

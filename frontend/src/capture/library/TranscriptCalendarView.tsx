@@ -2,8 +2,10 @@
 // each shaded by how many recordings started that day. Hovering or focusing a
 // day shows its recordings; choosing it shows only that day in the list below,
 // and choosing it again (or clearing the chip) shows every day again. Only days
-// with recordings can be chosen: an empty day is a plain square.
-import { memo, useEffect, useMemo, useRef, type KeyboardEvent } from "react";
+// with recordings can be chosen: an empty day is a plain square. Under a touch
+// pointer the year is a picture of density only: a day square is far below a
+// 44 pt target, and a year of 44 pt squares is no longer a glance.
+import { memo, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from "react";
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -21,6 +23,20 @@ const LEVEL_CLASS: Record<DensityLevel, string> = {
   3: "bg-primary/70",
   4: "bg-primary",
 };
+
+const COARSE = "(pointer: coarse)";
+
+function subscribeCoarse(onChange: () => void): () => void {
+  if (typeof window === "undefined" || !window.matchMedia) return () => {};
+  const query = window.matchMedia(COARSE);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+/** True under a touch pointer, where a day square is too small to tap. */
+function useCoarsePointer(): boolean {
+  return useSyncExternalStore(subscribeCoarse, () => typeof window !== "undefined" && !!window.matchMedia?.(COARSE).matches, () => false);
+}
 
 const WEEKDAY_LABELS: Record<number, string> = { 1: "Mon", 3: "Wed", 5: "Fri" };
 
@@ -111,6 +127,7 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
   const monthAt = useMemo(() => new Map(calendar.months.map((month) => [month.week, month.label])), [calendar]);
   const scroller = useRef<HTMLDivElement>(null);
   const cells = useRef(new Map<string, HTMLButtonElement>());
+  const touch = useCoarsePointer();
 
   // The newest weeks are on the right: start there when the year is wider than the column.
   const shown = calendar.total > 0;
@@ -161,8 +178,8 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
                   <span aria-hidden="true" className={cn(CELL, "overflow-visible whitespace-nowrap")}>{month ?? ""}</span>
                   {week.map((day, weekday) => {
                     if (!day) return <span key={weekday} className={CELL} />;
-                    if (day.items.length === 0) {
-                      return <span key={day.key} aria-hidden="true" className={cn(CELL, "rounded-[2px]", LEVEL_CLASS[0])} />;
+                    if (day.items.length === 0 || touch) {
+                      return <span key={day.key} aria-hidden="true" data-testid={touch && day.items.length > 0 ? "calendar-day-shade" : undefined} data-level={day.level} className={cn(CELL, "rounded-[2px]", LEVEL_CLASS[day.level])} />;
                     }
                     const chosen = day.key === selected;
                     return (
