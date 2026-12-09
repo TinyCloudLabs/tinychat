@@ -381,7 +381,7 @@ export function SitrepCard(props: Props) {
   const taskTakenUp = record.kind === "task" && !!(entry.state.acknowledgement || entry.state.outcome);
   const answeredLateLine = !lateOk ? undefined
     : record.kind === "ask" ? (receipt && !receipt.acknowledgement && !receipt.outcome ? `You answered after it expired. ${agent} may not act on it.` : undefined)
-      : record.kind === "task" && state?.doneAt && !taskTakenUp ? `You answered after it expired. ${agent} may not act on it.` : undefined;
+      : record.kind === "task" && state?.doneAt && !taskTakenUp ? `You marked it done after it expired. ${agent} may not act on it.` : undefined;
   // The card's source line left its face for Details (design mock, 11-17): "Rocinante board · <where it is stored>".
   const sourcePayload = entry.state.card.payload?.source;
   const sourceRecord = sourcePayload && typeof sourcePayload === "object" ? sourcePayload as Record<string, unknown> : undefined;

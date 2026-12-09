@@ -915,6 +915,7 @@ test("a card open in its row is one article inside the list's own item, not a ca
 const PAST = "2026-10-29T11:00:00.000Z";
 const STILL = "You can still answer. SyntheticOfficer may no longer be waiting for it.";
 const LATE = "You answered after it expired. SyntheticOfficer may not act on it.";
+const LATE_DONE = "You marked it done after it expired. SyntheticOfficer may not act on it.";
 function sectionIds(host: ParentNode, label: string) {
   return [...host.querySelectorAll<HTMLElement>(`section[aria-label="${label}"] li[data-card-key]`)].map((node) => (JSON.parse(node.dataset.cardKey!) as [string, string])[1]);
 }
@@ -1017,10 +1018,11 @@ test("an expired task can still be marked done, and then says its agent may not 
   await act(async () => fixture.notify());
   await openAll(view.host);
   article = card(view.host, String(record.title));
-  expect(article.textContent).toContain(LATE);
+  expect(article.textContent).toContain(LATE_DONE);
+  expect(article.textContent).not.toContain(LATE);
   expect(sectionIds(view.host, "History")).toEqual([fixture.entry.state.card.cardId]);
   fixture.entry.state.acknowledgement = { cardId: fixture.entry.state.card.cardId, revision: 1, issuanceId: "synthetic-issuance", responseId: "task-done", createdAt: SITREP_NOW } as never;
   await act(async () => fixture.notify());
   await openAll(view.host);
-  expect(card(view.host, String(record.title)).textContent).not.toContain(LATE);
+  expect(card(view.host, String(record.title)).textContent).not.toContain(LATE_DONE);
 });
