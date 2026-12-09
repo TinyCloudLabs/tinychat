@@ -15,7 +15,7 @@ async function flushMicrotasks(turns = 6): Promise<void> {
 describe("fetchEnrichedChatModels", () => {
   test("defers GET /api/chat/models on Feed landing until Feed finishes, and deduplicates per backend + token", async () => {
     noteScreen(true);
-    let calls: string[] = [];
+    const calls: string[] = [];
     const api = {
       async get<T>(path: string): Promise<T> {
         calls.push(path);
