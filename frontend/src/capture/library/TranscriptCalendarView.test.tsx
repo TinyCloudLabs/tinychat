@@ -9,7 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { SoftHomeProvider } from "../home/softHome";
 import { LibraryListView } from "./LibraryListView";
-import { DayPreview, newestFirst, shortDay } from "./TranscriptCalendarView";
+import { CALENDAR_HIDDEN_KEY, DayPreview, newestFirst, setCalendarHidden, shortDay } from "./TranscriptCalendarView";
 import { buildTranscriptCalendar } from "./transcriptCalendar";
 import type { LibraryItem } from "./LibraryRow";
 import type { LibraryFilter } from "./libraryKinds";
@@ -110,6 +110,7 @@ describe("the recording calendar", () => {
       root = createRoot(host);
     });
     afterEach(() => {
+      setCalendarHidden(false);
       act(() => root.unmount());
       host.remove();
       restoreDom();
@@ -178,6 +179,34 @@ describe("the recording calendar", () => {
       act(() => radio("All").click());
       expect(host.querySelector('[data-testid="library-day-filter"]')).toBeNull();
       expect(hrefs(host)).toHaveLength(3);
+    });
+
+    test("Hide calendar folds the grid to its count line, is remembered, and Show calendar brings it back", () => {
+      const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+      const store = new Map<string, string>();
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+        getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => void store.set(key, value),
+        removeItem: (key: string) => void store.delete(key),
+      } });
+      try {
+      act(() => root.render(<Harness />));
+      const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="calendar-toggle"]')!;
+      expect(toggle().getAttribute("aria-expanded")).toBe("true");
+      expect(toggle().textContent).toContain("Hide calendar");
+      act(() => toggle().click());
+      expect(host.querySelectorAll('[data-testid="calendar-day"]')).toHaveLength(0);
+      expect(host.querySelector('[data-testid="transcript-calendar"]')?.textContent).toContain("3 recordings in the last year");
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      expect(toggle().textContent).toContain("Show calendar");
+      expect(localStorage.getItem(CALENDAR_HIDDEN_KEY)).toBe("1");
+      expect(hrefs(host)).toHaveLength(3);
+      act(() => toggle().click());
+      expect(host.querySelectorAll('[data-testid="calendar-day"]')).toHaveLength(2);
+      expect(localStorage.getItem(CALENDAR_HIDDEN_KEY)).toBeNull();
+      } finally {
+        if (had) Object.defineProperty(globalThis, "localStorage", had);
+        else delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
     });
 
     test("one day is in the tab order, and the arrow keys move between days with recordings", () => {

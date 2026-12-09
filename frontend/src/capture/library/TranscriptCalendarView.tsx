@@ -4,8 +4,10 @@
 // and choosing it again (or clearing the chip) shows every day again. Only days
 // with recordings can be chosen: an empty day is a plain square. Under a touch
 // pointer the year is a picture of density only: a day square is far below a
-// 44 pt target, and a year of 44 pt squares is no longer a glance.
-import { memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
+// 44 pt target, and a year of 44 pt squares is no longer a glance. Hide calendar folds
+// it to its count line, remembered on this device for every calendar.
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
+import { ChevronDownIcon } from "lucide-react";
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -36,6 +38,39 @@ function subscribeCoarse(onChange: () => void): () => void {
 /** True under a touch pointer, where a day square is too small to tap. */
 function useCoarsePointer(): boolean {
   return useSyncExternalStore(subscribeCoarse, () => typeof window !== "undefined" && !!window.matchMedia?.(COARSE).matches, () => false);
+}
+
+/** Whether the grid is hidden: one choice for this device, kept across visits and shared by every calendar on screen. */
+export const CALENDAR_HIDDEN_KEY = "tc.recordingCalendar.hidden";
+const hiddenListeners = new Set<() => void>();
+
+function readHidden(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(CALENDAR_HIDDEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setCalendarHidden(hidden: boolean): void {
+  try {
+    if (hidden) localStorage.setItem(CALENDAR_HIDDEN_KEY, "1");
+    else localStorage.removeItem(CALENDAR_HIDDEN_KEY);
+  } catch { /* private mode: hidden for this visit only */ }
+  memoryHidden = hidden;
+  hiddenListeners.forEach((listener) => listener());
+}
+
+// What storage said last, or what was chosen when storage refused it.
+let memoryHidden: boolean | null = null;
+
+function subscribeHidden(onChange: () => void): () => void {
+  hiddenListeners.add(onChange);
+  return () => hiddenListeners.delete(onChange);
+}
+
+function useCalendarHidden(): boolean {
+  return useSyncExternalStore(subscribeHidden, () => memoryHidden ?? (memoryHidden = readHidden()), () => false);
 }
 
 /** The gap between weeks, in px (gap-[3px]). */
@@ -152,10 +187,12 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
   const now = useMemo(() => dateOfKey(today), [today]);
   const year = useMemo(() => buildTranscriptCalendar(items, now), [items, now]);
   const shown = year.total > 0;
+  const hidden = useCalendarHidden();
+  const gridId = useId();
   const frame = useRef<HTMLDivElement>(null);
   const weekdays = useRef<HTMLDivElement>(null);
   const firstWeek = useRef<HTMLDivElement>(null);
-  const weeks = useFittingWeeks(shown, frame, weekdays, firstWeek);
+  const weeks = useFittingWeeks(shown && !hidden, frame, weekdays, firstWeek);
   const calendar = useMemo(() => (weeks === CALENDAR_WEEKS ? year : buildTranscriptCalendar(items, now, weeks)), [year, items, now, weeks]);
   const active = useMemo(() => [...calendar.days.keys()].sort(), [calendar]);
   const monthAt = useMemo(() => new Map(calendar.months.map((month) => [month.week, month.label])), [calendar]);
@@ -185,10 +222,27 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
   };
 
   return (
-    <section aria-label="Recordings by day" data-testid="transcript-calendar" className="flex flex-col gap-1.5">
-      <p className="text-meta text-muted-foreground">
-        {recordingCount(calendar.total)} {weeks === CALENDAR_WEEKS ? "in the last year" : `since ${shortDay(calendar.weeks[0]![0]!.date, now)}`}
-      </p>
+    <section aria-label="Recordings by day" data-testid="transcript-calendar" data-hidden={hidden || undefined} className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-meta text-muted-foreground">
+          {hidden || weeks === CALENDAR_WEEKS
+            ? `${recordingCount(year.total)} in the last year`
+            : `${recordingCount(calendar.total)} since ${shortDay(calendar.weeks[0]![0]!.date, now)}`}
+        </p>
+        <button
+          type="button"
+          aria-expanded={!hidden}
+          aria-controls={hidden ? undefined : gridId}
+          onClick={() => setCalendarHidden(!hidden)}
+          data-testid="calendar-toggle"
+          className="tap-transparent -my-1 flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 text-meta text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8"
+        >
+          {hidden ? "Show calendar" : "Hide calendar"}
+          <ChevronDownIcon aria-hidden="true" className={cn("size-3.5", !hidden && "rotate-180")} />
+        </button>
+      </div>
+      {!hidden && (
+      <div id={gridId} className="flex flex-col gap-1.5">
       <TooltipProvider delayDuration={150} skipDelayDuration={600} disableHoverableContent>
         <div ref={frame} className="overflow-hidden px-1 pb-1.5 pt-1">
           <div className="inline-flex gap-[3px] text-[11px] leading-none text-muted-foreground">
@@ -251,6 +305,8 @@ export const TranscriptCalendarView = memo(function TranscriptCalendarView(props
         ))}
         <span className="pl-1">More</span>
       </div>
+      </div>
+      )}
     </section>
   );
 });

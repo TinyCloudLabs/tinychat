@@ -169,10 +169,34 @@
     min-height: 44px;
   }
 }
-.dch-chip[aria-pressed="true"] {
+.dch-chip[aria-pressed="true"],
+.dch-chip[data-on] {
   background: var(--ink);
   box-shadow: none;
   color: var(--bgc);
+}
+.dch-chip-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-right: -10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.dch-chip-clear svg {
+  width: 14px;
+  height: 14px;
+}
+@media (pointer: coarse) {
+  .dch-chip-clear {
+    width: 44px;
+    height: 44px;
+  }
 }
 .dch-chip-check {
   width: 14px;
