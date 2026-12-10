@@ -74,6 +74,46 @@ describe("a note's suggested speaker names", () => {
     expect(space.metadata("call").speaker_names).toEqual({ Me: "Roman" });
   });
 
+  test("agreed names are auto-applied into speaker_names with Suggested marks, without overwriting existing names", async () => {
+    const space = namingSpace();
+    const hash = await space.note("call", CALL);
+    const id = space.rowId("call");
+    await patchRowSpeakerName(space.tcw, id, "Me", "Roman");
+    await patchRowSpeakerName(space.tcw, id, "Speaker 1", "Alicia");
+
+    expect(await writeRowNameSuggestions(space.tcw, id, run(hash), false)).toBe(true);
+    expect(space.metadata("call").speaker_names).toEqual({ Me: "Roman", "Speaker 1": "Alicia", "Speaker 2": "Bob Stone" });
+    expect(space.metadata("call").speaker_suggestions).toEqual({
+      "Speaker 2": { name: "Bob Stone", source: "ai_transcript", basis: "introduced", at: "2026-11-20T10:05:00.000Z" },
+    });
+  });
+
+  test("voiceprint-matched names are auto-applied with voiceprint source metadata", async () => {
+    const space = namingSpace();
+    const hash = await space.note("call", CALL);
+    const id = space.rowId("call");
+
+    expect(await writeRowNameSuggestions(space.tcw, id, run(hash, {
+      model: "voiceprint",
+      names: { "Speaker 1": { name: "Alice Chen", basis: "voiceprint", quote: "" } },
+    }), false)).toBe(true);
+    expect(space.metadata("call").speaker_names).toEqual({ "Speaker 1": "Alice Chen" });
+    expect(space.metadata("call").speaker_suggestions).toEqual({
+      "Speaker 1": { name: "Alice Chen", source: "voiceprint", basis: "voiceprint", at: "2026-11-20T10:05:00.000Z" },
+    });
+  });
+
+  test("an existing user-typed name matching the AI name is never marked as Suggested", async () => {
+    const space = namingSpace();
+    const hash = await space.note("call", CALL);
+    const id = space.rowId("call");
+    await patchRowSpeakerName(space.tcw, id, "Speaker 1", "Alice Chen");
+
+    expect(await writeRowNameSuggestions(space.tcw, id, run(hash, { names: { "Speaker 1": ALICE } }), false)).toBe(true);
+    expect(space.metadata("call").speaker_names).toEqual({ "Speaker 1": "Alice Chen" });
+    expect(space.metadata("call").speaker_suggestions).toBeUndefined();
+  });
+
   test("only a voice note's row takes suggestions", async () => {
     const space = namingSpace();
     await space.note("call", CALL);

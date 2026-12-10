@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { BACKGROUND_CHAT_MODELS } from "@tinyboilerplate/core";
 
 import type { ChatMessage } from "@/lib/chatApi";
-import { chatReadings, NAMING_MAX_OUTPUT_TOKENS, NAMING_MODEL, namingRequestBytes } from "./namingChat";
+import { chatReadings, classifyNamingChatError, NAMING_MAX_OUTPUT_TOKENS, NAMING_MODEL, namingRequestBytes } from "./namingChat";
 import { NAMING_READINGS } from "./parseNaming";
 
 const realFetch = globalThis.fetch;
@@ -48,17 +48,30 @@ describe("the naming model's readings", () => {
     expect(namingRequestBytes(MESSAGES)).toBeGreaterThan(sent.length);
   });
 
-  test("a reading that fails is left out and the others still count", async () => {
+  test("a reading that fails is left out and reports a sanitized error code while the others still count", async () => {
     let call = 0;
-    globalThis.fetch = (async () => (++call === 2 ? new Response("upstream down", { status: 502 }) : stream(`reply ${call}`))) as typeof fetch;
-    const { replies, paywall } = await chatReadings("http://backend.test", sessionStore)(MESSAGES, new AbortController().signal);
+    globalThis.fetch = (async () => (++call === 2 ? new Response("upstream down secret transcript", { status: 502 }) : stream(`reply ${call}`))) as typeof fetch;
+    const { replies, paywall, errors } = await chatReadings("http://backend.test", sessionStore)(MESSAGES, new AbortController().signal);
     expect(replies).toHaveLength(NAMING_READINGS - 1);
     expect(paywall).toBe(false);
+    expect(errors).toEqual(["http_502"]);
   });
 
-  test("a refusal for credits is reported", async () => {
+  test("a refusal for credits is reported with sanitized paywall error codes", async () => {
     globalThis.fetch = (async () => new Response(JSON.stringify({ error: "credit_budget_exceeded", message: "limit", tier: "free" }),
       { status: 402, headers: { "content-type": "application/json" } })) as typeof fetch;
-    expect(await chatReadings("http://backend.test", sessionStore)(MESSAGES, new AbortController().signal)).toEqual({ replies: [], paywall: true });
+    expect(await chatReadings("http://backend.test", sessionStore)(MESSAGES, new AbortController().signal)).toEqual({
+      replies: [],
+      paywall: true,
+      errors: Array.from({ length: NAMING_READINGS }, () => "paywall:credit_budget_exceeded"),
+    });
+  });
+
+  test("classifyNamingChatError maps failures to closed-set non-PII codes", () => {
+    expect(classifyNamingChatError(new Error("Chat request failed (429): sensitive detail"))).toBe("http_429");
+    expect(classifyNamingChatError(new Error("Session expired. Please sign in again."))).toBe("auth");
+    expect(classifyNamingChatError(new TypeError("Failed to fetch"))).toBe("network");
+    expect(classifyNamingChatError(Object.assign(new Error("aborted"), { name: "AbortError" }))).toBe("aborted");
+    expect(classifyNamingChatError(new Error("Alice Chen said secret stuff"))).toBe("error");
   });
 });

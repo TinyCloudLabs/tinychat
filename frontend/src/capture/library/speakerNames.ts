@@ -28,17 +28,32 @@ export type SpeakerNames = Readonly<Record<string, string>>;
 export const NO_SPEAKER_NAMES: SpeakerNames = Object.freeze({});
 
 /** One `speaker_suggestions` entry: the name suggested for a label, and how it was found. */
-export interface SpeakerSuggestion {
-  name: string;
-  source: "call_window";
-  confidence: "high";
-  /** One other person in the call (for "Them"), or their speaking marker was on while each line was said ("Them N"). */
-  reason: "one_other_participant" | "speaking_marker";
-  /** The `call_participants` person the name is from. */
-  person: string;
-  /** When it was suggested (ISO time). */
-  at: string;
-}
+export type SpeakerSuggestion =
+  | {
+      name: string;
+      source: "call_window";
+      confidence: "high";
+      /** One other person in the call (for "Them"), or their speaking marker was on while each line was said ("Them N"). */
+      reason: "one_other_participant" | "speaking_marker";
+      /** The `call_participants` person the name is from. */
+      person: string;
+      /** When it was suggested (ISO time). */
+      at: string;
+    }
+  | {
+      name: string;
+      source: "ai_transcript";
+      basis: "self-introduction" | "introduced" | "thanked" | "inferred";
+      /** When it was suggested (ISO time). */
+      at: string;
+    }
+  | {
+      name: string;
+      source: "voiceprint";
+      basis: "voiceprint";
+      /** When it was suggested (ISO time). */
+      at: string;
+    };
 
 /** Original label -> the name suggested for it. */
 export type SuggestedSpeakerNames = Readonly<Record<string, string>>;

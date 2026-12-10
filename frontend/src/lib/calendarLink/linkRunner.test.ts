@@ -253,6 +253,40 @@ describe("how often the calendar is read", () => {
     await consider(note);
     expect(space.link(note.id)?.event_id).toBe("standup");
   });
+
+  test("transient calendar failures recover once the cooldown elapses without restarting the session", async () => {
+    const fresh = calendarLinkSpace();
+    await fresh.connect();
+    let clock = 1_000_000;
+    const timedRunner = calendarLinkRunner({ ...fresh.deps, now: () => clock, retryScheduleMs: [60_000, 300_000] })!;
+    fresh.google.events = [timed("standup", at(10), at(11))];
+    const note = await fresh.add(VOICE, "n-cooldown", at(10.1), 1500);
+    const working = fresh.google.refresh;
+    fresh.google.refresh = () => json({ error: "temporarily_unavailable" }, 503);
+
+    try {
+      timedRunner.consider(note.source, note.sourceId);
+      await timedRunner.idle();
+      timedRunner.consider(note.source, note.sourceId);
+      await timedRunner.idle();
+      expect(fresh.requests.filter((request) => request.url.endsWith("/oauth/refresh"))).toHaveLength(2);
+
+      // Inside 5-minute cooldown: skipped.
+      clock += 299_000;
+      timedRunner.consider(note.source, note.sourceId);
+      await timedRunner.idle();
+      expect(fresh.requests.filter((request) => request.url.endsWith("/oauth/refresh"))).toHaveLength(2);
+
+      // Cooldown elapsed and Google is back: links automatically.
+      clock += 2_000;
+      fresh.google.refresh = working;
+      timedRunner.consider(note.source, note.sourceId);
+      await timedRunner.idle();
+      expect(fresh.link(note.id)?.event_id).toBe("standup");
+    } finally {
+      timedRunner.cancelAll();
+    }
+  });
 });
 
 describe("the user's pick", () => {
