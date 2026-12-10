@@ -21,8 +21,8 @@ VITE_ONE_NAV = "true"
 VITE_ONE_ADD_APP = "true"
 # Adaptive, agent-programmable Feed (Phases 1 & 2).
 VITE_ADAPTIVE_FEED = "true"
-# Track 1 opt-in voiceprint speaker naming (set to "true" when staging/preview is ready).
-VITE_BIOMETRICS_VOICEPRINTS = "false"
+# Track 1 opt-in voiceprint speaker naming (enabled on dogfood preview; prod stays false below).
+VITE_BIOMETRICS_VOICEPRINTS = "true"
 
 [env.production.vars]
 VITE_OPENKEY_HOST = "https://openkey.so"
