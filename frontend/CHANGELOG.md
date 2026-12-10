@@ -16,6 +16,13 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.29.0-beta.8
+
+### Patch Changes
+
+- c944df6: The local-replication KV worker loads the page's hashed SDK WASM file instead of its own inlined copy (about 1.9 MB less JavaScript), and a Feed landing reads the share lists (shared with me, recording shares) and existing web connectors only after the Feed's first load. The recording-share stores' module now loads as its own chunk.
+- 8502632: Keep ethers v6 out of the AppRoot chunk: siwe 3's `ethers` import (used only by `verify()`, which the web app never calls) resolves to a stub whose functions throw, cutting about 547 KB raw (176 KB gzip) from first-load JavaScript.
+
 ## 0.29.0-beta.7
 
 ### Patch Changes
