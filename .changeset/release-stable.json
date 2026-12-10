@@ -1,0 +1,11 @@
+{
+  "versions": {
+    "exo-desktop": "0.29.1",
+    "@tinychat/frontend": "0.29.1"
+  },
+  "changesets": [
+    ".changeset/pre/bots-dstack-0-6-6.md",
+    ".changeset/pre/bots-new-server-on-node.md",
+    ".changeset/pre/desktop-openkey-csp-style-src.md"
+  ]
+}
