@@ -98,6 +98,7 @@ export function LibraryScreen(props: {
   useEffect(() => { if (visible) preloadSavedNote(); }, [visible]);
   const only = useLocalAudioFilter(library.all, props.countLocalWork ?? countLocalOnlyRecordingWork);
   const shared = useReceivedShares();
+  const [day, setDay] = useState<{ key: string; date: Date } | null>(null);
   const refresh = <div className="flex flex-wrap items-center gap-1">{props.activityControl}{props.headerAction}<RefreshButton onClick={library.refresh} busy={library.listing} /></div>;
   return (
     <>
@@ -124,6 +125,8 @@ export function LibraryScreen(props: {
           platform={props.platform}
           only={only}
           shared={shared}
+          day={day}
+          onDayChange={setDay}
         />
         {props.meetingsSlot}
       </div>
