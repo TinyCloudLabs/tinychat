@@ -699,9 +699,10 @@ phala logs dstack-bots-gateway-1 --cvm-id <BOTS_PHALA_CVM_ID> --stderr --since 1
 
 Expect `{"gateway":"secrets_ready"}`. A `secrets_unavailable` line (for example `EACCES`) means secret requests stay
 off: the routes answer 503, Main is offered no secret tools, and everything else runs as before. No group or root is
-needed: on the pinned `dstack-0.5.12`, systemd creates `/run/dstack.sock` with `SocketMode=0777`
-(meta-dstack v0.5.12 → dstack 43f69f4, `basefiles/dstack-guest-agent.socket`). The guest agent doesn't check the
-caller's uid, and `GetKey` is served at `/GetKey` on that socket with a hex `key`. `secret-dstack.test.ts` fails when
+needed: on the pinned `dstack-0.6.6`, systemd creates `/run/dstack.sock` with `SocketMode=0777`
+(dstack v0.6.6, `os/common/rootfs/dstack-guest-agent.socket`). The guest agent records the caller's uid only in its
+access log, and `GetKey` is served by the v0 API at `/GetKey` on that socket with a hex `key`, derived the same way as
+on 0.5, so the sealing key and the approval requester stay the same across the move. `secret-dstack.test.ts` fails when
 the pinned OS image changes, so this gets checked again.
 
 Its configuration lives in the `production-bots` GitHub environment:

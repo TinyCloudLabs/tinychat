@@ -43,9 +43,14 @@ env:
   # Fixed, not configurable: bots/docker-compose.phala.yml names these repositories next to the digest placeholders.
   BOTS_IMAGE: ghcr.io/tinycloudlabs/tinychat-bots
   INGRESS_IMAGE: ghcr.io/tinycloudlabs/tinychat-backend
-  # The same production dstack OS image as the backend CVM (deploy-backend-phala.yml).
-  PHALA_OS_IMAGE: dstack-0.5.12
-  PHALA_OS_IMAGE_HASH: 8db40cb23008d6213668b5816702d100b37b859a8a5bfd18d938ae3a1b3715bd
+  # The production dstack OS image of every bots server (dstack v0.6.6 release, guest OS mkosi-os-v0.6.6). Every deploy
+  # puts the server on it and checks it after.
+  PHALA_OS_IMAGE: dstack-0.6.6
+  PHALA_OS_IMAGE_HASH: 5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec
+  # The image the running server had before. Accepted only by the check before an in-place deploy, which moves the
+  # server to PHALA_OS_IMAGE; nothing after that deploy accepts it, and a new server is never created from it.
+  PHALA_PREVIOUS_OS_IMAGE: dstack-0.5.12
+  PHALA_PREVIOUS_OS_IMAGE_HASH: 8db40cb23008d6213668b5816702d100b37b859a8a5bfd18d938ae3a1b3715bd
 
 jobs:
   deploy:
@@ -196,6 +201,16 @@ jobs:
         run: |
           set -euo pipefail
           node --test .os-guard/.github/scripts/test-phala-bots-node-check.mjs
+          # A new server copies the running one's OS image, so the running one must already be on the pinned image:
+          # run this workflow with new_server_on=none first.
+          if ! SOURCE="$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)"; then
+            echo "::error title=Could not resolve Phala CVM::The running bots server could not be read"
+            exit 1
+          fi
+          if ! bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$SOURCE"; then
+            echo "::error title=Running server not on ${PHALA_OS_IMAGE}::Deploy with new_server_on=none first; it moves the running server to ${PHALA_OS_IMAGE}"
+            exit 1
+          fi
           cp .os-guard/.github/scripts/phala-bots-node-check.mjs "$RUNNER_TEMP/deploy-tools/"
           FIT="$(cd "$RUNNER_TEMP/deploy-tools" && PHALA_CVM_ID="$BOTS_PHALA_CVM_ID" node phala-bots-node-check.mjs)"
           NODE_ID="$(jq -r '.teepodId' <<<"$FIT")"
@@ -248,7 +263,17 @@ jobs:
             exit 1
           fi
           echo "$RAW" | jq '{id, name, status, app_id, instance_type, gateway, updated_at, created_at}'
-          bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"
+          if bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"; then
+            exit 0
+          fi
+          # The one move this allows: a running server still on the previous image, which this deploy moves to the pinned one.
+          if [ -z "${SOURCE_PHALA_CVM_ID:-}" ] && PHALA_OS_IMAGE="$PHALA_PREVIOUS_OS_IMAGE" PHALA_OS_IMAGE_HASH="$PHALA_PREVIOUS_OS_IMAGE_HASH" \
+              bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"; then
+            echo "::notice title=OS image move::This deploy moves the server from ${PHALA_PREVIOUS_OS_IMAGE} to ${PHALA_OS_IMAGE}"
+            echo "- OS image move: \`${PHALA_PREVIOUS_OS_IMAGE}\` → \`${PHALA_OS_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit 1
 
       # The ingress needs the CVM's own gateway (GATEWAY_DOMAIN in the compose), read from the CVM like the backend does.
       - name: Resolve Phala gateway CNAME
@@ -479,7 +504,9 @@ jobs:
             --env "$ENV_FILE" \
             --wait \
             --no-public-logs \
-            --no-public-sysinfo
+            --no-public-sysinfo \
+            --no-dev-os \
+            --image "$PHALA_OS_IMAGE"
 
       # Fail closed if the deploy left the CVM on a different OS image (same rule as the check before the deploy).
       - name: Verify the OS image after deploy
