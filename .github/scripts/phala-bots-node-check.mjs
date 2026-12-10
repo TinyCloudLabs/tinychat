@@ -8,7 +8,7 @@
 //
 // Usage (from the deploy-tools directory, where @phala/cloud is installed):
 //   PHALA_CLOUD_API_KEY=... PHALA_CVM_ID=<running bots CVM> TARGET_NODE=<node name> \
-//   PHALA_OS_IMAGE=dstack-0.5.12 PHALA_OS_IMAGE_HASH=<hash> node phala-bots-node-check.mjs
+//   PHALA_OS_IMAGE=dstack-0.6.6 PHALA_OS_IMAGE_HASH=<hash> node phala-bots-node-check.mjs
 // Prints {"teepodId": <number>, "node": "<name>", "kms": "<key service>"} on success; exits 1 with the reason otherwise.
 
 import { pathToFileURL } from "node:url";
