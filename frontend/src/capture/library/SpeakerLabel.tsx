@@ -1,16 +1,25 @@
 import { createContext, useContext, useId, useRef, useState, type FormEvent } from "react";
-import { PencilIcon } from "lucide-react";
+import { AudioLinesIcon, CheckIcon, ExternalLinkIcon, PencilIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { listsSpeakerName, withSpeakerChoice } from "./callParticipants";
 import { MAX_SPEAKER_NAME_LENGTH, speakerDisplayName } from "./speakerNames";
 import { isCallPersonLabel, OTHER_SIDE_LABELS, OWN_SIDE_LABELS, SPEAKER_NAMES_COPY as COPY } from "./speakerNamesCopy";
 import type { NameSuggestionsController } from "./useNameSuggestions";
 import type { SpeakerNamesController } from "./useSpeakerNames";
+import { OpenKeyAuthRequiredError } from "@/lib/speakerNaming/voiceprintDelegationStore";
 
 /** The open note's speaker names; absent where a note's names can't be saved, and labels then stay plain text. */
 export const SpeakerNamesContext = createContext<SpeakerNamesController | undefined>(undefined);
 /** The open note's suggested names; absent where there are none to show (another kind of note, or suggestions off). */
 export const NameSuggestionsContext = createContext<NameSuggestionsController | undefined>(undefined);
+
+export interface VoiceprintInviteActions {
+  openkeyHost: string;
+  createInviteForName: (name: string) => Promise<{ shareUrl: string; message: string }>;
+}
+
+/** Optional contextual peer-voiceprint invite action shown right after renaming a remote speaker. */
+export const VoiceprintInviteContext = createContext<VoiceprintInviteActions | undefined>(undefined);
 
 function placeholderFor(original: string): string {
   if (OWN_SIDE_LABELS.has(original)) return COPY.mePlaceholder;
@@ -119,11 +128,98 @@ export function SpeakerNamesStatus() {
   const { change } = speakers;
   if (change === null) return useAll || null;
   const text = change.undone ? COPY.undone : change.to === change.original ? COPY.cleared(change.original) : COPY.renamed(change.from, change.to);
+  const canInviteRenamed = !change.undone && change.to !== change.original && !OWN_SIDE_LABELS.has(change.original);
   return <>
     {useAll}
     <div role="status" className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground" data-testid="speaker-rename-status">
       <span>{text}</span>
       {speakers.undo && <Button type="button" size="sm" variant="outline" onClick={speakers.undo} data-testid="speaker-rename-undo">{COPY.undo}</Button>}
+      {canInviteRenamed && <ContextualVoiceprintInvite name={change.to} />}
     </div>
   </>;
+}
+
+function ContextualVoiceprintInvite({ name }: { name: string }) {
+  const invite = useContext(VoiceprintInviteContext);
+  const [state, setState] = useState<
+    | { kind: "idle" }
+    | { kind: "creating" }
+    | { kind: "copied"; message: string; msgCopied: boolean }
+    | { kind: "auth"; url: string }
+    | { kind: "error"; text: string }
+  >({ kind: "idle" });
+  const lastName = useRef(name);
+  if (lastName.current !== name) {
+    lastName.current = name;
+    if (state.kind !== "idle") setState({ kind: "idle" });
+  }
+  if (!invite) return null;
+
+  const trigger = async () => {
+    setState({ kind: "creating" });
+    try {
+      const res = await invite.createInviteForName(name);
+      await navigator.clipboard?.writeText(res.shareUrl).catch(() => undefined);
+      setState({ kind: "copied", message: res.message, msgCopied: false });
+    } catch (err) {
+      if (err instanceof OpenKeyAuthRequiredError) {
+        const loginUrl = err.termsUrl ?? `${invite.openkeyHost.replace(/\/+$/, "")}/auth/login`;
+        setState({ kind: "auth", url: loginUrl });
+      } else {
+        setState({ kind: "error", text: err instanceof Error ? err.message : "Could not create invite." });
+      }
+    }
+  };
+
+  if (state.kind === "copied") {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5 text-foreground" data-testid="speaker-voiceprint-invite-copied">
+        <CheckIcon className="size-3.5 text-emerald-500" aria-hidden />
+        <span>Invite link copied — send to {name}</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            void navigator.clipboard?.writeText(state.message).catch(() => undefined);
+            setState((prev) => (prev.kind === "copied" ? { ...prev, msgCopied: true } : prev));
+          }}
+        >
+          {state.msgCopied ? "Message copied" : "Copy message"}
+        </Button>
+      </span>
+    );
+  }
+  if (state.kind === "auth") {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="speaker-voiceprint-invite-auth">
+        <span>Sign in to OpenKey first</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => window.open(state.url, "_blank", "noopener,noreferrer")}
+        >
+          Open OpenKey
+          <ExternalLinkIcon className="ml-1 size-3" aria-hidden />
+        </Button>
+      </span>
+    );
+  }
+  if (state.kind === "error") {
+    return <span className="text-destructive">{state.text}</span>;
+  }
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      disabled={state.kind === "creating"}
+      onClick={() => void trigger()}
+      data-testid="speaker-voiceprint-invite-btn"
+    >
+      <AudioLinesIcon className="mr-1 size-3.5" aria-hidden />
+      {state.kind === "creating" ? "Creating invite…" : `Auto-recognize ${name} next time`}
+    </Button>
+  );
 }

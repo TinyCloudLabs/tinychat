@@ -19,8 +19,8 @@ import { hapticSelection } from "@/lib/haptics";
 import { cn } from "@/lib/utils";
 import { localTranscriptionUnavailable } from "@/lib/voiceNotes/captureEngine";
 import { VoiceNotes, type TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
-import { downloadOnDeviceModel, onDeviceSttStore, onDeviceModelLine } from "@/lib/voiceNotes/onDeviceSttStore";
-import { isAppleSpeech, isOnDeviceReady, OnDeviceStt } from "@/lib/voiceNotes/onDeviceStt";
+import { cancelLocalModelDownload, downloadOnDeviceModel, onDeviceSttStore, onDeviceModelLine, primaryOnDeviceModel } from "@/lib/voiceNotes/onDeviceSttStore";
+import { isAppleSpeech, isIosOnDevice, isOnDeviceReady, OnDeviceStt, selectedLocalModelName, type IosLocalModelId } from "@/lib/voiceNotes/onDeviceStt";
 import { readDefaultTranscriber, setRecordingTranscriber } from "@/lib/voiceNotes/transcriberPreference";
 import { FINAL_COPY, PRIVATE_CONSENT_ACTION, PRIVATE_CONSENT_TITLE, privateConsentBody, privateConsentDevice, TRANSCRIBER_NAME } from "./final/finalCopy";
 import type { RecorderValue } from "./RecorderProvider";
@@ -204,16 +204,28 @@ export function TranscriptionRouteControl(props: {
 
   const modelLine = onDeviceModelLine(sttStatus);
   const appleSpeechMissing = isAppleSpeech(sttStatus) && sttStatus.appleSpeech === "asset_missing" && sttStatus.download.state !== "running";
-  const primaryModel = sttStatus.models.find((m) => m.id === "parakeet-tdt-0.6b-v3-int8" || m.id === "parakeet-tdt-110m-en-int8");
+  // The iPhone's chosen downloadable model (none while Apple Speech is chosen); Android's RAM-tier Parakeet pack.
+  const iosModels = isIosOnDevice(sttStatus);
+  const primaryModel = iosModels
+    ? primaryOnDeviceModel(sttStatus)
+    : sttStatus.models.find((m) => m.id === "parakeet-tdt-0.6b-v3-int8" || m.id === "parakeet-tdt-110m-en-int8");
+  // Named where the iPhone offers a choice of model, so the line says which one transcribes.
+  const chosenName = sttStatus.selectedModel !== undefined ? selectedLocalModelName(sttStatus) : null;
 
   let line: string;
   if (askingNow) line = "";
   else if (route === "on-device") {
-    if (isOnDeviceReady(sttStatus)) line = `Transcribed on ${deviceName(platform)}.`;
+    if (isOnDeviceReady(sttStatus)) {
+      const base = chosenName
+        ? `Transcribed on ${deviceName(platform)} with ${chosenName}.`
+        : `Transcribed on ${deviceName(platform)}.`;
+      line = offered ? `${base} Switch to ${ROUTE_NAME["private-cloud"]} to separate and name speakers.` : base;
+    }
     else if (isAppleSpeech(sttStatus)) line = modelLine.text;
+    else if (iosModels && chosenName) line = `Transcribed on ${deviceName(platform)} with ${chosenName} once it's downloaded. ${modelLine.text}`;
     else line = `Transcribed on ${deviceName(platform)}, once the model finishes downloading. ${modelLine.text}`;
   }
-  else if (offered && consented) line = `${ROUTE_NAME["private-cloud"]} transcribes your notes.`;
+  else if (offered && consented) line = `${ROUTE_NAME["private-cloud"]} transcribes your notes. Separates speakers automatically.`;
   else if (transcription?.availability === "checking" && consented) line = `Checking ${ROUTE_NAME["private-cloud"]}…`;
   else if (transcription?.availability === "failed" && (consented || transcription.checkErrorCode === "native_status_failed"))
     line = transcription.checkErrorCode === "native_status_failed"
@@ -271,7 +283,7 @@ export function TranscriptionRouteControl(props: {
               {FINAL_COPY.speechGet}
             </Button>
           )}
-          {route === "on-device" && primaryModel && primaryModel.state !== "ready" && primaryModel.state !== "checking" && primaryModel.state !== "downloading" && primaryModel.state !== "queued" && (
+          {route === "on-device" && primaryModel && primaryModel.state !== "ready" && primaryModel.state !== "checking" && primaryModel.state !== "verifying" && primaryModel.state !== "downloading" && primaryModel.state !== "queued" && (
             <Button type="button" variant="outline" size="sm" data-testid="voice-note-on-device-download"
               onClick={() => { setNotice(null); void downloadOnDeviceModel().then(setNotice); }}>
               Download
@@ -281,6 +293,7 @@ export function TranscriptionRouteControl(props: {
             <Button type="button" variant="outline" size="sm" data-testid="voice-note-on-device-cancel-download"
               onClick={() => {
                 setNotice(null);
+                if (iosModels && primaryModel) { void cancelLocalModelDownload(primaryModel.id as IosLocalModelId).then(setNotice); return; }
                 OnDeviceStt.cancelDownload().catch((caught: unknown) => {
                   console.error("[OnDeviceStt] cancelDownload failed", caught);
                   setNotice(`Could not cancel the download: ${readableError(caught)}`);

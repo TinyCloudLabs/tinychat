@@ -10,11 +10,12 @@ import {
   CheckIcon,
   ChevronRightIcon,
   MicIcon,
+  XIcon,
   UploadIcon,
   VideoIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useContext, useId, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { Skeleton } from "@/components/ui/skeleton";
@@ -35,6 +36,8 @@ import {
   groupByDay,
 } from "../../library/formatters";
 import type { LibraryItem } from "../../library/LibraryRow";
+import { dayKeyOf, localDayKey } from "../../library/transcriptCalendar";
+import { TranscriptCalendarView, shortDay } from "../../library/TranscriptCalendarView";
 import {
   libraryRowAsideDuration,
   libraryRowBadge,
@@ -88,6 +91,7 @@ import {
   desktopIssueMeta,
   desktopRecent,
   issueNeedsAttention,
+  matchesRecentFilter,
   pendingNote,
   pendingTitle,
   RECENT_FILTERS,
@@ -596,6 +600,8 @@ export function FilterChips(props: {
   );
 }
 
+export interface RecentDay { key: string; date: Date }
+
 export function RecentView(props: {
   status: LibraryStatus;
   items: readonly LibraryItem[];
@@ -607,12 +613,48 @@ export function RecentView(props: {
   onDismiss: (id: string) => boolean;
   onOpenIssue: (id: string, row: HTMLElement) => void;
   now: Date;
+  /** The calendar's chosen day; without `onDay` there is no calendar. */
+  day?: RecentDay | null;
+  onDay?: (day: RecentDay | null) => void;
 }) {
-  const { attention, items } = desktopRecent(
-    props.items,
-    props.issues,
-    props.filter,
+  const { items: all, filter, onDay } = props;
+  const ofKind = useMemo(
+    () => all.filter((item) => matchesRecentFilter(item.source, filter)),
+    [all, filter],
   );
+  // A chosen day counts only while it still has recordings of this kind; the list never shows an empty day.
+  const chosen = props.day && ofKind.some((item) => dayKeyOf(item.startedAt) === props.day!.key) ? props.day : null;
+  const ofDay = useMemo(
+    () => (chosen ? all.filter((item) => dayKeyOf(item.startedAt) === chosen.key) : null),
+    [all, chosen],
+  );
+  // Let a day this kind empties go for good, unless the first rows are still loading (they may hold it).
+  const stale = props.day != null && chosen === null && !(props.status === "loading" && all.length === 0);
+  useEffect(() => {
+    if (stale) onDay?.(null);
+  }, [stale, onDay]);
+  // After the chip clears its day, focus goes back to that day on the calendar rather than to the page.
+  const refocus = useRef<string | null>(null);
+  useEffect(() => {
+    const key = refocus.current;
+    if (!key || props.day) return;
+    refocus.current = null;
+    document.querySelector<HTMLElement>(`[data-testid="capture-recent"] [data-testid="calendar-day"][data-day="${key}"]`)?.focus();
+  });
+  const select = useCallback(
+    (next: { key: string; date: Date } | null) => onDay?.(next ? { key: next.key, date: next.date } : null),
+    [onDay],
+  );
+  // A chosen day keeps its recordings' own failure and partial-audio notices, but not the rows with no recording yet
+  // (they have no day).
+  const recent = desktopRecent(
+    ofDay ?? all,
+    props.issues,
+    filter,
+    ofDay ? Number.POSITIVE_INFINITY : undefined,
+  );
+  const attention = ofDay ? [] : recent.attention;
+  const { items } = recent;
   const none = attention.length === 0 && items.length === 0;
   const groups = groupByDay(items, props.now);
   return (
@@ -633,6 +675,33 @@ export function RecentView(props: {
         </h2>
         <FilterChips value={props.filter} onChange={props.onFilter} />
       </div>
+      {onDay && (
+        <TranscriptCalendarView
+          items={ofKind}
+          today={localDayKey(props.now)}
+          selected={chosen?.key ?? null}
+          onSelect={select}
+        />
+      )}
+      {chosen && (
+        <div className="dch-chips" data-testid="recent-day-filter">
+          <span className="dch-chip" data-on="">
+            <CheckIcon className="dch-chip-check" aria-hidden="true" />
+            {shortDay(chosen.date, props.now)}
+            <button
+              type="button"
+              className="dch-chip-clear"
+              aria-label={`Clear filter: ${shortDay(chosen.date, props.now)}`}
+              onClick={() => {
+                refocus.current = chosen.key;
+                onDay?.(null);
+              }}
+            >
+              <XIcon aria-hidden="true" />
+            </button>
+          </span>
+        </div>
+      )}
       {props.status === "loading" && none ? (
         <div role="status">
           <span className="sr-only">{COPY.loadingRecent}</span>
@@ -702,6 +771,7 @@ export function DesktopCaptureHome(props: DesktopCaptureHomeProps) {
   const caps = desktopHomeCapabilities(platform, props.layout);
   const place = homePlace(platform);
   const [filter, setFilter] = useState<RecentFilter>("all");
+  const [day, setDay] = useState<RecentDay | null>(null);
   // The same issue state and sheet as the phone home, over the recorder's issues and what native parked.
   const issues = useIssueController(
     true,
@@ -798,6 +868,8 @@ export function DesktopCaptureHome(props: DesktopCaptureHomeProps) {
             issues={issues.issues}
             filter={filter}
             onFilter={setFilter}
+            day={day}
+            onDay={setDay}
             onRetry={props.onRetryRecent}
             onDismiss={recorder.dismissCaptureIssue}
             onOpenIssue={issues.openIssue}

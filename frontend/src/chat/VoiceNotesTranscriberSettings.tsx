@@ -13,8 +13,9 @@ import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
 import { PlatformContext } from "@/lib/platform";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
+import { IosLocalModelPicker } from "./IosLocalModelPicker";
 import { localModelGuide, modelActionLabel } from "@/capture/recorder/final/localModelGuide";
-import { isAppleSpeech, isOnDeviceReady, isOnDeviceStatusLoaded } from "@/lib/voiceNotes/onDeviceStt";
+import { iosLocalModels, isAppleSpeech, isIosOnDevice, isOnDeviceReady, isOnDeviceStatusLoaded, selectedLocalModelName } from "@/lib/voiceNotes/onDeviceStt";
 import { downloadOnDeviceModel, ensureOnDeviceModel, onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
 import { captureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import { nativeVoiceNotesAvailable, type TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
@@ -83,7 +84,11 @@ export function useDefaultTranscriber() {
   return { value, error, choose };
 }
 
-export function VoiceNotesTranscriberSettings() {
+/**
+ * `localAlways`: on an iPhone, show the local model even when the stored default is not Local. Capture without an
+ * account (signed out or offline) always transcribes locally, whatever the signed-in default says.
+ */
+export function VoiceNotesTranscriberSettings({ localAlways = false }: { localAlways?: boolean } = {}) {
   const platform = useContext(PlatformContext);
   const uploadAudio = useSyncExternalStore(subscribeTranscriberPreference, readUploadAudioPreference, readUploadAudioPreference);
   const stopAfter = useSyncExternalStore(subscribeTranscriberPreference, readStopAfterPreference, readStopAfterPreference);
@@ -96,7 +101,15 @@ export function VoiceNotesTranscriberSettings() {
   const sttStatus = useSyncExternalStore(onDeviceSttStore.subscribe, onDeviceSttStore.snapshot, onDeviceSttStore.snapshot);
   const downloadError = useSyncExternalStore(onDeviceSttStore.subscribe, onDeviceSttStore.downloadError, onDeviceSttStore.downloadError);
   const modelGuide = localModelGuide(sttStatus, { start: () => void downloadOnDeviceModel(), error: downloadError });
-  const modelLabel = isAppleSpeech(sttStatus) ? "On-device speech" : "On-device model";
+  // An iPhone names its chosen model ("Apple Speech"); an iPhone build without the choice, its built-in speech.
+  const modelLabel = sttStatus.selectedModel !== undefined
+    ? selectedLocalModelName(sttStatus) ?? "On-device model"
+    : isAppleSpeech(sttStatus) ? "On-device speech" : "On-device model";
+  // A choice only where this iPhone runs more than one model; with Apple Speech alone the compact line stays.
+  const iosPicker = iosLocalModels(sttStatus).length > 1;
+  // Without an account the iPhone always transcribes locally, so its model shows whatever the stored default says.
+  // Android's Settings are unchanged.
+  const showLocal = value === "on-device" || (localAlways && isIosOnDevice(sttStatus));
   const modelFailed = modelGuide.action?.label === FINAL_COPY.modelTryAgain;
 
   useEffect(() => {
@@ -176,7 +189,8 @@ export function VoiceNotesTranscriberSettings() {
       <SegmentedControl<TranscriberId> aria-label="Default transcriber" value={value} onValueChange={choose} options={options} />
       {!privateOffered && <PrivateUnavailable signedIn={signedIn} transcription={transcription} />}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-      {value === "on-device" && (
+      {showLocal && iosPicker && <IosLocalModelPicker status={sttStatus} />}
+      {showLocal && !iosPicker && (
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 text-xs" data-testid="voice-notes-on-device-model">
           <span className={modelFailed ? "text-destructive" : "text-muted-foreground"} role={modelFailed ? "alert" : undefined}>
             {!isOnDeviceStatusLoaded(sttStatus) ? `${modelLabel}: Checking…` : isOnDeviceReady(sttStatus) ? `${modelLabel}: Ready` : modelGuide.reason}

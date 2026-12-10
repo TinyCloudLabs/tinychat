@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
-import { cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, isClosed, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
+import { cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadClosed, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
 import { AnsweredPanel, ANSWER_FAILED_COPY, AnswerFailedLine, displayOptions, ErrorLine, fieldClass as inputClass, NOT_SENT_COPY, PendingAnswer, UNDO_SECONDS, usePendingSend, fineClass, focusRing, kindWord, optionText, pillClass as buttonClass, quietClass } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { CardWaitContext, useAnnounceWait } from "./cardWait";
@@ -181,7 +181,10 @@ function TypedAnswerStatus({ entry, owner, answer, record, focusOnMount = false 
 export function SitrepCard(props: Props) {
   const { entry, record, records, entries, owner, projection, source, now, expanded = false, stale = false, expired = false, reference, onRefused, onSaved, onOwnerSaved, onSnoozed } = props;
   const isExpired = Boolean(expired || projection.attention === "expired" || ("status" in record && record.status === "expired"));
-  const locked = stale || isExpired;
+  // An expired ask still takes a late answer and a comment, and an expired task can still be marked done: their agent
+  // may no longer be waiting for them. Every other expired card (an approval above all) stays locked.
+  const lateOk = isExpired && (record.kind === "ask" || record.kind === "task");
+  const locked = stale || (isExpired && !lateOk);
   const state = projection.state;
   const [text, setText] = useState("");
   const [ownOpen, setOwnOpen] = useState(false);
@@ -209,7 +212,7 @@ export function SitrepCard(props: Props) {
   const privatePending = useRef<{ key: string; event: HomeFeedOwnerEvent } | undefined>(undefined);
   const heldPending = useRef<{ key: string; note: SitrepHeldNote } | undefined>(undefined);
   const busyRef = useRef(false);
-  const closed = isClosed(record);
+  const closed = threadClosed(record);
   const answers = owner.answers.filter((answer) => answer.card.kind === record.kind && answer.card.id === record.id).map((answer) => answer.value);
   const claims = claimDecisionHistory(owner, record.id);
 
@@ -223,7 +226,7 @@ export function SitrepCard(props: Props) {
     finally { busyRef.current = false; setBusy(false); }
   }
   async function send(type: string, data: unknown, operationKey: string, message = false, responseId?: string, hold = false) {
-    // A replaced or expired issuance is never answered.
+    // A replaced issuance, or an expired card other than an ask or task, is never answered.
     if (locked) throw new Error(isExpired ? "This card expired." : "This card was replaced by a newer one.");
     const action = validateSitrepAction(record, type, data, new Date().toISOString());
     let draft = pending.current?.key === operationKey ? pending.current : undefined;
@@ -363,10 +366,22 @@ export function SitrepCard(props: Props) {
   const hint = expiryHint(record, now, state);
   // An ask's or task's timing, in the feed's words (TC-2982), in UTC: "Due 13 Nov, 18:00 UTC · Expires
   // 14 Nov, 14:48 UTC · in 2 h". It stands on its own line under the answers. A card that never expires says nothing about it.
+  // An expired card's banner says when it expired; one answered or closed past its expiry says nothing of it.
+  const expiryShown = !isExpired && !!projection.expiryAt && (!(closed || Boolean(projection.answer)) || projection.expiryAt > now);
   const timing = record.kind === "ask" || record.kind === "task"
-    ? [record.deadline && `Due ${utcStamp(record.deadline)}`, projection.expiryAt && `Expires ${utcStamp(new Date(projection.expiryAt).toISOString())}`, hint?.replace(/^expires in (\d+)h$/, "in $1 h")].filter(Boolean).join(" · ")
+    ? [record.deadline && `Due ${utcStamp(record.deadline)}`, expiryShown && projection.expiryAt && `Expires ${utcStamp(new Date(projection.expiryAt).toISOString())}`, !isExpired && !closed && hint?.replace(/^expires in (\d+)h$/, "in $1 h")].filter(Boolean).join(" · ")
     : "";
   const receipt = projection.answer && answerReceipt(entry, owner, projection.answer);
+  // Once per card, above its answers: an expired ask or task can still be answered, though its agent may no longer be
+  // waiting. An ask that already went ahead says only that. After a late answer, until the agent takes it up, the card
+  // says the agent may not act on it.
+  const lateLine = !lateOk ? undefined
+    : record.kind === "ask" && record.proceededAt ? `Went ahead ${stamp(record.proceededAt)}. A new answer can't undo that.`
+      : record.kind === "task" ? `You can still mark it done. ${agent} may no longer be waiting for it.` : `You can still answer. ${agent} may no longer be waiting for it.`;
+  const taskTakenUp = record.kind === "task" && !!(entry.state.acknowledgement || entry.state.outcome);
+  const answeredLateLine = !lateOk ? undefined
+    : record.kind === "ask" ? (receipt && !receipt.acknowledgement && !receipt.outcome ? `You answered after it expired. ${agent} may not act on it.` : undefined)
+      : record.kind === "task" && state?.doneAt && !taskTakenUp ? `You marked it done after it expired. ${agent} may not act on it.` : undefined;
   // The card's source line left its face for Details (design mock, 11-17): "Rocinante board · <where it is stored>".
   const sourcePayload = entry.state.card.payload?.source;
   const sourceRecord = sourcePayload && typeof sourcePayload === "object" ? sourcePayload as Record<string, unknown> : undefined;
@@ -402,8 +417,8 @@ export function SitrepCard(props: Props) {
   // Who a comment reaches: the owner-approved recipients; with none approved, who it is kept for privately; else the
   // officer who posted the card (the connection's name only when the card names none).
   // The conversation keeps its own closed box ("Leave a comment for …") above the foot, as on the lab's cards.
-  const commentTo = closed ? undefined : destinations.length ? names(destinations.map((recipient) => recipient.legacyName)) : route ? names(unresolved.length ? unresolved : [ownerLabel]) : record.from || agent;
-  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
+  const commentTo = closed || locked ? undefined : destinations.length ? names(destinations.map((recipient) => recipient.legacyName)) : route ? names(unresolved.length ? unresolved : [ownerLabel]) : record.from || agent;
+  const thread = <HomeCardThread entry={entry} record={record} owner={owner} busy={busy} closed={closed || locked} now={now} open={expanded} stale={locked} to={commentTo} {...(update ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})}
     onSend={(value) => perform(() => messageAgent(value))} onResend={(value, resendOf) => perform(() => sendThread(value, resendOf))} />;
   // A non-option action counting down, with "Undo · N"; it stands where the card's controls were. An option's own
   // countdown (`chosen`) shows in its row instead.
@@ -435,22 +450,24 @@ export function SitrepCard(props: Props) {
     {!!record.links.length && <LinkChips links={record.links} tight={"context" in record && !!record.context.known.length} />}
     {update && <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">{HISTORY}</p><HistoryTimeline items={updateHistory} /></section>}
     {timing && !(record.kind === "ask" && asking) && <p className="mt-3 text-xs text-muted-foreground">{timing}</p>}
-    {record.kind !== "ask" && record.kind !== "task" && hint && <p className="mt-2 text-[13px] font-medium text-warning">{hint.replace(/^expires/, "Expires")}</p>}
+    {record.kind !== "ask" && record.kind !== "task" && hint && !isExpired && !closed && <p className="mt-2 text-[13px] font-medium text-warning">{hint.replace(/^expires/, "Expires")}</p>}
 
     {record.kind === "ask" && <>
       {pendingLine}
       {!countdown.pending && !asking && <TypedAnswerStatus entry={entry} owner={owner} answer={projection.answer} record={record} focusOnMount={justSaved} />}
+      {!countdown.pending && !asking && answeredLateLine && <p className={`mt-2 ${fineClass}`}>{answeredLateLine}</p>}
       {!countdown.pending && asking && followup && <p className="mt-3.5 text-[13px] text-muted-foreground">A new answer replaces your earlier one. It can't undo what {agent} already did.</p>}
+      {asking && lateLine && <p className={`mt-3.5 ${fineClass}`}>{lateLine}</p>}
       {asking && <div className="mt-4"><AnswerOptions options={options} suggested={record.recommend} disabled={locked} note={timing}
         pending={countdown.pending && chosen ? { choiceId: chosen, seconds: countdown.pending.seconds } : null}
         saving={busy ? chosen : undefined} chosen={failed ? chosen : undefined}
         onChoose={(id, label) => choose(id, label)} onUndo={() => { countdown.undo(); setChosen(undefined); }} onSendNow={countdown.flush}
         own={{ open: ownOpen || !options.length, onOpen: setOwnOpen, box: <OwnAnswerBox text={text} disabled={locked || waiting || busy} onText={setText} onSend={() => { if (text.trim()) choose(OWN_OPTION.id, OWN_OPTION.label); }} onCancel={() => { setText(""); setOwnOpen(false); }}
           state={chosen === OWN_OPTION.id ? (busy ? "sending" : failed ? "error" : "idle") : "idle"} onRetry={() => void perform(() => askAnswer("answer", undefined, true), ANSWER_FAILED_COPY, true)} /> }} /></div>}
-      {!waiting && asking && steer === "open" && record.default && <div className="mt-3 flex flex-wrap gap-2">
+      {!waiting && !isExpired && asking && steer === "open" && record.default && <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" className={actionClass} disabled={busy || locked} onClick={() => afterUndo(optionLabel(record.default) ?? "its plan", () => askAnswer("accept-default", record.default, true), true)}>Fine, go ahead</button>
       </div>}
-      {!waiting && asking && steer === "open" && record.default && <p className={`mt-2 ${fineClass}`}>{agent} goes ahead with {optionLabel(record.default) ?? "its plan"}{record.decideBy && ` at ${stamp(record.decideBy)}`} unless you choose.</p>}
+      {!waiting && !isExpired && asking && steer === "open" && record.default && <p className={`mt-2 ${fineClass}`}>{agent} goes ahead with {optionLabel(record.default) ?? "its plan"}{record.decideBy && ` at ${stamp(record.decideBy)}`} unless you choose.</p>}
       {!waiting && responds && !locked && (!asking || followup) && <div className="mt-1 flex flex-wrap gap-x-[26px]">
         {!asking && projection.answer?.action !== "drop" && <button type="button" className={quietClass} onClick={() => { setFollowup(true); setJustSaved(false); }}>Change answer</button>}
         {followup && <button type="button" className={quietClass} disabled={busy} onClick={() => { setFollowup(false); setText(""); setOwnOpen(false); setChosen(undefined); }}>Keep my answer</button>}
@@ -459,21 +476,21 @@ export function SitrepCard(props: Props) {
         const matches = entries.filter((candidate) => { const typed = parseSitrepCardPayload(candidate.state.card.payload?.sitrep); return typed?.record.kind === "approval" && typed.record.id === step.approval.id; });
         const target = matches.length === 1 ? matches[0] : undefined;
         return <div key={step.approval.id} className="space-y-1"><p className="font-semibold">{step.approval.title}</p><p className={fineClass}>{STEP_WORDS[stepState(part, step)]}{part.notNeeded && ` · ${part.notNeeded}`}</p>
-          {target ? <ApprovalActions entry={target} approval={step.approval} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} showStatus inactive={stepState(part, step) !== "pending"} /> : stepState(part, step) === "pending" && <OpenFoldedApproval approval={step.approval} source={source} sourceId={entry.source.sourceId} onNavigate={props.onNavigate} />}
+          {target ? <ApprovalActions entry={target} approval={step.approval} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} showStatus inactive={stepState(part, step) !== "pending"} /> : !isExpired && stepState(part, step) === "pending" && <OpenFoldedApproval approval={step.approval} source={source} sourceId={entry.source.sourceId} onNavigate={props.onNavigate} />}
         </div>;
       })}</section>)}
     </>}
 
     {record.kind === "approval" && <><TypedAnswerStatus entry={entry} owner={owner} answer={projection.answer} record={record} /><ApprovalActions entry={entry} approval={record} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} inactive={projection.attention === "not-needed"} /></>}
     {record.kind === "task" && <div className="mt-3.5 space-y-2">
-      <fieldset disabled={busy || closed || locked || !entry.state.card.needsResponse}><legend className="sr-only">{entry.state.card.needsResponse ? "Your steps (private)" : "Steps"}</legend>
+      <fieldset disabled={busy || closed || locked || isExpired || !entry.state.card.needsResponse}><legend className="sr-only">{entry.state.card.needsResponse ? "Your steps (private)" : "Steps"}</legend>
         {record.steps.map((step) => <label key={step.id} className="flex min-h-11 items-center gap-3"><input type="checkbox" className="size-5 accent-foreground" checked={!!state?.steps[step.id]} onChange={(event) => { const checked = event.currentTarget.checked; void perform(() => savePrivate({ steps: { [step.id]: checked ? new Date().toISOString() : null } }, `tick:${step.id}:${checked}`)); }} /><span className={state?.steps[step.id] ? "text-muted-foreground line-through" : ""}>{step.text}</span></label>)}
       </fieldset>
       {record.chatLink && safeUrl(record.chatLink) && <FeedLink href={record.chatLink} className={`inline-flex min-h-11 items-center text-sm underline underline-offset-[3px] ${focusRing}`}>Open task context</FeedLink>}
-      {entry.state.card.needsResponse && !waiting && <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><button type="button" className={buttonClass} disabled={busy || closed || locked} onClick={() => afterUndo(state?.doneAt ? "Send “done” again" : "Mark done", () => { const at = new Date().toISOString(); return command({ doneAt: at, dismissedAt: at }, "task-done"); })}>{state?.doneAt ? "Send “done” again" : "Mark done"}</button><span className={fineClass}>Goes to {agent}.</span></div>}
+      {entry.state.card.needsResponse && !waiting && !closed && <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><button type="button" className={buttonClass} disabled={busy || closed || locked} onClick={() => afterUndo(state?.doneAt ? "Send “done” again" : "Mark done", () => { const at = new Date().toISOString(); return command({ doneAt: at, dismissedAt: at }, "task-done"); })}>{state?.doneAt ? "Send “done” again" : "Mark done"}</button><span className={fineClass}>{isExpired ? (state?.doneAt ? answeredLateLine : lateLine) : `Goes to ${agent}.`}</span></div>}
       {pendingLine}
     </div>}
-    {record.kind === "incident" && !state?.dismissedAt && <button type="button" className={`mt-3.5 ${buttonClass}`} disabled={busy || locked} onClick={() => void perform(() => savePrivate({ dismissedAt: new Date().toISOString() }, "incident-read"))}>Mark as read</button>}
+    {record.kind === "incident" && !state?.dismissedAt && !isExpired && !closed && <button type="button" className={`mt-3.5 ${buttonClass}`} disabled={busy || locked} onClick={() => void perform(() => savePrivate({ dismissedAt: new Date().toISOString() }, "incident-read"))}>Mark as read</button>}
     {record.kind === "progress" && !!record.steps.length && <>
       <div role="img" aria-label={`Step ${Math.min(record.currentStep + 1, record.steps.length)} of ${record.steps.length}`} className="mt-3.5 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-foreground" style={{ width: `${Math.min(100, ((record.currentStep + 1) / record.steps.length) * 100)}%` }} /></div>
       <p className={`mt-2 ${fineClass}`}>Step {Math.min(record.currentStep + 1, record.steps.length)} of {record.steps.length}{record.steps[record.currentStep] && ` · ${record.steps[record.currentStep]!.name}`}</p>
@@ -502,7 +519,7 @@ export function SitrepCard(props: Props) {
     </div>}
 
     {expanded && <div className="mt-4 space-y-3">
-      {steer && <div className="space-y-1 text-sm"><p>{record.kind === "ask" && <>If you don't choose, {agent} goes ahead with <b className="font-semibold">{optionLabel(record.default) ?? "its plan"}</b>.</>}</p><p className="text-muted-foreground">{steer === "done" ? "It has gone ahead." : steer === "closed-proceeding" ? "The time to choose has passed; it is going ahead." : `You can still choose${record.kind === "ask" && record.decideBy ? ` until ${stamp(record.decideBy)}` : ""}.`}</p>{record.kind === "ask" && record.proceededAt && <p className="text-muted-foreground">Went ahead {stamp(record.proceededAt)}. A new answer can't undo that.</p>}</div>}
+      {steer && !(isExpired && steer !== "done" && steer !== "closed-proceeding" && !(record.kind === "ask" && record.proceededAt)) && <div className="space-y-1 text-sm">{record.kind === "ask" && !isExpired && <p><>If you don't choose, {agent} goes ahead with <b className="font-semibold">{optionLabel(record.default) ?? "its plan"}</b>.</></p>}{!(isExpired && steer !== "done" && steer !== "closed-proceeding") && <p className="text-muted-foreground">{steer === "done" ? "It has gone ahead." : steer === "closed-proceeding" ? "The time to choose has passed; it is going ahead." : `You can still choose${record.kind === "ask" && record.decideBy ? ` until ${stamp(record.decideBy)}` : ""}.`}</p>}{record.kind === "ask" && record.proceededAt && !(asking && lateLine) && <p className="text-muted-foreground">Went ahead {stamp(record.proceededAt)}. A new answer can't undo that.</p>}</div>}
       {!!dependencies.length && <div className="text-sm"><p className="font-semibold">Waiting on</p><ul className="mt-1 space-y-1">{dependencies.map((ref, index) => { const resolved = graph.resolve(ref); return <li key={`${index}:${ref}`}>{resolved.record ? depTitle(resolved.record) : ref} · {resolved.state}</li>; })}</ul></div>}
       {record.blocks && <p className="text-sm"><strong className="font-semibold">Holds up: </strong>{record.blocks}</p>}
       {record.kind === "incident" && <dl className="space-y-2 text-sm"><div><dt className="font-semibold">Impact · {record.severity ?? "Unrated"}</dt><dd>{record.impact}</dd></div><div><dt className="font-semibold">Started</dt><dd>{stamp(record.startedAt)}{record.resolvedAt && ` · Resolved ${stamp(record.resolvedAt)}`}</dd></div></dl>}
@@ -549,8 +566,8 @@ export function SitrepCard(props: Props) {
     {!waiting && (projection.request || expanded) && <div className="mt-3 border-t border-border pt-1">
       {/* On an ask, "Drop this card" is an answer: it waits out the undo, then tells the agent to drop the question, so
           the agent hears it (a plain close would only hide the card here). */}
-      <CardDetails card={entry.state.card} typed={{ record }} agent={agent} publisher={entry.source} close={locked ? undefined : record.kind === "ask" && props.close?.kind === "drop" ? { kind: "drop", onTap: () => afterUndo(DROP_LABEL, () => askAnswer("drop", undefined, true), true) } : props.close}
-        actions={locked ? undefined : (props.extra ?? (update
+      <CardDetails card={entry.state.card} typed={{ record }} agent={agent} publisher={entry.source} close={locked || isExpired ? undefined : record.kind === "ask" && props.close?.kind === "drop" ? { kind: "drop", onTap: () => afterUndo(DROP_LABEL, () => askAnswer("drop", undefined, true), true) } : props.close}
+        actions={locked || isExpired ? undefined : (props.extra ?? (update
           ? !snoozed && props.close?.kind === "acknowledge" && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>{SHOW_ME_LATER}</button>
           : projection.needsAction && !snoozed && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>Ask me later</button>))}
         secondary={!locked && update && commentTo ? <button type="button" className={footActionClass} aria-expanded={commenting} onClick={() => setCommenting(!commenting)}>Comment</button> : undefined}>
@@ -566,14 +583,14 @@ export function SitrepCard(props: Props) {
         {routeReady && <p className="text-[12.5px] leading-[1.4] text-muted-foreground">Messages on this card go to: {destinations.map((recipient) => <span key={recipient.recipientKey} className="block break-all font-mono">{recipient.legacyName} · {recipient.runtimeTarget.agentId}</span>)}</p>}
         {!!state?.notes?.length && <div aria-label="Your private notes" className="space-y-1"><p className={fineClass}>Your private notes. Only you can see them; they aren't sent to the agent.</p>{state.notes.map((note) => <p key={note.id} className="whitespace-pre-wrap">{note.text} <time className={fineClass} dateTime={note.at}>{stamp(note.at)}</time></p>)}</div>}
         {/* Pin to top puts the card first in your list. Only you see it; it is not sent to any agent. */}
-        <div><button type="button" className={`${buttonClass} aria-pressed:bg-muted`} disabled={busy} aria-pressed={!!pinned} onClick={() => void perform(() => savePrivate({ priority: { on: !pinned, at: new Date().toISOString() } }, `priority:${!pinned}`))}>{pinned ? "Unpin" : "Pin to top"}</button>
-          <p className={fineClass}>Your agents don't see this.</p></div>
+        {!isExpired && <div><button type="button" className={`${buttonClass} aria-pressed:bg-muted`} disabled={busy} aria-pressed={!!pinned} onClick={() => void perform(() => savePrivate({ priority: { on: !pinned, at: new Date().toISOString() } }, `priority:${!pinned}`))}>{pinned ? "Unpin" : "Pin to top"}</button>
+          <p className={fineClass}>Your agents don't see this.</p></div>}
         {reference}
         {!update && <section aria-label="Card history" className="mt-2"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={history} /></section>}
         {(error || notice) && <p role={error ? "alert" : "status"}>{error ?? notice}</p>}
       </CardDetails>
     </div>}
-    {!locked && later && <section aria-label={update ? SHOW_ME_LATER : "Ask me later"} className="mt-2 space-y-2 pb-2">
+    {!locked && !isExpired && later && <section aria-label={update ? SHOW_ME_LATER : "Ask me later"} className="mt-2 space-y-2 pb-2">
       <p className="text-[13px] font-semibold">{update ? SHOW_ME_AGAIN : "Ask me again"}</p>
       <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" className={buttonClass} disabled={busy} onClick={() => void perform(async () => { await source.snooze(entry, preset.until); setLater(false); onOwnerSaved(); onSnoozed?.(preset.until); })}>{preset.label}</button>)}</div>
     </section>}
@@ -611,7 +628,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   const own = entry.owner ?? contextOwner;
   const answer = projectSitrepCard(approval, [approval], own, now).answer;
   const disabled = busy || waiting || stale || inactive || superseded || expired || approval.status !== "open";
-  const visibleForm = entry.state.card.needsResponse && ((!inactive && !answer) || busy || waiting || code.length > 0);
+  const visibleForm = entry.state.card.needsResponse && ((!inactive && !answer && !expired) || busy || waiting || (!expired && code.length > 0));
 
   useEffect(() => {
     if (incomingKey === key || !engaged) setBinding({ entry: incomingEntry, approval: incomingApproval });
@@ -693,7 +710,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   return <div className="mt-3.5 space-y-3 text-sm" onFocusCapture={() => { engagedOnce.current = true; }}>
     {superseded && <div role="status" className="space-y-2 rounded-xl bg-muted px-3 py-2.5"><p>This request was replaced. Use the new one below; a code for this one won't work there.</p><button type="button" className={`${buttonClass} bg-background`} disabled={busy} onClick={() => void openCurrent()}>Open the new request</button></div>}
     {showStatus && <TypedAnswerStatus entry={entry} owner={own} answer={answer} record={approval} />}
-    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && "Expired", `Issued ${stamp(approval.issuedAt)}`, approval.expiresAt && `Expires ${stamp(approval.expiresAt)}`, approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`, approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
+    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && !approval.expiresAt && "Expired", `Issued ${stamp(approval.issuedAt)}`, approval.expiresAt && `${expired ? "Expired" : "Expires"} ${stamp(approval.expiresAt)}`, approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`, approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
     {approval.permissions && <p><strong className="font-semibold">Permissions: </strong>{approval.permissions}</p>}{approval.profile && <p>Profile: {approval.profile}</p>}{approval.target && <p>Target: {approval.target}</p>}{approval.scope && <p>Scope: {approval.scope}{approval.scopeGrant && " · Whole-scope grant"}</p>}
     {approval.names && <p>Names: {approval.names.join(", ")}</p>}{approval.copiedNames && <p>Already copied: {approval.copiedNames.join(", ")}</p>}{approval.keepNames && <p>Also retained: {approval.keepNames.join(", ")}</p>}{approval.warning && <p className="font-medium text-destructive">{approval.warning}</p>}{approval.nameWhy?.map((entry) => <p key={entry.name}>{entry.name}: {entry.why}</p>)}
     {approval.steps && <Fold title="Steps" count={`${approval.steps.length} ${approval.steps.length === 1 ? "step" : "steps"}`} open><ol className="list-decimal space-y-1 pl-5">{approval.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></Fold>}

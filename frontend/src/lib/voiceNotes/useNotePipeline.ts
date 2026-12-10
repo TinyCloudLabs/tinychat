@@ -38,7 +38,7 @@ import {
   type PipelineRoute,
   type StepKey,
 } from "./notePipeline";
-import { isAppleSpeech, OnDeviceStt, type OnDeviceSttStatus } from "./onDeviceStt";
+import { isAppleSpeech, isBackgroundPaused, isIosOnDevice, OnDeviceStt, selectedLocalModel, type OnDeviceSttStatus } from "./onDeviceStt";
 import { onDeviceQueuePlace, type OnDeviceQueuePlace } from "./onDeviceQueue";
 import { downloadOnDeviceModel, onDeviceSttStore, retryOnDeviceNote } from "./onDeviceSttStore";
 import {
@@ -194,10 +194,16 @@ const MODEL_PROGRESS: readonly PipelineModelState[] = ["absent", "queued", "down
  * fetches both (`onDeviceDownloadTotalBytes`), so the stepper has a single model. Its state is the least-ready of
  * the two (failed beats everything, then absent, queued, downloading, verifying, checking; only both ready is ready),
  * its bytes and total are the sums (so the percent is of the whole download), and its error is the failed one's.
- * `models` empty means the status has not loaded, so the model is unknown (null) and nothing is claimed. iOS has no models at all (its built-in speech reports through `PipelineOnDevice.appleSpeech`), so it is null there too. A list with
+ * `models` empty means the status has not loaded, so the model is unknown (null) and nothing is claimed. A list with
  * a primary model but no VAD entry is judged on the primary alone: the status is the only authority on what exists.
+ * The iPhone needs one model, the chosen one: a downloadable model (Parakeet, Cohere) is that model's row; Apple Speech
+ * has nothing to download (its readiness reports through `PipelineOnDevice.appleSpeech`), so it is null there.
  */
 export function combinedModel(status: OnDeviceSttStatus): PipelineOnDevice["model"] {
+  if (isIosOnDevice(status)) {
+    const chosen = isAppleSpeech(status) ? null : selectedLocalModel(status);
+    return chosen ? { state: chosen.state, bytes: chosen.bytes, totalBytes: chosen.totalBytes, error: chosen.error } : null;
+  }
   const primaryId = status.pack === "full" ? "parakeet-tdt-0.6b-v3-int8" : "parakeet-tdt-110m-en-int8";
   const needed = status.models.filter((model) => model.id === primaryId || model.id === "silero-vad");
   if (needed.length === 0) return null;
@@ -279,6 +285,7 @@ function onDeviceInput(facts: NotePipelineFacts): PipelineOnDevice | null {
     model: combinedModel(status),
     download: status.download.state,
     ...(isAppleSpeech(status) ? { appleSpeech: status.appleSpeech } : {}),
+    ...(isBackgroundPaused(status, facts.id) ? { paused: "background" as const } : {}),
     sync: facts.transcriptSync,
   };
 }

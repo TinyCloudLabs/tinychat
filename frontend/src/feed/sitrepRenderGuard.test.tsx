@@ -3,7 +3,7 @@
  * never passes through the board: Home reads it as it was posted. So Home runs the same guard on every typed card it
  * reads, and a card that fails it is not a card with links or an approval, whatever its record says.
  */
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -11,6 +11,9 @@ import { findSecrets, parseSitrepCardPayload, redactSecrets } from "@tinyboilerp
 import { installDom } from "@/test/dom";
 import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 import { SITREP_NOW, syntheticRecord } from "./sitrep.fixtures";
+
+// The synthetic records date from SITREP_NOW: on the real clock their default expiry has long passed and they would read Expired.
+beforeEach(() => { setSystemTime(new Date(SITREP_NOW)); });
 
 // Radix portals do not attach in this DOM, so the sheet's chrome is an inline stand-in (as in SitrepFeed.test.tsx).
 mock.module("../components/ui/responsive-sheet", () => ({

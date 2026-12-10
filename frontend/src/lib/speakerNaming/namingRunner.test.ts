@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { linkedCalendarLink } from "@tinyboilerplate/core";
 
 import { captureEvents } from "@/capture/captureEvents";
@@ -55,7 +55,7 @@ afterEach(() => { stopListening(); runner.cancelAll(); });
 afterEach(() => { delete import.meta.env.VITE_CALENDAR_LINKING; });
 
 describe("naming a note's speakers", () => {
-  test("a transcribed note gets names suggested for its remote speakers, and nobody is renamed", async () => {
+  test("a transcribed note auto-applies agreed remote speaker names with Suggested marks while keeping existing names", async () => {
     const hash = await space.note("call", CALL);
     await patchRowSpeakerName(space.tcw, space.rowId("call"), "Me", "Roman");
     const before = space.metadata("call");
@@ -65,8 +65,15 @@ describe("naming a note's speakers", () => {
 
     expect(calls).toHaveLength(1);
     expect(stored()).toEqual({ hash, model: "moonshotai/kimi-k3.1-pro", at: expect.any(String), names: { "Speaker 1": ALICE, "Speaker 2": BOB }, dismissed: [] });
-    expect(space.metadata("call")).toEqual({ ...before, speaker_name_suggestions: stored() });
-    expect(space.metadata("call").speaker_names).toEqual({ Me: "Roman" });
+    expect(space.metadata("call")).toEqual({
+      ...before,
+      speaker_name_suggestions: stored(),
+      speaker_names: { Me: "Roman", "Speaker 1": "Alice Chen", "Speaker 2": "Bob Stone" },
+      speaker_suggestions: {
+        "Speaker 1": { name: "Alice Chen", source: "ai_transcript", basis: "self-introduction", at: stored()!.at },
+        "Speaker 2": { name: "Bob Stone", source: "ai_transcript", basis: "self-introduction", at: stored()!.at },
+      },
+    });
     // The model read every turn, the user's own included, under labels that say nothing, with the names the space knows.
     const request = calls[0]![1]!.content;
     expect(request).toContain("S1 [00:00]: Hi, thanks for joining. Who wants to start?");
@@ -87,8 +94,8 @@ describe("naming a note's speakers", () => {
 
     const people = calls[0]![1]!.content.split("\n").filter((line) => line.startsWith("- ") && !/^- S\d/.test(line));
     expect(people).toEqual(["- Robin Sample", "- Alice Chen", "- Bob Stone", "- Dana Ruiz", "- Roman"]);
-    // The call's names are evidence for the model only: nobody is named by them here.
-    expect(space.metadata("call").speaker_names).toEqual({ Me: "Roman" });
+    // Existing user-typed Me stays intact; agreed remote speakers are auto-applied.
+    expect(space.metadata("call").speaker_names).toEqual({ Me: "Roman", "Speaker 1": "Alice Chen", "Speaker 2": "Bob Stone" });
   });
 
   test("with calendar linking on, the people invited to the note's linked event follow the people of the call; without it they are not read", async () => {
@@ -108,14 +115,15 @@ describe("naming a note's speakers", () => {
     expect(people(0)).toEqual(["- Robin Sample", "- Alice Chen", "- Kim Lee", "- Dana Ruiz"]);
     const request = JSON.stringify(calls[0]);
     for (const kept of ["@", "Robin S.", "Quarterly pricing review", "2026-11-20", "tentative", "accepted", "declined", "evt-1"]) expect(request).not.toContain(kept);
-    // The invitees are evidence for the model only: nobody is named by them, and the link is as it was.
-    expect(space.metadata("call").speaker_names).toBeUndefined();
+    // Agreed remote speakers are applied, while the calendar link stays untouched.
+    expect(space.metadata("call").speaker_names).toEqual({ "Speaker 1": "Alice Chen", "Speaker 2": "Bob Stone" });
     expect(space.metadata("call").calendar_link).toMatchObject({ event_id: "evt-1", title: "Quarterly pricing review" });
 
     delete import.meta.env.VITE_CALENDAR_LINKING;
     runner.suggest("call");
     await runner.idle();
-    expect(people(1)).toEqual(["- Robin Sample", "- Alice Chen", "- Dana Ruiz"]);
+    // Calendar invitee Kim Lee is omitted when calendar linking is off; auto-applied speaker_names (Bob Stone) remain candidates.
+    expect(people(1)).toEqual(["- Robin Sample", "- Alice Chen", "- Dana Ruiz", "- Bob Stone"]);
   });
 
   test("the run's own write, a rename and another session do not run it again for the same transcript", async () => {
@@ -245,6 +253,101 @@ describe("a naming run that fails", () => {
     await runner.idle();
     expect(calls).toHaveLength(2);
     expect(stored("other")?.names).toEqual({ "Speaker 1": ALICE, "Speaker 2": BOB });
+  });
+
+  test("transient failures recover automatically once their cooldown elapses", async () => {
+    await space.note("call", CALL);
+    let clock = 1_000_000;
+    const localRunner = createNamingRunner({
+      tcw: space.tcw,
+      automatic: () => setting(),
+      read: async (messages, signal) => { calls.push(messages); signals.push(signal); return reply(calls.length); },
+      now: () => clock,
+      retryScheduleMs: [60_000, 300_000],
+    });
+    try {
+      reply = () => ONE_READING;
+      localRunner.consider("call");
+      await localRunner.idle();
+      localRunner.consider("call");
+      await localRunner.idle();
+      expect(calls).toHaveLength(2);
+
+      // Still inside 5-minute cooldown: skipped.
+      clock += 299_000;
+      localRunner.consider("call");
+      await localRunner.idle();
+      expect(calls).toHaveLength(2);
+
+      // Cooldown elapsed and service recovered: automatic consider now succeeds and applies names.
+      clock += 2_000;
+      reply = () => AGREED;
+      localRunner.consider("call");
+      await localRunner.idle();
+      expect(calls).toHaveLength(3);
+      expect(space.metadata("call").speaker_names).toEqual({ "Speaker 1": "Alice Chen", "Speaker 2": "Bob Stone" });
+    } finally {
+      localRunner.cancelAll();
+    }
+  });
+
+  test("schedules a background retry timer after a transient failure so recovery needs no manual click", async () => {
+    await space.note("call", CALL);
+    let clock = 1_000_000;
+    const localRunner = createNamingRunner({
+      tcw: space.tcw,
+      automatic: () => setting(),
+      read: async (messages, signal) => { calls.push(messages); signals.push(signal); return reply(calls.length); },
+      now: () => clock,
+      retryScheduleMs: [25, 25],
+    });
+    try {
+      reply = (call) => (call === 1 ? ONE_READING : AGREED);
+      localRunner.consider("call");
+      await localRunner.idle();
+      expect(calls).toHaveLength(1);
+      expect(space.metadata("call").speaker_names).toBeUndefined();
+
+      clock += 50;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await localRunner.idle();
+      expect(calls).toHaveLength(2);
+      expect(space.metadata("call").speaker_names).toEqual({ "Speaker 1": "Alice Chen", "Speaker 2": "Bob Stone" });
+    } finally {
+      localRunner.cancelAll();
+    }
+  });
+
+  test("paywall refusal pauses automatic runs during cooldown and resumes afterwards", async () => {
+    await space.note("call", CALL);
+    let clock = 1_000_000;
+    const localRunner = createNamingRunner({
+      tcw: space.tcw,
+      automatic: () => setting(),
+      read: async (messages, signal) => { calls.push(messages); signals.push(signal); return reply(calls.length); },
+      now: () => clock,
+      paywallCooldownMs: 3_600_000,
+    });
+    try {
+      reply = () => ({ replies: [], paywall: true });
+      localRunner.consider("call");
+      await localRunner.idle();
+      expect(calls).toHaveLength(1);
+
+      clock += 3_599_000;
+      localRunner.consider("call");
+      await localRunner.idle();
+      expect(calls).toHaveLength(1);
+
+      clock += 2_000;
+      reply = () => AGREED;
+      localRunner.consider("call");
+      await localRunner.idle();
+      expect(calls).toHaveLength(2);
+      expect(space.metadata("call").speaker_names).toEqual({ "Speaker 1": "Alice Chen", "Speaker 2": "Bob Stone" });
+    } finally {
+      localRunner.cancelAll();
+    }
   });
 });
 
@@ -400,5 +503,136 @@ describe("another account", () => {
     await runner.idle();
     expect(stored()).toBeUndefined();
     expect(suggestionWrites()).toEqual([]);
+  });
+});
+
+describe("non-PII diagnostic logging", () => {
+  test("logs stage, reason, counts, and sanitized error codes on failure without leaking transcript, model text, names, or raw errors", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await space.note("call", CALL);
+      reply = () => ({ replies: ["", "Alice Chen secret model reply"], paywall: false, errors: ["http_502"] });
+
+      runner.consider("call");
+      await runner.idle();
+      changed();
+      await runner.idle();
+      changed();
+      await runner.idle();
+
+      const logged = warn.mock.calls.filter(([tag]) => tag === "[SpeakerNaming]").map(([, payload]) => payload);
+      expect(logged).toEqual([
+        expect.objectContaining({
+          event: "failed",
+          sourceId: "call",
+          trigger: "auto",
+          stage: "parse_readings",
+          reason: "too_few_readings",
+          attempt: 1,
+          replies: 2,
+          emptyReplies: 1,
+          parsed: 0,
+          paywall: false,
+          errors: ["http_502"],
+        }),
+        expect.objectContaining({
+          event: "failed",
+          sourceId: "call",
+          trigger: "auto",
+          stage: "parse_readings",
+          reason: "too_few_readings",
+          attempt: 2,
+        }),
+        expect.objectContaining({
+          event: "skipped",
+          sourceId: "call",
+          trigger: "auto",
+          reason: "max_attempts_reached",
+          attempt: 2,
+        }),
+      ]);
+
+      const serialized = JSON.stringify(logged);
+      for (const secret of ["Alice", "Bob", "joining", "secret model reply"]) {
+        expect(serialized).not.toContain(secret);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("logs paywall refusal and raw thrown errors without leaking error messages", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await space.note("call", CALL);
+      reply = () => { throw new Error("sensitive upstream text mentioning Alice Chen"); };
+      runner.suggest("call");
+      await runner.idle();
+
+      reply = () => ({ replies: [], paywall: true, errors: ["paywall:credit_budget_exceeded"] });
+      runner.consider("call");
+      await runner.idle();
+      changed();
+      await runner.idle();
+
+      const logged = warn.mock.calls.filter(([tag]) => tag === "[SpeakerNaming]").map(([, payload]) => payload);
+      expect(logged).toEqual([
+        expect.objectContaining({
+          event: "failed",
+          sourceId: "call",
+          trigger: "menu",
+          stage: "model_read",
+          reason: "error",
+          errorCode: "error",
+          attempt: null,
+        }),
+        expect.objectContaining({
+          event: "failed",
+          sourceId: "call",
+          trigger: "auto",
+          stage: "parse_readings",
+          reason: "paywall",
+          paywall: true,
+          errors: ["paywall:credit_budget_exceeded"],
+        }),
+        expect.objectContaining({
+          event: "skipped",
+          sourceId: "call",
+          trigger: "auto",
+          reason: "session_paywall_refused",
+        }),
+      ]);
+      expect(JSON.stringify(logged)).not.toContain("sensitive upstream text");
+      expect(JSON.stringify(logged)).not.toContain("Alice Chen");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("logs request_too_large with byte size when prompt exceeds the API cap", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const letters = Math.ceil(MAX_NAMING_REQUEST_BYTES / 2) + 1;
+      await space.note("huge", [
+        { index: 0, speaker_name: "Me", text: "Hi", start_time: 0, end_time: 20, channel: 0 },
+        { index: 1, speaker_name: "Speaker 1", text: "я".repeat(letters), start_time: 20, end_time: 80, channel: 1, speaker_id: "A" },
+      ]);
+      runner.consider("huge");
+      await runner.idle();
+
+      const logged = warn.mock.calls.filter(([tag]) => tag === "[SpeakerNaming]").map(([, payload]) => payload);
+      expect(logged).toEqual([
+        expect.objectContaining({
+          event: "skipped",
+          sourceId: "huge",
+          trigger: "auto",
+          reason: "request_too_large",
+          maxBytes: MAX_NAMING_REQUEST_BYTES,
+        }),
+      ]);
+      expect((logged[0] as { bodyBytes: number }).bodyBytes).toBeGreaterThan(MAX_NAMING_REQUEST_BYTES);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

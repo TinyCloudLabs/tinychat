@@ -396,7 +396,7 @@ export function SettingsPage({
                 </SectionCard>
                 {showVoiceNotes && speakerNameSuggestionsEnabled() && (
                   <SectionCard icon={MicIcon} title="Speaker names">
-                    <SuggestSpeakerNamesSettings tcw={tcw} />
+                    <SuggestSpeakerNamesSettings tcw={tcw} openkeyHost={openkeyHost} />
                   </SectionCard>
                 )}
               </>

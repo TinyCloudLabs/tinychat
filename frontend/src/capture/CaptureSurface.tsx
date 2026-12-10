@@ -59,6 +59,11 @@ import type { GenerateDeps } from "@/lib/meetingSummary/generateSummary";
 import { chatReadings } from "@/lib/speakerNaming/namingChat";
 import { speakerNameSuggestionsEnabled } from "@/lib/speakerNaming/namingFeature";
 import { createNamingRunner } from "@/lib/speakerNaming/namingRunner";
+import type { VoiceprintMatcher } from "@/lib/speakerNaming/voiceprintCascade";
+import { voiceprintNamingEnabled } from "@/lib/speakerNaming/voiceprintFeature";
+import { VoiceprintInviteButton } from "./library/VoiceprintInviteButton";
+import { VoiceprintInviteContext, type VoiceprintInviteActions } from "./library/SpeakerLabel";
+import { createPeerVoiceprintInvite, formatVoiceprintShareMessage, resolveOpenKeyApiOrigin } from "@/lib/speakerNaming/voiceprintDelegationStore";
 import { readSuggestSpeakerNames } from "@/lib/speakerNaming/suggestSpeakerNames";
 import { scheduledSpace } from "@/lib/spaceQueue";
 import { combinedModel, useNotePipelines, type NotePipelineView } from "@/lib/voiceNotes/useNotePipeline";
@@ -91,6 +96,10 @@ export interface CaptureSurfaceProps {
   summaryComplete?: GenerateDeps["complete"];
   /** Runs after a summary run ends, or a naming run's model calls return, so the parent can re-read billing (both spend credits). */
   onSummarySettled?: () => void;
+  /** Optional Track 1 voiceprint matcher (active only when `VITE_BIOMETRICS_VOICEPRINTS === "true"`). */
+  matchVoiceprints?: VoiceprintMatcher;
+  /** OpenKey web origin for creating/claiming peer voiceprint consent links. */
+  openkeyHost?: string;
 }
 
 const SCROLLER = "relative h-full overflow-y-auto";
@@ -125,7 +134,7 @@ export function CaptureSurface(props: CaptureSurfaceProps) {
   );
 }
 
-function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, meetingsSlot, summaryComplete, onSummarySettled, soft, desktopHome }: CaptureSurfaceProps & { soft: boolean; desktopHome: boolean }) {
+function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, meetingsSlot, summaryComplete, onSummarySettled, matchVoiceprints, openkeyHost, soft, desktopHome }: CaptureSurfaceProps & { soft: boolean; desktopHome: boolean }) {
   const navigate = useNavigate();
   // One summary runner per signed-in space: another account (tcw) or unmount stops every run.
   // The settle hook is read through a ref so a new parent callback identity does not rebuild the runner.
@@ -139,11 +148,37 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
   // One naming runner per signed-in space, beside the summary runner and stopped with it; none in a build without
   // suggested speaker names. It is asked about a voice note whenever one changes (a transcript landed) and, by the
   // note's page, when one is opened.
+  const voiceprintInviteActions = useMemo<VoiceprintInviteActions | undefined>(() => {
+    if (!voiceprintNamingEnabled() || !openkeyHost) return undefined;
+    const apiOrigin = resolveOpenKeyApiOrigin(openkeyHost);
+    return {
+      openkeyHost,
+      createInviteForName: async (name: string) => {
+        const created = await createPeerVoiceprintInvite({
+          tcw,
+          openkeyApiUrl: apiOrigin,
+          openkeyWebUrl: openkeyHost,
+          requesterName: "TinyCloud One",
+          recipientHint: name.trim() || undefined,
+        });
+        return {
+          shareUrl: created.shareUrl,
+          message: formatVoiceprintShareMessage(created.shareUrl, name),
+        };
+      },
+    };
+  }, [tcw, openkeyHost]);
   const naming = useMemo(
     () => speakerNameSuggestionsEnabled()
-      ? createNamingRunner({ tcw, read: chatReadings(backendUrl, sessionStore), automatic: () => readSuggestSpeakerNames(tcw), onSpent: () => settledRef.current?.() })
+      ? createNamingRunner({
+        tcw,
+        read: chatReadings(backendUrl, sessionStore),
+        automatic: () => readSuggestSpeakerNames(tcw),
+        onSpent: () => settledRef.current?.(),
+        matchVoiceprints,
+      })
       : undefined,
-    [tcw, backendUrl, sessionStore],
+    [tcw, backendUrl, sessionStore, matchVoiceprints],
   );
   useEffect(() => {
     if (naming === undefined) return;
@@ -441,6 +476,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             activityViews={activityViews}
             platform={platform}
             activityControl={!sidebarActivity && libraryScreen ? activityControl : undefined}
+            headerAction={voiceprintNamingEnabled() && openkeyHost ? <VoiceprintInviteButton tcw={tcw} openkeyHost={openkeyHost} /> : undefined}
           />
         </div>
       </div>
@@ -458,6 +494,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             onBack={() => goUp(navigate, noteBackTarget(location.state, notePage))}
           />
         ) : noteScreen || (recentNoteId !== null && openNote !== null) ? (
+          <VoiceprintInviteContext.Provider value={voiceprintInviteActions}>
           <NoteDetail
             key={screen.noteId ?? recentNoteId}
             library={library}
@@ -479,6 +516,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
             calendarLinks={calendarLinks}
             onGranolaDeleted={() => showNotice("Meeting deleted")}
           />
+          </VoiceprintInviteContext.Provider>
         ) : wide ? (
           empty ? (
             <FirstUse platform={platform} className="px-6 pt-10 expanded:px-8" />

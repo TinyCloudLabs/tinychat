@@ -33,6 +33,7 @@ export const SPEAKER_NAMES_COPY = {
     thanked: "Someone thanks them by name:",
     inferred: "Worked out from what is said:",
     invited: "Invited to this meeting",
+    voiceprint: "Matched by voiceprint",
   },
   quote: (words: string) => `“${words}”`,
   suggestionsFound: (count: number) => `Names suggested for ${count} speakers.`,
@@ -40,7 +41,9 @@ export const SPEAKER_NAMES_COPY = {
   suggestNames: "Suggest names",
   // Settings → Voice notes.
   setting: "Suggest speaker names",
-  settingHelp: "A name is suggested from the note's transcript and the names in your meetings, and nothing is renamed until you choose Use. A suggestion uses credits like a chat message. Off: names are suggested only when you choose Suggest names in a note's transcript menu.",
+  settingHelp: "Unnamed speakers are named automatically from the note's transcript and the names in your meetings, marked Suggested so you can edit or reset them anytime. Naming uses credits like a chat message. Off: names are suggested only when you choose Suggest names in a note's transcript menu.",
+  settingHelpWithVoiceprints: "Consented peer voiceprints match first at zero credit cost. For any remaining speakers, unnamed speakers are named automatically from the transcript and your meeting participants (using credits like a chat message), marked Suggested so you can edit or reset them anytime.",
+
   settingUnread: "Could not read this setting.",
   settingUnsaved: "Could not save this setting. Try again.",
 } as const;

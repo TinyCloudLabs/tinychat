@@ -79,6 +79,8 @@ export interface PipelineOnDevice {
   download: PipelineDownloadState;
   /** iOS's built-in speech (`OnDeviceSttStatus["appleSpeech"]`): there is no model to fetch, only assets the OS installs. Absent where a model is. */
   appleSpeech?: "unsupported" | "locale_unsupported" | "asset_missing" | "ready";
+  /** iPhone only: the queued job waits for TinyCloud One to be open again (the model runs only while it is). */
+  paused?: "background" | null;
   sync: PipelineTranscriptSync | null;
 }
 
@@ -355,7 +357,7 @@ function onDeviceStep(input: NotePipelineInput, od: PipelineOnDevice): Result {
       const progress = queue?.percent == null ? null : Math.min(1, Math.max(0, queue.percent / 100));
       return withProgress("active", input.device === "mac" ? LOCAL_COPY.transcribingOnMac(progress) : LOCAL_COPY.transcribing(progress), progress);
     }
-    case "queued": return { state: "waiting", caption: LOCAL_COPY.queued(queue?.position ?? null) };
+    case "queued": return { state: "waiting", caption: od.paused === "background" ? LOCAL_COPY.pausedBackground : LOCAL_COPY.queued(queue?.position ?? null) };
     case "waiting_for_model": return modelStep(od, input.device) ?? { state: "waiting", caption: LOCAL_COPY.queued(queue?.position ?? null) };
   }
 }

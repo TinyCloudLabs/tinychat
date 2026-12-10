@@ -92,6 +92,7 @@ final class TranscriptionCoreTests: XCTestCase {
 
     private final class FakeBackend: TranscriptionBackend {
         var isChecking = false
+        var generation = 0
         var session: FakeSession?
         var loadError: Error?
         func makeSession() throws -> TranscriptionSession? {
@@ -102,6 +103,7 @@ final class TranscriptionCoreTests: XCTestCase {
 
     private final class FakeSession: TranscriptionSession {
         let runPatch: [String: Any] = ["pack": "small", "engine": "parakeet"]
+        var foregroundOnly = false
         private let lock = NSLock()
         private var started: [String] = []
         /// What a decode does between checkpoints; may block, may throw. Receives the id and the
@@ -134,6 +136,7 @@ final class TranscriptionCoreTests: XCTestCase {
     private var session: FakeSession!
     private var core: TranscriptionCore!
     private var events: Recorder!
+    private var gate: ForegroundMetalGate!
 
     override func setUp() {
         library = FakeLibrary()
@@ -141,7 +144,10 @@ final class TranscriptionCoreTests: XCTestCase {
         session = FakeSession()
         backend.session = session
         events = Recorder()
-        core = TranscriptionCore(library: library, backend: backend, label: "xyz.tinycloud.exo.stt.test.\(UUID().uuidString)")
+        gate = ForegroundMetalGate()
+        core = TranscriptionCore(library: library, backend: backend, label: "xyz.tinycloud.exo.stt.test.\(UUID().uuidString)",
+                                 foregroundGate: gate)
+        gate.onForeground { [core] in core!.resumeFromBackground() }
         core.onTranscribed = { [events] id, outcome in events!.add("transcribed:\(id):\(outcome)") }
         core.onProgress = { [events] id, percent in if percent == 100 { events!.add("progress100:\(id)") } }
         core.onFailed = { [events] id, code, _ in events!.add("failed:\(id):\(code)") }
@@ -712,5 +718,122 @@ final class TranscriptionCoreTests: XCTestCase {
         XCTAssertEqual(snapshot.first?["state"] as? String, "running")
         release.signal()
         settle()
+    }
+
+    // MARK: GPU models pause while the app is not open
+
+    /// Holds the first decode of `id` after its first checkpoint, then runs a second checkpoint, as a model does between windows.
+    private func holdBetweenWindows(of heldId: String, entered: DispatchSemaphore, release: DispatchSemaphore) {
+        let held = Recorder()
+        session.decode = { id, checkpoint in
+            try checkpoint()
+            if id == heldId, held.add(id) == 1 {
+                entered.signal()
+                release.wait()
+            }
+            try checkpoint()
+        }
+    }
+
+    func testABackgroundPauseKeepsTheNoteQueuedWithoutBurningAnAttemptAndResumesWhenOpen() {
+        session.foregroundOnly = true
+        library.seed("a", state: "queued", attempts: AttemptGuard.maxAttempts - 1)
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        holdBetweenWindows(of: "a", entered: entered, release: release)
+        core.reconcile()
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(library.sidecar("a")["attempts"] as? Int, AttemptGuard.maxAttempts)
+
+        gate.didEnterBackground()
+        release.signal()
+        waitUntil("paused") { core.queueSnapshot().first?["pausedReason"] as? String == "background" }
+        settle()
+        XCTAssertEqual(core.queueSnapshot().first?["state"] as? String, "queued")
+        XCTAssertEqual(core.pausedReason, "background")
+        XCTAssertEqual(library.sidecar("a")["state"] as? String, "queued")
+        XCTAssertEqual(library.sidecar("a")["attempts"] as? Int, AttemptGuard.maxAttempts - 1)
+        XCTAssertFalse(events.all.contains { $0.hasPrefix("failed:") })
+        XCTAssertEqual(session.startedIds, ["a"])
+
+        gate.didBecomeActive()
+        waitUntil("finished once open") { library.hasTranscript("a") }
+        settle()
+        XCTAssertEqual(session.startedIds, ["a", "a"])
+        XCTAssertEqual(library.sidecar("a")["state"] as? String, "done")
+        XCTAssertEqual(library.sidecar("a")["attempts"] as? Int, AttemptGuard.maxAttempts)
+        XCTAssertNil(core.pausedReason)
+    }
+
+    func testRepeatedBackgroundPausesNeverReachTheAttemptCap() {
+        session.foregroundOnly = true
+        library.seed("a", state: "queued")
+        for round in 1...(AttemptGuard.maxAttempts + 2) {
+            let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            holdBetweenWindows(of: "a", entered: entered, release: release)
+            if round == 1 { core.reconcile() } else { gate.didBecomeActive() }
+            XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+            gate.didEnterBackground()
+            release.signal()
+            waitUntil("paused \(round)") { core.pausedReason == "background" }
+            settle()
+            XCTAssertEqual(library.sidecar("a")["attempts"] as? Int, 0)
+        }
+        session.decode = { _, checkpoint in try checkpoint() }
+        gate.didBecomeActive()
+        waitUntil("finished") { library.hasTranscript("a") }
+        XCTAssertFalse(events.all.contains("failed:a:too_many_attempts"))
+    }
+
+    func testAForegroundOnlyModelStartsNothingInTheBackground() {
+        session.foregroundOnly = true
+        gate.didEnterBackground()
+        library.seed("a", state: "queued")
+        core.reconcile()
+        waitUntil("paused") { core.pausedReason == "background" }
+        settle()
+        XCTAssertTrue(session.startedIds.isEmpty)
+        XCTAssertEqual(library.sidecar("a")["state"] as? String, "queued")
+        XCTAssertEqual(library.sidecar("a")["attempts"] as? Int, 0)
+
+        gate.didBecomeActive()
+        waitUntil("finished once open") { library.hasTranscript("a") }
+        XCTAssertEqual(session.startedIds, ["a"])
+    }
+
+    func testAModelThatMayRunInTheBackgroundIsNotPaused() {
+        gate.didEnterBackground()
+        library.seed("a", state: "queued")
+        core.reconcile()
+        waitUntil("finished in the background") { library.hasTranscript("a") }
+        XCTAssertNil(core.pausedReason)
+    }
+
+    func testACancelWhilePausedWins() {
+        session.foregroundOnly = true
+        gate.didEnterBackground()
+        library.seed("a", state: "queued")
+        core.reconcile()
+        waitUntil("paused") { core.pausedReason == "background" }
+        core.cancel(id: "a")
+        settle()
+        XCTAssertEqual(library.sidecar("a")["state"] as? String, "cancelled")
+        gate.didBecomeActive()
+        settle()
+        XCTAssertTrue(session.startedIds.isEmpty)
+    }
+
+    func testChoosingAnotherModelRestartsTheRunningNoteWithoutBurningAnAttempt() {
+        library.seed("a", state: "queued")
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        holdBetweenWindows(of: "a", entered: entered, release: release)
+        core.reconcile()
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        backend.generation += 1
+        release.signal()
+        waitUntil("restarted and finished") { library.hasTranscript("a") }
+        settle()
+        XCTAssertEqual(session.startedIds, ["a", "a"])
+        XCTAssertEqual(library.sidecar("a")["attempts"] as? Int, 1)
+        XCTAssertEqual(library.sidecar("a")["state"] as? String, "done")
     }
 }
