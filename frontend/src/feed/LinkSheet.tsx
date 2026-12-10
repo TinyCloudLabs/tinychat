@@ -107,7 +107,7 @@ export function LinkSheet({
   const host = activeUrl ? displayHost(activeUrl) : title || "Document";
   const headerSubtitle = activeUrl || "In-app view";
   const tauri = isTauriDesktop();
-  const privateHost = Boolean(!isHtmlMode && url && isPrivateHost(url));
+  const privateHost = Boolean(!isHtmlMode && activeUrl && isPrivateHost(activeUrl));
   const useTauriChildWebview = Boolean(
     DESKTOP_CHILD_WEBVIEW_ENABLED && !isHtmlMode && !privateHost && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
   );
@@ -416,7 +416,7 @@ export function LinkSheet({
       return (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <p className="text-callout font-medium">This page is on a private network.</p>
-          <OpenInBrowser url={url} />
+          <OpenInBrowser url={activeUrl ?? url} />
         </div>
       );
     }
@@ -500,7 +500,7 @@ export function LinkSheet({
               >
                 Try again
               </button>
-              <OpenInBrowser url={url} />
+              <OpenInBrowser url={activeUrl ?? url} />
             </div>
           </div>
         );
@@ -536,7 +536,7 @@ export function LinkSheet({
       return (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <p className="text-callout font-medium">{host} only opens in a browser.</p>
-          <OpenInBrowser url={url} />
+          <OpenInBrowser url={activeUrl ?? url} />
         </div>
       );
     }

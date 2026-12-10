@@ -210,8 +210,8 @@ mod linux {
 mod webview2 {
     use super::child_webview2_permission_state;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Controller, ICoreWebView2_27, COREWEBVIEW2_PERMISSION_KIND,
-        COREWEBVIEW2_PERMISSION_STATE,
+        ICoreWebView2Controller, ICoreWebView2PermissionRequestedEventArgs2, ICoreWebView2_27,
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE,
     };
     use webview2_com::{PermissionRequestedEventHandler, ScreenCaptureStartingEventHandler};
     use windows_core::Interface;
@@ -231,7 +231,11 @@ mod webview2 {
                         let _ = args.PermissionKind(&mut kind);
                         #[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
                         super::DENIED_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        args.SetState(COREWEBVIEW2_PERMISSION_STATE(child_webview2_permission_state(kind.0)))
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE(child_webview2_permission_state(kind.0)))?;
+                        if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                            let _ = args2.SetHandled(true);
+                        }
+                        Ok(())
                     })),
                     &mut token,
                 )
@@ -241,7 +245,10 @@ mod webview2 {
                     .add_ScreenCaptureStarting(
                         &ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
                             if let Some(args) = args {
+                                #[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
+                                super::DENIED_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 args.SetCancel(true)?;
+                                let _ = args.SetHandled(true);
                             }
                             Ok(())
                         })),
