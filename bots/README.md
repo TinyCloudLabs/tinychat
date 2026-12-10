@@ -699,9 +699,10 @@ phala logs dstack-bots-gateway-1 --cvm-id <BOTS_PHALA_CVM_ID> --stderr --since 1
 
 Expect `{"gateway":"secrets_ready"}`. A `secrets_unavailable` line (for example `EACCES`) means secret requests stay
 off: the routes answer 503, Main is offered no secret tools, and everything else runs as before. No group or root is
-needed: on the pinned `dstack-0.5.12`, systemd creates `/run/dstack.sock` with `SocketMode=0777`
-(meta-dstack v0.5.12 → dstack 43f69f4, `basefiles/dstack-guest-agent.socket`). The guest agent doesn't check the
-caller's uid, and `GetKey` is served at `/GetKey` on that socket with a hex `key`. `secret-dstack.test.ts` fails when
+needed: on the pinned `dstack-0.6.6`, systemd creates `/run/dstack.sock` with `SocketMode=0777`
+(dstack v0.6.6, `os/common/rootfs/dstack-guest-agent.socket`). The guest agent records the caller's uid only in its
+access log, and `GetKey` is served by the v0 API at `/GetKey` on that socket with a hex `key`, derived the same way as
+on 0.5, so the sealing key and the approval requester stay the same across the move. `secret-dstack.test.ts` fails when
 the pinned OS image changes, so this gets checked again.
 
 Its configuration lives in the `production-bots` GitHub environment:
@@ -730,6 +731,31 @@ The backend picks up `BOTS_ENABLED`, `BOTS_TEST_ACCOUNTS`, `BOTS_SERVICE_URL=htt
 `BOTS_POST_TIMEOUT_MS` from `production-api` variables and `BOTS_SERVICE_SECRET` and `BOTS_BACKEND_CALL_SECRET` from
 `production-api` secrets, through `.github/workflows/deploy-backend-phala.yml`. `BOTS_ENABLED` defaults to `false`.
 Sibling admission needs `BOTS_BACKEND_CALL_SECRET` set to the same value in `production-bots` and `production-api`.
+
+### Moving to another node
+
+The same workflow puts a new bots server on another Phala node:
+
+```bash
+gh workflow run deploy-bots-phala.yml --ref main -f ref=<full main SHA> -f new_server_on=prod15
+```
+
+The new server is a replica of the running one: the same app id, so the key service gives the gateway the same
+sealing key and the same TinyCloud One approval key. `.github/scripts/phala-bots-node-check.mjs` checks that first: the
+node must take its keys from a key service that gives this app the same public key as the running server's, offer the
+pinned production OS image, and have a free slot. The `new_server_on` choice lists only nodes that pass. The workflow
+then deploys `ref` to the new server, checks its OS image and `/healthz` like any deploy, and leaves the running server
+as it is. The new server starts with empty `bot-data` and `bot-budget` volumes; the bots registry stays in the
+backend's space and archived history stays on each owner's node.
+
+The job summary ends with the switch, filled in with that run's values:
+
+1. Set `BOTS_PHALA_CVM_ID` in `production-bots` to the new server, so later deploys go there.
+2. Set `BOTS_SERVICE_CONNECT_HOST` in `production-api` to the new server's TLS-passthrough host and redeploy the backend.
+3. Point `BOTS_INGRESS_DOMAIN` (CNAME) at the new server's gateway.
+4. Once the backend uses the new server, delete the old one with `phala cvms delete`.
+
+To add a node, check it with the script and add it to the `new_server_on` options.
 
 ### Deploy order
 

@@ -10,6 +10,11 @@ name: Deploy bots to Phala Cloud
 # it: through the CVM's TLS-passthrough host, with the certificate checked against BOTS_INGRESS_DOMAIN (TC-3056).
 # Configuration lives in the production-bots environment (see "Deploying" in bots/README.md). The backend reaches
 # this service through the BOTS_* settings that deploy-backend-phala.yml passes to the backend CVM.
+#
+# With new_server_on set to a node, it first creates a new bots server on that node, a replica of the running one with
+# the same app id and so the same keys, and then deploys `ref` to the new server only; the running server is not
+# touched. Switching traffic to it is a separate step ("Moving to another node" in bots/README.md):
+#   gh workflow run deploy-bots-phala.yml --ref main -f ref=<full main SHA> -f new_server_on=prod15
 
 on:
   workflow_dispatch:
@@ -18,6 +23,14 @@ on:
         description: Full 40-character SHA of the commit on main to build and deploy
         type: string
         required: true
+      new_server_on:
+        description: Create a new bots server on this node and deploy there; "none" updates the running server
+        type: choice
+        # Only nodes whose key service gives the bots app its current keys (see phala-bots-node-check.mjs).
+        options:
+          - none
+          - prod15
+        default: none
 
 concurrency:
   group: tinychat-bots-phala-production
@@ -30,9 +43,14 @@ env:
   # Fixed, not configurable: bots/docker-compose.phala.yml names these repositories next to the digest placeholders.
   BOTS_IMAGE: ghcr.io/tinycloudlabs/tinychat-bots
   INGRESS_IMAGE: ghcr.io/tinycloudlabs/tinychat-backend
-  # The same production dstack OS image as the backend CVM (deploy-backend-phala.yml).
-  PHALA_OS_IMAGE: dstack-0.5.12
-  PHALA_OS_IMAGE_HASH: 8db40cb23008d6213668b5816702d100b37b859a8a5bfd18d938ae3a1b3715bd
+  # The production dstack OS image of every bots server (dstack v0.6.6 release, guest OS mkosi-os-v0.6.6). Every deploy
+  # puts the server on it ("Move the server to the pinned OS image") and checks it after.
+  PHALA_OS_IMAGE: dstack-0.6.6
+  PHALA_OS_IMAGE_HASH: 5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec
+  # The image the running server had before. Accepted only by the check before an in-place deploy, which moves the
+  # server to PHALA_OS_IMAGE; nothing after that deploy accepts it, and a new server is never created from it.
+  PHALA_PREVIOUS_OS_IMAGE: dstack-0.5.12
+  PHALA_PREVIOUS_OS_IMAGE_HASH: 8db40cb23008d6213668b5816702d100b37b859a8a5bfd18d938ae3a1b3715bd
 
 jobs:
   deploy:
@@ -46,14 +64,14 @@ jobs:
       packages: write
     env:
       DEPLOY_SHA: ${{ inputs.ref }}
-      # The bots CVM only. This never falls back to the backend's PHALA_CVM_ID.
-      BOTS_PHALA_CVM_ID: ${{ vars.BOTS_PHALA_CVM_ID }}
       BOTS_INGRESS_DOMAIN: ${{ vars.BOTS_INGRESS_DOMAIN }}
     steps:
       - name: Require this workflow from main and a full commit SHA
         env:
           EXPECTED: ${{ github.repository }}/.github/workflows/deploy-bots-phala.yml@refs/heads/main
           WORKFLOW_REF: ${{ github.workflow_ref }}
+          # The bots CVM only. This never falls back to the backend's PHALA_CVM_ID.
+          CONFIGURED_CVM_ID: ${{ vars.BOTS_PHALA_CVM_ID }}
         run: |
           if [ "$GITHUB_REF" != refs/heads/main ] || [ "$WORKFLOW_REF" != "$EXPECTED" ]; then
             echo "::error::Deploy bots runs only from main (got $GITHUB_REF, $WORKFLOW_REF). Use: gh workflow run deploy-bots-phala.yml --ref main -f ref=<full main SHA>"
@@ -63,7 +81,9 @@ jobs:
             echo "::error::ref must be a full commit SHA, got '$DEPLOY_SHA'"
             exit 1
           fi
+          # Through GITHUB_ENV, not job env, so "Create the new bots server" can point the later steps at the new one.
           {
+            echo "BOTS_PHALA_CVM_ID=$CONFIGURED_CVM_ID"
             echo "ENV_FILE=$RUNNER_TEMP/phala-bots.env"
             echo "RENDERED_COMPOSE=$RUNNER_TEMP/bots-docker-compose.phala.yml"
           } >> "$GITHUB_ENV"
@@ -92,6 +112,8 @@ jobs:
             /.github/scripts/phala-os-guard.sh
             /.github/scripts/test-phala-os-guard.sh
             /.github/scripts/bots-healthz.mjs
+            /.github/scripts/phala-bots-node-check.mjs
+            /.github/scripts/test-phala-bots-node-check.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -168,6 +190,68 @@ jobs:
       - name: Test the OS image guard
         run: bash .os-guard/.github/scripts/test-phala-os-guard.sh
 
+      # A new server is a replica of the running one, on a node whose key service gives this app the same keys, so the
+      # gateway's sealing key and its TinyCloud One approval key stay the same. Every later step then works on the new
+      # server through BOTS_PHALA_CVM_ID; the running server is left as it is.
+      - name: Create the new bots server
+        if: inputs.new_server_on != 'none'
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+          TARGET_NODE: ${{ inputs.new_server_on }}
+        run: |
+          set -euo pipefail
+          node --test .os-guard/.github/scripts/test-phala-bots-node-check.mjs
+          # A new server copies the running one's OS image, so the running one must already be on the pinned image:
+          # run this workflow with new_server_on=none first.
+          if ! SOURCE="$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)"; then
+            echo "::error title=Could not resolve Phala CVM::The running bots server could not be read"
+            exit 1
+          fi
+          if ! bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$SOURCE"; then
+            echo "::error title=Running server not on ${PHALA_OS_IMAGE}::Deploy with new_server_on=none first; it moves the running server to ${PHALA_OS_IMAGE}"
+            exit 1
+          fi
+          cp .os-guard/.github/scripts/phala-bots-node-check.mjs "$RUNNER_TEMP/deploy-tools/"
+          FIT="$(cd "$RUNNER_TEMP/deploy-tools" && PHALA_CVM_ID="$BOTS_PHALA_CVM_ID" node phala-bots-node-check.mjs)"
+          NODE_ID="$(jq -r '.teepodId' <<<"$FIT")"
+          [[ "$NODE_ID" =~ ^[0-9]+$ ]] || { echo "::error title=No node id::The node check returned no node id"; exit 1; }
+          echo "Node $(jq -r '.node' <<<"$FIT") (id $NODE_ID) uses key service $(jq -r '.kms' <<<"$FIT"), which gives this app its current keys."
+
+          if ! RAW="$(phala cvms replicate "$BOTS_PHALA_CVM_ID" --node-id "$NODE_ID" --json)"; then
+            echo "::error title=Could not create the new server::Phala refused the replica on $TARGET_NODE"
+            echo "$RAW" | jq '{success, error, details}' || true
+            exit 1
+          fi
+          NEW_ID="$(jq -r '.vm_uuid // .id // empty' <<<"$RAW")"
+          [ -n "$NEW_ID" ] || { echo "::error title=No new server id::$(jq -c '{success, error}' <<<"$RAW")"; exit 1; }
+          {
+            echo
+            echo "### New bots server"
+            echo
+            echo "- Node: \`$TARGET_NODE\`"
+            echo "- Copied from: \`$BOTS_PHALA_CVM_ID\` (left running and unchanged)"
+            echo "- New server: \`$NEW_ID\`"
+            echo "- If a later step fails, remove it with \`phala cvms delete $NEW_ID\`, or retry the deploy on it by"
+            echo "  setting \`BOTS_PHALA_CVM_ID\` to it first."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Waiting for the new server to start (up to 15 minutes)..."
+          for i in {1..90}; do
+            STATUS="$(phala cvms get "$NEW_ID" --json | jq -r '.status // "unknown"')"
+            echo "Attempt $i/90: status='$STATUS'"
+            [ "$STATUS" = running ] && break
+            if [ "$STATUS" = failed ] || [ "$STATUS" = error ]; then
+              echo "::error title=New server failed::The new server on $TARGET_NODE ended with status '$STATUS'"
+              exit 1
+            fi
+            [ "$i" -lt 90 ] || { echo "::error title=New server timeout::The new server did not start"; exit 1; }
+            sleep 10
+          done
+          {
+            echo "SOURCE_PHALA_CVM_ID=$BOTS_PHALA_CVM_ID"
+            echo "BOTS_PHALA_CVM_ID=$NEW_ID"
+          } >> "$GITHUB_ENV"
+
       - name: Require a permitted OS image on the CVM
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
@@ -179,7 +263,18 @@ jobs:
             exit 1
           fi
           echo "$RAW" | jq '{id, name, status, app_id, instance_type, gateway, updated_at, created_at}'
-          bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"
+          if bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"; then
+            exit 0
+          fi
+          # The one move this allows: a running server still on the previous image, which this deploy moves to the pinned one.
+          if [ -z "${SOURCE_PHALA_CVM_ID:-}" ] && PHALA_OS_IMAGE="$PHALA_PREVIOUS_OS_IMAGE" PHALA_OS_IMAGE_HASH="$PHALA_PREVIOUS_OS_IMAGE_HASH" \
+              bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"; then
+            echo "::notice title=OS image move::This deploy moves the server from ${PHALA_PREVIOUS_OS_IMAGE} to ${PHALA_OS_IMAGE}"
+            echo "- OS image move: \`${PHALA_PREVIOUS_OS_IMAGE}\` → \`${PHALA_OS_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "OS_IMAGE_MOVE=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          exit 1
 
       # The ingress needs the CVM's own gateway (GATEWAY_DOMAIN in the compose), read from the CVM like the backend does.
       - name: Resolve Phala gateway CNAME
@@ -303,6 +398,38 @@ jobs:
 
       # The complete env set of the bots CVM: each value goes only to the service that needs it (see the compose).
       # The limit overrides are optional; an empty value keeps the compose default.
+      # `phala deploy --cvm-id` keeps a running server's OS image (its --image applies only when it creates a server), so
+      # a server still on the previous image moves first, through Phala's OS image update: it shuts the server down,
+      # swaps the image and starts it again on the running compose. Runs after the images are built, so a failed build
+      # moves nothing. Phala offers no way back from 0.6 to 0.5.
+      - name: Move the server to the pinned OS image
+        if: env.OS_IMAGE_MOVE == '1'
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+        run: |
+          set -euo pipefail
+          cp .os-guard/.github/scripts/phala-os-image-move.mjs "$RUNNER_TEMP/deploy-tools/"
+          (cd "$RUNNER_TEMP/deploy-tools" && PHALA_CVM_ID="$BOTS_PHALA_CVM_ID" node phala-os-image-move.mjs)
+          echo "Waiting for the server to run on ${PHALA_OS_IMAGE} (up to 20 minutes)..."
+          for i in {1..120}; do
+            RAW="$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)" || RAW='{}'
+            STATUS="$(jq -r '.status // "unknown"' <<<"$RAW")"
+            OS="$(jq -r '.os.name // "unknown"' <<<"$RAW")"
+            echo "Attempt $i/120: status='$STATUS' os='$OS'"
+            if [ "$STATUS" = running ] && bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW" >/dev/null 2>&1; then
+              echo "The server runs on ${PHALA_OS_IMAGE}."
+              echo "- OS image: the server now runs on \`${PHALA_OS_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$STATUS" = failed ] || [ "$STATUS" = error ]; then
+              echo "::error title=OS image move failed::The server reported '$STATUS' while moving to ${PHALA_OS_IMAGE}"
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "::error title=OS image move timed out::The server did not run on ${PHALA_OS_IMAGE} within 20 minutes (last: status '$STATUS', OS '$OS')"
+          exit 1
+
       - name: Deploy to Phala Cloud
         id: deploy
         env:
@@ -410,7 +537,9 @@ jobs:
             --env "$ENV_FILE" \
             --wait \
             --no-public-logs \
-            --no-public-sysinfo
+            --no-public-sysinfo \
+            --no-dev-os \
+            --image "$PHALA_OS_IMAGE"
 
       # Fail closed if the deploy left the CVM on a different OS image (same rule as the check before the deploy).
       - name: Verify the OS image after deploy
@@ -478,6 +607,28 @@ jobs:
           done
           echo "::error title=Bots health probe failed::/healthz via ${BOTS_CONNECT_HOST} did not answer 200 ok with a certificate for ${BOTS_INGRESS_DOMAIN}"
           exit 1
+
+      # The new server answers but takes no traffic yet. These are the switch-over steps, with this run's values.
+      - name: Summarize the switch to the new server
+        if: inputs.new_server_on != 'none'
+        env:
+          TARGET_NODE: ${{ inputs.new_server_on }}
+        run: |
+          {
+            echo
+            echo "### Switch traffic to the new server"
+            echo
+            echo "The new server on \`$TARGET_NODE\` passed \`/healthz\`. The backend still talks to \`$SOURCE_PHALA_CVM_ID\`."
+            echo
+            echo '```bash'
+            echo "gh variable set BOTS_PHALA_CVM_ID --env production-bots --body '$BOTS_PHALA_CVM_ID'"
+            echo "gh variable set BOTS_SERVICE_CONNECT_HOST --env production-api --body '$BOTS_CONNECT_HOST'"
+            echo "gh workflow run deploy-production.yml --ref main -f tag=<the backend's current release tag> -f web=false"
+            echo '```'
+            echo
+            echo "Then point \`${BOTS_INGRESS_DOMAIN}\` (CNAME) at \`$PHALA_GATEWAY_CNAME\`, and once the backend uses the new"
+            echo "server, stop and delete the old one: \`phala cvms delete $SOURCE_PHALA_CVM_ID\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove the env file
         if: always()
