@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.17.1-beta.0
+
+### Patch Changes
+
+- 528c3bd: Upgrade Debian `libc6` and `libc-bin` in `backend/Dockerfile` to resolve `CVE-2026-136270`.
+
 ## 0.17.0
 
 ### Minor Changes
