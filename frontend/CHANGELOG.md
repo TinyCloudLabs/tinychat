@@ -16,6 +16,32 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.29.0
+
+### Minor Changes
+
+- 38126a3: Add a recording calendar to the Library: a year of days shaded by how many recordings started each day. Hover or focus a day to see its recordings; choose a day to list only that day.
+- 38126a3: Add "Get the app" links at the sidebar's foot: the Mac app's latest release and the iPhone beta, leaving out the app already running.
+- a6b9fa0: Add Cohere Transcribe 2.0 Nano and Cohere Transcribe 2.0 as on-device transcription models on Apple silicon Macs running macOS 15 or later (Cohere Transcribe 2.0 on Macs with 12 GB of memory or more), and a stop command for local transcription.
+- 4e0bef5: Add Track 1 opt-in voiceprint -> calendar elimination -> Kimi speaker-naming cascade behind `VITE_BIOMETRICS_VOICEPRINTS`, short-lived PTX match-token minting on `/api/transcriber/private-cloud/biometrics/match-token`, cross-device OpenKey peer voiceprint invites with result-claim polling, contextual transcript rename invite CTA, and Settings/Library peer voiceprint management.
+
+### Patch Changes
+
+- d0367d0: TinyCloud One Feed: expired cards leave Needs you, Updates and Pending for History, marked Expired (TC-4645). An open
+  ask or task past its expiry (explicit or its urgency default) now counts as expired before the board marks it. An
+  expired card says "This card is now expired · <time>" and never shows a future-tense "Expires". Answered, closed,
+  resolved and dropped cards keep their status after their original expiry passes. A late answer can still be sent: an
+  expired question keeps its options, its own answer and its comment box, an expired task can still be marked done, and
+  the card says its agent may no longer be waiting for it. After a late answer the card stays in History and says its
+  agent may not act on it until the agent takes it up. Snooze, drop, pin, "Fine, go ahead" and the `a` shortcut stay off
+  on an expired card, and an expired approval still takes no code.
+- 39e8426: Lazy-load Settings, Share, and secondary dialog modules off initial Feed boot, defer background chat model enrichment until Feed is fresh, and deduplicate boot `/api/storage/status` and `/api/profile` reads.
+- c944df6: The local-replication KV worker loads the page's hashed SDK WASM file instead of its own inlined copy (about 1.9 MB less JavaScript), and a Feed landing reads the share lists (shared with me, recording shares) and existing web connectors only after the Feed's first load. The recording-share stores' module now loads as its own chunk.
+- 8502632: Keep ethers v6 out of the AppRoot chunk: siwe 3's `ethers` import (used only by `verify()`, which the web app never calls) resolves to a stub whose functions throw, cutting about 547 KB raw (176 KB gzip) from first-load JavaScript.
+- 042db08: Auto-apply agreed speaker names onto unnamed voice-note speakers (marked `Suggested` without overwriting existing names), replace permanent session-long lockouts in `namingRunner` and `calendarLink` `linkRunner` with cooldown backoff and scheduled background retries so long-running desktop sessions recover automatically after sleep or transient auth/network errors, and add sanitized non-PII diagnostic logging for speaker-naming failures.
+- 68097e9: Add an iPhone local transcription model picker (iOS 26+): Apple Speech (built in), Parakeet TDT 0.6B v3 on Core ML for iPhones with 6 GB or more, and Cohere Transcribe 2.0 Nano on MLX for iPhones with 8 GB or more, which transcribes while TinyCloud One is open and continues by itself when it is opened again. Models an iPhone cannot run are not listed; downloaded models are checked file by file before use and can be removed. Android's on-device transcription is unchanged.
+- 2305224: Use `@tinycloud/web-sdk` 3.23.0 and `@tinycloud/sdk-services` 3.23.0 so the app caches node discovery and starts faster.
+
 ## 0.29.0-beta.8
 
 ### Patch Changes
