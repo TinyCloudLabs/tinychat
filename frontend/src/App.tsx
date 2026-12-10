@@ -39,7 +39,6 @@ import { rememberExistingWebConnectors } from "./lib/rememberWebConnectors";
 import { reauthorizeHome } from "./lib/homeReauthorize";
 import { homeWorkBusyNow, useInFlightWork, type InFlightWork } from "./lib/inFlightWork";
 import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState, type FeatureAccessOutcome, type RequestFeatureAccess } from "./shell/homeFeatureAccess";
-import { LegacyConnectorKeys } from "./shell/LegacyConnectorKeys";
 import { deferOriginMove } from "./lib/originMove";
 import { enableWebCaptureEngine } from "./lib/voiceNotes/web/registerWebEngine";
 import { replicationConfigPatch, startReplicationFill, stopReplicationFill } from "./lib/replication/replicationClient";
@@ -75,11 +74,9 @@ import {
 import { createLiveVoiceprintMatcher } from "./lib/speakerNaming/voiceprintLiveMatcher";
 import { createWebSignInPrefetch, WEB_APP_MANIFEST, type WebSignInPrefetch } from "./lib/webSignInPrefetch";
 import { createEarlyVerify, type EarlyVerify } from "./lib/webSignInEarlyVerify";
-import { ModelPicker, type ModelOption } from "./chat/ModelPicker";
-import { UsageIndicator } from "./chat/UsageIndicator";
+import type { ModelOption } from "./chat/ModelPicker";
+import { fetchEnrichedChatModels } from "./lib/chatModels";
 import { AgentAccessProvider } from "./chat/useAgentEnablement";
-import { PricingDialog } from "./chat/PricingDialog";
-import { StorageFullDialog } from "./chat/StorageFullDialog";
 import {
   associateStorageAccountClient,
   beginStorageAccountSession,
@@ -105,10 +102,9 @@ import { loadSharedThreadFromToken, readShareTokenFromLocation } from "./lib/tin
 import { bindSharedWithMe } from "./lib/sharedWithMe";
 import { bindNativeShares } from "./lib/nativeShares/receivedShares";
 import { isShareLinkPath } from "./lib/nativeShares/link";
-import { ShareLinkSurface } from "./capture/share/ShareLinkSurface";
 import { historyPrefetch } from "./lib/historyPrefetch";
 import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
-import { noteScreen } from "./lib/localFirst/requestLanes";
+import { afterFeedFirst, noteScreen } from "./lib/localFirst/requestLanes";
 import {
   createBillingClient,
   type BillingClient,
@@ -139,7 +135,6 @@ import { HomeEntryGate } from "./home/HomeEntryGate";
 import { readCachedFirstScreen, readFirstScreen } from "./home/firstScreenStore";
 import { HeaderLiveChip } from "./capture/recorder/HeaderLiveChip";
 import { RecorderProvider, recorderActive, useOptionalRecorder } from "./capture/recorder/RecorderProvider";
-import { MicDeniedRecovery } from "./capture/recorder/MicDeniedRecovery";
 import { RecorderShell } from "./capture/recorder/RecorderShell";
 import { UploadResumer } from "./capture/upload/UploadResumer";
 import { TinyCloudButtonSync } from "./chat/TinyCloudButtonSync";
@@ -168,13 +163,10 @@ import {
 import { TranscriberLibrarySyncProvider } from "./chat/useTranscriberLibrarySync";
 import { WordFixesSync } from "./lib/wordFixes/WordFixesSync";
 import { useAudioCacheBoot } from "./lib/voiceNotes/audioReceiptUpgrade";
-import { PendingVoiceNotesSaver } from "./chat/PendingVoiceNotesSaver";
 import { VoiceNotes } from "./lib/voiceNotes/nativeVoiceNotes";
 import { captureCapabilities, captureEngineAvailable, captureEngineSettled, subscribeCaptureCapabilities } from "./lib/voiceNotes/captureEngine";
 import { deletePendingRecordings, savePendingRecordings } from "./lib/voiceNotes/recorderSaves";
 import { clearPlaybackCacheForSignOut, hasVerifiedSpaceCopy } from "./lib/voiceNotes/audioPlaybackCache";
-import { PendingVoiceNoteSignOutDialog } from "./chat/PendingVoiceNoteSignOutDialog";
-import { RecordingOverlay } from "./capture/recorder/RecordingOverlay";
 import { importPhoneRecorder } from "./capture/recorder/final/LazyPhoneRecorder";
 import { AppLockGate } from "./components/AppLockGate";
 import { appLock } from "./lib/appLock";
@@ -219,9 +211,9 @@ import { BootSurface } from "./shell/BootSurface";
 import { SignedOutSurface } from "./shell/SignedOutSurface";
 import { APP_NAME } from "./lib/homeSite";
 import { setSignedIn } from "./lib/signedIn";
-import { NativeSignIn } from "./shell/NativeSignIn";
 import { useNativeSignIn } from "./shell/useNativeSignIn";
 import { lazyTab } from "./shell/lazyTab";
+import { scheduleLazyScreenPreload } from "./shell/preloadScreens";
 import { isSensitiveScreen, REPORT_BUG_ENABLED } from "./lib/reportBug/config";
 import { setTinyCloudWebMcpFeedLoader, tinyCloudWebMcpFeedEnabled } from "./lib/webMcp";
 import { closeAllEmbeds } from "./apps/liveEmbeds";
@@ -254,6 +246,21 @@ const ActiveRecordingSignOutDialog = lazy(() =>
   import("./capture/recorder/ActiveRecordingSignOutDialog").then((m) => ({ default: m.ActiveRecordingSignOutDialog })),
 );
 const RatesDialog = lazy(() => import("./chat/RatesDialog").then((m) => ({ default: m.RatesDialog })));
+const PricingDialog = lazy(() => import("./chat/PricingDialog").then((m) => ({ default: m.PricingDialog })));
+const StorageFullDialog = lazy(() => import("./chat/StorageFullDialog").then((m) => ({ default: m.StorageFullDialog })));
+const ShareLinkSurface = lazy(() => import("./capture/share/ShareLinkSurface").then((m) => ({ default: m.ShareLinkSurface })));
+const PendingVoiceNoteSignOutDialog = lazy(() =>
+  import("./chat/PendingVoiceNoteSignOutDialog").then((m) => ({ default: m.PendingVoiceNoteSignOutDialog })),
+);
+const PendingVoiceNotesSaver = lazy(() =>
+  import("./chat/PendingVoiceNotesSaver").then((m) => ({ default: m.PendingVoiceNotesSaver })),
+);
+const RecordingOverlay = lazy(() => import("./capture/recorder/RecordingOverlay").then((m) => ({ default: m.RecordingOverlay })));
+const MicDeniedRecovery = lazy(() => import("./capture/recorder/MicDeniedRecovery").then((m) => ({ default: m.MicDeniedRecovery })));
+const NativeSignIn = lazy(() => import("./shell/NativeSignIn").then((m) => ({ default: m.NativeSignIn })));
+const LegacyConnectorKeys = lazy(() => import("./shell/LegacyConnectorKeys").then((m) => ({ default: m.LegacyConnectorKeys })));
+const ModelPicker = lazy(() => import("./chat/ModelPicker").then((m) => ({ default: m.ModelPicker })));
+const UsageIndicator = lazy(() => import("./chat/UsageIndicator").then((m) => ({ default: m.UsageIndicator })));
 
 // AppState and stateLabel live in lib/appState; re-exported for imports from App.
 export { stateLabel, type AppState } from "./lib/appState";
@@ -1267,21 +1274,38 @@ export function App() {
     setPricingOpen(true);
   }, [refreshBillingStatus]);
 
-  // Load the model list once we have a backend token.
+  const navigate = useNavigate();
+  const location = useLocation();
+  // Which screen the address shows (shell/routes.ts). The App stays mounted at
+  // /chat/*: the shell toggles surfaces, so the chat runtime, drafts and
+  // streams survive every move between them.
+  const screen = useMemo(() => screenFor(location.pathname), [location.pathname]);
+  // An open that lands on the Feed holds startup reads until the Feed's first
+  // network load renders; any other screen releases them (requestLanes.ts, Feed first).
+  const onFeed = !LOCAL_VALIDATION && !shareToken && screen.destination === "feed";
+  useEffect(() => { noteScreen(onFeed); }, [onFeed]);
+  const [chatSlotMounted, setChatSlotMounted] = useState(() => !onFeed);
+  const showChatSlot = chatSlotMounted || screen.destination === "chat";
+  useEffect(() => {
+    if (screen.destination === "chat" && !chatSlotMounted) setChatSlotMounted(true);
+  }, [screen.destination, chatSlotMounted]);
+
+  // Load the model list once we have a backend token (deferred past Feed first load).
   useEffect(() => {
     if (state !== "ready") return;
     const api = createApiClient(BACKEND_URL, { sessionStore: sessionStoreRef.current });
+    const token = sessionStoreRef.current.getToken();
     let cancelled = false;
     (async () => {
       try {
-        const result = await api.get<{ models: ModelOption[] }>("/api/chat/models");
-        if (cancelled) return;
-        const enrichment = new Map((result.models ?? []).map((entry) => [entry.id, entry]));
-        setModels(OFFERED_CHAT_MODELS.map(({ id, contextTokens }) => ({
-          id,
-          contextLength: contextTokens,
-          ...enrichment.get(id),
-        })));
+        const nextModels = await fetchEnrichedChatModels({
+          backendUrl: BACKEND_URL,
+          token,
+          api,
+          isCancelled: () => cancelled,
+        });
+        if (cancelled || !nextModels) return;
+        setModels(nextModels);
       } catch {
         // Models endpoint optional for chatting; default model still works.
       }
@@ -1610,12 +1634,26 @@ export function App() {
   useEffect(() => { setSignedIn(isReady); }, [isReady]);
   useEffect(() => { void bindSharedWithMe(isReady && !LOCAL_VALIDATION ? tcw : null); }, [isReady, tcw]);
   useEffect(() => { bindNativeShares(isReady && !LOCAL_VALIDATION ? tcw : null); }, [isReady, tcw]);
-  // The other screens' chunks load once the signed-in shell has shown Feed, so opening one doesn't wait. A failed
-  // load is reported by the screen itself when it is opened: it loads again, or offers a reload when the browser may
-  // have kept the failed chunk (src/shell/lazyTab.tsx).
+  // Preload the remaining screens' chunks once Feed's first load and initial paint settle
+  // (during browser idle, unless Data Saver is on), so secondary navigation opens promptly without
+  // competing against Feed's first load (src/shell/lazyTab.tsx).
   useEffect(() => {
-    if (isReady) for (const screen of LAZY_SCREENS) screen.preload().catch(() => {});
+    if (!isReady) return;
+    return scheduleLazyScreenPreload(LAZY_SCREENS);
   }, [isReady]);
+  // Defer mounting the hidden Chat slot on Feed landings until Feed's first network load
+  // settles (or the user navigates to Chat), keeping it mounted thereafter across tab switches.
+  useEffect(() => {
+    if (!isReady || chatSlotMounted) return;
+    let cancelled = false;
+    void afterFeedFirst(() => {
+      if (!cancelled) setChatSlotMounted(true);
+      return Promise.resolve();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isReady, chatSlotMounted]);
   // The offline state still HOLDS a session, so its "Try again" re-runs the
   // restore. Only a settled signed-out state (no restorable session) starts the
   // full OpenKey sign-in.
@@ -1627,25 +1665,11 @@ export function App() {
   // only condition under which a private surface may be redirected away.
   const authSettledSignedOut = isAuthSettledSignedOut(state);
 
-  const navigate = useNavigate();
-  const location = useLocation();
-  // A signed-in page opened (or navigated, by the Home card) to ?finish-setup=registry is handled by FinishSetupLinkHost,
-  // mounted below. TinyChat signs in with autoBootstrapAccount off, so nothing else asks.
-  // The recorder's Open: the Library, then the note just saved.
   const openSavedNote = useOpenSavedNote(tcw);
   const showRecordingNote = useShowRecordingNote();
   const loadFirstScreen = useCallback(() => readFirstScreen(tcw!, did), [tcw, did]);
   const cachedFirstScreen = useCallback(() => readCachedFirstScreen(did), [did]);
   const { size } = useSizeClass();
-  // Which screen the address shows (shell/routes.ts). The App stays mounted at
-  // /chat/*: the shell toggles surfaces, so the chat runtime, drafts and
-  // streams survive every move between them.
-  const screen = useMemo(() => screenFor(location.pathname), [location.pathname]);
-  // An open that lands on the Feed holds the other startup reads until the
-  // Feed's first network load renders; any other screen releases them
-  // (requestLanes.ts, Feed first).
-  const onFeed = !LOCAL_VALIDATION && !shareToken && screen.destination === "feed";
-  useEffect(() => { noteScreen(onFeed); }, [onFeed]);
   const showSettings = !LOCAL_VALIDATION && screen.id === "settings";
   // Retired addresses (/chat/meetings, /chat/connectors/library) still resolve:
   // they are replaced with their new home below.
@@ -1805,7 +1829,7 @@ export function App() {
   // paywall on, the usage chip. App owns both, so they survive ChatWorkspace's
   // import-refresh remount.
   const composerToolbar = isReady ? (
-    <>
+    <Suspense fallback={null}>
       <ModelPicker
         model={selectionView.model}
         models={models}
@@ -1822,7 +1846,7 @@ export function App() {
           onOpenRates={openRates}
         />
       )}
-    </>
+    </Suspense>
   ) : null;
 
   return (
@@ -1867,7 +1891,9 @@ export function App() {
           </main>
         ) : isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown ? (
           // A share link (TC-3195): who shared what, sign-in, then the recording in your Library.
-          <ShareLinkSurface tcw={isReady ? tcw : null} state={state} error={error} onSignIn={authAction} />
+          <Suspense fallback={null}>
+            <ShareLinkSurface tcw={isReady ? tcw : null} state={state} error={error} onSignIn={authAction} />
+          </Suspense>
         ) : isReady && tcw ? (
           <AgentAccessProvider tcw={tcw} sessionStore={sessionStoreRef.current} backendUrl={BACKEND_URL}
             appName={APP_NAME} openkeyHost={OPENKEY_HOST} tinycloudHosts={tcw.hosts}
@@ -1885,28 +1911,30 @@ export function App() {
               pendingMeetings={pendingMeetings}
               accountDid={did}
               chat={
-                <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={authAction} onClassicActiveChange={setClassicChatActive} classic={
-                <ChatWorkspace
-                  key={importRefreshKey}
-                  tcw={tcw}
-                  sessionStore={sessionStoreRef.current}
-                  backendUrl={BACKEND_URL}
-                  selectionControllerRef={selectionControllerRef}
-                  selectionView={selectionView}
-                  memoryRef={memoryRef}
-                  onSelectionView={setSelectionView}
-                  onSelectionAuthFailure={onSelectionAuthFailure}
-                  onMemoryUpdated={onMemoryUpdated}
-                  contextTokensFor={contextTokensFor}
-                  onBackgroundUsageSettled={refreshBillingStatus}
-                  composerToolbar={composerToolbar}
-                  // Keep live-recording status without the header microphone button.
-                  headerRecorder={<HeaderLiveChip />}
-                  settings={!LOCAL_VALIDATION}
-                  billingStatus={billingStatus}
-                  getCreditLimitContext={getCreditLimitContext}
-                />
-                } />
+                showChatSlot ? (
+                  <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={authAction} onClassicActiveChange={setClassicChatActive} classic={
+                  <ChatWorkspace
+                    key={importRefreshKey}
+                    tcw={tcw}
+                    sessionStore={sessionStoreRef.current}
+                    backendUrl={BACKEND_URL}
+                    selectionControllerRef={selectionControllerRef}
+                    selectionView={selectionView}
+                    memoryRef={memoryRef}
+                    onSelectionView={setSelectionView}
+                    onSelectionAuthFailure={onSelectionAuthFailure}
+                    onMemoryUpdated={onMemoryUpdated}
+                    contextTokensFor={contextTokensFor}
+                    onBackgroundUsageSettled={refreshBillingStatus}
+                    composerToolbar={composerToolbar}
+                    // Keep live-recording status without the header microphone button.
+                    headerRecorder={<HeaderLiveChip />}
+                    settings={!LOCAL_VALIDATION}
+                    billingStatus={billingStatus}
+                    getCreditLimitContext={getCreditLimitContext}
+                  />
+                  } />
+                ) : null
               }
               capture={LOCAL_VALIDATION ? null : <CaptureSurface
                 tcw={tcw}
@@ -1926,7 +1954,7 @@ export function App() {
               />}
               connectors={LOCAL_VALIDATION ? null : <HomeFeatureGate feature="connectors">
                 <div className="flex h-full min-h-0 flex-col">
-                  {tcw && address ? <LegacyConnectorKeys tcw={tcw} address={address} /> : null}
+                  {tcw && address ? <Suspense fallback={null}><LegacyConnectorKeys tcw={tcw} address={address} /></Suspense> : null}
                   <div className="min-h-0 flex-1">
                     <ConnectorsPage
                       tcw={tcw}
@@ -1991,13 +2019,15 @@ export function App() {
         ) : (
           <SignedOutSurface platform={platform} state={state} error={error} onAction={authAction}
             native={nativeSignInFlow.screenShown
-              ? <NativeSignIn state={state} error={error} onSignIn={(hints) => void signIn(hints)}
-                onClose={nativeSignInFlow.onClose} socialProviders={socialProviders} />
+              ? <Suspense fallback={null}><NativeSignIn state={state} error={error} onSignIn={(hints) => void signIn(hints)}
+                onClose={nativeSignInFlow.onClose} socialProviders={socialProviders} /></Suspense>
               : undefined} />
         )}
       </div>
-      {shouldMountRecordingOverlay({ voiceNotesInApp, isReady, deviceCapture,
-        nativeSignInScreenShown: nativeSignInFlow.screenShown, shareTokenPresent: !!shareToken }) && <RecordingOverlay />}
+      <Suspense fallback={null}>
+        {shouldMountRecordingOverlay({ voiceNotesInApp, isReady, deviceCapture,
+          nativeSignInScreenShown: nativeSignInFlow.screenShown, shareTokenPresent: !!shareToken }) && <RecordingOverlay />}
+      </Suspense>
       {/* Face ID / passcode covers the phone app on cold launch and when it re-locks. */}
       <AppLockGate />
       {ReportBugHost && !LOCAL_VALIDATION && (
@@ -2009,7 +2039,11 @@ export function App() {
         Recordings are being kept unassigned until TinyCloud One can update this phone.
         <button type="button" className="ml-3 inline-flex min-h-11 items-center underline fine:min-h-0" onClick={() => void signOut()}>Retry</button>
       </div>}
-      <MicDeniedRecovery enabled={platform === "android" && voiceNotesInApp && capabilities.micDeniedPresentation && !LOCAL_VALIDATION && (authSettledSignedOut || state === "offline")} onContinue={nativeSignInFlow.micRecoveryContinue} />
+      {platform === "android" && voiceNotesInApp && capabilities.micDeniedPresentation && !LOCAL_VALIDATION && (authSettledSignedOut || state === "offline") && (
+        <Suspense fallback={null}>
+          <MicDeniedRecovery enabled onContinue={nativeSignInFlow.micRecoveryContinue} />
+        </Suspense>
+      )}
       {storageReadOnly && screen.id !== "settings" && (
         <div data-testid="app-storage-read-only-notice" role="region" aria-label="Storage full" aria-live="polite" className="border-t border-border bg-muted px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] text-sm">
           <strong>Storage full</strong>{" "}
@@ -2029,28 +2063,38 @@ export function App() {
         </div>
       )}
 
-      {billingLinks && paywallEnabled && billingConfig && (
-        <PricingDialog
-          open={pricingOpen}
-          onOpenChange={setPricingOpen}
-          config={billingConfig}
-          status={billingStatus}
-          onOpenRates={openRates}
-        />
+      {pricingOpen && billingLinks && paywallEnabled && billingConfig && (
+        <Suspense fallback={null}>
+          <PricingDialog
+            open={pricingOpen}
+            onOpenChange={setPricingOpen}
+            config={billingConfig}
+            status={billingStatus}
+            onOpenRates={openRates}
+          />
+        </Suspense>
       )}
-      <StorageFullDialog open={storageDialogOpen} onOpenChange={setStorageDialogOpen} paywallEnabled={paywallEnabled} />
+      {storageDialogOpen && (
+        <Suspense fallback={null}>
+          <StorageFullDialog open={storageDialogOpen} onOpenChange={setStorageDialogOpen} paywallEnabled={paywallEnabled} />
+        </Suspense>
+      )}
       <RoutedFinishSetupLinkHost tcw={tcw} ready={state === "ready"}
         blocked={appDialogOpen({ storageFull: storageDialogOpen, pendingVoiceNoteSignOut: pendingVoiceNoteSignOut !== null, pricing: pricingOpen, rates: ratesOpen })} />
-      <PendingVoiceNoteSignOutDialog
-        open={pendingVoiceNoteSignOut !== null}
-        count={pendingVoiceNoteSignOut?.count ?? 0}
-        error={pendingVoiceNoteSignOut?.error ?? null}
-        busy={signingOut}
-        allowKeep={!mobileRetentionUnsupported}
-        onKeep={() => { void signOut({ pendingChoice: mobileRetentionUnsupported ? "save" : "keep" }); }}
-        onDelete={() => { void signOut({ pendingChoice: "delete" }); }}
-        onCancel={() => setPendingVoiceNoteSignOut(null)}
-      />
+      {pendingVoiceNoteSignOut !== null && (
+        <Suspense fallback={null}>
+          <PendingVoiceNoteSignOutDialog
+            open
+            count={pendingVoiceNoteSignOut.count}
+            error={pendingVoiceNoteSignOut.error ?? null}
+            busy={signingOut}
+            allowKeep={!mobileRetentionUnsupported}
+            onKeep={() => { void signOut({ pendingChoice: mobileRetentionUnsupported ? "save" : "keep" }); }}
+            onDelete={() => { void signOut({ pendingChoice: "delete" }); }}
+            onCancel={() => setPendingVoiceNoteSignOut(null)}
+          />
+        </Suspense>
+      )}
       {activeRecordingSignOutOpen && (
         <Suspense fallback={null}>
           <ActiveRecordingSignOutDialog
@@ -2095,12 +2139,14 @@ export function App() {
           failed) are saved once the session is ready, without opening
           Capture. The Voice notes card's own single-flight retry. */}
       {voiceNotesInApp && !LOCAL_VALIDATION && state === "ready" && tcw && captureReadyTcw === tcw && voiceNotePipeline && (
-        <PendingVoiceNotesSaver
-          tcw={tcw}
-          pipeline={voiceNotePipeline}
-          backendUrl={BACKEND_URL}
-          sessionStore={sessionStoreRef.current}
-        />
+        <Suspense fallback={null}>
+          <PendingVoiceNotesSaver
+            tcw={tcw}
+            pipeline={voiceNotePipeline}
+            backendUrl={BACKEND_URL}
+            sessionStore={sessionStoreRef.current}
+          />
+        </Suspense>
       )}
 
       {/* The once-per-session Google Meet sync — a SEPARATE lane from the

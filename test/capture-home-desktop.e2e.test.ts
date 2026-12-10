@@ -174,6 +174,35 @@ describe.serial(`desktop capture home (${engine.name()})`, () => {
     expect(errors).toEqual([]);
   });
 
+  test("the recording calendar shows in the wide layout, a day narrows Recent, and Hide calendar is remembered", async () => {
+    const { page, errors } = await open({ width: 1600, height: 1000 });
+    const calendar = home(page).getByTestId("transcript-calendar");
+    await shown(calendar);
+    const days = calendar.getByTestId("calendar-day");
+    expect(await days.count()).toBeGreaterThan(0);
+    const all = await rows(page).count();
+    const day = days.last();
+    await day.click();
+    await shown(home(page).getByTestId("recent-day-filter"));
+    const ofDay = await rows(page).count();
+    expect(ofDay).toBeGreaterThan(0);
+    expect(ofDay).toBeLessThanOrEqual(all);
+    await home(page).getByTestId("recent-day-filter").getByRole("button").click();
+    await until("every day again", async () => (await home(page).getByTestId("recent-day-filter").count()) === 0);
+    const toggle = calendar.getByTestId("calendar-toggle");
+    expect(await toggle.getAttribute("aria-expanded")).toBe("true");
+    await toggle.click();
+    expect(await days.count()).toBe(0);
+    expect(await toggle.innerText()).toContain("Show calendar");
+    await page.reload();
+    await shown(home(page).getByTestId("recent-item").first());
+    expect(await home(page).getByTestId("calendar-toggle").getAttribute("aria-expanded")).toBe("false");
+    expect(await home(page).getByTestId("calendar-day").count()).toBe(0);
+    await home(page).getByTestId("calendar-toggle").click();
+    expect(await home(page).getByTestId("calendar-day").count()).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+  });
+
   test("Start recording opens the recorder; minimising shows Back to recording, which restores the same recording", async () => {
     const { page, errors } = await open();
     await page.getByTestId("voice-note-record").click();
