@@ -44,7 +44,7 @@ env:
   BOTS_IMAGE: ghcr.io/tinycloudlabs/tinychat-bots
   INGRESS_IMAGE: ghcr.io/tinycloudlabs/tinychat-backend
   # The production dstack OS image of every bots server (dstack v0.6.6 release, guest OS mkosi-os-v0.6.6). Every deploy
-  # puts the server on it and checks it after.
+  # puts the server on it ("Move the server to the pinned OS image") and checks it after.
   PHALA_OS_IMAGE: dstack-0.6.6
   PHALA_OS_IMAGE_HASH: 5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec
   # The image the running server had before. Accepted only by the check before an in-place deploy, which moves the
@@ -271,6 +271,7 @@ jobs:
               bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"; then
             echo "::notice title=OS image move::This deploy moves the server from ${PHALA_PREVIOUS_OS_IMAGE} to ${PHALA_OS_IMAGE}"
             echo "- OS image move: \`${PHALA_PREVIOUS_OS_IMAGE}\` → \`${PHALA_OS_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "OS_IMAGE_MOVE=1" >> "$GITHUB_ENV"
             exit 0
           fi
           exit 1
@@ -397,6 +398,38 @@ jobs:
 
       # The complete env set of the bots CVM: each value goes only to the service that needs it (see the compose).
       # The limit overrides are optional; an empty value keeps the compose default.
+      # `phala deploy --cvm-id` keeps a running server's OS image (its --image applies only when it creates a server), so
+      # a server still on the previous image moves first, through Phala's OS image update: it shuts the server down,
+      # swaps the image and starts it again on the running compose. Runs after the images are built, so a failed build
+      # moves nothing. Phala offers no way back from 0.6 to 0.5.
+      - name: Move the server to the pinned OS image
+        if: env.OS_IMAGE_MOVE == '1'
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+        run: |
+          set -euo pipefail
+          cp .os-guard/.github/scripts/phala-os-image-move.mjs "$RUNNER_TEMP/deploy-tools/"
+          (cd "$RUNNER_TEMP/deploy-tools" && PHALA_CVM_ID="$BOTS_PHALA_CVM_ID" node phala-os-image-move.mjs)
+          echo "Waiting for the server to run on ${PHALA_OS_IMAGE} (up to 20 minutes)..."
+          for i in {1..120}; do
+            RAW="$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)" || RAW='{}'
+            STATUS="$(jq -r '.status // "unknown"' <<<"$RAW")"
+            OS="$(jq -r '.os.name // "unknown"' <<<"$RAW")"
+            echo "Attempt $i/120: status='$STATUS' os='$OS'"
+            if [ "$STATUS" = running ] && bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW" >/dev/null 2>&1; then
+              echo "The server runs on ${PHALA_OS_IMAGE}."
+              echo "- OS image: the server now runs on \`${PHALA_OS_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$STATUS" = failed ] || [ "$STATUS" = error ]; then
+              echo "::error title=OS image move failed::The server reported '$STATUS' while moving to ${PHALA_OS_IMAGE}"
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "::error title=OS image move timed out::The server did not run on ${PHALA_OS_IMAGE} within 20 minutes (last: status '$STATUS', OS '$OS')"
+          exit 1
+
       - name: Deploy to Phala Cloud
         id: deploy
         env:
