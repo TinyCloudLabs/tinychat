@@ -13,9 +13,9 @@ ENV BUILD_REVISION=${BUILD_REVISION}
 # (packages/client/scripts/fix-web-wasm-init.mjs and
 # packages/server/scripts/fix-wasm-esm.mjs). The oven/bun image does not ship
 # Node, so install it before `bun install` or the install step fails.
-# libzstd1 and openssl packages are listed so the build takes Debian's fixed packages (CVE-2026-124851, CVE-2026-107494, CVE-2026-124709).
+# libzstd1, openssl and libc packages are listed so the build takes Debian's fixed packages (CVE-2026-124851, CVE-2026-107494, CVE-2026-124709, CVE-2026-136270).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends nodejs ca-certificates libzstd1 openssl libssl3t64 openssl-provider-legacy \
+  && apt-get install -y --no-install-recommends nodejs ca-certificates libzstd1 openssl libssl3t64 openssl-provider-legacy libc6 libc-bin \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json bun.lock tsconfig.base.json turbo.json ./
