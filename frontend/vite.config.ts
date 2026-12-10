@@ -9,8 +9,8 @@ import { nodePolyfills } from "vite-plugin-node-polyfills";
 import { VitePWA } from "vite-plugin-pwa";
 import { firstNonEmpty } from "./src/lib/buildEnv";
 import { deferSdkWasmInitialization, extractInlinedSdkWasm } from "./src/lib/sdkWasmAsset";
-import { siweWithoutEthers } from "./src/lib/siweWithoutEthers";
 import { stablelibBrowserCrypto } from "./src/lib/stablelibBrowserCrypto";
+import { siweWithoutEthers } from "./src/lib/siweWithoutEthers";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const requireFromApp = createRequire(import.meta.url);
