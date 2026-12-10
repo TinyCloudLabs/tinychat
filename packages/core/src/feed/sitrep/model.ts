@@ -1,6 +1,6 @@
 import { askParts, currentAnswer, isSnoozedCard, openApprovals, partPending, partSteps, stateFor, waitingReport, type ApprovalView, type AskPartView } from "./board";
 import { expiryOf } from "./expiry";
-import { isClosed, isKind, validateAnswer, validateClaimDecision, validateRecord, validateState, type Answer, type BoardRecord, type ClaimDecision, type Kind, type SamState } from "./schema";
+import { isClosed, isKind, threadClosed, validateAnswer, validateClaimDecision, validateRecord, validateState, type Answer, type BoardRecord, type ClaimDecision, type Kind, type SamState } from "./schema";
 import { goStale } from "./transitions";
 import { decodeOwnerThreadMessage, type OwnerThreadMessage } from "./thread-payload";
 import type { SitrepCardPayload, SitrepOwnerData, SitrepMessageDelivery } from "./model-types";
@@ -138,8 +138,10 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
     }
     base.answer = base.approval?.answer;
   }
-  if (record.status === "expired" || base.approval?.expired) { base.attention = "expired"; return base; }
-  if (isClosed(record)) { base.attention = "closed"; return base; }
+  // An expired ask Sam answered late, or an expired task he marked done late, waits on its agent like any other answer.
+  const answeredLate = record.status === "expired" && ((record.kind === "ask" && !!base.answer) || (record.kind === "task" && !!(state?.doneAt || state?.dismissedAt)));
+  if ((record.status === "expired" && !answeredLate) || base.approval?.expired) { base.attention = "expired"; return base; }
+  if (isClosed(record) && !answeredLate) { base.attention = "closed"; return base; }
   if (isSnoozedCard("urgencyRaisedAt" in record ? record : undefined, state, now)) { base.attention = "snoozed"; return base; }
   switch (record.kind) {
     case "ask": base.needsAction = !base.answer || parts.some(partPending); break;
@@ -149,13 +151,22 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
     case "hold": base.needsAction = record.status === "active" && record.releasedBy === "sam" && !state?.lift; break;
     case "work": base.needsAction = waitingReport({ records: [...records], answers, states: owner.states }, now, lookup).waiting.some((item) => item.kind === "work" && item.record.id === record.id); break;
   }
+  // An open ask or task past its (snooze-adjusted) expiry no longer waits on Sam, even before the watcher marks it
+  // expired on the board. An answered ask, a done, dismissed or fully ticked task, and "never" stay as they are.
+  if ((record.kind === "ask" || record.kind === "task") && (record.kind === "ask" ? !base.answer : base.needsAction) && base.expiryAt !== undefined && base.expiryAt !== null && base.expiryAt <= now) {
+    base.needsAction = false; base.attention = "expired"; return base;
+  }
+  if (answeredLate) { base.needsAction = false; base.attention = "handled"; return base; }
   base.attention = base.needsAction ? "needs-action" : base.request ? "handled" : "information";
   return base;
 }
 
 function invalid(message: string): never { throw new Error(message); }
 
-/** Validate the addressed domain action before any real SQL write. */
+/**
+ * Validate the addressed domain action before any real SQL write. An expired ask still takes an answer, and an expired
+ * ask or task still takes a comment: its agent may no longer be waiting for either.
+ */
 export function validateSitrepAction(record: BoardRecord, type: string, data: unknown, now: string): SitrepAction {
   if (type === "sitrep.answer") {
     const parsed = validateAnswer(data);
@@ -192,7 +203,7 @@ export function validateSitrepAction(record: BoardRecord, type: string, data: un
   }
   if (type === "sitrep.thread") {
     const decoded = decodeOwnerThreadMessage(record, data);
-    if (isClosed(record)) return invalid("This card is closed; no new thread message can be sent");
+    if (threadClosed(record)) return invalid("This card is closed; no new thread message can be sent");
     return { type, value: decoded.message, ...(decoded.delivery ? { delivery: decoded.delivery } : {}) };
   }
   return invalid("Unsupported typed Home response payload");

@@ -195,6 +195,35 @@ test("a note on a card closed since Sam wrote it is refused, so Home never says 
   expect(await handled(f, card, response)).toBe(false);
 });
 
+/** Marks the mirrored card's board record expired, as the board does once its deadline passes. */
+async function expire(f: MirrorNode, kind: Kind, id: string) {
+  const key = boardKey(kind, id), head = JSON.parse(f.values.get(key)!.text);
+  take(await f.legacy.put(key, JSON.stringify({ ...head, status: "expired", expiredAt: NOW, updatedAt: NOW }), { prefix: "", contentType: "application/json" }));
+  f.resetCalls();
+}
+
+test("a note on an ask or task that expired since Sam wrote it is still passed on to its agent", async () => {
+  for (const kind of ["ask", "task"] as const) {
+    const { f, record, card } = await mirrored(kind);
+    const response = await message(f, card, { type: "sitrep.thread", version: 1, data: homeNote(kind, record.id, "Late, but still useful") });
+    await expire(f, kind, record.id);
+    const key = threadKey("sam", kind, record.id, T1, NONCE);
+    expect(await through(f, response)).toEqual({ wrote: "thread", key, stored: "written", received: "recorded" });
+    expect(JSON.parse(f.values.get(key)!.text)).toEqual({ kind, id: record.id, at: T1, text: "Late, but still useful" });
+    expect(await handled(f, card, response)).toBe(true);
+  }
+});
+
+test("a late answer to an expired ask is written where the board's watcher reads it, then Home is told it was received", async () => {
+  const { f, record, card } = await mirrored("ask");
+  const data = { askId: record.id, action: "answer", choice: "yes", text: "", at: T1 };
+  const response = await answer(f, card, data);
+  await expire(f, "ask", record.id);
+  expect(await through(f, response)).toEqual({ wrote: "answer", key: answerKey(record.id, T1), stored: "written", received: "recorded" });
+  expect(JSON.parse(f.values.get(answerKey(record.id, T1))!.text)).toEqual(data);
+  expect(validateSitrepAction({ ...record, status: "expired", expiredAt: NOW } as BoardRecord, "sitrep.answer", data, NOW).type).toBe("sitrep.answer");
+});
+
 test("a restored note this runner may not receive is neither written nor acknowledged", async () => {
   const { f, record, card } = await mirrored("ask");
   const responseId = randomUUID();

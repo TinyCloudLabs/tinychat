@@ -18,7 +18,7 @@ import { isDeepStrictEqual } from "node:util";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { ErrorCodes } from "@tinycloud/sdk-services";
-import { answerKey, decodeOwnerThreadMessage, isClosed, mergeSitrepStates, stateKey, threadKey, validateAnswer, validateState } from "@tinyboilerplate/core/feed/sitrep";
+import { answerKey, decodeOwnerThreadMessage, mergeSitrepStates, stateKey, threadClosed, threadKey, validateAnswer, validateState } from "@tinyboilerplate/core/feed/sitrep";
 import type { SamState } from "@tinyboilerplate/core/feed/sitrep";
 import { acknowledgeHomeMirrorResponse, homeMirrorDiagnostic, homeMirrorFailure, homeMirrorRefusal, readHomeMirrorBinding, readHomeMirrorBoardRecord, readHomeMirrorDelivery, readHomeMirrorResponse } from "./bridge";
 import type { HomeMirrorRefusalMessage } from "./bridge";
@@ -133,7 +133,7 @@ export async function writeThroughResponse(ctx: HomeMirrorContext, options: { so
       const decoded = (() => { try { return decodeOwnerThreadMessage({ kind: binding.legacy.kind, id: binding.legacy.id }, payload.data); } catch { throw homeMirrorRefusal("Home mirror operation refused"); } })();
       if (decoded.delivery) throw homeMirrorRefusal("This note names recipients the board's card thread cannot route to");
       const card = await readHomeMirrorBoardRecord(ctx, binding);
-      if (!card || card.id !== binding.legacy.id || isClosed(card)) throw homeMirrorRefusal("This card is closed; the note was not passed on");
+      if (!card || card.id !== binding.legacy.id || threadClosed(card)) throw homeMirrorRefusal("This card is closed; the note was not passed on");
       const { side: _side, messageId, ...message } = decoded.message;
       wrote = "thread"; key = threadKey("sam", message.kind, message.id, message.at, messageId.slice(-32));
       write = () => writeOnce(ctx.legacy, key, message, "The board already holds a different message for this response", ctx.signal);

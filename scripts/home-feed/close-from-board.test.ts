@@ -86,6 +86,15 @@ test("a closed board record that was never mirrored, and one still open, post no
   expect(await history(f)).toHaveLength(1);
 });
 
+test("a mirrored ask or task the board expired is left answerable in Home, so a late answer can still reach it", async () => {
+  const f = await node();
+  await mirrored(f, boardRecord("ask", "q4"));
+  await mirrored(f, boardRecord("task", "t4"));
+  const expired = [boardRecord("ask", "q4", { status: "expired", expiredAt: T1 }), boardRecord("task", "t4", { status: "expired", expiredAt: T1 })];
+  expect((await close(f, expired)).map((result) => result.outcome)).toEqual(["expired-left-open", "expired-left-open"]);
+  expect((await history(f)).map((card) => [card.revision, card.needsResponse])).toEqual([[1, true], [1, true]]);
+});
+
 test("a bound card whose record id is itself a secret is refused, and named by neither its id nor its board key", async () => {
   const f = await node();
   const id = `lin_api_${"k".repeat(30)}`, key = boardKey("ask", id);

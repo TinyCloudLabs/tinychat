@@ -25,7 +25,7 @@ import { THREADS_SQL_DB_NAME } from "../lib/threadKeys";
 import { accountCacheKey, clearLocalMarker, hasLocalMarker, readLocalProjection, setLocalMarker, writeLocalProjection } from "../lib/localFirst/localCache";
 import { afterFeedFirst, foregroundDatabase } from "../lib/localFirst/requestLanes";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedLoadOptions, HomeFeedSaveOptions, HomeFeedSnapshot, HomeFeedSource, HomeFeedViewEvent } from "./feedStoreTypes";
-import { emptySitrepOwnerData, isClosed, jsonValue, ownerThreadResponseKey, parseSitrepCardPayload, parseOfficerThreadEvent, validPreparedIdentity, validateSitrepAction, safeSitrepActionSummary, type SitrepAction } from "@tinyboilerplate/core/feed/sitrep";
+import { emptySitrepOwnerData, jsonValue, ownerThreadResponseKey, threadClosed, parseSitrepCardPayload, parseOfficerThreadEvent, validPreparedIdentity, validateSitrepAction, safeSitrepActionSummary, type SitrepAction } from "@tinyboilerplate/core/feed/sitrep";
 import { OWNER_EVENT_SCHEMA, privateOwnerStateFromRows, savePrivateOwnerState, savePrivateHeldNote, savePrivateGroupPriority, combineOwnerData } from "./sitrepOwnerStore";
 import { OWNER_IMPORT_SCHEMA, OwnerArchiveCache } from "./sitrepArchiveStore";
 import { enrichTypedEntry } from "./loadTypedFeed";
@@ -40,7 +40,7 @@ import { observeFeedFailures, recordAnswerFailure } from "./feedFailures";
 import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 import { ownerActionMessage, type OwnerAction } from "./ownerActions";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
-import { editRefusal } from "./cardLifecycle";
+import { editRefusal, lifecycleOver } from "./cardLifecycle";
 import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
 
@@ -110,6 +110,16 @@ async function allResponses(responses: FeedReadDatabase): Promise<FeedResponse[]
 
 /** The feed's definitive no to a write (invalid for this card), as opposed to a failed transport. */
 class RefusedWrite extends Error {}
+
+/**
+ * Why a plain card takes no first answer: its agent resolved it or replaced it (cardLifecycle.ts). An expired card,
+ * plain or typed, still takes a late answer; its agent may no longer be waiting for it. Undefined while it takes one.
+ */
+function answerClosed(entry: HomeFeedEntry, now: number): string | undefined {
+  if (parseSitrepCardPayload(entry.state.card.payload?.sitrep)) return undefined;
+  const over = lifecycleOver(entry.state.card, now);
+  return over === "resolved" || over === "superseded" ? "This card is closed" : undefined;
+}
 
 /** An option's label as the answered revision published it (a typed question's, or the card's choice). */
 function optionLabel(card: FeedCard, choiceId: string): string | undefined {
@@ -438,6 +448,10 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     // Edited words on an editable choice keep to its limit here too, not only in the text box.
     const refusal = editRefusal(entry.state.card, response);
     if (refusal) throw new RefusedWrite(refusal);
+    // A card its agent resolved or replaced takes no first answer, checked before it is held so nothing sends it later.
+    // An expired one still does. A change to an answer already given still goes.
+    const closedTo = !response.supersedesResponseId && !entry.state.response ? answerClosed(entry, Date.now()) : undefined;
+    if (closedTo) throw new RefusedWrite(closedTo);
     let approval = false;
     if (payload?.type.startsWith("sitrep.")) {
       const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
@@ -496,7 +510,12 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     const answered = revisions.find((card) => sameIdentity(card, held));
     if (!latest || !answered || !latest.needsResponse) return "closed";
     const typed = parseSitrepCardPayload(latest.payload?.sitrep);
-    if (typed && isClosed(typed.record)) return "closed";
+    // Closed on the board or resolved by its agent: the held answer is dropped. An expired ask or task, or an expired
+    // plain card, still takes it; its agent may no longer be waiting for it.
+    if (typed && threadClosed(typed.record)) return "closed";
+    const over = typed ? undefined : lifecycleOver(latest, Date.now());
+    if (over === "resolved" || over === "superseded") return "closed";
+    if (typed?.record.kind === "approval" && typed.record.expiresAt && Date.parse(typed.record.expiresAt) <= Date.now()) return "closed";
     if (sameIdentity(latest, held)) return latest;
     if (typed || latest.payload?.sitrepThread !== undefined) return "replaced";
     let previous = answered;
