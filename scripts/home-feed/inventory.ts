@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { feedCardSchema } from "@tinycloud/sdk-services/feed";
 import type { FeedCard } from "@tinycloud/sdk-services/feed";
 import {
-  boardKey, effectivePriority, emptySitrepOwnerData, findRecordSecrets, isClosed, isKind, parseSitrepCardPayload, projectSitrepCard, validateRecord,
+  boardKey, effectivePriority, emptySitrepOwnerData, findRecordSecrets, isClosed, isKind, threadClosed, parseSitrepCardPayload, projectSitrepCard, validateRecord,
 } from "@tinyboilerplate/core/feed/sitrep";
 import type { BoardRecord, Kind } from "@tinyboilerplate/core/feed/sitrep";
 import { homeMirrorBindings, homeMirrorDiagnostic, homeMirrorPublicationSha256, homeMirrorRecord, homeMirrorRefusal, publishHomeMirror, publishHomeMirrorClosing, readHomeMirrorHeld, readHomeMirrorSource } from "./bridge";
@@ -205,7 +205,7 @@ async function knownBindings(ctx: HomeMirrorContext): Promise<(key: string) => {
   return (key) => byKey.get(key);
 }
 
-export type CloseFromBoardOutcome = "closed" | "already" | "not-mirrored" | "still-open" | "answered-in-home" | "refused";
+export type CloseFromBoardOutcome = "closed" | "already" | "not-mirrored" | "still-open" | "expired-left-open" | "answered-in-home" | "refused";
 export interface CloseFromBoardItem { key: string; kind: Kind; cardId: string; outcome: CloseFromBoardOutcome; code?: string; detail?: string }
 
 /**
@@ -234,6 +234,9 @@ export async function closeFromBoard(ctx: HomeMirrorContext, options: { sourceId
     if (run.signal?.aborted) break;
     const item = (outcome: CloseFromBoardOutcome, extra: { code?: string; detail?: string } = {}): CloseFromBoardItem => ({ key: row.key, kind: row.record.kind, cardId: boardCardIdentity(row.key).cardId, outcome, ...extra });
     if (!isClosed(row.record)) { results.push(item("still-open")); continue; }
+    // An expired ask or task still takes a late answer in Home, so its card is left answerable. Home shows it expired
+    // by its own expiry, the same one the board's watcher went by.
+    if (!threadClosed(row.record)) { results.push(item("expired-left-open")); continue; }
     try {
       const held = await readHomeMirrorHeld(run, options.sourceId, row.key);
       if (!held) { results.push(item("not-mirrored")); continue; }

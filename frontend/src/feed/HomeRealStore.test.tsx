@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
-  appendFeedResponse, feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload,
+  appendFeedResponse, feedResourceNames, initializeFeedDatabases, listFeedResponses, publishFeedCard, readFeedResponsePayload, recordFeedHandling,
   type FeedCard, type FeedDatabase, type FeedResponse, type FeedResponsePayload, type FeedSource, type NewFeedResponse,
 } from "@tinycloud/sdk-services/feed";
 import { prepareSitrepImport, type PrepareSitrepImportInput } from "@tinyboilerplate/core/feed/sitrep";
@@ -731,7 +731,9 @@ test("a held answer whose request the agent closed is not sent: the closed card 
   await closePage(first);
   await view.unmount();
   owner.faults.refuseResponseWrites = false;
-  value(await publishFeedCard(agent.output, { ...asked, revision: 2, issuanceId: "typed-card-closed", payload: { sitrep: { version: 1, record: { ...record, status: "expired", expiredAt: SITREP_NOW } } } }));
+  // Changed: these two tests closed the ask by expiring it. An expired ask now takes a late answer, so the agent marks
+  // it stale instead, which still closes it.
+  value(await publishFeedCard(agent.output, { ...asked, revision: 2, issuanceId: "typed-card-closed", payload: { sitrep: { version: 1, record: { ...record, status: "stale" } } } }));
 
   const next = owner.fresh(); const relaunched = await mount(next);
   await next.settle();
@@ -740,7 +742,7 @@ test("a held answer whose request the agent closed is not sent: the closed card 
   const closed = card(relaunched.host, String(record.title));
   const line = closed.querySelector('[role="alert"]')?.textContent;
   expect(line).toBe("Not sent: Quick option.");
-  expect(closed.textContent).toContain("Expired");
+  expect(closed.textContent).not.toContain("Expired");
   expect(answers(closed)).toBeUndefined();
   expect(closed.querySelector('textarea[aria-label="Your own answer"]')).toBeNull();
   expect([...closed.querySelectorAll("button")].some((node) => ["Fine, go ahead", "Your own answer", "Send"].includes(node.textContent?.trim() ?? ""))).toBe(false);
@@ -769,7 +771,7 @@ test("a held answer whose card the agent closed while the answered card was open
   const flushStarts = Promise.withResolvers<void>();
   const relaunched = await mount(withSlowFlush(next, { before: flushStarts.promise }));
   await act(async () => option(card(relaunched.host, String(record.title)), "Quick option").dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-  value(await publishFeedCard(agent.output, { ...asked, revision: 2, issuanceId: "typed-card-closed", payload: { sitrep: { version: 1, record: { ...record, status: "expired", expiredAt: SITREP_NOW } } } }));
+  value(await publishFeedCard(agent.output, { ...asked, revision: 2, issuanceId: "typed-card-closed", payload: { sitrep: { version: 1, record: { ...record, status: "stale" } } } }));
   await next.notify();
   expect(relaunched.host.textContent).toContain("A newer version of this card arrived");
   flushStarts.resolve();
@@ -1109,9 +1111,11 @@ test("a held follow-up goes to the issuance it changes, not to a later reply-onl
   expect(outboxKeys()).toEqual([]);
 });
 
-test("a held answer for a typed card already closed or expired at its own issuance writes nothing", async () => {
+// Changed: this used an expired ask as its closed card. An expired ask now takes a late answer (next test), so a stale
+// one stands in for a closed card.
+test("a held answer for a typed card already closed at its own issuance writes nothing", async () => {
   const owner = await ownerFixture(); const agent = await owner.agent("typed-closed");
-  const record = { ...syntheticRecord("ask"), status: "expired", expiredAt: SITREP_NOW };
+  const record = { ...syntheticRecord("ask"), status: "stale" };
   const closedCard = typedCard(record);
   value(await publishFeedCard(agent.output, closedCard));
   hold(owner.spaceId, { sourceId: "typed-closed", cardId: closedCard.cardId, revision: 1, issuanceId: closedCard.issuanceId, responseId: "held-typed-closed", choiceId: "quick", action: "answer", at: SITREP_NOW });
@@ -1119,6 +1123,94 @@ test("a held answer for a typed card already closed or expired at its own issuan
   expect(await stored(agent)).toEqual([]);
   expect(outboxKeys()).toEqual([]);
   expect(card(view.host, String(record.title)).querySelector('[role="alert"]')?.textContent).toBe("Not sent: Quick option.");
+});
+
+// Late answers (TC-4645): an expired card still takes an answer, written for real, and says its agent may not act on it.
+/** What the owner sees: the text of `node` without content on its way out of a morph (inert while it fades). */
+function shownText(node: Element): string {
+  const copy = node.cloneNode(true) as Element;
+  for (const leaving of copy.querySelectorAll("[inert]")) leaving.remove();
+  return copy.textContent ?? "";
+}
+/** History's rows, as shown. */
+function historyRows(host: HTMLElement): string[] {
+  return [...host.querySelectorAll<HTMLElement>('section[aria-label="History"] li[data-card-key]')].map(shownText);
+}
+/** The open card titled `title`, opening its row first if it is folded. */
+async function shownCard(host: HTMLElement, title: string): Promise<HTMLElement> {
+  await clock.advance(1000); // let any morph finish, so its outgoing content is gone
+  const live = () => [...host.querySelectorAll<HTMLElement>("article")].find((node) => !node.closest("[inert]") && [...node.querySelectorAll("h2")].some((heading) => heading.textContent === title));
+  if (!live()) {
+    const row = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((item) => shownText(item).includes(title));
+    const toggle = row && [...row.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')].find((node) => !node.closest("[inert]"));
+    if (toggle) await act(async () => toggle.click());
+  }
+  expect(live()).toBeDefined();
+  return live()!;
+}
+
+test("a late answer to an expired plain card is written, the card stays in History, and its line goes once the agent acknowledges", async () => {
+  const owner = await ownerFixture(); const agent = await owner.agent("late-plain");
+  value(await publishFeedCard(agent.output, plainCard({ payload: { expiresAt: T2 } })));
+  const transport = owner.fresh(); const view = await mount(transport);
+  expect(historyRows(view.host)).toEqual([expect.stringContaining("Expired")]);
+  let article = await shownCard(view.host, "Book the Thursday flight?");
+  expect(article.textContent).toContain("You can still answer. Test agent may no longer be waiting for it.");
+  expect(option(article, "Go").disabled).toBe(false);
+  await act(async () => option(article, "Go").click());
+  await countdown(transport);
+  const rows = await stored(agent);
+  expect(rows.map((row) => [row.kind, row.choiceId])).toEqual([["answer", "go"]]);
+  // Still in History, with no new pill: it waits on its agent.
+  expect(historyRows(view.host)).toEqual([expect.stringContaining("Waiting")]);
+  expect(historyRows(view.host)[0]).not.toContain("Expired");
+  expect(view.host.querySelector('section[aria-label="Needs you"] li[data-card-key]')).toBeNull();
+  article = await shownCard(view.host, "Book the Thursday flight?");
+  expect(article.textContent).toContain("You answered after it expired. Test agent may not act on it.");
+  expect(article.textContent).not.toContain("You can still answer.");
+
+  value(await recordFeedHandling(agent.output, { cardId: "plain-card", revision: 1, issuanceId: "plain-issuance-1", handlingId: "late-ack", responseId: rows[0]!.responseId, phase: "acknowledged", createdAt: COMMITTED }));
+  await transport.notify();
+  expect(historyRows(view.host)).toHaveLength(1);
+  expect((await shownCard(view.host, "Book the Thursday flight?")).textContent).not.toContain("may not act on it.");
+});
+
+test("a late answer to an expired typed ask is written with its sitrep payload, and its line goes once the agent reports an outcome", async () => {
+  const owner = await ownerFixture(); const agent = await owner.agent("late-typed");
+  const record = { ...syntheticRecord("ask"), status: "expired", expiredAt: SITREP_NOW };
+  const expired = typedCard(record);
+  value(await publishFeedCard(agent.output, expired));
+  const transport = owner.fresh(); const view = await mount(transport);
+  let article = await shownCard(view.host, String(record.title));
+  expect(article.textContent).toContain("You can still answer. Test agent may no longer be waiting for it.");
+  await act(async () => option(article, "Quick option").click());
+  await countdown(transport);
+  const rows = await stored(agent);
+  expect(rows.map((row) => [row.kind, row.payloadType])).toEqual([["answer", "sitrep.answer"]]);
+  expect(value(await readFeedResponsePayload(agent.responses, rows[0]!))).toMatchObject({ type: "sitrep.answer", data: { askId: record.id, choice: "quick" } });
+  expect(historyRows(view.host)).toEqual([expect.not.stringContaining("Expired")]);
+  article = await shownCard(view.host, String(record.title));
+  expect(article.textContent).toContain("You answered after it expired. Test agent may not act on it.");
+
+  value(await recordFeedHandling(agent.output, { cardId: expired.cardId, revision: 1, issuanceId: expired.issuanceId, handlingId: "late-done", responseId: rows[0]!.responseId, phase: "succeeded", createdAt: COMMITTED }));
+  await transport.notify();
+  expect(historyRows(view.host)).toEqual([expect.stringContaining("Done")]);
+  expect((await shownCard(view.host, String(record.title))).textContent).not.toContain("may not act on it.");
+});
+
+test("a held answer for a typed ask the board expired at its own issuance is sent late, and the card says its agent may not act on it", async () => {
+  const owner = await ownerFixture(); const agent = await owner.agent("typed-expired");
+  const record = { ...syntheticRecord("ask"), status: "expired", expiredAt: SITREP_NOW };
+  const expiredCard = typedCard(record);
+  value(await publishFeedCard(agent.output, expiredCard));
+  hold(owner.spaceId, { sourceId: "typed-expired", cardId: expiredCard.cardId, revision: 1, issuanceId: expiredCard.issuanceId, responseId: "held-typed-expired", choiceId: "quick", action: "answer", at: SITREP_NOW });
+  const { view } = await relaunch(owner);
+  expect((await stored(agent)).map((row) => row.responseId)).toEqual(["held-typed-expired"]);
+  expect(outboxKeys()).toEqual([]);
+  await openCards(view.host);
+  const sent = card(view.host, String(record.title));
+  expect(sent.querySelector('[role="alert"]')).toBeNull();
+  expect(sent.textContent).toContain("may not act on it.");
 });
 
 test("a held answer older than 7 days is deleted unsent, and the card can be answered again", async () => {

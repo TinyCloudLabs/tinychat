@@ -14,7 +14,10 @@ export interface FakeClock {
  * Returns `advance(ms)`, which moves the clock inside act(), and `restore()`.
  */
 export function installFakeClock(): FakeClock {
+  // Fake timers restart from the real clock; keep a time the test pinned (setSystemTime) so dated fixtures stay current.
+  const now = Date.now();
   jest.useFakeTimers();
+  jest.setSystemTime(now);
   const spies = [
     spyOn(window, "setTimeout").mockImplementation((callback, delay, ...args) => {
       if (typeof callback !== "function") throw new Error("Unexpected string timer");

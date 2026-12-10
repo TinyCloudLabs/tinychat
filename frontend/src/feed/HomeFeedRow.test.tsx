@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { act } from "react";
 import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
@@ -8,7 +8,10 @@ import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 import { HomeFeedEntries } from "./HomeFeedEntries";
 import { COURIER_OUTPUT_DATABASE, COURIER_SOURCE_ID } from "./feedData";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
-import { syntheticRecord } from "./sitrep.fixtures";
+import { SITREP_NOW, syntheticRecord } from "./sitrep.fixtures";
+
+// The synthetic records date from SITREP_NOW: on the real clock their default expiry has long passed and they would read Expired.
+beforeEach(() => { setSystemTime(new Date(SITREP_NOW)); });
 
 /**
  * The folded row is the card's post and nothing else of its text (its title when the agent wrote no post); the open

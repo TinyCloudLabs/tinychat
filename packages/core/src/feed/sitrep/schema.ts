@@ -657,6 +657,13 @@ export const APPEND_ONLY: readonly Kind[] = ["ship", "order"];
 
 export const isClosed = (record: BoardRecord): boolean => CLOSED_STATUSES[record.kind].includes(record.status);
 
+/**
+ * Whether a card's thread no longer takes a new message. Closed, except an expired ask or task: a late comment still
+ * goes to its agent, who may no longer be waiting for it. Every other closed status stays closed.
+ */
+export const threadClosed = (record: BoardRecord): boolean =>
+  isClosed(record) && !((record.kind === "ask" || record.kind === "task") && record.status === "expired");
+
 // ── Sam's records ────────────────────────────────────────────────────
 
 /** answer/drop/accept-default answer an ask; code pastes an approval's code; done says Sam did his part of an approval. */
