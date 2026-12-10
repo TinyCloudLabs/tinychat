@@ -18,7 +18,7 @@ import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { isPersonName } from "@/lib/meetingTitle";
 
 import { extractOneOnOneTitleName, selfNamesFromLink } from "./calendarTitleName";
-import { suggestibleLabels } from "./namingPrompt";
+import { flatText, suggestibleLabels } from "./namingPrompt";
 
 export const INVITEE_SUGGESTION_DISMISSED_KEY = "invitee_suggestion_dismissed";
 
@@ -29,27 +29,62 @@ export interface InviteeSuggestion {
   name: string;
 }
 
+function matchesKnownName(candidate: string, knownNames: readonly string[]): boolean {
+  const norm = flatText(candidate);
+  if (!norm) return false;
+  const first = norm.split(" ")[0] ?? "";
+  return knownNames.some((known) => {
+    const kn = flatText(known);
+    if (!kn) return false;
+    if (kn === norm) return true;
+    const kf = kn.split(" ")[0] ?? "";
+    return first !== "" && first === kf && (norm.includes(" ") !== kn.includes(" "));
+  });
+}
+
 /**
  * The invitee to suggest for a speaker, or null. All of this has to hold:
  *   - the note is linked to an event whose guest list is whole (`attendees_omitted` is not set) and marks the user
  *     (a `self` invitee), so everyone else is known to be someone else;
- *   - of the other invitees, exactly one did not decline, they accepted, and the calendar gave their name;
+ *   - after excluding any remote speakers already identified in `knownSpeakers` (e.g. matched by voiceprints),
+ *     exactly one remaining non-declined invitee accepted and has a valid name;
  *   - the call window saw nobody (`call` is null): where it did, its own suggestion stands and this one is not made;
- *   - the note has two sides and exactly one voice on the other one: the user's own side is in the transcript (an
- *     own-side label), there is one label other than it across all its sentences, and that label is one a name may
- *     be suggested for (`suggestibleLabels`). A one-sided note's only speaker may be the user.
+ *   - the note has the user's own side in the transcript and exactly one unmatched remote voice remaining, which
+ *     qualifies under `suggestibleLabels`.
+ *
+ * When `knownSpeakers` is omitted or empty this enforces the strict 1:1 rule; when N-1 remote speakers on a group
+ * call are already identified (e.g. via voiceprints), elimination safely identifies the 1 remaining accepted guest.
  */
-export function inviteeSuggestion(link: CalendarLink | null, call: CallParticipants | null,
-  sentences: readonly FirefliesSentence[], selfNames: readonly string[] = []): InviteeSuggestion | null {
+export function inviteeSuggestion(
+  link: CalendarLink | null,
+  call: CallParticipants | null,
+  sentences: readonly FirefliesSentence[],
+  selfNames: readonly string[] = [],
+  knownSpeakers: Readonly<Record<string, string>> = {},
+): InviteeSuggestion | null {
   if (link === null || calendarLinkState(link) !== "linked" || link.attendees_omitted || call !== null) return null;
   if (!link.invitees.some((invitee) => invitee.self)) return null;
-  const others = link.invitees.filter((invitee) => !invitee.self && invitee.response !== "declined");
-  if (others.length !== 1 || others[0]!.response !== "accepted") return null;
-  const direct = cleanSpeakerName(others[0]!.name);
-  const name = isPersonName(direct) ? direct : (extractOneOnOneTitleName(link.title, selfNamesFromLink(link, selfNames)) ?? "");
+
+  const knownLabels = new Set(Object.keys(knownSpeakers));
+  const knownNames = Object.values(knownSpeakers).filter((name) => name.trim() !== "");
+
+  const allOthers = link.invitees.filter((invitee) => !invitee.self && invitee.response !== "declined");
+  const isGroupElimination = allOthers.length > 1 && knownNames.length > 0;
+  const remainingOthers = isGroupElimination
+    ? allOthers.filter((invitee) => !matchesKnownName(cleanSpeakerName(invitee.name), knownNames))
+    : allOthers;
+
+  if (remainingOthers.length !== 1 || remainingOthers[0]!.response !== "accepted") return null;
+  const direct = cleanSpeakerName(remainingOthers[0]!.name);
+  const name = isPersonName(direct)
+    ? direct
+    : (!isGroupElimination ? (extractOneOnOneTitleName(link.title, selfNamesFromLink(link, selfNames)) ?? "") : "");
   if (!isPersonName(name)) return null;
+
   const remote = new Set(sentences.flatMap((sentence) =>
-    sentence.speaker_name === null || sentence.speaker_name === "" || OWN_SIDE_LABELS.has(sentence.speaker_name) ? [] : [sentence.speaker_name]));
+    sentence.speaker_name === null || sentence.speaker_name === "" || OWN_SIDE_LABELS.has(sentence.speaker_name) || knownLabels.has(sentence.speaker_name)
+      ? []
+      : [sentence.speaker_name]));
   if (remote.size !== 1 || !sentences.some((sentence) => sentence.speaker_name !== null && OWN_SIDE_LABELS.has(sentence.speaker_name))) return null;
   const [label] = [...remote] as [string];
   return suggestibleLabels(sentences).has(label) && label !== name ? { label, name } : null;

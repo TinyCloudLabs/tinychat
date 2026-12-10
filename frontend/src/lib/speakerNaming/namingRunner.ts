@@ -35,6 +35,8 @@ import { NAME_SUGGESTIONS_KEY, NAMED_ENGINES } from "./nameSuggestions";
 import { MAX_NAMING_REQUEST_BYTES, NAMING_MODEL, namingRequestBytes, type ReadNames } from "./namingChat";
 import { buildNamingPrompt, flatText, suggestibleLabels } from "./namingPrompt";
 import { agreeOnNames, type SuggestedName } from "./parseNaming";
+import { extractVoiceprintMatches, reconcileCascadeNames, type VoiceprintMatcher } from "./voiceprintCascade";
+import { voiceprintNamingEnabled } from "./voiceprintFeature";
 
 /** A note's automatic runs that may fail in one session: the first and one more. */
 const AUTOMATIC_ATTEMPTS = 2;
@@ -47,6 +49,10 @@ export interface NamingRunnerDeps {
   automatic: () => Promise<boolean>;
   /** Called when a run's model calls have returned: they have spent credits. */
   onSpent?: () => void;
+  /** Optional Track 1 voiceprint matcher run ahead of Calendar elimination & Kimi when `voiceprintEnabled()` is true. */
+  matchVoiceprints?: VoiceprintMatcher;
+  /** Feature-flag override for tests; defaults to `voiceprintNamingEnabled` (`VITE_BIOMETRICS_VOICEPRINTS === "true"`). */
+  voiceprintEnabled?: () => boolean;
 }
 
 export interface NamingRunner {
@@ -165,7 +171,51 @@ export function createNamingRunner(deps: NamingRunnerDeps): NamingRunner {
         durationSecs: typeof row[2] === "number" ? row[2] : null,
       });
       if (!current()) return;
-      const prompt = buildNamingPrompt(transcript.sentences, candidates);
+
+      // Cascade step 1: Track 1 voiceprint matching (behind VITE_BIOMETRICS_VOICEPRINTS=true).
+      // Fails open to Calendar + Kimi if the voiceprint matcher errors transiently.
+      let vpMatched: Record<string, SuggestedName> = {};
+      let vpMatchedNames: Record<string, string> = {};
+      let vpAbstained = new Set<string>();
+      const useVoiceprints = (deps.voiceprintEnabled ?? voiceprintNamingEnabled)();
+      if (useVoiceprints && deps.matchVoiceprints) {
+        try {
+          const vpResults = await deps.matchVoiceprints(
+            { sourceId, eligibleLabels: [...eligible], candidateNames: candidates },
+            job.controller.signal,
+          );
+          if (!current()) return;
+          const extractedVp = extractVoiceprintMatches(vpResults, eligible);
+          vpMatched = extractedVp.matched;
+          vpMatchedNames = extractedVp.matchedNames;
+          vpAbstained = extractedVp.abstainedLabels;
+        } catch (err) {
+          if (job.controller.signal.aborted) throw err;
+          // Non-fatal: continue with Calendar + Kimi.
+        }
+      }
+
+      // Cascade step 2: Calendar invitee suggestion (1:1, or N-1 group elimination using voiceprint matches).
+      const calGuest = calLink ? inviteeSuggestion(calLink, callParticipants, transcript.sentences, selfNames, vpMatchedNames) : null;
+
+      // Short-circuit Kimi when voiceprints (plus optional N-1 calendar elimination) already cover every eligible speaker.
+      const remainingEligible = new Set(
+        [...eligible].filter((label) => !Object.hasOwn(vpMatched, label) && calGuest?.label !== label),
+      );
+      if (Object.keys(vpMatched).length > 0 && remainingEligible.size === 0) {
+        await writeRowNameSuggestions(deps.tcw, String(row[0]),
+          { hash: commit.hash, model: "voiceprint", at: new Date().toISOString(), names: vpMatched, dismissed: [] }, job.menu);
+        settled.set(sourceId, commit.hash);
+        captureEvents.emit("library-changed", { source: VOICE_NOTE_SOURCE, sourceId });
+        return;
+      }
+
+      // Cascade step 3: Kimi 3x consensus for remaining unknown speakers, anchored with voiceprint-identified speakers.
+      const prompt = buildNamingPrompt(
+        transcript.sentences,
+        candidates,
+        Object.keys(vpMatchedNames).length > 0 ? vpMatchedNames : undefined,
+      );
       if (namingRequestBytes(prompt.messages) > MAX_NAMING_REQUEST_BYTES) {
         settled.set(sourceId, commit.hash);
         return;
@@ -176,8 +226,14 @@ export function createNamingRunner(deps: NamingRunnerDeps): NamingRunner {
       if (!current()) return;
       const outcome = agreeOnNames(replies, prompt, candidates, eligible);
       if (!outcome.ok) throw new Error("Too few readings");
-      const calGuest = calLink ? inviteeSuggestion(calLink, callParticipants, transcript.sentences, selfNames) : null;
-      const reconciledNames = reconcileWithCalendarGuest(outcome.names, calGuest);
+      const reconciledNames = Object.keys(vpMatched).length > 0 || vpAbstained.size > 0
+        ? reconcileCascadeNames({
+          voiceprintNames: vpMatched,
+          llmNames: outcome.names,
+          calendarGuest: calGuest,
+          abstainedLabels: vpAbstained,
+        })
+        : reconcileWithCalendarGuest(outcome.names, calGuest);
       await writeRowNameSuggestions(deps.tcw, String(row[0]),
         { hash: commit.hash, model: NAMING_MODEL, at: new Date().toISOString(), names: reconciledNames, dismissed: [] }, job.menu);
       settled.set(sourceId, commit.hash);

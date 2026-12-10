@@ -11,7 +11,7 @@ import { dismissedInviteeLabels, inviteeSuggestion } from "@/lib/speakerNaming/i
 import { canSuggestNames, currentNameSuggestions, shownNameSuggestions, type ShownNameSuggestions } from "@/lib/speakerNaming/nameSuggestions";
 import { speakerNameSuggestionsEnabled } from "@/lib/speakerNaming/namingFeature";
 import type { NamingRunner } from "@/lib/speakerNaming/namingRunner";
-import { INVITED_BASIS } from "@/lib/speakerNaming/parseNaming";
+import { INVITED_BASIS, VOICEPRINT_BASIS } from "@/lib/speakerNaming/parseNaming";
 import { dismissRowInviteeSuggestion, dismissRowNameSuggestions } from "@/lib/voiceNotes/nameSuggestionRows";
 
 export interface NameSuggestionsController {
@@ -65,13 +65,28 @@ export function useNameSuggestions(options: {
   }, [tcw]);
 
   // The invitee the note's calendar link suggests, with the event it is of.
+  // Passes already-confirmed remote overrides and non-dismissed voiceprint suggestions so N-1 group elimination works live.
   const invited = useMemo(() => {
     if (!calendarLinkingEnabled() || !sentences || metadata === null || typeof metadata !== "object") return null;
     const link = parseCalendarLink((metadata as Record<string, unknown>)[CALENDAR_LINK_KEY]);
     const selfNames = [overrides?.Me, overrides?.You, calendarOwner].filter((name): name is string => Boolean(name));
-    const found = inviteeSuggestion(link, readCallParticipants(metadata), sentences, selfNames);
+    const knownSpeakers: Record<string, string> = {};
+    const stored = currentNameSuggestions(metadata);
+    if (stored) {
+      for (const [label, entry] of Object.entries(stored.names)) {
+        if (entry.basis === VOICEPRINT_BASIS && !stored.dismissed.includes(label) && !dismissed.has(label)) {
+          knownSpeakers[label] = entry.name;
+        }
+      }
+    }
+    if (overrides) {
+      for (const [label, name] of Object.entries(overrides)) {
+        if (name && label !== "Me" && label !== "You") knownSpeakers[label] = name;
+      }
+    }
+    const found = inviteeSuggestion(link, readCallParticipants(metadata), sentences, selfNames, knownSpeakers);
     return found === null || link?.event_id === undefined ? null : { ...found, eventId: link.event_id };
-  }, [metadata, overrides, calendarOwner, sentences]);
+  }, [metadata, overrides, calendarOwner, sentences, dismissed]);
   // Its dismissal belongs to one note linked to one event.
   const invitedKey = row !== null && invited !== null ? `${row.id}\n${invited.eventId}` : null;
   const [invitedLocal, setInvitedLocal] = useState<{ key: string; labels: ReadonlySet<string> } | null>(null);

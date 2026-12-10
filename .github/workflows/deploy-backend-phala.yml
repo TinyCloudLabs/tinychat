@@ -619,6 +619,10 @@ jobs:
           PRIVATE_CLOUD_TRANSCRIPTION_API_URL: ${{ vars.PRIVATE_CLOUD_TRANSCRIPTION_API_URL }}
           PRIVATE_CLOUD_TRANSCRIPTION_API_KEY: ${{ secrets.PRIVATE_CLOUD_TRANSCRIPTION_API_KEY }}
           PRIVATE_CLOUD_TRANSCRIPTION_TENANT_KEY: ${{ secrets.PRIVATE_CLOUD_TRANSCRIPTION_TENANT_KEY }}
+          # Track 1 opt-in voiceprint match-token broker (routes/biometrics-match-token.ts). Dedicated biometrics:* PTX key
+          # (distinct from PRIVATE_CLOUD_TRANSCRIPTION_API_KEY). Declared in all four places for the allowed_envs freeze reason.
+          PRIVATE_CLOUD_BIOMETRICS_API_URL: ${{ vars.PRIVATE_CLOUD_BIOMETRICS_API_URL }}
+          PRIVATE_CLOUD_BIOMETRICS_API_KEY: ${{ secrets.PRIVATE_CLOUD_BIOMETRICS_API_KEY }}
           # Hosted AssemblyAI for Exo uploads (backend/src/routes/assemblyai-hosted.ts) is ON:
           # TinyCloud's AssemblyAI key and the handle HMAC key (>=32 random bytes,
           # `openssl rand -base64 32`, distinct from every other secret). Both set = hosted mode on;
@@ -753,6 +757,8 @@ jobs:
             printf '%s\n' "PRIVATE_CLOUD_TRANSCRIPTION_API_URL=$PRIVATE_CLOUD_TRANSCRIPTION_API_URL"
             printf '%s\n' "PRIVATE_CLOUD_TRANSCRIPTION_API_KEY=$PRIVATE_CLOUD_TRANSCRIPTION_API_KEY"
             printf '%s\n' "PRIVATE_CLOUD_TRANSCRIPTION_TENANT_KEY=$PRIVATE_CLOUD_TRANSCRIPTION_TENANT_KEY"
+            printf '%s\n' "PRIVATE_CLOUD_BIOMETRICS_API_URL=$PRIVATE_CLOUD_BIOMETRICS_API_URL"
+            printf '%s\n' "PRIVATE_CLOUD_BIOMETRICS_API_KEY=$PRIVATE_CLOUD_BIOMETRICS_API_KEY"
             printf '%s\n' "ASSEMBLYAI_API_KEY=$ASSEMBLYAI_API_KEY"
             printf '%s\n' "ASSEMBLYAI_HOSTED_HANDLE_KEY=$ASSEMBLYAI_HOSTED_HANDLE_KEY"
             printf '%s\n' "ASSEMBLYAI_HOSTED_ADMIN_KEY=$ASSEMBLYAI_HOSTED_ADMIN_KEY"
