@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  authErrorMessage, BROWSER_UPDATE_MESSAGE, errorLinkFor, isSignInCancelled, SIGN_IN_FAILED_MESSAGE,
+  authErrorMessage, BROWSER_UPDATE_MESSAGE, errorLinkFor, isSignInCancelled,
+  NODE_GUIDE_LINK, NODE_NOT_FOUND_MESSAGE, NODE_UNREACHABLE_MESSAGE,
+  REGISTRY_UNAVAILABLE_MESSAGE, SIGN_IN_FAILED_MESSAGE,
   UserFacingError, WEBVIEW_UPDATE_LINK, WEBVIEW_UPDATE_MESSAGE,
 } from "./authErrors";
 
@@ -58,6 +60,25 @@ test("sign-in returns quietly to signed-out on cancel and shows no raw message o
   expect(app).not.toMatch(/setError\(errorMessage\(caught\)\)/);
 });
 
+
+test("personal node and location registry errors become actionable user copy", () => {
+  const unreachableByName = Object.assign(new Error("raw node down"), { name: "NodeUnreachableError" });
+  expect(authErrorMessage(unreachableByName, "web")).toBe(NODE_UNREACHABLE_MESSAGE);
+  expect(errorLinkFor(NODE_UNREACHABLE_MESSAGE)).toEqual(NODE_GUIDE_LINK);
+
+  const unreachableByCause = new Error("sign-in failed", {
+    cause: Object.assign(new Error("timeout"), { code: "NODE_NOT_RESPONDING" }),
+  });
+  expect(authErrorMessage(unreachableByCause, "web")).toBe(NODE_UNREACHABLE_MESSAGE);
+
+  const notFound = Object.assign(new Error("missing"), { code: "node_not_found" });
+  expect(authErrorMessage(notFound, "web")).toBe(NODE_NOT_FOUND_MESSAGE);
+  expect(errorLinkFor(NODE_NOT_FOUND_MESSAGE)).toEqual(NODE_GUIDE_LINK);
+
+  const registryDown = Object.assign(new Error("registry 503"), { name: "RegistryUnavailableError" });
+  expect(authErrorMessage(registryDown, "web")).toBe(REGISTRY_UNAVAILABLE_MESSAGE);
+  expect(errorLinkFor(REGISTRY_UNAVAILABLE_MESSAGE)).toBeNull();
+});
 
 test("the document title is TinyCloud One", () => {
   expect(readFileSync(join(import.meta.dir, "..", "..", "index.html"), "utf8")).toContain("<title>TinyCloud One</title>");

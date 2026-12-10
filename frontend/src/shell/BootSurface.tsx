@@ -34,7 +34,10 @@ export function BootSurface(props: {
 }) {
   const message = bootMessage(props.state, props.error);
 
-  const errorLink = props.state === "unauthenticated" || props.state === "recoverableError" ? errorLinkFor(props.error) : null;
+  const errorLink =
+    props.state === "unauthenticated" || props.state === "recoverableError" || props.state === "offline"
+      ? errorLinkFor(props.error)
+      : null;
   const busy = props.state === "booting" || props.state === "connecting" || props.state === "signing";
 
   return (

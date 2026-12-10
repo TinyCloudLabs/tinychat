@@ -20,6 +20,7 @@ mod dev_log;
 mod google_oauth;
 mod in_app_media_guard;
 mod in_app_webview;
+mod local_node;
 mod manage_storage;
 mod privacy_policy;
 mod update_check;
@@ -86,6 +87,8 @@ pub fn run() {
         in_app_webview::in_app_webview_resize,
         in_app_webview::in_app_webview_close,
         in_app_webview::in_app_webview_set_visible,
+        local_node::local_node_status,
+        local_node::local_node_control,
     ]);
 
     // anarlog (MIT) transcription stack: local capture + on-device Whisper.
@@ -201,6 +204,8 @@ pub fn run() {
             call_prompt::call_prompt_start,
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
+            local_node::local_node_status,
+            local_node::local_node_control,
         ]);
         // Debug builds add a diagnostic that lets the webview verify the
         // native wiring in one invoke before any recording is attempted.
@@ -274,6 +279,8 @@ pub fn run() {
             call_prompt::call_prompt_start,
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
+            local_node::local_node_status,
+            local_node::local_node_control,
             smoke::exo_desktop_smoke,
             dev_log::append_dev_log,
             dev_log::debug_logging_enabled,

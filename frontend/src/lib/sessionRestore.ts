@@ -1,6 +1,7 @@
 import type { SessionStore } from "@tinyboilerplate/client";
 
 import { withDeadline } from "./abortTimeout";
+import { routingAuthErrorMessage } from "./authErrors";
 
 /**
  * TC-514 — restoring a persisted session must survive launching offline.
@@ -121,6 +122,7 @@ const NETWORK_FAILURE =
  * layers wrap the underlying fetch error.
  */
 export function isTransientRestoreError(error: unknown): boolean {
+  if (routingAuthErrorMessage(error) !== null) return true;
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current != null; depth++) {
     if (typeof current === "object") {
@@ -188,9 +190,9 @@ export async function restorePersistedSession<M, T>(
     sessionStore.clear();
     return { kind: "signedOut" };
   }
-  const unavailable = (): RestoreOutcome<T> => ({
+  const unavailable = (cause?: unknown): RestoreOutcome<T> => ({
     kind: "unavailable",
-    message: restoreUnavailableMessage(deps.isOffline()),
+    message: (!deps.isOffline() && routingAuthErrorMessage(cause)) || restoreUnavailableMessage(deps.isOffline()),
   });
 
   let manifest: M;
@@ -207,7 +209,7 @@ export async function restorePersistedSession<M, T>(
     // restoreTinyCloudWebSession reports its failures as a status; reaching
     // here means something outside it threw. Same split as a status would get.
     if (classifyRestoreFailure({ status: "restore-failed", error: caught }, deps.isOffline()) === "transient") {
-      return unavailable();
+      return unavailable(caught);
     }
     await deps.beforeClear?.();
     sessionStore.clear();
@@ -241,7 +243,7 @@ export async function restorePersistedSession<M, T>(
           return { kind: "signedOut" };
         }
         renewal.cleanup(restored.tcw);
-        return unavailable();
+        return unavailable(error);
       }
     }
     return { kind: "restored", address, tcw: restored.tcw };
@@ -255,7 +257,7 @@ export async function restorePersistedSession<M, T>(
     return { kind: "failed", message: MISSING_SPACE_MESSAGE };
   }
   if (classifyRestoreFailure(restored, deps.isOffline()) === "transient") {
-    return unavailable();
+    return unavailable(restored.error);
   }
   await deps.beforeClear?.();
   sessionStore.clear();

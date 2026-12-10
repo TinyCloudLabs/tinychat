@@ -587,4 +587,122 @@ describe("Settings -> Where your data lives (RegistrySection)", () => {
     expect(section).not.toBeNull();
     expect(section?.querySelector("h2")?.textContent).toBe("Where your data lives");
   });
+
+  test("shows connected node transport and latency, and hides desktop local-node controls when not installed", async () => {
+    const record = await makeRecord();
+    const adapter: RegistryEditorAdapter = {
+      canEdit: false,
+      canUndo: false,
+      readCurrentRecord: async () => ({ status: "found", record }),
+      fetchHistory: async () => ({ status: "ok", history: [] }),
+      requestChange: async () => ({ status: "cancelled" }),
+      requestUndo: async () => ({ status: "cancelled" }),
+    };
+    const fakeTcw = {
+      activeNodeInfo: {
+        url: "https://tc-abc123456789.local.tinycloud.link:8443",
+        nodeDid: NODE_A_DID,
+        transport: "lan-https",
+        latencyMs: 12,
+      },
+      hosts: ["https://tc-abc123456789.local.tinycloud.link:8443"],
+    } as unknown as TinyCloudWeb;
+    const desktopNodeClient = {
+      getStatus: async () => ({
+        installed: false,
+        running: false,
+        url: null,
+        nodeDid: null,
+        lanUrl: null,
+        remoteUrl: null,
+        error: null,
+      }),
+      control: async () => {
+        throw new Error("should not be called when uninstalled");
+      },
+    };
+
+    root = createRootFn(host);
+    await act(async () => {
+      root!.render(
+        <RegistrySection
+          did={OWNER_DID}
+          tcw={fakeTcw}
+          adapter={adapter}
+          desktopNodeClient={desktopNodeClient}
+        />,
+      );
+    });
+    await flush();
+
+    const connected = host.querySelector('[data-testid="registry-connected-node"]');
+    expect(connected?.textContent).toContain("LAN HTTPS");
+    expect(connected?.textContent).toContain("tc-abc123456789.local.tinycloud.link:8443");
+    expect(connected?.textContent).toContain("12 ms");
+    expect(host.querySelector('[data-testid="desktop-local-node"]')).toBeNull();
+  });
+
+  test("renders desktop local-node controls when installed and calls start/stop/restart actions", async () => {
+    const record = await makeRecord();
+    const adapter: RegistryEditorAdapter = {
+      canEdit: false,
+      canUndo: false,
+      readCurrentRecord: async () => ({ status: "found", record }),
+      fetchHistory: async () => ({ status: "ok", history: [] }),
+      requestChange: async () => ({ status: "cancelled" }),
+      requestUndo: async () => ({ status: "cancelled" }),
+    };
+    const actions: string[] = [];
+    const desktopNodeClient = {
+      getStatus: async () => ({
+        installed: true,
+        running: false,
+        url: "http://127.0.0.1:8081",
+        nodeDid: NODE_A_DID,
+        lanUrl: "https://tc-abc123456789.local.tinycloud.link:8443",
+        remoteUrl: "https://tc-abc123456789.tinycloud.link",
+        error: null,
+      }),
+      control: async (action: "start" | "stop" | "restart") => {
+        actions.push(action);
+        return {
+          installed: true,
+          running: action !== "stop",
+          url: "http://127.0.0.1:8081",
+          nodeDid: NODE_A_DID,
+          lanUrl: "https://tc-abc123456789.local.tinycloud.link:8443",
+          remoteUrl: "https://tc-abc123456789.tinycloud.link",
+          error: null,
+        };
+      },
+    };
+
+    root = createRootFn(host);
+    await act(async () => {
+      root!.render(
+        <RegistrySection
+          did={OWNER_DID}
+          adapter={adapter}
+          desktopNodeClient={desktopNodeClient}
+        />,
+      );
+    });
+    await flush();
+
+    const localCard = host.querySelector('[data-testid="desktop-local-node"]');
+    expect(localCard?.textContent).toContain("Stopped");
+    expect(localCard?.textContent).toContain("https://tc-abc123456789.local.tinycloud.link:8443");
+    const startButton = buttonByText(host, "Start Node")!;
+    expect(startButton).toBeDefined();
+
+    await act(async () => {
+      startButton.click();
+    });
+    await flush();
+
+    expect(actions).toEqual(["start"]);
+    expect(host.querySelector('[data-testid="desktop-local-node"]')?.textContent).toContain("Running");
+    expect(buttonByText(host, "Stop Node")).toBeDefined();
+    expect(buttonByText(host, "Restart")).toBeDefined();
+  });
 });
