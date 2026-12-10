@@ -14,6 +14,7 @@ import { CaptureDot } from "@/capture/recorder/final/CaptureDot";
 import { ActivityPanel } from "@/capture/activity/ActivityPanel";
 import { sidebarActivityStore } from "@/capture/activity/sidebarActivityStore";
 import { SidebarBotRows } from "@/bots/lazyBotNav";
+import { GetTheAppLinks } from "./GetTheAppLinks";
 import { NavBadge } from "./NavBadge";
 import { NavLink } from "./NavLink";
 import { navTarget } from "./navItems";
@@ -121,6 +122,7 @@ export function Sidebar({
       {/* The build line at the menu's foot (TC-840). The tab bar and the 64 px
           rail have no room for it; Settings carries it on those sizes. */}
       <BuildInfoLine />
+      <GetTheAppLinks />
     </nav>
   );
 }
