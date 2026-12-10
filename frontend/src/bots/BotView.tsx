@@ -144,6 +144,7 @@ function Composer({ bot, chats, active, blocked, onSend, inputRef }: { bot: View
         <span className="sr-only">{BOT_VIEW_STRINGS.messageBot(bot.name)}</span>
         <textarea
           ref={inputRef}
+          data-chat-composer=""
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => sendOnEnter(event, send)}

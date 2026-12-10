@@ -101,6 +101,7 @@ import { DEFAULT_CONTEXT_TOKENS } from "./chat/compaction";
 import { loadSharedThreadFromToken, readShareTokenFromLocation } from "./lib/tinychatShareLinks";
 import { bindShareStores } from "./lib/shareStoresBinding";
 import { isShareLinkPath } from "./lib/nativeShares/link";
+import { computeDesktopMenuState, requestNewChat } from "./lib/desktopMenu";
 import { historyPrefetch } from "./lib/historyPrefetch";
 import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
 import { afterFeedFirst, noteScreen } from "./lib/localFirst/requestLanes";
@@ -143,6 +144,7 @@ import { ONE_ADD_APP_ENABLED, ONE_NAV_ENABLED } from "./shell/navPins";
 import {
   HOME_PATH,
   legacyRedirectFor,
+  PATHS,
   redirectsWhenSignedOut,
   screenFor,
 } from "./shell/routes";
@@ -260,6 +262,8 @@ const NativeSignIn = lazy(() => import("./shell/NativeSignIn").then((m) => ({ de
 const LegacyConnectorKeys = lazy(() => import("./shell/LegacyConnectorKeys").then((m) => ({ default: m.LegacyConnectorKeys })));
 const ModelPicker = lazy(() => import("./chat/ModelPicker").then((m) => ({ default: m.ModelPicker })));
 const UsageIndicator = lazy(() => import("./chat/UsageIndicator").then((m) => ({ default: m.UsageIndicator })));
+// The desktop app's menu bar (lib/desktopMenu.ts); its chunk loads in the desktop app only.
+const DesktopMenuHost = lazy(() => import("./components/DesktopMenuHost").then((m) => ({ default: m.DesktopMenuHost })));
 
 // AppState and stateLabel live in lib/appState; re-exported for imports from App.
 export { stateLabel, type AppState } from "./lib/appState";
@@ -1700,6 +1704,20 @@ export function App() {
     native: nativeSignIn, state, localHome: deviceCapture && state !== "recoverableError", signIn, restoreSession, settleSignedOut,
   });
   const authAction = nativeSignInFlow.authAction;
+  // Which desktop menu items lead somewhere on the screen now (lib/desktopMenu.ts).
+  const desktopMenuState = computeDesktopMenuState({
+    isReady, deviceCapture, nativeSignInScreenShown: nativeSignInFlow.screenShown, voiceNotesInApp,
+    shareLinkActive: Boolean(shareToken) || (isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown),
+    localValidation: LOCAL_VALIDATION,
+  });
+  const openSettingsFromMenu = useCallback(() => navigate(PATHS.settings), [navigate]);
+  // File > New Chat: the Chat screen (not Home, which is the Feed), then a new chat there.
+  const openNewChatFromMenu = useCallback(() => {
+    setChatSlotMounted(true);
+    navigate(PATHS.chat);
+    requestNewChat();
+  }, [navigate]);
+  const openHelpFromMenu = useCallback(() => navigate(PATHS.about), [navigate]);
   // Which social buttons the native sign-in screen may offer; Apple appears only once OpenKey lists it.
   const [socialProviders, setSocialProviders] = useState<OpenKeySocialProvider[]>([]);
   useEffect(() => {
@@ -2029,6 +2047,12 @@ export function App() {
         {shouldMountRecordingOverlay({ voiceNotesInApp, isReady, deviceCapture,
           nativeSignInScreenShown: nativeSignInFlow.screenShown, shareTokenPresent: !!shareToken }) && <RecordingOverlay />}
       </Suspense>
+      {platform === "tauri" && (
+        <Suspense fallback={null}>
+          <DesktopMenuHost menuState={desktopMenuState} onOpenSettings={openSettingsFromMenu}
+            onOpenNewChat={openNewChatFromMenu} onOpenHelpInApp={openHelpFromMenu} />
+        </Suspense>
+      )}
       {/* Face ID / passcode covers the phone app on cold launch and when it re-locks. */}
       <AppLockGate />
       {ReportBugHost && !LOCAL_VALIDATION && (

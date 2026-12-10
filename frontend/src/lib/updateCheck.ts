@@ -2,9 +2,15 @@ import type { AppPlatform } from "./platform";
 import { checkForWebUpdate } from "./pwa";
 
 export type UpdateCheckOutcome =
-  | { readonly status: "up-to-date" }
+  | { readonly status: "up-to-date"; readonly currentVersion?: string }
   | { readonly status: "available"; readonly source: "web" }
-  | { readonly status: "available"; readonly source: "desktop"; readonly version: string; readonly tag: string }
+  | {
+      readonly status: "available";
+      readonly source: "desktop";
+      readonly version: string;
+      readonly tag: string;
+      readonly currentVersion?: string;
+    }
   | { readonly status: "store" }
   | { readonly status: "error" };
 
@@ -57,9 +63,10 @@ export async function checkForUpdate(platform: AppPlatform): Promise<UpdateCheck
           source: "desktop",
           version: result.latestVersion,
           tag: result.tag,
+          currentVersion: result.currentVersion,
         };
       }
-      return { status: "up-to-date" };
+      return { status: "up-to-date", currentVersion: result.currentVersion };
     } catch {
       return { status: "error" };
     }
