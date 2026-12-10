@@ -667,7 +667,8 @@ Docker host and runs by hand.
 
 ## Deploying
 
-`.github/workflows/deploy-bots-phala.yml` deploys a commit on main to the dedicated bots CVM:
+`.github/workflows/deploy-bots-phala.yml` deploys a commit on main to a bots CVM, `production-bots` unless `target`
+names another ([Adding a bots server](#adding-a-bots-server)):
 
 ```bash
 gh workflow run deploy-bots-phala.yml --ref main -f ref=<full main SHA>
@@ -730,6 +731,42 @@ The backend picks up `BOTS_ENABLED`, `BOTS_TEST_ACCOUNTS`, `BOTS_SERVICE_URL=htt
 `BOTS_POST_TIMEOUT_MS` from `production-api` variables and `BOTS_SERVICE_SECRET` and `BOTS_BACKEND_CALL_SECRET` from
 `production-api` secrets, through `.github/workflows/deploy-backend-phala.yml`. `BOTS_ENABLED` defaults to `false`.
 Sibling admission needs `BOTS_BACKEND_CALL_SECRET` set to the same value in `production-bots` and `production-api`.
+
+### Adding a bots server
+
+Every bots server has its own GitHub environment, `production-bots-<name>` (for example `production-bots-2`), and
+the same workflow deploys it with `-f target=<environment>`. Leaving `target` out deploys `production-bots`.
+
+1. Create the environment with the same secrets and variables as `production-bots`, except:
+
+   | Name | Kind | |
+   | --- | --- | --- |
+   | `BOTS_PHALA_CVM_ID` | variable | leave unset for the first run; the run creates the CVM |
+   | `BOTS_PHALA_NODE_ID` | variable | the Phala node to create it on |
+   | `BOTS_PHALA_CVM_NAME` | variable | the new CVM's name, for example `tinychat-bots-2` |
+   | `BOTS_PHALA_INSTANCE_TYPE` | variable | its size; keep the supervisor's `mem_limit` and `BOTS_TOTAL_MEMORY_MB` in step with it ([Configuration](#configuration)) |
+   | `BOTS_PHALA_DISK_SIZE` | variable | optional, for example `100G`; Phala's default otherwise |
+   | `BOTS_PHALA_GATEWAY_CNAME` | variable | the node's gateway name, which the ingress needs at first boot |
+   | `BOTS_INGRESS_DOMAIN` | variable | its own hostname, for example `bots-2.tinycloud.xyz` |
+   | `BOTS_COURIER_ENABLED` | variable | `false` until the backend sends this server its owners |
+
+   The ingress points `BOTS_INGRESS_DOMAIN` at its own CVM, so a new server never shares the current one's hostname.
+
+2. Run `gh workflow run deploy-bots-phala.yml --ref main -f ref=<full main SHA> -f target=production-bots-<name>`. It
+   creates the CVM on that node with the pinned OS image, deploys, checks the OS image and probes `/healthz`. The node
+   must offer the pinned image: Phala refuses the create otherwise, and the OS check after any deploy refuses another image. A CVM already under
+   `BOTS_PHALA_CVM_NAME` is never created twice.
+3. Set `BOTS_PHALA_CVM_ID` to the CVM ID in the job summary. Every later run updates that CVM in place, like
+   `production-bots`; the `BOTS_PHALA_NODE_ID`, `_CVM_NAME`, `_INSTANCE_TYPE`, `_DISK_SIZE` and `_GATEWAY_CNAME`
+   variables are then no longer read.
+4. Each CVM gets its own keys from its key service, so a new server has its own approval requester DID. Read it from
+   the gateway's start-up line (`phala logs dstack-bots-gateway-1 --cvm-id <id> --stderr | grep approval_requester`)
+   and add it to OpenKey's known requesters as in "Rotating the requester key" above, steps 3 and 4.
+5. The backend talks to one bots server: `BOTS_SERVICE_URL=https://<BOTS_INGRESS_DOMAIN>` and
+   `BOTS_SERVICE_CONNECT_HOST=<the job summary's TLS passthrough host>` in `production-api`. Moving the backend to the
+   new server is a backend deploy with those two values, followed by `BOTS_COURIER_ENABLED=true` and a deploy on the new
+   server, and `false` and a deploy on the old one. Working state, budget counters and secret requests stay on the
+   server that has them.
 
 ### Deploy order
 

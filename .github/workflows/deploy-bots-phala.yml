@@ -8,8 +8,12 @@ name: Deploy bots to Phala Cloud
 # copy of bots/docker-compose.phala.yml, deploys that copy with a complete encrypted env file, syncs the CVM's
 # allowed_envs, checks the CVM OS image before and after, and probes the service's /healthz the way the backend reaches
 # it: through the CVM's TLS-passthrough host, with the certificate checked against BOTS_INGRESS_DOMAIN (TC-3056).
-# Configuration lives in the production-bots environment (see "Deploying" in bots/README.md). The backend reaches
-# this service through the BOTS_* settings that deploy-backend-phala.yml passes to the backend CVM.
+# Configuration lives in one GitHub environment per bots server, named by the `target` input: production-bots is the
+# current server, production-bots-<name> any other (see "Deploying" and "Adding a bots server" in bots/README.md).
+# A target with BOTS_PHALA_CVM_ID set is updated in place. A target without it, and with BOTS_PHALA_NODE_ID set,
+# gets a new CVM created on that node, on the same pinned OS image; production-bots is never created.
+#   gh workflow run deploy-bots-phala.yml --ref main -f ref=<full main SHA> -f target=production-bots-2
+# The backend reaches this service through the BOTS_* settings that deploy-backend-phala.yml passes to the backend CVM.
 
 on:
   workflow_dispatch:
@@ -18,9 +22,15 @@ on:
         description: Full 40-character SHA of the commit on main to build and deploy
         type: string
         required: true
+      target:
+        description: GitHub environment of the bots server (production-bots, or production-bots-<name>)
+        type: string
+        required: true
+        default: production-bots
 
 concurrency:
-  group: tinychat-bots-phala-production
+  # One run at a time per server; servers deploy independently. The current server keeps its old group name.
+  group: ${{ inputs.target == 'production-bots' && 'tinychat-bots-phala-production' || format('tinychat-bots-phala-{0}', inputs.target) }}
   cancel-in-progress: false
 
 permissions:
@@ -39,18 +49,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment:
-      name: production-bots
+      name: ${{ inputs.target }}
       url: https://${{ vars.BOTS_INGRESS_DOMAIN }}
     permissions:
       contents: read
       packages: write
     env:
       DEPLOY_SHA: ${{ inputs.ref }}
-      # The bots CVM only. This never falls back to the backend's PHALA_CVM_ID.
-      BOTS_PHALA_CVM_ID: ${{ vars.BOTS_PHALA_CVM_ID }}
+      DEPLOY_TARGET: ${{ inputs.target }}
+      # The bots CVM of this target only. This never falls back to the backend's PHALA_CVM_ID. Every step uses
+      # TARGET_CVM_ID, set below from this variable, or from the new CVM when this run creates it.
+      CONFIGURED_CVM_ID: ${{ vars.BOTS_PHALA_CVM_ID }}
       BOTS_INGRESS_DOMAIN: ${{ vars.BOTS_INGRESS_DOMAIN }}
+      # Read only when this run creates the CVM (no BOTS_PHALA_CVM_ID).
+      BOTS_PHALA_NODE_ID: ${{ vars.BOTS_PHALA_NODE_ID }}
+      BOTS_PHALA_CVM_NAME: ${{ vars.BOTS_PHALA_CVM_NAME }}
+      BOTS_PHALA_INSTANCE_TYPE: ${{ vars.BOTS_PHALA_INSTANCE_TYPE }}
+      BOTS_PHALA_DISK_SIZE: ${{ vars.BOTS_PHALA_DISK_SIZE }}
+      BOTS_PHALA_GATEWAY_CNAME: ${{ vars.BOTS_PHALA_GATEWAY_CNAME }}
     steps:
-      - name: Require this workflow from main and a full commit SHA
+      - name: Require this workflow from main, a full commit SHA and a bots target
         env:
           EXPECTED: ${{ github.repository }}/.github/workflows/deploy-bots-phala.yml@refs/heads/main
           WORKFLOW_REF: ${{ github.workflow_ref }}
@@ -63,9 +81,23 @@ jobs:
             echo "::error::ref must be a full commit SHA, got '$DEPLOY_SHA'"
             exit 1
           fi
+          if ! [[ "$DEPLOY_TARGET" =~ ^production-bots(-[a-z0-9]+)*$ ]]; then
+            echo "::error::target must be production-bots or production-bots-<name>, got '$DEPLOY_TARGET'"
+            exit 1
+          fi
+          if [ -n "$CONFIGURED_CVM_ID" ]; then
+            mode=update
+          elif [ "$DEPLOY_TARGET" = production-bots ]; then
+            echo "::error title=Missing deployment config::BOTS_PHALA_CVM_ID is not configured; production-bots is only ever updated in place"
+            exit 1
+          else
+            mode=create
+          fi
           {
             echo "ENV_FILE=$RUNNER_TEMP/phala-bots.env"
             echo "RENDERED_COMPOSE=$RUNNER_TEMP/bots-docker-compose.phala.yml"
+            echo "DEPLOY_MODE=$mode"
+            echo "TARGET_CVM_ID=$CONFIGURED_CVM_ID"
           } >> "$GITHUB_ENV"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -101,7 +133,12 @@ jobs:
             echo "## Phala bots deployment"
             echo
             echo "- Commit: \`${DEPLOY_SHA}\`"
-            echo "- CVM ID: \`${BOTS_PHALA_CVM_ID}\`"
+            echo "- Target: \`${DEPLOY_TARGET}\` (${DEPLOY_MODE})"
+            if [ "$DEPLOY_MODE" = update ]; then
+              echo "- CVM ID: \`${TARGET_CVM_ID}\`"
+            else
+              echo "- New CVM \`${BOTS_PHALA_CVM_NAME}\` on node \`${BOTS_PHALA_NODE_ID}\`"
+            fi
             echo "- Ingress domain: \`${BOTS_INGRESS_DOMAIN}\`"
             echo "- Run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -126,13 +163,11 @@ jobs:
           CERTBOT_EMAIL: ${{ secrets.CERTBOT_EMAIL }}
         run: |
           missing=()
-          for item in \
-            BOTS_PHALA_CVM_ID \
-            BOTS_INGRESS_DOMAIN \
-            BOTS_SERVICE_SECRET \
-            BOTS_REDPILL_API_KEY \
-            CLOUDFLARE_API_TOKEN \
-            CERTBOT_EMAIL; do
+          required=(BOTS_INGRESS_DOMAIN BOTS_SERVICE_SECRET BOTS_REDPILL_API_KEY CLOUDFLARE_API_TOKEN CERTBOT_EMAIL)
+          if [ "$DEPLOY_MODE" = create ]; then
+            required+=(BOTS_PHALA_NODE_ID BOTS_PHALA_CVM_NAME BOTS_PHALA_INSTANCE_TYPE BOTS_PHALA_GATEWAY_CNAME)
+          fi
+          for item in "${required[@]}"; do
             if [ -z "${!item}" ]; then
               missing+=("$item")
               echo "::error title=Missing deployment config::$item is not configured"
@@ -169,11 +204,12 @@ jobs:
         run: bash .os-guard/.github/scripts/test-phala-os-guard.sh
 
       - name: Require a permitted OS image on the CVM
+        if: env.DEPLOY_MODE == 'update'
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
         run: |
           set -euo pipefail
-          if ! RAW="$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)"; then
+          if ! RAW="$(phala cvms get "$TARGET_CVM_ID" --json)"; then
             echo "::error title=Could not resolve Phala CVM::The configured bots CVM could not be read"
             echo "$RAW" | jq '{success, error, details}'
             exit 1
@@ -181,17 +217,41 @@ jobs:
           echo "$RAW" | jq '{id, name, status, app_id, instance_type, gateway, updated_at, created_at}'
           bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"
 
-      # The ingress needs the CVM's own gateway (GATEWAY_DOMAIN in the compose), read from the CVM like the backend does.
-      - name: Resolve Phala gateway CNAME
+      # A new CVM gets one name only: a CVM already under BOTS_PHALA_CVM_NAME means an earlier run created it, so its id
+      # belongs in BOTS_PHALA_CVM_ID and the target is updated, never created twice.
+      - name: Refuse a second CVM for a new target
+        if: env.DEPLOY_MODE == 'create'
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
         run: |
           set -euo pipefail
-          RAW="$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)"
+          if ! [[ "$BOTS_PHALA_CVM_NAME" =~ ^[a-z0-9][a-z0-9-]{2,62}$ ]]; then
+            echo "::error title=Invalid deployment config::BOTS_PHALA_CVM_NAME must be lower-case letters, digits and dashes"
+            exit 1
+          fi
+          if ! [[ "$BOTS_PHALA_GATEWAY_CNAME" =~ ^[_a-z0-9.-]+\.phala\.network$ ]]; then
+            echo "::error title=Invalid deployment config::BOTS_PHALA_GATEWAY_CNAME must be the node's Phala gateway name"
+            exit 1
+          fi
+          if RAW="$(phala cvms get "$BOTS_PHALA_CVM_NAME" --json 2>/dev/null)" && [ -n "$(jq -r '.id // empty' <<<"$RAW" 2>/dev/null)" ]; then
+            echo "::error title=CVM already exists::A CVM named ${BOTS_PHALA_CVM_NAME} exists (id $(jq -r '.id' <<<"$RAW")). Set BOTS_PHALA_CVM_ID in ${DEPLOY_TARGET} to it and run again."
+            exit 1
+          fi
+          echo "PHALA_GATEWAY_CNAME=$BOTS_PHALA_GATEWAY_CNAME" >> "$GITHUB_ENV"
+          echo "No CVM named ${BOTS_PHALA_CVM_NAME} yet; this run creates it on node ${BOTS_PHALA_NODE_ID}."
+
+      # The ingress needs the CVM's own gateway (GATEWAY_DOMAIN in the compose), read from the CVM like the backend does.
+      - name: Resolve Phala gateway CNAME
+        if: env.DEPLOY_MODE == 'update'
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+        run: |
+          set -euo pipefail
+          RAW="$(phala cvms get "$TARGET_CVM_ID" --json)"
           PHALA_GATEWAY_CNAME="$(jq -r '.gateway.cname // empty' <<<"$RAW")"
           PHALA_APP_ID="$(jq -r '.app_id // empty' <<<"$RAW")"
           if [ -z "$PHALA_GATEWAY_CNAME" ]; then
-            echo "::error title=Missing Phala gateway CNAME::Could not resolve .gateway.cname for CVM ${BOTS_PHALA_CVM_ID}"
+            echo "::error title=Missing Phala gateway CNAME::Could not resolve .gateway.cname for CVM ${TARGET_CVM_ID}"
             jq '{id, name, status, app_id, gateway}' <<<"$RAW"
             exit 1
           fi
@@ -199,7 +259,7 @@ jobs:
           # The TLS-passthrough name the backend connects to (its BOTS_SERVICE_CONNECT_HOST): <app id>-443s.<gateway domain>.
           BOTS_CONNECT_HOST="${PHALA_APP_ID}-443s.$(jq -r '.gateway.base_domain // empty' <<<"$RAW")"
           if [[ ! "$BOTS_CONNECT_HOST" =~ ^[0-9a-f]{40}-443s\.dstack-[a-z0-9-]+\.phala\.network$ ]]; then
-            echo "::error title=No TLS passthrough host::Could not derive it from app_id and .gateway.base_domain for CVM ${BOTS_PHALA_CVM_ID}"
+            echo "::error title=No TLS passthrough host::Could not derive it from app_id and .gateway.base_domain for CVM ${TARGET_CVM_ID}"
             jq '{id, app_id, gateway}' <<<"$RAW"
             exit 1
           fi
@@ -403,14 +463,70 @@ jobs:
             awk -F= '/^[A-Z0-9_]+=/ {print "- `" $1 "`"}' "$ENV_FILE"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "Submitting Phala deploy for CVM ${BOTS_PHALA_CVM_ID}..."
-          phala deploy \
-            --cvm-id "$BOTS_PHALA_CVM_ID" \
-            --compose "$RENDERED_COMPOSE" \
-            --env "$ENV_FILE" \
-            --wait \
-            --no-public-logs \
-            --no-public-sysinfo
+          if [ "$DEPLOY_MODE" = update ]; then
+            echo "Submitting Phala deploy for CVM ${TARGET_CVM_ID}..."
+            phala deploy \
+              --cvm-id "$TARGET_CVM_ID" \
+              --compose "$RENDERED_COMPOSE" \
+              --env "$ENV_FILE" \
+              --wait \
+              --no-public-logs \
+              --no-public-sysinfo
+          else
+            # A new CVM: the pinned production OS image (checked again after), the node and size of this target, and
+            # the same private logs and sysinfo as the current server.
+            disk=()
+            [ -z "${BOTS_PHALA_DISK_SIZE:-}" ] || disk=(--disk-size "$BOTS_PHALA_DISK_SIZE")
+            echo "Creating Phala CVM ${BOTS_PHALA_CVM_NAME} on node ${BOTS_PHALA_NODE_ID}..."
+            phala deploy \
+              --name "$BOTS_PHALA_CVM_NAME" \
+              --node-id "$BOTS_PHALA_NODE_ID" \
+              --instance-type "$BOTS_PHALA_INSTANCE_TYPE" \
+              "${disk[@]}" \
+              --image "$PHALA_OS_IMAGE" \
+              --no-dev-os \
+              --compose "$RENDERED_COMPOSE" \
+              --env "$ENV_FILE" \
+              --wait \
+              --no-public-logs \
+              --no-public-sysinfo
+          fi
+
+      # From here on every step reads the new CVM by id, and the health probe uses its TLS-passthrough host.
+      - name: Read the new CVM
+        if: env.DEPLOY_MODE == 'create'
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+        run: |
+          set -euo pipefail
+          if ! RAW="$(phala cvms get "$BOTS_PHALA_CVM_NAME" --json)"; then
+            echo "::error title=Could not resolve Phala CVM::The CVM ${BOTS_PHALA_CVM_NAME} could not be read after it was created"
+            exit 1
+          fi
+          id="$(jq -r '.id // empty' <<<"$RAW")"
+          app_id="$(jq -r '.app_id // empty' <<<"$RAW")"
+          cname="$(jq -r '.gateway.cname // empty' <<<"$RAW")"
+          connect_host="${app_id}-443s.$(jq -r '.gateway.base_domain // empty' <<<"$RAW")"
+          [ -n "$id" ] || { echo "::error title=Could not resolve Phala CVM::The new CVM has no id"; exit 1; }
+          echo "TARGET_CVM_ID=$id" >> "$GITHUB_ENV"
+          if [[ ! "$connect_host" =~ ^[0-9a-f]{40}-443s\.dstack-[a-z0-9-]+\.phala\.network$ ]]; then
+            echo "::error title=No TLS passthrough host::Could not derive it from app_id and .gateway.base_domain for the new CVM ${id}"
+            exit 1
+          fi
+          echo "BOTS_CONNECT_HOST=$connect_host" >> "$GITHUB_ENV"
+          {
+            echo
+            echo "### New CVM"
+            echo
+            echo "- CVM ID: \`$id\` (set it as \`BOTS_PHALA_CVM_ID\` in \`${DEPLOY_TARGET}\`; later runs update this CVM)"
+            echo "- App ID: \`$app_id\`"
+            echo "- Gateway CNAME: \`$cname\`"
+            echo "- TLS passthrough host (the backend's BOTS_SERVICE_CONNECT_HOST for this server): \`$connect_host\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$cname" != "$PHALA_GATEWAY_CNAME" ]; then
+            echo "::error title=Gateway CNAME differs::The new CVM's gateway is ${cname}, not BOTS_PHALA_GATEWAY_CNAME (${PHALA_GATEWAY_CNAME}). Set BOTS_PHALA_CVM_ID to ${id} and run again; an update reads the gateway from the CVM."
+            exit 1
+          fi
 
       # Fail closed if the deploy left the CVM on a different OS image (same rule as the check before the deploy).
       - name: Verify the OS image after deploy
@@ -418,7 +534,7 @@ jobs:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
         run: |
           set -euo pipefail
-          if ! RAW="$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)"; then
+          if ! RAW="$(phala cvms get "$TARGET_CVM_ID" --json)"; then
             echo "::error title=Could not resolve Phala CVM::The configured bots CVM could not be read after deploy"
             echo "$RAW" | jq '{success, error, details}'
             exit 1
@@ -432,7 +548,7 @@ jobs:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
         run: |
           cd "$RUNNER_TEMP/deploy-tools"
-          PHALA_CVM_ID="$BOTS_PHALA_CVM_ID" node phala-sync-allowed-envs.mjs
+          PHALA_CVM_ID="$TARGET_CVM_ID" node phala-sync-allowed-envs.mjs
 
       - name: Wait for CVM to report running
         env:
@@ -440,7 +556,7 @@ jobs:
         run: |
           echo "Waiting for CVM to be running (up to 15 minutes)..."
           for i in {1..90}; do
-            RAW=$(phala cvms get "$BOTS_PHALA_CVM_ID" --json)
+            RAW=$(phala cvms get "$TARGET_CVM_ID" --json)
             STATUS=$(echo "$RAW" | jq -r '.status // "unknown"')
             UPDATED_AT=$(echo "$RAW" | jq -r '.updated_at // "unknown"')
             echo "Attempt $i/90: status='$STATUS' updated_at='$UPDATED_AT'"
