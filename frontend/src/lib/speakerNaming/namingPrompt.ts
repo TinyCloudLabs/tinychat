@@ -88,8 +88,14 @@ export function suggestibleLabels(sentences: readonly FirefliesSentence[]): Set<
 /**
  * The request for one reading of a note. Every sentence goes in, the user's own side included: who addresses whom
  * is the evidence. `candidates` are people who may be speaking, already cleaned (`candidateNames`); it may be empty.
+ * Optional `knownSpeakers` maps stored speaker labels already identified acoustically (e.g. by voiceprints) to their
+ * display names so the model can use them as grounded anchors when resolving the remaining unknown speakers.
  */
-export function buildNamingPrompt(sentences: readonly FirefliesSentence[], candidates: readonly string[]): NamingPrompt {
+export function buildNamingPrompt(
+  sentences: readonly FirefliesSentence[],
+  candidates: readonly string[],
+  knownSpeakers?: Readonly<Record<string, string>>,
+): NamingPrompt {
   const ordered = sentences.map((sentence, at) => ({ sentence, at }))
     .sort((a, b) => a.sentence.start_time - b.sentence.start_time || a.at - b.at).map(({ sentence }) => sentence);
   const shown = new Map<string, string>();
@@ -109,12 +115,32 @@ export function buildNamingPrompt(sentences: readonly FirefliesSentence[], candi
     if (last && last.speaker === speaker) last.text += ` ${text}`;
     else turns.push({ speaker, start: sentence.start_time, text });
   }
-  const people = candidates.map(quoted).filter((name) => name !== "");
+  const reverseLabels = new Map([...shown].map(([stored, speaker]) => [speaker, stored]));
+  const knownByShown = new Map<string, string>();
+  const knownNorms = new Set<string>();
+  if (knownSpeakers) {
+    for (const [speaker, stored] of reverseLabels) {
+      const rawName = knownSpeakers[stored];
+      const clean = typeof rawName === "string" ? quoted(rawName) : "";
+      if (clean !== "") {
+        knownByShown.set(speaker, clean);
+        const norm = flatText(clean);
+        if (norm) knownNorms.add(norm);
+      }
+    }
+  }
+  const people = candidates
+    .map(quoted)
+    .filter((name) => name !== "" && (knownNorms.size === 0 || !knownNorms.has(flatText(name))));
+  const speakerLines = [...seconds].map(([speaker, total]) => {
+    const anchor = knownByShown.get(speaker);
+    return anchor ? `- ${speaker}: ${clock(total)} (known speaker: ${anchor})` : `- ${speaker}: ${clock(total)}`;
+  });
   const user = `People who may be speaking (the list can be incomplete, and can include people who say nothing):
 ${people.length > 0 ? people.map((name) => `- ${name}`).join("\n") : "(no list available)"}
 
 Speakers and how long each talks:
-${[...seconds].map(([speaker, total]) => `- ${speaker}: ${clock(total)}`).join("\n")}
+${speakerLines.join("\n")}
 
 Transcript:
 <transcript>
@@ -128,7 +154,7 @@ ${turns.map((turn) => `${turn.speaker} [${clock(turn.start)}]: ${turn.text}`).jo
   }
   return {
     messages: [{ role: "system", content: NAMING_SYSTEM_PROMPT }, { role: "user", content: user }],
-    labels: new Map([...shown].map(([stored, speaker]) => [speaker, stored])),
+    labels: reverseLabels,
     transcript: flatText(turns.map((turn) => turn.text).join(" ")),
     speakerTranscripts: [...bySpeaker.values()].map((parts) => flatText(parts.join(" "))),
   };
