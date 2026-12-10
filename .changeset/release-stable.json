@@ -1,9 +1,0 @@
-{
-  "versions": {
-    "@tinychat/backend": "0.17.1"
-  },
-  "changesets": [
-    ".changeset/pre/allowlist-verify-ed25519-strict-identifier.md",
-    ".changeset/pre/backend-libc-cve.md"
-  ]
-}
