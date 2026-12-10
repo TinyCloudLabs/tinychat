@@ -114,6 +114,7 @@ jobs:
             /.github/scripts/bots-healthz.mjs
             /.github/scripts/phala-bots-node-check.mjs
             /.github/scripts/test-phala-bots-node-check.mjs
+            /.github/scripts/phala-os-image-move.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
