@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.17.0
+
+### Minor Changes
+
+- 4e0bef5: Add Track 1 opt-in voiceprint -> calendar elimination -> Kimi speaker-naming cascade behind `VITE_BIOMETRICS_VOICEPRINTS`, short-lived PTX match-token minting on `/api/transcriber/private-cloud/biometrics/match-token`, cross-device OpenKey peer voiceprint invites with result-claim polling, contextual transcript rename invite CTA, and Settings/Library peer voiceprint management.
+
 ## 0.17.0-beta.0
 
 ### Minor Changes
