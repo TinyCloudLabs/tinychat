@@ -1,5 +1,11 @@
 # exo-desktop
 
+## 0.29.1-beta.0
+
+### Patch Changes
+
+- 674627e: Fix the OpenKey sign-in modal rendering unstyled in the desktop app by disabling Tauri's automatic `style-src` CSP nonce injection while keeping `script-src` hashing enabled.
+
 ## 0.29.0
 
 ### Minor Changes
