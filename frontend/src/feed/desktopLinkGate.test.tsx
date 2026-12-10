@@ -44,8 +44,8 @@ async function settle(ticks = 20) {
 
 const bounds = { x: 24, y: 80, left: 24, top: 80, right: 824, bottom: 680, width: 800, height: 600, toJSON: () => ({}) };
 
-test("desktop: a plain link click opens the system browser and never touches the embedded child WebView", async () => {
-  expect(DESKTOP_CHILD_WEBVIEW_ENABLED).toBe(false);
+test("desktop: a plain link click opens the page in the sheet's child WebView; a document never starts one", async () => {
+  expect(DESKTOP_CHILD_WEBVIEW_ENABLED).toBe(true);
   setupDom();
   const origGetRect = HTMLElement.prototype.getBoundingClientRect;
   HTMLElement.prototype.getBoundingClientRect = () => bounds;
@@ -67,22 +67,29 @@ test("desktop: a plain link click opens the system browser and never touches the
     await settle();
 
     expect(click.defaultPrevented).toBe(true);
-    expect(document.querySelector("[data-link-sheet]")).toBeNull();
-    expect(invoke.mock.calls).toEqual([
-      ["plugin:opener|open_url", { url: "https://github.com/TinyCloudLabs/tinychat" }],
+    const sheet = document.querySelector("[data-link-sheet]")!;
+    expect(sheet.querySelector("[data-tauri-child-webview]")).toBeTruthy();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "in_app_webview_open")).toEqual([
+      ["in_app_webview_open", { url: "https://github.com/TinyCloudLabs/tinychat", x: 24, y: 80, width: 800, height: 600 }],
     ]);
-
-    // A sheet opened for a document on desktop never starts the child WebView either, even with a page address.
-    await act(async () => {
-      openHtmlInApp({ title: "Report", html: "<p>Body</p>", url: "https://example.com/report" });
-    });
-    await settle();
-    expect(document.querySelector("[data-link-sheet]")).toBeTruthy();
-    expect(document.querySelector("[data-tauri-child-webview]")).toBeNull();
-    expect(invoke.mock.calls.filter(([cmd]) => String(cmd).startsWith("in_app_webview"))).toEqual([]);
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "plugin:opener|open_url")).toBe(false);
   } finally {
     HTMLElement.prototype.getBoundingClientRect = origGetRect;
   }
+});
+
+test("desktop: a document opened in the sheet never starts the child WebView, even with a page address", async () => {
+  setupDom();
+  const invoke = mock(async (_cmd: string, _args?: Record<string, unknown>) => null);
+  (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+  await act(async () => root!.render(<LinkSheetHost />));
+  await act(async () => {
+    openHtmlInApp({ title: "Report", html: "<p>Body</p>", url: "https://example.com/report" });
+  });
+  await settle();
+  expect(document.querySelector("[data-link-sheet]")).toBeTruthy();
+  expect(document.querySelector("[data-tauri-child-webview]")).toBeNull();
+  expect(invoke.mock.calls.filter(([cmd]) => String(cmd).startsWith("in_app_webview_open"))).toEqual([]);
 });
 
 test("web: a plain link click still opens the sandboxed frame in the sheet", async () => {

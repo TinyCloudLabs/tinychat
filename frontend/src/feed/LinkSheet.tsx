@@ -6,6 +6,8 @@
 //      over the sheet container, avoiding X-Frame-Options/frame-ancestors while keeping zero IPC privileges.
 //   3. Web external HTTPS/HTTP link -> framed directly when allowed, or fetched via POST /api/link-preview into
 //      sanitized reader HTML for sites in REFUSES_FRAMING_DOMAINS (or on demand).
+// A link to a host on a private network (privateHost.ts) takes none of paths 2 and 3: the sheet shows a note with
+// Open in browser.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRightIcon, XIcon } from "lucide-react";
 import type { SessionStore } from "@tinyboilerplate/client";
@@ -20,6 +22,7 @@ import {
   type InAppWebviewBounds,
 } from "@/lib/tauriInAppWebview";
 import { DESKTOP_CHILD_WEBVIEW_ENABLED, displayHost, isPasskeyDomain, isTauriDesktop, openExternalInTauri } from "./inAppLink";
+import { isPrivateHost } from "./privateHost";
 import { isSafeKvKey } from "./brief";
 import { safeUrl } from "./feedData";
 import { refusesFraming } from "./refusesFraming";
@@ -104,8 +107,9 @@ export function LinkSheet({
   const host = activeUrl ? displayHost(activeUrl) : title || "Document";
   const headerSubtitle = activeUrl || "In-app view";
   const tauri = isTauriDesktop();
+  const privateHost = Boolean(!isHtmlMode && url && isPrivateHost(url));
   const useTauriChildWebview = Boolean(
-    DESKTOP_CHILD_WEBVIEW_ENABLED && !isHtmlMode && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
+    DESKTOP_CHILD_WEBVIEW_ENABLED && !isHtmlMode && !privateHost && activeUrl && activeUrl.startsWith("https:") && tauri && !isPasskeyDomain(activeUrl),
   );
 
   // Part 1: load KV HTML content when htmlKey is supplied instead of inline html.
@@ -170,7 +174,7 @@ export function LinkSheet({
   const [externalHandoffNotice, setExternalHandoffNotice] = useState(false);
 
   // Part 3: Web iframe & authenticated reader preview fallback for frame-blocked domains.
-  const blocked = Boolean(!isHtmlMode && url && refusesFraming(url));
+  const blocked = Boolean(!isHtmlMode && !privateHost && url && refusesFraming(url));
   const [readerOverrideUrl, setReaderOverrideUrl] = useState<string>();
   const [readerRetryNonce, setReaderRetryNonce] = useState(0);
   const [loaded, setLoaded] = useState<string>();
@@ -305,6 +309,7 @@ export function LinkSheet({
   const wantsReader = Boolean(
     !isHtmlMode &&
       !useTauriChildWebview &&
+      !privateHost &&
       url &&
       canFetchPreview &&
       (blocked || readerOverrideUrl === url),
@@ -352,7 +357,7 @@ export function LinkSheet({
 
   // Web direct-iframe slow-load hint.
   const directIframeActive = Boolean(
-    !isHtmlMode && !useTauriChildWebview && url && !blocked && !wantsReader,
+    !isHtmlMode && !useTauriChildWebview && !privateHost && url && !blocked && !wantsReader,
   );
   useEffect(() => {
     if (!open || !directIframeActive || !url || loaded === url) return;
@@ -405,6 +410,16 @@ export function LinkSheet({
     }
 
     if (!url) return null;
+
+    // A private-network page: no frame, child WebView or reader preview can reach it from here.
+    if (privateHost) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <p className="text-callout font-medium">This page is on a private network.</p>
+          <OpenInBrowser url={url} />
+        </div>
+      );
+    }
 
     // 2. Desktop Tauri child WebView
     if (useTauriChildWebview) {

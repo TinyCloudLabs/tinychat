@@ -220,9 +220,10 @@ pub fn close_in_app_webview<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Creates the child WebView on `about:blank`, denies camera and microphone capture for it, and only
-/// then navigates to `target`. The page therefore never runs before the guard is in place. When the
-/// guard cannot be installed the child is closed without having loaded `target`.
+/// Creates the child WebView on `about:blank`, installs the hook that denies every permission request
+/// for it (`in_app_media_guard`), and only then navigates to `target`. The page therefore never runs
+/// before the hook is in place. When the hook cannot be installed the child is closed without having
+/// loaded `target`.
 async fn open_guarded_child<R: Runtime>(
     app: &AppHandle<R>,
     target: url::Url,

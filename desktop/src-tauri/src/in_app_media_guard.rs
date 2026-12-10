@@ -1,22 +1,28 @@
-//! Camera and microphone capture is denied for the in-app child WebView.
+//! The in-app child WebView runs with no device permissions.
 //!
-//! The child WebView renders remote pages. wry 0.55.1 answers every WKWebView media-capture request
-//! with `WKPermissionDecisionGrant` (`wry/src/wkwebview/class/wry_web_view_ui_delegate.rs:126-137`),
-//! and the app holds the microphone entitlement, so without this guard a remote page would get the
-//! microphone without a prompt.
+//! The child WebView renders pages opened from the Feed. Every permission request it receives (camera,
+//! microphone, screen capture, geolocation, notifications, clipboard read, MIDI, sensors and kinds a later engine
+//! adds) is answered with deny by the platform's own permission hook, and the engine settings that expose devices
+//! are switched off where the platform has them. The hook is installed from `with_webview` on a child that has
+//! loaded nothing but `about:blank`, and `in_app_webview` navigates only after the install is confirmed, so the
+//! page never runs before the hook is in place. When the install fails the child is closed unnavigated.
 //!
-//! macOS: the delegate method `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:`
-//! is wrapped once, process-wide. A request from the registered child WebView is answered with
-//! `WKPermissionDecisionDeny` for every capture type; a request from any other WebView goes to wry's
-//! original implementation. The wrapper is installed from `with_webview` on a child that has loaded
-//! nothing but `about:blank`, and `in_app_webview` navigates only after the install is confirmed, so the
-//! page never runs before the guard is in place. When the install fails the child is closed unnavigated.
+//! macOS (WKWebView): wry 0.55.1 answers every media-capture request with `WKPermissionDecisionGrant`
+//! (`wry/src/wkwebview/class/wry_web_view_ui_delegate.rs:126-137`). The delegate method
+//! `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:` is wrapped once,
+//! process-wide: a request from the registered child WebView is answered with `WKPermissionDecisionDeny` for every
+//! capture type; a request from any other WebView goes to wry's original implementation. wry's delegate implements
+//! no other permission method, and WebKit does not grant a request its delegate does not handle.
 //!
-//! Linux: wry's WebKitGTK backend registers no `permission-request` handler and no media-stream setting,
-//! and WebKitGTK denies a permission request nobody handles, so capture is unavailable.
+//! Linux (WebKitGTK): a `permission-request` handler on the child denies every `WebKitPermissionRequest` and
+//! reports it handled. The child's own `WebKitSettings` turn off media stream, WebRTC, clipboard access from
+//! script and script-opened windows.
 //!
-//! Other platforms: no guard is installed, so the child WebView is not created there. WebView2 exposes
-//! `add_PermissionRequested`, but it is not wired up and the app is not built for Windows.
+//! Windows (WebView2): a `PermissionRequested` handler on the child's `ICoreWebView2` sets every request's state to
+//! `COREWEBVIEW2_PERMISSION_STATE_DENY`; requests from iframes reach the same handler. On runtimes with
+//! `ICoreWebView2_27`, `ScreenCaptureStarting` is cancelled. Host objects are not allowed.
+//!
+//! Other platforms: no hook is installed, so the child WebView is not created there.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -34,6 +40,38 @@ pub const MEDIA_CAPTURE_DENY: isize = 2;
 pub fn child_media_capture_decision(_capture_type: isize) -> isize {
     MEDIA_CAPTURE_DENY
 }
+
+/// `COREWEBVIEW2_PERMISSION_STATE_DENY` (`Default` is 0 and `Allow` is 1).
+pub const WEBVIEW2_PERMISSION_DENY: i32 = 2;
+
+/// The state the child WebView gives a WebView2 permission request.
+///
+/// `kind` is a `COREWEBVIEW2_PERMISSION_KIND`: `UnknownPermission` = 0, `Microphone` = 1, `Camera` = 2,
+/// `Geolocation` = 3, `Notifications` = 4, `OtherSensors` = 5, `ClipboardRead` = 6, `MultipleAutomaticDownloads` = 7,
+/// `FileReadWrite` = 8, `Autoplay` = 9, `LocalFonts` = 10, `MidiSystemExclusiveMessages` = 11,
+/// `WindowManagement` = 12. Every kind is denied, including values a later SDK may add.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn child_webview2_permission_state(_kind: i32) -> i32 {
+    WEBVIEW2_PERMISSION_DENY
+}
+
+/// WebKitGTK settings applied to the child WebView. All of them are off.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildEngineSettings {
+    pub media_stream: bool,
+    pub webrtc: bool,
+    pub javascript_can_access_clipboard: bool,
+    pub javascript_can_open_windows_automatically: bool,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const CHILD_ENGINE_SETTINGS: ChildEngineSettings = ChildEngineSettings {
+    media_stream: false,
+    webrtc: false,
+    javascript_can_access_clipboard: false,
+    javascript_can_open_windows_automatically: false,
+};
 
 /// WKWebView pointers that get the child decision. At most one child exists at a time.
 static CHILD_WEBVIEWS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -125,13 +163,97 @@ fn install_on_platform(platform: PlatformWebview) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn install_on_platform(_platform: PlatformWebview) -> Result<(), String> {
-    Ok(())
+fn install_on_platform(platform: PlatformWebview) -> Result<(), String> {
+    linux::install(platform.inner())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn install_on_platform(platform: PlatformWebview) -> Result<(), String> {
+    webview2::install(platform.controller())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn install_on_platform(_platform: PlatformWebview) -> Result<(), String> {
-    Err("Media permissions cannot be denied for the in-app WebView on this platform.".to_owned())
+    Err("Permissions cannot be denied for the in-app WebView on this platform.".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::CHILD_ENGINE_SETTINGS;
+    use webkit2gtk::{PermissionRequestExt, SettingsExt, WebView, WebViewExt};
+
+    /// Runs on the main thread (from `with_webview`).
+    pub fn install(webview: WebView) -> Result<(), String> {
+        // A WebView created without a related view owns its settings object, so this changes only the child.
+        let settings = WebViewExt::settings(&webview)
+            .ok_or_else(|| "The child WebView has no settings.".to_owned())?;
+        settings.set_enable_media_stream(CHILD_ENGINE_SETTINGS.media_stream);
+        settings.set_enable_webrtc(CHILD_ENGINE_SETTINGS.webrtc);
+        settings.set_javascript_can_access_clipboard(CHILD_ENGINE_SETTINGS.javascript_can_access_clipboard);
+        settings.set_javascript_can_open_windows_automatically(
+            CHILD_ENGINE_SETTINGS.javascript_can_open_windows_automatically,
+        );
+        webview.connect_permission_request(|_webview, request| {
+            // Every request type is denied: user media, display capture, geolocation, notifications, clipboard,
+            // device info, media key system, pointer lock, website data access and types a later WebKitGTK adds.
+            request.deny();
+            #[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
+            super::DENIED_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Handled: no other handler and no default prompt sees the request.
+            true
+        });
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod webview2 {
+    use super::child_webview2_permission_state;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller, ICoreWebView2_27, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_STATE,
+    };
+    use webview2_com::{PermissionRequestedEventHandler, ScreenCaptureStartingEventHandler};
+    use windows_core::Interface;
+
+    /// Runs on the main thread (from `with_webview`).
+    pub fn install(controller: ICoreWebView2Controller) -> Result<(), String> {
+        // SAFETY: `controller` is the live child controller `with_webview` handed to this main-thread closure,
+        // and every call below is a plain COM call on it or on the `ICoreWebView2` it returns.
+        unsafe {
+            let webview = controller.CoreWebView2().map_err(|e| e.to_string())?;
+            let mut token = 0i64;
+            webview
+                .add_PermissionRequested(
+                    &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                        let _ = args.PermissionKind(&mut kind);
+                        #[cfg(any(test, debug_assertions, feature = "ipc-selftest"))]
+                        super::DENIED_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE(child_webview2_permission_state(kind.0)))
+                    })),
+                    &mut token,
+                )
+                .map_err(|e| e.to_string())?;
+            if let Ok(webview) = webview.cast::<ICoreWebView2_27>() {
+                webview
+                    .add_ScreenCaptureStarting(
+                        &ScreenCaptureStartingEventHandler::create(Box::new(|_, args| {
+                            if let Some(args) = args {
+                                args.SetCancel(true)?;
+                            }
+                            Ok(())
+                        })),
+                        &mut token,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            let settings = webview.Settings().map_err(|e| e.to_string())?;
+            settings.SetAreHostObjectsAllowed(false).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -235,6 +357,33 @@ mod tests {
         }
         // WKPermissionDecision: Prompt = 0, Grant = 1, Deny = 2.
         assert_eq!(MEDIA_CAPTURE_DENY, 2);
+    }
+
+    #[test]
+    fn every_webview2_permission_kind_is_denied_for_the_child() {
+        // COREWEBVIEW2_PERMISSION_KIND 0..=12 (UnknownPermission through WindowManagement) and later values.
+        for kind in (0..=12).chain([13, 99, -1, i32::MAX]) {
+            assert_eq!(
+                child_webview2_permission_state(kind),
+                WEBVIEW2_PERMISSION_DENY,
+                "permission kind {kind} must be denied"
+            );
+        }
+        // COREWEBVIEW2_PERMISSION_STATE: Default = 0, Allow = 1, Deny = 2.
+        assert_eq!(WEBVIEW2_PERMISSION_DENY, 2);
+    }
+
+    #[test]
+    fn webkitgtk_device_settings_are_off() {
+        assert_eq!(
+            CHILD_ENGINE_SETTINGS,
+            ChildEngineSettings {
+                media_stream: false,
+                webrtc: false,
+                javascript_can_access_clipboard: false,
+                javascript_can_open_windows_automatically: false,
+            }
+        );
     }
 
     #[test]
