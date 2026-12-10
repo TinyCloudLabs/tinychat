@@ -15,3 +15,8 @@ regexes = ['''^ROUTE_UNAVAILABLE_HEADER=$''']
 description = "Code identifiers, not values: LEGACY_KEYS_BODY and LEGACY_KEYS_NOTHING (frontend/src/lib/homeStrings.ts)"
 regexTarget = "secret"
 regexes = ['''^LEGACY_KEYS_BODY=$''', '''^LEGACY_KEYS_NOTHING=$''']
+
+[[allowlists]]
+description = "Code identifier, not a value: verifyEd25519Strict (@tinycloud/share-envelope links, shared from the AppRoot chunk since #1314)"
+regexTarget = "secret"
+regexes = ['''^verifyEd25519Strict$''']
