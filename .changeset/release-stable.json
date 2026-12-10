@@ -1,0 +1,20 @@
+{
+  "versions": {
+    "exo-desktop": "0.29.0",
+    "@tinychat/frontend": "0.29.0",
+    "@tinychat/backend": "0.17.0"
+  },
+  "changesets": [
+    ".changeset/pre/feed-expiry-history.md",
+    ".changeset/pre/library-recording-calendar.md",
+    ".changeset/pre/perf-feed-first-boot.md",
+    ".changeset/pre/perf-kv-worker-shared-wasm.md",
+    ".changeset/pre/perf-siwe-without-ethers.md",
+    ".changeset/pre/sidebar-get-the-app.md",
+    ".changeset/pre/speaker-naming-auto-apply-retry.md",
+    ".changeset/pre/tc-4637-ios-local-picker.md",
+    ".changeset/pre/tc-4637-macos-cohere-mlx.md",
+    ".changeset/pre/voiceprint-speaker-cascade.md",
+    ".changeset/pre/web-sdk-3-23-0.md"
+  ]
+}
