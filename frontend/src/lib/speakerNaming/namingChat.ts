@@ -5,7 +5,14 @@
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { BackgroundModelId } from "@tinyboilerplate/core";
 
-import { completeChat, emitReceipt, PaywallError, type ChatMessage } from "@/lib/chatApi";
+import {
+  completeChat,
+  ContextOverflowError,
+  emitReceipt,
+  ModelSelectionError,
+  PaywallError,
+  type ChatMessage,
+} from "@/lib/chatApi";
 
 import { NAMING_READINGS } from "./parseNaming";
 
@@ -34,6 +41,34 @@ export interface NamingReadings {
   replies: string[];
   /** A reading was refused for credits. */
   paywall: boolean;
+  /** Sanitized, non-PII failure codes for rejected readings (never raw error messages or bodies). */
+  errors?: string[];
+}
+
+/**
+ * Maps a rejected `completeChat` error to a closed-set, non-PII diagnostic code.
+ * Never returns raw error messages, upstream bodies, or user/transcript content.
+ */
+export function classifyNamingChatError(reason: unknown): string {
+  if (reason instanceof PaywallError) {
+    return reason.payload.error === "model_not_allowed"
+      ? "paywall:model_not_allowed"
+      : "paywall:credit_budget_exceeded";
+  }
+  if (reason instanceof ModelSelectionError) {
+    return reason.payload.error === "model_blocklisted" ? "model_blocklisted" : "model_not_offered";
+  }
+  if (reason instanceof ContextOverflowError) return "context_overflow";
+  if (reason instanceof TypeError) return "network";
+  if (reason instanceof Error) {
+    if (reason.name === "AbortError") return "aborted";
+    const statusMatch = /^Chat request failed \((\d{3})\)/.exec(reason.message);
+    if (statusMatch) return `http_${statusMatch[1]}`;
+    if (reason.message === "Not authenticated. Please sign in." || reason.message === "Session expired. Please sign in again.") {
+      return "auth";
+    }
+  }
+  return "error";
 }
 
 export type ReadNames = (messages: ChatMessage[], signal: AbortSignal) => Promise<NamingReadings>;
@@ -64,9 +99,11 @@ export function chatReadings(backendUrl: string, sessionStore: SessionStore): Re
         },
       });
     }));
+    const errors = readings.flatMap((reading) => (reading.status === "rejected" ? [classifyNamingChatError(reading.reason)] : []));
     return {
       replies: readings.flatMap((reading) => (reading.status === "fulfilled" ? [reading.value] : [])),
       paywall: readings.some((reading) => reading.status === "rejected" && reading.reason instanceof PaywallError),
+      ...(errors.length > 0 ? { errors } : {}),
     };
   };
 }
