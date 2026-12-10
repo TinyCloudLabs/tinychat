@@ -1,11 +1,11 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { build, type Rollup } from "vite";
-import { siweWithoutEthers } from "./siweWithoutEthers";
+import { isSiwe3Dist, siweWithoutEthers } from "./siweWithoutEthers";
 
 // The copy of siwe the SDK reaches at boot: @tinycloud/sdk-core -> siwe.
 const sdkCore = createRequire(import.meta.url).resolve("@tinycloud/sdk-core");
@@ -60,3 +60,16 @@ test("any other importer of ethers keeps real ethers", async () => {
   const { modules } = await browserBuild("other-importer", `export { getAddress } from ${JSON.stringify(ethers)};\n`);
   expect(modules.some((id) => ETHERS.test(id))).toBe(true);
 }, 60_000);
+
+test("only siwe 3.x is stubbed; another siwe major keeps real ethers", () => {
+  expect(isSiwe3Dist(siwe)).toBe(true);
+  for (const version of ["2.3.2", "4.0.0"]) {
+    const packageDir = path.join(dir, `siwe-${version}`, "node_modules", "siwe");
+    mkdirSync(path.join(packageDir, "dist"), { recursive: true });
+    writeFileSync(path.join(packageDir, "package.json"), JSON.stringify({ name: "siwe", version }));
+    const importer = path.join(packageDir, "dist", "siwe.js");
+    expect(isSiwe3Dist(importer)).toBe(false);
+    const resolveId = siweWithoutEthers().resolveId as (source: string, importer?: string) => string | null;
+    expect(resolveId("ethers", importer)).toBeNull();
+  }
+});
