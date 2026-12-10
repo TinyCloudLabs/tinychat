@@ -99,8 +99,7 @@ import {
 import { resolveLocalValidation, prepareLocalSignIn } from "./lib/localValidation";
 import { DEFAULT_CONTEXT_TOKENS } from "./chat/compaction";
 import { loadSharedThreadFromToken, readShareTokenFromLocation } from "./lib/tinychatShareLinks";
-import { bindSharedWithMe } from "./lib/sharedWithMe";
-import { bindNativeShares } from "./lib/nativeShares/receivedShares";
+import { bindShareStores } from "./lib/shareStoresBinding";
 import { isShareLinkPath } from "./lib/nativeShares/link";
 import { historyPrefetch } from "./lib/historyPrefetch";
 import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
@@ -409,9 +408,11 @@ export function App() {
     inFlight: featureInFlight,
   });
   useEffect(() => {
-    if (connectorsAsk && state === "ready" && tcw && address) {
-      void rememberExistingWebConnectors(homeFeatureStore, tcw, address);
-    }
+    if (!(connectorsAsk && state === "ready" && tcw && address)) return;
+    // Device knowledge recovered from the connectors database: not the Feed's, so after its first load.
+    let current = true;
+    void afterFeedFirst(async () => { if (current) await rememberExistingWebConnectors(homeFeatureStore, tcw, address); }).catch(() => {});
+    return () => { current = false; };
   }, [connectorsAsk, state, tcw, address, homeFeatureStore]);
   const captureHandoffInFlight = useRef<{ task: Promise<boolean>; scope: SignOutScope } | null>(null);
   const performCaptureHandoff = useCallback(async (scope: SignOutScope) => {
@@ -1632,8 +1633,8 @@ export function App() {
 
   const isReady = state === "ready" && tcw !== null;
   useEffect(() => { setSignedIn(isReady); }, [isReady]);
-  useEffect(() => { void bindSharedWithMe(isReady && !LOCAL_VALIDATION ? tcw : null); }, [isReady, tcw]);
-  useEffect(() => { bindNativeShares(isReady && !LOCAL_VALIDATION ? tcw : null); }, [isReady, tcw]);
+  // The share stores are not the Feed's: a Feed landing binds them after its first load (src/lib/shareStoresBinding.ts).
+  useEffect(() => bindShareStores(isReady && !LOCAL_VALIDATION ? tcw : null), [isReady, tcw]);
   // Preload the remaining screens' chunks once Feed's first load and initial paint settle
   // (during browser idle, unless Data Saver is on), so secondary navigation opens promptly without
   // competing against Feed's first load (src/shell/lazyTab.tsx).

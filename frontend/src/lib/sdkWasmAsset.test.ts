@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { deferSdkWasmInitialization, extractInlinedSdkWasm } from "./sdkWasmAsset";
+import { deferSdkWasmInitialization, extractInlinedSdkWasm, extractInlinedWorkerWasm } from "./sdkWasmAsset";
 
 const URL_EXPRESSION = 'new URL("sdk.wasm",import.meta.url)';
 const urlFor = () => URL_EXPRESSION;
@@ -39,6 +39,35 @@ describe("extractInlinedSdkWasm", () => {
     expect(result.code).toContain(`module_or_path:${URL_EXPRESSION}}`);
     expect(result.code).not.toContain("AGFzbQ");
     expect(deferSdkWasmInitialization(result.code)).toContain('"initialized",{get:');
+  });
+});
+
+describe("extractInlinedWorkerWasm", () => {
+  const loader = 'function wasm(imports) {\n  return _loadWasmModule(0, null, "AGFzbQEAAAA=", imports);\n}';
+
+  test("drops the inline loader and hands wasm-bindgen the URL", () => {
+    expect(extractInlinedWorkerWasm(`${loader}init({ module_or_path: wasm() });`, urlFor)).toEqual({
+      base64: "AGFzbQEAAAA=",
+      code: `init({ module_or_path: ${URL_EXPRESSION} });`,
+    });
+    expect(extractInlinedWorkerWasm("init({ module_or_path: url });", urlFor)).toBeNull();
+  });
+
+  test("fails the build on an inlined WASM it can't take out", () => {
+    expect(() => extractInlinedWorkerWasm('const wasm="AGFzbQEAAAA=";', urlFor)).toThrow(/unrecognised form/);
+    expect(() => extractInlinedWorkerWasm(`${loader}init({ module_or_path: wasm() });wasm();`, urlFor)).toThrow(/unrecognised form/);
+    expect(() => extractInlinedWorkerWasm(`${loader}init({ module_or_path: wasm() });Y("AGFzbQEAAAA=")`, urlFor))
+      .toThrow(/more than one WASM binary/);
+  });
+
+  test("takes the same WASM out of the installed @tinycloud/replica kv-storage worker", () => {
+    const require = createRequire(import.meta.url);
+    const dist = path.join(path.dirname(require.resolve("@tinycloud/replica/package.json")), "dist");
+    const result = extractInlinedWorkerWasm(readFileSync(path.join(dist, "kv-storage.worker.js"), "utf8"), urlFor)!;
+    expect(result.code).toContain(`module_or_path: ${URL_EXPRESSION}`);
+    expect(result.code).not.toContain("AGFzbQ");
+    const sdk = path.join(path.dirname(require.resolve("@tinycloud/web-sdk/package.json")), "dist/index.mjs");
+    expect(result.base64).toBe(extractInlinedSdkWasm(readFileSync(sdk, "utf8"), urlFor)!.base64);
   });
 });
 
