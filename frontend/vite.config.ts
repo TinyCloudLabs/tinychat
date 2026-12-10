@@ -8,7 +8,7 @@ import react from "@vitejs/plugin-react";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 import { VitePWA } from "vite-plugin-pwa";
 import { firstNonEmpty } from "./src/lib/buildEnv";
-import { deferSdkWasmInitialization, extractInlinedSdkWasm } from "./src/lib/sdkWasmAsset";
+import { deferSdkWasmInitialization, extractInlinedSdkWasm, extractInlinedWorkerWasm } from "./src/lib/sdkWasmAsset";
 import { stablelibBrowserCrypto } from "./src/lib/stablelibBrowserCrypto";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +39,37 @@ function callPromptPage(): Plugin {
       handler(html, ctx) {
         return isCallPromptPage(ctx) ? html.replace(/<link rel="manifest"[^>]*>/, "") : html;
       },
+    },
+  };
+}
+
+/**
+ * Emit the SDK WASM as a separate asset. The SDK's ensureInitialized() starts the fetch when it needs the bindings
+ * (e.g. session restore). `vite dev` keeps the SDK as published. Workers are separate Rollup builds that run only
+ * `worker.plugins`: there the @tinycloud/replica kv-storage worker's inlined copy of the same WASM becomes a URL to
+ * the same content-hashed asset (one file in dist, cached once). A worker has no `document`, which Rollup's iife URL
+ * expression reads: there the URL resolves against the worker script's own location.
+ */
+function sdkWasmAsset({ worker = false } = {}): Plugin {
+  const wasmName = "tinycloud_web_sdk_rs_bg.wasm";
+  return {
+    name: "tinycloud-sdk-wasm-asset",
+    apply: "build",
+    enforce: "pre",
+    resolveFileUrl: worker
+      ? ({ fileName, relativePath }) =>
+        path.basename(fileName).startsWith("tinycloud_web_sdk_rs_bg") ? `new URL(${JSON.stringify(relativePath)}, self.location.href).href` : null
+      : undefined,
+    transform(code, id) {
+      const urlFor = (base64: string) =>
+        `import.meta.ROLLUP_FILE_URL_${this.emitFile({ type: "asset", name: wasmName, source: Buffer.from(base64, "base64") })}`;
+      if (/[\\/]@tinycloud[\\/]replica[\\/]dist[\\/]kv-storage\.worker[.\w]*\.js$/.test(id)) {
+        const extracted = extractInlinedWorkerWasm(code, urlFor);
+        return extracted && { code: extracted.code, map: null };
+      }
+      if (!/[\\/]@tinycloud[\\/]web-sdk[\\/]dist[\\/]index\.mjs$/.test(id)) return null;
+      const extracted = extractInlinedSdkWasm(code, urlFor);
+      return extracted && { code: deferSdkWasmInitialization(extracted.code), map: null };
     },
   };
 }
@@ -119,22 +150,7 @@ export default defineConfig(({ command, mode }) => {
         this.emitFile({ type: "asset", fileName: "version.json", source: `${JSON.stringify({ commit: exoBuildInfo.commit ?? null })}\n` });
       },
     },
-    (() => {
-      // Emit the SDK WASM as a separate asset. The SDK's ensureInitialized() starts the fetch
-      // when it needs the bindings (e.g. session restore). `vite dev` keeps the SDK as published.
-      const wasmName = "tinycloud_web_sdk_rs_bg.wasm";
-      return {
-        name: "tinycloud-sdk-wasm-asset",
-        apply: "build",
-        enforce: "pre",
-        transform(code, id) {
-          if (!/[\\/]@tinycloud[\\/]web-sdk[\\/]dist[\\/]index\.mjs$/.test(id)) return null;
-          const extracted = extractInlinedSdkWasm(code, (base64) =>
-            `import.meta.ROLLUP_FILE_URL_${this.emitFile({ type: "asset", name: wasmName, source: Buffer.from(base64, "base64") })}`);
-          return extracted && { code: deferSdkWasmInitialization(extracted.code), map: null };
-        },
-      } satisfies Plugin;
-    })(),
+    sdkWasmAsset(),
     {
       // index.html carries the Content-Security-Policy for the phone apps (TC-3878). `vite dev` injects an inline
       // React-refresh script and opens an HMR socket, which that policy blocks, and the phone live-reload shell
@@ -223,7 +239,7 @@ export default defineConfig(({ command, mode }) => {
         // The desktop-only window API chunk (see build.rollupOptions): a web install can never reach it.
         // The notes renderer's WASM (7.7 MB, lazy: first Preview) is cached at runtime below, so a
         // first visit never downloads it.
-        // The local-replication chunks (kv-storage + its 2.2 MB worker, replica, profile-gate) are only
+        // The local-replication chunks (kv-storage + its worker, replica, profile-gate) are only
         // fetched when the replication flag is ON (lazy import in lib/replication); runtime-cached below.
         // assets/404.html is Pages' answer for a missing build file (public/assets/404.html), never a page to cache.
         globIgnores: [
@@ -301,6 +317,9 @@ export default defineConfig(({ command, mode }) => {
   },
   optimizeDeps: {
     exclude: ["@tinycloud/web-sdk"],
+  },
+  worker: {
+    plugins: () => [sdkWasmAsset({ worker: true })],
   },
   build: {
     rollupOptions: {

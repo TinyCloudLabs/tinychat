@@ -39,6 +39,7 @@ import { useEffect } from "react";
 import { startPersistingGmeetRunLog } from "@/lib/connectors/gmeetSyncLogStore";
 import { resolveBuildInfo } from "@/lib/buildInfo";
 import { appPlatform } from "@/lib/platform";
+import { afterFeedFirst } from "@/lib/localFirst/requestLanes";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
@@ -466,7 +467,10 @@ export function useGmeetSessionSync(options: Omit<GmeetSessionSyncOptions, "sign
     let build: string | null = null;
     void resolveBuildInfo(appPlatform()).then((label) => { build = label; }, () => {});
     const stopLog = startPersistingGmeetRunLog(tcw, { build: () => build });
-    void maybeStartGmeetSessionSync(current);
+    // Not the Feed's: the mount run waits for the Feed's first network load (afterFeedFirst).
+    void afterFeedFirst(async () => {
+      if (!controller.signal.aborted) void maybeStartGmeetSessionSync(current);
+    }).catch(() => {});
     const off = onSecretsUnlocked(() => {
       void maybeStartGmeetSessionSync(current);
     });

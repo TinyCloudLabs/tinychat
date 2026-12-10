@@ -100,7 +100,6 @@ import { resolveLocalValidation, prepareLocalSignIn } from "./lib/localValidatio
 import { DEFAULT_CONTEXT_TOKENS } from "./chat/compaction";
 import { loadSharedThreadFromToken, readShareTokenFromLocation } from "./lib/tinychatShareLinks";
 import { bindSharedWithMe } from "./lib/sharedWithMe";
-import { bindNativeShares } from "./lib/nativeShares/receivedShares";
 import { isShareLinkPath } from "./lib/nativeShares/link";
 import { historyPrefetch } from "./lib/historyPrefetch";
 import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
@@ -252,6 +251,9 @@ const ShareLinkSurface = lazy(() => import("./capture/share/ShareLinkSurface").t
 const PendingVoiceNoteSignOutDialog = lazy(() =>
   import("./chat/PendingVoiceNoteSignOutDialog").then((m) => ({ default: m.PendingVoiceNoteSignOutDialog })),
 );
+const loadNativeShares = () => import("./lib/nativeShares/receivedShares");
+/** Whether the recording-share stores were bound (and so must be cleared on sign-out). */
+let nativeSharesBound = false;
 const PendingVoiceNotesSaver = lazy(() =>
   import("./chat/PendingVoiceNotesSaver").then((m) => ({ default: m.PendingVoiceNotesSaver })),
 );
@@ -409,9 +411,11 @@ export function App() {
     inFlight: featureInFlight,
   });
   useEffect(() => {
-    if (connectorsAsk && state === "ready" && tcw && address) {
-      void rememberExistingWebConnectors(homeFeatureStore, tcw, address);
-    }
+    if (!(connectorsAsk && state === "ready" && tcw && address)) return;
+    // Device knowledge recovered from the connectors database: not the Feed's, so after its first load.
+    let current = true;
+    void afterFeedFirst(async () => { if (current) await rememberExistingWebConnectors(homeFeatureStore, tcw, address); }).catch(() => {});
+    return () => { current = false; };
   }, [connectorsAsk, state, tcw, address, homeFeatureStore]);
   const captureHandoffInFlight = useRef<{ task: Promise<boolean>; scope: SignOutScope } | null>(null);
   const performCaptureHandoff = useCallback(async (scope: SignOutScope) => {
@@ -1632,8 +1636,28 @@ export function App() {
 
   const isReady = state === "ready" && tcw !== null;
   useEffect(() => { setSignedIn(isReady); }, [isReady]);
-  useEffect(() => { void bindSharedWithMe(isReady && !LOCAL_VALIDATION ? tcw : null); }, [isReady, tcw]);
-  useEffect(() => { bindNativeShares(isReady && !LOCAL_VALIDATION ? tcw : null); }, [isReady, tcw]);
+  // The share stores (Chat's shared-with-me, Library's recording shares) are not the Feed's: a Feed landing loads them
+  // after its first network load (afterFeedFirst). Sign-out clears them at once. The recording-share stores' module
+  // (and the share SDK it brings) loads then too, off the startup chunk.
+  useEffect(() => {
+    const space = isReady && !LOCAL_VALIDATION ? tcw : null;
+    if (!space) {
+      void bindSharedWithMe(null);
+      if (nativeSharesBound) void loadNativeShares().then(({ bindNativeShares }) => bindNativeShares(null));
+      nativeSharesBound = false;
+      return;
+    }
+    let current = true;
+    void afterFeedFirst(async () => {
+      if (!current) return;
+      void bindSharedWithMe(space);
+      const { bindNativeShares } = await loadNativeShares();
+      if (!current) return;
+      nativeSharesBound = true;
+      bindNativeShares(space);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [isReady, tcw]);
   // Preload the remaining screens' chunks once Feed's first load and initial paint settle
   // (during browser idle, unless Data Saver is on), so secondary navigation opens promptly without
   // competing against Feed's first load (src/shell/lazyTab.tsx).
