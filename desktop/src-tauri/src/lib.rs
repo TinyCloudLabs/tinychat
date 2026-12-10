@@ -423,3 +423,46 @@ mod tests {
         std::fs::remove_dir_all(vault).unwrap();
     }
 }
+
+#[cfg(test)]
+mod csp_config_tests {
+    use std::collections::HashMap;
+    use tauri::utils::config::{Config, CspDirectiveSources};
+
+    #[test]
+    fn desktop_csp_keeps_unsafe_inline_styles_without_tauri_nonce_modification() {
+        let config: Config = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json must deserialize as Tauri Config");
+
+        let security = &config.app.security;
+        assert!(
+            !security.dangerous_disable_asset_csp_modification.can_modify("style-src"),
+            "style-src asset CSP modification must be disabled so Tauri does not add a nonce to index.html <style> and invalidate 'unsafe-inline'"
+        );
+        assert!(
+            security.dangerous_disable_asset_csp_modification.can_modify("script-src"),
+            "script-src asset CSP modification must remain enabled so Tauri still hashes bundled and inline scripts"
+        );
+
+        let csp_map: HashMap<String, CspDirectiveSources> = security
+            .csp
+            .clone()
+            .expect("desktop tauri.conf.json must define app.security.csp")
+            .into();
+        let style_src: Vec<String> = csp_map
+            .get("style-src")
+            .expect("desktop CSP must define style-src")
+            .clone()
+            .into();
+        assert!(
+            style_src.iter().any(|src| src == "'unsafe-inline'"),
+            "desktop style-src must allow 'unsafe-inline' for runtime-injected styles (OpenKey modal, UI libraries)"
+        );
+        assert!(
+            !style_src
+                .iter()
+                .any(|src| src.starts_with("'nonce-") || src.starts_with("'sha")),
+            "desktop style-src must not include nonces or hashes that cause 'unsafe-inline' to be ignored: {style_src:?}"
+        );
+    }
+}

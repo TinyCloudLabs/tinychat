@@ -205,7 +205,11 @@ the Vite dev server directly and applies no CSP.
   fetched under `connect-src 'self'`), which needs `'wasm-unsafe-eval'`. No
   `eval`, no remote scripts.
 - `style-src 'self' 'unsafe-inline'`: the OpenKey SDK and UI libraries insert
-  `<style>` elements at runtime.
+  `<style>` elements at runtime. `dangerousDisableAssetCspModification: ["style-src"]`
+  stops Tauri from adding a `'nonce-...'` for `index.html`'s inline `<style>` tag
+  (which would cause the WebView to ignore `'unsafe-inline'` and block runtime
+  `<style>` tags such as OpenKey's modal), while leaving `script-src` asset
+  hashing enabled.
 - `connect-src` lists every origin the bundled frontend fetches: Tauri IPC
   (`ipc:`, `http://ipc.localhost`), the backend (`api.tinycloud.chat`), the
   TinyCloud node, fallback node and location registry, OpenKey
