@@ -16,6 +16,12 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.29.0-beta.6
+
+### Patch Changes
+
+- 042db08: Auto-apply agreed speaker names onto unnamed voice-note speakers (marked `Suggested` without overwriting existing names), replace permanent session-long lockouts in `namingRunner` and `calendarLink` `linkRunner` with cooldown backoff and scheduled background retries so long-running desktop sessions recover automatically after sleep or transient auth/network errors, and add sanitized non-PII diagnostic logging for speaker-naming failures.
+
 ## 0.29.0-beta.5
 
 ### Patch Changes
