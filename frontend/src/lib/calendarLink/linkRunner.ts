@@ -39,8 +39,10 @@ import { ROW_METADATA, writeRowCalendarLink, writeRowMeetingCode } from "./calen
 import { createMeetCodes, type MeetCodeRead } from "./meetCodes";
 import { syncUpcomingCalendarSnapshot, type UpcomingCalendarSnapshot } from "./upcomingSnapshot";
 
-/** A note's automatic attempts that may fail in one session: the first and one more. */
+/** Immediate automatic attempts before cooldown gating kicks in. */
 const AUTOMATIC_ATTEMPTS = 2;
+/** Cooldown schedule (ms) after transient automatic failures so long-running desktop sessions recover instead of locking out forever. */
+const DEFAULT_RETRY_SCHEDULE_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
 /** How long `consider` gathers notes before the calendar is listed for them. */
 const COALESCE_MS = 250;
 const HOUR_MS = 60 * 60_000;
@@ -88,6 +90,10 @@ export interface CalendarLinkRunner {
 export interface CalendarLinkRunnerDeps extends CalendarLinkDeps {
   /** How long `consider` gathers notes; tests shorten it. */
   coalesceMs?: number;
+  /** Clock override for deterministic cooldown tests. */
+  now?: () => number;
+  /** Backoff schedule override for tests (ms per failure count, 1-indexed). */
+  retryScheduleMs?: readonly number[];
 }
 
 /** A note as the runner reads it. The row's whole `metadata` is never read: it can hold a transcript. */
@@ -206,12 +212,15 @@ let unlocks = 0;
 
 function createRunner(deps: CalendarLinkRunnerDeps): OwnedRunner {
   const space = scheduledSpace(deps.tcw);
+  const now = deps.now ?? (() => Date.now());
+  const retrySchedule = deps.retryScheduleMs && deps.retryScheduleMs.length > 0
+    ? deps.retryScheduleMs : DEFAULT_RETRY_SCHEDULE_MS;
   const meetCodes = createMeetCodes(deps);
   const runs = new Set<Promise<unknown>>();
   /** Notes `consider` gathered for the next batch, by key. */
   const pending = new Map<string, { source: string; sourceId: string }>();
-  /** Automatic attempts that failed, by note. */
-  const failures = new Map<string, number>();
+  /** Automatic attempts that failed, by note, with the earliest timestamp the next automatic attempt may start. */
+  const failures = new Map<string, { count: number; retryAt: number }>();
   /** The interval a note was matched for in this session: it is not matched again until that changes. */
   const settled = new Map<string, string>();
   /** Rows whose linked event was read again in this session. */
@@ -303,7 +312,13 @@ function createRunner(deps: CalendarLinkRunnerDeps): OwnedRunner {
     const mine = epoch;
     const { signal } = controller;
     const live = () => epoch === mine;
-    const fail = (key: string) => { if (live()) failures.set(key, (failures.get(key) ?? 0) + 1); };
+    const fail = (key: string) => {
+      if (!live()) return;
+      const count = (failures.get(key)?.count ?? 0) + 1;
+      const delayMs = retrySchedule[Math.min(count - 1, retrySchedule.length - 1)]!;
+      const retryAt = count < AUTOMATIC_ATTEMPTS ? now() : now() + delayMs;
+      failures.set(key, { count, retryAt });
+    };
     const notes: Note[] = [];
     for (const ref of refs) {
       try {
@@ -339,7 +354,9 @@ function createRunner(deps: CalendarLinkRunnerDeps): OwnedRunner {
           events = listed.data.events;
         }
         if (!live()) return;
-        if (await link(note, events, readCode, live, false) === "failed") fail(key);
+        const outcome = await link(note, events, readCode, live, false);
+        if (outcome === "failed") fail(key);
+        else if (outcome !== "stopped") failures.delete(key);
       } catch {
         fail(key);
       }
@@ -350,7 +367,8 @@ function createRunner(deps: CalendarLinkRunnerDeps): OwnedRunner {
     const key = keyOf(source, sourceId);
     if (key === announcing) return;
     afterUnlock();
-    if ((failures.get(key) ?? 0) >= AUTOMATIC_ATTEMPTS) return;
+    const failure = failures.get(key);
+    if (failure !== undefined && failure.count >= AUTOMATIC_ATTEMPTS && now() < failure.retryAt) return;
     pending.set(key, { source, sourceId });
     if (waiting) return;
     waiting = true;
