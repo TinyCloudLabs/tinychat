@@ -99,7 +99,7 @@ import {
 import { resolveLocalValidation, prepareLocalSignIn } from "./lib/localValidation";
 import { DEFAULT_CONTEXT_TOKENS } from "./chat/compaction";
 import { loadSharedThreadFromToken, readShareTokenFromLocation } from "./lib/tinychatShareLinks";
-import { bindSharedWithMe } from "./lib/sharedWithMe";
+import { bindShareStores } from "./lib/shareStoresBinding";
 import { isShareLinkPath } from "./lib/nativeShares/link";
 import { historyPrefetch } from "./lib/historyPrefetch";
 import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
@@ -251,9 +251,6 @@ const ShareLinkSurface = lazy(() => import("./capture/share/ShareLinkSurface").t
 const PendingVoiceNoteSignOutDialog = lazy(() =>
   import("./chat/PendingVoiceNoteSignOutDialog").then((m) => ({ default: m.PendingVoiceNoteSignOutDialog })),
 );
-const loadNativeShares = () => import("./lib/nativeShares/receivedShares");
-/** Whether the recording-share stores were bound (and so must be cleared on sign-out). */
-let nativeSharesBound = false;
 const PendingVoiceNotesSaver = lazy(() =>
   import("./chat/PendingVoiceNotesSaver").then((m) => ({ default: m.PendingVoiceNotesSaver })),
 );
@@ -1636,28 +1633,8 @@ export function App() {
 
   const isReady = state === "ready" && tcw !== null;
   useEffect(() => { setSignedIn(isReady); }, [isReady]);
-  // The share stores (Chat's shared-with-me, Library's recording shares) are not the Feed's: a Feed landing loads them
-  // after its first network load (afterFeedFirst). Sign-out clears them at once. The recording-share stores' module
-  // (and the share SDK it brings) loads then too, off the startup chunk.
-  useEffect(() => {
-    const space = isReady && !LOCAL_VALIDATION ? tcw : null;
-    if (!space) {
-      void bindSharedWithMe(null);
-      if (nativeSharesBound) void loadNativeShares().then(({ bindNativeShares }) => bindNativeShares(null));
-      nativeSharesBound = false;
-      return;
-    }
-    let current = true;
-    void afterFeedFirst(async () => {
-      if (!current) return;
-      void bindSharedWithMe(space);
-      const { bindNativeShares } = await loadNativeShares();
-      if (!current) return;
-      nativeSharesBound = true;
-      bindNativeShares(space);
-    }).catch(() => {});
-    return () => { current = false; };
-  }, [isReady, tcw]);
+  // The share stores are not the Feed's: a Feed landing binds them after its first load (src/lib/shareStoresBinding.ts).
+  useEffect(() => bindShareStores(isReady && !LOCAL_VALIDATION ? tcw : null), [isReady, tcw]);
   // Preload the remaining screens' chunks once Feed's first load and initial paint settle
   // (during browser idle, unless Data Saver is on), so secondary navigation opens promptly without
   // competing against Feed's first load (src/shell/lazyTab.tsx).
