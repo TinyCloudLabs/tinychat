@@ -107,6 +107,14 @@ export const MODEL_RUNTIME_STRINGS = {
   testing: "Testing…",
   useTinyCloud: "Use TinyCloud",
   switched: (label: string) => `${MAIN_BOT_NAME} now uses ${label}.`,
+  /** Why a connection test failed, as `testFailed`'s reason. */
+  test: {
+    notRunning: (server: string) => `${server} isn't answering at that address.`,
+    unreachable: (provider: string) => `${provider} isn't answering.`,
+    refused: (provider: string) => `${provider} didn't accept that key.`,
+    unexpected: (provider: string) => `${provider} didn't answer with a list of models.`,
+    noModel: (provider: string, model: string) => `${provider} doesn't offer a model named ${model}.`,
+  },
   testFailed: (reason: string, current: string) => `Couldn't connect: ${reason} ${MAIN_BOT_NAME} is still using ${current}.`,
   needModel: "Enter a model name.",
   needKey: "Paste your API key.",

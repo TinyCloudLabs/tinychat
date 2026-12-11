@@ -88,7 +88,7 @@ describe("background callers fail closed on an unverified reply", () => {
   test("speaker naming drops unverified readings and is not mistaken for a paywall", async () => {
     serve(content("S1: Ada"), DONE);
     expect(await chatReadings("http://backend.test", sessionStore)([{ role: "user", content: "n" }], new AbortController().signal))
-      .toEqual({ replies: [], paywall: false });
+      .toEqual({ replies: [], paywall: false, errors: ["unverified", "unverified", "unverified"] });
   });
 
   test("speaker naming keeps verified readings", async () => {

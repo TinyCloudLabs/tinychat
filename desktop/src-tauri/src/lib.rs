@@ -24,6 +24,7 @@ mod in_app_webview;
 mod manage_storage;
 mod oauth_loopback;
 mod privacy_policy;
+mod trustbot_models;
 mod update_check;
 mod voiceprint_oauth;
 // Release-profile library tests validate probe names without putting the
@@ -95,6 +96,8 @@ pub fn run() {
         in_app_webview::in_app_webview_set_visible,
         app_menu::desktop_menu_sync_state,
         app_menu::desktop_menu_take_pending_action,
+        trustbot_models::trustbot_local_models_probe,
+        trustbot_models::trustbot_provider_probe,
     ]);
     #[cfg(not(feature = "transcription"))]
     let builder = builder.setup(|app| {
@@ -162,6 +165,8 @@ pub fn run() {
             in_app_webview::in_app_webview_set_visible,
             app_menu::desktop_menu_sync_state,
             app_menu::desktop_menu_take_pending_action,
+            trustbot_models::trustbot_local_models_probe,
+            trustbot_models::trustbot_provider_probe,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -238,6 +243,8 @@ pub fn run() {
             in_app_webview::in_app_webview_set_visible,
             app_menu::desktop_menu_sync_state,
             app_menu::desktop_menu_take_pending_action,
+            trustbot_models::trustbot_local_models_probe,
+            trustbot_models::trustbot_provider_probe,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,

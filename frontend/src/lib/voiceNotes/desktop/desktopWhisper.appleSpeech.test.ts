@@ -54,7 +54,7 @@ async function run(model: string, { decodedSeconds = 120, localSttBridge = true,
   try {
     const settled = Promise.withResolvers<void>();
     const unsubscribe = queue.subscribe(() => {
-      if (["done", "failed"].includes(queue.snapshot().get("note-1")?.state ?? "")) settled.resolve();
+      if (["done", "failed", "waiting_for_model"].includes(queue.snapshot().get("note-1")?.state ?? "")) settled.resolve();
     });
     await queue.noteCommitted(note);
     await settled.promise;
@@ -88,15 +88,15 @@ test("an Apple Speech shortfall is reported under Apple Speech's name", async ()
 
 test("Apple Speech selected but assets not installed waits for installation and starts nothing", async () => {
   const { job, calls } = await run(APPLE_SPEECH, { onDisk: false });
-  expect(job?.state).toBe("failed");
+  expect(job?.state).toBe("waiting_for_model");
   expect(job?.error).toBe("unavailable: the selected Apple Speech model is not downloaded");
   expect(calls).not.toContain("startLocalStt");
   expect(calls).not.toContain("recorder_whisper_stage_audio");
 });
 
-test("a bridge without startLocalStt fails Apple Speech before staging and starts nothing", async () => {
+test("a bridge without startLocalStt waits for a Whisper model before staging and starts nothing", async () => {
   const { job, calls } = await run(APPLE_SPEECH, { localSttBridge: false });
-  expect(job?.state).toBe("failed");
+  expect(job?.state).toBe("waiting_for_model");
   expect(job?.error).toStartWith("unavailable:");
   expect(calls).not.toContain("recorder_whisper_stage_audio");
   expect(calls).not.toContain("startTranscription");

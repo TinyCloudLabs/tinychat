@@ -18,6 +18,7 @@ import {
 import { AgentStreamError, streamAgentChat, type AgentDelegationErrorCode } from "../lib/agentChatApi";
 import { outOfCreditsMessage, type CreditLimitContext } from "../lib/creditLimit";
 import { clearGatewayReceipt, setGatewayReceiptVerified } from "../lib/gatewayReceiptStore";
+import { readWebSearch } from "./webSearchSetting";
 import {
   clearToolActivity,
   setToolActivity,
@@ -507,6 +508,7 @@ export function createChatModelAdapter(deps: AdapterDeps): ChatModelAdapter {
               model: modelId,
               messages: sendPayload,
               roomId,
+              webSearch: readWebSearch(deps.sessionStore.getAddress?.()),
               abortSignal,
               onUsage,
               onCompletionId,

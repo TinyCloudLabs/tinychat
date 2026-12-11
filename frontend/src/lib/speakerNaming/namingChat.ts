@@ -11,6 +11,7 @@ import {
   emitReceipt,
   ModelSelectionError,
   PaywallError,
+  PRIVATE_RESPONSE_UNVERIFIED,
   type ChatMessage,
 } from "@/lib/chatApi";
 
@@ -62,6 +63,7 @@ export function classifyNamingChatError(reason: unknown): string {
   if (reason instanceof TypeError) return "network";
   if (reason instanceof Error) {
     if (reason.name === "AbortError") return "aborted";
+    if (reason.message === PRIVATE_RESPONSE_UNVERIFIED) return "unverified";
     const statusMatch = /^Chat request failed \((\d{3})\)/.exec(reason.message);
     if (statusMatch) return `http_${statusMatch[1]}`;
     if (reason.message === "Not authenticated. Please sign in." || reason.message === "Session expired. Please sign in again.") {

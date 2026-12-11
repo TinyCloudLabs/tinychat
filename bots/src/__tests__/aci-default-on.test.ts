@@ -1,10 +1,11 @@
-// TC-1441: TrustBot's model calls are attested whether or not history is on, and never fall back to plain fetch.
+// TC-1441: model calls to TinyCloud's hosted model are attested whether or not history is on.
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { connectAci } from "@phala/aci-verifier/runtime";
 import { BotAci, gatewayAci, MAX_RECEIPTS_PER_BOT } from "../aci";
 import { type GatewayConfig, PINNED_UPSTREAM } from "../config";
+import { PROVIDER_KINDS } from "../providers/index";
 import { type BudgetSnapshot, type BudgetStore, Gateway } from "../gateway";
 
 const BOT = "a".repeat(64);
@@ -73,6 +74,14 @@ describe("gatewayAci", () => {
     expect(() => gatewayAci("https://127.0.0.1", { history: false })).toThrow("invalid_aci_origin");
   });
 
+  test("a local model or the owner's own provider has nothing to attest", () => {
+    for (const kind of PROVIDER_KINDS) {
+      const aci = gatewayAci(PINNED_UPSTREAM, { kind, history: true });
+      if (kind === "tinycloud-hosted") expect(aci).toBeInstanceOf(BotAci);
+      else expect(aci).toBeUndefined();
+    }
+  });
+
   test("with history off, receipts are audited but not kept, and many calls never hit a capacity error", async () => {
     const { connect } = connection();
     const aci = gatewayAci(PINNED_UPSTREAM, { history: false, connect })!;
@@ -97,12 +106,11 @@ describe("gatewayAci", () => {
 });
 
 describe("gateway entry points", () => {
-  // The entry points start servers at import, so their wiring is pinned by source: attestation must not hang off
-  // BOTS_HISTORY_ENABLED again.
+  // The entry points start servers at import, so their wiring is pinned by source.
   for (const file of ["../gateway-main.ts", "../../../bots-regular/src/gateway-main.ts"]) {
     test(`${file} builds attestation with gatewayAci, not behind BOTS_HISTORY_ENABLED`, () => {
       const source = readFileSync(join(import.meta.dir, file), "utf8");
-      expect(source).toContain("const aci = gatewayAci(cfg.upstream, { history: process.env.BOTS_HISTORY_ENABLED === \"true\" });");
+      expect(source).toContain("const aci = gatewayAci(cfg.upstream, { kind: cfg.inference?.kind, history: process.env.BOTS_HISTORY_ENABLED === \"true\" });");
       expect(source).not.toMatch(/BOTS_HISTORY_ENABLED === "true" \? new BotAci/);
     });
   }
@@ -144,6 +152,23 @@ describe("gateway without attestation", () => {
     expect(await res.text()).toContain("pong");
     expect(attested).toEqual([`${BOT}:${PINNED_UPSTREAM}/v1/chat/completions`]);
     expect(plain).not.toHaveBeenCalled();
+  });
+
+  test("a local model answers without attestation, and never over the attested fetch", async () => {
+    const plain = spyOn(globalThis, "fetch").mockImplementation((async () => sse()) as unknown as typeof fetch);
+    restore = () => plain.mockRestore();
+    for (const deps of [{}, { verifiedFetch: async () => { throw new Error("attested fetch used"); } }]) {
+      plain.mockClear();
+      const gateway = new Gateway(
+        { ...cfg(), inference: { kind: "local-openai-compat", baseUrl: "http://127.0.0.1:8080" } },
+        { store: memoryStore(), ...deps },
+      );
+      gateway.setToken(BOT, TOKEN);
+      const res = await gateway.handle(BOT, chat());
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("pong");
+      expect(String(plain.mock.calls[0]![0])).toStartWith("http://127.0.0.1:8080/");
+    }
   });
 
   test("the loopback mock upstream may run unattested (local smoke only)", async () => {

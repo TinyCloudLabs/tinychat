@@ -51,8 +51,9 @@ import { courierPeerHash } from "./courier/intake";
 
 const { backendOrigin, backendCallSecret, ...cfg } = gatewayConfig(process.env);
 const admit = createAdmissionRelay(backendOrigin, backendCallSecret);
-// Attested whenever the model is RedPill, not only with history on (TC-1441); receipts are kept for history only.
-const aci = gatewayAci(cfg.upstream, { history: process.env.BOTS_HISTORY_ENABLED === "true" });
+// Attested whenever the model is TinyCloud's hosted one, with history on or off (TC-1441); receipts are kept for
+// history only.
+const aci = gatewayAci(cfg.upstream, { kind: cfg.inference?.kind, history: process.env.BOTS_HISTORY_ENABLED === "true" });
 
 /** How often open secret requests are checked with OpenKey; it keeps an approval for 10 minutes. */
 const SECRET_POLL_MS = 5_000;

@@ -1,6 +1,7 @@
 // Model receipt audit using the same ACI connection and verdict contract as TC-2196 / tinychat #623.
 import { connectAci } from "@phala/aci-verifier/runtime";
 import type { AciConnection } from "@phala/aci-verifier/runtime";
+import { DEFAULT_PROVIDER, providerAttested, type ProviderKind } from "./providers/index";
 
 /** Receipts kept per bot for the history archive; the oldest are dropped past this, never failing a model call. */
 export const MAX_RECEIPTS_PER_BOT = 64;
@@ -92,13 +93,16 @@ export class BotAci {
 }
 
 /**
- * The gateway's model attestation. Every model call to the pinned RedPill origin is attested and its receipt audited,
- * whether or not history is on: TrustBot says it runs on a confidential model, so it never silently uses plain fetch.
- * Only the loopback mock that BOTS_TEST_UPSTREAM_URL allows (config.ts; never set in a CVM) runs without it. Any other
- * origin throws `invalid_aci_origin`, so the gateway refuses to start rather than run unattested.
+ * The gateway's model attestation. With TinyCloud's hosted model, every call is attested and its receipt audited,
+ * whether or not history is on. The owner's own provider or a local model (`kind`) has nothing to attest, and neither
+ * has the loopback mock that BOTS_TEST_UPSTREAM_URL allows (config.ts; never set in a CVM). Any other origin throws
+ * `invalid_aci_origin`, so the gateway does not start.
  */
-export function gatewayAci(upstream: string, options: { history: boolean; connect?: typeof connectAci }): BotAci | undefined {
-  if (isLoopbackMock(upstream)) return undefined;
+export function gatewayAci(
+  upstream: string,
+  options: { kind?: ProviderKind; history: boolean; connect?: typeof connectAci },
+): BotAci | undefined {
+  if (!providerAttested(options.kind ?? DEFAULT_PROVIDER) || isLoopbackMock(upstream)) return undefined;
   return new BotAci(upstream, options.connect ?? connectAci, { retainReceipts: options.history });
 }
 

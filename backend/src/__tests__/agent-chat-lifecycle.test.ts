@@ -28,7 +28,7 @@ function clock() {
   };
 }
 function response() {
-  const req = Object.assign(new EventEmitter(), { user: { address: "sentinel-address" }, body: { messages: [{ role: "user", content: "sentinel-prompt" }] }, aborted: false });
+  const req = Object.assign(new EventEmitter(), { user: { address: "sentinel-address" }, body: { messages: [{ role: "user", content: "sentinel-prompt" }], webSearch: true }, aborted: false });
   const res = Object.assign(new EventEmitter(), {
     writableEnded: false, destroyed: false, headersSent: false, chunks: [] as Uint8Array[], endCount: 0, destroyCount: 0,
     setHeader() { return this; }, flushHeaders() { this.headersSent = true; },
