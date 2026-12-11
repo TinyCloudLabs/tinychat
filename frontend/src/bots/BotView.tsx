@@ -3,10 +3,11 @@
 // composer at the foot (8,000 characters, Enter sends, the draft kept per bot). Kept from Main's chat: the line for
 // private bots, the history expiry notice with Reconnect, and the retry rows.
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
-import { SlidersHorizontalIcon } from "lucide-react";
+import { ChevronLeftIcon, PanelRightIcon, PlusIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
+import { cn } from "@/lib/utils";
 import { useSizeClass } from "@/lib/sizeClass";
 import { BriefMarkdown } from "@/feed/BriefMarkdown";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
@@ -20,7 +21,7 @@ import { clearHistoryDecline } from "./historyAuthorization";
 import { LazyEarlierHistoryAction } from "./LazyEarlierHistoryAction";
 import type { EarlierHistoryMove } from "./earlierHistory";
 import { historyNoticeDeadline, type HistoryNotice } from "./historyNotice";
-import { WebAccessToggle } from "./MainChat";
+import { ConnectAppsSection } from "./ConnectAppsSection";
 import { InlineAccessOffer } from "./InlineAccessOffer";
 import { FeedChatsAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { NewChat, type NewChatApi } from "./NewChat";
@@ -67,16 +68,40 @@ export interface ViewBot {
   face: ComponentProps<typeof BotAvatar>["bot"];
 }
 
-/** What the bot did on its computer: a small centred line between the messages. */
-function ActivityLine({ item }: { item: ActivityItem }) {
-  return <p data-bot-activity={item.id} className="text-center text-meta text-muted-foreground">{activityText(item)}</p>;
+const STARTER_CHIPS = [
+  { label: "Evening Feed", prompt: "Summarize my Evening Feed" },
+  { label: "Meetings", prompt: "Prep notes for my next meetings" },
+  { label: "Search web", prompt: "Search web for " },
+] as const;
+
+function shortRuntimeLabel(runtime: BotRuntime): string {
+  if (runtime.regime === "local") return "Local";
+  if (runtime.regime === "byo-cloud") return runtime.provider ?? "API key";
+  return "Confidential";
 }
 
-function Line({ role, text }: Pick<ChatLine, "role" | "text">) {
+/** What the bot did on its computer: a small centred pill between the messages. */
+function ActivityLine({ item }: { item: ActivityItem }) {
+  return (
+    <p
+      data-bot-activity={item.id}
+      className="self-center rounded-full border border-border/60 bg-chrome px-3 py-1 text-center text-meta text-muted-foreground"
+    >
+      {activityText(item)}
+    </p>
+  );
+}
+
+function Line({ role, text, face }: Pick<ChatLine, "role" | "text"> & { face?: ViewBot["face"] }) {
   return role === "user" ? (
-    <p className="max-w-[80%] self-end whitespace-pre-wrap break-words rounded-3xl bg-muted px-4 py-2.5 text-body">{text}</p>
+    <p className="max-w-[80%] self-end whitespace-pre-wrap break-words rounded-[18px] rounded-br-[4px] bg-surface-2 px-4 py-2.5 text-body text-foreground">
+      {text}
+    </p>
   ) : (
-    <div className="max-w-[40rem]" data-bot-reply=""><BriefMarkdown markdown={text} /></div>
+    <div className="flex items-start gap-3">
+      {face ? <BotAvatar bot={face} size={28} motion="off" decorative className="mt-0.5 hidden sm:inline-flex" /> : null}
+      <div className="min-w-0 max-w-[40rem] flex-1" data-bot-reply=""><BriefMarkdown markdown={text} /></div>
+    </div>
   );
 }
 
@@ -115,15 +140,38 @@ function ExpiryNotice({ bot, notice, acknowledge, onReconnect }: {
 }
 
 /** Main's composer, with the draft held by the conversations so it outlasts a switch to another bot. */
-function Composer({ bot, chats, active, blocked, onSend, inputRef }: { bot: ViewBot; chats: BotChats; active: boolean; blocked: boolean; onSend: (text: string) => void; inputRef?: RefObject<HTMLTextAreaElement | null> }) {
+function Composer({
+  bot,
+  chats,
+  active,
+  blocked,
+  onSend,
+  onOpenApps,
+  prefill,
+  inputRef,
+}: {
+  bot: ViewBot;
+  chats: BotChats;
+  active: boolean;
+  blocked: boolean;
+  onSend: (text: string) => void;
+  onOpenApps?: () => void;
+  prefill?: { text: string; seq: number } | null;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+}) {
   const [draft, setDraftState] = useState(() => chats.draft(bot.key));
   useEffect(() => {
     if (active) setDraftState(chats.draft(bot.key));
   }, [active, chats, bot.key]);
-  const setDraft = (text: string) => {
+  const setDraft = useCallback((text: string) => {
     setDraftState(text);
     chats.setDraft(bot.key, text);
-  };
+  }, [chats, bot.key]);
+  useEffect(() => {
+    if (!prefill) return;
+    setDraft(prefill.text);
+    inputRef?.current?.focus();
+  }, [prefill, setDraft, inputRef]);
   // Typed words live only in this page: a held tinycloud.chat page does not move under them (originMove.ts).
   useOriginMoveDeferral(draft.trim() !== "");
   const ready = !blocked && draft.trim().length > 0;
@@ -138,9 +186,22 @@ function Composer({ bot, chats, active, blocked, onSend, inputRef }: { bot: View
         event.preventDefault();
         send();
       }}
-      className="mx-auto flex w-full max-w-2xl items-end gap-2 rounded-3xl border border-border bg-card py-1.5 pl-5 pr-1.5 focus-within:ring-2 focus-within:ring-ring"
+      className={cn(
+        "mx-auto flex w-full max-w-2xl items-end gap-2 rounded-3xl border border-border bg-card py-1.5 pr-1.5 shadow-xs focus-within:ring-2 focus-within:ring-ring",
+        onOpenApps ? "pl-2" : "pl-5",
+      )}
     >
-      <label className="min-w-0 flex-1 self-center">
+      {onOpenApps ? (
+        <button
+          type="button"
+          onClick={onOpenApps}
+          aria-label="Connect apps"
+          className="tap-transparent flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:size-9"
+        >
+          <PlusIcon aria-hidden className="size-4" />
+        </button>
+      ) : null}
+      <label className="relative min-w-0 flex-1 self-center">
         <span className="sr-only">{BOT_VIEW_STRINGS.messageBot(bot.name)}</span>
         <textarea
           ref={inputRef}
@@ -169,6 +230,10 @@ export interface BotViewProps {
   onReconnect?: () => void;
   /** Above the conversation: the other bots, on a phone. */
   strip?: ReactNode;
+  /** On a phone with multiple bots: switches to the Bot Hub view. */
+  onOpenHub?: () => void;
+  /** Incremented by parent to open the Inspector panel (e.g. from Hub's Connect apps button). */
+  openPanelSignal?: number;
   /** Edit and Delete bot in the panel. Absent: the panel offers neither (the roster is not loaded). */
   manage?: BotManagement;
   /** When given, earlier history is held back and the view offers to move it (TC-4225). */
@@ -177,7 +242,7 @@ export interface BotViewProps {
   main?: MainBotControls;
 }
 
-export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, onReconnect, strip, manage, earlierHistory, main }: BotViewProps) {
+export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
   const { lines, history, turn } = useBotChat(chats, bot.key);
   const activity = useBotActivity(chats, bot.key);
   const working = isWorking(turn);
@@ -230,8 +295,16 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
 
   // From 1024 px the panel is a column beside the conversation; below that, a sheet.
   const column = useSizeClass().size === "expanded";
-  const [panelOpen, setPanelOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(() => Boolean(openPanelSignal));
   const panelId = useId();
+  const [prefill, setPrefill] = useState<{ text: string; seq: number } | null>(null);
+  const lastPanelSignal = useRef(openPanelSignal ?? 0);
+  useEffect(() => {
+    if (openPanelSignal && openPanelSignal !== lastPanelSignal.current) {
+      lastPanelSignal.current = openPanelSignal;
+      setPanelOpen(true);
+    }
+  }, [openPanelSignal]);
 
   // The panel's sheet closes before a dialog opens, so the two never stack.
   const [dialog, setDialog] = useState<"edit" | "delete" | null>(null);
@@ -242,10 +315,18 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
   const mainSettings = main && (main.webAccess || main.meetings || main.courier || main.asks || main.newChat || main.runtime) ? (
     <>
       {main.runtime ? <Suspense fallback={null}><ModelRuntimeSettings api={main.runtime} /></Suspense> : null}
-      {main.webAccess ? <WebAccessToggle api={main.webAccess} revision={webRevision} /> : null}
-      {main.meetings ? <MeetingsAccess key={`meetings-${revision.settings}`} api={main.meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
-      {main.meetings ? <FeedChatsAccess key={`feed-${revision.settings}`} api={main.meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
-      {main.meetings ? <TelegramAccess key={`telegram-${revision.settings}`} api={main.meetings} onChanged={changedInSettings} /> : null}
+      {main.meetings || main.webAccess ? (
+        <ConnectAppsSection
+          meetings={main.meetings}
+          webAccess={main.webAccess}
+          readSettings={readSettings}
+          revision={revision.settings}
+          webRevision={webRevision}
+          onReadSettings={setReadSettings}
+          onReadChanged={changedInSettings}
+          onWebChanged={() => main.asks?.noteWeb(true)}
+        />
+      ) : null}
       {readSettings?.standingAvailable && main.meetings?.stopStandingArea ? (
         <Suspense fallback={null}><StandingReadsCard settings={readSettings} revoke={main.meetings.revokeReadGrant} /></Suspense>
       ) : null}
@@ -265,25 +346,66 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
       mainSettings={mainSettings}
     />
   ) : null;
+  const emptyThread = lines.length === 0 && !turn && history !== "failed" && history !== "declined" && !notice;
+  const waking = emptyThread && history === "loading";
+  const heroEmpty = emptyThread && !waking;
+
   return (
     <>
-      <div className="flex h-full min-h-0">
+      <div className="relative flex h-full min-h-0 overflow-hidden">
         <section data-bot-view={bot.key} aria-labelledby={titleId} className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background">
           {strip}
-          <div className="relative min-h-0 flex-1">
-            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-1.5 px-4 pt-3">
-              <h1 id={titleId} className="pointer-events-auto max-w-full">
+          <header className="grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-border/60 bg-background/95 px-3 backdrop-blur sm:px-5">
+            <div className="flex items-center gap-1">
+              {onOpenHub ? (
                 <button
                   type="button"
-                  aria-expanded={panelOpen}
-                  aria-controls={panelId}
-                  onClick={() => setPanelOpen((open) => !open)}
-                  className="flex min-h-11 max-w-full items-center gap-2 rounded-full border border-border bg-card/90 py-1 pl-1 pr-4 text-callout font-medium shadow-sm backdrop-blur hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9"
+                  onClick={onOpenHub}
+                  aria-label="All bots"
+                  className="tap-transparent flex size-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:size-9"
                 >
-                  <BotAvatar bot={bot.face} size={28} decorative />
-                  <span className="truncate">{bot.name}</span>
+                  <ChevronLeftIcon aria-hidden className="size-5" />
                 </button>
-              </h1>
+              ) : null}
+            </div>
+            <div className="flex min-w-0 justify-center">
+              <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-border bg-chrome/90 py-0.5 pl-1.5 pr-3 shadow-xs">
+                <h1 id={titleId} className="min-w-0 max-w-full">
+                  <button
+                    type="button"
+                    aria-expanded={panelOpen}
+                    aria-controls={panelId}
+                    onClick={() => setPanelOpen((open) => !open)}
+                    className="tap-transparent flex min-h-11 max-w-full items-center gap-2 rounded-full text-callout font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8"
+                  >
+                    <BotAvatar bot={bot.face} size={22} decorative />
+                    <span className="truncate">{bot.name}</span>
+                  </button>
+                </h1>
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-2 shrink-0 rounded-full",
+                    working || waking ? "bg-amber-500 motion-safe:animate-pulse" : "bg-emerald-500",
+                  )}
+                />
+                {bot.private ? (
+                  <span aria-hidden className="hidden truncate text-meta text-muted-foreground sm:inline">
+                    · {shortRuntimeLabel(bot.runtime ?? HOSTED_RUNTIME)}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-1.5">
+              {bot.key === "main" && main?.courier ? (
+                <button
+                  type="button"
+                  onClick={() => setPanelOpen(true)}
+                  className="tap-transparent hidden min-h-9 rounded-full border border-border bg-card px-3 py-1 text-meta font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:inline-flex sm:items-center"
+                >
+                  Invite
+                </button>
+              ) : null}
               {mainSettings ? (
                 <button
                   type="button"
@@ -291,92 +413,140 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                   aria-expanded={panelOpen}
                   aria-controls={panelId}
                   onClick={() => setPanelOpen((open) => !open)}
-                  className="pointer-events-auto tap-transparent flex size-11 shrink-0 items-center justify-center rounded-full border border-border bg-card/90 text-muted-foreground shadow-sm backdrop-blur transition-colors hover:bg-card hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:size-9"
+                  className={cn(
+                    "tap-transparent flex size-11 shrink-0 items-center justify-center rounded-xl border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:size-9",
+                    panelOpen
+                      ? "border-border bg-surface-2 text-foreground"
+                      : "border-transparent text-muted-foreground hover:bg-surface-2 hover:text-foreground",
+                  )}
                 >
-                  <SlidersHorizontalIcon className="size-4" />
+                  <PanelRightIcon aria-hidden className="size-4" />
                 </button>
               ) : null}
             </div>
-            <div className="h-full overflow-y-auto overscroll-contain px-4">
-              <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 pb-4 pt-16">
-                {bot.private ? <p className="text-center text-callout text-muted-foreground" data-bot-runtime={(bot.runtime ?? HOSTED_RUNTIME).regime}>{RUNTIME_STRINGS.header(bot.runtime ?? HOSTED_RUNTIME)}</p> : null}
-                {notice && onReconnect ? (
-                  <ExpiryNotice
-                    key={`${bot.key}:${notice.id}:${notice.deliveredAt ?? notice.renderAttemptAt ?? "initial"}`}
-                    bot={bot}
-                    notice={notice}
-                    acknowledge={acknowledgeNotice}
-                    onReconnect={onReconnect}
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
+            <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-4 pt-6">
+              {bot.private ? (
+                <p className="text-center text-meta text-muted-foreground" data-bot-runtime={(bot.runtime ?? HOSTED_RUNTIME).regime}>
+                  {RUNTIME_STRINGS.header(bot.runtime ?? HOSTED_RUNTIME)}
+                </p>
+              ) : null}
+              {waking ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
+                  <div className="-rotate-6">
+                    <BotAvatar bot={bot.face} size={68} motion="auto" decorative />
+                  </div>
+                  <p className="text-callout text-muted-foreground">Putting it together…</p>
+                </div>
+              ) : heroEmpty ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
+                  <BotAvatar bot={bot.face} size={84} motion="auto" interactive primary={bot.key === "main"} decorative />
+                  <p className="text-title-3 font-medium tracking-tight text-foreground">
+                    {bot.key === "main" ? BOTS_STRINGS.ask : BOT_VIEW_STRINGS.messageBot(bot.name)}
+                  </p>
+                </div>
+              ) : null}
+              {notice && onReconnect ? (
+                <ExpiryNotice
+                  key={`${bot.key}:${notice.id}:${notice.deliveredAt ?? notice.renderAttemptAt ?? "initial"}`}
+                  bot={bot}
+                  notice={notice}
+                  acknowledge={acknowledgeNotice}
+                  onReconnect={onReconnect}
+                />
+              ) : null}
+              {history === "failed" && !working ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
+              {history === "declined" && !working ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
+              {earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
+              {activity.filter((item) => !item.inTurn && item.after === null).map((item) => <ActivityLine key={item.id} item={item} />)}
+              {lines.map((line) => (
+                <Fragment key={line.id}>
+                  {line.unreadableHistory
+                    ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(bot.name)}</p>
+                    : line.app
+                      ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
+                      : <Line role={line.role} text={line.text} face={line.role === "bot" ? bot.face : undefined} />}
+                  {activity.filter((item) => !item.inTurn && item.after === line.id).map((item) => <ActivityLine key={item.id} item={item} />)}
+                </Fragment>
+              ))}
+              {last && offers.length > 0 ? offers.map((offer) => {
+                const key = accessOfferKey(offer);
+                return (
+                  <InlineAccessOffer
+                    key={`${last.id}:${key}`}
+                    offer={offer}
+                    meetings={meetingsApi}
+                    webAccess={main?.webAccess}
+                    onReadChanged={(stored) => {
+                      setReadSettings(stored);
+                      setRevision((current) => ({ ...current, settings: current.settings + 1 }));
+                    }}
+                    onWebChanged={() => {
+                      setWebRevision((n) => n + 1);
+                      main?.asks?.noteWeb(true);
+                    }}
+                    onGranted={() => main?.onAskAgain?.(last.id)}
+                    onDismiss={() => main?.onDismissOffer?.(last.id, key)}
                   />
-                ) : null}
-                {history === "failed" && !working ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
-                {history === "declined" && !working ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
-                {earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
-                {activity.filter((item) => !item.inTurn && item.after === null).map((item) => <ActivityLine key={item.id} item={item} />)}
-                {lines.map((line) => (
-                  <Fragment key={line.id}>
-                    {line.unreadableHistory
-                      ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(bot.name)}</p>
-                      : line.app
-                        ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
-                        : <Line role={line.role} text={line.text} />}
-                    {activity.filter((item) => !item.inTurn && item.after === line.id).map((item) => <ActivityLine key={item.id} item={item} />)}
-                  </Fragment>
-                ))}
-                {last && offers.length > 0 ? offers.map((offer) => {
-                  const key = accessOfferKey(offer);
-                  return (
-                    <InlineAccessOffer
-                      key={`${last.id}:${key}`}
-                      offer={offer}
-                      meetings={meetingsApi}
-                      webAccess={main?.webAccess}
-                      onReadChanged={(stored) => {
-                        setReadSettings(stored);
-                        setRevision((current) => ({ ...current, settings: current.settings + 1 }));
-                      }}
-                      onWebChanged={() => {
-                        setWebRevision((n) => n + 1);
-                        main?.asks?.noteWeb(true);
-                      }}
-                      onGranted={() => main?.onAskAgain?.(last.id)}
-                      onDismiss={() => main?.onDismissOffer?.(last.id, key)}
-                    />
-                  );
-                }) : null}
-                {last && meetingsApi ? cards.map((area) => {
-                  const Access = ACCESS[area];
-                  return (
-                    <div key={`${last.id}:${area}:${revision.cards}`} className="flex flex-col rounded-2xl border border-border bg-card p-4 empty:hidden" data-bots-access-card={area}>
-                      <Access api={meetingsApi} chatList={false} onNotNow={main?.onNotNow ? () => main.onNotNow!(last.id, area) : undefined} onChanged={(stored) => {
-                        setReadSettings(stored);
-                        setRevision((current) => ({ ...current, settings: current.settings + 1 }));
-                        if (stored.areas[area] === "on") main?.onAskAgain?.(last.id);
-                      }} />
-                    </div>
-                  );
-                }) : null}
-                {turn ? (
-                  <>
-                    {turn.appReply
-                      ? <AppLine decision={turn.appReply.decision} names={turn.appReply.names} secretCall={turn.appReply.secretCall} live secret={turn.appReply.secret} />
-                      : turn.continuation
-                        ? <AppLine decision="access_granted" live />
-                        : <Line role="user" text={turn.text} />}
-                    {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
-                    {turn.reply ? <Line role="bot" text={turn.reply} /> : null}
-                    {working ? <BotWorkingStatus bot={bot.face} step={workingStepText(turn.step, awaitingOwner)} /> : null}
-                    {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} /> : null}
-                  </>
-                ) : null}
-                {main?.active && main.asks ? <AskCards asks={main.asks} outcomes /> : null}
-                {main?.active && main.asks ? <SecretCards asks={main.asks} chat onMessage={() => composerInput.current?.focus()} /> : null}
-                <div ref={end} data-bots-chat-end="" />
-              </div>
+                );
+              }) : null}
+              {last && meetingsApi ? cards.map((area) => {
+                const Access = ACCESS[area];
+                return (
+                  <div key={`${last.id}:${area}:${revision.cards}`} className="flex flex-col rounded-2xl border border-border bg-card p-4 empty:hidden" data-bots-access-card={area}>
+                    <Access api={meetingsApi} chatList={false} onNotNow={main?.onNotNow ? () => main.onNotNow!(last.id, area) : undefined} onChanged={(stored) => {
+                      setReadSettings(stored);
+                      setRevision((current) => ({ ...current, settings: current.settings + 1 }));
+                      if (stored.areas[area] === "on") main?.onAskAgain?.(last.id);
+                    }} />
+                  </div>
+                );
+              }) : null}
+              {turn ? (
+                <>
+                  {turn.appReply
+                    ? <AppLine decision={turn.appReply.decision} names={turn.appReply.names} secretCall={turn.appReply.secretCall} live secret={turn.appReply.secret} />
+                    : turn.continuation
+                      ? <AppLine decision="access_granted" live />
+                      : <Line role="user" text={turn.text} />}
+                  {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
+                  {turn.reply ? <Line role="bot" text={turn.reply} face={bot.face} /> : null}
+                  {working ? <BotWorkingStatus bot={bot.face} step={workingStepText(turn.step, awaitingOwner)} /> : null}
+                  {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} /> : null}
+                </>
+              ) : null}
+              {main?.active && main.asks ? <AskCards asks={main.asks} outcomes /> : null}
+              {main?.active && main.asks ? <SecretCards asks={main.asks} chat onMessage={() => composerInput.current?.focus()} /> : null}
+              <div ref={end} data-bots-chat-end="" />
             </div>
           </div>
+          {heroEmpty && bot.key === "main" ? (
+            <div className="mx-auto flex w-full max-w-2xl flex-wrap justify-center gap-2 px-4 pb-1 pt-2">
+              {STARTER_CHIPS.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => setPrefill((prev) => ({ text: chip.prompt, seq: (prev?.seq ?? 0) + 1 }))}
+                  className="tap-transparent inline-flex min-h-11 items-center rounded-full border border-border/70 bg-chrome px-3.5 text-meta font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)] [html[data-keyboard=open]_&]:pb-2">
-            <Composer key={bot.key} bot={bot} chats={chats} active={active} blocked={working} onSend={(text) => void chats.send(bot.key, text)} inputRef={composerInput} />
+            <Composer
+              key={bot.key}
+              bot={bot}
+              chats={chats}
+              active={active}
+              blocked={working}
+              onSend={(text) => void chats.send(bot.key, text)}
+              onOpenApps={mainSettings ? () => setPanelOpen(true) : undefined}
+              prefill={prefill}
+              inputRef={composerInput}
+            />
           </div>
         </section>
         {column && panel ? (

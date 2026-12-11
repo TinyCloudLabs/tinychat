@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 
 import { cn } from "@/lib/utils";
-import { MAIN_BOT, type BotFace, type ShapedBotFace } from "./BotAvatar";
+import { resolveBotShapeColour, type BotFace, type ShapedBotFace } from "./BotAvatar";
 import { BOT_COLOURS, BotShape } from "./botShapes";
 import "./botWorking.css";
 
@@ -39,10 +39,8 @@ interface BotWorkingMarkProps {
 /** The icon with the running light. Decorative: the step text beside it or the bot's name says the rest. */
 export function BotWorkingMark({ bot, size = 28, className }: BotWorkingMarkProps) {
   const motion = useWorkingMotion();
-  // The avatar's rule for the main bot before its owner picks a shape.
-  const face = !("icon" in bot) && bot.key === "main" && bot.name === MAIN_BOT.name && bot.shape === "pebble" && bot.colour === "blue"
-    ? MAIN_BOT : bot;
-  const hue = "icon" in face ? face.hue : BOT_COLOURS[face.colour];
+  const { shape, colour } = resolveBotShapeColour(bot);
+  const hue = "icon" in bot ? bot.hue : BOT_COLOURS[colour];
   const stroke = (1.75 * 100) / (size + REACH * 2);
   return (
     <span
@@ -52,11 +50,9 @@ export function BotWorkingMark({ bot, size = 28, className }: BotWorkingMarkProp
       className={cn("tc-bot-working relative inline-flex shrink-0", className)}
       style={{ width: size, height: size, fontSize: size, ["--tc-working-hue" as string]: hue }}
     >
-      <span className="tc-bot-working-glow absolute inset-0 rounded-[30%]" />
-      <span className="tc-bot-working-plate relative flex size-full items-center justify-center rounded-[30%] text-foreground/80">
-        {"icon" in face
-          ? <face.icon style={{ width: size * 0.48, height: size * 0.48 }} strokeWidth={1.75} />
-          : <BotShape shape={face.shape} size={size * 0.75} />}
+      <span className="tc-bot-working-glow absolute inset-0 rounded-[26%]" />
+      <span className="tc-bot-working-plate relative flex size-full items-center justify-center rounded-[26%]">
+        <BotShape shape={shape} colour={colour} size={size} motion="off" />
       </span>
       <svg className="pointer-events-none absolute" style={{ inset: -REACH }} viewBox="0 0 100 100" fill="none" strokeWidth={stroke} strokeLinecap="round">
         <path className="tc-bot-working-track" d={FRAME} />

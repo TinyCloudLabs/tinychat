@@ -40,6 +40,7 @@
     "@tinycloud/share-envelope": "1.7.0",
     "@tinycloud/share-sdk": "1.8.0",
     "@tinycloud/web-sdk": "3.23.0",
+    "@winkfold/avatars": "2.0.0",
     "@xyflow/react": "^12.8.5",
     "assistant-stream": "0.3.19",
     "class-variance-authority": "^0.7.1",

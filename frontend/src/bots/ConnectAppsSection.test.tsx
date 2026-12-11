@@ -1,0 +1,99 @@
+import { afterEach, expect, test } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+import { installDom } from "@/test/dom";
+import type { MainWebSettings } from "./botsApi";
+import { ConnectAppsSection } from "./ConnectAppsSection";
+import type { MeetingsAccessApi } from "./MeetingsAccess";
+import type { ReadSettings } from "./trustbotReadGrant";
+import type { WebAccessApi } from "./WebAccess";
+
+let restore: (() => void) | undefined;
+let root: Root | undefined;
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  root = undefined;
+  restore?.();
+  restore = undefined;
+});
+
+const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+function makeApis(initialAreas: ReadSettings["areas"], initialWeb: MainWebSettings) {
+  let settings: ReadSettings = {
+    serviceDid: "did:key:test",
+    grantCid: "cid-1",
+    areas: initialAreas,
+    expiresAt: Date.now() + 86_400_000,
+    telegramExpiresAt: null,
+  };
+  let web: MainWebSettings = initialWeb;
+  const setCalls: Array<{ area: string; enabled: boolean }> = [];
+
+  const meetings: MeetingsAccessApi = {
+    readSettings: async () => settings,
+    setReadArea: async (area, enabled) => {
+      setCalls.push({ area, enabled });
+      settings = { ...settings, areas: { ...settings.areas, [area]: enabled ? "on" : "off" } };
+      return settings;
+    },
+    signReadGrant: async () => ({ serialized: "test", siwe: "test", signature: "0x" }),
+    revokeReadGrant: async () => {},
+  };
+
+  const webAccess: WebAccessApi = {
+    getMainWeb: async () => web,
+    setMainWeb: async (next) => {
+      web = { ...web, mode: next.mode, hosts: next.hosts };
+      return web;
+    },
+  };
+
+  return { meetings, webAccess, getSettings: () => settings, setCalls };
+}
+
+test("shows live connected count and distinct Connect / Authorize / Connected / Off states", async () => {
+  restore = installDom();
+  const { meetings, webAccess, getSettings } = makeApis(
+    { meetings: "on", feed_chats: "ended", telegram: "off" },
+    { mode: "any", hosts: [], available: true, today: { searches: 0, pages: 0, blocked: 0 } },
+  );
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+
+  let currentSettings: ReadSettings | null = await meetings.readSettings();
+  const renderSection = async () => {
+    await act(async () => root!.render(
+      <ConnectAppsSection
+        meetings={meetings}
+        webAccess={webAccess}
+        readSettings={currentSettings}
+        revision={0}
+        webRevision={0}
+        onReadSettings={(s) => { currentSettings = s; }}
+        onReadChanged={(s) => { currentSettings = s; }}
+      />,
+    ));
+    await flush();
+  };
+
+  await renderSection();
+  expect(host.querySelector("[data-connect-apps-count]")?.textContent).toBe("2 connected");
+
+  const feedRow = host.querySelector('[data-connect-app-row="feed_chats"]')!;
+  const authBtn = feedRow.querySelector<HTMLButtonElement>('[data-connect-action="authorize"]')!;
+  expect(authBtn.textContent).toContain("Authorize");
+
+  const tgRow = host.querySelector('[data-connect-app-row="telegram"]')!;
+  expect(tgRow.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false");
+
+  await act(async () => authBtn.click());
+  await flush();
+  await renderSection();
+  expect(getSettings().areas.feed_chats).toBe("on");
+  expect(host.querySelector("[data-connect-apps-count]")?.textContent).toBe("3 connected");
+});

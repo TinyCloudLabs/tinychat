@@ -8,7 +8,7 @@ import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive
 import { useSizeClass } from "@/lib/sizeClass";
 import { BotAvatar } from "./BotAvatar";
 import { BotRosterError, isBotName, type CreateBotInput } from "./botRosterApi";
-import { BOT_COLOUR_IDS, BOT_COLOURS, BOT_SHAPES, BotShape, type ColourId, type ShapeId } from "./botShapes";
+import { BOT_COLOUR_HEX, BOT_COLOUR_IDS, BOT_SHAPES, BotShape, type ColourId, type ShapeId } from "./botShapes";
 import { BOT_MANAGE_STRINGS as copy, CREATE_BOT_STRINGS as create } from "./botsStrings";
 
 /** What the panel may do to the bot on screen. */
@@ -72,21 +72,22 @@ export function EditBotDialog({ botKey, name: current, manage, onClose }: { botK
       dismissible={!saving}
       title={copy.edit}
       contentProps={{ "data-edit-bot-dialog": "" }}
-      footer={<div className="flex justify-end gap-2">
+      footer={<div className="flex w-full items-center justify-end gap-2">
         <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>{create.cancel}</Button>
-        <Button type="submit" form={formId} disabled={disabled}>{saving ? copy.saving : copy.save}</Button>
+        <Button type="submit" form={formId} disabled={disabled} className="rounded-full px-5">{saving ? copy.saving : copy.save}</Button>
       </div>}
     >
       <ResponsiveSheetBody className="px-4 pb-5 pt-2">
         <form id={formId} onSubmit={submit} className="space-y-5">
-          <div className="flex justify-center py-1">
-            <BotAvatar bot={{ key: botKey, name: trimmed, shape, colour }} size={76} decorative />
+          <div className="flex justify-center py-2">
+            <BotAvatar bot={{ key: botKey, name: trimmed, shape, colour }} size={84} motion="auto" interactive decorative />
           </div>
           <div className="space-y-1.5">
-            <label htmlFor={`${formId}-name`} className="text-sm font-medium">{create.name}</label>
+            <label htmlFor={`${formId}-name`} className="text-meta font-medium text-muted-foreground">{create.name}</label>
             <input
               type="text"
-              className="block w-full rounded-md border border-input bg-background px-3 py-2.5 text-base text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
+              placeholder={create.name}
+              className="block w-full rounded-2xl border border-input bg-surface-2/50 px-4 py-2.5 text-base text-foreground outline-none transition-colors focus:bg-background focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
               id={`${formId}-name`}
               value={name}
               autoComplete="off"
@@ -98,23 +99,23 @@ export function EditBotDialog({ botKey, name: current, manage, onClose }: { botK
             <div id={`${formId}-error`} role="status" className="text-sm text-muted-foreground empty:hidden">{error}</div>
           </div>
           <fieldset disabled={saving} className="min-w-0">
-            <legend className="mb-2 text-sm font-medium">{create.shape}</legend>
-            <div className="grid grid-cols-6 gap-1 min-[360px]:grid-cols-7">
+            <legend className="mb-2 text-meta font-medium text-muted-foreground">{create.shape}</legend>
+            <div className="grid grid-cols-6 gap-1.5 min-[360px]:grid-cols-7">
               {BOT_SHAPES.map((id) => (
-                <label key={id} className="relative flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-transparent text-foreground/80 hover:bg-accent has-[:checked]:border-foreground/60 has-[:checked]:bg-accent has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
+                <label key={id} className="relative flex min-h-11 cursor-pointer items-center justify-center rounded-xl border border-transparent p-1 transition-colors hover:bg-surface-2 has-[:checked]:border-foreground/50 has-[:checked]:bg-surface-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
                   <input type="radio" name={`${formId}-shape`} className="sr-only" checked={shape === id} aria-label={create.shapes[id]} onChange={() => setShape(id)} />
-                  <BotShape shape={id} size={32} />
+                  <BotShape shape={id} colour={colour} size={34} motion="hover" />
                 </label>
               ))}
             </div>
           </fieldset>
           <fieldset disabled={saving} className="min-w-0">
-            <legend className="mb-2 text-sm font-medium">{create.colour}</legend>
-            <div className="grid grid-cols-6 fine:grid-cols-11">
+            <legend className="mb-2 text-meta font-medium text-muted-foreground">{create.colour}</legend>
+            <div className="grid grid-cols-6 gap-1 fine:grid-cols-11">
               {BOT_COLOUR_IDS.map((id) => (
-                <label key={id} className="relative flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-transparent hover:bg-accent has-[:checked]:border-foreground/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
+                <label key={id} className="relative flex min-h-11 cursor-pointer items-center justify-center rounded-xl border border-transparent transition-colors hover:bg-surface-2 has-[:checked]:border-foreground/60 has-[:checked]:bg-surface-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
                   <input type="radio" name={`${formId}-colour`} className="sr-only" checked={colour === id} aria-label={create.colours[id]} onChange={() => setColour(id)} />
-                  <span aria-hidden className="size-6 rounded-full border border-black/15" style={{ backgroundColor: `oklch(0.72 ${id === "slate" ? 0.045 : 0.13} ${BOT_COLOURS[id]})` }} />
+                  <span aria-hidden className="size-6 rounded-full border border-black/15 shadow-xs dark:border-white/20" style={{ backgroundColor: BOT_COLOUR_HEX[id] }} />
                 </label>
               ))}
             </div>

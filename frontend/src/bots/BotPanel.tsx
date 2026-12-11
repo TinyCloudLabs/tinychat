@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { BotAvatar } from "./BotAvatar";
 import type { BotActivity } from "./botsApi";
 import { BOT_ACTIVITY_STRINGS, BOT_MANAGE_STRINGS } from "./botsStrings";
@@ -36,52 +37,63 @@ export interface BotPanelProps {
 export function BotPanel({ bot, activity, awake, onClose, onEdit, onDelete, mainSettings }: BotPanelProps) {
   const newestFirst = [...activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return (
-    <div data-bot-panel={bot.key} className="flex min-w-0 flex-col gap-6 px-5 pb-6 pt-4">
+    <div data-bot-panel={bot.key} className="flex min-w-0 flex-col">
       {onClose ? (
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={BOT_ACTIVITY_STRINGS.closePanel}
-          className="tap-transparent -mr-2 flex size-9 items-center justify-center self-end rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <XIcon className="size-5" />
-        </button>
-      ) : null}
-      <div className="flex flex-col items-center gap-3">
-        <BotAvatar bot={bot.face} size={88} decorative />
-        {onClose ? <h2 className="max-w-full truncate font-display text-title-2">{bot.name}</h2> : null}
-      </div>
-      <section className="flex flex-col gap-2">
-        <h3 className="text-meta font-medium text-muted-foreground">{BOT_ACTIVITY_STRINGS.activity}</h3>
-        {newestFirst.length === 0 ? (
-          <p className="text-callout text-muted-foreground">{BOT_ACTIVITY_STRINGS.noActivity}</p>
-        ) : (
-          <ul className="flex flex-col divide-y divide-border">
-            {newestFirst.map((item) => (
-              <li key={item.id} data-bot-activity-row={item.id} className="flex items-baseline justify-between gap-3 py-2 text-callout">
-                <span>{activityText(item)}</span>
-                <time dateTime={item.at} className="shrink-0 text-meta text-muted-foreground">{timeOf(item.at)}</time>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section className="flex flex-col gap-2">
-        <h3 className="text-meta font-medium text-muted-foreground">{BOT_ACTIVITY_STRINGS.environment}</h3>
-        <p className="text-callout" data-bot-environment="">{BOT_ACTIVITY_STRINGS.environmentRow(bot.private ? "private" : "regular", awake, bot.runtime)}</p>
-      </section>
-      {bot.key === "main" && bot.private ? <CourierThreads /> : null}
-      {mainSettings ? (
-        <section className="flex flex-col gap-5 border-t border-border pt-5" data-bots-main-settings="">
-          {mainSettings}
-        </section>
-      ) : null}
-      {onEdit || onDelete ? (
-        <div className="flex flex-col gap-2">
-          {onEdit ? <Button type="button" variant="outline" onClick={onEdit}>{BOT_MANAGE_STRINGS.edit}</Button> : null}
-          {onDelete ? <Button type="button" variant="outline" className="text-destructive" onClick={onDelete}>{BOT_MANAGE_STRINGS.deleteBot}</Button> : null}
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-border/60 px-4">
+          <span className="text-callout font-medium text-foreground">Inspector</span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={BOT_ACTIVITY_STRINGS.closePanel}
+            className="tap-transparent -mr-1 flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <XIcon className="size-4" />
+          </button>
         </div>
       ) : null}
+      <div className="flex min-w-0 flex-col gap-5 px-4 pb-6 pt-4">
+        <div className="flex items-center gap-3">
+          <BotAvatar bot={bot.face} size={50} motion="auto" interactive primary={bot.key === "main"} decorative />
+          <div className="min-w-0 flex-1">
+            {onClose ? <h2 className="truncate text-body font-medium text-foreground">{bot.name}</h2> : null}
+            <p className="mt-0.5 flex items-center gap-1.5 text-meta text-muted-foreground" data-bot-environment="">
+              <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", awake ? "bg-amber-500 motion-safe:animate-pulse" : "bg-emerald-500")} />
+              <span className="truncate">{BOT_ACTIVITY_STRINGS.environmentRow(bot.private ? "private" : "regular", awake, bot.runtime)}</span>
+            </p>
+          </div>
+        </div>
+        {mainSettings ? (
+          <section className="flex flex-col gap-5 border-t border-border/60 pt-4" data-bots-main-settings="">
+            {mainSettings}
+          </section>
+        ) : null}
+        <section className="flex flex-col gap-2 border-t border-border/60 pt-4">
+          <h3 className="text-meta font-medium text-muted-foreground">{BOT_ACTIVITY_STRINGS.activity}</h3>
+          {newestFirst.length === 0 ? (
+            <p className="text-callout text-muted-foreground">{BOT_ACTIVITY_STRINGS.noActivity}</p>
+          ) : (
+            <ul className="flex flex-col divide-y divide-border/70">
+              {newestFirst.map((item) => (
+                <li key={item.id} data-bot-activity-row={item.id} className="flex items-baseline justify-between gap-3 py-2 text-callout">
+                  <span>{activityText(item)}</span>
+                  <time dateTime={item.at} className="shrink-0 text-meta text-muted-foreground">{timeOf(item.at)}</time>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        {bot.key === "main" && bot.private ? (
+          <div className="border-t border-border/60 pt-4">
+            <CourierThreads />
+          </div>
+        ) : null}
+        {onEdit || onDelete ? (
+          <div className="flex flex-col gap-2 border-t border-border/60 pt-4">
+            {onEdit ? <Button type="button" variant="outline" className="rounded-xl" onClick={onEdit}>{BOT_MANAGE_STRINGS.edit}</Button> : null}
+            {onDelete ? <Button type="button" variant="outline" className="rounded-xl text-destructive" onClick={onDelete}>{BOT_MANAGE_STRINGS.deleteBot}</Button> : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

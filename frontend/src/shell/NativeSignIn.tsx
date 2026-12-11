@@ -2,7 +2,7 @@
 // email address and the chosen method; the code, the passkey and Google's or
 // Apple's pages all happen on openkey.so in the system sheet, which opens on
 // the step these hints name. App.tsx shows it only where `isNativeOpenKeySignIn()`.
-import { KeyRoundIcon } from "lucide-react";
+import { KeyRoundIcon, XIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { BuildInfoLine } from "@/components/BuildInfoLine";
@@ -61,12 +61,25 @@ export function NativeSignIn(props: {
   };
 
   return (
-    <div className="flex min-h-full flex-col overflow-y-auto px-6 pb-6 pt-8" data-testid="native-sign-in">
-      <div className="mx-auto flex w-full min-w-0 max-w-sm flex-1 flex-col gap-6">
-        <div className="flex flex-col gap-4 pt-4">
-          <img src="/icons/pwa-192.png" alt="" className="size-16 rounded-2xl" />
-          <div className="flex flex-col gap-2">
-            <h1 className="font-display text-title-1">Sign in to TinyCloud One</h1>
+    <div className="flex min-h-full flex-col justify-center overflow-y-auto bg-background px-4 py-6 sm:px-6" data-testid="native-sign-in">
+      <div className="mx-auto flex w-full min-w-0 max-w-[380px] flex-col gap-5 rounded-3xl border border-border bg-chrome p-6 shadow-lg sm:p-7">
+        {props.onClose ? (
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              aria-label="Close sign-in"
+              disabled={busy}
+              onClick={props.onClose}
+              className="tap-transparent -ml-1.5 flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            >
+              <XIcon aria-hidden className="size-4" />
+            </button>
+          </div>
+        ) : null}
+        <div className="flex flex-col gap-3">
+          <img src="/icons/pwa-192.png" alt="" className="size-12 rounded-2xl" />
+          <div className="flex flex-col gap-1.5">
+            <h1 className="font-display text-title-2 tracking-tight">Sign in to TinyCloud One</h1>
             <p className="text-callout text-muted-foreground">{NATIVE_SIGN_IN_SUBCOPY}</p>
           </div>
         </div>
@@ -81,7 +94,7 @@ export function NativeSignIn(props: {
             )}
           </div>
         )}
-        <form onSubmit={submit} className="flex flex-col gap-3" noValidate>
+        <form onSubmit={submit} className="flex flex-col gap-2.5" noValidate>
           <input
             type="email"
             name="email"
@@ -95,32 +108,36 @@ export function NativeSignIn(props: {
             placeholder="Email address"
             aria-label="Email address"
             disabled={busy}
-            className="h-12 w-full rounded-md border border-input bg-background px-3 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            className="h-11 w-full rounded-xl border border-input bg-background px-3.5 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           />
-          <Button type="submit" size="lg" className={WRAPPING_BUTTON} disabled={busy || loginHint === null}>Continue</Button>
+          <Button type="submit" size="lg" className={`${WRAPPING_BUTTON} min-h-11 rounded-xl`} disabled={busy || loginHint === null}>Continue</Button>
         </form>
         <div role="separator" className="flex items-center gap-3 text-meta text-muted-foreground">
           <span className="h-px flex-1 bg-border" />or<span className="h-px flex-1 bg-border" />
         </div>
-        <div className="flex flex-col gap-3">
-          <Button type="button" variant="outline" size="lg" className={WRAPPING_BUTTON} disabled={busy}
+        <div className="flex flex-col gap-2.5">
+          <Button type="button" variant="outline" size="lg" className={`${WRAPPING_BUTTON} min-h-11 rounded-xl bg-background`} disabled={busy}
             onClick={() => props.onSignIn({ loginMethod: "google" })}>
             <GoogleMark /><span className="min-w-0">Continue with Google</span>
           </Button>
           {props.socialProviders?.includes("apple") && (
-            <Button type="button" variant="outline" size="lg" className={WRAPPING_BUTTON} disabled={busy}
+            <Button type="button" variant="outline" size="lg" className={`${WRAPPING_BUTTON} min-h-11 rounded-xl bg-background`} disabled={busy}
               onClick={() => props.onSignIn({ loginMethod: "apple" })}>
               <AppleMark /><span className="min-w-0">Continue with Apple</span>
             </Button>
           )}
-          <Button type="button" variant="outline" size="lg" className={WRAPPING_BUTTON} disabled={busy}
+          <Button type="button" variant="outline" size="lg" className={`${WRAPPING_BUTTON} min-h-11 rounded-xl bg-background`} disabled={busy}
             onClick={() => props.onSignIn({ loginMethod: "passkey" })}>
             <KeyRoundIcon aria-hidden /><span className="min-w-0">Use a passkey</span>
           </Button>
         </div>
+        {props.onClose && (
+          <Button type="button" variant="ghost" disabled={busy} onClick={props.onClose} className="w-full rounded-xl">
+            Not now
+          </Button>
+        )}
       </div>
-      <div className="mx-auto mt-8 flex w-full max-w-sm flex-col items-center gap-3 text-center">
-        {props.onClose && <Button type="button" variant="ghost" disabled={busy} onClick={props.onClose}>Not now</Button>}
+      <div className="mx-auto mt-5 flex w-full max-w-[380px] flex-col items-center gap-2 text-center">
         <p className="text-meta text-muted-foreground">{NATIVE_SIGN_IN_FINE_PRINT}</p>
         <BuildInfoLine className="[overflow-wrap:anywhere]" />
       </div>

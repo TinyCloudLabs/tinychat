@@ -1,6 +1,6 @@
-// A bot's avatar: a line icon for its job on a soft tint of its hue (the icon style Sam and Monica
-// picked on the mockups branch). While the bot works, a ring turns around it.
-import { SparklesIcon, type LucideIcon } from "lucide-react";
+// A bot's avatar: animated Winkfold character icon in its chosen colour. While working, a ring turns around it.
+import type { AvatarMotion } from "@winkfold/avatars/blocks";
+import { SparklesIcon, StarIcon, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { BOT_COLOURS, BotShape, type ColourId, type ShapeId } from "./botShapes";
@@ -11,9 +11,17 @@ export interface BotFace {
   /** oklch hue in degrees. */
   hue: number;
   icon: LucideIcon;
+  shape?: ShapeId;
+  colour?: ColourId;
 }
 
-export const MAIN_BOT: BotFace = { name: BOTS_STRINGS.mainName, hue: 250, icon: SparklesIcon };
+export const MAIN_BOT: BotFace = {
+  name: BOTS_STRINGS.mainName,
+  hue: BOT_COLOURS.blue,
+  icon: SparklesIcon,
+  shape: "pebble",
+  colour: "blue",
+};
 
 export interface ShapedBotFace {
   name: string;
@@ -27,38 +35,59 @@ interface BotAvatarProps {
   size?: number;
   /** Hidden from screen readers where the bot's name is already said beside it. */
   decorative?: boolean;
+  /** Renders the crisp primary-bot star badge in the top-right corner (Juice Hub / sidebar). */
+  primary?: boolean;
+  /** Winkfold animation mode (defaults to "hover" for calm chrome, "auto" in hero/preview spots). */
+  motion?: AvatarMotion;
+  /** Cursor eye-tracking on Winkfold blocks avatars. */
+  interactive?: boolean;
   className?: string;
 }
 
-export function BotAvatar({ bot, working = false, size = 40, decorative = false, className }: BotAvatarProps) {
-  const face = !("icon" in bot) && bot.key === "main" && bot.name === MAIN_BOT.name && bot.shape === "pebble" && bot.colour === "blue"
-    ? MAIN_BOT : bot;
-  const hue = "icon" in face ? face.hue : BOT_COLOURS[face.colour];
+export function resolveBotShapeColour(bot: BotAvatarProps["bot"]): { shape: ShapeId; colour: ColourId } {
+  if ("shape" in bot && bot.shape && bot.colour) {
+    return { shape: bot.shape, colour: bot.colour };
+  }
+  return { shape: "pebble", colour: "blue" };
+}
+
+export function BotAvatar({
+  bot,
+  working = false,
+  size = 40,
+  decorative = false,
+  primary = false,
+  motion = "hover",
+  interactive = false,
+  className,
+}: BotAvatarProps) {
+  const { shape, colour } = resolveBotShapeColour(bot);
+  const badgeSize = Math.max(12, Math.round(size * 0.25));
+  const starSize = Math.max(7, Math.round(badgeSize * 0.56));
   return (
     <span
-      className={cn("relative inline-flex shrink-0", className)}
+      className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
       style={{ width: size, height: size }}
       {...(decorative
         ? { "aria-hidden": true }
         : { role: "img", "aria-label": working ? BOTS_STRINGS.working(bot.name) : bot.name })}
     >
-      <span
-        aria-hidden
-        className="flex size-full items-center justify-center rounded-[30%] text-foreground/80 [background:var(--tint-light)] dark:[background:var(--tint-dark)]"
-        style={{
-          ["--tint-light" as string]: `oklch(0.94 0.035 ${hue})`,
-          ["--tint-dark" as string]: `oklch(0.32 0.04 ${hue})`,
-        }}
-      >
-        {"icon" in face
-          ? <face.icon style={{ width: size * 0.48, height: size * 0.48 }} strokeWidth={1.75} />
-          : <BotShape shape={face.shape} size={size * 0.75} />}
-      </span>
+      <BotShape shape={shape} colour={colour} size={size} motion={motion} interactive={interactive} />
+      {primary ? (
+        <span
+          aria-hidden
+          data-bot-primary-badge=""
+          className="pointer-events-none absolute -right-0.5 -top-0.5 flex items-center justify-center rounded-full border border-border bg-card text-[#3298ff] shadow-xs"
+          style={{ width: badgeSize, height: badgeSize }}
+        >
+          <StarIcon className="fill-current" style={{ width: starSize, height: starSize }} strokeWidth={1.5} />
+        </span>
+      ) : null}
       {working ? (
         <span
           aria-hidden
           data-bot-working=""
-          className="pointer-events-none absolute -inset-[3px] rounded-[30%] border-[1.5px] border-foreground/10 border-t-foreground/60 motion-safe:animate-[spin_1.6s_linear_infinite]"
+          className="pointer-events-none absolute -inset-[3px] rounded-[28%] border-[1.5px] border-foreground/10 border-t-foreground/60 motion-safe:animate-[spin_1.6s_linear_infinite]"
         />
       ) : null}
     </span>

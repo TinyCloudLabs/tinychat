@@ -14,7 +14,8 @@ import type { ColourId, ShapeId } from "./botShapes";
 import { BotView, type MainBotControls, type ViewBot } from "./BotView";
 import type { BotManagement } from "./BotManage";
 import { runtimeFromConfig } from "./botRuntime";
-import { MAIN_BOT_OLD_NAME, type BotRuntime } from "./botsStrings";
+import { BOT_VIEW_STRINGS, MAIN_BOT_OLD_NAME, type BotRuntime } from "./botsStrings";
+import { takeSignedOutTrustBotDraft } from "./signedOutDraft";
 import type { ModelRuntimeApi } from "./ModelRuntimeSettings";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import type { HistoryNotice } from "./historyNotice";
@@ -91,6 +92,10 @@ export interface BotsChatProps<Bot extends ControllerBot> {
   onChats?: (chats: BotChats | null) => void;
   /** Above the conversation: the other bots, on a phone. */
   strip?: ReactNode;
+  /** On a phone with multiple bots: switches to the Bot Hub view. */
+  onOpenHub?: () => void;
+  /** Incremented by parent to open the Inspector panel (e.g. from Hub's Connect apps button). */
+  openPanelSignal?: number;
   /** Signed-in account DID (for publishing Main's live controls to Feed's AskBox). */
   account?: string;
   /** Owner's TinyCloud session (enables Main's read grants, chat read access, and Courier setup). */
@@ -136,7 +141,7 @@ function MainBridgeSync({ account, chats, asks, onTurnFinished }: { account: str
 }
 
 export function BotsChat<Bot extends ControllerBot>({
-  controller, selected, faceOf, history, active, onReconnect, chatApi = defaultChatApi, onChats, strip, account, tcw, mainApi,
+  controller, selected, faceOf, history, active, onReconnect, chatApi = defaultChatApi, onChats, strip, onOpenHub, openPanelSignal, account, tcw, mainApi,
   mainRuntime, runtimeApi,
 }: BotsChatProps<Bot>) {
   // Main's header and panel follow the provider the settings last loaded or applied, so they change with a switch.
@@ -189,9 +194,12 @@ export function BotsChat<Bot extends ControllerBot>({
   useEffect(() => { onChats?.(chats); }, [chats, onChats]);
   useEffect(() => () => onChats?.(null), [onChats]);
 
-  // Flush any message or unsent draft from Feed's AskBox while BotsSurface was loading.
+  // Flush any draft from the signed-out TrustBot hero or message/draft from Feed's AskBox while BotsSurface loaded.
   useEffect(() => {
-    if (!chats || !account) return;
+    if (!chats) return;
+    const signedOutDraft = takeSignedOutTrustBotDraft();
+    if (signedOutDraft !== null && !chats.draft("main")) chats.setDraft("main", signedOutDraft);
+    if (!account) return;
     const queuedDraft = takePendingMainDraft(account);
     if (queuedDraft !== null && !chats.draft("main")) chats.setDraft("main", queuedDraft);
     const queued = takePendingMainSend(account);
@@ -336,7 +344,31 @@ export function BotsChat<Bot extends ControllerBot>({
     [requestEarlier, shown.key, reloadShown],
   );
 
-  if (!chats || waiting) return <div className="h-full bg-background" data-bot-view-loading="" />;
+  if (!chats || waiting) {
+    return (
+      <div className="flex h-full flex-col bg-background" data-bot-view-loading="">
+        <header className="grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-border/60 px-4">
+          <div />
+          <div className="inline-flex items-center gap-2 rounded-full border border-border/70 bg-chrome px-3 py-1 text-meta font-medium text-muted-foreground">
+            <span aria-hidden className="size-2 rounded-full bg-amber-500 motion-safe:animate-pulse" />
+            <span>Waking up</span>
+          </div>
+          <div />
+        </header>
+        <div className="flex flex-1 flex-col items-center justify-end gap-3 px-4 pb-6">
+          <div className="-rotate-6">
+            <BotAvatar bot={faceOf(shown)} size={64} motion="auto" decorative />
+          </div>
+          <p className="text-callout text-muted-foreground">Putting it together…</p>
+        </div>
+        <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)]">
+          <div className="mx-auto flex h-12 w-full max-w-2xl items-center rounded-3xl border border-border bg-card/60 px-5 text-body text-muted-foreground/70">
+            {BOT_VIEW_STRINGS.messageBot(shown.name)}
+          </div>
+        </div>
+      </div>
+    );
+  }
   const view: ViewBot = {
     key: shown.key,
     name: shown.name,
@@ -366,6 +398,8 @@ export function BotsChat<Bot extends ControllerBot>({
         acknowledgeNotice={acknowledgeNotice}
         onReconnect={onReconnect}
         strip={strip}
+        onOpenHub={onOpenHub}
+        openPanelSignal={openPanelSignal}
         manage={manage}
         earlierHistory={earlierHistory}
         main={mainControls}
