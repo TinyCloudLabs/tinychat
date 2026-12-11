@@ -12,7 +12,7 @@ import { answerSummary } from "./AnswerOptions";
 import { answerHandling } from "./AnswerSteps";
 import { plainConversation } from "./CardConversation";
 import type { HomeFeedEntry } from "./feedStoreTypes";
-import { ShortTime } from "./ShortTime";
+import { ProgressiveTime } from "./ShortTime";
 import type { TypedCardContext } from "./sitrepProjection";
 
 export interface AgentLine {
@@ -110,7 +110,7 @@ export function AgentList({ agents, now, onOpen, onBack }: { agents: AgentThread
       return <li key={agent.key}><button type="button" onClick={() => onOpen(agent.key)} className="flex min-h-11 w-full items-start gap-3 rounded-2xl border border-border bg-card px-3.5 py-3 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <AgentMark agentKey={agent.key} name={agent.name} />
         <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 break-words font-semibold">{agent.name}{agent.via && <span className="font-normal text-muted-foreground"> · via {agent.via}</span>}</span>{last && <time dateTime={last.at} className="shrink-0 text-xs text-muted-foreground">{ago(last.at, now)}</time>}</span>
+          <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 break-words font-semibold">{agent.name}{agent.via && <span className="font-normal text-muted-foreground"> · via {agent.via}</span>}</span>{last && <ProgressiveTime at={last.at} now={now} focusable={false} className="shrink-0 text-xs text-muted-foreground" />}</span>
           {agent.profile?.platform && <span className="mt-1 flex text-xs text-muted-foreground"><PlatformName platform={agent.profile.platform} /></span>}
           {(agent.needsYou > 0 || agent.unread > 0) && <span className="mt-1 block text-xs font-medium">{[agent.needsYou > 0 && `Needs you: ${agent.needsYou} ${agent.needsYou > 1 ? "cards" : "card"}`, agent.unread > 0 && `${agent.unread} new ${agent.unread > 1 ? "replies" : "reply"}`].filter(Boolean).join(" · ")}</span>}
           {last && <span className="mt-1 line-clamp-2 block break-words text-muted-foreground">{lineText(last)}</span>}
@@ -120,7 +120,7 @@ export function AgentList({ agents, now, onOpen, onBack }: { agents: AgentThread
   </section>;
 }
 
-export function AgentConversation({ agent, onBack, onOpenCard }: { agent: AgentThread; onBack: () => void; onOpenCard: (entry: HomeFeedEntry) => void }) {
+export function AgentConversation({ agent, now, onBack, onOpenCard }: { agent: AgentThread; now?: number; onBack: () => void; onOpenCard: (entry: HomeFeedEntry) => void }) {
   return <section aria-label={`Conversation with ${agent.name}`} className="space-y-4">
     <button type="button" onClick={onBack} className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl border border-border px-3 text-[13px] font-medium fine:min-h-10"><ChevronLeftIcon aria-hidden className="size-4" />Agents</button>
     <div className="space-y-3 rounded-2xl border border-foreground/20 bg-card p-4 shadow-float">
@@ -134,8 +134,8 @@ export function AgentConversation({ agent, onBack, onOpenCard }: { agent: AgentT
     <ol aria-label="Everything in time order" className="space-y-2 text-sm">
       {agent.lines.map((line, index) => <li key={`${line.at}:${index}`} className={line.side === "you" ? "ml-8 rounded-xl bg-muted/50 p-3" : line.side === "agent" ? "mr-8 rounded-xl border border-border bg-card p-3" : ""}>
         {line.side === "card"
-          ? <button type="button" onClick={() => onOpenCard(line.entry)} className="block min-h-11 w-full rounded-xl border border-dashed border-border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><span className="block text-xs text-muted-foreground">Card · <ShortTime at={line.at} /></span><span className="break-words font-medium">{line.text}</span></button>
-          : <><p className="whitespace-pre-wrap break-words">{line.text}</p><p className="mt-1 text-xs text-muted-foreground"><ShortTime at={line.at} />{line.note && ` · ${line.note}`}</p></>}
+          ? <button type="button" onClick={() => onOpenCard(line.entry)} className="block min-h-11 w-full rounded-xl border border-dashed border-border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><span className="block break-words font-medium">{line.text}</span><span className="mt-1 block text-xs text-muted-foreground">Card · <ProgressiveTime at={line.at} now={now} focusable={false} /></span></button>
+          : <><p className="whitespace-pre-wrap break-words">{line.text}</p><p className="mt-1 text-xs text-muted-foreground"><ProgressiveTime at={line.at} now={now} />{line.note && ` · ${line.note}`}</p></>}
       </li>)}
     </ol>
     <p className="text-sm text-muted-foreground">To reply to {agent.name}, open one of its cards.</p>
