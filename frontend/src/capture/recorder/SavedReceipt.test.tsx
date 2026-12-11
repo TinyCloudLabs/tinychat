@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createFakeOnDeviceStt } from "@/lib/voiceNotes/fakeOnDeviceStt";
 import { __setOnDeviceSttForTests } from "@/lib/voiceNotes/onDeviceStt";
 import { __setVoiceNotesForTests, type LocalTranscript, type NoteSttState, type VoiceNoteRecording, type VoiceNotesPlugin } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { resetWebCaptureState } from "@/test/webCaptureState";
 import { useOnDeviceReceipt } from "./SavedReceipt";
 
 const saved = { window: (globalThis as { window?: unknown }).window, act: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT };
@@ -23,6 +24,7 @@ beforeAll(() => {
 afterAll(() => {
   (globalThis as { window?: unknown }).window = saved.window;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = saved.act;
+  resetWebCaptureState();
 });
 
 /** A minimal native-plugin stand-in whose `listPending()`/`getTranscript()` reflect a durable

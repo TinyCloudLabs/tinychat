@@ -4,7 +4,7 @@
 //   3. transcription is offered only when available to this build AND account (consent is asked when
 //      Private is chosen); a failed or still-checking engine offers nothing;
 //   4. a voice note shows its progress, "No speech", or its failure (with Retry when it can help).
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { localTranscriptTurns, MIC_CHANNEL, type LocalWord } from "@/lib/localTranscriptTurns";
@@ -27,6 +27,10 @@ import { NoteDetailView, transcriptBlocks, transcriptStepLine, type NoteDetailVi
 import { TRANSCRIPT_FALLBACK_NOTE } from "./transcriptProvenanceCopy";
 import { PlatformContext } from "@/lib/platform";
 import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
+import { resetWebCaptureState } from "@/test/webCaptureState";
+
+// These render the browser's copy: leave no phone engine installed by an earlier file in this process.
+beforeEach(resetWebCaptureState);
 
 const noop = () => {};
 const VOICE: LibraryItem = { id: "row-1", source: "exo-voice-note", sourceId: "rec-1", title: "Voice note · Oct 6, 9:28 AM", startedAt: "2026-10-06T09:28:00.000Z", durationSecs: 42 };
