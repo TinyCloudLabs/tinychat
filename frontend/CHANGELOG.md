@@ -16,6 +16,12 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0-beta.0
+
+### Minor Changes
+
+- b37cbfa: Update the TrustBot mobile and desktop UI with volumetric Cloud Companion characters, custom color and accessory pickers, enlarged bot avatars, a signed-out and waking hero experience that preserves drafts, a mobile Bot Hub with search and richer sidebar bot cards, unified Connect apps inspector controls, segmented runtime selection, and compact A/B/C decision cards.
+
 ## 0.29.1
 
 No changes in this release.
