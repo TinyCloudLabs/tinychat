@@ -5,11 +5,10 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 
 import { installDom } from "@/test/dom";
 import { BotAvatar, MAIN_BOT } from "./BotAvatar";
-import { BotShape, BOT_COLOURS } from "./botShapes";
+import { BotShape, BOT_COLOURS, BOT_COLOUR_HEX, BOT_SHAPE_WINKFOLD } from "./botShapes";
 import { BotWorkingMark, BotWorkingStatus } from "./BotWorking";
 
 let restore: (() => void) | undefined;
@@ -134,21 +133,23 @@ test("the mark shows the shape and colour the owner picked, drawn as the shared 
   const host = await render(<BotWorkingMark bot={PICKED} size={28} />);
   const mark = host.querySelector<HTMLElement>("[data-bot-working]")!;
   expect(mark.style.getPropertyValue("--tc-working-hue")).toBe(String(BOT_COLOURS.purple));
-  expect(mark.innerHTML).toContain(renderToStaticMarkup(<BotShape shape="comet" size={21} />));
-  expect(mark.innerHTML).not.toContain(renderToStaticMarkup(<BotShape shape="pebble" size={21} />));
+  expect(mark.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.comet}"]`)).not.toBeNull();
+  expect(mark.innerHTML).toContain(BOT_COLOUR_HEX.purple);
+  expect(mark.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.pebble}"]`)).toBeNull();
 });
 
-test("another shape and colour draw as theirs, and the main bot before a pick keeps its first icon", async () => {
+test("another shape and colour draw as theirs, and the main bot before a pick keeps its default Winkfold icon", async () => {
   const research = await render(<BotWorkingMark bot={{ name: "Research", shape: "sprout", colour: "green" }} size={28} />);
   expect(research.querySelector<HTMLElement>("[data-bot-working]")!.style.getPropertyValue("--tc-working-hue")).toBe(String(BOT_COLOURS.green));
-  expect(research.innerHTML).toContain(renderToStaticMarkup(<BotShape shape="sprout" size={21} />));
+  expect(research.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.sprout}"]`)).not.toBeNull();
+  expect(research.innerHTML).toContain(BOT_COLOUR_HEX.green);
   act(() => mounted!.unmount());
   restore!();
 
   const first = await render(<BotWorkingMark bot={{ key: "main", name: MAIN_BOT.name, shape: "pebble", colour: "blue" }} size={28} />);
   expect(first.querySelector<HTMLElement>("[data-bot-working]")!.style.getPropertyValue("--tc-working-hue")).toBe(String(MAIN_BOT.hue));
-  expect(first.innerHTML).toContain("lucide-sparkles");
-  expect(first.innerHTML).not.toContain(renderToStaticMarkup(<BotShape shape="pebble" size={21} />));
+  expect(first.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.pebble}"]`)).not.toBeNull();
+  expect(first.innerHTML).toContain(BOT_COLOUR_HEX.blue);
 });
 
 test("the shared avatar and shapes hold nothing of the indicator", async () => {

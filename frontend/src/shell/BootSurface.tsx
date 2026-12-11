@@ -1,3 +1,5 @@
+import { lazy, Suspense } from "react";
+
 import { BuildInfoLine } from "@/components/BuildInfoLine";
 import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -6,6 +8,8 @@ import { errorLinkFor } from "../lib/authErrors";
 import { LANDING_LINK_LABEL } from "../lib/homeStrings";
 import { APP_NAME, PRODUCT_PAGE_URL } from "../lib/homeSite";
 import { ACCOUNT_SETUP_DECLINED_MESSAGE, ACCOUNT_SETUP_DECLINED_RETRY_LABEL } from "../lib/accountSetup";
+
+const SignedOutTrustBotHero = lazy(() => import("../bots/SignedOutTrustBotHero"));
 
 /** The line under the title for each state; the native sign-in screen shows the same busy and error copy. */
 export function bootMessage(state: AppState, error: string | null): string {
@@ -37,7 +41,7 @@ export function BootSurface(props: {
   const errorLink = props.state === "unauthenticated" || props.state === "recoverableError" ? errorLinkFor(props.error) : null;
   const busy = props.state === "booting" || props.state === "connecting" || props.state === "signing";
 
-  return (
+  const core = (
     // Content centred while it fits; scrolls (from the top) when it does not,
     // as with the offline recorder on a phone on its side. The empty first row
     // and the build line's row share the free space evenly, so the content
@@ -85,4 +89,22 @@ export function BootSurface(props: {
       </div>
     </div>
   );
+
+  if (props.state === "unauthenticated" || props.state === "connecting" || props.state === "signing") {
+    return (
+      <Suspense fallback={core}>
+        <SignedOutTrustBotHero
+          state={props.state}
+          error={props.error}
+          message={message}
+          errorLink={errorLink}
+          onAction={props.onAction}
+          voiceNotes={props.voiceNotes}
+          home={props.home}
+        />
+      </Suspense>
+    );
+  }
+
+  return core;
 }

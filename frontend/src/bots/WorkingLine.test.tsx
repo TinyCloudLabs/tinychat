@@ -61,8 +61,9 @@ async function send(host: HTMLElement, value: string) {
 
 const row = (host: ParentNode) => host.querySelector("[data-bot-working-row]");
 const line = (host: ParentNode) => row(host)?.querySelector('[role="status"]')?.textContent;
-/** The comet's outline as the shared shape draws it, whatever the size. */
-const COMET = /<path d="[^"]+"/.exec(renderToStaticMarkup(<BotShape shape="comet" size={21} />))![0];
+/** The comet and default TrustBot Winkfold icons as the shared shape draws them, whatever the size. */
+const COMET = /data-wf-id="[^"]+"/.exec(renderToStaticMarkup(<BotShape shape="comet" size={21} />))![0];
+const DEFAULT_ICON = /data-wf-id="[^"]+"/.exec(renderToStaticMarkup(<BotShape shape="pebble" size={21} />))![0];
 
 test("on a bot's page the line stays under the reply text for the whole turn and follows the steps", async () => {
   let emit!: (event: MainEvent) => void;
@@ -166,12 +167,12 @@ test("the main bot's chat keeps the line under streamed text, and shows the firs
   const host = await render(chat(streaming));
   expect(host.textContent).toContain("Checking the report.");
   expect(line(host)).toBe("Writing the reply…");
-  expect(host.innerHTML).toContain("lucide-sparkles");
+  expect(host.innerHTML).toContain(DEFAULT_ICON);
   expect(host.innerHTML).not.toContain(COMET);
   await act(async () => mounted!.render(chat(streaming, { face: { key: "main", name: "TrustBot", shape: "comet", colour: "purple" } })));
   expect(row(host)!.innerHTML).toContain(COMET);
   expect(host.querySelector("h2")!.innerHTML).toContain(COMET);
-  expect(host.innerHTML).not.toContain("lucide-sparkles");
+  expect(host.innerHTML).not.toContain(DEFAULT_ICON);
 });
 
 test("Home's chat with the main bot reads the picked icon from the roster", async () => {
@@ -201,5 +202,5 @@ test("with no roster to read, Home's chat with the main bot shows the first icon
   await send(host, "When is high tide?");
   const dialog = host.querySelector('[role="dialog"]')!;
   expect(line(dialog)).toBe("Working on it…");
-  expect(row(dialog)!.innerHTML).toContain("lucide-sparkles");
+  expect(row(dialog)!.innerHTML).toContain(DEFAULT_ICON);
 });
