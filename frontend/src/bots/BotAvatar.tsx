@@ -1,10 +1,13 @@
-// A bot's avatar: animated Winkfold character icon in its chosen colour. While working, a ring turns around it.
-import type { AvatarMotion } from "@winkfold/avatars/blocks";
+// A bot's avatar: volumetric Cloud Companion character in its chosen tint and accessory.
 import { SparklesIcon, StarIcon, type LucideIcon } from "lucide-react";
 
+import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import { cn } from "@/lib/utils";
-import { BOT_COLOURS, BotShape, type ColourId, type ShapeId } from "./botShapes";
+import { colourToCloudTint, shapeToCloudAccessory } from "./botCloudAppearance";
+import { BOT_COLOURS, type ColourId, type ShapeId } from "./botShapes";
 import { BOTS_STRINGS } from "./botsStrings";
+
+export type AvatarMotion = "auto" | "hover" | "off";
 
 export interface BotFace {
   name: string;
@@ -17,7 +20,7 @@ export interface BotFace {
 
 export const MAIN_BOT: BotFace = {
   name: BOTS_STRINGS.mainName,
-  hue: BOT_COLOURS.blue,
+  hue: 250,
   icon: SparklesIcon,
   shape: "pebble",
   colour: "blue",
@@ -35,20 +38,20 @@ interface BotAvatarProps {
   size?: number;
   /** Hidden from screen readers where the bot's name is already said beside it. */
   decorative?: boolean;
-  /** Renders the crisp primary-bot star badge in the top-right corner (Juice Hub / sidebar). */
+  /** Renders the crisp primary-bot star badge in the top-right corner (Hub / sidebar). */
   primary?: boolean;
-  /** Winkfold animation mode (defaults to "hover" for calm chrome, "auto" in hero/preview spots). */
+  /** Animation mode ("off" pauses idle/ambient motion). */
   motion?: AvatarMotion;
-  /** Cursor eye-tracking on Winkfold blocks avatars. */
+  /** Cursor eye-tracking & click reactions on interactive surfaces. */
   interactive?: boolean;
   className?: string;
 }
 
 export function resolveBotShapeColour(bot: BotAvatarProps["bot"]): { shape: ShapeId; colour: ColourId } {
-  if ("shape" in bot && bot.shape && bot.colour) {
-    return { shape: bot.shape, colour: bot.colour };
+  if ("icon" in bot) {
+    return { shape: bot.shape ?? "pebble", colour: bot.colour ?? "blue" };
   }
-  return { shape: "pebble", colour: "blue" };
+  return { shape: bot.shape, colour: bot.colour };
 }
 
 export function BotAvatar({
@@ -61,18 +64,31 @@ export function BotAvatar({
   interactive = false,
   className,
 }: BotAvatarProps) {
-  const { shape, colour } = resolveBotShapeColour(bot);
+  const face = !("icon" in bot) && bot.key === "main" && bot.name === MAIN_BOT.name && bot.shape === "pebble" && bot.colour === "blue"
+    ? MAIN_BOT : bot;
+  const { shape, colour } = resolveBotShapeColour(face);
+  const tint = colourToCloudTint(colour);
+  const accessory = shapeToCloudAccessory(shape);
+  const hue = "icon" in face ? face.hue : BOT_COLOURS[colour];
   const badgeSize = Math.max(12, Math.round(size * 0.25));
   const starSize = Math.max(7, Math.round(badgeSize * 0.56));
+
   return (
     <span
       className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
-      style={{ width: size, height: size }}
+      style={{ width: size, height: size, ["--tc-avatar-hue" as string]: hue }}
       {...(decorative
         ? { "aria-hidden": true }
         : { role: "img", "aria-label": working ? BOTS_STRINGS.working(bot.name) : bot.name })}
     >
-      <BotShape shape={shape} colour={colour} size={size} motion={motion} interactive={interactive} />
+      <PrivateCloudCharacter
+        mood={working ? "working" : "greeting"}
+        tint={tint}
+        accessory={accessory}
+        pixelSize={size}
+        interactive={interactive}
+        staticMotion={motion === "off"}
+      />
       {primary ? (
         <span
           aria-hidden
@@ -83,13 +99,7 @@ export function BotAvatar({
           <StarIcon className="fill-current" style={{ width: starSize, height: starSize }} strokeWidth={1.5} />
         </span>
       ) : null}
-      {working ? (
-        <span
-          aria-hidden
-          data-bot-working=""
-          className="pointer-events-none absolute -inset-[3px] rounded-[28%] border-[1.5px] border-foreground/10 border-t-foreground/60 motion-safe:animate-[spin_1.6s_linear_infinite]"
-        />
-      ) : null}
+      {working ? <span aria-hidden data-bot-working="" className="sr-only" /> : null}
     </span>
   );
 }

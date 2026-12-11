@@ -101,7 +101,7 @@ export function SidebarBotRows() {
                   : "border-transparent font-medium text-muted-foreground hover:bg-surface-2 hover:text-foreground",
               )}
             >
-              <BotFace nav={nav} bot={bot} size={26} primary={bot.key === "main"} />
+              <BotFace nav={nav} bot={bot} size={36} primary={bot.key === "main"} />
               {nav.chats ? <LiveSidebarContent chats={nav.chats} bot={bot} /> : <span className="min-w-0 flex-1 truncate">{bot.name}</span>}
             </Link>
           </li>
@@ -115,7 +115,7 @@ export function SidebarBotRows() {
           onClick={newBot.open}
           className="tap-transparent flex min-h-10 w-full items-center gap-2.5 rounded-xl px-2.5 text-callout font-medium text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 fine:min-h-9"
         >
-          <span aria-hidden className="flex size-[26px] shrink-0 items-center justify-center rounded-full border border-dashed border-border">
+          <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full border border-dashed border-border">
             <PlusIcon className="size-3.5" />
           </span>
           <span className="min-w-0 flex-1 truncate text-left">{text.newBot}</span>
@@ -147,7 +147,7 @@ export function RailBotAvatars() {
                 active ? "bg-selected" : "hover:bg-surface-2")}
             >
               <span className="sr-only"><UnseenLabel nav={nav} bot={bot} /></span>
-              <BotFace nav={nav} bot={bot} size={30} primary={bot.key === "main"} />
+              <BotFace nav={nav} bot={bot} size={36} primary={bot.key === "main"} />
             </Link>
           </li>
         );
@@ -162,7 +162,7 @@ export function RailBotAvatars() {
           onClick={newBot.open}
           className="tap-transparent flex size-11 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-surface-2 hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
         >
-          <span aria-hidden className="flex size-[30px] items-center justify-center rounded-full border border-dashed border-border">
+          <span aria-hidden className="flex size-9 items-center justify-center rounded-full border border-dashed border-border">
             <PlusIcon className="size-4" />
           </span>
         </button>
@@ -231,7 +231,7 @@ function HubSiblingCard({ bot, chats, onSelect }: { bot: NavBot; chats: BotChats
       className="tap-transparent flex w-full items-center gap-3 rounded-2xl border border-border/70 bg-chrome px-3.5 py-3 text-left transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span className="relative inline-flex shrink-0">
-        <BotAvatar bot={bot.face} size={36} decorative />
+        <BotAvatar bot={bot.face} size={40} decorative />
         {unseen ? <span aria-hidden className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-primary ring-2 ring-chrome" /> : null}
       </span>
       <span className="min-w-0 flex-1">
@@ -288,7 +288,7 @@ export function PhoneBotHub({ onSelect, onOpenApps }: { onSelect: (key: string) 
               data-hub-bot={mainBot.key}
               className="tap-transparent flex flex-col items-center rounded-3xl px-6 py-3 transition-colors hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <BotAvatar bot={mainBot.face} size={92} motion="auto" interactive primary decorative />
+              <BotAvatar bot={mainBot.face} size={108} motion="auto" interactive primary decorative />
               <span className="mt-3 text-body font-medium tracking-tight text-foreground">{mainBot.name}</span>
             </button>
           </div>

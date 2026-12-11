@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { installDom } from "@/test/dom";
 import { BotAvatar, MAIN_BOT } from "./BotAvatar";
-import { BOT_COLOUR_HEX, BOT_COLOUR_IDS, BOT_SHAPES, BOT_SHAPE_WINKFOLD, BotShape } from "./botShapes";
+import { colourToCloudTint, shapeToCloudAccessory } from "./botCloudAppearance";
+import { BOT_COLOUR_IDS, BOT_SHAPES } from "./botShapes";
 
 let restore: (() => void) | undefined;
 let root: Root | undefined;
@@ -26,22 +27,22 @@ async function render(node: React.ReactNode) {
   return host;
 }
 
-test("MAIN_BOT renders Winkfold bright-eyed character in TrustBot blue", async () => {
+test("MAIN_BOT renders volumetric Cloud Companion in cobalt with primary badge", async () => {
   const host = await render(<BotAvatar bot={MAIN_BOT} size={48} primary />);
-  const svg = host.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.pebble}"]`);
-  expect(svg).not.toBeNull();
-  expect(host.innerHTML).toContain(BOT_COLOUR_HEX.blue);
+  const cloud = host.querySelector<HTMLElement>("[data-private-cloud-character]")!;
+  expect(cloud).not.toBeNull();
+  expect(cloud.getAttribute("data-cloud-tint")).toBe("cobalt");
+  expect(cloud.getAttribute("data-cloud-accessory")).toBe("none");
   expect(host.querySelector("[data-bot-primary-badge]")).not.toBeNull();
 });
 
-test("all 13 BOT_SHAPES map to unique Winkfold block characters and recolor cleanly", async () => {
-  const uniqueIds = new Set(Object.values(BOT_SHAPE_WINKFOLD));
-  expect(uniqueIds.size).toBe(BOT_SHAPES.length);
-
+test("all 13 BOT_SHAPES and 11 BOT_COLOUR_IDS render Cloud Companions cleanly", async () => {
   for (const shape of BOT_SHAPES) {
-    const host = await render(<BotShape shape={shape} colour="purple" size={32} />);
-    expect(host.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD[shape]}"]`)).not.toBeNull();
-    expect(host.innerHTML).toContain(BOT_COLOUR_HEX.purple);
+    const host = await render(<BotAvatar bot={{ name: shape, shape, colour: "green" }} size={32} />);
+    const cloud = host.querySelector<HTMLElement>("[data-private-cloud-character]")!;
+    expect(cloud).not.toBeNull();
+    expect(cloud.getAttribute("data-cloud-accessory")).toBe(shapeToCloudAccessory(shape));
+    expect(cloud.getAttribute("data-cloud-tint")).toBe("emerald");
     await act(async () => root!.unmount());
     root = undefined;
     restore!();
@@ -49,7 +50,7 @@ test("all 13 BOT_SHAPES map to unique Winkfold block characters and recolor clea
   }
 
   for (const colour of BOT_COLOUR_IDS) {
-    expect(BOT_COLOUR_HEX[colour]).toMatch(/^#[0-9A-F]{6}$/i);
+    expect(["cobalt", "sky", "emerald", "amber", "rose"]).toContain(colourToCloudTint(colour));
   }
 });
 

@@ -1,5 +1,5 @@
-// Signed-out and cold-start TrustBot hero (Juice View 1 & View 2), lazy-loaded from BootSurface so @winkfold/avatars
-// stays out of the entry chunk while preserving drafts typed before OpenKey sign-in.
+// Signed-out and cold-start TrustBot hero (View 1 & View 2), lazy-loaded from BootSurface so boot stays
+// lean while preserving drafts typed before OpenKey sign-in.
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowUpIcon } from "lucide-react";
 
@@ -77,7 +77,7 @@ export function SignedOutTrustBotHero({ state, error, message, errorLink, onActi
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-4 text-center">
         <div className="flex w-full max-w-md flex-col items-center gap-4">
           <div className={waking ? "-rotate-6 transition-transform duration-300" : "transition-transform duration-300"}>
-            <BotAvatar bot={MAIN_BOT} size={82} motion="auto" interactive={!waking} decorative />
+            <BotAvatar bot={MAIN_BOT} size={108} motion="auto" interactive={!waking} primary decorative />
           </div>
 
           {waking ? (

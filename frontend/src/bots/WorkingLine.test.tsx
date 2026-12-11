@@ -4,13 +4,11 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 
 import { installDom } from "@/test/dom";
 import type { BotChatApi } from "./botChatApi";
 import type { BotRoster } from "./botRosterApi";
 import type { AskRequest, BotsApi, MainEvent, SecretRequest } from "./botsApi";
-import { BotShape } from "./botShapes";
 import type { Asks } from "./useAsks";
 import type { MainChatState } from "./useMainChat";
 
@@ -61,9 +59,6 @@ async function send(host: HTMLElement, value: string) {
 
 const row = (host: ParentNode) => host.querySelector("[data-bot-working-row]");
 const line = (host: ParentNode) => row(host)?.querySelector('[role="status"]')?.textContent;
-/** The comet and default TrustBot Winkfold icons as the shared shape draws them, whatever the size. */
-const COMET = /data-wf-id="[^"]+"/.exec(renderToStaticMarkup(<BotShape shape="comet" size={21} />))![0];
-const DEFAULT_ICON = /data-wf-id="[^"]+"/.exec(renderToStaticMarkup(<BotShape shape="pebble" size={21} />))![0];
 
 test("on a bot's page the line stays under the reply text for the whole turn and follows the steps", async () => {
   let emit!: (event: MainEvent) => void;
@@ -89,8 +84,8 @@ test("on a bot's page the line stays under the reply text for the whole turn and
   expect(line(host)).toBe("Working on it…");
   expect(host.querySelector("h1 [data-bot-working]")).toBeNull();
   expect(row(host)!.querySelector("[data-bot-working]")).not.toBeNull();
-  expect(row(host)!.innerHTML).toContain(COMET);
-  expect(host.querySelector("h1")!.innerHTML).toContain(COMET);
+  expect(row(host)!.querySelector("[data-cloud-accessory='headphones'][data-cloud-tint='cobalt']")).not.toBeNull();
+  expect(host.querySelector("h1 [data-cloud-accessory='headphones'][data-cloud-tint='cobalt']")).not.toBeNull();
 
   // The bot's one short line arrives; the row stays under it.
   await act(async () => emit({ type: "delta", text: "Checking the tide tables." }));
@@ -167,12 +162,10 @@ test("the main bot's chat keeps the line under streamed text, and shows the firs
   const host = await render(chat(streaming));
   expect(host.textContent).toContain("Checking the report.");
   expect(line(host)).toBe("Writing the reply…");
-  expect(host.innerHTML).toContain(DEFAULT_ICON);
-  expect(host.innerHTML).not.toContain(COMET);
+  expect(host.querySelector("[data-private-cloud-character][data-cloud-accessory='none']")).not.toBeNull();
   await act(async () => mounted!.render(chat(streaming, { face: { key: "main", name: "TrustBot", shape: "comet", colour: "purple" } })));
-  expect(row(host)!.innerHTML).toContain(COMET);
-  expect(host.querySelector("h2")!.innerHTML).toContain(COMET);
-  expect(host.innerHTML).not.toContain(DEFAULT_ICON);
+  expect(row(host)!.querySelector("[data-cloud-accessory='headphones'][data-cloud-tint='cobalt']")).not.toBeNull();
+  expect(host.querySelector("h2 [data-cloud-accessory='headphones'][data-cloud-tint='cobalt']")).not.toBeNull();
 });
 
 test("Home's chat with the main bot reads the picked icon from the roster", async () => {
@@ -189,7 +182,7 @@ test("Home's chat with the main bot reads the picked icon from the roster", asyn
   await send(host, "When is high tide?");
   const dialog = host.querySelector('[role="dialog"]')!;
   expect(line(dialog)).toBe("Working on it…");
-  expect(row(dialog)!.innerHTML).toContain(COMET);
+  expect(dialog.querySelector("[data-bot-working-row] [data-cloud-accessory='headphones'][data-cloud-tint='cobalt']")).not.toBeNull();
 });
 
 test("with no roster to read, Home's chat with the main bot shows the first icon", async () => {
@@ -202,5 +195,5 @@ test("with no roster to read, Home's chat with the main bot shows the first icon
   await send(host, "When is high tide?");
   const dialog = host.querySelector('[role="dialog"]')!;
   expect(line(dialog)).toBe("Working on it…");
-  expect(row(dialog)!.innerHTML).toContain(DEFAULT_ICON);
+  expect(row(dialog)!.querySelector("[data-private-cloud-character]")).not.toBeNull();
 });

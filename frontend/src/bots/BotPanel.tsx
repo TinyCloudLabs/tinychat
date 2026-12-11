@@ -53,7 +53,7 @@ export function BotPanel({ bot, activity, awake, onClose, onEdit, onDelete, main
       ) : null}
       <div className="flex min-w-0 flex-col gap-5 px-4 pb-6 pt-4">
         <div className="flex items-center gap-3">
-          <BotAvatar bot={bot.face} size={50} motion="auto" interactive primary={bot.key === "main"} decorative />
+          <BotAvatar bot={bot.face} size={68} motion="auto" interactive primary={bot.key === "main"} decorative />
           <div className="min-w-0 flex-1">
             {onClose ? <h2 className="truncate text-body font-medium text-foreground">{bot.name}</h2> : null}
             <p className="mt-0.5 flex items-center gap-1.5 text-meta text-muted-foreground" data-bot-environment="">
