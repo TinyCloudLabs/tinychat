@@ -60,6 +60,11 @@ test("PhoneBotHub renders hero TrustBot, filters sibling bots by search, and tri
   await act(async () => host.querySelector<HTMLButtonElement>('[data-hub-bot="meet2222222222222222222222222222"]')!.click());
   expect(selected).toEqual(["meet2222222222222222222222222222"]);
 
-  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Connect apps"]')!.click());
+  const connectApps = host.querySelector<HTMLButtonElement>('button[aria-label="Connect apps"]')!;
+  const dock = connectApps.parentElement!;
+  expect(dock.className).toContain("[html[data-pill]_&]:pb-[var(--tc-bottom-chrome)]");
+  expect(dock.className).toContain("[html[data-pill]_&]:border-t-0");
+
+  await act(async () => connectApps.click());
   expect(appsOpened).toBe(1);
 });

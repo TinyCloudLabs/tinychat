@@ -303,7 +303,7 @@ export function PhoneBotHub({ onSelect, onOpenApps }: { onSelect: (key: string) 
         {newBot.reason ? <p id={reasonId} className="mt-3 px-1 text-center text-meta text-muted-foreground">{newBot.reason}</p> : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2 border-t border-border/50 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)]">
+      <div className="flex shrink-0 items-center gap-2 border-t border-border/50 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 [html[data-pill]_&]:border-t-0 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)] [html[data-keyboard=open]_&]:pb-2 [html[data-pill][data-keyboard=open]_&]:pb-2">
         <button
           type="button"
           onClick={onOpenApps}
