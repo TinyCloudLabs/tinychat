@@ -246,3 +246,32 @@ describe("switching back and offline fallback", () => {
     expect(checked(host, "choice")).toBe("local");
   });
 });
+
+describe("the local server's models", () => {
+  const options = (host: HTMLElement) => [...host.querySelectorAll("datalist option")].map((option) => option.getAttribute("value"));
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 350)); });
+
+  test("are suggested for the address typed, and a server that is off suggests none", async () => {
+    const asked: string[] = [];
+    const { api } = fake();
+    api.listLocalModels = async (baseUrl) => {
+      asked.push(baseUrl);
+      if (baseUrl.endsWith(":1234")) throw new Error("unreachable");
+      return ["qwen3:8b", "llama3.2:latest"];
+    };
+    const host = await render(api);
+    await settle();
+    expect(asked).toEqual([]);
+    await pick(host, "local");
+    await settle();
+    expect(asked).toEqual(["http://127.0.0.1:11434"]);
+    expect(options(host)).toEqual(["qwen3:8b", "llama3.2:latest"]);
+    expect(modelInput(host).getAttribute("list")).toBe(host.querySelector("datalist")!.id);
+    await choose(host.querySelector<HTMLSelectElement>("select")!, "lm-studio");
+    await settle();
+    expect(options(host)).toEqual([]);
+    await type(host.querySelector<HTMLInputElement>('input[type="url"]')!, "http://192.168.1.10:1234");
+    await settle();
+    expect(asked).toEqual(["http://127.0.0.1:11434", "http://127.0.0.1:1234"]);
+  });
+});

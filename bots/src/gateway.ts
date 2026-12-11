@@ -374,7 +374,7 @@ export class Gateway {
   readonly #fetch: UpstreamFetch;
   readonly #provider: InferenceProvider;
   readonly #verifiedFetch: GatewayDeps["verifiedFetch"];
-  /** A bot's model call to the pinned TEE origin with neither attestation nor an injected test fetch: refused. */
+  /** The provider is attested, but there is neither attestation nor an injected test fetch: a bot's model call is refused. */
   readonly #attestationRequired: boolean;
   readonly #now: () => number;
   readonly #store: BudgetStore | undefined;

@@ -126,7 +126,7 @@ function stubCatalogFetch(): () => void {
 
 /** Build mock req/res objects for direct handler invocation. */
 function makeReqRes(opts?: { body?: object; address?: string }) {
-  const body = opts?.body ?? { messages: [{ role: "user", content: "hi" }] };
+  const body = opts?.body ?? { messages: [{ role: "user", content: "hi" }], webSearch: true };
   const address = opts?.address ?? ADDR;
   let statusCode = 200;
   const jsonResponses: Array<{ status: number; body: unknown }> = [];
@@ -1561,7 +1561,7 @@ describe("createAgentChatHandler — A4 paywall + A5 recording", () => {
     } finally { restore(); }
   });
 
-  for (const [failure, code, completed] of [
+  for (const [failure, code, _completed] of [
     ["invalid-plan", "interpretation_failed", true],
     ["incomplete-finish", "upstream_incomplete", true],
     ["provider-error", "upstream_failed", false],

@@ -57,7 +57,7 @@ const used = () => getUsage(address, TIERS.free).used;
 
 function browser() {
   const chunks: string[] = [];
-  const req = Object.assign(new EventEmitter(), { user: { address }, body: { model, messages: [{ role: "user", content: "Hello" }] } }) as Request;
+  const req = Object.assign(new EventEmitter(), { user: { address }, body: { model, messages: [{ role: "user", content: "Hello" }], webSearch: true } }) as Request;
   const res = Object.assign(new EventEmitter(), {
     destroyed: false, statusCode: 200,
     status() { return this; }, json() { return this; }, setHeader() { return this; }, flushHeaders() {},

@@ -10,8 +10,9 @@ import { controlFetch, sandboxFetch } from "./gateway-front";
 const cfg = gatewayConfig(process.env);
 const port = Number(process.env.BOTS_REGULAR_GATEWAY_PORT ?? 8081);
 const controlSocket = process.env.BOTS_REGULAR_GATEWAY_CONTROL_SOCKET ?? "/run/gateway/control.sock";
-// Attested whenever the model is RedPill, not only with history on (TC-1441); receipts are kept for history only.
-const aci = gatewayAci(cfg.upstream, { history: process.env.BOTS_HISTORY_ENABLED === "true" });
+// Attested whenever the model is TinyCloud's hosted one, with history on or off (TC-1441); receipts are kept for
+// history only.
+const aci = gatewayAci(cfg.upstream, { kind: cfg.inference?.kind, history: process.env.BOTS_HISTORY_ENABLED === "true" });
 
 let gateway: Gateway;
 try {

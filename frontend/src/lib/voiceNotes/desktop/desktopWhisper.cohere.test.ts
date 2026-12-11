@@ -78,7 +78,7 @@ async function run(model: string, {
     const unsubscribe = queue.subscribe(() => {
       const job = queue.snapshot().get("note-1");
       if (job?.state === "transcribing" && job.progress) progress.push(job.progress);
-      if (["done", "failed"].includes(job?.state ?? "")) settled.resolve();
+      if (["done", "failed", "waiting_for_model"].includes(job?.state ?? "")) settled.resolve();
     });
     await queue.noteCommitted(note);
     await settled.promise;
@@ -158,16 +158,16 @@ describe("Cohere Transcribe in the after-stop queue", () => {
 
   test("a Cohere model that is not downloaded waits for it and starts nothing", async () => {
     const { job, calls } = await run(COHERE_2B, { onDisk: false });
-    expect(job?.state).toBe("failed");
+    expect(job?.state).toBe("waiting_for_model");
     expect(job?.error).toBe("unavailable: the selected Cohere Transcribe model is not downloaded");
     expect(job?.model).toBe("missing");
     expect(calls).not.toContain("startLocalStt");
     expect(calls).not.toContain("recorder_whisper_stage_audio");
   });
 
-  test("a bridge without startLocalStt fails Cohere before staging and starts nothing", async () => {
+  test("a bridge without startLocalStt waits for a Whisper model before staging and starts nothing", async () => {
     const { job, calls } = await run(COHERE_NANO, { localSttBridge: false });
-    expect(job?.state).toBe("failed");
+    expect(job?.state).toBe("waiting_for_model");
     expect(job?.error).toBe("unavailable: this app cannot run Cohere Transcribe; select a Whisper model in Capture settings");
     expect(calls).not.toContain("recorder_whisper_stage_audio");
     expect(calls).not.toContain("startTranscription");

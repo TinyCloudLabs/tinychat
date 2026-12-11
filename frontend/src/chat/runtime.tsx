@@ -69,6 +69,7 @@ import {
   type RatesResponse,
 } from "../lib/billingApi";
 import { setCompletion } from "../lib/completionStore";
+import { getGatewayReceiptVerified, setGatewayReceiptVerified } from "../lib/gatewayReceiptStore";
 import {
   ModelSelectionCoordinator,
   type ModelSelectionController,
@@ -304,6 +305,9 @@ function repositoryFromDoc(doc: Pick<ThreadDoc, "messages">): ExportedMessageRep
   // `receipt` field is ignored by MessageRepository.import (it only destructures
   // `message`/`parentId`), so we can leave it on the items handed back.
   for (const item of valid) {
+    if ((item as { gatewayReceiptVerified?: unknown }).gatewayReceiptVerified === true) {
+      setGatewayReceiptVerified((item.message as { id: string }).id);
+    }
     const receipt = (item as { receipt?: unknown }).receipt;
     if (!isPersistedReceipt(receipt)) continue;
     const assistantId = (item.message as { id: string }).id;
@@ -545,6 +549,11 @@ export function createHistoryAdapter(
           // Attach to the TOP-LEVEL item (sibling of `message`) — NOT inside
           // item.message, which assistant-ui's repository import inspects.
           (item as { receipt?: PersistedReceipt }).receipt = persistedReceipt;
+        }
+        // The backend confirmed this reply's receipt while it streamed: kept beside the message so its mark is there
+        // after a reload. A reply without the confirmation is saved without it.
+        if (role === "assistant" && typeof id === "string" && getGatewayReceiptVerified(id)) {
+          (item as { gatewayReceiptVerified?: true }).gatewayReceiptVerified = true;
         }
         await persist(origin.model);
 

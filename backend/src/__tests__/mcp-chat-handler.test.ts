@@ -18,13 +18,13 @@ const sse = (frames: unknown[]): AsyncIterable<Uint8Array> => {
   return { async *[Symbol.asyncIterator]() { for (const f of frames) yield enc.encode(`data: ${JSON.stringify(f)}\n\n`); yield enc.encode("data: [DONE]\n\n"); } };
 };
 
-function makeReqRes(address: string) {
+function makeReqRes(address: string, webSearch: unknown = true) {
   let statusCode = 200;
   const jsonResponses: Array<{ status: number; body: unknown }> = [];
   const written: string[] = [];
   let ended = false;
   let flushed = false;
-  const req = Object.assign(new EventEmitter(), { user: { address }, body: { messages: [{ role: "user", content: "what is in the news and when was my planning meeting?" }], model: "phala/gpt-oss-120b" } }) as unknown as Request;
+  const req = Object.assign(new EventEmitter(), { user: { address }, body: { messages: [{ role: "user", content: "what is in the news and when was my planning meeting?" }], model: "phala/gpt-oss-120b", webSearch } }) as unknown as Request;
   const res = Object.assign(new EventEmitter(), {
     destroyed: false,
     destroy() { this.destroyed = true; this.emit("close"); return this; },
@@ -119,6 +119,25 @@ describe("chat for an MCP account without eliza-service", () => {
     expect(calls.eliza).toEqual([]);
     const offered = calls.modelBodies[0]!.tools?.map(tool => tool.function.name) ?? [];
     expect(offered).toEqual(["web_search"]);
+  });
+
+  it("offers and runs no web search unless the request turns it on, and refuses a malformed setting", async () => {
+    for (const webSearch of [undefined, false]) {
+      const { calls, config } = setup({ grant: "active" });
+      const { req, res } = makeReqRes(ADDRESS, webSearch ?? null);
+      if (webSearch === undefined) delete (req.body as { webSearch?: unknown }).webSearch;
+      await createAgentChatHandler(config, undefined)(req, res);
+      expect(calls.tavily).toEqual([]);
+      expect(calls.modelBodies[0]!.tools?.map(tool => tool.function.name)).not.toContain("web_search");
+      expect(res.chunks.join("")).toContain("Answer.");
+    }
+    for (const webSearch of ["true", 1, null]) {
+      const { calls, config } = setup({ grant: "active" });
+      const { req, res } = makeReqRes(ADDRESS, webSearch);
+      await createAgentChatHandler(config, undefined)(req, res);
+      expect(res.lastJson).toMatchObject({ status: 400, body: { error: "invalid_body" } });
+      expect(calls.modelBodies).toEqual([]);
+    }
   });
 
   it("answers 503 agent_unavailable, never calling eliza-service or MCP, for an account not on the MCP list", async () => {

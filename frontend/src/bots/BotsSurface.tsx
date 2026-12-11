@@ -17,12 +17,13 @@ import { botsNavStore, type BotsNavState } from "./botsNav";
 import { CREATE_BOT_STRINGS, MAIN_BOT_NAME } from "./botsStrings";
 import { CreateBotDialog } from "./CreateBotDialog";
 import { historyAccessFor } from "./botHistoryAccess";
+import { trustbotRuntimeApiFor } from "./trustbotRuntimeApi";
 import type { BotChats } from "./useBotChat";
 import { useBots } from "./useBots";
 
 const faceOf = ({ key, name, shape, colour }: RosterBot | ControllerBot) => (shape && colour ? { key, name, shape, colour } : MAIN_BOT);
 
-export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi, chatApi = defaultChatApi, rosterApi = defaultRosterApi, tcw, history }: {
+export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi, chatApi = defaultChatApi, rosterApi = defaultRosterApi, tcw, history, runnerActive = false }: {
   account: string;
   active: boolean;
   onReconnect?: () => void;
@@ -31,8 +32,10 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
   rosterApi?: BotRosterApi;
   tcw: TinyCloudWeb;
   history?: BotHistoryAccess | null;
+  runnerActive?: boolean;
 }) {
   const sessionHistory = useMemo(() => historyAccessFor(tcw), [tcw]);
+  const runtimeApi = useMemo(() => trustbotRuntimeApiFor(tcw, undefined, { runnerActive }) ?? undefined, [tcw, runnerActive]);
   const { status, roster, reload, create } = useBots(rosterApi);
   // Edit and Delete bot (the bot panel) change the list, which does not update live, so it is read again after each.
   const manage = useMemo(() => ({
@@ -110,6 +113,7 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
           account={account}
           tcw={tcw}
           mainApi={api}
+          runtimeApi={runtimeApi}
         />
       </div>
       {roster ? (

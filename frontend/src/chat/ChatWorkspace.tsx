@@ -31,6 +31,7 @@ import type { ModelSelectionController, SelectionView } from "./modelSelection";
 import { ChatHeader } from "./ChatHeader";
 import { ChatsPaneHeader, ChatsSheet } from "./ChatsSheet";
 import { ModelVerificationIndicator } from "./ModelVerificationIndicator";
+import { WebSearchToggle } from "./WebSearchToggle";
 import { promotedCanvasForTurn } from "../lib/conversationCanvasStore";
 import type { CreditLimitContext } from "../lib/creditLimit";
 
@@ -57,8 +58,10 @@ export function ChatWorkspace(props: {
   getCreditLimitContext?: () => CreditLimitContext;
 }) {
   const {
-    agentEnabledRef, activeThreadIdRef, privateAccessRef, waitForInitialProbe, onDelegationError,
+    agentEnabledRef, activeThreadIdRef, privateAccessRef, waitForInitialProbe, onDelegationError, capability,
   } = useAgentAccess();
+  // Only the agent route can search the web.
+  const webSearch = capability === "enabled" || capability === "available";
   const meetingMessageRegistry = useMemo(() => createMeetingMessageRegistry(), [props.tcw]);
   const [firefliesCapabilities, setFirefliesCapabilities] = useState<FirefliesServerImportCapabilities | null>(null);
   useEffect(() => {
@@ -210,7 +213,10 @@ export function ChatWorkspace(props: {
               selection={props.selectionView}
               onRetrySelection={() => props.selectionControllerRef.current?.retry()}
               onReload={() => props.selectionControllerRef.current?.reload()}
-              composerToolbar={props.composerToolbar}
+              composerToolbar={<>
+                {props.composerToolbar}
+                {webSearch ? <WebSearchToggle account={props.sessionStore.getAddress()} /> : null}
+              </>}
             />
           </div>
           <ChatViewAgentEnablementBanner />

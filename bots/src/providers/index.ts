@@ -15,6 +15,11 @@ export const LOCAL_OPENAI_COMPAT_DEFAULT_URL = "http://127.0.0.1:8080";
 
 export const DEFAULT_PROVIDER: ProviderKind = "tinycloud-hosted";
 
+/** Whether a provider's model calls are attested: only TinyCloud's hosted model is (InferenceProvider.attested). */
+export function providerAttested(kind: ProviderKind): boolean {
+  return kind === DEFAULT_PROVIDER;
+}
+
 /** BYO cloud providers need the owner's key; local ones need none; TinyCloud's needs its own. */
 export function providerNeedsKey(kind: ProviderKind): boolean {
   return kind !== "local-ollama" && kind !== "local-openai-compat";

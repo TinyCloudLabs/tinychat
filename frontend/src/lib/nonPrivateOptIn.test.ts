@@ -9,11 +9,15 @@ import { uploadNonPrivateOptIn } from "@/capture/upload/useUploadDeps";
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+// A token per client: a capabilities answer is shared by the clients of one session.
+let sessions = 0;
+
 function client(nonPrivateOptIn?: () => boolean) {
+  const token = `tok-${++sessions}`;
   const calls: { method: string; url: string; headers: Record<string, string> }[] = [];
   const c = createHostedAssemblyAiClient({
     backendUrl: "https://api.example",
-    sessionStore: { getToken: () => "tok", isExpired: () => false },
+    sessionStore: { getToken: () => token, isExpired: () => false },
     sleep: async () => {},
     nonPrivateOptIn,
     fetchImpl: (async (url: string, init: RequestInit) => {
