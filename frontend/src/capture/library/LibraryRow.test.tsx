@@ -1,7 +1,7 @@
 // The Library's row (P1-8): a voice note is titled by its own words, "Voice note" without any, and its line is
 // "7:16 PM · 0:14" inside a day (with "Today" outside one), so notes minutes apart tell apart; a note not yet in the
 // space says "On this browser" or "Saving…". The same on the phone's Soft rows and the plain list.
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 
@@ -9,6 +9,10 @@ import { SoftHomeProvider } from "../home/softHome";
 import { LibraryRow, libraryRowAsideDuration, libraryRowBadge, libraryRowMeta, libraryRowTitle, type LibraryItem } from "./LibraryRow";
 import { RecordingRenameProvider } from "./rename/RecordingRename";
 import type { NotePipeline } from "@/lib/voiceNotes/notePipeline";
+import { resetWebCaptureState } from "@/test/webCaptureState";
+
+// The badge names this device, so leave no phone engine installed by an earlier file in this process.
+beforeEach(resetWebCaptureState);
 
 const NOW = new Date(2026, 9, 10, 19, 30);
 const voice = (patch: Partial<LibraryItem> = {}): LibraryItem => ({

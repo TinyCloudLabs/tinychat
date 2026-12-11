@@ -12,6 +12,7 @@ import { __setVoiceNotesForTests, type CaptureStatus, type VoiceNotesPlugin } fr
 import { __setOnDeviceSttForTests } from "@/lib/voiceNotes/onDeviceStt";
 import { createFakeOnDeviceStt } from "@/lib/voiceNotes/fakeOnDeviceStt";
 import { __resetOnDeviceSttStoreForTests, onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
+import { resetWebCaptureState } from "@/test/webCaptureState";
 import { requestRecordingRoute, routeUnavailable, SIGNED_OUT_ROUTE, TranscriptionRouteControl, useLiveRouteOverride } from "./TranscriptionRouteControl";
 import type { SetTranscriberResult } from "./voiceNoteRecorderController";
 import type { VoiceNoteTranscriptionProps } from "./transcriptionProps";
@@ -34,6 +35,7 @@ function render(value: VoiceNoteTranscriptionProps | undefined, defaultAsking?: 
 afterEach(() => {
   __setOnDeviceSttForTests(createFakeOnDeviceStt().plugin);
 });
+afterAll(resetWebCaptureState);
 
 const segments = (html: string) => (html.match(/role="radio"/g) ?? []).length;
 
