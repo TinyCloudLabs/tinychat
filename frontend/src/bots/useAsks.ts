@@ -2,6 +2,7 @@
 // requests, and what became of the ones the owner watched (said not now, expired, sent). Main's chat and Home both draw
 // from this one state, so a request is one card in one place and deciding it anywhere resolves it everywhere.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startVisiblePoll } from "@/lib/visiblePoll";
 
 import { ACTION_STRINGS } from "./actionStrings";
 import {
@@ -224,16 +225,16 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
   useEffect(() => {
     if (support !== "yes") return;
     const controller = new AbortController();
-    const refresh = () => {
-      attempt(() => api.listRequests(controller.signal)).then(
-        (list) => { if (!controller.signal.aborted) apply(list); },
-        () => {},
-      );
-    };
-    poll.current = refresh;
-    refresh();
-    const timer = setInterval(refresh, open ? OPEN_POLL_MS : CLOSED_POLL_MS);
-    return () => { controller.abort(); clearInterval(timer); };
+    const refresh = () => attempt(() => api.listRequests(controller.signal)).then(
+      (list) => { if (!controller.signal.aborted) apply(list); },
+      () => {},
+    );
+    poll.current = () => { void refresh(); };
+    const stop = startVisiblePoll({
+      intervalMs: open ? OPEN_POLL_MS : CLOSED_POLL_MS,
+      task: refresh,
+    });
+    return () => { controller.abort(); stop(); };
   }, [api, support, enabled, open, apply]);
 
   const refresh = useCallback(() => poll.current(), []);

@@ -578,4 +578,119 @@ describe("guided agent onboarding flow", () => {
     expect(applied[0]?.curator?.agentId).toBe("curator");
     expect(applied[0]?.curator?.agentLabel).toBe("Sugiyama");
   });
+
+  test("FeedOnboardingSheet backs off 3.5s -> 7s -> 15s, pauses when hidden, avoids cascade re-probes, and stops once settled", async () => {
+    const realSet = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
+    const realNow = Date.now;
+    let nowMs = 3_000_000;
+    let nextId = 10_000;
+    const pendingTimers = new Map<number, { delay: number; fn: () => void }>();
+    const scheduledDelays: number[] = [];
+    Date.now = () => nowMs;
+    globalThis.setTimeout = ((fn: (...args: any[]) => void, delay = 0, ...args: any[]) => {
+      if (delay < 500) return realSet(fn, delay, ...args);
+      const id = nextId++;
+      scheduledDelays.push(delay);
+      pendingTimers.set(id, { delay, fn: () => fn(...args) });
+      return id as unknown as ReturnType<typeof globalThis.setTimeout>;
+    }) as typeof globalThis.setTimeout;
+    globalThis.clearTimeout = ((id?: ReturnType<typeof globalThis.setTimeout>) => {
+      if (typeof id === "number" && pendingTimers.delete(id)) return;
+      realClear(id);
+    }) as typeof globalThis.clearTimeout;
+
+    let readyChecks = 0;
+    let readyNow = false;
+    let listPeersCalls = 0;
+    let syncCalls = 0;
+    const peersApi: CourierPeersApi = {
+      listPeers: async () => {
+        listPeersCalls++;
+        throw new BotsRouteMissing();
+      },
+      pairPeer: async () => {
+        throw new BotsRouteMissing();
+      },
+      unpairPeer: async () => {},
+    };
+
+    try {
+      await mount(
+        <FeedOnboardingSheet
+          open
+          onOpenChange={() => {}}
+          policy={null}
+          courierPeersApi={peersApi}
+          onCheckOperatorReady={async () => {
+            readyChecks++;
+            return readyNow
+              ? {
+                  agentId: "curator",
+                  ready: true,
+                  label: "Curator",
+                  roles: ["curator"],
+                  updatedAt: "2026-12-11T10:00:00Z",
+                }
+              : null;
+          }}
+          onSyncBriefToAgents={async () => { syncCalls++; }}
+          onSavePolicy={async () => {}}
+        />,
+      );
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+      // Only 1 initial probe fired even though listPeers flipped courierAvailable from null -> false.
+      expect(readyChecks).toBe(1);
+      expect(listPeersCalls).toBe(1);
+      expect(scheduledDelays).toEqual([3_500]);
+
+      const fireNext = async () => {
+        const next = pendingTimers.entries().next();
+        if (next.done) return;
+        const [id, entry] = next.value;
+        pendingTimers.delete(id);
+        nowMs += entry.delay;
+        await act(async () => {
+          entry.fn();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      };
+
+      // Idle probe 2 schedules 7s; Courier remains skipped once known 404.
+      await fireNext();
+      expect(readyChecks).toBe(2);
+      expect(listPeersCalls).toBe(1);
+      expect(scheduledDelays).toEqual([3_500, 7_000]);
+
+      // Idle probe 3 schedules 15s cap.
+      await fireNext();
+      expect(readyChecks).toBe(3);
+      expect(scheduledDelays).toEqual([3_500, 7_000, 15_000]);
+
+      // Hiding tab clears pending 15s timer and blocks polling until visible again.
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(pendingTimers.size).toBe(0);
+
+      // Returning visible while ready + synced + courier unavailable triggers catch-up and stops permanently.
+      readyNow = true;
+      nowMs += 3_500;
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(readyChecks).toBe(4);
+      expect(syncCalls).toBe(1);
+      expect(pendingTimers.size).toBe(0);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).visibilityState;
+      Date.now = realNow;
+      globalThis.setTimeout = realSet;
+      globalThis.clearTimeout = realClear;
+    }
+  });
 });

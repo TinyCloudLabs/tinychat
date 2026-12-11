@@ -4,6 +4,7 @@
 // as they do for Main's chat over Home.
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { startVisiblePoll } from "@/lib/visiblePoll";
 
 import { listThreads } from "../lib/threadStore";
 import { BotAvatar, MAIN_BOT } from "./BotAvatar";
@@ -259,17 +260,14 @@ export function BotsChat<Bot extends ControllerBot>({
   useEffect(() => {
     if (!tcw || typeof tcw.did !== "string") return;
     let current = true;
-    const syncReads = () => {
-      void ensureDefaultTrustBotReads(tcw).then((provisioned) => {
-        if (current && provisioned) setReadRevision((rev) => rev + 1);
-        return ensureTrustBotReadGrant(tcw);
-      }).then((renewed) => {
-        if (current && renewed) setReadRevision((rev) => rev + 1);
-      });
+    const syncReads = async () => {
+      const provisioned = await ensureDefaultTrustBotReads(tcw);
+      if (current && provisioned) setReadRevision((rev) => rev + 1);
+      const renewed = await ensureTrustBotReadGrant(tcw);
+      if (current && renewed) setReadRevision((rev) => rev + 1);
     };
-    syncReads();
-    const timer = setInterval(syncReads, NOTICE_MS);
-    return () => { current = false; clearInterval(timer); };
+    const stop = startVisiblePoll({ intervalMs: NOTICE_MS, task: syncReads });
+    return () => { current = false; stop(); };
   }, [tcw]);
 
   const newChat = useMemo(() => mainApi && chats ? {
@@ -314,11 +312,10 @@ export function BotsChat<Bot extends ControllerBot>({
       const value = await chatApi.readNotice(key).catch(() => undefined);
       if (current && value !== undefined) setNotice({ key, notice: value });
     };
-    void load();
-    const timer = setInterval(() => void load(), NOTICE_MS);
+    const stop = startVisiblePoll({ intervalMs: NOTICE_MS, task: load });
     return () => {
       current = false;
-      clearInterval(timer);
+      stop();
     };
   }, [active, chatApi, history, shown.key, waiting]);
 

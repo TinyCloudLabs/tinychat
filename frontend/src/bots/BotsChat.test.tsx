@@ -163,3 +163,62 @@ test("the expiry notice names the bot on screen and offers Reconnect", async () 
   await act(async () => notice!.querySelector("button")!.click());
   expect(reconnected).toBe(1);
 });
+
+test("gates 30s notice polling on page visibility and catches up when visible again", async () => {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const realNow = Date.now;
+  let nowMs = 2_000_000;
+  let nextId = 10_000;
+  const pendingTimers = new Map<number, { delay: number; fn: () => void }>();
+  Date.now = () => nowMs;
+  globalThis.setTimeout = ((fn: (...args: any[]) => void, delay = 0, ...args: any[]) => {
+    if (delay < 500) return realSet(fn, delay, ...args);
+    const id = nextId++;
+    pendingTimers.set(id, { delay, fn: () => fn(...args) });
+    return id as unknown as ReturnType<typeof globalThis.setTimeout>;
+  }) as typeof globalThis.setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof globalThis.setTimeout>) => {
+    if (typeof id === "number" && pendingTimers.delete(id)) return;
+    realClear(id);
+  }) as typeof globalThis.clearTimeout;
+
+  const { api } = fakeChatApi();
+  let noticeReads = 0;
+  api.readNotice = async () => { noticeReads++; return null; };
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  mounted = createRoot(host);
+  try {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => mounted!.render(
+      <BotsChat controller={ready(bot("main", "Main"), bot(RESEARCH, "Research"))} selected={RESEARCH} faceOf={() => MAIN_BOT}
+        history={{ enabled: async () => false, authorize: async () => {}, grant: async () => {}, read: async () => [] }} active chatApi={api} />,
+    ));
+    await flush();
+    expect(noticeReads).toBe(0);
+    expect(pendingTimers.size).toBe(0);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await flush();
+    expect(noticeReads).toBe(1);
+    expect([...pendingTimers.values()].map((t) => t.delay)).toEqual([30_000]);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(pendingTimers.size).toBe(0);
+
+    nowMs += 30_000;
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await flush();
+    expect(noticeReads).toBe(2);
+  } finally {
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+    Date.now = realNow;
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+});
