@@ -99,7 +99,7 @@ function Line({ role, text, face }: Pick<ChatLine, "role" | "text"> & { face?: V
     </p>
   ) : (
     <div className="flex items-start gap-3">
-      {face ? <BotAvatar bot={face} size={28} motion="off" decorative className="mt-0.5 hidden sm:inline-flex" /> : null}
+      {face ? <BotAvatar bot={face} size={34} motion="off" decorative className="mt-0.5 hidden sm:inline-flex" /> : null}
       <div className="min-w-0 max-w-[40rem] flex-1" data-bot-reply=""><BriefMarkdown markdown={text} /></div>
     </div>
   );
@@ -378,7 +378,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                     onClick={() => setPanelOpen((open) => !open)}
                     className="tap-transparent flex min-h-11 max-w-full items-center gap-2 rounded-full text-callout font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8"
                   >
-                    <BotAvatar bot={bot.face} size={22} decorative />
+                    <BotAvatar bot={bot.face} size={28} decorative />
                     <span className="truncate">{bot.name}</span>
                   </button>
                 </h1>
@@ -435,13 +435,13 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
               {waking ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
                   <div className="-rotate-6">
-                    <BotAvatar bot={bot.face} size={68} motion="auto" decorative />
+                    <BotAvatar bot={bot.face} size={88} motion="auto" decorative />
                   </div>
                   <p className="text-callout text-muted-foreground">Putting it together…</p>
                 </div>
               ) : heroEmpty ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
-                  <BotAvatar bot={bot.face} size={84} motion="auto" interactive primary={bot.key === "main"} decorative />
+                  <BotAvatar bot={bot.face} size={112} motion="auto" interactive primary={bot.key === "main"} decorative />
                   <p className="text-title-3 font-medium tracking-tight text-foreground">
                     {bot.key === "main" ? BOTS_STRINGS.ask : BOT_VIEW_STRINGS.messageBot(bot.name)}
                   </p>

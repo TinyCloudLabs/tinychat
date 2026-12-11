@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { installDom } from "@/test/dom";
 import { BotAvatar, MAIN_BOT } from "./BotAvatar";
-import { BotShape, BOT_COLOURS, BOT_COLOUR_HEX, BOT_SHAPE_WINKFOLD } from "./botShapes";
+import { BotShape, BOT_COLOURS } from "./botShapes";
 import { BotWorkingMark, BotWorkingStatus } from "./BotWorking";
 
 let restore: (() => void) | undefined;
@@ -129,27 +129,29 @@ test("the step text is a polite status the reader hears per change: the same ele
   expect(status.textContent).toBe("Searching the web…");
 });
 
-test("the mark shows the shape and colour the owner picked, drawn as the shared shape draws it", async () => {
+test("the mark shows the cloud tint and accessory the owner picked", async () => {
   const host = await render(<BotWorkingMark bot={PICKED} size={28} />);
   const mark = host.querySelector<HTMLElement>("[data-bot-working]")!;
   expect(mark.style.getPropertyValue("--tc-working-hue")).toBe(String(BOT_COLOURS.purple));
-  expect(mark.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.comet}"]`)).not.toBeNull();
-  expect(mark.innerHTML).toContain(BOT_COLOUR_HEX.purple);
-  expect(mark.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.pebble}"]`)).toBeNull();
+  const cloud = mark.querySelector<HTMLElement>("[data-private-cloud-character]")!;
+  expect(cloud.getAttribute("data-cloud-accessory")).toBe("headphones");
+  expect(cloud.getAttribute("data-cloud-tint")).toBe("cobalt");
 });
 
-test("another shape and colour draw as theirs, and the main bot before a pick keeps its default Winkfold icon", async () => {
+test("another shape and colour draw with their mapped cloud accessory and tint, and the main bot keeps default cobalt none", async () => {
   const research = await render(<BotWorkingMark bot={{ name: "Research", shape: "sprout", colour: "green" }} size={28} />);
   expect(research.querySelector<HTMLElement>("[data-bot-working]")!.style.getPropertyValue("--tc-working-hue")).toBe(String(BOT_COLOURS.green));
-  expect(research.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.sprout}"]`)).not.toBeNull();
-  expect(research.innerHTML).toContain(BOT_COLOUR_HEX.green);
+  const researchCloud = research.querySelector<HTMLElement>("[data-private-cloud-character]")!;
+  expect(researchCloud.getAttribute("data-cloud-accessory")).toBe("sprout");
+  expect(researchCloud.getAttribute("data-cloud-tint")).toBe("emerald");
   act(() => mounted!.unmount());
   restore!();
 
   const first = await render(<BotWorkingMark bot={{ key: "main", name: MAIN_BOT.name, shape: "pebble", colour: "blue" }} size={28} />);
   expect(first.querySelector<HTMLElement>("[data-bot-working]")!.style.getPropertyValue("--tc-working-hue")).toBe(String(MAIN_BOT.hue));
-  expect(first.querySelector(`[data-wf-id="${BOT_SHAPE_WINKFOLD.pebble}"]`)).not.toBeNull();
-  expect(first.innerHTML).toContain(BOT_COLOUR_HEX.blue);
+  const firstCloud = first.querySelector<HTMLElement>("[data-private-cloud-character]")!;
+  expect(firstCloud.getAttribute("data-cloud-accessory")).toBe("none");
+  expect(firstCloud.getAttribute("data-cloud-tint")).toBe("cobalt");
 });
 
 test("the shared avatar and shapes hold nothing of the indicator", async () => {
