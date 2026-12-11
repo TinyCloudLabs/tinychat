@@ -2,7 +2,11 @@ import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
-import { ArrowUpDownIcon, CheckIcon, ChevronRightIcon, EyeIcon, InfoIcon, SlidersHorizontalIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
+import { BotWorkingStatus } from "@/bots/BotWorking";
+import { MAIN_BOT } from "@/bots/BotAvatar";
+import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
+import { readLocalSeedFile } from "./adaptive/FeedWelcomeStory";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView, type CardSurface } from "./FeedView";
@@ -34,11 +38,11 @@ import { agentProfile } from "./AgentMark";
 import { HistoryTimeline, historyFromEntry } from "./HistoryTimeline";
 import { FeedMap } from "./FeedMap";
 import { STREAM_COVER_PX, STREAM_HEADING_CLASS, STREAM_ROOM_CLASS, STREAM_STICKY_TOP, type StreamSection } from "./feedStream";
-import { readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
+import { FEED_VIEW_MODE_KEY, FEED_VIEW_MODES, readFeedViewMode, saveFeedViewMode, type FeedViewMode } from "./feedViewMode";
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_KEY, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
-import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, evaluateAdaptiveFeed, FeedOnboardingCard, FeedOnboardingSheet, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, readOnboardingCardDismissed, readUnmarkedSeen, saveOnboardingCardDismissed, saveUnmarkedSeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
+import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, compileFeedPromptLocal, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -95,6 +99,8 @@ const LazyAutoApprovalMark = lazyTab("the rule check", () => import("./RulesPane
 const LazyReasonChips = lazyTab("reasons", () => import("./RulesPanel").then((module) => module.ReasonChips));
 /** A post's page, in a chunk of its own: boot never needs it (TC-2882). */
 const LazyPostPage = lazyTab("the post", () => import("./PostPage").then((module) => module.PostPage));
+/** Interactive 3-beat welcome guide, loaded on demand so boot stays lean. */
+const LazyFeedWelcomeStory = lazyTab("the welcome guide", () => import("./adaptive/FeedWelcomeStory").then((module) => module.FeedWelcomeStory));
 
 /**
  * The "Not sent" line of an answer the feed did not take. The device keeps that answer until the owner has had the
@@ -519,12 +525,22 @@ const NO_ENTRIES: HomeFeedEntry[] = [];
 
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
+export interface ConnectorFeedSummary {
+  id: string;
+  name: string;
+  connected: boolean;
+  itemCount: number;
+  syncing: boolean;
+  lastSyncedAt: string | null;
+}
+
 export interface AdaptiveFeedConfig {
   enabled?: boolean;
   accountKey?: string;
   policy?: FeedPolicyV1 | null;
   promptText?: string;
   connectedSources?: readonly string[];
+  connectorSummaries?: readonly ConnectorFeedSummary[];
   complete?: FeedCompilerComplete;
   courierPeersApi?: CourierPeersApi;
   courierThreadsApi?: CourierThreadsApi;
@@ -538,6 +554,8 @@ export interface AdaptiveFeedConfig {
   onSyncBriefToAgents?: () => Promise<void>;
   onSendOnboardingBrief?: (brief: FeedOnboardingBrief) => Promise<void> | void;
   onDiscussWithMain?: (prompt: string) => void;
+  onOpenConnectors?: () => void;
+  onOpenCapture?: () => void;
 }
 
 /**
@@ -600,13 +618,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     }
   }, [tuneOpen, activePolicy, adaptive?.onReloadPolicy]);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [onboardingMode, setOnboardingMode] = useState<CuratorMode>("courier_peer");
-  const [onboardingStep, setOnboardingStep] = useState<"connect" | "describe">("connect");
-  const [onboardingDismissed, setOnboardingDismissed] = useState(() =>
-    adaptiveOn ? readOnboardingCardDismissed(adaptive?.accountKey) : false,
+  const [onboardingMode] = useState<CuratorMode>("courier_peer");
+  const [onboardingStep] = useState<"connect" | "describe">("connect");
+  const [welcomeSeen, setWelcomeSeen] = useState(() =>
+    adaptiveOn ? readWelcomeStorySeen(adaptive?.accountKey) : true,
   );
+  const [welcomeManualOpen, setWelcomeManualOpen] = useState(false);
   useEffect(() => {
-    if (adaptiveOn) setOnboardingDismissed(readOnboardingCardDismissed(adaptive?.accountKey));
+    if (adaptiveOn) setWelcomeSeen(readWelcomeStorySeen(adaptive?.accountKey));
   }, [adaptiveOn, adaptive?.accountKey]);
   const [feedPreview, setFeedPreview] = useState<FeedPreviewRequest | null>(null);
   const [showPreviewSamples, setShowPreviewSamples] = useState(true);
@@ -667,7 +686,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [taskType, setTaskType] = useState("");
   const [project, setProject] = useState("");
   // How the list is drawn (Compact, Expanded, Cards), kept on this device, the same in every tab.
-  const [viewMode, setViewModeState] = useState<FeedViewMode>(readFeedViewMode);
+  const [viewMode, setViewModeState] = useState<FeedViewMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(FEED_VIEW_MODE_KEY);
+      if (saved && FEED_VIEW_MODES.includes(saved as FeedViewMode)) return saved as FeedViewMode;
+    } catch {
+      /* ignore */
+    }
+    return adaptiveOn ? "expanded" : readFeedViewMode();
+  });
   const setViewMode = (mode: FeedViewMode) => { setViewModeState(mode); saveFeedViewMode(mode); };
   // A wide screen with a mouse lifts an opened card over the stream (DesktopCard.tsx); Expanded keeps every card open in place.
   const lift = useDesktopCard() && viewMode !== "expanded";
@@ -1902,7 +1929,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const text = postOf(entry) ?? entry.state.card.title;
     const line = describe(entry);
     const suggestion = suggestedPreviewOf(entry);
-    return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
+    return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} editorial={adaptiveOn} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
       text={text} now={clock} onOpen={rowOpener(entry)} controls={openCardId(lineageKey(entry))}
       {...(line !== text ? { note: line } : {})}
       {...(suggestion ? { suggestion } : {})}
@@ -2042,7 +2069,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {/* The agent's one-page brief, read in the app beside the decision. */}
       {!draft && brief && <BriefButton brief={brief} readBody={source.readBody} className="mt-3" />}
       {!draft && <ReportLink entry={entry} readBody={source.readBody} />}
-      {adaptiveOn && adaptiveBlocksOf(entry, key)}
+      {adaptiveOn && adaptiveBlocksList.length > 0 && <div data-inline-blocks="">{adaptiveBlocksOf(entry, key)}</div>}
       {adaptiveOn && (() => {
         const proposal = parsePolicyProposal(entry.state.card.payload);
         if (!proposal) return null;
@@ -2120,11 +2147,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         : itemAdaptiveBlocks[0]!.type === "carousel" || (itemAdaptiveBlocks[0]!.type === "metrics" && !!itemAdaptiveBlocks[0]!.image)
           ? "bleed"
           : "surface";
-    const boxedClass = boxed
-      ? itemSurface !== "default"
-        ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
-        : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
-      : "";
+    const itemStatus = adaptiveOn ? statusOf(entry, cardAuthor(entry, contextFor(entry)?.record).name) : undefined;
+    const needsAttention = adaptiveOn && attention(entry);
+    const isSettled = adaptiveOn && !needsAttention && (itemStatus === "Done" || itemStatus === "Answered" || itemStatus === "Expired" || itemStatus === "Closed");
+    const boxedClass = adaptiveOn
+      ? (itemSurface !== "default"
+          ? ` overflow-hidden rounded-[24px] sm:rounded-[28px] shadow-[0_14px_36px_-26px_rgba(15,23,42,0.18)] dark:shadow-[0_18px_40px_-24px_rgba(0,0,0,0.65)]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
+          : needsAttention
+            ? ` overflow-hidden rounded-[22px] border border-indigo-500/25 border-l-[3px] border-l-indigo-600 bg-white shadow-[0_14px_34px_-24px_rgba(79,70,229,0.22)] dark:border-indigo-400/25 dark:border-l-indigo-400 dark:bg-[#111318] dark:shadow-[0_18px_40px_-24px_rgba(0,0,0,0.7)]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
+            : isSettled
+              ? ` overflow-hidden rounded-[20px] border border-black/[0.06] bg-[#FAF9F6]/85 dark:border-white/[0.06] dark:bg-[#0D0F14]/80${viewMode === "cards" && openHere ? " col-span-full" : ""}`
+              : ` overflow-hidden rounded-[22px] border border-black/[0.08] bg-white shadow-[0_12px_30px_-24px_rgba(15,23,42,0.16)] dark:border-white/[0.09] dark:bg-[#111318] dark:shadow-[0_16px_36px_-24px_rgba(0,0,0,0.65)]${viewMode === "cards" && openHere ? " col-span-full" : ""}`)
+      : boxed
+        ? itemSurface !== "default"
+          ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
+          : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
+        : "";
     return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
@@ -2146,7 +2184,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     let run: ReactNode[] = [];
     const flush = () => {
       if (!run.length) return;
-      out.push(<li key={`rows-${out.length}`} className="min-w-0"><ul className={viewMode === "cards" ? "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2" : viewMode === "expanded" ? (adaptiveOn ? "space-y-5" : "space-y-3") : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8"}>{run}</ul></li>);
+      out.push(<li key={`rows-${out.length}`} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
       run = [];
     };
     for (const row of list) {
@@ -2536,6 +2574,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               </span>
             )}
             <span className="flex-1" />
+            {adaptiveOn && snapshot && agentPage === null && !feedPreview && !(welcomeManualOpen || (!welcomeSeen && (bare || Boolean(adaptive?.accountKey)))) && (
+              <button
+                type="button"
+                data-open-welcome-story=""
+                onClick={() => {
+                  setWelcomeManualOpen(true);
+                  mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 self-center rounded-full border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] px-3 text-[12.5px] font-medium text-[var(--af-ink-secondary)] transition-colors hover:bg-[var(--af-bg-surface-hover)] hover:text-[var(--af-ink-primary)] fine:min-h-8 ${focusRing}`}
+              >
+                <SparklesIcon aria-hidden className="size-3.5 shrink-0 text-[var(--af-accent)]" />
+                <span>How Feed works</span>
+              </button>
+            )}
             {/* Decide: only decisions, next one first (decideRank.ts). A view switch, kept on this device. */}
             {!bare && <button type="button" aria-pressed={decide} aria-label={DECIDE_COPY.toggleLabel} onClick={() => { setDecide(!decide); mainRef.current?.scrollTo({ top: 0 }); }}
               className={`relative flex h-11 self-center shrink-0 items-center justify-center rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:h-9 ${decide ? "border-foreground bg-foreground text-background" : "border-border"}`}>
@@ -2564,6 +2616,41 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         }}>
           <FeedMap className={adaptiveOn ? "min-w-0 basis-full min-[560px]:basis-0 min-[560px]:flex-1" : "min-w-0 flex-1"} value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
             present={{ needs: !snoozedOnly && !expiredOnly && (needsCount > 0 || !adaptiveOn), updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !decide && !!historyRows.length }} />
+          {adaptiveOn && (
+            <div
+              role="radiogroup"
+              aria-label="Feed layout"
+              data-feed-view-switcher=""
+              className="inline-flex h-10 shrink-0 items-center rounded-full border border-[var(--af-border-subtle)] bg-[var(--af-bg-track)] p-0.5 fine:h-9"
+            >
+              {(
+                [
+                  { mode: "expanded", label: "Feed", Icon: StretchHorizontalIcon },
+                  { mode: "compact", label: "Compact", Icon: Rows3Icon },
+                  { mode: "cards", label: "Grid", Icon: LayoutGridIcon },
+                ] as const
+              ).map(({ mode, label, Icon }) => {
+                const selected = viewMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setViewMode(mode)}
+                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium transition-colors ${focusRing} ${
+                      selected
+                        ? "bg-[var(--af-bg-seg-active)] text-[var(--af-ink-primary)] shadow-[var(--af-seg-active-shadow)]"
+                        : "text-[var(--af-ink-secondary)] hover:text-[var(--af-ink-primary)]"
+                    }`}
+                  >
+                    <Icon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="hidden sm:inline">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
             className={adaptiveOn
               ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
@@ -2607,22 +2694,60 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       <div inert={!!pageEntry || !!liftedShown}>
       {ask}
       {finishSetup}
-      {adaptiveOn && !bare && !feedPreview && !activePolicy && !onboardingDismissed && agentPage === null && snapshot && (
-        <FeedOnboardingCard
+      {adaptiveOn && !feedPreview && agentPage === null && snapshot && (welcomeManualOpen || (!welcomeSeen && (bare || Boolean(adaptive?.accountKey)))) && (
+        <LazyFeedWelcomeStory
           cardCount={rawMatching.length}
-          onStartAgentOnboarding={() => {
-            setOnboardingMode("courier_peer");
-            setOnboardingStep("connect");
-            setOnboardingOpen(true);
+          connectorSummaries={adaptive?.connectorSummaries}
+          onOpenConnectors={adaptive?.onOpenConnectors}
+          onSaveRoutines={async ({ promptText }) => {
+            const compiled = compileFeedPromptLocal(promptText, effectiveAdaptivePolicy);
+            if (adaptive?.onSavePolicy) {
+              await adaptive.onSavePolicy(compiled, promptText);
+            } else {
+              setLocalAdaptivePolicy(compiled);
+              setLocalAdaptivePrompt(promptText);
+            }
+            if (adaptive?.onSendOnboardingBrief) {
+              await adaptive.onSendOnboardingBrief({
+                id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `brief-${Date.now()}`,
+                text: promptText,
+                inputMode: "text",
+                targetMode: "private_agent",
+                roles: ["curator"],
+                createdAt: new Date().toISOString(),
+              });
+            }
+            setSortBy("adaptive");
           }}
-          onUsePrivateAgent={() => {
-            setOnboardingMode("private_agent");
-            setOnboardingStep("describe");
-            setOnboardingOpen(true);
+          onAskWithSeed={(seedPrompt) => {
+            setWelcomeManualOpen(false);
+            setWelcomeSeen(true);
+            saveWelcomeStorySeen(true, adaptive?.accountKey);
+            adaptive?.onDiscussWithMain?.(seedPrompt);
           }}
           onDismiss={() => {
-            setOnboardingDismissed(true);
-            saveOnboardingCardDismissed(true, adaptive?.accountKey);
+            setWelcomeManualOpen(false);
+            setWelcomeSeen(true);
+            saveWelcomeStorySeen(true, adaptive?.accountKey);
+          }}
+          onAskPrivateAgent={() => {
+            setWelcomeManualOpen(false);
+            setWelcomeSeen(true);
+            saveWelcomeStorySeen(true, adaptive?.accountKey);
+            requestAnimationFrame(() => {
+              const input = mainRef.current?.querySelector<HTMLElement>("[data-bots-ask] textarea, [data-bots-ask] input");
+              if (input) {
+                mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+                input.focus();
+                return;
+              }
+              adaptive?.onDiscussWithMain?.("Hi! What can we work on together in TinyCloud One?");
+            });
+          }}
+          onOpenRecording={() => {
+            setWelcomeManualOpen(false);
+            setWelcomeSeen(true);
+            saveWelcomeStorySeen(true, adaptive?.accountKey);
           }}
         />
       )}
@@ -2852,14 +2977,181 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           />
         </article>
       )}
-      {snapshot && agentPage === null && !listed.length && !previewSampleCards.length && !calmFloorCard && (bare
-        ? <section aria-labelledby="home-empty-title" className={cardClass}>
-          <h2 id="home-empty-title" className="font-display text-[1.375rem] font-normal leading-[1.2]">{HOME_EMPTY_TITLE}</h2>
-          <p className="mt-2 max-w-[60ch] text-base leading-[1.5]">{HOME_EMPTY_BODY}</p>
-          <Link to={PATHS.chat} className={primaryPillClass}>{HOME_EMPTY_CHAT}</Link>
-          <AgentPrompt copyButton={({ onClick, children }) => <button type="button" className={primaryPillClass} onClick={onClick}>{children}</button>}
-            aside={<FeedLink href={FEED_SKILL_URL} className={quietClass}>{HOME_EMPTY_HOW}</FeedLink>} />
-        </section>
+      {snapshot && agentPage === null && adaptiveOn && !feedPreview && bare && (adaptive?.connectorSummaries?.some((c) => c.connected)) && !(welcomeManualOpen || !welcomeSeen) && (() => {
+        const connected = (adaptive?.connectorSummaries ?? []).filter((c) => c.connected);
+        const anySyncing = connected.some((c) => c.syncing);
+        return (
+          <section
+            data-feed-live-sync-card=""
+            className="mb-5 rounded-[24px] border border-indigo-500/25 bg-white p-5 shadow-xs sm:p-6 dark:border-indigo-400/25 dark:bg-[#111318]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.07] pb-4 dark:border-white/[0.08]">
+              <BotWorkingStatus
+                bot={MAIN_BOT}
+                size={32}
+                step={anySyncing ? "Syncing your connected tools into your vault…" : "Connected sources ready in your vault"}
+              />
+              {adaptive?.onOpenConnectors ? (
+                <button
+                  type="button"
+                  onClick={adaptive.onOpenConnectors}
+                  className={`inline-flex min-h-9 cursor-pointer items-center rounded-full border border-black/[0.09] px-3.5 text-xs font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] ${focusRing}`}
+                >
+                  Manage connectors
+                </button>
+              ) : (
+                <Link
+                  to={PATHS.connectors}
+                  className={`inline-flex min-h-9 items-center rounded-full border border-black/[0.09] px-3.5 text-xs font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] ${focusRing}`}
+                >
+                  Manage connectors
+                </Link>
+              )}
+            </div>
+            <div className="mt-4 space-y-2">
+              {connected.map((conn) => (
+                <div
+                  key={conn.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-black/[0.06] bg-[#FAF9F6] px-4 py-2.5 dark:border-white/[0.07] dark:bg-[#151820]"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-foreground">{conn.name}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {conn.syncing
+                        ? "Importing recent activity…"
+                        : conn.itemCount > 0
+                          ? `${conn.itemCount} ${conn.itemCount === 1 ? "meeting" : "meetings"} indexed`
+                          : "Connected and ready"}
+                    </p>
+                  </div>
+                  <span
+                    className={
+                      conn.syncing
+                        ? "shrink-0 rounded-full bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
+                        : "shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                    }
+                  >
+                    {conn.syncing ? "Syncing" : "Ready"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]">
+              <span className="text-xs text-muted-foreground">
+                Your Feed updates automatically as new cards arrive. Want a brief right now?
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  adaptive?.onDiscussWithMain?.(
+                    "Review my recently synced meetings and give me a concise brief with open decisions and next steps.",
+                  )
+                }
+                className={`inline-flex min-h-9 cursor-pointer items-center rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90 ${focusRing}`}
+              >
+                Ask TrustBot to brief my meetings
+              </button>
+            </div>
+          </section>
+        );
+      })()}
+      {snapshot && agentPage === null && !listed.length && !previewSampleCards.length && !calmFloorCard && !(adaptiveOn && bare && (welcomeManualOpen || !welcomeSeen)) && (bare
+        ? (adaptiveOn
+            ? (adaptive?.connectorSummaries?.some((c) => c.connected)
+                ? null
+                : <section
+                    data-feed-day1-starter=""
+                    aria-labelledby="day1-starter-title"
+                    className="rounded-[24px] border border-black/[0.08] bg-white p-5 shadow-xs sm:p-6 dark:border-white/[0.08] dark:bg-[#111318]"
+                  >
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                      <PrivateCloudCharacter mood="greeting" size="md" />
+                      <div className="min-w-0 flex-1">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
+                          Vault ready · Private to you
+                        </span>
+                        <h2 id="day1-starter-title" className="mt-2 font-display text-xl font-medium tracking-tight text-foreground sm:text-2xl">
+                          Your Feed builds itself the moment you bring one thing in.
+                        </h2>
+                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                          Drop a file, connect a calendar or call tool, or ask TrustBot above — your first response starts right away.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-black/[0.07] pt-4 dark:border-white/[0.08]">
+                      <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90">
+                        <FileTextIcon aria-hidden className="size-3.5" />
+                        <span>Drop or choose a file</span>
+                        <input
+                          type="file"
+                          className="sr-only"
+                          accept=".txt,.md,.markdown,.csv,.json,.log,.pdf"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (!file) return;
+                            void readLocalSeedFile(file).then((loaded) => {
+                              const prompt = loaded.content
+                                ? `Summarize this file I just brought in (${loaded.name}) and give me 3 clear takeaways and next steps:\n\n${loaded.content}`
+                                : `I just added a file (${loaded.name}, ${loaded.sizeKb} KB). What should we organize from it next?`;
+                              adaptive?.onDiscussWithMain?.(prompt);
+                            });
+                          }}
+                        />
+                      </label>
+                      {adaptive?.onOpenConnectors ? (
+                        <button
+                          type="button"
+                          onClick={adaptive.onOpenConnectors}
+                          className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
+                        >
+                          <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                          <span>Connect Calendar, Granola, or Fireflies</span>
+                        </button>
+                      ) : (
+                        <Link
+                          to={PATHS.connectors}
+                          className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
+                        >
+                          <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                          <span>Connect Calendar, Granola, or Fireflies</span>
+                        </Link>
+                      )}
+                      {adaptive?.onOpenCapture ? (
+                        <button
+                          type="button"
+                          onClick={adaptive.onOpenCapture}
+                          className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
+                        >
+                          <MicIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                          <span>Record a call</span>
+                        </button>
+                      ) : (
+                        <Link
+                          to={PATHS.capture}
+                          className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
+                        >
+                          <MicIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                          <span>Record a call</span>
+                        </Link>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setWelcomeManualOpen(true)}
+                        className={`inline-flex min-h-9 cursor-pointer items-center rounded-full px-3 text-xs font-medium text-muted-foreground hover:text-foreground ${focusRing}`}
+                      >
+                        Set up routines
+                      </button>
+                    </div>
+                  </section>)
+            : <section aria-labelledby="home-empty-title" className={cardClass}>
+                <h2 id="home-empty-title" className="font-display text-[1.375rem] font-normal leading-[1.2]">{HOME_EMPTY_TITLE}</h2>
+                <p className="mt-2 max-w-[60ch] text-base leading-[1.5]">{HOME_EMPTY_BODY}</p>
+                <Link to={PATHS.chat} className={primaryPillClass}>{HOME_EMPTY_CHAT}</Link>
+                <AgentPrompt copyButton={({ onClick, children }) => <button type="button" className={primaryPillClass} onClick={onClick}>{children}</button>}
+                  aside={<FeedLink href={FEED_SKILL_URL} className={quietClass}>{HOME_EMPTY_HOW}</FeedLink>} />
+              </section>)
         : <div className="mb-4 rounded-[20px] px-[18px] py-4 text-[15px] text-muted-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))]">
           <p>{expiredOnly ? "No expired cards." : snoozedOnly ? "No snoozed cards." : filtersOn ? "No cards match this filter." : feedPreview && activeWindowDef ? `No cards scheduled for ${activeWindowDef.label}.` : "Nothing needs you."}</p>
           {!!filtersOn && <button type="button" className="mt-2 inline-flex min-h-11 items-center rounded-xl border border-border px-3 text-sm text-foreground" onClick={clearFilters}>Clear filter</button>}
@@ -3042,7 +3334,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             setLocalAdaptivePolicy(nextPolicy);
             setLocalAdaptivePrompt(nextPrompt);
           }
-          setOnboardingDismissed(true);
+          setWelcomeSeen(true);
+          saveWelcomeStorySeen(true, adaptive?.accountKey);
           saveOnboardingCardDismissed(true, adaptive?.accountKey);
           setFeedPreview(null);
           setSortBy("adaptive");

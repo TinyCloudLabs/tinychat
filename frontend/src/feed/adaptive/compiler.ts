@@ -10,21 +10,21 @@ export interface StarterFeedPrompt {
 export const STARTER_FEED_PROMPTS: readonly StarterFeedPrompt[] = [
   {
     id: "daily-rhythm",
-    label: "Daily rhythm & Gene Keys",
+    label: "Morning briefing & quiet evenings",
     prompt:
-      "In the morning, show today's meetings, my sleep and health report, and an overnight summary from my agents. Pull one daily reflection from my Gene Keys book and make it relevant to my day. In the evening, focus on wellness and give me a 10-minute meditation timer. Only P0 alerts should break into quiet hours.",
+      "In the morning, show today's meetings, my sleep and health summary, an overnight digest from my agents, and a short reading reflection. In the evening, wind down quietly with a 10-minute breathing timer and hold routine work until morning unless it's truly urgent.",
   },
   {
     id: "calm-focus",
-    label: "Calm workday focus",
+    label: "Decisions first during work hours",
     prompt:
-      "Keep mornings calm with sleep metrics and today's schedule. During the workday, prioritize decisions and agent tasks. Hold routine updates and finances for the evening, and only let P0 urgent alerts interrupt.",
+      "Keep mornings calm with sleep metrics and today's schedule. During the workday, prioritize decisions and agent tasks. Hold routine updates and finances for the evening, and keep quiet hours free of non-urgent noise.",
   },
   {
     id: "evening-winddown",
     label: "Quiet evenings",
     prompt:
-      "Surface meetings and overnight agent digests in the morning, keep evenings strictly for wellness, Gene Keys reflection, and a meditation timer, and mute finance noise.",
+      "Surface meetings and overnight agent digests in the morning, keep evenings calm for wellness and a short wind-down timer, and mute finance noise.",
   },
 ];
 
@@ -245,7 +245,7 @@ export function compileFeedPromptLocal(
       enabled: true,
       window: "anytime",
       cadence: "daily",
-      sources: isGeneKeys ? ["gene-keys", "meetings"] : ["gene-keys"],
+      sources: isGeneKeys ? ["gene-keys", "meetings"] : [],
       instructions: isGeneKeys
         ? "Select one Gene Key from Sam's profile and present it as a swipeable visual carousel or reflection connecting its Shadow, Gift, and Siddhi to today's context."
         : "Surface a short visual carousel or passage from the owner's library connected to today's focus.",

@@ -665,7 +665,7 @@ export function FeedOnboardingSheet({
                   setUsedTyping(true);
                   setSubmitError(null);
                 }}
-                placeholder="e.g. In the morning show today's meetings, my sleep report, and an overnight digest from my agents. Keep evenings strictly calm with a daily Gene Keys reflection and a 10-minute meditation timer—hold work until morning unless it's P0."
+                placeholder="e.g. Show today's meetings and an overnight summary from my agents in the morning, put decisions first during work hours, and hold routine work updates in the evening."
                 className={`w-full resize-y rounded-2xl border border-[var(--af-border-chip)] bg-[var(--af-bg-seg-active)] p-3.5 text-[14.5px] leading-[21px] text-[var(--af-ink-primary)] placeholder:text-[var(--af-ink-meta)] ${focusRing}`}
               />
 
