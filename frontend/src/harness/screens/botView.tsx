@@ -1,6 +1,6 @@
 // The Bots view in the Chat slot (TC-3325), inside the app's navigation, with a fake bots service: Main's earlier
 // messages with Markdown, a reply streaming in, a failed reply with Try again, and the history expiry notice.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 
 import { defaultTrustbotConfig } from "@tinyboilerplate/core";
 
@@ -21,9 +21,9 @@ import { createBotChats, type BotChats } from "@/bots/useBotChat";
 import { useSizeClass } from "@/lib/sizeClass";
 import { cn } from "@/lib/utils";
 import { NavRail } from "@/shell/NavRail";
-import { navItems, navKindFor } from "@/shell/navItems";
+import { navItems, navKindFor, pillItems } from "@/shell/navItems";
 import { Sidebar } from "@/shell/Sidebar";
-import { TabBar } from "@/shell/TabBar";
+import { PillTabBar } from "@/shell/TabBar";
 import { HARNESS_DID, harnessTcw } from "../stubs";
 import type { HarnessScreen } from "../screen";
 
@@ -113,13 +113,38 @@ function WireScreen() {
 
 function Frame({ children }: { children: ReactNode }) {
   const nav = navKindFor(useSizeClass());
-  const navProps = { items: navItems(0), current: "chat" as const, replace: false, onReselect: () => {} };
+  const pill = nav === "tabbar";
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.nav = nav;
+    if (pill) root.dataset.pill = "";
+    else delete root.dataset.pill;
+    return () => {
+      delete root.dataset.nav;
+      delete root.dataset.pill;
+    };
+  }, [nav, pill]);
+  const navProps = {
+    items: navItems(0, { pins: [], apps: [], oneNav: true }),
+    current: "chat" as const,
+    replace: false,
+    onReselect: () => {},
+  };
   return (
     <div className={cn("grid h-[100dvh] min-h-0 bg-background text-foreground", GRID[nav])}>
-      {nav === "sidebar" ? <Sidebar {...navProps} settings /> : null}
-      {nav === "rail" ? <NavRail {...navProps} settings /> : null}
-      <div className="h-full min-h-0 min-w-0 overflow-hidden" data-surface="chat">{children}</div>
-      {nav === "tabbar" ? <TabBar {...navProps} /> : null}
+      {nav === "sidebar" ? <Sidebar {...navProps} settings you /> : null}
+      {nav === "rail" ? <NavRail {...navProps} settings you /> : null}
+      <main
+        className={cn("relative h-full min-h-0 min-w-0 overflow-hidden", pill && "col-start-1 row-start-1 row-end-3")}
+        data-surface="chat"
+      >
+        {children}
+      </main>
+      {pill ? (
+        <div className="pointer-events-none relative z-30 col-start-1 row-start-2">
+          <PillTabBar items={pillItems(0)} current="chat" replace={false} onReselect={() => {}} settings />
+        </div>
+      ) : null}
     </div>
   );
 }

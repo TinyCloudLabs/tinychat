@@ -70,7 +70,7 @@ export function NativeSignIn(props: {
               aria-label="Close sign-in"
               disabled={busy}
               onClick={props.onClose}
-              className="tap-transparent -ml-1.5 flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              className="tap-transparent -ml-2.5 -my-1.5 flex size-11 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:-ml-1.5 fine:my-0 fine:size-8"
             >
               <XIcon aria-hidden className="size-4" />
             </button>
