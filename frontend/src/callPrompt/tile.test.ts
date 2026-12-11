@@ -275,6 +275,25 @@ describe("the call prompt tile", () => {
     tile = null;
     expect(view.unlistened()).toBe(1);
   });
+
+  test("start-recording offer tile and fallback dot keep non-button drag regions intact", async () => {
+    const view = await mount({ phase: "offered" });
+    const tileEl = view.root.querySelector<HTMLElement>(".cp-tile");
+    const actionsEl = view.root.querySelector<HTMLElement>(".cp-actions");
+    expect(tileEl?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(actionsEl?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(view.start()?.hasAttribute("data-tauri-drag-region")).toBe(false);
+    expect(view.dismiss()?.hasAttribute("data-tauri-drag-region")).toBe(false);
+
+    let tileBubbleCount = 0;
+    tileEl!.addEventListener("mousedown", () => { tileBubbleCount++; });
+    view.start()!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+    view.dismiss()!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+    expect(tileBubbleCount).toBe(0);
+
+    view.emit({ phase: "recording" });
+    expect(view.dot()?.hasAttribute("data-tauri-drag-region")).toBe(true);
+  });
 });
 
 describe("the time on the recording bar", () => {
@@ -301,7 +320,7 @@ describe("the time on the recording bar", () => {
 });
 
 describe("the recording bar", () => {
-  test("compact Granola pill: mark icon, draggable surface, 6 speech waveform bars, and Stop button", async () => {
+  test("compact floating pill: mark icon, draggable surface, 6 speech waveform bars, and Stop button", async () => {
     const view = await mount({ phase: "recording", elapsedMs: 754_000, paused: false });
     expect(view.bar()).not.toBeNull();
     expect(view.root.querySelector(".cp-tile")).toBeNull();

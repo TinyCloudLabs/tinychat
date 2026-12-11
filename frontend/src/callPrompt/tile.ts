@@ -2,7 +2,7 @@
 // `call-prompt`, frontend/call-prompt.html). Its own entry, in plain TypeScript: it must not load the app's entry
 // chunk. The native side owns every decision (when to offer, when to hide); the tile shows the state it is sent,
 // lets the user drag it anywhere on screen, and passes on clicks. While the recording runs, it shrinks to a
-// compact Granola-style pill: the TinyCloud mark, live green speech waveform bars, and a rounded-square Stop button.
+// compact recording bar pill: the TinyCloud mark, live speech waveform bars, and a rounded-square Stop button.
 
 export type CallPromptPhase = "hidden" | "offered" | "starting" | "recording";
 
@@ -137,6 +137,7 @@ export function mountCallPromptTile(
   const label = element("p", "cp-label");
   label.textContent = "Record this call";
   const actions = element("div", "cp-actions");
+  actions.setAttribute("data-tauri-drag-region", "");
   const start = element("button", "cp-button cp-start");
   start.type = "button";
   start.textContent = "Start";
@@ -145,11 +146,12 @@ export function mountCallPromptTile(
   dismiss.textContent = "Not now";
   actions.append(start, dismiss);
   const dot = element("span", "cp-dot");
+  dot.setAttribute("data-tauri-drag-region", "");
   dot.setAttribute("role", "img");
   dot.setAttribute("aria-label", "Recording");
   tile.append(mark, label, actions);
 
-  // The compact Granola-style recording bar: TinyCloud mark + live green speech waveform + Stop.
+  // The compact floating recording bar: TinyCloud mark + live speech waveform + Stop.
   // Double-clicking the bar surface opens the main TinyCloud One window.
   const bar = element("div", "cp-bar");
   bar.setAttribute("data-tauri-drag-region", "");

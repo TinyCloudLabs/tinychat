@@ -36,9 +36,13 @@
   border: 1px solid hsl(var(--border));
   border-radius: calc(var(--radius) + 4px);
   overflow: hidden;
-  cursor: default;
+  cursor: grab;
   -webkit-user-select: none;
   user-select: none;
+}
+
+.cp-tile:active {
+  cursor: grabbing;
 }
 
 .cp-mark {
@@ -84,7 +88,7 @@
   font-size: 0.875rem;
   line-height: 1.25rem;
   font-weight: 500;
-  cursor: default;
+  cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition: background-color var(--dur-press), opacity var(--dur-press), transform var(--dur-press);
 }
@@ -99,6 +103,7 @@
 }
 
 .cp-button:disabled {
+  cursor: default;
   opacity: 0.5;
 }
 
@@ -139,7 +144,7 @@
   background: hsl(var(--live));
 }
 
-/* The compact Granola-style recording bar: fills its 120 x 38 window as a sleek pill. */
+/* Compact floating recording bar: fills its 120 x 38 window as a sleek pill. */
 .cp-bar {
   box-sizing: border-box;
   width: 100%;
@@ -181,7 +186,7 @@
   pointer-events: none;
 }
 
-/* Live speech waveform bars: bright Granola green while speaking, muted olive at rest, flat grey when paused. */
+/* Live speech waveform bars: TinyCloud live red while speaking, dimmed while listening, flat grey when paused. */
 .cp-wave {
   flex: 1;
   min-width: 0;
@@ -198,14 +203,14 @@
   width: 2.5px;
   height: 100%;
   border-radius: 999px;
-  background: #76b82a;
-  opacity: 0.68;
+  background: hsl(var(--live) / 0.72);
+  opacity: 0.72;
   transform-origin: center;
   transition: transform 90ms ease-out, background-color 140ms ease, opacity 140ms ease;
 }
 
 .cp-bar[data-speaking="true"] .cp-wave-bar {
-  background: #8fd639;
+  background: hsl(var(--live));
   opacity: 1;
 }
 

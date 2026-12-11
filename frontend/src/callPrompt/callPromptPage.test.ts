@@ -62,8 +62,12 @@ describe("the compact speech waveform bar", () => {
     return within.slice(at, within.indexOf("}", at));
   };
 
-  test("highlights live speech in green and dims cleanly when paused", () => {
+  test("uses TinyCloud live token for speech bars and dims cleanly when paused", () => {
+    expect(rule(".cp-tile")).toContain("cursor: grab");
     expect(rule(".cp-wave-bar")).toContain("transition:");
+    expect(rule(".cp-wave-bar")).toContain("hsl(var(--live)");
+    expect(rule(".cp-wave-bar")).not.toMatch(/#[0-9a-f]{3,8}/i);
+    expect(rule('.cp-bar[data-speaking="true"] .cp-wave-bar')).toContain("hsl(var(--live))");
     expect(rule('.cp-bar[data-speaking="true"] .cp-wave-bar')).toContain("opacity: 1");
     const paused = rule('.cp-bar[data-paused="true"] .cp-wave-bar');
     expect(paused).toContain("transition: none");

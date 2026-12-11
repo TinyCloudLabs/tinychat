@@ -1,23 +1,25 @@
-/* The desktop note view: Granola-inspired notes + real-time transcript beside compact audio controls. */
+/* The desktop note view: notes + real-time transcript beside compact audio controls using TinyCloud tokens. */
 .soft-skin.pr.dr.nv {
   padding: 20px 36px 18px;
-  --nv-green: #65a30d;
-  --nv-green-bright: #84cc16;
-  --nv-green-bg: rgba(101, 163, 13, 0.14);
-  --nv-mic-bg: #eef4df;
-  --nv-mic-border: #d5e2b5;
-  --nv-remote-bg: rgba(120, 113, 108, 0.09);
-  --nv-remote-border: rgba(120, 113, 108, 0.18);
+  --nv-live: hsl(var(--live));
+  --nv-live-soft: hsl(var(--live) / 0.12);
+  --nv-live-border: hsl(var(--live) / 0.25);
+  --nv-live-soft-hover: hsl(var(--live) / 0.22);
+  --nv-mic-bg: hsl(var(--muted));
+  --nv-mic-border: hsl(var(--border));
+  --nv-remote-bg: hsl(var(--card));
+  --nv-remote-border: hsl(var(--border));
 }
 
 .soft-skin.soft-night.pr.dr.nv {
-  --nv-green: #93e03b;
-  --nv-green-bright: #a3e635;
-  --nv-green-bg: rgba(147, 224, 59, 0.14);
-  --nv-mic-bg: rgba(132, 204, 22, 0.14);
-  --nv-mic-border: rgba(163, 230, 53, 0.28);
-  --nv-remote-bg: rgba(255, 255, 255, 0.06);
-  --nv-remote-border: rgba(255, 255, 255, 0.12);
+  --nv-live: hsl(var(--live));
+  --nv-live-soft: hsl(var(--live) / 0.16);
+  --nv-live-border: hsl(var(--live) / 0.32);
+  --nv-live-soft-hover: hsl(var(--live) / 0.26);
+  --nv-mic-bg: hsl(var(--surface-2));
+  --nv-mic-border: hsl(var(--border));
+  --nv-remote-bg: hsl(var(--card));
+  --nv-remote-border: hsl(var(--border));
 }
 
 .nv .nv-col {
@@ -80,7 +82,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--nv-green);
+  background: var(--nv-live);
 }
 
 .nv .nv-tab-count {
@@ -101,7 +103,7 @@
   margin-left: 0;
 }
 
-/* Top-right compact Granola waveform + stop pill and its popover menu */
+/* Top-right compact waveform + stop pill and its popover menu */
 .nv .nv-pill-wrap {
   position: relative;
   margin-left: auto;
@@ -140,7 +142,7 @@
 
 .nv .nv-pill-bars .halo-bars span {
   width: 2.5px !important;
-  background: var(--nv-green) !important;
+  background: var(--nv-live) !important;
 }
 
 .nv .nv-pill[data-paused="true"] .nv-pill-bars .halo-bars span {
@@ -153,13 +155,13 @@
   width: 30px;
   height: 30px;
   border-radius: 999px;
-  background: rgba(229, 72, 63, 0.14);
+  background: var(--nv-live-soft);
   color: var(--red-text);
 }
 
 .nv .nv-pill-stop:hover:not(:disabled),
 .nv .nv-pill-stop:focus-visible:not(:disabled) {
-  background: rgba(229, 72, 63, 0.24);
+  background: var(--nv-live-soft-hover);
 }
 
 .nv .nv-pill-stop:disabled {
@@ -257,7 +259,7 @@
 }
 
 .nv .nv-meter-seg[data-lit="true"] {
-  background: var(--nv-green);
+  background: var(--nv-live);
   box-shadow: none;
 }
 
@@ -314,8 +316,8 @@
 }
 
 .nv .nv-tr-badge[data-status="live"] {
-  background: var(--nv-green-bg);
-  box-shadow: none;
+  background: var(--nv-live-soft);
+  box-shadow: inset 0 0 0 1px var(--nv-live-border);
 }
 
 .nv .nv-tr-dot {
@@ -326,7 +328,7 @@
 }
 
 .nv .nv-tr-badge[data-status="live"] .nv-tr-dot {
-  background: var(--nv-green);
+  background: var(--nv-live);
   animation: nv-pulse 1.8s ease-in-out infinite;
 }
 
@@ -475,7 +477,7 @@
 
 .nv .nv-tr-dots {
   letter-spacing: 0.1em;
-  color: var(--nv-green);
+  color: var(--dim);
 }
 
 .nv .nv-tr-bubble {

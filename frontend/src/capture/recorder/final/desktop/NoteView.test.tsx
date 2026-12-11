@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StaticRecorderProvider, type RecorderValue } from "../../RecorderProvider";
 import type { AudioInputsSource } from "../useAudioInputs";
@@ -147,7 +149,7 @@ describe("NoteView", () => {
     expect(out).toContain("Live · Apple Speech");
   });
 
-  test("Transcript tab shows olive mic bubbles, neutral remote bubbles, and streaming partial", () => {
+  test("Transcript tab shows neutral mic and remote bubbles, and streaming partial", () => {
     const out = html({}, { ...recording, recordingId: "rec-test" }, {
       inputs: sampleInputs,
       defaultTab: "transcript",
@@ -193,5 +195,13 @@ describe("NoteView", () => {
     expect(out).toContain('role="meter"');
     expect(out).toContain("Auto");
     expect(out).toContain("Sound &amp; capture settings");
+  });
+
+  test("noteView.css uses TinyCloud palette tokens with no hardcoded hex colors", () => {
+    const css = readFileSync(path.join(import.meta.dir, "noteView.css"), "utf8");
+    expect(css).toContain("hsl(var(--live))");
+    expect(css).toContain("hsl(var(--muted))");
+    expect(css).toContain("hsl(var(--card))");
+    expect(css).not.toMatch(/#[0-9a-f]{3,8}/i);
   });
 });
