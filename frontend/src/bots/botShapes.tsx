@@ -1,4 +1,4 @@
-// Original avatar silhouettes in a common 48 × 48 frame.
+// Original avatar silhouettes in a common 48 × 48 frame, kept aligned with backend/src/bot-catalog.ts.
 const contours = {
   pebble: "M24 5C34 5 43 12 43 24C43 36 35 43 23 43C11 43 5 36 5 25C5 14 12 5 24 5Z",
   sprout: "M19 17C18 10 23 5 33 5C32 13 29 17 26 19C37 18 43 26 41 34C39 43 29 44 21 43C11 43 5 38 6 30C7 24 12 19 19 17Z",

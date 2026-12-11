@@ -1,11 +1,12 @@
-// The working indicator (TC-4382): the bot's chosen icon, drawn without motion, inside a frame of this file's own.
-// A light runs around the frame, a glow breathes behind it and a glare sweeps across the step text beside it. The
-// avatar and the shapes are shared across the app, so none of the motion is theirs: it is all in botWorking.css.
+// The working indicator (TC-4382): the bot's Cloud Companion character drawn in its working state when motion is
+// allowed, and serene greeting state when reduced-motion is active. The step text beside it is announced politely.
 import { useSyncExternalStore } from "react";
 
+import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import { cn } from "@/lib/utils";
-import { MAIN_BOT, type BotFace, type ShapedBotFace } from "./BotAvatar";
-import { BOT_COLOURS, BotShape } from "./botShapes";
+import { MAIN_BOT, resolveBotShapeColour, type BotFace, type ShapedBotFace } from "./BotAvatar";
+import { colourToCloudTint, shapeToCloudAccessory } from "./botCloudAppearance";
+import { BOT_COLOURS } from "./botShapes";
 import "./botWorking.css";
 
 /** A bot's icon as the avatar takes it: the main bot's first icon or a shape and colour its owner picked. */
@@ -25,44 +26,37 @@ export function useWorkingMotion(): boolean {
   return !useSyncExternalStore(watchMotion, motionReduced, () => true);
 }
 
-/** The frame the light runs around: a rounded square in a 100 × 100 box, its length counted as 100. */
-const FRAME = "M33 4H67A29 29 0 0 1 96 33V67A29 29 0 0 1 67 96H33A29 29 0 0 1 4 67V33A29 29 0 0 1 33 4Z";
-/** How far the frame stands out from the icon's square, in CSS px. */
-const REACH = 3;
-
 interface BotWorkingMarkProps {
   bot: WorkingBot;
   size?: number;
   className?: string;
 }
 
-/** The icon with the running light. Decorative: the step text beside it or the bot's name says the rest. */
+/** The icon with the working indicator. Decorative: the step text beside it or the bot's name says the rest. */
 export function BotWorkingMark({ bot, size = 28, className }: BotWorkingMarkProps) {
   const motion = useWorkingMotion();
-  // The avatar's rule for the main bot before its owner picks a shape.
   const face = !("icon" in bot) && bot.key === "main" && bot.name === MAIN_BOT.name && bot.shape === "pebble" && bot.colour === "blue"
     ? MAIN_BOT : bot;
-  const hue = "icon" in face ? face.hue : BOT_COLOURS[face.colour];
-  const stroke = (1.75 * 100) / (size + REACH * 2);
+  const { shape, colour } = resolveBotShapeColour(face);
+  const hue = "icon" in face ? face.hue : BOT_COLOURS[colour];
+  const tint = colourToCloudTint(colour);
+  const accessory = shapeToCloudAccessory(shape);
   return (
     <span
       aria-hidden
       data-bot-working=""
       {...(motion ? { "data-motion": "" } : {})}
-      className={cn("tc-bot-working relative inline-flex shrink-0", className)}
+      className={cn("tc-bot-working relative inline-flex shrink-0 items-center justify-center", className)}
       style={{ width: size, height: size, fontSize: size, ["--tc-working-hue" as string]: hue }}
     >
-      <span className="tc-bot-working-glow absolute inset-0 rounded-[30%]" />
-      <span className="tc-bot-working-plate relative flex size-full items-center justify-center rounded-[30%] text-foreground/80">
-        {"icon" in face
-          ? <face.icon style={{ width: size * 0.48, height: size * 0.48 }} strokeWidth={1.75} />
-          : <BotShape shape={face.shape} size={size * 0.75} />}
-      </span>
-      <svg className="pointer-events-none absolute" style={{ inset: -REACH }} viewBox="0 0 100 100" fill="none" strokeWidth={stroke} strokeLinecap="round">
-        <path className="tc-bot-working-track" d={FRAME} />
-        <path className="tc-bot-working-run" d={FRAME} pathLength={100} strokeDasharray="22 78" />
-        <path className="tc-bot-working-run" d={FRAME} pathLength={100} strokeDasharray="7 93" strokeDashoffset={-58} />
-      </svg>
+      <PrivateCloudCharacter
+        mood={motion ? "working" : "greeting"}
+        tint={tint}
+        accessory={accessory}
+        pixelSize={size}
+        interactive={false}
+        staticMotion={!motion}
+      />
     </span>
   );
 }
