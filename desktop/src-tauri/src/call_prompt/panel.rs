@@ -14,15 +14,21 @@
 //!   caught and logged.
 //!
 //! The page (`call-prompt.html`) is transparent and fills the window, so the window is the tile:
-//! 200 x 150 for the offer, and the 180 x 52 bar while the tile shows a recording ([`compact`]),
-//! docked at the same place.
+//! 200 x 150 for the offer, and the 120 x 38 compact bar while the tile shows a recording
+//! ([`compact`]), docked at the right edge initially and retaining any position the user drags it
+//! to.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use call_prompt::tile::{self, Area};
 use tauri::Monitor;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Position, Size, WebviewUrl, Wry};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, Position, Size, WebviewUrl,
+    Wry,
+};
 use tauri_nspanel::{
     CollectionBehavior, ManagerExt, PanelBuilder, PanelHandle, PanelLevel, StyleMask,
     WebviewPanelManager,
@@ -44,9 +50,63 @@ use class::CallPromptPanel;
 
 /// The window is the bar now (or has been asked to become it).
 static COMPACT: AtomicBool = AtomicBool::new(false);
+/// The panel is currently on screen.
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+/// The user dragged the panel to a custom position during this session.
+static USER_MOVED: AtomicBool = AtomicBool::new(false);
+/// Suppresses recording our own resize/dock moves as user drags.
+static PROGRAMMATIC_MOVE: AtomicBool = AtomicBool::new(false);
 
-/// Shows the tile, without focus, docked on the screen that holds the mouse, at its current
-/// shape: the offer (200 x 150), or the bar after [`compact`]. Builds it the first time.
+struct PanelPlacement {
+    origin: Option<(f64, f64)>,
+    size: (f64, f64),
+    last_programmatic: Option<((f64, f64), Instant)>,
+}
+
+static PLACEMENT: Mutex<PanelPlacement> = Mutex::new(PanelPlacement {
+    origin: None,
+    size: (tile::WIDTH, tile::HEIGHT),
+    last_programmatic: None,
+});
+
+const PROGRAMMATIC_SETTLE: Duration = Duration::from_millis(300);
+
+/// True only while the compact recording bar is shown on screen.
+pub fn is_bar_visible() -> bool {
+    COMPACT.load(Ordering::SeqCst) && VISIBLE.load(Ordering::SeqCst)
+}
+
+/// Records a manual drag position when `WindowEvent::Moved` arrives outside our own docking calls.
+pub fn record_window_moved(app: &AppHandle, physical_x: i32, physical_y: i32) {
+    if PROGRAMMATIC_MOVE.load(Ordering::SeqCst) || !VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(window) = app.get_webview_window(tile::WINDOW_LABEL) else {
+        return;
+    };
+    let scale = window
+        .scale_factor()
+        .ok()
+        .or_else(|| window.current_monitor().ok().flatten().map(|m| m.scale_factor()))
+        .unwrap_or(1.0);
+    let logical: LogicalPosition<f64> =
+        PhysicalPosition::new(physical_x, physical_y).to_logical(scale);
+    let mut placement = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(((px, py), at)) = placement.last_programmatic {
+        if at.elapsed() <= PROGRAMMATIC_SETTLE
+            && (logical.x - px).abs() <= 2.0
+            && (logical.y - py).abs() <= 2.0
+        {
+            return;
+        }
+    }
+    placement.origin = Some((logical.x, logical.y));
+    USER_MOVED.store(true, Ordering::SeqCst);
+}
+
+/// Shows the tile, without focus, docked on the screen that holds the mouse (or at the position
+/// the user dragged it to), at its current shape: the offer (200 x 150), or the bar after
+/// [`compact`]. Builds it the first time.
 pub fn show(app: &AppHandle) {
     let bar = COMPACT.load(Ordering::SeqCst);
     on_main(app, "show", move |app| {
@@ -58,12 +118,13 @@ pub fn show(app: &AppHandle) {
         } else {
             resize_and_dock(app, tile::WIDTH, tile::HEIGHT, false);
         }
+        VISIBLE.store(true, Ordering::SeqCst);
         panel.show();
     });
 }
 
-/// Gives the tile back its offer size, docked at the same place on the same screen, when it is
-/// the bar. Later calls do nothing.
+/// Gives the tile back its offer size, anchored where the user placed it or docked at the right
+/// edge on the same screen, when it is the bar. Later calls do nothing.
 pub fn expand(app: &AppHandle) {
     if !COMPACT.swap(false, Ordering::SeqCst) {
         return;
@@ -73,8 +134,8 @@ pub fn expand(app: &AppHandle) {
     });
 }
 
-/// Makes the tile the bar of a recording, docked at the same place on the same screen. Later
-/// calls do nothing until [`expand`].
+/// Makes the tile the compact bar of a recording, anchored where the user placed it or docked on
+/// the same screen. Later calls do nothing until [`expand`].
 pub fn compact(app: &AppHandle) {
     if COMPACT.swap(true, Ordering::SeqCst) {
         return;
@@ -97,6 +158,7 @@ pub fn prepare(app: &AppHandle, created: impl FnOnce(&AppHandle) + Send + 'stati
 /// Hides the tile. It stays built, hidden, for the next call.
 pub fn hide(app: &AppHandle) {
     on_main(app, "hide", |app| {
+        VISIBLE.store(false, Ordering::SeqCst);
         if let Some(panel) = existing(app) {
             panel.hide();
         }
@@ -156,6 +218,7 @@ fn build(app: &AppHandle) -> tauri::Result<PanelHandle<Wry>> {
         .level(PanelLevel::Floating)
         .has_shadow(false)
         .hides_on_deactivate(false)
+        .movable_by_window_background(true)
         .collection_behavior(
             CollectionBehavior::new()
                 .full_screen_auxiliary()
@@ -175,23 +238,39 @@ fn build(app: &AppHandle) -> tauri::Result<PanelHandle<Wry>> {
         .build()
 }
 
-/// Gives the tile this size and moves it to the right edge of a screen's usable area, vertically
-/// centred: the screen the window is on when `same_screen`, else the one that holds the mouse
-/// (the main screen when that cannot be told). Both window calls go to AppKit in this order.
+struct ProgrammaticMoveGuard;
+
+impl Drop for ProgrammaticMoveGuard {
+    fn drop(&mut self) {
+        PROGRAMMATIC_MOVE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Gives the tile this size and positions it: if the user dragged it, anchors its right edge and
+/// vertical center inside the current monitor; otherwise docks at the right edge of a screen's
+/// usable area, vertically centred. Both window calls go to AppKit in this order.
 fn resize_and_dock(app: &AppHandle, width: f64, height: f64, same_screen: bool) {
     let Some(window) = app.get_webview_window(tile::WINDOW_LABEL) else {
         return;
     };
+    PROGRAMMATIC_MOVE.store(true, Ordering::SeqCst);
+    let _guard = ProgrammaticMoveGuard;
     if let Err(error) = window.set_size(Size::Logical(LogicalSize::new(width, height))) {
         tracing::warn!(target: "exo_dev::call_prompt", operation = "resize", error = %error);
     }
+    let custom_origin = if USER_MOVED.load(Ordering::SeqCst) {
+        let placement = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
+        placement.origin.map(|origin| (origin, placement.size))
+    } else {
+        None
+    };
     let window_screen = || window.current_monitor().ok().flatten();
     let mouse_screen = || {
         app.cursor_position()
             .ok()
             .and_then(|cursor| app.monitor_from_point(cursor.x, cursor.y).ok().flatten())
     };
-    let monitor: Option<Monitor> = if same_screen {
+    let monitor: Option<Monitor> = if same_screen || custom_origin.is_some() {
         window_screen().or_else(mouse_screen)
     } else {
         mouse_screen()
@@ -203,16 +282,23 @@ fn resize_and_dock(app: &AppHandle, width: f64, height: f64, same_screen: bool) 
     let scale = monitor.scale_factor();
     let position = monitor.work_area().position.to_logical::<f64>(scale);
     let size = monitor.work_area().size.to_logical::<f64>(scale);
-    let (x, y) = tile::dock_sized(
-        Area {
-            x: position.x,
-            y: position.y,
-            width: size.width,
-            height: size.height,
-        },
-        width,
-        height,
-    );
+    let area = Area {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+    };
+    let (x, y) = match custom_origin {
+        Some((origin, old_size)) => {
+            tile::reposition_on_resize(area, origin, old_size, (width, height))
+        }
+        None => tile::dock_sized(area, width, height),
+    };
+    let mut placement = PLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
+    placement.last_programmatic = Some(((x, y), Instant::now()));
+    placement.origin = Some((x, y));
+    placement.size = (width, height);
+    drop(placement);
     if let Err(error) = window.set_position(Position::Logical(LogicalPosition::new(x, y))) {
         tracing::warn!(target: "exo_dev::call_prompt", operation = "dock", error = %error);
     }

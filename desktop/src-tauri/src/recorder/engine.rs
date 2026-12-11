@@ -96,6 +96,7 @@ pub fn install(app: &tauri::AppHandle) {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut next_release_check = Instant::now();
         let mut startup_cleanup_loaded = false;
+        let mut level_tick: u8 = 0;
         loop {
             ticker.tick().await;
             if Instant::now() >= next_release_check {
@@ -172,6 +173,15 @@ pub fn install(app: &tauri::AppHandle) {
                 }
             };
             if let Some(level) = level {
+                level_tick = level_tick.wrapping_add(1);
+                if level_tick % 2 == 0 {
+                    crate::call_prompt::emit_level(
+                        &handle,
+                        level.level,
+                        level.sources.mic.level,
+                        level.sources.system.map_or(0.0, |s| s.level),
+                    );
+                }
                 let _ = handle.emit(LEVEL_EVENT, level);
             }
             if let Some(id) = auto_stop {
@@ -700,7 +710,16 @@ fn reset_meter(app: &tauri::AppHandle) {
 fn capture_params(
     segment_id: &str,
     mic_device: Option<String>,
+    live: Option<&super::live_transcript::LiveCaptureConfig>,
 ) -> Result<tauri_plugin_transcription::CaptureParams, String> {
+    let (model, base_url, transcription_mode) = match live {
+        Some(cfg) => (cfg.model.clone(), cfg.base_url.clone(), cfg.mode),
+        None => (
+            String::new(),
+            String::new(),
+            anlg_transcription_core::listener::TranscriptionMode::Batch,
+        ),
+    };
     Ok(tauri_plugin_transcription::CaptureParams {
         session_id: segment_id.to_owned(),
         languages: vec![
@@ -708,12 +727,12 @@ fn capture_params(
                 .map_err(|e| e.to_string())?,
         ],
         onboarding: false,
-        model: String::new(),
-        base_url: String::new(),
+        model,
+        base_url,
         api_key: String::new(),
         keywords: vec![],
         mic_device,
-        transcription_mode: Some(anlg_transcription_core::listener::TranscriptionMode::Batch),
+        transcription_mode: Some(transcription_mode),
         participant_human_ids: vec![],
         self_human_id: None,
     })
@@ -735,8 +754,9 @@ async fn start_segment(
     app: &tauri::AppHandle,
     segment_id: &str,
     input: Option<String>,
+    live: &super::live_transcript::LiveCaptureConfig,
 ) -> Result<(), String> {
-    let params = capture_params(segment_id, input)?;
+    let params = capture_params(segment_id, input, Some(live))?;
     let sessions = files::sessions_root(app)?;
     let mut prepared = crate::session_audio::prepare_recorder_dir(&sessions, segment_id)
         .map_err(|e| format!("{}: {}", e.code, e.message))?;
@@ -765,6 +785,7 @@ pub async fn recorder_start(
     }
     let input = recording_input(&app).await?;
     let input_devices = capture_input_device_ids(&input);
+    let live = super::live_transcript::resolve_live_capture(&app).await;
     let (segment_id, input) = {
         let state = app.state::<Engine>();
         let mut state = state.0.lock();
@@ -801,8 +822,10 @@ pub async fn recorder_start(
     }
     saved?;
     app.state::<Engine>().0.lock().layout = layout;
-    let result = start_segment(&app, &segment_id, input).await;
+    super::live_transcript::begin_recording(&app, &id, &segment_id, &live);
+    let result = start_segment(&app, &segment_id, input, &live).await;
     let cleanup = if result.is_err() {
+        super::live_transcript::clear(&app);
         journal::clear(&app)
     } else {
         Ok(())
@@ -1206,8 +1229,10 @@ pub async fn recorder_pause(app: tauri::AppHandle) -> Result<CaptureStatus, Stri
         )
     };
     if let Err(stall) = end_segment(&app, &segment_id, elapsed).await {
+        super::live_transcript::finish_recording(&app);
         return Err(stall_stop(&app, stop_at, stall, None));
     }
+    super::live_transcript::pause_segment(&app);
     let handle = app.clone();
     let import_id = id.clone();
     let import_segment_id = segment_id.clone();
@@ -1305,6 +1330,7 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
     }
     let input = recording_input(&app).await?;
     let input_devices = capture_input_device_ids(&input);
+    let live = super::live_transcript::resolve_live_capture(&app).await;
     let (segment_id, input) = {
         let state = app.state::<Engine>();
         let mut state = state.0.lock();
@@ -1349,8 +1375,10 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
         clear_busy(&app);
     }
     saved?;
-    let result = start_segment(&app, &segment_id, input).await;
+    super::live_transcript::resume_segment(&app, &segment_id, previous.recorded_ms, &live);
+    let result = start_segment(&app, &segment_id, input, &live).await;
     let cleanup = if result.is_err() {
+        super::live_transcript::pause_segment(&app);
         journal::save(&app, &previous)
     } else {
         Ok(())
@@ -1435,6 +1463,7 @@ pub async fn recorder_stop(app: tauri::AppHandle) -> Result<CaptureStatus, Strin
         state.last_stop_reason = status.reason;
         status
     };
+    super::live_transcript::finish_recording(&app);
     emit_status(&app);
     Ok(status)
 }
@@ -1681,6 +1710,7 @@ pub async fn recorder_stop_durable(app: tauri::AppHandle) -> Result<CaptureStatu
     };
     tracing::info!(target: "exo_dev::recorder", kind = "pipeline", source_id = %id,
         operation = "recorder", phase = "source_durable");
+    super::live_transcript::finish_recording(&app);
     emit_status(&app);
     Ok(status)
 }
@@ -1831,6 +1861,7 @@ pub async fn recorder_discard_durable(
         status.discard_cleanup_pending = !state.pending_discard_cleanup.is_empty();
         status
     };
+    super::live_transcript::clear(&app);
     schedule_pending_discard_cleanup(&app);
     emit_status(&app);
     Ok(DurableDiscardResult::Retired(status))
@@ -2450,7 +2481,7 @@ mod tests {
         assert_eq!(missing, None);
         let (_, routed) = begin(&mut EngineState::default(), selected).unwrap();
         assert_eq!(
-            capture_params("segment", routed)
+            capture_params("segment", routed, None)
                 .unwrap()
                 .mic_device
                 .as_deref(),

@@ -44,6 +44,7 @@
     "allow-recorder-failed-list",
     "allow-recorder-failed-retry",
     "allow-recorder-failed-delete",
+    "allow-recorder-live-transcript",
     "allow-recorder-models-list",
     "allow-recorder-models-get",
     "allow-recorder-models-select",

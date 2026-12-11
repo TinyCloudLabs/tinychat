@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StaticRecorderProvider, type RecorderValue } from "../../RecorderProvider";
+import type { AudioInputsSource } from "../useAudioInputs";
 import { NoteView, type NoteViewProps } from "./NoteView";
+import { NoteViewSeedContext, type NoteViewSeed } from "./noteViewSeed";
+import type { LiveTranscriptSnapshot } from "./useLiveTranscript";
 
 const noop = () => {};
 const recording: Partial<RecorderValue> = {
@@ -29,12 +32,59 @@ const props = (over: Partial<NoteViewProps> = {}): NoteViewProps => ({
   ...over,
 });
 
-const html = (over: Partial<NoteViewProps> = {}, value: Partial<RecorderValue> = recording) =>
+const html = (
+  over: Partial<NoteViewProps> = {},
+  value: Partial<RecorderValue> = recording,
+  seed: NoteViewSeed = {},
+) =>
   renderToStaticMarkup(
-    <StaticRecorderProvider value={value}>
-      <NoteView {...props(over)} />
-    </StaticRecorderProvider>,
+    <NoteViewSeedContext.Provider value={seed}>
+      <StaticRecorderProvider value={value}>
+        <NoteView {...props(over)} />
+      </StaticRecorderProvider>
+    </NoteViewSeedContext.Provider>,
   );
+
+const sampleInputs: AudioInputsSource = {
+  list: async () => ({
+    inputs: [{ id: "mac", name: "MacBook Pro Microphone", kind: "built_in" }],
+    selectedId: null,
+    activeId: "mac",
+  }),
+  select: async () => {},
+  subscribe: () => noop,
+};
+
+const sampleTranscript: LiveTranscriptSnapshot = {
+  recordingId: "rec-test",
+  status: "live",
+  provider: "Apple Speech",
+  reason: null,
+  segments: [
+    {
+      id: "seg-1:a",
+      channel: "remote",
+      startMs: 5_000,
+      endMs: 9_000,
+      text: "Let us review the floating bar size.",
+    },
+    {
+      id: "seg-1:b",
+      channel: "mic",
+      startMs: 11_000,
+      endMs: 14_000,
+      text: "Sure, shrinking it to a draggable pill.",
+    },
+  ],
+  partials: [
+    {
+      channel: "mic",
+      startMs: 15_000,
+      endMs: 16_000,
+      text: "and showing live speech",
+    },
+  ],
+};
 
 describe("NoteView", () => {
   test("Write and Preview tabs show which is open; Done, Expand and Minimise are there", () => {
@@ -83,5 +133,65 @@ describe("NoteView", () => {
   test("the saved cue hides while a write is pending", () => {
     expect(html({ pending: true })).toContain('data-shown="false"');
     expect(html({ pending: false })).toContain('data-shown="true"');
+  });
+
+  test("My notes and Transcript section tabs show selection and segment badge", () => {
+    const out = html({}, { ...recording, recordingId: "rec-test" }, {
+      inputs: sampleInputs,
+      liveTranscript: sampleTranscript,
+    });
+    expect(out).toContain('role="tablist"');
+    expect(out).toContain("My notes");
+    expect(out).toContain("Transcript");
+    expect(out).toContain('class="nv-tab-count">2<');
+    expect(out).toContain("Live · Apple Speech");
+  });
+
+  test("Transcript tab shows olive mic bubbles, neutral remote bubbles, and streaming partial", () => {
+    const out = html({}, { ...recording, recordingId: "rec-test" }, {
+      inputs: sampleInputs,
+      defaultTab: "transcript",
+      liveTranscript: sampleTranscript,
+    });
+    expect(out).toContain('data-testid="desktop-live-transcript"');
+    expect(out).toContain('data-channel="remote"');
+    expect(out).toContain('data-channel="mic"');
+    expect(out).toContain("Let us review the floating bar size.");
+    expect(out).toContain("Sure, shrinking it to a draggable pill.");
+    expect(out).toContain('data-partial="true"');
+    expect(out).toContain("and showing live speech");
+    expect(out).toContain("Listening");
+  });
+
+  test("unavailable live transcript explains fallback honestly with capture settings action", () => {
+    const out = html({}, { ...recording, recordingId: "rec-test" }, {
+      inputs: sampleInputs,
+      defaultTab: "transcript",
+      liveTranscript: {
+        recordingId: "rec-test",
+        status: "unavailable",
+        provider: null,
+        reason: "Download a local speech model for live transcripts.",
+        segments: [],
+        partials: [],
+      },
+    });
+    expect(out).toContain("Live transcript unavailable");
+    expect(out).toContain("Download a local speech model for live transcripts.");
+    expect(out).toContain("Sound &amp; capture settings");
+  });
+
+  test("audio pill popover renders quick actions, mic level meter, Auto input, and settings link", () => {
+    const out = html({}, { ...recording, recordingId: "rec-test" }, {
+      inputs: sampleInputs,
+      defaultAudioMenuOpen: true,
+      liveTranscript: sampleTranscript,
+    });
+    expect(out).toContain('data-testid="desktop-audio-menu"');
+    expect(out).toContain("Open transcript");
+    expect(out).toContain("Pause recording");
+    expect(out).toContain('role="meter"');
+    expect(out).toContain("Auto");
+    expect(out).toContain("Sound &amp; capture settings");
   });
 });

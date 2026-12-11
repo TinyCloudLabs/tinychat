@@ -75,6 +75,7 @@ const SCRIPT: &str = r#"(async () => {
     ["recorder_local_stt_start:cohere_2b_missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "cohere-transcribe-2.0" }],
     ["recorder_local_stt_stop:invalid", { id: "../x" }],
     ["recorder_status", {}],
+    ["recorder_live_transcript", {}],
     ["recorder_take_start_request", {}],
     ["recorder_take_stop_request", {}],
     ["call_names_get", {}],
@@ -192,6 +193,7 @@ fn assert_results(value: &serde_json::Value) -> bool {
     }
     for label in [
         "recorder_status",
+        "recorder_live_transcript",
         "recorder_take_start_request",
         "recorder_take_stop_request",
         "call_names_get",

@@ -546,11 +546,11 @@ export function createDesktopWhisperQueue(args: {
     },
     async beforeCapture() {
       stopping = true;
-      serverLease?.release();
       if (active && transcribing) {
         try { void whisper.stopTranscription(active).catch(() => { /* A terminal event may already be in flight. */ }); }
         catch { /* A failed cancellation must never fail Record. */ }
       }
+      if (serverLease) await serverLease.releaseAndWait(150);
       // Neither model loading nor a late native terminal event may block Record.
     },
     async modelAvailable() {

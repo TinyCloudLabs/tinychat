@@ -8,6 +8,11 @@ import {
   DesktopRecorderSeedContext,
   type DesktopRecorderSeed,
 } from "@/capture/recorder/final/desktop/DesktopRecorder";
+import {
+  NoteViewSeedContext,
+  type NoteViewSeed,
+} from "@/capture/recorder/final/desktop/noteViewSeed";
+import type { LiveTranscriptSnapshot } from "@/capture/recorder/final/desktop/useLiveTranscript";
 import type { AudioInputsSnapshot } from "@/capture/recorder/final/useAudioInputs";
 import {
   clearNotesUi,
@@ -152,25 +157,29 @@ export function Frame({
   seed,
   recorder,
   start = false,
+  noteSeed = {},
 }: {
   seed: DesktopRecorderSeed;
   recorder?: Partial<RecorderValue>;
   start?: boolean;
+  noteSeed?: NoteViewSeed;
 }) {
   const platform = useContext(PlatformContext);
   const shim = useMemo(() => createRuntimeShim(), []);
   return (
-    <DesktopRecorderSeedContext.Provider value={seed}>
-      <ShellApp
-        platform={platform}
-        shim={shim}
-        state="ready"
-        recorder={recorder}
-        inside={
-          start ? <StartRecording /> : null
-        }
-      />
-    </DesktopRecorderSeedContext.Provider>
+    <NoteViewSeedContext.Provider value={noteSeed}>
+      <DesktopRecorderSeedContext.Provider value={seed}>
+        <ShellApp
+          platform={platform}
+          shim={shim}
+          state="ready"
+          recorder={recorder}
+          inside={
+            start ? <StartRecording /> : null
+          }
+        />
+      </DesktopRecorderSeedContext.Provider>
+    </NoteViewSeedContext.Provider>
   );
 }
 
@@ -180,6 +189,7 @@ function screen(
   seed: DesktopRecorderSeed = {},
   platform: HarnessScreen["platform"] = "tauri",
   notes?: Partial<NotesUiFields>,
+  noteSeed: NoteViewSeed = {},
 ): HarnessScreen {
   return {
     id: `recorder-final-desktop-${id}`,
@@ -196,6 +206,7 @@ function screen(
         <Frame
           seed={{ inputs: INPUTS, ...seed }}
           recorder={{ subscribeLevel: steadyLevel, ...LIVE, ...value }}
+          noteSeed={noteSeed}
         />
       );
     },
@@ -305,6 +316,51 @@ const NOTED: Partial<RecorderValue> = {
   noteStatus: "ready",
 };
 
+const SAMPLE_LIVE_TRANSCRIPT: LiveTranscriptSnapshot = {
+  recordingId: "rec-harness",
+  status: "live",
+  provider: "Apple Speech",
+  reason: null,
+  segments: [
+    {
+      id: "seg-1:1",
+      channel: "remote",
+      startMs: 8_000,
+      endMs: 14_000,
+      text: "Can we make the desktop floating bar smaller like Granola and let people drag it?",
+    },
+    {
+      id: "seg-1:2",
+      channel: "mic",
+      startMs: 16_000,
+      endMs: 22_000,
+      text: "Yes — moving to a 120 by 38 movable pill with live waveform bars and a stop control.",
+    },
+    {
+      id: "seg-1:3",
+      channel: "remote",
+      startMs: 25_000,
+      endMs: 31_000,
+      text: "And real-time transcript bubbles right alongside My notes when expanded?",
+    },
+    {
+      id: "seg-1:4",
+      channel: "mic",
+      startMs: 34_000,
+      endMs: 41_000,
+      text: "Wiring on-device streaming into the desktop transcript tab right now.",
+    },
+  ],
+  partials: [
+    {
+      channel: "mic",
+      startMs: 43_000,
+      endMs: 45_000,
+      text: "Also keeping the microphone level meter and Auto selector one click away",
+    },
+  ],
+};
+
 // The note view is drawn at desktop layouts only; the phone viewports show the phone recorder's notes sheet instead.
 const NOTE_VIEWPORTS = ["tablet", "tablet-land", "desktop-min", "desktop", "text200-desktop"];
 
@@ -342,9 +398,30 @@ export const recorderFinalDesktopScreens: HarnessScreen[] = [
     elapsedMs: 0,
   }),
   {
-    ...screen("note-write", NOTED, {}, "tauri", { open: true, view: "write" }),
+    ...screen("note-write", NOTED, {}, "tauri", { open: true, view: "write" }, {
+      inputs: INPUTS,
+      liveTranscript: SAMPLE_LIVE_TRANSCRIPT,
+    }),
     viewports: NOTE_VIEWPORTS,
     readyWhen: ".nv textarea",
+  },
+  {
+    ...screen("note-audio-menu", NOTED, {}, "tauri", { open: true, view: "write" }, {
+      inputs: INPUTS,
+      defaultAudioMenuOpen: true,
+      liveTranscript: SAMPLE_LIVE_TRANSCRIPT,
+    }),
+    viewports: NOTE_VIEWPORTS,
+    readyWhen: '[data-testid="desktop-audio-menu"] [data-input-id="usb"]',
+  },
+  {
+    ...screen("note-transcript", NOTED, {}, "tauri", { open: true, view: "write" }, {
+      inputs: INPUTS,
+      defaultTab: "transcript",
+      liveTranscript: SAMPLE_LIVE_TRANSCRIPT,
+    }),
+    viewports: NOTE_VIEWPORTS,
+    readyWhen: '[data-testid="desktop-live-transcript"]',
   },
   {
     ...screen("note-preview", NOTED, {}, "tauri", { open: true, view: "preview" }),

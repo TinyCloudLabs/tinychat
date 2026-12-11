@@ -31,3 +31,30 @@ test("another model waits until the current holder releases the server", async (
   expect(calls).toEqual(["tiny", "stop-tiny", "base"]);
   second.release();
 });
+
+test("releaseAndWait awaits a prompt stop and bounds a stalled stop", async () => {
+  let stopped = false;
+  const prompt = leaseWhisperServer(
+    "QuantizedTinyEn",
+    async () => "http://fixture",
+    async () => {
+      await Bun.sleep(5);
+      stopped = true;
+    },
+    {},
+  );
+  await prompt.ready;
+  await prompt.releaseAndWait(200);
+  expect(stopped).toBe(true);
+
+  const stalled = leaseWhisperServer(
+    "QuantizedTinyEn",
+    async () => "http://fixture",
+    () => new Promise<void>(() => {}),
+    {},
+  );
+  await stalled.ready;
+  const startedAt = Date.now();
+  await stalled.releaseAndWait(30);
+  expect(Date.now() - startedAt).toBeLessThan(150);
+});
