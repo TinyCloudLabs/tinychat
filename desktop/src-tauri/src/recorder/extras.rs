@@ -544,7 +544,9 @@ async fn apple_speech_row(app: &tauri::AppHandle) -> Option<ModelRow> {
 
 pub(crate) async fn apple_speech_ready(app: &tauri::AppHandle) -> bool {
     apple_speech_row(app).await.is_some_and(|row| row.downloaded)
-} When the Soniqo bridge cannot say whether the model
+}
+
+/// The Parakeet row, before the Whisper rows. When the Soniqo bridge cannot say whether the model
 /// is on disk, the row is left out and the remaining rows are still listed.
 async fn parakeet_row(app: &tauri::AppHandle) -> Option<ModelRow> {
     let model = LocalModel::Soniqo(SoniqoModel::ParakeetBatch);

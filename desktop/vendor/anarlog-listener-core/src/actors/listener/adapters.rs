@@ -94,7 +94,7 @@ pub(super) async fn spawn_rx_task(
         return Ok((result.0, result.1, result.2, "apple-speech".to_string()));
     }
 
-    if crate::actors::session::types::is_local_whisper_live_request(&args.base_url, &args.model) {
+    if crate::actors::is_local_whisper_live_request(&args.base_url, &args.model) {
         let is_dual = matches!(args.mode, crate::actors::ChannelMode::MicAndSpeaker);
         let result = if is_dual {
             spawn_rx_task_dual_with_adapter::<AnarlogAdapter>(args, myself).await?
