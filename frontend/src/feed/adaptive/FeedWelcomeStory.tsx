@@ -17,6 +17,8 @@ import {
 import { BotWorkingStatus } from "@/bots/BotWorking";
 import { MAIN_BOT } from "@/bots/BotAvatar";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
+import type { VaultExtractionStatus } from "@/lib/vaultFiles/extractFileText";
+import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
 import { cn } from "@/lib/utils";
 import { PATHS } from "@/shell/routes";
 import { focusRing } from "../cardKit";
@@ -99,9 +101,13 @@ export interface WelcomeConnectorSummary {
 }
 
 export interface AttachedSeedFile {
+  id?: string;
   name: string;
   sizeKb: number;
   content?: string;
+  persisted?: boolean;
+  extractionStatus?: VaultExtractionStatus;
+  extractedChars?: number;
 }
 
 const STARTER_ROUTINES = [
@@ -165,6 +171,12 @@ export interface FeedWelcomeStoryProps {
   cardCount?: number;
   /** Live SQL + drain status of the owner's connectors. */
   connectorSummaries?: readonly WelcomeConnectorSummary[];
+  /** Previously uploaded files already stored in TinyCloud KV. */
+  uploadedFiles?: readonly VaultUploadedFileMeta[];
+  /** Persists a dropped/chosen file to TinyCloud KV with extracted text. */
+  onUploadVaultFile?: (file: File) => Promise<VaultUploadedFileRecord>;
+  /** Deletes a previously uploaded file from TinyCloud KV. */
+  onDeleteVaultFile?: (id: string) => Promise<void>;
   /** Dismisses / completes the welcome tour. */
   onDismiss: () => void;
   /** Focuses the Private Agent ask box on Feed or navigates to Chat. */
@@ -187,6 +199,9 @@ export interface FeedWelcomeStoryProps {
 export function FeedWelcomeStory({
   cardCount = 0,
   connectorSummaries,
+  uploadedFiles,
+  onUploadVaultFile,
+  onDeleteVaultFile,
   onDismiss,
   onAskPrivateAgent,
   onOpenRecording,
@@ -203,11 +218,28 @@ export function FeedWelcomeStory({
   const [nameDraft, setNameDraft] = useState(assistantName);
   const [privacyOpen, setPrivacyOpen] = useState(false);
 
-  const [attachedFile, setAttachedFile] = useState<AttachedSeedFile | null>(null);
+  const [localAttachedFile, setLocalAttachedFile] = useState<AttachedSeedFile | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [brainDump, setBrainDump] = useState("");
   const [selectedRoutines, setSelectedRoutines] = useState<string[]>(["morning", "prep"]);
   const [savingRoutines, setSavingRoutines] = useState(false);
+
+  const persistedFirst = uploadedFiles?.[0];
+  const attachedFile: AttachedSeedFile | null =
+    localAttachedFile ??
+    (persistedFirst
+      ? {
+          id: persistedFirst.id,
+          name: persistedFirst.name,
+          sizeKb: Math.max(1, Math.round(persistedFirst.sizeBytes / 1024)),
+          content: persistedFirst.excerpt || undefined,
+          persisted: true,
+          extractionStatus: persistedFirst.extractionStatus,
+          extractedChars: persistedFirst.extractedChars,
+        }
+      : null);
 
   const connectedList = (connectorSummaries ?? []).filter((c) => c.connected);
   const hasSeed = Boolean(attachedFile || brainDump.trim() || connectedList.length > 0);
@@ -227,8 +259,45 @@ export function FeedWelcomeStory({
   const handleFiles = async (files: FileList | null) => {
     const first = files?.[0];
     if (!first) return;
+    setUploadError(null);
+    if (onUploadVaultFile) {
+      setUploadingFile(true);
+      try {
+        const saved = await onUploadVaultFile(first);
+        setLocalAttachedFile({
+          id: saved.id,
+          name: saved.name,
+          sizeKb: Math.max(1, Math.round(saved.sizeBytes / 1024)),
+          content:
+            saved.extractedText.length > 4500
+              ? `${saved.extractedText.slice(0, 4500)}\n…[truncated]`
+              : saved.extractedText || undefined,
+          persisted: true,
+          extractionStatus: saved.extractionStatus,
+          extractedChars: saved.extractedChars,
+        });
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : "Could not upload file to TinyCloud.");
+      } finally {
+        setUploadingFile(false);
+      }
+      return;
+    }
     const loaded = await readLocalSeedFile(first);
-    setAttachedFile(loaded);
+    setLocalAttachedFile(loaded);
+  };
+
+  const handleRemoveAttachedFile = async () => {
+    setUploadError(null);
+    const id = attachedFile?.persisted ? attachedFile.id : undefined;
+    setLocalAttachedFile(null);
+    if (id && onDeleteVaultFile) {
+      try {
+        await onDeleteVaultFile(id);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : "Could not remove file.");
+      }
+    }
   };
 
   const toggleRoutine = (id: string) => {
@@ -481,7 +550,7 @@ export function FeedWelcomeStory({
                 type="file"
                 data-welcome-file-input=""
                 className="sr-only"
-                accept=".txt,.md,.markdown,.csv,.json,.log,.pdf"
+                accept=".txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.log,.pdf,.xlsx,.docx"
                 onChange={(e) => {
                   void handleFiles(e.target.files);
                   e.target.value = "";
@@ -489,16 +558,29 @@ export function FeedWelcomeStory({
               />
 
               {attachedFile ? (
-                <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-emerald-600/35 bg-emerald-500/[0.07] px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200">
-                  <span className="flex min-w-0 items-center gap-2 font-medium">
+                <div
+                  data-welcome-attached-file=""
+                  className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-emerald-600/35 bg-emerald-500/[0.07] px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200"
+                >
+                  <span className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
                     <FileTextIcon aria-hidden className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                     <span className="truncate">{attachedFile.name}</span>
                     <span className="shrink-0 text-[11px] opacity-75">({attachedFile.sizeKb} KB)</span>
+                    {attachedFile.persisted && (
+                      <span
+                        data-vault-saved-badge=""
+                        className="shrink-0 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-400/20 dark:text-emerald-200"
+                      >
+                        Saved in TinyCloud
+                        {attachedFile.extractionStatus === "extracted" ? " · Readable" : ""}
+                      </span>
+                    )}
                   </span>
                   <button
                     type="button"
                     aria-label="Remove attached file"
-                    onClick={() => setAttachedFile(null)}
+                    data-welcome-remove-file=""
+                    onClick={() => void handleRemoveAttachedFile()}
                     className="shrink-0 cursor-pointer rounded-full p-1 hover:bg-black/5 dark:hover:bg-white/10"
                   >
                     <XIcon aria-hidden className="size-3.5" />
@@ -508,6 +590,7 @@ export function FeedWelcomeStory({
                 <button
                   type="button"
                   data-welcome-drop-file=""
+                  disabled={uploadingFile}
                   onClick={() => fileInputRef.current?.click()}
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -520,7 +603,7 @@ export function FeedWelcomeStory({
                     void handleFiles(e.dataTransfer?.files ?? null);
                   }}
                   className={cn(
-                    "mt-2 flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-dashed px-4 py-3 text-left text-xs transition-colors",
+                    "mt-2 flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-dashed px-4 py-3 text-left text-xs transition-colors disabled:opacity-60",
                     dragOver
                       ? "border-indigo-500 bg-indigo-500/[0.08]"
                       : "border-black/[0.14] bg-[#FAF9F6] hover:border-indigo-500/45 dark:border-white/[0.14] dark:bg-[#151820]",
@@ -529,14 +612,21 @@ export function FeedWelcomeStory({
                   <span className="flex items-center gap-2.5 text-foreground">
                     <UploadIcon aria-hidden className="size-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
                     <span>
-                      <strong>Drop a doc, transcript, or notes file</strong>{" "}
-                      <span className="text-muted-foreground">(.md, .txt, .csv, .pdf)</span>
+                      <strong>
+                        {uploadingFile ? "Saving to your TinyCloud vault…" : "Drop a doc, transcript, or notes file"}
+                      </strong>{" "}
+                      <span className="text-muted-foreground">(.pdf, .xlsx, .docx, .md, .txt, .csv)</span>
                     </span>
                   </span>
                   <span className="shrink-0 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] font-medium text-foreground dark:border-white/[0.1] dark:bg-[#111318]">
-                    Choose file
+                    {uploadingFile ? "Uploading…" : "Choose file"}
                   </span>
                 </button>
+              )}
+              {uploadError && (
+                <p role="alert" className="mt-1.5 text-[11px] font-medium text-destructive">
+                  {uploadError}
+                </p>
               )}
             </div>
 

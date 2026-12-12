@@ -4,6 +4,7 @@ import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { TINYCLOUD_FIND_MEETINGS, TINYCLOUD_LIST_MEETING_ACTIONS, TINYCLOUD_READ_MEETING, TINYCLOUD_SEARCH_TRANSCRIPTS } from "../mcp-meetings/tools.js";
 import { emitToStdout, requestLogAccountHash } from "../request-context.js";
 import { FEED_CHAT_TOOLS, isFeedChatTool } from "./feed-chat.js";
+import { isVaultFileTool, TRUSTBOT_FILE_TOOLS } from "./files.js";
 import type { OwnerDid, StandingArea } from "./standing-types.js";
 
 export const READ_OUTCOMES = ["ok", "off", "no_grant", "not_owner", "expired", "revoked", "budget", "busy", "not_found", "unavailable", "error"] as const;
@@ -46,6 +47,7 @@ export const TRUSTBOT_MEETING_TOOLS = [
 
 export function readAuditArea(tool: string): StandingArea | undefined {
   if (isFeedChatTool(tool)) return "feed_chats";
+  if (isVaultFileTool(tool)) return "files";
   if (TRUSTBOT_MEETING_TOOLS.some(name => name === tool)) return "meetings";
 }
 
@@ -57,14 +59,14 @@ export function readAuditArea(tool: string): StandingArea | undefined {
 export interface TrustBotReadSettledEvent {
   event: "trustbot_read_settled";
   read_area: StandingArea | "other";
-  read_tool: (typeof TRUSTBOT_MEETING_TOOLS)[number] | (typeof FEED_CHAT_TOOLS)[number] | "other";
+  read_tool: (typeof TRUSTBOT_MEETING_TOOLS)[number] | (typeof FEED_CHAT_TOOLS)[number] | (typeof TRUSTBOT_FILE_TOOLS)[number] | "other";
   read_outcome: ReadOutcome | "other";
   /** The 12-hex prefix of the request log's keyed monthly account pseudonym; omitted when no key is configured. */
   tenant_hash?: string;
 }
 
-const LOGGED_AREAS: readonly string[] = ["meetings", "feed_chats"];
-const LOGGED_TOOLS: readonly string[] = [...TRUSTBOT_MEETING_TOOLS, ...FEED_CHAT_TOOLS];
+const LOGGED_AREAS: readonly string[] = ["meetings", "feed_chats", "files"];
+const LOGGED_TOOLS: readonly string[] = [...TRUSTBOT_MEETING_TOOLS, ...FEED_CHAT_TOOLS, ...TRUSTBOT_FILE_TOOLS];
 
 export function readSettledEvent(attempt: { owner: OwnerDid; area: string; tool: string }, outcome: string): TrustBotReadSettledEvent {
   const hash = requestLogAccountHash(attempt.owner.slice(attempt.owner.lastIndexOf(":") + 1));

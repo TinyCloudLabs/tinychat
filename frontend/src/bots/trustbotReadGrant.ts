@@ -21,7 +21,7 @@ export interface ReadSettings {
   grantCid: string | null;
   telegramGrantCid?: string | null;
   telegramExpiresAt?: number | null;
-  areas: Record<Exclude<ReadArea, "telegram">, ReadAreaState> & Partial<Record<"telegram", ReadAreaState>>;
+  areas: Record<Exclude<ReadArea, "telegram" | "files">, ReadAreaState> & Partial<Record<"telegram" | "files", ReadAreaState>>;
   /** Primary areas the owner explicitly turned off; default auto-provisioning never re-enables them. */
   disabledAreas?: Exclude<ReadArea, "telegram">[];
   standingAvailable?: true;
@@ -66,12 +66,12 @@ function toReadSettings(payload: unknown): ReadSettings {
   const areas = {} as ReadSettings["areas"];
   for (const area of Object.keys(READ_AREAS) as ReadArea[]) {
     const state = value.areas?.[area];
-    // Telegram is reported only by backends that hold its separate grant.
-    if (area === "telegram" && state === undefined) continue;
+    // Telegram and files are reported only by backends that hold those areas.
+    if ((area === "telegram" || area === "files") && state === undefined) continue;
     areas[area] = STATES.includes(state as ReadAreaState) ? state as ReadAreaState : "off";
   }
   const disabledAreas = Array.isArray(value.disabledAreas)
-    ? value.disabledAreas.filter((area): area is Exclude<ReadArea, "telegram"> => area === "meetings" || area === "feed_chats")
+    ? value.disabledAreas.filter((area): area is Exclude<ReadArea, "telegram"> => area === "meetings" || area === "feed_chats" || area === "files")
     : undefined;
   const settings: ReadSettings = {
     serviceDid: value.serviceDid, expiresAt: value.expiresAt, grantCid: typeof value.grantCid === "string" ? value.grantCid : null, areas,
@@ -230,7 +230,8 @@ export function ensureDefaultTrustBotReads(
     try {
       const settings = await api.readSettings();
       const disabled = new Set(settings.disabledAreas ?? []);
-      const wanted = PRIMARY_READ_AREAS.filter((area) => !disabled.has(area));
+      const candidates = settings.areas.files !== undefined ? [...PRIMARY_READ_AREAS, "files" as const] : [...PRIMARY_READ_AREAS];
+      const wanted = candidates.filter((area) => !disabled.has(area));
       if (wanted.length === 0) return false;
       if (wanted.every((area) => settings.areas[area] === "on")) return false;
       const permissions = readAreaPermissions(wanted);
@@ -326,6 +327,7 @@ export async function changeReadArea(api: ReadAreaApi, saved: ReadSettings, area
   const others = names.filter((name) => name !== area && saved.areas[name] === "on");
   if (enabled) {
     const areas = names.filter(name => name === area || others.includes(name));
+    if (!areas.includes(area)) areas.push(area);
     return replaceReadGrant(api, saved, areas, grant => api.setReadArea(area, true, grant));
   }
   if (saved.standingAvailable) await api.stopStandingArea?.(area);

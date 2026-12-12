@@ -6,6 +6,7 @@ import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, Fi
 import { BotWorkingStatus } from "@/bots/BotWorking";
 import { MAIN_BOT } from "@/bots/BotAvatar";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
+import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
 import { readLocalSeedFile } from "./adaptive/FeedWelcomeStory";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
@@ -541,6 +542,9 @@ export interface AdaptiveFeedConfig {
   promptText?: string;
   connectedSources?: readonly string[];
   connectorSummaries?: readonly ConnectorFeedSummary[];
+  uploadedFiles?: readonly VaultUploadedFileMeta[];
+  onUploadVaultFile?: (file: File) => Promise<VaultUploadedFileRecord>;
+  onDeleteVaultFile?: (id: string) => Promise<void>;
   complete?: FeedCompilerComplete;
   courierPeersApi?: CourierPeersApi;
   courierThreadsApi?: CourierThreadsApi;
@@ -2698,6 +2702,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         <LazyFeedWelcomeStory
           cardCount={rawMatching.length}
           connectorSummaries={adaptive?.connectorSummaries}
+          uploadedFiles={adaptive?.uploadedFiles}
+          onUploadVaultFile={adaptive?.onUploadVaultFile}
+          onDeleteVaultFile={adaptive?.onDeleteVaultFile}
           onOpenConnectors={adaptive?.onOpenConnectors}
           onSaveRoutines={async ({ promptText }) => {
             const compiled = compileFeedPromptLocal(promptText, effectiveAdaptivePolicy);
@@ -3086,11 +3093,23 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                         <input
                           type="file"
                           className="sr-only"
-                          accept=".txt,.md,.markdown,.csv,.json,.log,.pdf"
+                          accept=".txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.log,.pdf,.xlsx,.docx"
                           onChange={(e) => {
                             const file = e.target.files?.[0];
                             e.target.value = "";
                             if (!file) return;
+                            if (adaptive?.onUploadVaultFile) {
+                              void adaptive.onUploadVaultFile(file).then((saved) => {
+                                const body = saved.extractedText
+                                  ? (saved.extractedText.length > 4500 ? `${saved.extractedText.slice(0, 4500)}\n…[truncated]` : saved.extractedText)
+                                  : "";
+                                const prompt = body
+                                  ? `Summarize this file I just saved to my vault (${saved.name}) and give me 3 clear takeaways and next steps:\n\n${body}`
+                                  : `I just saved a file to my vault (${saved.name}). What should we organize from it next?`;
+                                adaptive?.onDiscussWithMain?.(prompt);
+                              }).catch(() => {});
+                              return;
+                            }
                             void readLocalSeedFile(file).then((loaded) => {
                               const prompt = loaded.content
                                 ? `Summarize this file I just brought in (${loaded.name}) and give me 3 clear takeaways and next steps:\n\n${loaded.content}`
@@ -3144,6 +3163,41 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                         Set up routines
                       </button>
                     </div>
+                    {!!adaptive?.uploadedFiles?.length && (
+                      <div className="mt-4 space-y-2 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]" data-day1-vault-files="">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          Saved in your vault ({adaptive.uploadedFiles.length})
+                        </p>
+                        <div className="space-y-1.5">
+                          {adaptive.uploadedFiles.slice(0, 5).map((vf) => (
+                            <div
+                              key={vf.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-black/[0.06] bg-[#FAF9F6] px-3 py-2 text-xs dark:border-white/[0.07] dark:bg-[#151820]"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-medium text-foreground">{vf.name}</p>
+                                {vf.excerpt && (
+                                  <p className="truncate text-[11px] text-muted-foreground">{vf.excerpt}</p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  adaptive?.onDiscussWithMain?.(
+                                    vf.excerpt
+                                      ? `Review my saved file "${vf.name}" (summary: ${vf.excerpt}) and tell me key takeaways and next steps.`
+                                      : `Review my saved file "${vf.name}" and help me organize next steps.`,
+                                  )
+                                }
+                                className="shrink-0 cursor-pointer rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-500/[0.15] dark:text-indigo-200"
+                              >
+                                Ask TrustBot
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </section>)
             : <section aria-labelledby="home-empty-title" className={cardClass}>
                 <h2 id="home-empty-title" className="font-display text-[1.375rem] font-normal leading-[1.2]">{HOME_EMPTY_TITLE}</h2>

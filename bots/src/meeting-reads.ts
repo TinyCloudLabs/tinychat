@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { backendCallHeaders } from "./backend-call";
 import { readBody, type UpstreamFetch } from "./gateway";
 import { FEED_CHAT_ERRORS, FEED_CHAT_RECORD_KIND, FEED_CHAT_TOOL_NAMES, FEED_CHAT_TOOLS, type FeedChatTool } from "./feed-chat-tools";
+import { FILE_ERRORS, FILE_RECORD_KIND, FILE_TOOL_NAMES, FILE_TOOLS, type FileTool } from "./file-tools";
 import { isRecord } from "./guards";
 import { MEETING_TOOL_NAMES, MEETING_TOOLS, type MeetingToolName } from "./meeting-tools";
 import { TELEGRAM_ERRORS, TELEGRAM_TOOL_NAMES, TELEGRAM_TOOLS, type TelegramTool } from "./telegram-tools";
@@ -36,16 +37,18 @@ export const READ_ERRORS = {
   ...READ_LIMIT_ERRORS,
 } as const;
 type ReadError = "off" | "ended" | "unavailable" | "budget" | "busy" | "not_found" | "denied" | "not_ready";
-export type ReadToolName = MeetingToolName | FeedChatTool | TelegramTool;
+export type ReadToolName = MeetingToolName | FeedChatTool | FileTool | TelegramTool;
 
 /** Each area's tools and the fixed sentences its refusals give; an area without `not_found` says `unavailable`. */
 const AREA_TOOLS: Readonly<Record<ReadArea, { tools: ReadonlyArray<{ name: string }>; errors: Record<Exclude<ReadError, "not_found" | "denied" | "not_ready">, string> & Partial<Record<"not_found" | "denied" | "not_ready", string>> }>> = {
   meetings: { tools: MEETING_TOOLS, errors: READ_ERRORS },
   feed_chats: { tools: FEED_CHAT_TOOLS, errors: { ...FEED_CHAT_ERRORS, ...READ_LIMIT_ERRORS } },
+  files: { tools: FILE_TOOLS, errors: { ...FILE_ERRORS, ...READ_LIMIT_ERRORS } },
   telegram: { tools: TELEGRAM_TOOLS, errors: { ...TELEGRAM_ERRORS, ...READ_LIMIT_ERRORS } },
 };
 const isFeedChatTool = (name: ReadToolName): name is FeedChatTool => FEED_CHAT_TOOL_NAMES.some(tool => tool === name);
-const areaOf = (name: ReadToolName): ReadArea => TELEGRAM_TOOL_NAMES.some(tool => tool === name) ? "telegram" : isFeedChatTool(name) ? "feed_chats" : "meetings";
+const isFileTool = (name: ReadToolName): name is FileTool => FILE_TOOL_NAMES.some(tool => tool === name);
+const areaOf = (name: ReadToolName): ReadArea => TELEGRAM_TOOL_NAMES.some(tool => tool === name) ? "telegram" : isFeedChatTool(name) ? "feed_chats" : isFileTool(name) ? "files" : "meetings";
 
 /** Reads per bot per UTC day. */
 export const READS_PER_DAY = 200;
@@ -194,11 +197,14 @@ export class MeetingDesk {
    */
   mainTools(botId: string): ReadonlyArray<{ name: string }> {
     const telegram = this.#settings.get(botId)?.areas.includes("telegram") ? AREA_TOOLS.telegram.tools : [];
-    return [...AREA_TOOLS.meetings.tools, ...AREA_TOOLS.feed_chats.tools, ...telegram];
+    return [...AREA_TOOLS.meetings.tools, ...AREA_TOOLS.feed_chats.tools, ...AREA_TOOLS.files.tools, ...telegram];
   }
 
   handles(name: unknown): name is ReadToolName {
-    return MEETING_TOOL_NAMES.some(tool => tool === name) || FEED_CHAT_TOOL_NAMES.some(tool => tool === name) || TELEGRAM_TOOL_NAMES.some(tool => tool === name);
+    return MEETING_TOOL_NAMES.some(tool => tool === name)
+      || FEED_CHAT_TOOL_NAMES.some(tool => tool === name)
+      || FILE_TOOL_NAMES.some(tool => tool === name)
+      || TELEGRAM_TOOL_NAMES.some(tool => tool === name);
   }
 
   /**
@@ -220,7 +226,7 @@ export class MeetingDesk {
       : { gateway: "reads", bot: botId.slice(0, 12), tool: name, outcome }));
     const refuse = (error: ReadError, outcome: string = error) => {
       log(outcome);
-      if (!courier && (area === "meetings" || area === "feed_chats") && (error === "off" || error === "ended")) {
+      if (!courier && (area === "meetings" || area === "feed_chats" || area === "files") && (error === "off" || error === "ended")) {
         this.#onRefusal?.(botId, area, error);
       }
       return toolText(errors[error] ?? errors.unavailable, true);
@@ -260,7 +266,7 @@ export class MeetingDesk {
       // A Courier turn has no action, ask or secret tool, so nothing consults a mark for it: it adds none.
       if (!courier && this.#marks.get(botId) !== setting.conversation && !this.#mark(botId, setting.conversation)) return refuse("unavailable", "held_store");
       log("ok");
-      return toolText(untrustedRecord(area === "telegram" ? "chat" : isFeedChatTool(name) ? FEED_CHAT_RECORD_KIND[name] : "meeting", answer.text));
+      return toolText(untrustedRecord(area === "telegram" ? "chat" : isFeedChatTool(name) ? FEED_CHAT_RECORD_KIND[name] : isFileTool(name) ? FILE_RECORD_KIND[name] : "meeting", answer.text));
     } finally {
       this.#calling.delete(lock);
     }

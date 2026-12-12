@@ -23,7 +23,7 @@ import type { EarlierHistoryMove } from "./earlierHistory";
 import { historyNoticeDeadline, type HistoryNotice } from "./historyNotice";
 import { ConnectAppsSection } from "./ConnectAppsSection";
 import { InlineAccessOffer } from "./InlineAccessOffer";
-import { FeedChatsAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
+import { FeedChatsAccess, FilesAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { NewChat, type NewChatApi } from "./NewChat";
 import { activityText, BotPanel } from "./BotPanel";
 import { DeleteBotConfirm, EditBotDialog, type BotManagement } from "./BotManage";
@@ -40,7 +40,7 @@ import { workingStepText } from "./workingStep";
 
 const StandingReadsCard = lazy(() => import("./StandingReadsCard"));
 const ModelRuntimeSettings = lazy(() => import("./ModelRuntimeSettings"));
-const ACCESS = { meetings: MeetingsAccess, feed_chats: FeedChatsAccess, telegram: TelegramAccess } as const;
+const ACCESS = { meetings: MeetingsAccess, feed_chats: FeedChatsAccess, files: FilesAccess, telegram: TelegramAccess } as const;
 
 export interface MainBotControls {
   /** Whether the Chat slot is on screen (avoids duplicate AskCards while Feed is visible). */

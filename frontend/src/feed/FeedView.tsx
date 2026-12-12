@@ -34,6 +34,13 @@ import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/cha
 import { getConnection } from "@/lib/connectors/connectorStore";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import type { ConnectorConnection } from "@/lib/connectors/types";
+import {
+  deleteVaultFile,
+  listVaultFiles,
+  uploadVaultFile,
+  type VaultUploadedFileMeta,
+  type VaultUploadedFileRecord,
+} from "@/lib/vaultFiles/vaultFileStore";
 import { PATHS } from "@/shell/routes";
 import { CourierMark, StatusMark, TypeLabel } from "./CompactCard";
 import { ShortTime } from "./ShortTime";
@@ -454,6 +461,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
   const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
   const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
   const [sqlConnections, setSqlConnections] = useState<Record<string, ConnectorConnection | null>>({});
+  const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
   const drainRecord = useSyncExternalStore(
     subscribeBackgroundDrainRecord,
     readBackgroundDrainRecord,
@@ -464,14 +472,16 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
       setRegisteredAgents([]);
       setOperatorStatus(null);
       setSqlConnections({});
+      setUploadedFiles([]);
       return;
     }
     let alive = true;
     void inBackground(async () => {
       const availableConnectors = CONNECTORS.filter((c) => c.status === "available");
-      const [agentsList, operator, ...connResults] = await Promise.all([
+      const [agentsList, operator, vaultFiles, ...connResults] = await Promise.all([
         listRegisteredFeedAgents(tcw),
         adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
+        adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
         ...availableConnectors.map((c) =>
           getConnection(tcw, c.id)
             .then((res) => [c.id, res.ok ? res.data : null] as const)
@@ -481,12 +491,33 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
+      setUploadedFiles(vaultFiles);
       const nextConns: Record<string, ConnectorConnection | null> = {};
       for (const [id, data] of connResults) nextConns[id] = data;
       setSqlConnections(nextConns);
     }).catch(() => {});
     return () => { alive = false; };
   }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  const handleUploadVaultFile = useCallback(
+    async (file: File): Promise<VaultUploadedFileRecord> => {
+      if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
+      const saved = await uploadVaultFile(tcw, file);
+      setUploadedFiles((prev) => {
+        const { version: _v, extractedText: _t, ...meta } = saved;
+        return [meta, ...prev.filter((item) => item.id !== meta.id)];
+      });
+      return saved;
+    },
+    [tcw],
+  );
+  const handleDeleteVaultFile = useCallback(
+    async (id: string): Promise<void> => {
+      if (!tcw || !tcw.spaceId) return;
+      const next = await deleteVaultFile(tcw, id);
+      setUploadedFiles(next);
+    },
+    [tcw],
+  );
   const connectorSummaries: readonly ConnectorFeedSummary[] = useMemo(() => {
     return CONNECTORS.filter((c) => c.status === "available").map((c) => {
       const conn = sqlConnections[c.id];
@@ -559,6 +590,9 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
             policy: feedPolicy.stored?.policy ?? null,
             promptText: feedPolicy.stored?.promptText ?? "",
             connectorSummaries,
+            uploadedFiles,
+            onUploadVaultFile: tcw?.spaceId ? handleUploadVaultFile : undefined,
+            onDeleteVaultFile: tcw?.spaceId ? handleDeleteVaultFile : undefined,
             onReloadPolicy: feedPolicy.reload,
             onSavePolicy: async (nextPolicy, nextPrompt) => { await feedPolicy.save(nextPolicy, nextPrompt); },
             onClearPolicy: async () => { await feedPolicy.clear(); },
@@ -575,7 +609,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
             onOpenCapture: openCapture,
           }
         : undefined,
-    [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
+    [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
   );
   return source
     ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel} onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />

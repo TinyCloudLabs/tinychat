@@ -16,7 +16,7 @@ import { isWorking, type ChatLine, type MainChatState } from "./useMainChat";
 import { workingStepText } from "./workingStep";
 import { WebAccess, type WebAccessApi } from "./WebAccess";
 import { InlineAccessOffer } from "./InlineAccessOffer";
-import { FeedChatsAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
+import { FeedChatsAccess, FilesAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { NewChat, type NewChatApi } from "./NewChat";
 import { AppLine, AskCards, AsksToggle } from "./AskCards";
 import { clearHistoryDecline } from "./historyAuthorization";
@@ -122,7 +122,7 @@ export interface MainChatProps {
   onAskAgain?: (lineId: string) => void;
 }
 
-const ACCESS = { meetings: MeetingsAccess, feed_chats: FeedChatsAccess, telegram: TelegramAccess } as const;
+const ACCESS = { meetings: MeetingsAccess, feed_chats: FeedChatsAccess, files: FilesAccess, telegram: TelegramAccess } as const;
 
 /** Services that answered 404 for web access, so reopening Main's chat does not show the button again. */
 const WITHOUT_WEB_ACCESS = new WeakSet<WebAccessApi>();
@@ -287,6 +287,7 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
           {open && webAccess ? <WebAccessToggle api={webAccess} revision={webRevision} /> : null}
           {open && meetings ? <MeetingsAccess key={`meetings-${revision.settings}`} api={meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
           {open && meetings ? <FeedChatsAccess key={`feed-${revision.settings}`} api={meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
+          {open && meetings ? <FilesAccess key={`files-${revision.settings}`} api={meetings} onSettings={setReadSettings} onChanged={changedInSettings} /> : null}
           {open && meetings ? <TelegramAccess key={`telegram-${revision.settings}`} api={meetings} onChanged={changedInSettings} /> : null}
           {open && readSettings?.standingAvailable && meetings?.stopStandingArea ? <Suspense fallback={null}><StandingReadsCard settings={readSettings} revoke={meetings.revokeReadGrant} /></Suspense> : null}
           {open && courier ? <CourierSetup /> : null}

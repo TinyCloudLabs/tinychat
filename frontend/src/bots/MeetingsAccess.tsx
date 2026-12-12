@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ASK_STRINGS } from "./askStrings";
 import { BotsRouteMissing } from "./botsApi";
-import { FEED_CHATS_ACCESS_STRINGS, MEETINGS_ACCESS_STRINGS, READ_REVOKE_PENDING, TELEGRAM_ACCESS_STRINGS } from "./botsStrings";
+import { FEED_CHATS_ACCESS_STRINGS, FILES_ACCESS_STRINGS, MEETINGS_ACCESS_STRINGS, READ_REVOKE_PENDING, TELEGRAM_ACCESS_STRINGS } from "./botsStrings";
 import { ChatReadAccess } from "./ChatReadAccess";
 import type { ReadArea } from "./trustbotReadAreas";
 import { changeReadArea, type ReadAreaApi, type ReadSettings } from "./trustbotReadGrant";
@@ -34,6 +34,10 @@ export function MeetingsAccess(props: AccessProps) {
 
 export function FeedChatsAccess(props: AccessProps) {
   return <ReadAreaAccess {...props} area="feed_chats" copy={FEED_CHATS_ACCESS_STRINGS} />;
+}
+
+export function FilesAccess(props: AccessProps) {
+  return <ReadAreaAccess {...props} area="files" copy={FILES_ACCESS_STRINGS} />;
 }
 
 export function TelegramAccess(props: Omit<AccessProps, "onSettings">) {

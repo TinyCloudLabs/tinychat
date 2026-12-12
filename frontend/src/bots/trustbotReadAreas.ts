@@ -14,6 +14,9 @@ export const READ_AREAS = {
     { service: "tinycloud.sql", space: TINYCHAT_DATA_SPACE, path: "xyz.tinycloud.tinychat/feed/", actions: ["read"], skipPrefix: true },
     { service: "tinycloud.sql", space: TINYCHAT_DATA_SPACE, path: "xyz.tinycloud.tinychat/threads", actions: ["read"], skipPrefix: true },
   ],
+  files: [
+    { service: "tinycloud.kv", space: TINYCHAT_DATA_SPACE, path: "xyz.tinycloud.tinychat/threads/uploads/", actions: ["get", "list"], skipPrefix: true },
+  ],
   telegram: [
     { service: "tinycloud.sql", space: "messages", path: "xyz.tinycloud.inbox/db/", actions: ["read"], skipPrefix: true },
     { service: "tinycloud.kv", space: "messages", path: "xyz.tinycloud.inbox/media/", actions: ["get"], skipPrefix: true },
