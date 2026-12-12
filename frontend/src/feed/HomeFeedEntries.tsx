@@ -719,6 +719,13 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
   // The agent view over the list: every agent ("list"), or one agent's page, by its agent key.
   const [agentPage, setAgentPage] = useState<string | null>(null);
+  // Keep progressive relative timestamps ("Just now" -> "4 mins ago") fresh while viewing Agents.
+  useEffect(() => {
+    if (agentPage === null) return;
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), CLOCK_STALE_MS);
+    return () => window.clearInterval(timer);
+  }, [agentPage]);
   const refreshRef = useRef<() => void>(() => {});
   const committed = useRef(new Map<string, FeedResponse>());
   // Owner actions (Drop, Acknowledge, a later time) the page saved, by card: kept on it until a load shows them, so a
