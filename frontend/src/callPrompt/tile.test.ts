@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { installDom } from "@/test/dom";
-import { CALL_PROMPT_CLICK_GUARD_MS, CALL_PROMPT_EVENT, CALL_PROMPT_LOCAL_ADVANCE_MS, formatCallPromptElapsed, mountCallPromptTile, readCallPromptState, readCallPromptPhase, type CallPromptBridge, type CallPromptTile } from "./tile";
+import { CALL_PROMPT_CLICK_GUARD_MS, CALL_PROMPT_EVENT, CALL_PROMPT_LEVEL_EVENT, CALL_PROMPT_LOCAL_ADVANCE_MS, formatCallPromptElapsed, mountCallPromptTile, readCallPromptLevel, readCallPromptState, readCallPromptPhase, type CallPromptBridge, type CallPromptTile } from "./tile";
 
 // The "Record this call" tile over a scripted bridge: it shows the phase the native side sends, and passes on the two
 // clicks without ever being left stuck.
@@ -14,24 +14,29 @@ interface Pending {
 function fakeBridge(state: unknown = { phase: "offered" }) {
   const invoked: string[] = [];
   const answers = new Map<string, Pending>();
-  let handler: ((event: { payload: unknown }) => void) | null = null;
+  const handlers = new Map<string, (event: { payload: unknown }) => void>();
   let unlistened = 0;
   const bridge: CallPromptBridge = {
     invoke(command) {
       invoked.push(command);
       if (command === "call_prompt_state") return Promise.resolve(state);
+      if (command === "call_prompt_open") return Promise.resolve(undefined);
       return new Promise((resolve, reject) => answers.set(command, { resolve, reject }));
     },
     async listen(event, next) {
-      expect(event).toBe(CALL_PROMPT_EVENT);
-      handler = next;
-      return () => { unlistened++; };
+      expect([CALL_PROMPT_EVENT, CALL_PROMPT_LEVEL_EVENT]).toContain(event);
+      handlers.set(event, next);
+      return () => {
+        unlistened++;
+        if (handlers.get(event) === next) handlers.delete(event);
+      };
     },
   };
   return {
     bridge,
     invoked,
-    emit: (payload: unknown) => handler?.({ payload }),
+    emit: (payload: unknown) => handlers.get(CALL_PROMPT_EVENT)?.({ payload }),
+    emitLevel: (payload: unknown) => handlers.get(CALL_PROMPT_LEVEL_EVENT)?.({ payload }),
     answer: (command: string) => answers.get(command)!,
     unlistened: () => unlistened,
   };
@@ -75,8 +80,11 @@ async function mount(state?: unknown, { guarded = false } = {}) {
     /** Moves the clock and runs the tile's ticker, as the interval would. */
     tick: (ms: number) => { clock += ms; for (const tick of [...ticks]) tick(); },
     ticking: () => ticks.size,
-    stop: () => button("Stop"),
+    stop: () => root.querySelector<HTMLButtonElement>(".cp-stop"),
     bar: () => root.querySelector<HTMLElement>(".cp-bar"),
+    dragArea: () => root.querySelector<HTMLElement>(".cp-bar-drag"),
+    wave: () => root.querySelector<HTMLElement>(".cp-wave"),
+    waveBars: () => [...root.querySelectorAll<HTMLElement>(".cp-wave-bar")],
     time: () => root.querySelector(".cp-time")?.textContent ?? null,
   };
 }
@@ -267,6 +275,25 @@ describe("the call prompt tile", () => {
     tile = null;
     expect(view.unlistened()).toBe(1);
   });
+
+  test("start-recording offer tile and fallback dot keep non-button drag regions intact", async () => {
+    const view = await mount({ phase: "offered" });
+    const tileEl = view.root.querySelector<HTMLElement>(".cp-tile");
+    const actionsEl = view.root.querySelector<HTMLElement>(".cp-actions");
+    expect(tileEl?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(actionsEl?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(view.start()?.hasAttribute("data-tauri-drag-region")).toBe(false);
+    expect(view.dismiss()?.hasAttribute("data-tauri-drag-region")).toBe(false);
+
+    let tileBubbleCount = 0;
+    tileEl!.addEventListener("mousedown", () => { tileBubbleCount++; });
+    view.start()!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+    view.dismiss()!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+    expect(tileBubbleCount).toBe(0);
+
+    view.emit({ phase: "recording" });
+    expect(view.dot()?.hasAttribute("data-tauri-drag-region")).toBe(true);
+  });
 });
 
 describe("the time on the recording bar", () => {
@@ -293,18 +320,60 @@ describe("the time on the recording bar", () => {
 });
 
 describe("the recording bar", () => {
-  test("a red dot, the time and Stop, nothing else; the time is not a live region", async () => {
+  test("compact floating pill: mark icon, draggable surface, 6 speech waveform bars, and Stop button", async () => {
     const view = await mount({ phase: "recording", elapsedMs: 754_000, paused: false });
     expect(view.bar()).not.toBeNull();
     expect(view.root.querySelector(".cp-tile")).toBeNull();
-    expect(view.root.textContent).toBe("12:34Stop");
+    expect(view.bar()?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(view.dragArea()?.hasAttribute("data-tauri-drag-region")).toBe(true);
+    expect(view.root.querySelector(".cp-bar-mark")?.getAttribute("alt")).toBe("");
+    expect(view.wave()?.getAttribute("role")).toBe("img");
+    expect(view.wave()?.getAttribute("aria-label")).toBe("Listening");
+    expect(view.waveBars()).toHaveLength(6);
     expect(view.bar()?.dataset.paused).toBe("false");
-    expect(view.root.querySelector(".cp-rec")?.getAttribute("role")).toBe("img");
+    expect(view.bar()?.dataset.speaking).toBe("false");
     expect(view.root.querySelector(".cp-time")?.getAttribute("role")).toBe("timer");
+    expect(view.time()).toBe("12:34");
     expect(view.root.querySelector("[aria-live]")).toBeNull();
-    expect(view.stop()?.getAttribute("aria-label")).toBeNull();
+    expect(view.stop()?.getAttribute("aria-label")).toBe("Stop recording");
+    expect(view.stop()?.hasAttribute("data-tauri-drag-region")).toBe(false);
     expect(view.stop()?.disabled).toBe(false);
     expect(view.root.querySelector("[title]")).toBeNull();
+  });
+
+  test("speech levels animate waveform bars and mark speaking; pausing flattens bars", async () => {
+    const view = await mount({ phase: "recording", elapsedMs: 12_000, paused: false });
+    view.emitLevel({ level: 0.45, mic: 0.45, system: 0.0, speaking: true });
+    expect(view.bar()?.dataset.speaking).toBe("true");
+    expect(view.wave()?.getAttribute("aria-label")).toBe("Speaking");
+    const scales = view.waveBars().map((el) => Number(el.style.transform.replace("scaleY(", "").replace(")", "")));
+    expect(scales.some((s) => s > 0.5)).toBe(true);
+    view.emit({ phase: "recording", elapsedMs: 13_000, paused: true });
+    expect(view.bar()?.dataset.paused).toBe("true");
+    expect(view.bar()?.dataset.speaking).toBe("false");
+    expect(view.wave()?.getAttribute("aria-label")).toBe("Paused");
+    for (const bar of view.waveBars()) {
+      expect(bar.style.transform).toBe("scaleY(0.240)");
+    }
+  });
+
+  test("double-clicking the bar drag region opens TinyCloud One main window", async () => {
+    const view = await mount({ phase: "recording", elapsedMs: 5_000, paused: false });
+    view.dragArea()!.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    await settle();
+    expect(view.invoked).toContain("call_prompt_open");
+  });
+
+  test("readCallPromptLevel validates level payloads safely", () => {
+    expect(readCallPromptLevel({ level: 0.3, mic: 0.25, system: 0.05, speaking: true })).toEqual({
+      level: 0.3,
+      mic: 0.25,
+      system: 0.05,
+      speaking: true,
+    });
+    expect(readCallPromptLevel(null)).toBeNull();
+    expect(readCallPromptLevel({ level: -1 })).toBeNull();
+    expect(readCallPromptLevel({ level: "loud" })).toBeNull();
   });
 
   test("advances the time itself between native states, never more than a second ahead", async () => {
@@ -325,10 +394,10 @@ describe("the recording bar", () => {
     expect(view.ticking()).toBe(1);
   });
 
-  test("paused: the time stands still, the dot is dimmed, nothing ticks", async () => {
+  test("paused: the time stands still, the wave is dimmed, nothing ticks", async () => {
     const view = await mount({ phase: "recording", elapsedMs: 65_000, paused: true });
     expect(view.bar()?.dataset.paused).toBe("true");
-    expect(view.root.querySelector(".cp-rec")?.getAttribute("aria-label")).toBe("Paused");
+    expect(view.wave()?.getAttribute("aria-label")).toBe("Paused");
     expect(view.ticking()).toBe(0);
     view.tick(3000);
     expect(view.time()).toBe("1:05");

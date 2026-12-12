@@ -15,3 +15,13 @@ before returning a save receipt. The marker is not a playback or import path.
 
 Remove this patch when upstream exposes an equivalent durable stopped-source
 boundary through its recorder API.
+
+Exo also patches live session routing for desktop real-time transcription:
+- `src/actors/session/types.rs` and `src/actors/listener/adapters.rs`: route
+  loopback in-process Whisper HTTP servers (`transcribe-whisper-local` `/v1/listen`)
+  with `TranscriptionMode::Live` via a single native-multichannel `AnarlogAdapter`
+  WebSocket connection (instead of `AdapterKind::Argmax`, which forced batch mode
+  and split dual-channel connections).
+- `src/actors/session/supervisor.rs`: remove `apple-speech://local` from
+  `should_stop_on_listener_failure` so an Apple Speech live transcription hiccup
+  degrades to batch capture instead of halting audio recording.

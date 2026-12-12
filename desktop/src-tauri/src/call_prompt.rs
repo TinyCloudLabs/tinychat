@@ -27,6 +27,8 @@ use call_prompt::status::StatusFile;
 use call_prompt::tile::{self, Setting, TileState};
 use tauri::{Emitter, Manager};
 
+pub const WINDOW_LABEL: &str = tile::WINDOW_LABEL;
+
 #[cfg(target_os = "macos")]
 mod panel;
 
@@ -282,6 +284,41 @@ pub async fn call_prompt_dismiss(app: tauri::AppHandle) -> Result<(), String> {
         .ok_or_else(|| "call_prompt_unavailable".to_string())?;
     prompt.dismiss();
     Ok(())
+}
+
+/// Emits live audio levels to the compact recording bar while it is visible.
+#[cfg(target_os = "macos")]
+pub(crate) fn emit_level(app: &tauri::AppHandle, level: f32, mic: f32, system: f32) {
+    if !panel::is_bar_visible() {
+        return;
+    }
+    let payload = tile::TileLevel {
+        level,
+        mic,
+        system,
+        speaking: level > 0.015,
+    };
+    let _ = app.emit_to(tile::WINDOW_LABEL, tile::LEVEL_EVENT, payload);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn emit_level(_app: &tauri::AppHandle, _level: f32, _mic: f32, _system: f32) {}
+
+/// Records a manual drag of the floating tile/bar window.
+#[cfg(target_os = "macos")]
+pub(crate) fn window_moved(app: &tauri::AppHandle, x: i32, y: i32) {
+    panel::record_window_moved(app, x, y);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn window_moved(_app: &tauri::AppHandle, _x: i32, _y: i32) {}
+
+/// Brings the main TinyCloud One window forward (double-clicking the floating bar).
+#[tauri::command]
+pub async fn call_prompt_open(app: tauri::AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || crate::record_launch::show_main(&handle))
+        .map_err(|e| e.to_string())
 }
 
 /// The setting, and whether this Mac can make the offer.

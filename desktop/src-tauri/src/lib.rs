@@ -20,6 +20,7 @@ mod dev_log;
 mod google_oauth;
 mod in_app_media_guard;
 mod in_app_webview;
+mod live_transcript_state;
 mod manage_storage;
 mod privacy_policy;
 mod update_check;
@@ -180,6 +181,7 @@ pub fn run() {
             recorder::engine::recorder_failed_list,
             recorder::engine::recorder_failed_retry,
             recorder::engine::recorder_failed_delete,
+            recorder::live_transcript::recorder_live_transcript,
             recorder::extras::recorder_models_list,
             recorder::extras::recorder_models_get,
             recorder::extras::recorder_models_select,
@@ -201,6 +203,7 @@ pub fn run() {
             call_prompt::call_prompt_start,
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
+            call_prompt::call_prompt_open,
         ]);
         // Debug builds add a diagnostic that lets the webview verify the
         // native wiring in one invoke before any recording is attempted.
@@ -253,6 +256,7 @@ pub fn run() {
             recorder::engine::recorder_failed_list,
             recorder::engine::recorder_failed_retry,
             recorder::engine::recorder_failed_delete,
+            recorder::live_transcript::recorder_live_transcript,
             recorder::extras::recorder_models_list,
             recorder::extras::recorder_models_get,
             recorder::extras::recorder_models_select,
@@ -274,6 +278,7 @@ pub fn run() {
             call_prompt::call_prompt_start,
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
+            call_prompt::call_prompt_open,
             smoke::exo_desktop_smoke,
             dev_log::append_dev_log,
             dev_log::debug_logging_enabled,
@@ -344,6 +349,14 @@ pub fn run() {
                     event: tauri::WindowEvent::CloseRequested { .. },
                     ..
                 } if label == "main" => in_app_webview::close_in_app_webview(app),
+                // Track user drags on the floating call prompt panel so size transitions preserve placement.
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Moved(pos),
+                    ..
+                } if label == call_prompt::WINDOW_LABEL => {
+                    call_prompt::window_moved(app, pos.x, pos.y);
+                }
                 // The call prompt's tile must not keep the app open without its main window.
                 tauri::RunEvent::WindowEvent {
                     label,

@@ -3,6 +3,7 @@ pub mod engine;
 pub mod extras;
 pub mod files;
 pub mod journal;
+pub mod live_transcript;
 mod silence_sender;
 
 // Serialize imports and deletion of the same note's audio and failed-segment
@@ -41,8 +42,10 @@ pub fn ensure(app: &tauri::AppHandle) {
     app.state::<RecorderRuntime>().0.call_once(|| {
         app.manage(engine::Engine::default());
         app.manage(extras::ExtrasState::default());
+        app.manage(live_transcript::LiveTranscriptStore::default());
         engine::install(app);
         extras::install(app);
+        live_transcript::install(app);
     });
 }
 
