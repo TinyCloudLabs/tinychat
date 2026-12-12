@@ -2,4 +2,4 @@
 "@tinychat/frontend": minor
 ---
 
-Show progressive relative timestamps underneath messages in the TinyCloud One Agents view (`4 mins ago`, or actual time after 24 hours) that switch inline to the actual time on hover.
+Messages in the TinyCloud One Agents view now show a small time underneath, such as "4 mins ago", or the date and time once a message is a day old. Hover over it to see the exact time.
