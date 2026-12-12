@@ -76,7 +76,7 @@ export function GoogleMeetLogo({ className }: LogoProps) {
   );
 }
 
-/** Official TinyCloud wordmark + cloud emblem from `frontend/public/icons/tinycloud-logo.svg`. */
+/** Official TinyCloud wordmark + cloud emblem from `frontend/public/icons/tinycloud-lockup.svg`. */
 export function TinyCloudWordmark({
   className,
   alt = "TinyCloud",
@@ -86,7 +86,7 @@ export function TinyCloudWordmark({
 }) {
   return (
     <img
-      src="/icons/tinycloud-logo.svg"
+      src="/icons/tinycloud-lockup.svg"
       alt={alt}
       className={cn("h-7 w-auto shrink-0 select-none sm:h-8", className)}
     />
