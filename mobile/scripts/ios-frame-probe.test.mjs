@@ -263,3 +263,95 @@ describe("ios-frame-probe.sh", { concurrency: true }, () => {
     assert.throws(() => process.kill(pid, 0));
   });
 });
+
+// TC-4303: the app tries the hand-off again while the system has not answered, and logs where the time went.
+const swiftProbe = fileURLToPath(new URL("../ios/App/App/FrameProbe.swift", import.meta.url));
+const workflow = fileURLToPath(new URL("../../.github/workflows/mobile.yml", import.meta.url));
+const diagnosedHandoff = {
+  ...goodHandoff, held: 9, attempts: 2, ms: 41234, delayMs: 5003, state: "active", endState: "background",
+  tries: [{ callMs: 31, answer: null, ms: null }, { callMs: 12, answer: true, ms: 1234 }],
+};
+
+describe("ios-frame-probe.sh hand-off (TC-4303)", { concurrency: true }, () => {
+  test("passes when a retried open is answered true, and logs the app's timings and state", async () => {
+    const { status, stdout, out } = await run({ lines: lines(goodProbe, diagnosedHandoff) });
+    assert.equal(status, 0, stdout);
+    assert.match(stdout, /hand-off: reported/);
+    assert.match(stdout,
+      /hand-off: opened true, answered true, attempts 2, 41234 ms after the first open \(5003 ms after the probe line\), state active -> background/);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, "handoff.json"), "utf8")), diagnosedHandoff);
+    assert.match(readFileSync(join(out, "summary.md"), "utf8"), /"tries":\[/);
+  });
+
+  test("fails when no open was answered, and logs how long the app waited", async () => {
+    const handoff = {
+      ...diagnosedHandoff, opened: false, answered: false, ms: 80012, endState: "active",
+      tries: [{ callMs: 31, answer: null, ms: null }, { callMs: 12, answer: null, ms: null }],
+    };
+    const { status, stdout } = await run({ lines: lines(goodProbe, handoff) });
+    assert.equal(status, 1);
+    assert.match(stdout, /hand-off: opened false, answered false, attempts 2, 80012 ms after the first open/);
+    assert.match(stdout, /::error::iOS frame probe: the system opened a handed-off URL outside One/);
+  });
+
+  test("fails when the system answered that it did not open the URL", async () => {
+    const handoff = { ...diagnosedHandoff, opened: false, answered: true, tries: [{ callMs: 9, answer: false, ms: 40 }] };
+    const { status, stdout } = await run({ lines: lines(goodProbe, handoff) });
+    assert.equal(status, 1);
+    assert.match(stdout, /::error::iOS frame probe: the system opened a handed-off URL outside One/);
+  });
+
+  test("accepts only a boolean true for opened", async () => {
+    for (const opened of ["true", 1, null, undefined]) {
+      const { status, stdout } = await run({ lines: lines(goodProbe, { ...diagnosedHandoff, opened }) });
+      assert.equal(status, 1, String(opened));
+      assert.match(stdout, /::error::iOS frame probe: the system opened a handed-off URL outside One/);
+    }
+  });
+
+  test("fails on a hand-off line with no held URL", async () => {
+    const { status, stdout } = await run({ lines: lines(goodProbe, { held: 0, opened: false }) });
+    assert.equal(status, 1);
+    assert.match(stdout, /hand-off: opened false, answered null, attempts \?/);
+    assert.match(stdout, /::error::iOS frame probe: the system opened a handed-off URL outside One/);
+  });
+
+  test("waits for a hand-off line that comes seconds after the probe line", async () => {
+    const late = [...lines(goodProbe, null), ...Array(10).fill("still opening"),
+      "EXO_FRAME_PROBE_HANDOFF " + JSON.stringify(diagnosedHandoff)];
+    const { status, stdout } = await run({ lines: late, handoffTimeout: 8 });
+    assert.equal(status, 0, stdout);
+    assert.match(stdout, /hand-off: opened true/);
+  });
+
+  test("the hand-off timeout outlasts every open the app makes, within the step's timeout", () => {
+    const swift = readFileSync(swiftProbe, "utf8");
+    const constant = (name) => {
+      const match = swift.match(new RegExp(`static let ${name} = (\\d+)\\b`));
+      assert.ok(match, name);
+      return Number(match[1]);
+    };
+    const delay = constant("handoffDelay");
+    const wait = constant("handoffWait");
+    const attempts = constant("handoffAttempts");
+    assert.ok(attempts >= 2, "the app tries the hand-off again");
+    assert.ok(wait >= 30, "each open waits at least 30 s for the system");
+
+    const shell = readFileSync(script, "utf8");
+    const handoffTimeout = Number(shell.match(/FRAME_PROBE_HANDOFF_TIMEOUT:-(\d+)/)?.[1]);
+    const probeTimeout = Number(shell.match(/FRAME_PROBE_TIMEOUT:-(\d+)/)?.[1]);
+    const settle = Number(shell.match(/FRAME_PROBE_OUTSIDE_SETTLE:-(\d+)/)?.[1]);
+    assert.ok(handoffTimeout > delay + attempts * wait + 30, `${handoffTimeout}s vs ${delay} + ${attempts} * ${wait}s`);
+
+    const step = readFileSync(workflow, "utf8").match(/- name: Frame guard on an iOS Simulator\n\s+timeout-minutes: (\d+)/);
+    assert.ok(step, "the frame guard step has its own timeout");
+    assert.ok(probeTimeout + handoffTimeout + settle + 120 < Number(step[1]) * 60, "the script finishes inside the step's timeout");
+  });
+
+  test("the probe compiles only with EXO_FRAME_PROBE", () => {
+    const swift = readFileSync(swiftProbe, "utf8").trimEnd().split("\n");
+    assert.equal(swift[0], "#if EXO_FRAME_PROBE");
+    assert.equal(swift.at(-1), "#endif");
+    assert.match(swift.join("\n"), /EXO_FRAME_PROBE_HANDOFF \\\(line, privacy: \.public\)/);
+  });
+});
