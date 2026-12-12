@@ -18,6 +18,8 @@ const SERVER_START_TIMEOUT: Duration = Duration::from_secs(6);
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const LIFECYCLE_EVENT: &str = "plugin:transcription:capture-lifecycle-event";
 const DATA_EVENT: &str = "plugin:transcription:capture-data-event";
+const MISSING_LOCAL_MODEL_REASON: &str = "Download a local speech model in Capture settings for live transcripts. Your recording still transcribes when you stop.";
+const DEGRADED_REASON: &str = "Live transcript is off for now. Full transcript runs when you stop.";
 
 #[derive(Default)]
 pub struct LiveTranscriptStore {
@@ -140,10 +142,7 @@ async fn find_whisper_live_fallback(app: &tauri::AppHandle) -> LiveCaptureConfig
             )),
         };
     }
-    LiveCaptureConfig::batch_only(Some(
-        "Download a local speech model in Sound & capture settings for live transcripts. Your recording still transcribes when you stop."
-            .into(),
-    ))
+    LiveCaptureConfig::batch_only(Some(MISSING_LOCAL_MODEL_REASON.into()))
 }
 
 /// Chooses the best live transcription backend for the active recording segment without changing
@@ -183,21 +182,8 @@ pub async fn resolve_live_capture(app: &tauri::AppHandle) -> LiveCaptureConfig {
     find_whisper_live_fallback(app).await
 }
 
-fn describe_degraded(err: &DegradedError) -> String {
-    match err {
-        DegradedError::AuthenticationFailed { .. } => {
-            "Live transcription could not authenticate. Full transcript runs when you stop."
-                .to_string()
-        }
-        DegradedError::ConnectionTimeout => {
-            "Live transcription timed out. Full transcript runs when you stop.".to_string()
-        }
-        DegradedError::UpstreamUnavailable { .. }
-        | DegradedError::ProviderConfiguration { .. }
-        | DegradedError::StreamError { .. } => {
-            "Live transcription paused. Full transcript runs when you stop.".to_string()
-        }
-    }
+fn describe_degraded(_err: &DegradedError) -> String {
+    DEGRADED_REASON.to_string()
 }
 
 fn emit_event(app: &tauri::AppHandle, event: LiveTranscriptEvent) {
@@ -375,4 +361,42 @@ pub async fn recorder_live_transcript(
 ) -> Result<LiveTranscriptSnapshot, String> {
     super::ensure(&app);
     Ok(app.state::<LiveTranscriptStore>().state.lock().snapshot())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_degraded_returns_plain_local_copy_for_every_error() {
+        let cases = [
+            DegradedError::AuthenticationFailed {
+                provider: "apple-speech".into(),
+            },
+            DegradedError::ConnectionTimeout,
+            DegradedError::UpstreamUnavailable {
+                message: "down".into(),
+            },
+            DegradedError::ProviderConfiguration {
+                provider: "whisper".into(),
+                message: "bad".into(),
+            },
+            DegradedError::StreamError {
+                message: "eof".into(),
+            },
+        ];
+        for err in cases {
+            let msg = describe_degraded(&err);
+            assert_eq!(msg, DEGRADED_REASON);
+            assert!(!msg.to_lowercase().contains("authenticate"));
+        }
+    }
+
+    #[test]
+    fn missing_local_model_reason_names_capture_settings() {
+        assert_eq!(
+            MISSING_LOCAL_MODEL_REASON,
+            "Download a local speech model in Capture settings for live transcripts. Your recording still transcribes when you stop."
+        );
+    }
 }

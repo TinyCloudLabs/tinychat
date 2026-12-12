@@ -180,7 +180,26 @@ describe("NoteView", () => {
     });
     expect(out).toContain("Live transcript unavailable");
     expect(out).toContain("Download a local speech model for live transcripts.");
-    expect(out).toContain("Sound &amp; capture settings");
+    expect(out).toContain("Capture settings");
+  });
+
+  test("degraded live transcript shows Live off badge instead of Paused while recording continues", () => {
+    const out = html({}, { ...recording, recordingId: "rec-test" }, {
+      inputs: sampleInputs,
+      defaultTab: "transcript",
+      liveTranscript: {
+        recordingId: "rec-test",
+        status: "degraded",
+        provider: "Apple Speech",
+        reason: "Live transcript is off for now. Full transcript runs when you stop.",
+        segments: [],
+        partials: [],
+      },
+    });
+    expect(out).toContain('data-status="degraded"');
+    expect(out).toContain(">Live off<");
+    expect(out).not.toContain(">Paused<");
+    expect(out).toContain("Live transcript is off for now. Full transcript runs when you stop.");
   });
 
   test("audio pill popover renders quick actions, mic level meter, Auto input, and settings link", () => {
@@ -194,7 +213,7 @@ describe("NoteView", () => {
     expect(out).toContain("Pause recording");
     expect(out).toContain('role="meter"');
     expect(out).toContain("Auto");
-    expect(out).toContain("Sound &amp; capture settings");
+    expect(out).toContain("Capture settings");
   });
 
   test("noteView.css uses TinyCloud palette tokens with no hardcoded hex colors", () => {

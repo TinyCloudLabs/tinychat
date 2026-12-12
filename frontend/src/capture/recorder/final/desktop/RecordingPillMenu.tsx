@@ -268,7 +268,7 @@ export function RecordingPillMenu({
                   onOpenSettings();
                 }}
               >
-                <span className="nv-menu-label">Sound &amp; capture settings</span>
+                <span className="nv-menu-label">Capture settings</span>
               </button>
             </>
           )}

@@ -57,7 +57,7 @@ function statusLabel(snapshot: LiveTranscriptSnapshot, paused: boolean): {
     case "starting":
       return { tone: "starting", label: "Starting…" };
     case "degraded":
-      return { tone: "degraded", label: "Paused" };
+      return { tone: "degraded", label: "Live off" };
     case "unavailable":
       return { tone: "unavailable", label: "Off" };
     case "stopped":
@@ -227,7 +227,7 @@ export function LiveTranscriptPane({
                   className="nv-tr-settings-btn"
                   onClick={onOpenSettings}
                 >
-                  Sound &amp; capture settings
+                  Capture settings
                 </button>
               )}
             </div>
