@@ -94,7 +94,7 @@ test("the read settings API renews both expired areas and preserves a concurrent
     releaseActivation.resolve();
 
     expect(await (await pending).json()).toEqual({ error: "invalid_grant", code: "changed" });
-    expect((await grants.status(address)).areas).toEqual({ meetings: "on", feed_chats: "off" });
+    expect((await grants.status(address)).areas).toEqual({ meetings: "on", feed_chats: "off", files: "off" });
     expect(pushed.at(-1)).toEqual(["meetings"]);
   } finally {
     releaseActivation.resolve();

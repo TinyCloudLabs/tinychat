@@ -4,7 +4,7 @@ import { ReadSummaryCard } from "./ReadSummaryCard";
 import type { ReadSettings } from "./trustbotReadGrant";
 import { standingReadsView, stopStandingReads, type StandingReadsView } from "./trustbotStandingReads";
 
-const labels = { meetings: "meetings", feed_chats: "feed and chats" };
+const labels: Record<string, string> = { meetings: "meetings", feed_chats: "feed and chats", files: "uploaded files" };
 const openKeySettings = new URL("/dashboard/settings#apps-and-access", import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so").href;
 const dateOf = (at: number) => new Date(at).toLocaleDateString(undefined, { dateStyle: "medium" });
 

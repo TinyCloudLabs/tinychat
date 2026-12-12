@@ -1,12 +1,12 @@
 // Unified "Connect apps" Inspector section (Juice View 4): shows Meetings, Feed & chats, Web access, and Telegram
 // with pastel icon tiles, live connected count, one-tap Connect / Authorize pills, and expandable full controls.
 import { useEffect, useState } from "react";
-import { ArrowRightIcon, BarChart2Icon, ChevronDownIcon, GlobeIcon, MessageSquareIcon, SendIcon } from "lucide-react";
+import { ArrowRightIcon, BarChart2Icon, ChevronDownIcon, FileTextIcon, GlobeIcon, MessageSquareIcon, SendIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { BotsRouteMissing, type MainWebSettings } from "./botsApi";
 import { BOTS_STRINGS } from "./botsStrings";
-import { FeedChatsAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
+import { FeedChatsAccess, FilesAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { changeReadArea, type ReadSettings } from "./trustbotReadGrant";
 import type { ReadArea } from "./trustbotReadAreas";
 import { WebAccess, type WebAccessApi } from "./WebAccess";
@@ -22,7 +22,7 @@ export interface ConnectAppsSectionProps {
   onWebChanged?: () => void;
 }
 
-type AppRowKey = "meetings" | "feed_chats" | "web" | "telegram";
+type AppRowKey = "meetings" | "feed_chats" | "files" | "web" | "telegram";
 
 export function ConnectAppsSection({
   meetings,
@@ -75,11 +75,13 @@ export function ConnectAppsSection({
   if (!meetings && !hasWeb) return null;
 
   const areas = readSettings?.areas;
+  const hasFiles = Boolean(meetings) && areas?.files !== undefined;
   const hasTelegram = Boolean(meetings) && areas?.telegram !== undefined;
 
   const connectedCount =
     (areas?.meetings === "on" ? 1 : 0) +
     (areas?.feed_chats === "on" ? 1 : 0) +
+    (hasFiles && areas?.files === "on" ? 1 : 0) +
     (webSettings && webSettings.mode !== "off" ? 1 : 0) +
     (hasTelegram && areas?.telegram === "on" ? 1 : 0);
 
@@ -223,6 +225,33 @@ export function ConnectAppsSection({
             {expanded === "feed_chats" ? (
               <div className="rounded-xl border border-border/70 bg-background p-3">
                 <FeedChatsAccess key={`feed-${revision}`} api={meetings} onSettings={onReadSettings} onChanged={onReadChanged} />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {hasFiles && meetings ? (
+          <div className="flex flex-col gap-2" data-connect-app-row="files">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => toggleExpand("files")}
+                aria-expanded={expanded === "files"}
+                className="tap-transparent flex min-h-11 min-w-0 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9"
+              >
+                <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-[#ede9fe] text-[#6d28d9] dark:bg-[#2e1f4d] dark:text-[#c4b5fd]">
+                  <FileTextIcon className="size-4" />
+                </span>
+                <span className="truncate text-callout font-medium text-foreground">Uploaded files</span>
+              </button>
+              {renderAreaAction("files")}
+            </div>
+            {failedRow === "files" ? (
+              <p role="alert" className="text-meta text-muted-foreground">{BOTS_STRINGS.errors.failed}</p>
+            ) : null}
+            {expanded === "files" ? (
+              <div className="rounded-xl border border-border/70 bg-background p-3">
+                <FilesAccess key={`files-${revision}`} api={meetings} onSettings={onReadSettings} onChanged={onReadChanged} />
               </div>
             ) : null}
           </div>

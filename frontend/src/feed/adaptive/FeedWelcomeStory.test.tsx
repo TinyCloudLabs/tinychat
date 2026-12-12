@@ -126,4 +126,52 @@ describe("FeedWelcomeStory", () => {
     saveWelcomeStorySeen(false, "acct:space-1");
     expect(readWelcomeStorySeen("acct:space-1")).toBe(false);
   });
+
+  test("uploads files through TinyCloud handler, renders persisted badge, and supports removal", async () => {
+    const onUploadVaultFile = mock(async (file: File) => ({
+      version: 1 as const,
+      id: "vf_saved_1",
+      name: file.name,
+      mimeType: "text/markdown",
+      sizeBytes: file.size,
+      uploadedAt: "2026-12-11T17:30:00Z",
+      extractionStatus: "extracted" as const,
+      extractedChars: 42,
+      truncated: false,
+      excerpt: "Runway extends to 16.1 months",
+      extractedText: "Runway extends to 16.1 months at $39/seat.",
+    }));
+    const onDeleteVaultFile = mock(async () => {});
+
+    const host = await mount(
+      <FeedWelcomeStory
+        cardCount={0}
+        onUploadVaultFile={onUploadVaultFile}
+        onDeleteVaultFile={onDeleteVaultFile}
+        onDismiss={() => {}}
+        onAskPrivateAgent={() => {}}
+      />,
+    );
+
+    const fileInput = host.querySelector<HTMLInputElement>("[data-welcome-file-input]")!;
+    const file = new File(["Runway extends to 16.1 months at $39/seat."], "board-plan.md", {
+      type: "text/markdown",
+    });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [file] });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(onUploadVaultFile).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("[data-vault-saved-badge]")?.textContent).toContain("Saved in TinyCloud");
+    expect(host.querySelector("[data-vault-saved-badge]")?.textContent).toContain("Readable");
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-welcome-remove-file]")!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(onDeleteVaultFile).toHaveBeenCalledWith("vf_saved_1");
+    expect(host.querySelector("[data-welcome-attached-file]")).toBeNull();
+  });
 });
