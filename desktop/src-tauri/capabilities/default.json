@@ -28,6 +28,8 @@
     "allow-open-privacy-policy",
     "allow-check-desktop-update",
     "allow-open-desktop-release",
+    "allow-desktop-menu-sync-state",
+    "allow-desktop-menu-take-pending-action",
     "core:image:deny-from-path",
     "core:event:deny-emit",
     "core:event:deny-emit-to"

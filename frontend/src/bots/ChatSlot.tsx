@@ -1,9 +1,10 @@
 // What the Chat slot shows (TC-3325): the classic chat, or the Bots view when the account picked Bots in Settings
 // and the backend lets it use bots. The classic chat stays mounted, hidden, while Bots shows, so its thread, drafts
 // and first-load signal are as they were when the owner switches back. An account on Classic makes no bots calls.
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
+import { focusChatComposerSoon, startClassicNewChat, subscribeNewChat } from "@/lib/desktopMenu";
 import { lazyTab } from "@/shell/lazyTab";
 import type { BotChatApi } from "./botChatApi";
 import type { BotRosterApi } from "./botRosterApi";
@@ -42,6 +43,16 @@ export function ChatSlot({ classic, account, tcw, active, onReconnect, api = def
   useEffect(() => {
     onClassicActiveChange?.(classicActive);
   }, [classicActive, onClassicActiveChange]);
+  // File > New Chat (the desktop menu): a new thread in the classic chat; in the Bots view the main
+  // chat is already the place to start, so it only takes the focus.
+  const botsShownRef = useRef(bots);
+  useEffect(() => {
+    botsShownRef.current = bots;
+  }, [bots]);
+  useEffect(() => subscribeNewChat(() => {
+    if (!botsShownRef.current) startClassicNewChat();
+    focusChatComposerSoon();
+  }), []);
   // Preload BotsSurface once the backend admits the account (or immediately when Bots was already saved).
   useEffect(() => {
     if (saved === "bots" || bots) void Promise.all([BotsSurface.preload(), preloadBotNav()]).catch(() => {});
