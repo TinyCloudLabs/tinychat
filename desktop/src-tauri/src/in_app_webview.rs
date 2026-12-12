@@ -30,6 +30,8 @@ const BLOCKED_HOST_SUFFIXES: &[&str] = &[
     ".arpa",
     ".svc",
     ".cluster.local",
+    ".ts.net",
+    ".lan",
 ];
 const MAX_COORD: f64 = 16_384.0;
 
@@ -220,9 +222,10 @@ pub fn close_in_app_webview<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Creates the child WebView on `about:blank`, denies camera and microphone capture for it, and only
-/// then navigates to `target`. The page therefore never runs before the guard is in place. When the
-/// guard cannot be installed the child is closed without having loaded `target`.
+/// Creates the child WebView on `about:blank`, installs the hook that denies every permission request
+/// for it (`in_app_media_guard`), and only then navigates to `target`. The page therefore never runs
+/// before the hook is in place. When the hook cannot be installed the child is closed without having
+/// loaded `target`.
 async fn open_guarded_child<R: Runtime>(
     app: &AppHandle<R>,
     target: url::Url,
@@ -437,6 +440,7 @@ mod tests {
     fn accepts_public_https_and_rejects_unsafe_or_passkey_urls() {
         assert!(validate_in_app_url("https://github.com/TinyCloudLabs/tinychat").is_ok());
         assert!(validate_in_app_url("https://linear.app/tinycloud").is_ok());
+        assert!(validate_in_app_url("https://ts.net/").is_ok());
 
         for bad in [
             "",
@@ -449,6 +453,8 @@ mod tests {
             "https://localhost/admin",
             "https://foo.localhost/path",
             "https://printer.local/status",
+            "https://nas.tail1234.ts.net/files",
+            "https://router.lan/",
             "https://metadata.google.internal/computeMetadata/v1",
             "https://intranet/",
             "https://127.0.0.1/status",
@@ -480,6 +486,8 @@ mod tests {
         assert!(!allow_child_navigation(&url::Url::parse("blob:https://127.0.0.1/123").unwrap()));
         assert!(!allow_child_navigation(&url::Url::parse("https://openkey.so/login").unwrap()));
         assert!(!allow_child_navigation(&url::Url::parse("https://127.0.0.1/").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("https://nas.tail1234.ts.net/files").unwrap()));
+        assert!(!allow_child_navigation(&url::Url::parse("https://router.lan/").unwrap()));
         assert!(allow_child_navigation(&url::Url::parse("https://example.com/doc").unwrap()));
         assert!(allow_main_frame_page_load(&url::Url::parse("https://example.com/doc").unwrap()));
         assert!(!allow_main_frame_page_load(&url::Url::parse("about:srcdoc").unwrap()));

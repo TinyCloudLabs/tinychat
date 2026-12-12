@@ -8,6 +8,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { Browser } from "@capacitor/browser";
 import { Capacitor } from "@capacitor/core";
+import { isPrivateHost } from "./privateHost";
 
 /** The phone app's in-app browser. An object of its own so tests can stand in for it: Capacitor's plugin proxy ignores spies. */
 export const nativeBrowser = { open: (url: string): Promise<void> => Browser.open({ url }) };
@@ -15,10 +16,10 @@ export const nativeBrowser = { open: (url: string): Promise<void> => Browser.ope
 type TauriInternals = { invoke?: (cmd: string, args?: Record<string, unknown>) => unknown };
 
 /**
- * Off: desktop links open in the system browser. The embedded child WebView (LinkSheet) stays unreachable until the
- * native side denies camera and microphone capture for it.
+ * On: desktop links open in the embedded child WebView inside LinkSheet. The desktop app gives that WebView no device
+ * permissions (desktop/src-tauri/src/in_app_media_guard.rs). Off sends every desktop link to the system browser.
  */
-export const DESKTOP_CHILD_WEBVIEW_ENABLED = false;
+export const DESKTOP_CHILD_WEBVIEW_ENABLED = true;
 
 export function isTauriDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -152,7 +153,15 @@ export function openLinkInApp(href: string, click: LinkClick, { sheet = true, op
   const url = inAppTarget(href);
   if (!url) return "browser";
   if (isTauriDesktop()) {
-    if (!tauriClick(click) || !url.startsWith("https:")) return "browser";
+    if (!tauriClick(click)) return "browser";
+    if (!url.startsWith("https:")) {
+      if (sheet && !click.metaKey && hosts > 0 && isPrivateHost(url)) {
+        click.preventDefault();
+        publish({ url, open: true, opener });
+        return "sheet";
+      }
+      return "browser";
+    }
     click.preventDefault();
     if (DESKTOP_CHILD_WEBVIEW_ENABLED && sheet && !click.metaKey && !isPasskeyDomain(url) && hosts > 0) {
       publish({ url, open: true, opener });
