@@ -125,16 +125,6 @@ export function DesktopUpdateDialogView({ open, view, opening = false, onClose, 
   );
 }
 
-function withTimeout(check: Promise<UpdateCheckOutcome>, ms: number): Promise<UpdateCheckOutcome> {
-  return new Promise((resolve) => {
-    const timer = window.setTimeout(() => resolve({ status: "error" }), ms);
-    check.then(
-      (outcome) => { window.clearTimeout(timer); resolve(outcome); },
-      () => { window.clearTimeout(timer); resolve({ status: "error" }); },
-    );
-  });
-}
-
 export interface DesktopUpdateDialogProps {
   open: boolean;
   /** Raised for each Check for Updates…: each new value checks again (the dialog stays the one on screen). */
@@ -148,28 +138,62 @@ export function DesktopUpdateDialog({ open, checkSeq, onOpenChange }: DesktopUpd
   const [opening, setOpening] = useState(false);
   // Only the latest check's (or download's) answer is shown; closing drops any still on the way.
   const requestRef = useRef(0);
+  const timeoutRef = useRef<number | null>(null);
+
+  const clearCheckTimer = useCallback(() => {
+    if (timeoutRef.current !== null) {
+      if (typeof window !== "undefined") window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  }, []);
 
   const runCheck = useCallback(() => {
     const request = ++requestRef.current;
+    clearCheckTimer();
     setOpening(false);
     setView({ kind: "checking" });
-    void withTimeout(checkForUpdate("tauri"), CHECK_TIMEOUT_MS).then((outcome) => {
+    const timedCheck = new Promise<UpdateCheckOutcome>((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (timeoutRef.current === timer) timeoutRef.current = null;
+        resolve({ status: "error" });
+      }, CHECK_TIMEOUT_MS);
+      timeoutRef.current = timer;
+      checkForUpdate("tauri").then(
+        (outcome) => {
+          window.clearTimeout(timer);
+          if (timeoutRef.current === timer) timeoutRef.current = null;
+          resolve(outcome);
+        },
+        () => {
+          window.clearTimeout(timer);
+          if (timeoutRef.current === timer) timeoutRef.current = null;
+          resolve({ status: "error" });
+        },
+      );
+    });
+    void timedCheck.then((outcome) => {
       if (requestRef.current === request) setView(viewForOutcome(outcome));
     });
-  }, []);
+  }, [clearCheckTimer]);
 
   useEffect(() => {
     if (!open) {
       requestRef.current += 1;
+      clearCheckTimer();
       return;
     }
     runCheck();
-  }, [open, checkSeq, runCheck]);
+    return () => {
+      requestRef.current += 1;
+      clearCheckTimer();
+    };
+  }, [open, checkSeq, runCheck, clearCheckTimer]);
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
 
   const download = useCallback((tag: string) => {
     const request = ++requestRef.current;
+    clearCheckTimer();
     setOpening(true);
     openDesktopRelease(tag).then(
       () => {
@@ -183,7 +207,7 @@ export function DesktopUpdateDialog({ open, checkSeq, onOpenChange }: DesktopUpd
         setView({ kind: "open-error", tag });
       },
     );
-  }, [onOpenChange]);
+  }, [clearCheckTimer, onOpenChange]);
 
   return (
     <DesktopUpdateDialogView open={open} view={view} opening={opening} onClose={close} onDownload={download}

@@ -66,8 +66,10 @@ describe("computeDesktopMenuState", () => {
     expect(computeDesktopMenuState({ ...SIGNED_OUT, deviceCapture: true, shareLinkActive: true })).toEqual(NONE);
   });
 
-  test("local validation has no Settings screen", () => {
-    expect(computeDesktopMenuState({ ...SIGNED_OUT, isReady: true, localValidation: true }).settings).toBe(false);
+  test("local validation has no Settings screen or New Recording", () => {
+    const state = computeDesktopMenuState({ ...SIGNED_OUT, isReady: true, localValidation: true });
+    expect(state.settings).toBe(false);
+    expect(state.newRecording).toBe(false);
   });
 });
 

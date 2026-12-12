@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -8,22 +8,32 @@ import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 
 // Radix portals do not attach in happy-dom: the dialog's chrome is an inline stand-in; the dialog's own content is
 // real. bun's mock.module is process-wide: the stand-in keeps every other export, and the real module is put back after.
-const actualDialog = { ...(await import("./ui/dialog")) };
-afterAll(() => { mock.module("./ui/dialog", () => actualDialog); });
+let actualDialog: typeof import("./ui/dialog") | undefined;
+let CHECK_TIMEOUT_MS!: typeof import("./DesktopUpdateDialog").CHECK_TIMEOUT_MS;
+let DesktopUpdateDialog!: typeof import("./DesktopUpdateDialog").DesktopUpdateDialog;
+
 type Kids = { children?: ReactNode };
-mock.module("./ui/dialog", () => ({
-  ...actualDialog,
-  // The stand-in's "dismiss" button is Radix's Escape or outside click: it asks the dialog to close.
-  Dialog: (props: { open: boolean; onOpenChange?: (open: boolean) => void } & Kids) => (props.open
-    ? <div role="dialog">{props.children}<button type="button" onClick={() => props.onOpenChange?.(false)}>dismiss</button></div>
-    : null),
-  DialogContent: (props: { "data-testid"?: string } & Kids) => <div data-testid={props["data-testid"]}>{props.children}</div>,
-  DialogHeader: (props: Kids) => <div>{props.children}</div>,
-  DialogTitle: (props: Kids) => <h2>{props.children}</h2>,
-  DialogDescription: (props: Kids) => <p>{props.children}</p>,
-  DialogFooter: (props: Kids) => <div>{props.children}</div>,
-}));
-const { CHECK_TIMEOUT_MS, DesktopUpdateDialog } = await import("./DesktopUpdateDialog");
+
+beforeAll(async () => {
+  actualDialog = { ...(await import("./ui/dialog")) };
+  mock.module("./ui/dialog", () => ({
+    ...actualDialog,
+    // The stand-in's "dismiss" button is Radix's Escape or outside click: it asks the dialog to close.
+    Dialog: (props: { open: boolean; onOpenChange?: (open: boolean) => void } & Kids) => (props.open
+      ? <div role="dialog">{props.children}<button type="button" onClick={() => props.onOpenChange?.(false)}>dismiss</button></div>
+      : null),
+    DialogContent: (props: { "data-testid"?: string } & Kids) => <div data-testid={props["data-testid"]}>{props.children}</div>,
+    DialogHeader: (props: Kids) => <div>{props.children}</div>,
+    DialogTitle: (props: Kids) => <h2>{props.children}</h2>,
+    DialogDescription: (props: Kids) => <p>{props.children}</p>,
+    DialogFooter: (props: Kids) => <div>{props.children}</div>,
+  }));
+  ({ CHECK_TIMEOUT_MS, DesktopUpdateDialog } = await import("./DesktopUpdateDialog"));
+});
+
+afterAll(() => {
+  if (actualDialog) mock.module("./ui/dialog", () => actualDialog);
+});
 
 let restoreDom: (() => void) | undefined;
 let clock: FakeClock | undefined;
@@ -300,5 +310,29 @@ describe("DesktopUpdateDialog", () => {
     await settle();
     expect(dialogs()).toHaveLength(0);
     expect(checks).toHaveLength(1);
+  });
+
+  test("closing or unmounting mid-check cancels the pending timeout cleanly", async () => {
+    restoreDom = installDom();
+    clock = installFakeClock();
+    const { checks } = fakeUpdates();
+    const { render } = await mount();
+    expect(title()).toBe("Checking for updates…");
+
+    await render({ open: false });
+    expect(dialogs()).toHaveLength(0);
+    await clock.advance(CHECK_TIMEOUT_MS + 100);
+    await settle();
+    expect(dialogs()).toHaveLength(0);
+
+    await render({ open: true, checkSeq: 2 });
+    expect(checks).toHaveLength(2);
+    await act(async () => root!.unmount());
+    root = undefined;
+    await clock.advance(CHECK_TIMEOUT_MS + 100);
+    await settle();
+    checks[1]!.resolve({ status: "up-to-date", currentVersion: "0.29.0" });
+    await settle();
+    expect(dialogs()).toHaveLength(0);
   });
 });

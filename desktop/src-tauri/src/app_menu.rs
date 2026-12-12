@@ -435,6 +435,11 @@ impl AppMenuState {
             })
     }
 
+    #[cfg(test)]
+    pub(crate) fn zoom_pct(&self) -> u16 {
+        self.lock().zoom_pct
+    }
+
     /// Applies a zoom step and returns the new level.
     pub fn step_zoom(&self, step: ZoomStep) -> u16 {
         let mut inner = self.lock();
@@ -625,6 +630,7 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn send_action<R: Runtime>(app: &AppHandle<R>, state: &AppMenuState, action: MenuAction) {
+    crate::in_app_webview::close_in_app_webview(app);
     show_main_window(app);
     let payload = state.record_action(action, Instant::now());
     // Only the main webview: in-app link webviews and the call prompt's tile never see it.
@@ -666,6 +672,10 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             crate::record_launch::launch_record(app)
         }
         MENU_VIEW_RELOAD => {
+            crate::in_app_webview::close_in_app_webview(app);
+            let reset = MenuAvailability::default();
+            state.set_availability(reset);
+            apply_availability(app, reset);
             if let Some(webview) = app.get_webview(MAIN_LABEL) {
                 if let Err(error) = webview.reload() {
                     tracing::warn!(target: "exo_dev::app_menu", operation = "reload",
@@ -1058,6 +1068,11 @@ mod tests {
         assert_eq!(cap["webviews"], serde_json::json!(["main"]));
     }
 
+    // On macOS, `muda::Menu` requires AppKit's main thread, whereas `cargo test` executes
+    // tests on worker threads and `MockRuntime::run_on_main_thread` runs closures inline on the
+    // calling thread. Native macOS menu creation and installation run on the main thread during
+    // app startup and `EXO_IPC_SELFTEST=1`.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_native_menu_builds_and_nested_items_are_found() {
         let app = tauri::test::mock_builder()
@@ -1083,5 +1098,61 @@ mod tests {
                 assert!(find_menu_item(menu.items().unwrap(), "record").is_none());
             }
         }
+    }
+
+    #[test]
+    fn handle_menu_event_gates_actions_and_reload_resets_availability() {
+        let app = tauri::test::mock_builder()
+            .manage(AppMenuState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let handle = app.handle();
+        let state = handle.state::<AppMenuState>();
+
+        handle_menu_event(handle, MENU_SETTINGS);
+        handle_menu_event(handle, MENU_NEW_CHAT);
+        assert_eq!(state.take_action(Instant::now()), None);
+
+        handle_menu_event(handle, MENU_CHECK_UPDATES);
+        assert_eq!(
+            state.take_action(Instant::now()).map(|p| p.action),
+            Some("check-updates")
+        );
+
+        state.set_availability(MenuAvailability {
+            settings: true,
+            new_chat: true,
+            new_recording: true,
+            help_in_app: true,
+        });
+        handle_menu_event(handle, MENU_SETTINGS);
+        assert_eq!(
+            state.take_action(Instant::now()).map(|p| p.action),
+            Some("settings")
+        );
+        handle_menu_event(handle, MENU_NEW_CHAT);
+        assert_eq!(
+            state.take_action(Instant::now()).map(|p| p.action),
+            Some("new-chat")
+        );
+        handle_menu_event(handle, MENU_HELP_APP);
+        assert_eq!(
+            state.take_action(Instant::now()).map(|p| p.action),
+            Some("help")
+        );
+
+        handle_menu_event(handle, MENU_VIEW_ZOOM_IN);
+        assert_eq!(state.zoom_pct(), 110);
+        handle_menu_event(handle, MENU_VIEW_ZOOM_OUT);
+        assert_eq!(state.zoom_pct(), 100);
+        handle_menu_event(handle, MENU_VIEW_ZOOM_OUT);
+        assert_eq!(state.zoom_pct(), 90);
+        handle_menu_event(handle, MENU_VIEW_ACTUAL_SIZE);
+        assert_eq!(state.zoom_pct(), 100);
+
+        handle_menu_event(handle, MENU_VIEW_RELOAD);
+        assert_eq!(state.availability(), MenuAvailability::default());
+        handle_menu_event(handle, MENU_SETTINGS);
+        assert_eq!(state.take_action(Instant::now()), None);
     }
 }

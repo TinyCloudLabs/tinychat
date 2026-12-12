@@ -32,7 +32,12 @@ const NOTHING: DesktopMenuState = { settings: false, newChat: false, newRecordin
 export function computeDesktopMenuState(inputs: DesktopMenuInputs): DesktopMenuState {
   if (inputs.shareLinkActive) return NOTHING;
   if (inputs.isReady) {
-    return { settings: !inputs.localValidation, newChat: true, newRecording: inputs.voiceNotesInApp, helpInApp: true };
+    return {
+      settings: !inputs.localValidation,
+      newChat: true,
+      newRecording: inputs.voiceNotesInApp && !inputs.localValidation,
+      helpInApp: true,
+    };
   }
   if (inputs.deviceCapture && !inputs.nativeSignInScreenShown) {
     return { settings: true, newChat: false, newRecording: inputs.voiceNotesInApp, helpInApp: false };
@@ -210,8 +215,10 @@ export function __resetNewChatForTests(): void {
 export const CHAT_COMPOSER_ATTR = "data-chat-composer";
 
 /** Focuses the visible chat composer, if one is on screen. */
-export function focusVisibleChatComposer(root: ParentNode = document): boolean {
-  for (const field of root.querySelectorAll<HTMLTextAreaElement>(`textarea[${CHAT_COMPOSER_ATTR}]`)) {
+export function focusVisibleChatComposer(root?: ParentNode): boolean {
+  const container = root ?? (typeof document !== "undefined" ? document : undefined);
+  if (!container) return false;
+  for (const field of container.querySelectorAll<HTMLTextAreaElement>(`textarea[${CHAT_COMPOSER_ATTR}]`)) {
     if (field.disabled || field.getClientRects().length === 0) continue;
     field.focus();
     return true;
@@ -221,8 +228,9 @@ export function focusVisibleChatComposer(root: ParentNode = document): boolean {
 
 /** Focuses the visible chat composer once it is on screen (it may appear a few frames later). */
 export function focusChatComposerSoon(frames = 10): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || typeof document === "undefined") return;
   const attempt = (left: number) => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
     if (focusVisibleChatComposer() || left <= 0) return;
     window.requestAnimationFrame(() => attempt(left - 1));
   };

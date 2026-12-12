@@ -1,4 +1,4 @@
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -8,19 +8,28 @@ import { installDom } from "@/test/dom";
 
 // Radix portals do not attach in happy-dom: the dialog's chrome is an inline stand-in. bun's mock.module is
 // process-wide: the stand-in keeps every other export, and the real module is put back after.
-const actualDialog = { ...(await import("./ui/dialog")) };
-afterAll(() => { mock.module("./ui/dialog", () => actualDialog); });
+let actualDialog: typeof import("./ui/dialog") | undefined;
+let DesktopMenuHost!: typeof import("./DesktopMenuHost").DesktopMenuHost;
+
 type Kids = { children?: ReactNode };
-mock.module("./ui/dialog", () => ({
-  ...actualDialog,
-  Dialog: (props: { open: boolean } & Kids) => (props.open ? <div role="dialog">{props.children}</div> : null),
-  DialogContent: (props: { "data-testid"?: string } & Kids) => <div data-testid={props["data-testid"]}>{props.children}</div>,
-  DialogHeader: (props: Kids) => <div>{props.children}</div>,
-  DialogTitle: (props: Kids) => <h2>{props.children}</h2>,
-  DialogDescription: (props: Kids) => <p>{props.children}</p>,
-  DialogFooter: (props: Kids) => <div>{props.children}</div>,
-}));
-const { DesktopMenuHost } = await import("./DesktopMenuHost");
+
+beforeAll(async () => {
+  actualDialog = { ...(await import("./ui/dialog")) };
+  mock.module("./ui/dialog", () => ({
+    ...actualDialog,
+    Dialog: (props: { open: boolean } & Kids) => (props.open ? <div role="dialog">{props.children}</div> : null),
+    DialogContent: (props: { "data-testid"?: string } & Kids) => <div data-testid={props["data-testid"]}>{props.children}</div>,
+    DialogHeader: (props: Kids) => <div>{props.children}</div>,
+    DialogTitle: (props: Kids) => <h2>{props.children}</h2>,
+    DialogDescription: (props: Kids) => <p>{props.children}</p>,
+    DialogFooter: (props: Kids) => <div>{props.children}</div>,
+  }));
+  ({ DesktopMenuHost } = await import("./DesktopMenuHost"));
+});
+
+afterAll(() => {
+  if (actualDialog) mock.module("./ui/dialog", () => actualDialog);
+});
 
 let restoreDom: (() => void) | undefined;
 let root: Root | undefined;
