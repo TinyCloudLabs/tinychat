@@ -160,3 +160,10 @@ export {
 } from "./useSpeechCapture";
 export { FeedOnboardingCard, type FeedOnboardingCardProps } from "./FeedOnboardingCard";
 export { FeedOnboardingSheet, type FeedOnboardingSheetProps } from "./FeedOnboardingSheet";
+export {
+  FeedWelcomeStory,
+  readWelcomeStorySeen,
+  saveWelcomeStorySeen,
+  type FeedWelcomeStoryProps,
+  type WelcomeBeatId,
+} from "./FeedWelcomeStory";

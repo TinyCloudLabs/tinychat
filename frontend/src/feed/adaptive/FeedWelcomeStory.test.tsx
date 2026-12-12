@@ -1,0 +1,129 @@
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { installDom } from "@/test/dom";
+import {
+  FeedWelcomeStory,
+  readWelcomeStorySeen,
+  saveWelcomeStorySeen,
+} from "./FeedWelcomeStory";
+
+let restoreDom: (() => void) | undefined;
+const roots: Array<{ root: Root; host: HTMLElement }> = [];
+
+async function mount(element: JSX.Element): Promise<HTMLElement> {
+  restoreDom ??= installDom();
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  roots.push({ root, host });
+  await act(async () => {
+    root.render(<MemoryRouter>{element}</MemoryRouter>);
+  });
+  return host;
+}
+
+afterEach(async () => {
+  while (roots.length > 0) {
+    const { root, host } = roots.pop()!;
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  }
+  restoreDom?.();
+  restoreDom = undefined;
+});
+
+describe("FeedWelcomeStory", () => {
+  test("walks through Seed Your Vault (with real file/connector status + note) to Starter Routines and hands off to TrustBot", async () => {
+    const onDismiss = mock(() => {});
+    const onAskPrivateAgent = mock(() => {});
+    const onSaveRoutines = mock(async () => {});
+    const onAskWithSeed = mock(() => {});
+
+    const host = await mount(
+      <FeedWelcomeStory
+        cardCount={0}
+        connectorSummaries={[
+          {
+            id: "granola",
+            name: "Granola",
+            connected: true,
+            itemCount: 12,
+            syncing: false,
+            lastSyncedAt: "2026-12-10T10:00:00Z",
+          },
+        ]}
+        onDismiss={onDismiss}
+        onAskPrivateAgent={onAskPrivateAgent}
+        onSaveRoutines={onSaveRoutines}
+        onAskWithSeed={onAskWithSeed}
+      />,
+    );
+
+    // Step 1: Seed your vault shows real connector count + Cloud Companion + recording link
+    expect(host.textContent).toContain("Let’s give your vault something to work with.");
+    expect(host.textContent).toContain("Connected · 12");
+    expect(host.querySelector('a[href="/chat/connectors"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/chat/capture"]')).not.toBeNull();
+
+    // Attach a real local text file via the hidden file input
+    const fileInput = host.querySelector<HTMLInputElement>("[data-welcome-file-input]")!;
+    const file = new File(["Runway extends to 16.1 months at $39/seat."], "q3-notes.md", {
+      type: "text/markdown",
+    });
+    await act(async () => {
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [file] });
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(host.textContent).toContain("q3-notes.md");
+
+    // Advance to Step 2: Starter routines
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click();
+    });
+    expect(host.querySelector("[data-welcome-panel='routines']")).not.toBeNull();
+    expect(host.textContent).toContain("q3-notes.md");
+
+    // Finish triggers real policy save, marks welcome dismissed, and sends seeded file prompt to TrustBot
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-welcome-done]")!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(onSaveRoutines).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onAskWithSeed).toHaveBeenCalledTimes(1);
+  });
+
+  test("Skip to Feed dismisses cleanly without saving routines", async () => {
+    const onDismiss = mock(() => {});
+    const onSaveRoutines = mock(async () => {});
+    const host = await mount(
+      <FeedWelcomeStory
+        cardCount={0}
+        onDismiss={onDismiss}
+        onAskPrivateAgent={() => {}}
+        onSaveRoutines={onSaveRoutines}
+      />,
+    );
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-welcome-skip]")!.click();
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onSaveRoutines).not.toHaveBeenCalled();
+  });
+
+  test("persists welcome seen state per account key", () => {
+    restoreDom ??= installDom();
+    expect(readWelcomeStorySeen("acct:space-1")).toBe(false);
+    saveWelcomeStorySeen(true, "acct:space-1");
+    expect(readWelcomeStorySeen("acct:space-1")).toBe(true);
+    expect(readWelcomeStorySeen("acct:space-2")).toBe(false);
+    saveWelcomeStorySeen(false, "acct:space-1");
+    expect(readWelcomeStorySeen("acct:space-1")).toBe(false);
+  });
+});

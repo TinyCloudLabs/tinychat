@@ -250,7 +250,7 @@ describe("guided agent onboarding flow", () => {
     expect(prompt).toContain("First Edition");
   });
 
-  test("FeedOnboardingCard offers Set up your feed agent, Private Agent, and dismiss", async () => {
+  test("FeedOnboardingCard offers turnkey routines, Private Assistant, outside agent setup, and dismiss", async () => {
     const onStart = mock(() => {});
     const onPrivate = mock(() => {});
     const onDismiss = mock(() => {});
@@ -262,8 +262,8 @@ describe("guided agent onboarding flow", () => {
         onDismiss={onDismiss}
       />,
     );
-    expect(host.textContent).toContain("No agent is operating your feed yet");
-    expect(host.textContent).toContain("8 cards arrive");
+    expect(host.textContent).toContain("Pick a few routines for your Private Assistant.");
+    expect(host.textContent).toContain("8 waiting updates");
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>("[data-open-onboarding-btn]")!.click();
@@ -328,7 +328,7 @@ describe("guided agent onboarding flow", () => {
 
     // Pick a starter rhythm and send while agent is connecting.
     const starterBtn = Array.from(host.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Daily rhythm & Gene Keys"),
+      b.textContent?.includes("Morning briefing & quiet evenings"),
     )!;
     await act(async () => { starterBtn.click(); });
 

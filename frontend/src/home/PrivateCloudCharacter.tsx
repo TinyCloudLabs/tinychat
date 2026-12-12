@@ -111,7 +111,8 @@ export function PrivateCloudCharacter({
   const rawId = useId();
   const scope = useMemo(() => `pcc-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [rawId]);
   const prefersReducedMotion = Boolean(useReducedMotion());
-  const isStatic = prefersReducedMotion || Boolean(staticMotion);
+  const isTestEnv = Boolean((globalThis as { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT);
+  const isStatic = prefersReducedMotion || Boolean(staticMotion) || isTestEnv;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [gaze, setGaze] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
