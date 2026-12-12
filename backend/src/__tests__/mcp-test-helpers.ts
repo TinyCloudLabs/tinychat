@@ -18,7 +18,7 @@ export function mockMcpChatWiring(options: {
   run?: (request: McpToolRequest) => Promise<McpToolResponse>;
   status?: (owner: string, signal?: AbortSignal) => Promise<McpGrantStatus>;
   handles?: (name: string) => boolean;
-} = {}): Pick<AgentChatConfig, "mcpMeetings" | "mcpChatAccountAllowed" | "mcpOwnerDidFor"> {
+} = {}): Pick<AgentChatConfig, "mcpMeetings" | "mcpChatAccountAllowed" | "mcpOwnerDidFor" | "webSearchEnabled"> {
   const mcpMeetings: McpMeetingTools = {
     handles: options.handles ?? (name => DEFAULT_TOOLS.has(name.toLowerCase())),
     run: options.run ?? (async () => ({ status: 200, body: { ok: true, result: { text: "", data: {} } } })),
@@ -28,6 +28,8 @@ export function mockMcpChatWiring(options: {
     mcpMeetings,
     mcpChatAccountAllowed: () => true,
     mcpOwnerDidFor: address => `did:pkh:eip155:1:${address.toLowerCase()}`,
+    // A turn the user turned web search on for; the handler reads its own from the request.
+    webSearchEnabled: true,
   };
 }
 
@@ -101,7 +103,7 @@ export function mockMcpFromFetch(
     status?: (owner: string, signal?: AbortSignal) => Promise<McpGrantStatus>;
     withCapability?: boolean;
   } = {},
-): Pick<AgentChatConfig, "mcpMeetings" | "mcpChatAccountAllowed" | "mcpOwnerDidFor" | "meetingCapability" | "backendRevision"> {
+): Pick<AgentChatConfig, "mcpMeetings" | "mcpChatAccountAllowed" | "mcpOwnerDidFor" | "webSearchEnabled" | "meetingCapability" | "backendRevision"> {
   const base = mockMcpChatWiring({
     handles: options.handles,
     status: options.status,

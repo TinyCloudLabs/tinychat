@@ -226,7 +226,7 @@ describe("POST /api/chat attestation gate", () => {
         messages: [{ role: "user", content: "synthetic question" }],
       }));
       expect(requestBody).not.toBe("");
-      expect(JSON.parse(requestBody).provider).toEqual({ aci_verified: true });
+      expect(JSON.parse(requestBody).provider).toEqual({ aci_verified: true, allow_fallbacks: false });
       expect(res.status).toBe(200);
       expect(await res.text()).toContain("synthetic verified reply");
     } finally {

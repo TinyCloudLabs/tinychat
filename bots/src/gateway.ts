@@ -15,7 +15,7 @@ import { AskDesk, APP_TOOLS } from "./asks-desk";
 import { type AsksPush, type NewRequest, utcMinute } from "./asks";
 import { MeetingDesk } from "./meeting-reads";
 import type { ReadsPush } from "./reads";
-import type { GatewayConfig } from "./config";
+import { type GatewayConfig, PINNED_UPSTREAM } from "./config";
 import type { GuardDeps } from "./fetch-guard";
 import { isRecord } from "./guards";
 import { createProvider, DEFAULT_PROVIDER, type InferenceProvider } from "./providers/index";
@@ -374,6 +374,8 @@ export class Gateway {
   readonly #fetch: UpstreamFetch;
   readonly #provider: InferenceProvider;
   readonly #verifiedFetch: GatewayDeps["verifiedFetch"];
+  /** The provider is attested, but there is neither attestation nor an injected test fetch: a bot's model call is refused. */
+  readonly #attestationRequired: boolean;
   readonly #now: () => number;
   readonly #store: BudgetStore | undefined;
   readonly #tokens = new Map<string, string>();
@@ -436,6 +438,7 @@ export class Gateway {
       apiKey: cfg.modelKey,
     });
     this.#verifiedFetch = deps.verifiedFetch;
+    this.#attestationRequired = this.#provider.attested && cfg.upstream === PINNED_UPSTREAM && !deps.verifiedFetch && !deps.fetch;
     this.#now = deps.now ?? Date.now;
     this.#startedAt = this.#now();
     this.#store = deps.store;
@@ -846,6 +849,9 @@ export class Gateway {
     const connect = setTimeout(() => controller.abort(), this.#cfg.connectTimeoutMs);
     const done = () => clearTimeout(total);
     try {
+      // A bot's chat call to an attested provider is attested or refused (TC-1441). GET /v1/models (no botId) carries
+      // no receipt and stays on plain fetch.
+      if (botId && this.#attestationRequired) throw new Error("model_attestation_unavailable");
       const call = botId && this.#verifiedFetch && this.#provider.attested
         ? (url: string, options: RequestInit) => this.#verifiedFetch!(botId, url, options)
         : this.#fetch;

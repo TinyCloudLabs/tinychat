@@ -73,11 +73,14 @@ function withVerifiedProvider(init: RequestInit): RequestInit {
   if (provider !== undefined && (provider === null || typeof provider !== "object" || Array.isArray(provider))) {
     throw new RedPillAciError();
   }
+  const requested = provider as Record<string, unknown> | undefined;
+  // A prompt never leaves the TEE: no caller may ask for an unverified provider or a fallback (TC-1441).
+  if (requested?.aci_verified === false || requested?.allow_fallbacks === true) throw new RedPillAciError();
   return {
     ...init,
     body: JSON.stringify({
       ...payload,
-      provider: { ...(provider as Record<string, unknown> | undefined), aci_verified: true },
+      provider: { ...requested, aci_verified: true, allow_fallbacks: false },
     }),
   };
 }

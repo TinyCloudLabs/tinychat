@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trustbot-local-models-probe"
+description = "Enables the trustbot_local_models_probe command without any pre-configured scope."
+commands.allow = ["trustbot_local_models_probe"]
+
+[[permission]]
+identifier = "deny-trustbot-local-models-probe"
+description = "Denies the trustbot_local_models_probe command without any pre-configured scope."
+commands.deny = ["trustbot_local_models_probe"]

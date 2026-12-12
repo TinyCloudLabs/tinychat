@@ -40,6 +40,14 @@ export function buildUploadDeps({ tcw, backendUrl, sessionStore, origin, api, ho
   };
 }
 
+/**
+ * The upload runner sends audio to AssemblyAI only for an upload whose engine is Powerful, and AudioUploadPanel starts
+ * one only through `usePowerfulUploadConsent` (the explicit "Use AssemblyAI? (Not private)" confirmation, or the
+ * account's stored agreement to it); a resumed upload was confirmed when it started. So every audio-sending call this
+ * client makes follows that confirmation and carries the opt-in header (TC-1441). Capability and state reads never do.
+ */
+export const uploadNonPrivateOptIn = (): boolean => true;
+
 export interface UploadClients {
   deps: UploadDeps;
   origin: string | null;
@@ -50,7 +58,7 @@ export interface UploadClients {
 export function useUploadDeps(tcw: TinyCloudWeb, backendUrl: string, sessionStore: SessionStore): UploadClients {
   const origin = useMemo(() => buildPtxUploadOrigin(), []);
   const api = useMemo(() => createPrivateCloudApi(backendUrl, { sessionStore }), [backendUrl, sessionStore]);
-  const hosted = useMemo(() => createHostedAssemblyAiClient({ backendUrl, sessionStore }), [backendUrl, sessionStore]);
+  const hosted = useMemo(() => createHostedAssemblyAiClient({ backendUrl, sessionStore, nonPrivateOptIn: uploadNonPrivateOptIn }), [backendUrl, sessionStore]);
   const deps = useMemo(
     () => buildUploadDeps({ tcw, backendUrl, sessionStore, origin, api, hosted }),
     [tcw, backendUrl, sessionStore, origin, api, hosted],

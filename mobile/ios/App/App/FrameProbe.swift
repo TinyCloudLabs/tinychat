@@ -295,7 +295,9 @@ final class FrameProbe: NSObject {
             opened = success
             first.completion?(success)
         }
-        for _ in 0..<40 where opened == nil { try? await Task.sleep(for: .milliseconds(250)) }
+        // A first Safari launch on a busy simulator can take longer than 10 s to answer. The script waits 60 s for the
+        // line below (FRAME_PROBE_HANDOFF_TIMEOUT), 5 s of it already spent.
+        for _ in 0..<160 where opened == nil { try? await Task.sleep(for: .milliseconds(250)) }
         Self.publish(handoff: true, [
             "held": held.count, "url": first.url.absoluteString, "opened": opened ?? false, "answered": opened != nil,
         ])

@@ -58,7 +58,7 @@ async function run(model: string, { decodedSeconds = 240, parakeetBridge = true,
   try {
     const settled = Promise.withResolvers<void>();
     const unsubscribe = queue.subscribe(() => {
-      if (["done", "failed"].includes(queue.snapshot().get("note-1")?.state ?? "")) settled.resolve();
+      if (["done", "failed", "waiting_for_model"].includes(queue.snapshot().get("note-1")?.state ?? "")) settled.resolve();
     });
     await queue.noteCommitted(note);
     await settled.promise;
@@ -108,15 +108,17 @@ test("the same shortfall under Whisper keeps its words", async () => {
 
 test("Parakeet selected but not on disk waits for the model and starts nothing", async () => {
   const { job, calls } = await run(PARAKEET, { onDisk: false });
-  expect(job?.state).toBe("failed");
+  // TC-1441: waiting for a model is its own state, never a failure.
+  expect(job?.state).toBe("waiting_for_model");
   expect(job?.error).toBe("unavailable: the selected Parakeet model is not downloaded");
   expect(calls).not.toContain("startLocalStt");
   expect(calls).not.toContain("recorder_whisper_stage_audio");
 });
 
-test("a bridge without the Parakeet command fails the job before staging and starts nothing", async () => {
+test("a bridge without the Parakeet command waits for a Whisper model before staging and starts nothing", async () => {
   const { job, calls } = await run(PARAKEET, { parakeetBridge: false });
-  expect(job?.state).toBe("failed");
+  // It asks for a different (Whisper) model: the note waits for one (TC-1441), and starts nothing.
+  expect(job?.state).toBe("waiting_for_model");
   expect(job?.error).toStartWith("unavailable:");
   expect(calls).not.toContain("recorder_whisper_stage_audio");
   expect(calls).not.toContain("startTranscription");

@@ -21,12 +21,16 @@ import express from "express";
 import { load as loadYaml } from "js-yaml";
 import { createCsrfMiddleware, issueSessionToken } from "@tinyboilerplate/server";
 
-import { createHostedAssemblyAiClient } from "../../../frontend/src/lib/assemblyai.ts";
+import {
+  createHostedAssemblyAiClient,
+  NON_PRIVATE_OPT_IN_HEADER as CLIENT_OPT_IN_HEADER,
+  NON_PRIVATE_OPT_IN_VALUE as CLIENT_OPT_IN_VALUE,
+} from "../../../frontend/src/lib/assemblyai.ts";
 import { createUploadRunner, type PendingUpload, type UploadDeps } from "../../../frontend/src/lib/audioUpload.ts";
 
 import { localValidationFromEnv } from "../local-validation.js";
 import { createAuthMiddleware } from "../middleware/auth.js";
-import { ASSEMBLYAI_HOSTED_UPLOAD_LIMIT, SESSION_LIMITS, TRANSCRIBER_LIMIT, applyRateLimiters } from "../rate-limits.js";
+import { SESSION_LIMITS, applyRateLimiters } from "../rate-limits.js";
 import { ASSEMBLYAI_HOSTED_ERRORS, ASSEMBLYAI_HOSTED_MOUNT, createAssemblyAiHostedRouter, isHostedPartPath, reconcileHostedJobs } from "../routes/assemblyai-hosted.js";
 import {
   DEFAULT_DAILY_BYTES,
@@ -39,6 +43,10 @@ import {
   UPLOAD_TTL_MS,
   assemblyAiHostedConfigFromEnv,
   issueHandle,
+  NON_PRIVATE_OPT_IN_HEADER,
+  NON_PRIVATE_OPT_IN_VALUE,
+  nonPrivateOptInRequired,
+  nonPrivateTranscriptionAllowed,
   rebuildTranscript,
   rebuildSentences,
   type AssemblyAiHostedConfig,
@@ -144,7 +152,7 @@ function hostedConfig(spoolDir: string, extra: Partial<{ dailyBytes: number }> =
 }
 
 /** The app in index.ts's order: JSON parser (parts excluded) → CSRF → limiters → auth → router. */
-async function setup(options: { answer?: Answer; config?: AssemblyAiHostedConfig | null; maxConcurrent?: number; dailyBytes?: number; onSubmit?: () => void; removeSpool?: typeof fsPromises.rm; outcomeLimits?: { global: number; account: number } } = {}) {
+async function setup(options: { answer?: Answer; config?: AssemblyAiHostedConfig | null; requireNonPrivateOptIn?: boolean; maxConcurrent?: number; dailyBytes?: number; onSubmit?: () => void; removeSpool?: typeof fsPromises.rm; outcomeLimits?: { global: number; account: number } } = {}) {
   const spoolDir = mkdtempSync(join(tmpdir(), "tinychat-assemblyai-test-"));
   closers.push(() => rmSync(spoolDir, { recursive: true, force: true }));
   const config = options.config === null ? ({ hosted: false, reason: "both_unset" } as const) : (options.config ?? hostedConfig(spoolDir, { dailyBytes: options.dailyBytes }));
@@ -173,7 +181,7 @@ async function setup(options: { answer?: Answer; config?: AssemblyAiHostedConfig
       if (req.method === "POST" && req.path === "/hosted/transcripts") options.onSubmit?.();
       next();
     },
-    createAssemblyAiHostedRouter({ config, store, fetchImpl, now: () => clock.now, log: (line, alert) => logs.push({ line, alert }) }),
+    createAssemblyAiHostedRouter({ config, store, fetchImpl, now: () => clock.now, log: (line, alert) => logs.push({ line, alert }), requireNonPrivateOptIn: options.requireNonPrivateOptIn }),
   );
   const server = await new Promise<Server>((r) => {
     const s = app.listen(0, "127.0.0.1", () => r(s));
@@ -1059,6 +1067,116 @@ describe("logs", () => {
       expect(all.toLowerCase()).not.toContain(secret.toLowerCase());
     }
     for (const { line } of h.logs) expect(line).toMatch(/^\[assemblyai-hosted\] route=[a-z_]+ status=\d{3}( [a-z_]+=[A-Za-z0-9_]+)* cid=[0-9a-f-]{36}$/);
+  });
+});
+
+// ── TC-1441: non-private opt-in header and the private-only kill-switch ──
+
+describe("non-private opt-in (TC-1441)", () => {
+  const OPT_IN = { [NON_PRIVATE_OPT_IN_HEADER]: NON_PRIVATE_OPT_IN_VALUE };
+  const good = { ASSEMBLYAI_API_KEY: API_KEY, ASSEMBLYAI_HOSTED_HANDLE_KEY: HANDLE_KEY, ASSEMBLYAI_HOSTED_SPOOL_DIR: "/persistent/assemblyai" };
+
+  test("the client and the server agree on the header name and value", () => {
+    expect([CLIENT_OPT_IN_HEADER, CLIENT_OPT_IN_VALUE]).toEqual([NON_PRIVATE_OPT_IN_HEADER, NON_PRIVATE_OPT_IN_VALUE]);
+    expect([NON_PRIVATE_OPT_IN_HEADER, NON_PRIVATE_OPT_IN_VALUE]).toEqual(["X-TinyCloud-NonPrivate-OptIn", "assemblyai-explicit-v1"]);
+  });
+
+  test("ALLOW_NON_PRIVATE_TRANSCRIPTION: unset or true keeps hosted on, false is the private-only policy, others refuse boot", () => {
+    expect(assemblyAiHostedConfigFromEnv(good)).toMatchObject({ hosted: true });
+    expect(assemblyAiHostedConfigFromEnv({ ...good, ALLOW_NON_PRIVATE_TRANSCRIPTION: "true" })).toMatchObject({ hosted: true });
+    expect(assemblyAiHostedConfigFromEnv({ ...good, ALLOW_NON_PRIVATE_TRANSCRIPTION: "false" })).toEqual({ hosted: false, reason: "private_only_policy" });
+    expect(assemblyAiHostedConfigFromEnv({ ...good, ALLOW_NON_PRIVATE_TRANSCRIPTION: " FALSE " })).toEqual({ hosted: false, reason: "private_only_policy" });
+    // The kill-switch needs no spool: nothing is ever sent.
+    expect(assemblyAiHostedConfigFromEnv({ ...good, ASSEMBLYAI_HOSTED_SPOOL_DIR: "", ALLOW_NON_PRIVATE_TRANSCRIPTION: "false" })).toEqual({ hosted: false, reason: "private_only_policy" });
+    // Keys unset stays the key reason, whatever the policy.
+    expect(assemblyAiHostedConfigFromEnv({ ALLOW_NON_PRIVATE_TRANSCRIPTION: "false" })).toEqual({ hosted: false, reason: "both_unset" });
+    expect(() => assemblyAiHostedConfigFromEnv({ ...good, ALLOW_NON_PRIVATE_TRANSCRIPTION: "no" })).toThrow("ALLOW_NON_PRIVATE_TRANSCRIPTION");
+    expect(nonPrivateTranscriptionAllowed({})).toBe(true);
+    expect(nonPrivateTranscriptionAllowed({ ALLOW_NON_PRIVATE_TRANSCRIPTION: "false" })).toBe(false);
+  });
+
+  test("REQUIRE_NON_PRIVATE_OPT_IN_HEADER: off unless exactly true; others refuse boot", () => {
+    expect(nonPrivateOptInRequired({})).toBe(false);
+    expect(nonPrivateOptInRequired({ REQUIRE_NON_PRIVATE_OPT_IN_HEADER: "" })).toBe(false);
+    expect(nonPrivateOptInRequired({ REQUIRE_NON_PRIVATE_OPT_IN_HEADER: "false" })).toBe(false);
+    expect(nonPrivateOptInRequired({ REQUIRE_NON_PRIVATE_OPT_IN_HEADER: "true" })).toBe(true);
+    expect(() => nonPrivateOptInRequired({ REQUIRE_NON_PRIVATE_OPT_IN_HEADER: "1" })).toThrow("REQUIRE_NON_PRIVATE_OPT_IN_HEADER");
+  });
+
+  test("private-only policy: capabilities say why, and every hosted route is 503 without calling AssemblyAI", async () => {
+    const h = await setup({ config: { hosted: false, reason: "private_only_policy" } });
+    expect((await h.req("GET", "/capabilities")).json).toMatchObject({ hosted: false, reason: "private_only_policy", daily_bytes_remaining: null });
+    for (const path of ["/hosted/uploads", "/hosted/transcripts"]) {
+      const r = await h.req("POST", path, { body: {}, headers: OPT_IN });
+      expect([path, r.status, r.json.error]).toEqual([path, 503, "assemblyai_hosted_unavailable"]);
+    }
+    expect(h.calls).toHaveLength(0);
+  });
+
+  test("keys unset: capabilities carry no policy reason", async () => {
+    const h = await setup({ config: null });
+    expect((await h.req("GET", "/capabilities")).json).not.toHaveProperty("reason");
+  });
+
+  test("step 1 (default): a send without the header is served, and its log line says the opt-in was missing", async () => {
+    const h = await setup();
+    const id = await h.upload(audio(50));
+    expect((await h.submit(id)).status).toBe("submitted");
+    const lines = h.logs.map((l) => l.line);
+    expect(lines.find((l) => l.includes("route=create_upload status=201"))).toContain(" non_private_opt_in=missing cid=");
+    expect(lines.find((l) => l.includes("route=create_transcript status=202"))).toContain(" non_private_opt_in=missing cid=");
+    expect(h.logs.every((l) => !l.alert)).toBe(true);
+  });
+
+  test("step 1: with the header nothing is flagged", async () => {
+    const h = await setup();
+    const created = await h.req("POST", "/hosted/uploads", { body: { byte_size: 50, content_type: "audio/mp4" }, headers: OPT_IN });
+    expect(created.status).toBe(201);
+    for (const { line } of h.logs) expect(line).not.toContain("non_private_opt_in");
+  });
+
+  test("step 2 (enforced): both audio-sending calls without the header are 403 non_private_opt_in_required, nothing sent", async () => {
+    const h = await setup({ requireNonPrivateOptIn: true });
+    const created = await h.req("POST", "/hosted/uploads", { body: { byte_size: 50, content_type: "audio/mp4" } });
+    expect([created.status, created.json.error]).toEqual([403, "non_private_opt_in_required"]);
+    expect(h.spoolFiles()).toHaveLength(0);
+    for (const value of ["", "assemblyai-explicit-v2", "true"]) {
+      const wrong = await h.req("POST", "/hosted/uploads", { body: { byte_size: 50, content_type: "audio/mp4" }, headers: value ? { [NON_PRIVATE_OPT_IN_HEADER]: value } : {} });
+      expect([value, wrong.status]).toEqual([value, 403]);
+    }
+    const ok = await h.req("POST", "/hosted/uploads", { body: { byte_size: 50, content_type: "audio/mp4" }, headers: OPT_IN });
+    expect(ok.status).toBe(201);
+    const id = ok.json.upload_id as string;
+    // Parts and reads need no header: they only move audio the user already opted in to send.
+    expect((await h.req("PUT", `/hosted/uploads/${id}/parts/0`, { raw: audio(50) })).status).toBe(204);
+    expect((await h.req("GET", `/hosted/uploads/${id}`)).status).toBe(200);
+    const refused = await h.req("POST", "/hosted/transcripts", { body: { upload_id: id, speaker_labels: true } });
+    expect([refused.status, refused.json.error]).toEqual([403, "non_private_opt_in_required"]);
+    expect(h.calls).toHaveLength(0);
+    const started = await h.req("POST", "/hosted/transcripts", { body: { upload_id: id, speaker_labels: true }, headers: OPT_IN });
+    expect(started.status).toBe(202);
+    await h.store!.idle();
+    expect(h.calls.some((c) => c.url.endsWith("/v2/upload"))).toBe(true);
+    expect(h.logs.map((l) => l.line).join("\n")).toContain("route=create_upload status=403 code=non_private_opt_in_required");
+  });
+
+  test("step 2: the real client sends the header only when the user opted in", async () => {
+    const h = await setup({ requireNonPrivateOptIn: true });
+    const token = await h.tokenFor(ADDRESS_A);
+    const make = (nonPrivateOptIn?: () => boolean) => createHostedAssemblyAiClient({
+      backendUrl: h.base.replace(ASSEMBLYAI_HOSTED_MOUNT, ""),
+      sessionStore: { getToken: () => token, isExpired: () => false }, sleep: async () => {}, nonPrivateOptIn,
+    });
+    // No opt-in (or a declined one): refused before anything reaches AssemblyAI.
+    await expect(make().createUpload(50, "audio/mp4")).rejects.toThrow();
+    await expect(make(() => false).createUpload(50, "audio/mp4")).rejects.toThrow();
+    expect(h.spoolFiles()).toHaveLength(0);
+    // Opted in: the whole flow goes through.
+    const client = make(() => true);
+    const id = await client.upload(new Blob([audio(50)], { type: "audio/mp4" }), { contentType: "audio/mp4" });
+    const transcript = await client.createTranscript(id, { speakerLabels: true });
+    expect(transcript.id).toStartWith("aah1.");
+    expect(h.calls.some((c) => c.url.endsWith("/v2/transcript"))).toBe(true);
   });
 });
 

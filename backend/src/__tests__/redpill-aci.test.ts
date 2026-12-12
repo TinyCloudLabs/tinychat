@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "bun:test";
 import type { AciConnection, AciReceiptAudit, ConnectAciOptions } from "@phala/aci-verifier/runtime";
-import { createRedPillAciFetch, RECEIPT_AUDIT_TIMEOUT_MS, RedPillAttestationError, validateRedPillBaseUrl } from "../redpill-aci.js";
+import { createRedPillAciFetch, RECEIPT_AUDIT_TIMEOUT_MS, RedPillAciError, RedPillAttestationError, validateRedPillBaseUrl } from "../redpill-aci.js";
 
 const BASE_URL = "https://tee.redpill.ai/v1";
 const RECEIPT_ID = "fixture-receipt-001";
@@ -199,11 +199,38 @@ describe("RedPill ACI fetch", () => {
     });
 
     expect(optionsSeen).toMatchObject({ baseURL: BASE_URL, serving: { requireVerified: true, requireReceipt: true } });
-    expect(JSON.parse(fixture.calls[0].body).provider).toEqual({ aci_verified: true });
+    expect(JSON.parse(fixture.calls[0].body).provider).toEqual({ aci_verified: true, allow_fallbacks: false });
     expect(await response.text()).toBe(`event: tinycloud.receipt-verification\ndata: {"status":"verified"}\n\ndata: [DONE]\n\n`);
     expect(fixture.verified).toEqual([RECEIPT_ID]);
   });
 
+
+  test("forces allow_fallbacks: false while keeping the caller's other provider preferences (TC-1441)", async () => {
+    const fixture = connectionFixture({});
+    const fetch = createRedPillAciFetch(BASE_URL, async () => fixture.connection);
+
+    await (await fetch(`${BASE_URL}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "z-ai/glm-5.3", messages: [], provider: { order: ["phala"] } }),
+    })).text();
+
+    expect(JSON.parse(fixture.calls[0].body).provider).toEqual({ order: ["phala"], aci_verified: true, allow_fallbacks: false });
+  });
+
+  for (const provider of [{ allow_fallbacks: true }, { aci_verified: false }, { aci_verified: false, allow_fallbacks: true }]) {
+    test(`refuses a caller that asks for ${JSON.stringify(provider)} before anything leaves the backend`, async () => {
+      const fixture = connectionFixture({});
+      let connected = false;
+      const fetch = createRedPillAciFetch(BASE_URL, async () => { connected = true; return fixture.connection; });
+
+      await expect(fetch(`${BASE_URL}/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "z-ai/glm-5.3", messages: [], provider }),
+      })).rejects.toBeInstanceOf(RedPillAciError);
+      expect(fixture.calls).toEqual([]);
+      expect(connected).toBe(false);
+    });
+  }
 
   test("refuses a model request if the gateway identity is not verified", async () => {
     const fixture = connectionFixture({ identityVerified: false });

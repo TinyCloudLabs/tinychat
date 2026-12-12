@@ -22,6 +22,7 @@ mod in_app_media_guard;
 mod in_app_webview;
 mod manage_storage;
 mod privacy_policy;
+mod trustbot_models;
 mod update_check;
 // Release-profile library tests validate probe names without putting the
 // self-test in the ordinary shipped binary.
@@ -86,6 +87,8 @@ pub fn run() {
         in_app_webview::in_app_webview_resize,
         in_app_webview::in_app_webview_close,
         in_app_webview::in_app_webview_set_visible,
+        trustbot_models::trustbot_local_models_probe,
+        trustbot_models::trustbot_provider_probe,
     ]);
 
     // anarlog (MIT) transcription stack: local capture + on-device Whisper.
@@ -145,6 +148,8 @@ pub fn run() {
             in_app_webview::in_app_webview_resize,
             in_app_webview::in_app_webview_close,
             in_app_webview::in_app_webview_set_visible,
+            trustbot_models::trustbot_local_models_probe,
+            trustbot_models::trustbot_provider_probe,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -218,6 +223,8 @@ pub fn run() {
             in_app_webview::in_app_webview_resize,
             in_app_webview::in_app_webview_close,
             in_app_webview::in_app_webview_set_visible,
+            trustbot_models::trustbot_local_models_probe,
+            trustbot_models::trustbot_provider_probe,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,

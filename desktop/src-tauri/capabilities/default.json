@@ -28,6 +28,8 @@
     "allow-open-privacy-policy",
     "allow-check-desktop-update",
     "allow-open-desktop-release",
+    "allow-trustbot-local-models-probe",
+    "allow-trustbot-provider-probe",
     "core:image:deny-from-path",
     "core:event:deny-emit",
     "core:event:deny-emit-to"
