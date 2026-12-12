@@ -742,12 +742,64 @@ fn segment_system_audio(layout: journal::Layout, requested: bool) -> bool {
     layout == journal::Layout::Stereo && requested
 }
 
+struct BusyGuard {
+    app: tauri::AppHandle,
+    armed: bool,
+}
+
+impl BusyGuard {
+    fn new(app: tauri::AppHandle) -> Self {
+        Self { app, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            clear_busy(&self.app);
+        }
+    }
+}
+
+#[cfg(test)]
 fn begin(state: &mut EngineState, input: String) -> Result<(String, Option<String>), String> {
     if state.busy {
         return Err("recorder_busy".into());
     }
     state.busy = true;
     Ok((format!("rec-{}", uuid::Uuid::new_v4()), Some(input)))
+}
+
+fn claim_start(state: &mut EngineState) -> Result<String, String> {
+    if state.id.is_some() {
+        return Err("recording_in_progress".into());
+    }
+    if state.busy {
+        return Err("recorder_busy".into());
+    }
+    state.busy = true;
+    Ok(format!("rec-{}", uuid::Uuid::new_v4()))
+}
+
+fn claim_resume(state: &mut EngineState, has_failed_segment: bool) -> Result<String, String> {
+    if state.id.is_none() {
+        return Err("no_recording".into());
+    }
+    if state.busy {
+        return Err("recorder_busy".into());
+    }
+    if has_failed_segment {
+        return Err("recovery_pending".into());
+    }
+    if native_step(state, Request::Resume)? != Step::StartSource {
+        return Err("already_recording".into());
+    }
+    state.busy = true;
+    Ok(format!("rec-{}", uuid::Uuid::new_v4()))
 }
 
 async fn start_segment(
@@ -775,25 +827,23 @@ pub async fn recorder_start(
     max_duration_ms: Option<u64>,
 ) -> Result<CaptureStatus, String> {
     super::ensure(&app);
-    super::extras::load_system_audio(&app).await?;
     if !files::valid_recording_id(&id) {
         return Err("invalid_recording_id".into());
     }
     tracing::info!(target: "exo_dev::recorder", kind = "pipeline", source_id = %id, operation = "recorder", phase = "start");
+    let segment_id = {
+        let state = app.state::<Engine>();
+        let mut state = state.0.lock();
+        claim_start(&mut state)?
+    };
+    let mut busy_guard = BusyGuard::new(app.clone());
+    super::extras::load_system_audio(&app).await?;
     if journal::load(&app)?.is_some() {
         return Err("recovery_pending".into());
     }
     let input = recording_input(&app).await?;
     let input_devices = capture_input_device_ids(&input);
     let live = super::live_transcript::resolve_live_capture(&app).await;
-    let (segment_id, input) = {
-        let state = app.state::<Engine>();
-        let mut state = state.0.lock();
-        if state.id.is_some() {
-            return Err("recording_in_progress".into());
-        }
-        begin(&mut state, input)?
-    };
     let started_at = now_ms();
     let system_audio = app.state::<Arc<AtomicBool>>().load(Ordering::SeqCst);
     let layout = if system_audio {
@@ -817,15 +867,15 @@ pub async fn recorder_start(
             discard_cleanup_pending: false,
         },
     );
-    if saved.is_err() {
-        clear_busy(&app);
+    if let Err(error) = saved {
+        super::live_transcript::release_unattached_whisper(&app, &live).await;
+        return Err(error);
     }
-    saved?;
     app.state::<Engine>().0.lock().layout = layout;
     super::live_transcript::begin_recording(&app, &id, &segment_id, &live);
-    let result = start_segment(&app, &segment_id, input, &live).await;
+    let result = start_segment(&app, &segment_id, Some(input), &live).await;
     let cleanup = if result.is_err() {
-        super::live_transcript::clear(&app);
+        super::live_transcript::clear(&app).await;
         journal::clear(&app)
     } else {
         Ok(())
@@ -841,6 +891,7 @@ pub async fn recorder_start(
         let engine = app.state::<Engine>();
         let mut state = engine.0.lock();
         state.busy = false;
+        busy_guard.disarm();
         state.layout = journal::Layout::Mono;
         let _ = state.recorder.start_outcome(mono_ms(), Start::Failed(reason));
         drop(state);
@@ -852,6 +903,7 @@ pub async fn recorder_start(
         let state = app.state::<Engine>();
         let mut state = state.0.lock();
         state.busy = false;
+        busy_guard.disarm();
         result?;
         state
             .recorder
@@ -1229,10 +1281,10 @@ pub async fn recorder_pause(app: tauri::AppHandle) -> Result<CaptureStatus, Stri
         )
     };
     if let Err(stall) = end_segment(&app, &segment_id, elapsed).await {
-        super::live_transcript::finish_recording(&app);
+        super::live_transcript::finish_recording(&app).await;
         return Err(stall_stop(&app, stop_at, stall, None));
     }
-    super::live_transcript::pause_segment(&app);
+    super::live_transcript::pause_segment(&app).await;
     let handle = app.clone();
     let import_id = id.clone();
     let import_segment_id = segment_id.clone();
@@ -1316,10 +1368,12 @@ pub async fn recorder_pause(app: tauri::AppHandle) -> Result<CaptureStatus, Stri
 #[tauri::command]
 pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, String> {
     super::ensure(&app);
-    super::extras::load_system_audio(&app).await?;
     let stop_first = {
         let engine = app.state::<Engine>();
         let state = engine.0.lock();
+        if state.busy {
+            return Err("recorder_busy".into());
+        }
         if state.id.is_none() {
             return Err("no_recording".into());
         }
@@ -1328,34 +1382,29 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
     if stop_first {
         recorder_pause(app.clone()).await?;
     }
-    let input = recording_input(&app).await?;
-    let input_devices = capture_input_device_ids(&input);
-    let live = super::live_transcript::resolve_live_capture(&app).await;
-    let (segment_id, input) = {
+    let segment_id = {
         let state = app.state::<Engine>();
         let mut state = state.0.lock();
         if state.id.is_none() {
             return Err("no_recording".into());
         }
+        if state.busy {
+            return Err("recorder_busy".into());
+        }
         // A failed earlier segment cannot be appended after a later segment.
         // Keep the mic released until recovery or discard resolves the failure.
-        if journal::list_failed(&app)?
+        let has_failed = journal::list_failed(&app)?
             .iter()
-            .any(|failed| Some(&failed.id) == state.id.as_ref())
-        {
-            return Err("recovery_pending".into());
-        }
-        if native_step(&state, Request::Resume)? != Step::StartSource {
-            return Err("already_recording".into());
-        }
-        begin(&mut state, input)?
+            .any(|failed| Some(&failed.id) == state.id.as_ref());
+        claim_resume(&mut state, has_failed)?
     };
-    let previous_result =
-        journal::load(&app).and_then(|journal| journal.ok_or("capture_journal_missing".into()));
-    if previous_result.is_err() {
-        clear_busy(&app);
-    }
-    let previous = previous_result?;
+    let mut busy_guard = BusyGuard::new(app.clone());
+    super::extras::load_system_audio(&app).await?;
+    let previous =
+        journal::load(&app).and_then(|journal| journal.ok_or("capture_journal_missing".into()))?;
+    let input = recording_input(&app).await?;
+    let input_devices = capture_input_device_ids(&input);
+    let live = super::live_transcript::resolve_live_capture(&app).await;
     app.state::<Engine>().0.lock().layout = previous.layout;
     let segment_enabled = segment_system_audio(
         previous.layout,
@@ -1371,14 +1420,14 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
             ..previous.clone()
         },
     );
-    if saved.is_err() {
-        clear_busy(&app);
+    if let Err(error) = saved {
+        super::live_transcript::release_unattached_whisper(&app, &live).await;
+        return Err(error);
     }
-    saved?;
     super::live_transcript::resume_segment(&app, &segment_id, previous.recorded_ms, &live);
-    let result = start_segment(&app, &segment_id, input, &live).await;
+    let result = start_segment(&app, &segment_id, Some(input), &live).await;
     let cleanup = if result.is_err() {
-        super::live_transcript::pause_segment(&app);
+        super::live_transcript::pause_segment(&app).await;
         journal::save(&app, &previous)
     } else {
         Ok(())
@@ -1394,6 +1443,7 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
         let engine = app.state::<Engine>();
         let mut state = engine.0.lock();
         state.busy = false;
+        busy_guard.disarm();
         let _ = state.recorder.start_outcome(mono_ms(), Start::Failed(reason));
         drop(state);
         emit_status(&app);
@@ -1404,6 +1454,7 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
         let state = app.state::<Engine>();
         let mut state = state.0.lock();
         state.busy = false;
+        busy_guard.disarm();
         result?;
         state
             .recorder
@@ -1426,6 +1477,9 @@ pub async fn recorder_stop(app: tauri::AppHandle) -> Result<CaptureStatus, Strin
     let step = {
         let engine = app.state::<Engine>();
         let state = engine.0.lock();
+        if state.busy {
+            return Err("recorder_busy".into());
+        }
         if state.id.is_none() {
             return Err("no_recording".into());
         }
@@ -1441,6 +1495,9 @@ pub async fn recorder_stop(app: tauri::AppHandle) -> Result<CaptureStatus, Strin
     let status = {
         let state = app.state::<Engine>();
         let mut state = state.0.lock();
+        if state.busy {
+            return Err("recorder_busy".into());
+        }
         if state.id.is_none() {
             return Err("no_recording".into());
         }
@@ -1463,7 +1520,7 @@ pub async fn recorder_stop(app: tauri::AppHandle) -> Result<CaptureStatus, Strin
         state.last_stop_reason = status.reason;
         status
     };
-    super::live_transcript::finish_recording(&app);
+    super::live_transcript::finish_recording(&app).await;
     emit_status(&app);
     Ok(status)
 }
@@ -1710,7 +1767,7 @@ pub async fn recorder_stop_durable(app: tauri::AppHandle) -> Result<CaptureStatu
     };
     tracing::info!(target: "exo_dev::recorder", kind = "pipeline", source_id = %id,
         operation = "recorder", phase = "source_durable");
-    super::live_transcript::finish_recording(&app);
+    super::live_transcript::finish_recording(&app).await;
     emit_status(&app);
     Ok(status)
 }
@@ -1861,7 +1918,7 @@ pub async fn recorder_discard_durable(
         status.discard_cleanup_pending = !state.pending_discard_cleanup.is_empty();
         status
     };
-    super::live_transcript::clear(&app);
+    super::live_transcript::clear(&app).await;
     schedule_pending_discard_cleanup(&app);
     emit_status(&app);
     Ok(DurableDiscardResult::Retired(status))
@@ -2578,5 +2635,106 @@ mod tests {
             span.at_audio_ms,
             recorded_after_segment(prior_audio_ms, empty_interval_ms, true)
         );
+    }
+
+    #[test]
+    fn claim_start_rejects_concurrent_busy_and_active_recording() {
+        let mut state = EngineState::default();
+        let seg = claim_start(&mut state).expect("first start claim succeeds");
+        assert!(seg.starts_with("rec-"));
+        assert!(state.busy);
+
+        assert_eq!(claim_start(&mut state), Err("recorder_busy".into()));
+
+        state.busy = false;
+        state.id = Some("note-1".into());
+        assert_eq!(claim_start(&mut state), Err("recording_in_progress".into()));
+        assert!(!state.busy);
+    }
+
+    #[test]
+    fn claim_resume_rejects_missing_busy_failed_and_already_recording() {
+        let mut state = EngineState::default();
+        assert_eq!(claim_resume(&mut state, false), Err("no_recording".into()));
+
+        state.id = Some("note-1".into());
+        state.recorder.start_outcome(100, Start::Opened).unwrap();
+        assert_eq!(
+            claim_resume(&mut state, false),
+            Err("already_recording".into())
+        );
+
+        state
+            .recorder
+            .stop_outcome(200, Stop::SessionFinalized)
+            .unwrap();
+        state.busy = true;
+        assert_eq!(claim_resume(&mut state, false), Err("recorder_busy".into()));
+
+        state.busy = false;
+        assert_eq!(
+            claim_resume(&mut state, true),
+            Err("recovery_pending".into())
+        );
+        assert!(!state.busy);
+
+        let seg = claim_resume(&mut state, false).expect("paused clean resume succeeds");
+        assert!(seg.starts_with("rec-"));
+        assert!(state.busy);
+    }
+
+    #[tokio::test]
+    async fn concurrent_start_claims_reject_before_slow_live_capture_resolution() {
+        use std::sync::atomic::AtomicUsize;
+
+        let state = Arc::new(Mutex::new(EngineState::default()));
+        let gate_entered = Arc::new(tokio::sync::Notify::new());
+        let gate_release = Arc::new(tokio::sync::Notify::new());
+        let slow_calls = Arc::new(AtomicUsize::new(0));
+
+        let attempt = |fail_before_finish: bool,
+                       state: Arc<Mutex<EngineState>>,
+                       entered: Option<Arc<tokio::sync::Notify>>,
+                       release: Option<Arc<tokio::sync::Notify>>,
+                       calls: Arc<AtomicUsize>| async move {
+            let segment_id = claim_start(&mut state.lock())?;
+            if let Some(entered) = entered {
+                entered.notify_one();
+            }
+            calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(release) = release {
+                release.notified().await;
+            }
+            if fail_before_finish {
+                state.lock().busy = false;
+                return Err("start_aborted".to_string());
+            }
+            let mut guard = state.lock();
+            guard.busy = false;
+            guard.id = Some(segment_id);
+            Ok(())
+        };
+
+        let first = tokio::spawn(attempt(
+            true,
+            state.clone(),
+            Some(gate_entered.clone()),
+            Some(gate_release.clone()),
+            slow_calls.clone(),
+        ));
+        gate_entered.notified().await;
+
+        let racing = attempt(false, state.clone(), None, None, slow_calls.clone()).await;
+        assert_eq!(racing, Err("recorder_busy".into()));
+        assert_eq!(slow_calls.load(Ordering::SeqCst), 1);
+
+        gate_release.notify_one();
+        assert_eq!(first.await.unwrap(), Err("start_aborted".into()));
+        assert!(!state.lock().busy);
+
+        let after_cleanup = attempt(false, state.clone(), None, None, slow_calls.clone()).await;
+        assert!(after_cleanup.is_ok());
+        assert_eq!(slow_calls.load(Ordering::SeqCst), 2);
+        assert!(state.lock().id.is_some());
     }
 }

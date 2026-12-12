@@ -1,24 +1,29 @@
 //! Bridges anarlog's live transcription stream into `LiveTranscriptStore` and pushes
-//! debounced-by-change snapshots to the `"main"` webview.
+//! debounced-by-change delta and snapshot events to the `"main"` webview.
 
 use std::time::Duration;
 
 use anlg_transcription_core::listener::TranscriptionMode;
 use tauri::{Emitter, Listener, Manager};
-use tauri_plugin_local_stt::{LocalModel, LocalSttPluginExt, WhisperModel};
+use tauri_plugin_local_stt::{LocalModel, LocalSttPluginExt, ServerType, WhisperModel};
 use tauri_plugin_transcription::{CaptureDataEvent, CaptureLifecycleEvent, DegradedError};
 
 use crate::live_transcript_state::{
-    LIVE_TRANSCRIPT_EVENT, LiveStatus, LiveTranscriptSnapshot, LiveTranscriptState, RawPartialWord,
-    RawSegmentUpsert,
+    LIVE_TRANSCRIPT_EVENT, LiveStatus, LiveTranscriptEvent, LiveTranscriptSnapshot,
+    LiveTranscriptState, RawPartialWord, RawSegmentUpsert, RawSegmentWord,
+    should_stop_live_whisper_on_finish,
 };
 
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(6);
+const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const LIFECYCLE_EVENT: &str = "plugin:transcription:capture-lifecycle-event";
 const DATA_EVENT: &str = "plugin:transcription:capture-data-event";
 
 #[derive(Default)]
-pub struct LiveTranscriptStore(pub parking_lot::Mutex<LiveTranscriptState>);
+pub struct LiveTranscriptStore {
+    pub state: parking_lot::Mutex<LiveTranscriptState>,
+    active_whisper_model: parking_lot::Mutex<Option<String>>,
+}
 
 #[derive(Debug, Clone)]
 pub struct LiveCaptureConfig {
@@ -28,6 +33,7 @@ pub struct LiveCaptureConfig {
     pub provider_label: Option<String>,
     pub initial_status: LiveStatus,
     pub unavailable_reason: Option<String>,
+    pub whisper_model_started: Option<String>,
 }
 
 impl LiveCaptureConfig {
@@ -39,6 +45,7 @@ impl LiveCaptureConfig {
             provider_label: None,
             initial_status: LiveStatus::Unavailable,
             unavailable_reason: reason,
+            whisper_model_started: None,
         }
     }
 }
@@ -51,6 +58,37 @@ fn apple_speech_config() -> LiveCaptureConfig {
         provider_label: Some("Apple Speech".to_string()),
         initial_status: LiveStatus::Starting,
         unavailable_reason: None,
+        whisper_model_started: None,
+    }
+}
+
+async fn stop_internal_whisper(app: &tauri::AppHandle) {
+    match tokio::time::timeout(
+        SERVER_STOP_TIMEOUT,
+        app.local_stt().stop_server(Some(ServerType::Internal)),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                %error,
+                "Could not stop the live Whisper server"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                "Timed out stopping the live Whisper server"
+            );
+        }
+    }
+}
+
+pub async fn release_unattached_whisper(app: &tauri::AppHandle, cfg: &LiveCaptureConfig) {
+    if cfg.whisper_model_started.is_some() {
+        stop_internal_whisper(app).await;
     }
 }
 
@@ -66,8 +104,10 @@ async fn try_start_whisper_live(
             .await
             .map_err(|_| "Timed out starting the local speech model.".to_string())?
             .map_err(|e| e.to_string())?;
-    let base_url = crate::local_url::trusted_whisper_url(&raw_url)
-        .ok_or_else(|| "The local speech server did not bind to loopback.".to_string())?;
+    let Some(base_url) = crate::local_url::trusted_whisper_url(&raw_url) else {
+        stop_internal_whisper(app).await;
+        return Err("The local speech server did not bind to loopback.".to_string());
+    };
     Ok(LiveCaptureConfig {
         mode: TranscriptionMode::Live,
         model: id.to_string(),
@@ -75,6 +115,7 @@ async fn try_start_whisper_live(
         provider_label: Some(label),
         initial_status: LiveStatus::Starting,
         unavailable_reason: None,
+        whisper_model_started: Some(id.to_string()),
     })
 }
 
@@ -159,8 +200,8 @@ fn describe_degraded(err: &DegradedError) -> String {
     }
 }
 
-fn emit_snapshot(app: &tauri::AppHandle, snapshot: LiveTranscriptSnapshot) {
-    let _ = app.emit_to("main", LIVE_TRANSCRIPT_EVENT, snapshot);
+fn emit_event(app: &tauri::AppHandle, event: LiveTranscriptEvent) {
+    let _ = app.emit_to("main", LIVE_TRANSCRIPT_EVENT, event);
 }
 
 pub fn begin_recording(
@@ -169,19 +210,16 @@ pub fn begin_recording(
     segment_id: &str,
     cfg: &LiveCaptureConfig,
 ) {
-    let snapshot = {
-        let store = app.state::<LiveTranscriptStore>();
-        let mut state = store.0.lock();
-        state.begin_recording(
-            recording_id.to_owned(),
-            segment_id.to_owned(),
-            cfg.provider_label.clone(),
-            cfg.initial_status,
-            cfg.unavailable_reason.clone(),
-        );
-        state.snapshot()
-    };
-    emit_snapshot(app, snapshot);
+    let store = app.state::<LiveTranscriptStore>();
+    *store.active_whisper_model.lock() = cfg.whisper_model_started.clone();
+    let event = store.state.lock().begin_recording(
+        recording_id.to_owned(),
+        segment_id.to_owned(),
+        cfg.provider_label.clone(),
+        cfg.initial_status,
+        cfg.unavailable_reason.clone(),
+    );
+    emit_event(app, event);
 }
 
 pub fn resume_segment(
@@ -190,49 +228,58 @@ pub fn resume_segment(
     offset_ms: u64,
     cfg: &LiveCaptureConfig,
 ) {
-    let snapshot = {
-        let store = app.state::<LiveTranscriptStore>();
-        let mut state = store.0.lock();
-        state.resume_segment(
-            segment_id.to_owned(),
-            offset_ms,
-            cfg.provider_label.clone(),
-            cfg.initial_status,
-            cfg.unavailable_reason.clone(),
-        );
-        state.snapshot()
-    };
-    emit_snapshot(app, snapshot);
+    let store = app.state::<LiveTranscriptStore>();
+    *store.active_whisper_model.lock() = cfg.whisper_model_started.clone();
+    let event = store.state.lock().resume_segment(
+        segment_id.to_owned(),
+        offset_ms,
+        cfg.provider_label.clone(),
+        cfg.initial_status,
+        cfg.unavailable_reason.clone(),
+    );
+    emit_event(app, event);
 }
 
-pub fn pause_segment(app: &tauri::AppHandle) {
-    let snapshot = {
+pub async fn pause_segment(app: &tauri::AppHandle) {
+    let (event, started_whisper) = {
         let store = app.state::<LiveTranscriptStore>();
-        let mut state = store.0.lock();
-        state.pause_segment();
-        state.snapshot()
+        let started = store.active_whisper_model.lock().take();
+        let event = store.state.lock().pause_segment();
+        (event, started)
     };
-    emit_snapshot(app, snapshot);
+    emit_event(app, event);
+    if started_whisper.is_some() {
+        stop_internal_whisper(app).await;
+    }
 }
 
-pub fn finish_recording(app: &tauri::AppHandle) {
-    let snapshot = {
+pub async fn finish_recording(app: &tauri::AppHandle) {
+    let (event, started_whisper) = {
         let store = app.state::<LiveTranscriptStore>();
-        let mut state = store.0.lock();
-        state.finish_recording();
-        state.snapshot()
+        let started = store.active_whisper_model.lock().take();
+        let event = store.state.lock().finish_recording();
+        (event, started)
     };
-    emit_snapshot(app, snapshot);
+    emit_event(app, event);
+    if let Some(live_model) = started_whisper {
+        let selected = super::extras::selected_model_id(app).await.ok().flatten();
+        if should_stop_live_whisper_on_finish(selected.as_deref(), &live_model) {
+            stop_internal_whisper(app).await;
+        }
+    }
 }
 
-pub fn clear(app: &tauri::AppHandle) {
-    let snapshot = {
+pub async fn clear(app: &tauri::AppHandle) {
+    let (event, started_whisper) = {
         let store = app.state::<LiveTranscriptStore>();
-        let mut state = store.0.lock();
-        state.clear();
-        state.snapshot()
+        let started = store.active_whisper_model.lock().take();
+        let event = store.state.lock().clear();
+        (event, started)
     };
-    emit_snapshot(app, snapshot);
+    emit_event(app, event);
+    if started_whisper.is_some() {
+        stop_internal_whisper(app).await;
+    }
 }
 
 pub fn install(app: &tauri::AppHandle) {
@@ -249,20 +296,18 @@ pub fn install(app: &tauri::AppHandle) {
         };
 
         let degraded_message = degraded.as_ref().map(describe_degraded);
-        let maybe_snapshot = {
+        let maybe_event = {
             let store = lifecycle_handle.state::<LiveTranscriptStore>();
-            let mut state = store.0.lock();
-            state
-                .apply_lifecycle_started(
-                    &session_id,
-                    requested_live_transcription,
-                    live_transcription_active,
-                    degraded_message,
-                )
-                .then(|| state.snapshot())
+            let mut state = store.state.lock();
+            state.apply_lifecycle_started(
+                &session_id,
+                requested_live_transcription,
+                live_transcription_active,
+                degraded_message,
+            )
         };
-        if let Some(snapshot) = maybe_snapshot {
-            emit_snapshot(&lifecycle_handle, snapshot);
+        if let Some(event) = maybe_event {
+            emit_event(&lifecycle_handle, event);
         }
     });
 
@@ -272,7 +317,7 @@ pub fn install(app: &tauri::AppHandle) {
             return;
         };
 
-        let maybe_snapshot = match parsed {
+        let maybe_event = match parsed {
             CaptureDataEvent::TranscriptSegmentDelta { session_id, delta } => {
                 let upserts = delta
                     .upserts
@@ -283,13 +328,22 @@ pub fn install(app: &tauri::AppHandle) {
                         start_ms: seg.start_ms,
                         end_ms: seg.end_ms,
                         text: seg.text,
+                        words: seg
+                            .words
+                            .into_iter()
+                            .map(|word| RawSegmentWord {
+                                id: word.id,
+                                text: word.text,
+                                start_ms: word.start_ms,
+                                end_ms: word.end_ms,
+                                is_final: word.is_final,
+                            })
+                            .collect(),
                     })
                     .collect();
                 let store = data_handle.state::<LiveTranscriptStore>();
-                let mut state = store.0.lock();
-                state
-                    .apply_segment_delta(&session_id, upserts, delta.removed_ids)
-                    .then(|| state.snapshot())
+                let mut state = store.state.lock();
+                state.apply_segment_delta(&session_id, upserts, delta.removed_ids)
             }
             CaptureDataEvent::TranscriptDelta { session_id, delta } => {
                 let words = delta
@@ -303,16 +357,14 @@ pub fn install(app: &tauri::AppHandle) {
                     })
                     .collect();
                 let store = data_handle.state::<LiveTranscriptStore>();
-                let mut state = store.0.lock();
-                state
-                    .apply_partials(&session_id, words)
-                    .then(|| state.snapshot())
+                let mut state = store.state.lock();
+                state.apply_partials(&session_id, words)
             }
             CaptureDataEvent::AudioAmplitude { .. } | CaptureDataEvent::MicMuted { .. } => None,
         };
 
-        if let Some(snapshot) = maybe_snapshot {
-            emit_snapshot(&data_handle, snapshot);
+        if let Some(event) = maybe_event {
+            emit_event(&data_handle, event);
         }
     });
 }
@@ -322,5 +374,5 @@ pub async fn recorder_live_transcript(
     app: tauri::AppHandle,
 ) -> Result<LiveTranscriptSnapshot, String> {
     super::ensure(&app);
-    Ok(app.state::<LiveTranscriptStore>().0.lock().snapshot())
+    Ok(app.state::<LiveTranscriptStore>().state.lock().snapshot())
 }
