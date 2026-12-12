@@ -1083,9 +1083,10 @@ test("the top row is Needs you · Updates · History and a Filter icon; Filter s
   const store = persistence([decision()]);
   const view = await mount(store.source());
   const filterButton = view.host.querySelector<HTMLButtonElement>('button[aria-controls="home-feed-filters"]')!;
-  const row = filterButton.parentElement!;
+  const row = filterButton.closest<HTMLElement>("[data-float-pin]")!;
   expect([...row.querySelectorAll<HTMLButtonElement>('nav[aria-label="Feed sections"] button')].map((node) => node.textContent)).toEqual(["Needs you1", "Updates", "History"]);
-  expect([...row.children].filter((node) => node.tagName === "BUTTON").map((node) => node.textContent)).toEqual(["Most recent", "Filter"]);
+  // Sort and Filter stay together, so on a narrow phone they move under the map as one pair.
+  expect([...filterButton.parentElement!.children].filter((node) => node.tagName === "BUTTON").map((node) => node.textContent)).toEqual(["Most recent", "Filter"]);
   expect(view.host.querySelector('button[aria-controls="home-feed-view"]')).toBeNull();
   await act(async () => filterButton.click());
   const panel = view.host.querySelector<HTMLElement>("#home-feed-filters")!;
