@@ -2610,15 +2610,17 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : adaptiveOn ? <span>{heldNeedsCount ? "Nothing needs you now." : "Nothing needs you."}</span> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{heldNeedsCount > 0 && <span data-held-needs=""> {heldNeedsCount} {heldNeedsCount === 1 ? "decision" : "decisions"} held for later.</span>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
             : "Updates and decisions from your agents."}</p>
         </header>
-        {/* Sort and Filter open popovers over the cards, so the list never moves under them. */}
-        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className={`relative mt-3.5 flex min-w-0 items-center ${adaptiveOn ? "flex-wrap gap-2 min-[560px]:flex-nowrap min-[560px]:gap-1.5" : "gap-1.5"}`} onKeyDown={(event) => {
+        {/* Sort and Filter open popovers over the cards, so the list never moves under them. When the map
+            can't fit its labels and counts beside them (a 320 px phone), the map takes the row and they move under it,
+            still on the right where their popovers open. */}
+        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className={`relative mt-3.5 flex min-w-0 items-center ${adaptiveOn ? "flex-wrap gap-2 min-[560px]:flex-nowrap min-[560px]:gap-1.5" : "flex-wrap gap-1.5"}`} onKeyDown={(event) => {
           if (event.key !== "Escape" || !panel) return;
           event.preventDefault();
           const activePanel = panel;
           setPanel(null);
           (activePanel === "sort" ? sortButton.current : filterButton.current)?.focus();
         }}>
-          <FeedMap className={adaptiveOn ? "min-w-0 basis-full min-[560px]:basis-0 min-[560px]:flex-1" : "min-w-0 flex-1"} value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
+          <FeedMap className={adaptiveOn ? "min-w-0 basis-full min-[560px]:basis-0 min-[560px]:flex-1" : "min-w-min flex-1 basis-0"} value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
             present={{ needs: !snoozedOnly && !expiredOnly && (needsCount > 0 || !adaptiveOn), updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !decide && !!historyRows.length }} />
           {adaptiveOn && (
             <div
@@ -2655,6 +2657,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               })}
             </div>
           )}
+          <div className={adaptiveOn ? "contents" : "ml-auto flex shrink-0 items-center gap-1.5"}>
           <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
             className={adaptiveOn
               ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
@@ -2669,6 +2672,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             <SlidersHorizontalIcon aria-hidden className={adaptiveOn ? "size-[18px]" : "size-5"} /><span className="sr-only">Filter</span>
             {!!filtersOn && <span aria-hidden className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-foreground px-1 text-[11px] font-bold text-background ring-2 ring-background">{filtersOn}</span>}
           </button>
+          </div>
           {adaptiveOn && (
             <button
               type="button"
