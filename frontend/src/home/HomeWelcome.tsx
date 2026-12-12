@@ -20,8 +20,8 @@ import { WelcomeShowcase } from "./WelcomeShowcase";
 const TRUTHS: readonly { glyph: GlyphId; title: string; line: string }[] = [
   {
     glyph: "drive",
-    title: "Only you can unlock it",
-    line: "Your calls, docs, and AI history stay in one encrypted database that moves with you across models and devices. Not even TinyCloud can read it.",
+    title: "Only you hold the permissions",
+    line: "Your calls, docs, and AI history stay in your own TinyCloud space—encrypted at rest, isolated per owner, and readable only by agents you explicitly authorize.",
   },
   {
     glyph: "credentials",
@@ -96,9 +96,9 @@ export function HomeWelcome({
           </h1>
 
           <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-[#3F3F46] sm:text-[18px] sm:leading-[1.55] dark:text-[#D4D4D8]">
-            Keep your calls, files, and memory in one encrypted space that only you can unlock. Run built-in Private AI
-            over everything you keep private, onboard existing agents like Claude, Codex, or Grok onto one folder at a
-            time, and review it all in one scrollable Feed shaped around how you decide.
+            Keep your calls, files, and memory in one private space governed by keys you control. Run built-in Private
+            AI over everything you keep, onboard existing agents like Claude, Codex, or Grok onto one folder at a time,
+            and review it all in one scrollable Feed shaped around how you decide.
           </p>
 
           {(busy || error) && (
@@ -158,10 +158,11 @@ export function HomeWelcome({
           </p>
           <div className="mt-4 grid gap-6 text-sm leading-relaxed text-muted-foreground sm:grid-cols-3">
             <div>
-              <h3 className="font-semibold text-foreground">Private keys &amp; recovery</h3>
+              <h3 className="font-semibold text-foreground">Passkey permissions &amp; recovery</h3>
               <p className="mt-1">
-                Your space is protected with private-key encryption unlocked by a standard browser Passkey (no extension
-                required), synced across your devices through iCloud Keychain or your password manager.
+                Your space is gated by cryptographic permissions unlocked with a standard browser Passkey (no extension
+                required), synced across your devices through iCloud Keychain or your password manager, with sealed E2EE
+                paths for sensitive transcripts and bot history.
               </p>
             </div>
             <div>

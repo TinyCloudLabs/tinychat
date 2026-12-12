@@ -4,6 +4,7 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
+import { BOT_HISTORY_KEY_MAX_MS } from "./botHistoryKey";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -391,7 +392,7 @@ function MainAsk({
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
     const canReadArchive = await botHistoryEnabled();
     if (canReadArchive) {
-      await authorizeBotHistory(tcw);
+      await authorizeBotHistory(tcw, undefined, undefined, { expiryMs: BOT_HISTORY_KEY_MAX_MS });
       await ensureBotHistoryGrant(tcw);
     }
     signal?.throwIfAborted();
