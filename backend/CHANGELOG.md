@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.0-beta.1
+
+### Minor Changes
+
+- c13b007: Add TinyCloud Vault document uploader (PDF, DOCX, XLSX, Markdown, CSV, TXT, JSON) stored under the disjoint xyz.tinycloud.tinychat/threads/uploads/ KV prefix and wire TrustBot files read-only access controls, tools, and contextual offers.
+
 ## 0.17.2-beta.0
 
 ### Patch Changes
