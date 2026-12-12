@@ -1,0 +1,18 @@
+{
+  "versions": {
+    "exo-desktop": "0.30.0",
+    "@tinychat/frontend": "0.30.0",
+    "@tinychat/backend": "0.18.0"
+  },
+  "changesets": [
+    ".changeset/pre/bots-os-image-move-checkout.md",
+    ".changeset/pre/bots-replica-node-name.md",
+    ".changeset/pre/frontend-test-capture-state.md",
+    ".changeset/pre/landing-editorial-feed-onboarding.md",
+    ".changeset/pre/one-first-decision.md",
+    ".changeset/pre/polish-copy-and-history-lifetime.md",
+    ".changeset/pre/reduce-kv-sql-polling.md",
+    ".changeset/pre/trustbot-juice-cloud-ui.md",
+    ".changeset/pre/vault-file-uploader-and-files-read-area.md"
+  ]
+}
