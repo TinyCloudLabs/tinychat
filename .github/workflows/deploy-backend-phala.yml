@@ -40,9 +40,15 @@ env:
   DOCKER_IMAGE: ${{ vars.TINYCHAT_BACKEND_IMAGE || 'ghcr.io/tinycloudlabs/tinychat-backend' }}
   INGRESS_IMAGE: ${{ vars.TINYCHAT_INGRESS_IMAGE || 'ghcr.io/tinycloudlabs/tinychat-backend' }}
   PHALA_CVM_ID: ${{ vars.PHALA_CVM_ID }}
-  # Reviewed production OS pin; this is deployment policy, not a claim about KMS release policy.
-  PHALA_OS_IMAGE: dstack-0.5.15
-  PHALA_OS_IMAGE_HASH: 4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca
+  # Reviewed production OS pin; Phala moves a CVM forward only (once on 0.6.x it cannot return to 0.5.x).
+  PHALA_OS_IMAGE: dstack-0.6.6
+  PHALA_OS_IMAGE_HASH: 5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec
+  # The previous production image. Accepted only by the check before a deploy, which moves the server to
+  # PHALA_OS_IMAGE; nothing after that deploy accepts it. Remove both lines once api.tinycloud.chat runs 0.6.6.
+  PHALA_PREVIOUS_OS_IMAGE: dstack-0.5.15
+  PHALA_PREVIOUS_OS_IMAGE_HASH: 4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca
+  # Official Phala pre-launch script v0.0.22 (safe under 0.6 strict mode and read-only rootfs).
+  PHALA_PRELAUNCH_SHA256: c452d7122315255914858880fa3d7931f965f57d04631ead4b7164736bcd0765
   PHALA_INGRESS_DOMAIN: ${{ vars.PHALA_INGRESS_DOMAIN || 'api.tinycloud.chat' }}
   PRODUCTION_API_URL: ${{ vars.TINYCHAT_BACKEND_URL || 'https://api.tinycloud.chat' }}
   PRODUCTION_FRONTEND_URL: ${{ vars.TINYCHAT_FRONTEND_URL || 'https://tinycloud.one' }}
@@ -96,6 +102,8 @@ jobs:
           sparse-checkout: |
             /.github/scripts/phala-os-guard.sh
             /.github/scripts/test-phala-os-guard.sh
+            /.github/scripts/phala-prelaunch.sh
+            /.github/scripts/phala-os-image-move.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -256,6 +264,9 @@ jobs:
       - name: Test the OS image guard
         run: bash .os-guard/.github/scripts/test-phala-os-guard.sh
 
+      - name: Verify Phala pre-launch script
+        run: echo "${PHALA_PRELAUNCH_SHA256}  .os-guard/.github/scripts/phala-prelaunch.sh" | sha256sum --check --strict
+
       - name: Require a permitted OS image on the CVM
         env:
           PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
@@ -266,7 +277,18 @@ jobs:
             echo "$RAW" | jq '{success, error, details}'
             exit 1
           fi
-          bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"
+          if bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"; then
+            exit 0
+          fi
+          # The one move this allows: a running server still on the previous production image, which this deploy moves to 0.6.6.
+          if PHALA_OS_IMAGE="$PHALA_PREVIOUS_OS_IMAGE" PHALA_OS_IMAGE_HASH="$PHALA_PREVIOUS_OS_IMAGE_HASH" \
+              bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"; then
+            echo "::notice title=OS image move::This deploy moves the server from ${PHALA_PREVIOUS_OS_IMAGE} to ${PHALA_OS_IMAGE}"
+            echo "- OS image move: \`${PHALA_PREVIOUS_OS_IMAGE}\` → \`${PHALA_OS_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "OS_IMAGE_MOVE=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          exit 1
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -776,11 +798,56 @@ jobs:
             --cvm-id "$PHALA_CVM_ID" \
             -c docker-compose.phala.yml \
             -e "$ENV_FILE" \
+            --pre-launch-script .os-guard/.github/scripts/phala-prelaunch.sh \
             --wait \
             --no-public-logs \
             --no-public-sysinfo \
             --no-dev-os \
             --image "$PHALA_OS_IMAGE"
+
+      # `phala deploy` updates the encrypted env but NOT the CVM's registered
+      # allowed_envs whitelist (frozen at CVM creation), so env vars added after
+      # creation are silently dropped at injection time. This broke /api/agent
+      # (web search) on 2026-07-07. Sync the whitelist to the deploy env keys
+      # before moving the OS so the new pre-launch script and sealed env are in place.
+      - name: Sync CVM allowed_envs
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+          ENV_FILE: ${{ runner.temp }}/phala-prod.env
+        run: |
+          cd "$RUNNER_TEMP/deploy-tools"
+          node phala-sync-allowed-envs.mjs
+
+      # `phala deploy --cvm-id` keeps a running server's OS image (its --image applies only when it creates a server),
+      # so a server still on the previous image moves here via Phala's OS image update after the new pre-launch script
+      # is installed. Phala offers no way back from 0.6 to 0.5.
+      - name: Move the server to the pinned OS image
+        if: env.OS_IMAGE_MOVE == '1'
+        env:
+          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
+        run: |
+          set -euo pipefail
+          cp .os-guard/.github/scripts/phala-os-image-move.mjs "$RUNNER_TEMP/deploy-tools/"
+          (cd "$RUNNER_TEMP/deploy-tools" && node phala-os-image-move.mjs)
+          echo "Waiting for the server to run on ${PHALA_OS_IMAGE} (up to 20 minutes)..."
+          for i in {1..120}; do
+            RAW="$(phala cvms get "$PHALA_CVM_ID" --json)" || RAW='{}'
+            STATUS="$(jq -r '.status // "unknown"' <<<"$RAW")"
+            OS="$(jq -r '.os.name // "unknown"' <<<"$RAW")"
+            echo "Attempt $i/120: status='$STATUS' os='$OS'"
+            if [ "$STATUS" = running ] && bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW" >/dev/null 2>&1; then
+              echo "The server runs on ${PHALA_OS_IMAGE}."
+              echo "- OS image: the server now runs on \`${PHALA_OS_IMAGE}\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$STATUS" = failed ] || [ "$STATUS" = error ]; then
+              echo "::error title=OS image move failed::The server reported '$STATUS' while moving to ${PHALA_OS_IMAGE}"
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "::error title=OS image move timed out::The server did not run on ${PHALA_OS_IMAGE} within 20 minutes (last: status '$STATUS', OS '$OS')"
+          exit 1
 
       # Fail closed if the deploy left the CVM on a different OS image (same rule as the check before the deploy).
       - name: Verify the OS image after deploy
@@ -794,18 +861,6 @@ jobs:
             exit 1
           fi
           bash .os-guard/.github/scripts/phala-os-guard.sh <<<"$RAW"
-
-      # `phala deploy` updates the encrypted env but NOT the CVM's registered
-      # allowed_envs whitelist (frozen at CVM creation), so env vars added after
-      # creation are silently dropped at injection time. This broke /api/agent
-      # (web search) on 2026-07-07. Sync the whitelist to the deploy env keys.
-      - name: Sync CVM allowed_envs
-        env:
-          PHALA_CLOUD_API_KEY: ${{ secrets.PHALA_CLOUD_API_KEY }}
-          ENV_FILE: ${{ runner.temp }}/phala-prod.env
-        run: |
-          cd "$RUNNER_TEMP/deploy-tools"
-          node phala-sync-allowed-envs.mjs
 
       - name: Wait for CVM to report running
         env:
