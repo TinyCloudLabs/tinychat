@@ -440,7 +440,7 @@ export function SettingsPage({
                 <SectionCard id="audio-storage" icon={HardDriveIcon} title="Audio storage">
                   <AudioCacheSettings />
                 </SectionCard>
-                <RegistrySection did={did} openkey={openkey} openkeyHost={openkeyHost} />
+                <RegistrySection did={did} openkey={openkey} openkeyHost={openkeyHost} tcw={tcw} />
                 <SectionCard id="import-data" icon={DatabaseIcon} title="Data">
                   <p className="text-xs text-muted-foreground">
                     Bring your Claude conversation history into this space.

@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -82,6 +82,28 @@ pub fn recorder_take_start_request(
 
 const MENU_RECORD: &str = "record";
 const MENU_OPEN: &str = "open";
+const MENU_LOCAL_NODE_STATUS: &str = "local_node.status";
+const MENU_LOCAL_NODE_TOGGLE: &str = "local_node.toggle";
+
+fn local_node_status_label(running: bool) -> &'static str {
+    if running {
+        "Local Node: Running"
+    } else {
+        "Local Node: Stopped"
+    }
+}
+
+fn local_node_toggle_label(running: bool) -> &'static str {
+    if running {
+        "Stop Local Node"
+    } else {
+        "Start Local Node"
+    }
+}
+
+fn is_local_node_toggle(id: &str) -> bool {
+    id == MENU_LOCAL_NODE_TOGGLE
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Launch {
@@ -162,19 +184,44 @@ pub fn install<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
             shortcut = RECORD_SHORTCUT, error = %error);
     }
 
-    let menu = Menu::with_items(
+    let record_item = MenuItem::with_id(
         app,
-        &[
-            &MenuItem::with_id(
-                app,
-                MENU_RECORD,
-                "Start recording",
-                true,
-                Some(RECORD_SHORTCUT),
-            )?,
-            &MenuItem::with_id(app, MENU_OPEN, "Open TinyCloud One", true, None::<&str>)?,
-        ],
+        MENU_RECORD,
+        "Start recording",
+        true,
+        Some(RECORD_SHORTCUT),
     )?;
+    let open_item = MenuItem::with_id(app, MENU_OPEN, "Open TinyCloud One", true, None::<&str>)?;
+
+    let (menu, local_node_items) = if crate::local_node::is_installed() {
+        let running = crate::local_node::is_running_sync();
+        let separator = PredefinedMenuItem::separator(app)?;
+        let status_item = MenuItem::with_id(
+            app,
+            MENU_LOCAL_NODE_STATUS,
+            local_node_status_label(running),
+            false,
+            None::<&str>,
+        )?;
+        let toggle_item = MenuItem::with_id(
+            app,
+            MENU_LOCAL_NODE_TOGGLE,
+            local_node_toggle_label(running),
+            true,
+            None::<&str>,
+        )?;
+        let items: [&dyn IsMenuItem<R>; 5] = [
+            &record_item,
+            &open_item,
+            &separator,
+            &status_item,
+            &toggle_item,
+        ];
+        (Menu::with_items(app, &items)?, Some((status_item, toggle_item)))
+    } else {
+        (Menu::with_items(app, &[&record_item, &open_item])?, None)
+    };
+
     TrayIconBuilder::with_id("exo-record")
         .icon(Image::from_bytes(include_bytes!(
             "../icons/tray-record-template.png"
@@ -183,9 +230,26 @@ pub fn install<R: Runtime>(app: &tauri::App<R>) -> tauri::Result<()> {
         .tooltip("TinyCloud One")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| {
-            if let Some(action) = menu_launch(event.id().as_ref()) {
+        .on_menu_event(move |app, event| {
+            let id = event.id().as_ref();
+            if let Some(action) = menu_launch(id) {
                 launch(app, action);
+            } else if is_local_node_toggle(id) {
+                if let Some((status_item, toggle_item)) = local_node_items.clone() {
+                    std::thread::spawn(move || {
+                        let action = if crate::local_node::is_running_sync() {
+                            crate::local_node::LocalNodeAction::Stop
+                        } else {
+                            crate::local_node::LocalNodeAction::Start
+                        };
+                        if let Err(error) = crate::local_node::run_service_action_blocking(action) {
+                            tracing::warn!(target: "exo_dev::record_launch", operation = "local_node_toggle", error = %error);
+                        }
+                        let running = crate::local_node::is_running_sync();
+                        let _ = status_item.set_text(local_node_status_label(running));
+                        let _ = toggle_item.set_text(local_node_toggle_label(running));
+                    });
+                }
             }
         })
         .build(app)?;
@@ -227,7 +291,18 @@ mod tests {
     fn menu_items_route_to_record_and_open() {
         assert_eq!(menu_launch(MENU_RECORD), Some(Launch::Record));
         assert_eq!(menu_launch(MENU_OPEN), Some(Launch::Open));
+        assert_eq!(menu_launch(MENU_LOCAL_NODE_TOGGLE), None);
         assert_eq!(menu_launch("quit"), None);
+    }
+
+    #[test]
+    fn local_node_tray_labels_match_running_state() {
+        assert_eq!(local_node_status_label(true), "Local Node: Running");
+        assert_eq!(local_node_status_label(false), "Local Node: Stopped");
+        assert_eq!(local_node_toggle_label(true), "Stop Local Node");
+        assert_eq!(local_node_toggle_label(false), "Start Local Node");
+        assert!(is_local_node_toggle(MENU_LOCAL_NODE_TOGGLE));
+        assert!(!is_local_node_toggle(MENU_OPEN));
     }
 
     #[test]

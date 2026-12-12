@@ -133,6 +133,8 @@ fn main() {
             "call_prompt_start",
             "call_prompt_dismiss",
             "call_prompt_stop",
+            "local_node_status",
+            "local_node_control",
         ]),
     ))
     .expect("failed to run tauri-build");

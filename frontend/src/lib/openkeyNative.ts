@@ -24,7 +24,14 @@
 
 import { appPlatform, sdkUiPlatform, type AppPlatform } from "./platform";
 import type { EIP1193Provider, TinyCloudWebConfig } from "@tinyboilerplate/client";
-import type { Manifest, SpaceHostResult } from "@tinycloud/sdk-core";
+import {
+  DEFAULT_TINYCLOUD_FALLBACK_HOST,
+  exactHttpOrigin,
+  pkhDid,
+  type Manifest,
+  type RegistryVerdict,
+  type SpaceHostResult,
+} from "@tinycloud/sdk-core";
 import type {
   NativeDelegationPermission,
   NativeRenewalAsk,
@@ -484,6 +491,8 @@ export interface NativeSignInDeps {
    * `status` on a refusal. Production: `renewalVerifyProof` + `verifyRenewedSession` (@tinyboilerplate/client).
    */
   verifyRenewed?: (backendUrl: string, tcw: TinyCloudWeb, address: string, leaseAuthorization: string) => Promise<LeasedRenewal>;
+  /** Resolve an owner's signed registry hosts so delegations naming a registered personal node are accepted when no explicit host is pinned. */
+  resolveOwnerHosts?: (subject: string) => Promise<RegistryVerdict>;
 }
 
 export interface NativeActivationMarker {
@@ -600,7 +609,7 @@ function cachedManifest(url: string, load: (url: string) => Promise<Manifest>): 
 }
 
 async function defaultDeps(): Promise<NativeSignInDeps> {
-  const [{ OpenKeyNative }, { activateSessionWithHost }, client] = await Promise.all([
+  const [{ OpenKeyNative }, { activateSessionWithHost, resolveOwnerHosts }, client] = await Promise.all([
     import("@openkey/sdk-capacitor"),
     import("@tinycloud/sdk-core"),
     import("@tinyboilerplate/client"),
@@ -634,6 +643,7 @@ async function defaultDeps(): Promise<NativeSignInDeps> {
         effectiveEndMs: verified.renewal.effectiveEnd * 1000,
       };
     }),
+    resolveOwnerHosts: (subject) => resolveOwnerHosts(subject),
   };
 }
 
@@ -956,6 +966,28 @@ export async function installNativeSession(
   const { delegation, sessionKey } = session;
   const address = delegation.address;
   const chainId = delegation.chainId;
+  let hostAccepted = Boolean(
+    delegation.tinycloudHost && sameTinyCloudNode(delegation.tinycloudHost, config.tinycloudHost),
+  );
+  if (!hostAccepted && !restoringExisting && delegation.tinycloudHost && !config.tinycloudHosts?.length && d.resolveOwnerHosts && address && chainId !== undefined) {
+    try {
+      const verdict = await d.resolveOwnerHosts(pkhDid(address, chainId));
+      if (verdict.status === "registered") {
+        const delegatedOrigin = exactHttpOrigin(delegation.tinycloudHost, "delegation host");
+        hostAccepted = verdict.hosts.some((host) =>
+          host.urls.some((url) => {
+            try {
+              return exactHttpOrigin(url, "registry host") === delegatedOrigin;
+            } catch {
+              return false;
+            }
+          }),
+        );
+      }
+    } catch {
+      hostAccepted = false;
+    }
+  }
   if (
     !address ||
     chainId === undefined ||
@@ -965,7 +997,7 @@ export async function installNativeSession(
     !delegation.delegationCid ||
     !delegation.spaceId ||
     // A renewal may keep the delegation on the node's previous name (tee.node.tinycloud.xyz before TC-2923): same node.
-    (!restoringExisting && (!delegation.tinycloudHost || !sameTinyCloudNode(delegation.tinycloudHost, config.tinycloudHost)))
+    (!restoringExisting && !hostAccepted)
   ) {
     throw new Error("OpenKey returned an incomplete delegation for a different TinyCloud node.");
   }
@@ -1085,7 +1117,7 @@ export async function signOutNative(deps?: {
   const env = deps?.env ?? import.meta.env;
   const create = deps?.createOpenKeyNative ?? (await defaultDeps()).createOpenKeyNative;
   const openkey = nativeClient(
-    nativeClientOptions(env, env.VITE_TINYCLOUD_HOST ?? "https://tee.node.tinycloud.xyz"),
+    nativeClientOptions(env, env.VITE_TINYCLOUD_HOST ?? DEFAULT_TINYCLOUD_FALLBACK_HOST),
     create,
   );
   await withNativeDeadline(openkey.signOut());

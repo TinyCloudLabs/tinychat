@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import OpenKey from "@openkey/sdk";
+import { DEFAULT_TINYCLOUD_FALLBACK_HOST } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { NativeSession, OpenKeyNative } from "@openkey/sdk-capacitor";
 import { logSession } from "./lib/debugLog";
@@ -182,6 +183,7 @@ import type {
 import { clearAgentSessionCache } from "./lib/agentDelegation";
 import { clearVaultSecretCache } from "./lib/connectors/connectorSecrets";
 import { isSignInCancelled, UserFacingError } from "./lib/authErrors";
+import { resolveDesktopLocalNodeSignInHints } from "./lib/localNodeDesktop";
 import { ACCOUNT_SETUP_DECLINED_MESSAGE, isAccountSetupRequired } from "./lib/accountSetup";
 import { signOutOpenKeySession } from "./lib/openkeySignOut";
 import { registryPublishConfig } from "./lib/registryConsent/config";
@@ -699,7 +701,7 @@ export function App() {
 
   const nativeConfig: NativeSignInConfig = {
     backendUrl: BACKEND_URL,
-    tinycloudHost: TINYCLOUD_HOSTS?.[0] ?? "https://tee.node.tinycloud.xyz",
+    tinycloudHost: TINYCLOUD_HOSTS?.[0] ?? DEFAULT_TINYCLOUD_FALLBACK_HOST,
     tinycloudHosts: TINYCLOUD_HOSTS,
   };
 
@@ -911,6 +913,7 @@ export function App() {
         return;
       }
       const hadSession = sessionStoreRef.current.hasSession();
+      const desktopNodeHints = TINYCLOUD_HOSTS ? {} : await resolveDesktopLocalNodeSignInHints();
       const restored = await restorePersistedSession(sessionStoreRef.current, {
         beforeClear: async () => {
           if (!mayCommitRestore()) return;
@@ -923,6 +926,7 @@ export function App() {
             autoCreateSpace: false,
             includeAccountRegistryPermissions: false,
             tinycloudHosts: TINYCLOUD_HOSTS,
+            ...desktopNodeHints,
             uiPlatform: sdkUiPlatform(),
             // Restore with the minimal web base request so older persisted sessions without newer grants still restore.
             manifest: appPlatform() === "web" ? webRestoreManifest(manifest) : manifest,
@@ -1371,12 +1375,14 @@ export function App() {
       // setupSpaceSession + ensureSpaceExists happen inside the SDK when
       // autoCreateSpace is true; the manifest grants tinycloud.kv on the space.
       const platform = appPlatform();
+      const desktopNodeHints = TINYCLOUD_HOSTS ? {} : await resolveDesktopLocalNodeSignInHints();
       const signInConfig = {
         address: connectedAddress,
         autoCreateSpace: !LOCAL_VALIDATION,
         includeAccountRegistryPermissions: false as const,
         ...registryPublishConfig(),
         tinycloudHosts: TINYCLOUD_HOSTS,
+        ...desktopNodeHints,
         uiPlatform: sdkUiPlatform(),
         // Web and desktop sign in with one consolidated approval covering Connectors' exact keys, Bot History's single
         // named key, encryption network creation, and Canvas SQL (no whole-network decrypt).
