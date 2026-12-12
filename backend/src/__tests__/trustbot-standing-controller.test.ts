@@ -262,3 +262,162 @@ test("asks OpenKey for the lease on every check, even when the node shortens the
   expect(asked).toBe(1);
   expect(status).toEqual({ state: "ended", outcome: "expired" });
 });
+
+test("sweep scans owners every 5 minutes, skips settled owners until 60 minutes, and keeps pending and error retries on the 30s cadence", async () => {
+  const keys = signerKeys();
+  let clock = now;
+  const settledAddress = `0x${"1".repeat(40)}`;
+  const activeAddress = `0x${"2".repeat(40)}`;
+  const pendingAddress = `0x${"3".repeat(40)}`;
+  const settledOwner = `did:pkh:eip155:1:${settledAddress}`;
+  const activeOwner = `did:pkh:eip155:1:${activeAddress}`;
+  const pendingOwner = `did:pkh:eip155:1:${pendingAddress}`;
+
+  const activeScope = { owner: activeOwner, approvalId: "active-sweep-test-one", generation: 1 };
+  const activeHolder = await keys.derive(activeOwner, activeScope.approvalId, activeScope.generation);
+  const activeCid = "bafkr4iactivecheck000000000000000000000000000000000000000001";
+  const initialEnd = Math.floor(clock / 1000) + 86_400;
+
+  const states = new Map<string, { state: StandingReadMetadata; version?: string }>([
+    [settledOwner, { state: { generation: 1 }, version: "v1" }],
+    [activeOwner, {
+      state: {
+        generation: 1,
+        active: {
+          scope: activeScope,
+          link: { ...link, requestId: "req-active" },
+          grant: {
+            ownerDid: activeOwner,
+            holderDid: activeHolder.did,
+            originalCid: activeCid,
+            originalEnd: initialEnd,
+            leaseCid: "lease-active",
+            leaseEnd: initialEnd,
+            spaceId: `tinycloud:pkh:eip155:1:${activeAddress}:applications`,
+            areas: ["meetings"],
+          },
+        },
+      },
+      version: "v1",
+    }],
+  ]);
+
+  let ownersCalls = 0;
+  let settledReadFails = false;
+  const readCalls = new Map<string, number>();
+  let nodeStatusCalls = 0;
+  let collectCalls = 0;
+
+  const store: StandingMetadataStore = {
+    async read(target) {
+      readCalls.set(target, (readCalls.get(target) ?? 0) + 1);
+      if (target === settledOwner && settledReadFails) {
+        settledReadFails = false;
+        throw new Error("transient_read_error");
+      }
+      const entry = states.get(target);
+      return entry
+        ? { state: structuredClone(entry.state), version: entry.version }
+        : { state: { generation: 0 } };
+    },
+    async write(target, next, version) {
+      const existing = states.get(target);
+      if (existing?.version !== version) return false;
+      const num = Number((existing?.version ?? "v0").slice(1)) + 1;
+      states.set(target, { state: structuredClone(next), version: `v${num}` });
+      return true;
+    },
+    async *owners() {
+      ownersCalls++;
+      for (const target of states.keys()) yield target;
+    },
+  };
+
+  const controller = new StandingReadsController({
+    store,
+    keys,
+    config,
+    now: () => clock,
+    enabledAreas: async () => ["meetings"],
+    openKey: {
+      create: async (requestScope) => ({ ...link, requestId: `req-${requestScope.generation}` }),
+      url: async () => "https://openkey.example.test/approve",
+      collect: async () => {
+        collectCalls++;
+        return { state: "pending" as const };
+      },
+      acknowledge: async () => {},
+      leaseState: async () => "active" as const,
+    },
+    fetch: (async (url: string) => {
+      if (url.endsWith("/node-keys")) {
+        return Response.json({
+          nodeDid: config.nodeDid,
+          renewerDid: config.renewerDid,
+          renewerEpoch: 1,
+          renewerPublicKey: Buffer.from(linkIssuerPublicKey(renewer.did)!).toString("base64url"),
+        });
+      }
+      nodeStatusCalls++;
+      return Response.json({
+        cid: activeCid,
+        exists: true,
+        active: true,
+        effective_expiry: initialEnd,
+        renewal_history: [{ lease_cid: "lease-active" }],
+      });
+    }) as typeof fetch,
+  });
+
+  // Pass 1: full owners scan reads both existing owners once.
+  await controller.sweep();
+  expect(ownersCalls).toBe(1);
+  expect(readCalls.get(settledOwner)).toBe(1);
+  expect(readCalls.get(activeOwner)).toBe(1);
+  expect(nodeStatusCalls).toBe(1);
+
+  // Intermediate 30s ticks skip owners() and skip settled/non-due active owners.
+  for (let i = 0; i < 8; i++) {
+    clock += 30_000;
+    await controller.sweep();
+  }
+  expect(ownersCalls).toBe(1);
+  expect(readCalls.get(settledOwner)).toBe(1);
+  expect(readCalls.get(activeOwner)).toBe(1);
+  expect(nodeStatusCalls).toBe(1);
+
+  // Creating a pending approval updates sweep metadata immediately so the next 30s tick collects it without an owners() scan.
+  await controller.request(pendingAddress, ["meetings"]);
+  const pendingReadsAfterRequest = readCalls.get(pendingOwner) ?? 0;
+  collectCalls = 0;
+  clock += 30_000;
+  await controller.sweep();
+  expect(ownersCalls).toBe(1);
+  expect(readCalls.get(pendingOwner)).toBeGreaterThan(pendingReadsAfterRequest);
+  expect(collectCalls).toBe(1);
+  expect(readCalls.get(settledOwner)).toBe(1);
+  expect(readCalls.get(activeOwner)).toBe(1);
+
+  // At 5 minutes, owners() runs and activeOwner is re-checked, while settledOwner stays skipped until 60 minutes.
+  clock = now + 5 * 60_000;
+  await controller.sweep();
+  expect(ownersCalls).toBe(2);
+  expect(readCalls.get(activeOwner)).toBe(2);
+  expect(nodeStatusCalls).toBe(2);
+  expect(readCalls.get(settledOwner)).toBe(1);
+
+  // At 60 minutes, settledOwner becomes due; a transient read failure triggers immediate retry on the next 30s tick.
+  clock = now + 60 * 60_000;
+  settledReadFails = true;
+  await controller.sweep();
+  expect(readCalls.get(settledOwner)).toBe(2);
+
+  clock += 30_000;
+  await controller.sweep();
+  expect(readCalls.get(settledOwner)).toBe(3);
+
+  // Foreground reads always go straight to the store rather than reusing sweep state.
+  const activeBefore = readCalls.get(activeOwner) ?? 0;
+  expect(await controller.current(activeAddress)).toBeDefined();
+  expect(readCalls.get(activeOwner)).toBe(activeBefore + 1);
+});

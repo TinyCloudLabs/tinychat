@@ -16,6 +16,36 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0-beta.4
+
+### Minor Changes
+
+- c13b007: Add TinyCloud Vault document uploader (PDF, DOCX, XLSX, Markdown, CSV, TXT, JSON) stored under the disjoint xyz.tinycloud.tinychat/threads/uploads/ KV prefix and wire TrustBot files read-only access controls, tools, and contextual offers.
+
+## 0.30.0-beta.3
+
+### Patch Changes
+
+- e0cb732: Align HomeWelcome security copy with TinyCloudLabs/landing#133 and extend foreground bot-history key authorization lifetime to 30 days (BOT_HISTORY_KEY_MAX_MS).
+
+## 0.30.0-beta.2
+
+### Minor Changes
+
+- dd41ff9: Ship the interactive signed-out landing page with the Cloud Companion hero, floating editorial Feed cards with the Feed/Compact/Grid view switcher, and connected Seed Your Vault onboarding and Day-1 live-sync and starter Feed states.
+
+## 0.30.0-beta.1
+
+### Patch Changes
+
+- 5bd95b0: Reduce redundant KV polling across bots, Courier, adaptive onboarding, and TrustBot standing-read sweeps by gating frontend timers on page visibility, backing off onboarding probes, pausing background thread-list polling inside open threads, and caching settled owner sweep metadata between periodic full scans.
+
+## 0.30.0-beta.0
+
+### Minor Changes
+
+- b37cbfa: Update the TrustBot mobile and desktop UI with volumetric Cloud Companion characters, custom color and accessory pickers, enlarged bot avatars, a signed-out and waking hero experience that preserves drafts, a mobile Bot Hub with search and richer sidebar bot cards, unified Connect apps inspector controls, segmented runtime selection, and compact A/B/C decision cards.
+
 ## 0.29.1
 
 No changes in this release.

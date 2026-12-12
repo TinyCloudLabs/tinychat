@@ -312,6 +312,21 @@ export const FEED_CHATS_ACCESS_STRINGS = {
   failed: "Couldn't change this. Try again.",
 } as const;
 
+// Main's uploaded files read setting: the same shape as MEETINGS_ACCESS_STRINGS.
+export const FILES_ACCESS_STRINGS = {
+  title: "Uploaded files",
+  off: `${MAIN} can't read your uploaded files.`,
+  allow: `Let ${MAIN} read them`,
+  confirmTitle: `Let ${MAIN} read your uploaded files?`,
+  confirmBody: `${MAIN} can read the documents and files you upload to your TinyCloud for up to 90 days, renewing automatically while you're signed in. It can't edit or delete them. What it reads goes to the AI model service to write its answer. After reading private data, write calls with a secret and messages to other bots still require your confirmation.`,
+  confirm: "Allow uploaded files",
+  cancel: "Not now",
+  on: (date: string) => `${MAIN} can read your uploaded files until ${date} (renews automatically).`,
+  turnOff: "Turn off",
+  ended: `${MAIN}'s access to your uploaded files has ended.`,
+  failed: "Couldn't change this. Try again.",
+} as const;
+
 export const TELEGRAM_ACCESS_STRINGS = {
   title: "Telegram",
   off: `${MAIN} can't read your Telegram chats.`,
@@ -334,6 +349,9 @@ export const ACCESS_OFFER_STRINGS = {
   feedChatsTitle: `Let ${MAIN} read your feed and chats?`,
   feedChatsEnded: `${MAIN}'s access to your feed and chats has ended.`,
   allowFeedChats: "Allow feed and chats",
+  filesTitle: `Let ${MAIN} read your uploaded files?`,
+  filesEnded: `${MAIN}'s access to your uploaded files has ended.`,
+  allowFiles: "Allow uploaded files",
   webOffTitle: `Let ${MAIN} use the web?`,
   webSiteTitle: (host: string) => `Let ${MAIN} read ${host}?`,
   allowHost: (host: string) => `Allow ${host}`,

@@ -114,6 +114,7 @@ jobs:
             /.github/scripts/bots-healthz.mjs
             /.github/scripts/phala-bots-node-check.mjs
             /.github/scripts/test-phala-bots-node-check.mjs
+            /.github/scripts/phala-os-image-move.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -139,6 +140,18 @@ jobs:
           (cd "$tools" && npm ci --ignore-scripts --no-audit --no-fund)
           echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
           "$tools/node_modules/.bin/phala" --version || true
+
+      # Phala selects the node for a new server by name, which needs a newer phala CLI than the shared deploy tools.
+      # It installs the same way, from its own lockfile, and only the step that creates the server calls it.
+      - name: Install the new-server tool
+        if: inputs.new_server_on != 'none'
+        run: |
+          tools="$RUNNER_TEMP/replica-tools"
+          mkdir -p "$tools"
+          cp .github/deploy-tools/replica/package.json .github/deploy-tools/replica/package-lock.json "$tools/"
+          (cd "$tools" && npm ci --ignore-scripts --no-audit --no-fund)
+          echo "REPLICA_PHALA=$tools/node_modules/.bin/phala" >> "$GITHUB_ENV"
+          "$tools/node_modules/.bin/phala" --version
 
       - name: Check deployment configuration
         env:
@@ -213,11 +226,11 @@ jobs:
           fi
           cp .os-guard/.github/scripts/phala-bots-node-check.mjs "$RUNNER_TEMP/deploy-tools/"
           FIT="$(cd "$RUNNER_TEMP/deploy-tools" && PHALA_CVM_ID="$BOTS_PHALA_CVM_ID" node phala-bots-node-check.mjs)"
-          NODE_ID="$(jq -r '.teepodId' <<<"$FIT")"
-          [[ "$NODE_ID" =~ ^[0-9]+$ ]] || { echo "::error title=No node id::The node check returned no node id"; exit 1; }
-          echo "Node $(jq -r '.node' <<<"$FIT") (id $NODE_ID) uses key service $(jq -r '.kms' <<<"$FIT"), which gives this app its current keys."
+          NODE_NAME="$(jq -r '.node // empty' <<<"$FIT")"
+          [ -n "$NODE_NAME" ] || { echo "::error title=No node name::The node check returned no node name"; exit 1; }
+          echo "Node $NODE_NAME (id $(jq -r '.teepodId' <<<"$FIT")) uses key service $(jq -r '.kms' <<<"$FIT"), which gives this app its current keys."
 
-          if ! RAW="$(phala cvms replicate "$BOTS_PHALA_CVM_ID" --node-id "$NODE_ID" --json)"; then
+          if ! RAW="$("$REPLICA_PHALA" cvms replicate "$BOTS_PHALA_CVM_ID" --node "$NODE_NAME" --json)"; then
             echo "::error title=Could not create the new server::Phala refused the replica on $TARGET_NODE"
             echo "$RAW" | jq '{success, error, details}' || true
             exit 1

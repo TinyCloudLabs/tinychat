@@ -11,6 +11,7 @@ import { createFakeVoiceNotes } from "@/lib/voiceNotes/fakeVoiceNotes";
 import { __setVoiceNotesForTests, type TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { __setOnDeviceSttForTests, type OnDeviceSttPlugin } from "@/lib/voiceNotes/onDeviceStt";
 import { __resetOnDeviceSttStoreForTests, __setDownloadPollMsForTests, ensureAppleSpeechAssets, ensureOnDeviceModel, onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
+import { resetWebCaptureState } from "@/test/webCaptureState";
 import { installDom } from "@/test/dom";
 import { IOS_PICKER_COPY } from "./IosLocalModelPicker";
 import { VoiceNotesTranscriberSettings } from "./VoiceNotesTranscriberSettings";
@@ -89,7 +90,7 @@ afterEach(async () => {
   cleanDom = undefined;
   if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
   else Reflect.deleteProperty(globalThis, "localStorage");
-  __setVoiceNotesForTests(null, { available: null });
+  resetWebCaptureState();
   __setOnDeviceSttForTests(createFakeOnDeviceStt().plugin);
   __resetOnDeviceSttStoreForTests();
   __setDownloadPollMsForTests(2000);

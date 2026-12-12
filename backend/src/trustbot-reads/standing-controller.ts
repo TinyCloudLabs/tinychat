@@ -12,8 +12,19 @@ import { finishStandingReadStop, StandingReadOwnerMismatch, type CollectedStandi
 import type { HolderScope, StandingApprovalKeys } from "./standing-holder.js";
 import { isStandingArea, type OwnerDid, type StandingArea, type StandingHolder } from "./standing-types.js";
 
-/** How often the background sweep re-checks an active grant. Reads never reuse a sweep's answer. */
+/** How often the background sweep re-checks an active grant or scans owners. Reads never reuse a sweep's answer. */
 const SWEEP_CHECK_MS = 5 * 60_000;
+/** How often settled owners (no pending, active, or previous grant) are re-read from KV during sweeps. */
+const SETTLED_RECHECK_MS = 60 * 60_000;
+
+interface SweepOwnerMeta {
+  hasPending: boolean;
+  activeCid?: string;
+  previousCid?: string;
+  previousLeaseEnd?: number;
+  checkedAt: number;
+  needsRetry: boolean;
+}
 
 interface Approval {
   scope: HolderScope;
@@ -58,7 +69,9 @@ type StandingApprovalPort = Pick<StandingApprovalClient, "create" | "url" | "col
 export class StandingReadsController implements StandingReadControl {
   readonly #openKey: StandingApprovalPort;
   readonly #swept = new Map<string, number>();
+  readonly #sweepMeta = new Map<OwnerDid, SweepOwnerMeta>();
   readonly #collecting = new Map<OwnerDid, Promise<void>>();
+  #lastOwnersScanAt: number | undefined;
   #sweeping = false;
 
   constructor(private readonly deps: {
@@ -76,9 +89,9 @@ export class StandingReadsController implements StandingReadControl {
   async view(address: string, areas: StandingArea[]): Promise<StandingReadView> {
     const owner = ownerDid(address);
     await this.#refresh(owner, areas);
-    let { state } = await this.deps.store.read(owner);
+    let { state } = await this.#readState(owner);
     let validUntil = state.active ? await this.#activeEnd(owner, state.active) : null;
-    const latest = (await this.deps.store.read(owner)).state;
+    const latest = (await this.#readState(owner)).state;
     if (state.active?.grant.originalCid !== latest.active?.grant.originalCid) validUntil = null;
     state = latest;
     const { active, pending, previous, outcome } = state;
@@ -95,14 +108,14 @@ export class StandingReadsController implements StandingReadControl {
     const owner = ownerDid(address);
     if (!areas.length) throw new Error("standing_read_areas_missing");
     await this.#refresh(owner, areas);
-    const { state, version } = await this.deps.store.read(owner);
+    const { state, version } = await this.#readState(owner);
     if (state.previous || (state.pending && sameAreas(state.pending.areas, areas)) ||
         (state.active && sameAreas(state.active.grant.areas, areas))) return this.view(address, areas);
     const scope = { owner, approvalId: randomUUID(), generation: state.generation + 1 };
     const holder = await this.#holder(scope);
     const request = await this.#request(scope, holder, areas);
     const link = await this.#openKey.create(scope, holder, request);
-    if (!await this.deps.store.write(owner, {
+    if (!await this.#writeState(owner, {
       ...state, generation: scope.generation, pending: { scope, link, areas }, outcome: undefined,
     }, version)) throw new Error("standing_reads_changed");
     return this.view(address, areas);
@@ -113,7 +126,7 @@ export class StandingReadsController implements StandingReadControl {
       config: this.deps.config, fetch: this.deps.fetch, now: () => this.#seconds(),
       find: async (address, cid) => {
         const owner = ownerDid(address);
-        const { state } = await this.deps.store.read(owner);
+        const { state } = await this.#readState(owner);
         const approval = [state.active, state.previous].find(entry => entry?.grant.originalCid === cid);
         return approval && this.#record(owner, approval);
       },
@@ -124,33 +137,33 @@ export class StandingReadsController implements StandingReadControl {
   async beforeAreaOff(address: string, area: ReadArea): Promise<void> {
     if (!isStandingArea(area)) return;
     const owner = ownerDid(address);
-    const { state, version } = await this.deps.store.read(owner);
+    const { state, version } = await this.#readState(owner);
     if (state.active?.grant.areas.includes(area) || state.previous?.grant.areas.includes(area)) {
       throw new Error("standing_read_revoke_required");
     }
     if (!state.pending?.areas.includes(area)) return;
-    if (!await this.deps.store.write(owner, {
+    if (!await this.#writeState(owner, {
       ...state, generation: state.generation + 1, pending: undefined,
     }, version)) throw new Error("standing_reads_changed");
   }
 
   async current(address: string): Promise<CollectedStandingRead | undefined> {
     const owner = ownerDid(address);
-    const { state } = await this.deps.store.read(owner);
+    const { state } = await this.#readState(owner);
     return state.active && this.#record(owner, state.active);
   }
 
   async drop(address: string, originalCid: string): Promise<void> {
     const owner = ownerDid(address);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const { state, version } = await this.deps.store.read(owner);
+      const { state, version } = await this.#readState(owner);
       const active = state.active?.grant.originalCid === originalCid;
       const previous = state.previous?.grant.originalCid === originalCid;
       if (!active && !previous) return;
       const next = active
         ? { ...state, generation: state.generation + 1, active: undefined, pending: undefined }
         : { ...state, generation: state.generation + 1, previous: undefined };
-      if (await this.deps.store.write(owner, next, version)) {
+      if (await this.#writeState(owner, next, version)) {
         this.#swept.delete(originalCid);
         return;
       }
@@ -161,24 +174,94 @@ export class StandingReadsController implements StandingReadControl {
   async sweep(): Promise<void> {
     if (this.#sweeping) return;
     this.#sweeping = true;
+    const markRetry = (owner: OwnerDid) => {
+      const existing = this.#sweepMeta.get(owner);
+      if (existing) existing.needsRetry = true;
+      else this.#sweepMeta.set(owner, { hasPending: false, checkedAt: 0, needsRetry: true });
+    };
     try {
-      for await (const owner of this.deps.store.owners()) {
-        try {
-          const { state } = await this.deps.store.read(owner);
-          if (state.pending) await this.#refresh(owner, await this.deps.enabledAreas(addr(owner)));
-          if (state.active) {
-            const cid = state.active.grant.originalCid;
-            const last = this.#swept.get(cid);
-            if (last === undefined || this.#now() - last >= SWEEP_CHECK_MS) {
-              this.#swept.set(cid, this.#now());
-              await this.#activeEnd(owner, state.active);
-            }
+      const scanStartedAt = this.#now();
+      const seconds = this.#seconds();
+      const fullScan = this.#lastOwnersScanAt === undefined || scanStartedAt - this.#lastOwnersScanAt >= SWEEP_CHECK_MS;
+      if (fullScan) {
+        const seen = new Set<OwnerDid>();
+        for await (const owner of this.deps.store.owners()) {
+          seen.add(owner);
+          const meta = this.#sweepMeta.get(owner);
+          if (meta && !this.#ownerNeedsSweep(meta, scanStartedAt, seconds)) continue;
+          try {
+            await this.#sweepOwner(owner);
+          } catch {
+            markRetry(owner);
           }
-          if (state.previous && state.previous.grant.leaseEnd <= this.#seconds()) await this.drop(addr(owner), state.previous.grant.originalCid);
-        } catch { /* A failed owner is retried independently on the next pass. */ }
+        }
+        for (const [owner, meta] of this.#sweepMeta) {
+          if (!seen.has(owner) && meta.checkedAt < scanStartedAt) this.#sweepMeta.delete(owner);
+        }
+        this.#lastOwnersScanAt = this.#now();
+        return;
+      }
+
+      for (const [owner, meta] of [...this.#sweepMeta]) {
+        if (!this.#ownerNeedsSweep(meta, scanStartedAt, seconds)) continue;
+        try {
+          await this.#sweepOwner(owner);
+        } catch {
+          markRetry(owner);
+        }
       }
     } finally {
       this.#sweeping = false;
+    }
+  }
+
+  async #readState(owner: OwnerDid): Promise<{ state: StandingReadMetadata; version?: string }> {
+    const loaded = await this.deps.store.read(owner);
+    this.#rememberState(owner, loaded.state);
+    return loaded;
+  }
+
+  async #writeState(owner: OwnerDid, next: StandingReadMetadata, version: string | undefined): Promise<boolean> {
+    const ok = await this.deps.store.write(owner, next, version);
+    if (ok) this.#rememberState(owner, next);
+    return ok;
+  }
+
+  #rememberState(owner: OwnerDid, state: StandingReadMetadata): void {
+    this.#sweepMeta.set(owner, {
+      hasPending: Boolean(state.pending),
+      activeCid: state.active?.grant.originalCid,
+      previousCid: state.previous?.grant.originalCid,
+      previousLeaseEnd: state.previous?.grant.leaseEnd,
+      checkedAt: this.#now(),
+      needsRetry: false,
+    });
+  }
+
+  #ownerNeedsSweep(meta: SweepOwnerMeta, nowMs: number, seconds: number): boolean {
+    if (meta.needsRetry || meta.hasPending) return true;
+    if (meta.previousLeaseEnd !== undefined && meta.previousLeaseEnd <= seconds) return true;
+    if (meta.activeCid) {
+      const last = this.#swept.get(meta.activeCid);
+      return last === undefined || nowMs - last >= SWEEP_CHECK_MS;
+    }
+    if (meta.previousCid) return false;
+    return nowMs - meta.checkedAt >= SETTLED_RECHECK_MS;
+  }
+
+  async #sweepOwner(owner: OwnerDid): Promise<void> {
+    const { state } = await this.#readState(owner);
+    if (state.pending) await this.#refresh(owner, await this.deps.enabledAreas(addr(owner)));
+    if (state.active) {
+      const cid = state.active.grant.originalCid;
+      const last = this.#swept.get(cid);
+      if (last === undefined || this.#now() - last >= SWEEP_CHECK_MS) {
+        this.#swept.set(cid, this.#now());
+        await this.#activeEnd(owner, state.active);
+      }
+    }
+    if (state.previous && state.previous.grant.leaseEnd <= this.#seconds()) {
+      await this.drop(addr(owner), state.previous.grant.originalCid);
     }
   }
 
@@ -209,11 +292,11 @@ export class StandingReadsController implements StandingReadControl {
   }
 
   async #collect(owner: OwnerDid, areas: StandingArea[]): Promise<void> {
-    const { state, version } = await this.deps.store.read(owner);
+    const { state, version } = await this.#readState(owner);
     const { pending } = state;
     if (!pending || state.previous) return;
     if (!sameAreas(pending.areas, areas)) {
-      await this.deps.store.write(owner, { ...state, generation: state.generation + 1, pending: undefined }, version);
+      await this.#writeState(owner, { ...state, generation: state.generation + 1, pending: undefined }, version);
       return;
     }
     if (pending.scope.owner !== owner) throw new Error("standing_read_owner_invalid");
@@ -221,7 +304,7 @@ export class StandingReadsController implements StandingReadControl {
     const result = await this.#openKey.collect(pending.scope, holder, pending.link);
     if (result.state === "pending") return;
     if (result.state !== "ready") {
-      await this.deps.store.write(owner, { ...state, pending: undefined, outcome: result.state }, version);
+      await this.#writeState(owner, { ...state, pending: undefined, outcome: result.state }, version);
       return;
     }
     let grant: StandingReadGrant;
@@ -232,17 +315,17 @@ export class StandingReadsController implements StandingReadControl {
         config: this.deps.config, now: this.#seconds(),
       });
     } catch {
-      await this.deps.store.write(owner, { ...state, pending: undefined, outcome: "failed" }, version);
+      await this.#writeState(owner, { ...state, pending: undefined, outcome: "failed" }, version);
       return;
     }
     const active = { scope: pending.scope, link: pending.link, grant };
     const currentAreas = await this.deps.enabledAreas(addr(owner));
     if (!sameAreas(currentAreas, pending.areas)) {
-      await this.deps.store.write(owner, { ...state, generation: state.generation + 1, pending: undefined }, version);
+      await this.#writeState(owner, { ...state, generation: state.generation + 1, pending: undefined }, version);
       return;
     }
     const next = { ...state, active, previous: state.active, pending: undefined, outcome: undefined };
-    if (await this.deps.store.write(owner, next, version)) {
+    if (await this.#writeState(owner, next, version)) {
       await this.#openKey.acknowledge(holder, pending.link, result.resultRef, pending.scope.approvalId).catch(() => {});
     }
   }
@@ -270,7 +353,7 @@ export class StandingReadsController implements StandingReadControl {
       activate: async (resources, validUntil) => standingDelegatedAccess({
         config: this.deps.config, grant, holder: standing, resources, validUntil, fetch: this.deps.fetch, now: () => this.#now(),
         assertCurrent: async () => {
-          const { state } = await this.deps.store.read(owner);
+          const { state } = await this.#readState(owner);
           if (state.active?.grant.originalCid !== grant.originalCid ||
               state.active.scope.generation !== scope.generation) throw new Error("standing_reads_changed");
         },

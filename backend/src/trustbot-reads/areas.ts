@@ -27,6 +27,9 @@ export const READ_AREAS = {
     { service: "sql", path: `${APP_ID}/feed/`, actions: ["tinycloud.sql/read"] },
     { service: "sql", path: `${APP_ID}/threads`, actions: ["tinycloud.sql/read"] },
   ],
+  files: [
+    { service: "kv", path: `${APP_ID}/threads/uploads/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
+  ],
   telegram: [
     { service: "sql", space: "messages", path: "xyz.tinycloud.inbox/db/", actions: ["tinycloud.sql/read"] },
     { service: "kv", space: "messages", path: "xyz.tinycloud.inbox/media/", actions: ["tinycloud.kv/get"] },

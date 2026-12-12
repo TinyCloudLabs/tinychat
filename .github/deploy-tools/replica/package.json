@@ -1,0 +1,8 @@
+{
+  "name": "tinychat-bots-replica-tools",
+  "private": true,
+  "description": "Phala CLI used only to create a new bots server (replica) by node name.",
+  "dependencies": {
+    "phala": "1.3.1"
+  }
+}

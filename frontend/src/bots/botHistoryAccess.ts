@@ -5,14 +5,15 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import type { BotHistoryAccess } from "./BotsChat";
+import { BOT_HISTORY_KEY_MAX_MS } from "./botHistoryKey";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { botHistoryEnabled, ensureBotHistoryGrant, ensureSiblingHistoryGrant } from "./historyGrant";
 import { readBotHistory, readHistoryForBot } from "./historyRead";
 
-export function historyAccessFor(tcw: TinyCloudWeb): BotHistoryAccess {
+export function historyAccessFor(tcw: TinyCloudWeb, authorize = authorizeBotHistory): BotHistoryAccess {
   return {
     enabled: botHistoryEnabled,
-    authorize: () => authorizeBotHistory(tcw),
+    authorize: () => authorize(tcw, undefined, undefined, { expiryMs: BOT_HISTORY_KEY_MAX_MS }),
     saves: (key) => key === "main",
     requestEarlierHistory: async () => (await import("./earlierHistoryRequest")).requestEarlierHistoryAccess(tcw),
     async grant(key) {

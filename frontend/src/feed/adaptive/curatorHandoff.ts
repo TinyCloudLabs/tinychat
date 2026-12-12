@@ -11,7 +11,7 @@ import { FEED_AGENT_ROLES, type CuratorBinding, type FeedAgentRole, type FeedPol
 export const DEFAULT_TUNING_THREAD_SUBJECT = "Feed Tuning & Curation";
 
 export const DEFAULT_CURATOR_PROMPT =
-  "Hold my ongoing feed-tuning chats over Courier, respect my active time windows, and publish morning briefs, daily Gene Keys carousels, and evening wind-down cards.";
+  "Keep my feed calm across active time windows, publish concise morning briefs from my connected sources, and hold routine work updates during quiet evening hours.";
 
 export const FEED_AGENT_ROLE_META: Record<
   FeedAgentRole,
@@ -105,7 +105,7 @@ export function buildAgentOnboardingPrompt({
   if (doesCurator) {
     responsibilities.push(
       "- Source inventory & First Edition: check which personal sources are authorized in my TinyCloud space" +
-        (connectedSources.length ? ` (${connectedSources.join(", ")})` : " (Gene Keys, meetings, calendar, health, overnight feed agents)") +
+        (connectedSources.length ? ` (${connectedSources.join(", ")})` : " (meetings, calendar, notes, health, overnight feed agents)") +
         ", report honestly what is connected vs. missing, and immediately publish a First Edition across my active windows (don't wait for tomorrow).",
       "- Make sure it looks good: author cards using concise `payload.dsl` (or `payload.blocks`: carousel, timer, metrics, schedule, excerpt, digest) with `display.windows`, `display.topic`, `display.slot`, and `display.dedupeKey`, verify payloads and images, then set up your recurring daily cadence.",
     );
@@ -204,7 +204,7 @@ export function buildCourierCuratorPrompt(
       );
     }
     steps.push(
-      "Synthesize personal cards from my authorized TinyCloud sources (Gene Keys profile, overnight feed agents, meetings, health).",
+      "Synthesize personal cards from my authorized TinyCloud sources (overnight feed agents, meetings, calendar, notes, health).",
       "Author cards using concise `payload.dsl` (or structured `payload.blocks`: carousel, timer, metrics, schedule, excerpt, digest) with `display.windows`, `display.topic`, `display.slot`, and `display.dedupeKey`.",
     );
   }

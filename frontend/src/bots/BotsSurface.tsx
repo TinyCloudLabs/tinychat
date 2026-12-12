@@ -7,7 +7,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useSizeClass } from "@/lib/sizeClass";
 import { navKindFor } from "@/shell/navItems";
 import { MAIN_BOT } from "./BotAvatar";
-import { PhoneBotStrip } from "./BotNav";
+import { PhoneBotHub } from "./BotNav";
 import { botChatApi as defaultChatApi, botRosterApi as defaultRosterApi, type BotChatApi } from "./botChatApi";
 import { botsApi as defaultBotsApi, type BotsApi } from "./botsApi";
 import { botForPath, botPath, saveLastBot } from "./botPath";
@@ -58,6 +58,8 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
 
   const [chats, setChats] = useState<BotChats | null>(null);
   const [creating, setCreating] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [openPanelSignal, setOpenPanelSignal] = useState(0);
   const openCreate = useCallback(() => setCreating(true), []);
   const newBot = useMemo((): BotsNavState["newBot"] => {
     const enabled = !!roster && (roster.canCreate.private || roster.canCreate.regular);
@@ -75,13 +77,44 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
   useEffect(() => () => botsNavStore.set(null), []);
 
   const phone = navKindFor(useSizeClass()) === "tabbar";
+  const showHubButton = phone && (viewable.length > 1 || newBot.enabled);
+  const showHub = phone && hubOpen;
+
   return (
     <div className="h-full" data-chat-view="bots">
-      <BotsChat controller={controller} selected={selected} faceOf={faceOf} history={history === undefined ? sessionHistory : history} active={active} onReconnect={onReconnect}
-        chatApi={chatApi} onChats={setChats} strip={phone ? <PhoneBotStrip /> : null} account={account} tcw={tcw} mainApi={api} />
+      {showHub ? (
+        <PhoneBotHub
+          onSelect={(key) => {
+            setHubOpen(false);
+            navigate(botPath(key));
+          }}
+          onOpenApps={() => {
+            setHubOpen(false);
+            navigate(botPath("main"));
+            setOpenPanelSignal((n) => n + 1);
+          }}
+        />
+      ) : null}
+      <div className={showHub ? "hidden" : "h-full"}>
+        <BotsChat
+          controller={controller}
+          selected={selected}
+          faceOf={faceOf}
+          history={history === undefined ? sessionHistory : history}
+          active={active && !showHub}
+          onReconnect={onReconnect}
+          chatApi={chatApi}
+          onChats={setChats}
+          onOpenHub={showHubButton ? () => setHubOpen(true) : undefined}
+          openPanelSignal={openPanelSignal}
+          account={account}
+          tcw={tcw}
+          mainApi={api}
+        />
+      </div>
       {roster ? (
         <CreateBotDialog open={creating} onOpenChange={setCreating} roster={roster} onCreate={create}
-          onCreated={(bot) => navigate(botPath(bot.key))} />
+          onCreated={(bot) => { setHubOpen(false); navigate(botPath(bot.key)); }} />
       ) : null}
     </div>
   );

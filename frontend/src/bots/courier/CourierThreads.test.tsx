@@ -97,3 +97,75 @@ test("messages distinguish sent TrustBot replies from received peer messages", a
   expect(items[1]?.textContent).toContain("cli");
   expect(items[1]?.textContent).toContain("What is on Home?");
 });
+
+test("skips polling while hidden, catches up on visibility return, and pauses list polling inside a thread", async () => {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  let nextId = 10_000;
+  const pendingTimers = new Map<number, { delay: number; fn: () => void }>();
+  globalThis.setTimeout = ((fn: (...args: any[]) => void, delay = 0, ...args: any[]) => {
+    if (delay < 500) return realSet(fn, delay, ...args);
+    const id = nextId++;
+    pendingTimers.set(id, { delay, fn: () => fn(...args) });
+    return id as unknown as ReturnType<typeof globalThis.setTimeout>;
+  }) as typeof globalThis.setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof globalThis.setTimeout>) => {
+    if (typeof id === "number" && pendingTimers.delete(id)) return;
+    realClear(id);
+  }) as typeof globalThis.clearTimeout;
+
+  let listCalls = 0;
+  let readCalls = 0;
+  const api: CourierThreadsApi = {
+    list: async () => { listCalls++; return [{ id, title: thread.title, peer: "cli", updatedAt: 1_800_000_000_001 }]; },
+    read: async () => { readCalls++; return thread; },
+    remove: async () => {},
+    unpair: async () => {},
+  };
+
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  try {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => root!.render(<CourierThreads api={api} />));
+    await act(async () => { await Promise.resolve(); });
+    expect(listCalls).toBe(0);
+    expect(pendingTimers.size).toBe(0);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listCalls).toBe(1);
+    expect([...pendingTimers.values()].map(t => t.delay)).toEqual([15_000]);
+
+    // Selecting a thread pauses list polling and only keeps the thread detail poll active.
+    await act(async () => button(host, "cli (Courier)").click());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(readCalls).toBe(1);
+    expect(listCalls).toBe(1);
+    expect([...pendingTimers.values()].map(t => t.delay)).toEqual([15_000]);
+
+    const timerEntry = [...pendingTimers.entries()][0]!;
+    pendingTimers.delete(timerEntry[0]);
+    await act(async () => {
+      timerEntry[1].fn();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(readCalls).toBe(2);
+    expect(listCalls).toBe(1);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(pendingTimers.size).toBe(0);
+  } finally {
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+});
