@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCwIcon, RotateCcwIcon, ServerIcon, Undo2Icon } from "lucide-react";
 import type { LocationRecordV2 } from "@tinycloud/sdk-core";
+import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,6 +18,12 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/ui/section-card";
+import {
+  createLocalNodeDesktopClient,
+  type LocalNodeAction,
+  type LocalNodeDesktopClient,
+  type LocalNodeDesktopStatus,
+} from "@/lib/localNodeDesktop";
 import { spaceDisplayName } from "@/lib/registryConsent/preview";
 import {
   canonicalizeRegistryChangeRequest,
@@ -34,8 +41,78 @@ export interface RegistrySectionProps {
   did: string | null;
   openkey?: RegistryChangeClientLike | null;
   openkeyHost?: string;
+  tcw?: TinyCloudWeb | null;
   /** Injectable adapter for tests. */
   adapter?: RegistryEditorAdapter;
+  /** Injectable desktop local-node bridge for tests. */
+  desktopNodeClient?: LocalNodeDesktopClient | null;
+}
+
+type ActiveNodeTransport = "loopback" | "lan-https" | "remote-https" | "hosted";
+
+interface ActiveNodeView {
+  url: string;
+  transport: ActiveNodeTransport;
+  latencyMs?: number;
+}
+
+function classifyHostTransport(url: string): ActiveNodeTransport {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]") {
+      return "loopback";
+    }
+    if (parsed.protocol === "https:" && parsed.hostname.endsWith(".local.tinycloud.link")) {
+      return "lan-https";
+    }
+    if (parsed.origin === "https://node.tinycloud.xyz" || parsed.origin === "https://tee.node.tinycloud.xyz") {
+      return "hosted";
+    }
+  } catch {
+    // Fall through to remote-https.
+  }
+  return "remote-https";
+}
+
+function transportLabel(transport: ActiveNodeTransport): string {
+  switch (transport) {
+    case "loopback":
+      return "Mac / Local Node";
+    case "lan-https":
+      return "LAN HTTPS";
+    case "remote-https":
+      return "Remote HTTPS";
+    case "hosted":
+      return "TinyCloud Hosted";
+  }
+}
+
+function readActiveNode(tcw: TinyCloudWeb | null | undefined): ActiveNodeView | null {
+  if (!tcw) return null;
+  const candidate = tcw as unknown as {
+    activeNodeInfo?: { url?: unknown; transport?: unknown; latencyMs?: unknown } | null;
+    hosts?: readonly string[];
+  };
+  const info = candidate.activeNodeInfo;
+  if (info && typeof info.url === "string" && info.url.length > 0) {
+    const transport =
+      info.transport === "loopback" ||
+      info.transport === "lan-https" ||
+      info.transport === "remote-https" ||
+      info.transport === "hosted"
+        ? info.transport
+        : classifyHostTransport(info.url);
+    return {
+      url: info.url,
+      transport,
+      ...(typeof info.latencyMs === "number" && Number.isFinite(info.latencyMs) ? { latencyMs: info.latencyMs } : {}),
+    };
+  }
+  const fallbackHost = candidate.hosts?.[0];
+  if (typeof fallbackHost === "string" && fallbackHost.length > 0) {
+    return { url: fallbackHost, transport: classifyHostTransport(fallbackHost) };
+  }
+  return null;
 }
 
 type RecordState =
@@ -80,15 +157,23 @@ function buildEditDraft(record: LocationRecordV2): EditDraft {
 }
 
 export function RegistrySection(props: RegistrySectionProps) {
-  const { did, openkey, openkeyHost, adapter: injectedAdapter } = props;
+  const { did, openkey, openkeyHost, tcw, adapter: injectedAdapter, desktopNodeClient: injectedDesktopClient } = props;
   const adapter = useMemo(
     () => injectedAdapter ?? createRegistryEditorAdapter({ openkey, openkeyHost }),
     [injectedAdapter, openkey, openkeyHost],
   );
+  const desktopNodeClient = useMemo(
+    () => (injectedDesktopClient !== undefined ? injectedDesktopClient : createLocalNodeDesktopClient()),
+    [injectedDesktopClient],
+  );
+  const activeNode = useMemo(() => readActiveNode(tcw), [tcw]);
 
   const [recordState, setRecordState] = useState<RecordState>({ phase: "loading" });
   const [historyState, setHistoryState] = useState<HistoryState>({ phase: "idle" });
   const [reloadTick, setReloadTick] = useState(0);
+  const [localNodeStatus, setLocalNodeStatus] = useState<LocalNodeDesktopStatus | null>(null);
+  const [localNodeBusy, setLocalNodeBusy] = useState(false);
+  const [localNodeError, setLocalNodeError] = useState<string | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<EditDraft | null>(null);
@@ -152,6 +237,43 @@ export function RegistrySection(props: RegistrySectionProps) {
 
     return () => controller.abort();
   }, [adapter, did, reloadTick]);
+
+  useEffect(() => {
+    if (!desktopNodeClient) {
+      setLocalNodeStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void desktopNodeClient
+      .getStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setLocalNodeStatus(status);
+          setLocalNodeError(status.error);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLocalNodeStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desktopNodeClient, reloadTick]);
+
+  const controlLocalNode = async (action: LocalNodeAction) => {
+    if (!desktopNodeClient || localNodeBusy) return;
+    setLocalNodeBusy(true);
+    setLocalNodeError(null);
+    try {
+      const next = await desktopNodeClient.control(action);
+      setLocalNodeStatus(next);
+      setLocalNodeError(next.error);
+    } catch {
+      setLocalNodeError("Could not update your local node right now.");
+    } finally {
+      setLocalNodeBusy(false);
+    }
+  };
 
   const record = recordState.phase === "found" ? recordState.record : null;
   const nodeUrlByDid = useMemo(
@@ -270,6 +392,104 @@ export function RegistrySection(props: RegistrySectionProps) {
   return (
     <SectionCard id="registry" icon={ServerIcon} title={REGISTRY_EDITOR_COPY.heading}>
       <p className="text-xs text-muted-foreground">{REGISTRY_EDITOR_COPY.intro}</p>
+
+      {activeNode && (
+        <div
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs"
+          data-testid="registry-connected-node"
+        >
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <span className="font-medium">Connected node</span>
+              <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                {transportLabel(activeNode.transport)}
+              </span>
+            </div>
+            <p className="break-all font-mono text-[11px] text-muted-foreground">
+              {displayCanonicalHost(activeNode.url)}
+            </p>
+          </div>
+          {activeNode.latencyMs !== undefined && (
+            <span className="tabular-nums text-[11px] text-muted-foreground">
+              {activeNode.latencyMs} ms
+            </span>
+          )}
+        </div>
+      )}
+
+      {localNodeStatus?.installed && (
+        <div
+          className="mt-3 space-y-2 rounded-md border border-border bg-muted/20 p-3 text-xs"
+          data-testid="desktop-local-node"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden
+                className={`size-2 rounded-full ${localNodeStatus.running ? "bg-emerald-500" : "bg-muted-foreground"}`}
+              />
+              <span className="font-medium">Local node</span>
+              <span className="text-muted-foreground">
+                {localNodeStatus.running ? "Running" : "Stopped"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!localNodeStatus.running ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={localNodeBusy}
+                  onClick={() => void controlLocalNode("start")}
+                >
+                  Start Node
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={localNodeBusy}
+                    onClick={() => void controlLocalNode("stop")}
+                  >
+                    Stop Node
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={localNodeBusy}
+                    onClick={() => void controlLocalNode("restart")}
+                  >
+                    Restart
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
+          {localNodeStatus.url && (
+            <p className="break-all font-mono text-[11px] text-muted-foreground">
+              Local: {localNodeStatus.url}
+            </p>
+          )}
+          {localNodeStatus.lanUrl && (
+            <p className="break-all font-mono text-[11px] text-muted-foreground">
+              LAN HTTPS: {localNodeStatus.lanUrl}
+            </p>
+          )}
+          {localNodeStatus.remoteUrl && (
+            <p className="break-all font-mono text-[11px] text-muted-foreground">
+              Remote HTTPS: {localNodeStatus.remoteUrl}
+            </p>
+          )}
+          {localNodeError && (
+            <p role="alert" className="text-xs text-destructive">
+              {localNodeError}
+            </p>
+          )}
+        </div>
+      )}
 
       {statusNotice && (
         <p

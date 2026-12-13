@@ -277,6 +277,23 @@ describe("restorePersistedSession", () => {
     expect(store.cleared).toBe(0);
   });
 
+  test("an unreachable personal node or registry outage keeps the session and surfaces node guidance", async () => {
+    for (const [name, code, expectedMessage] of [
+      ["NodeUnreachableError", "node_unreachable", "Your TinyCloud node isn't reachable right now. Make sure it's running on your computer, then try again."],
+      ["NodeNotRespondingError", "NODE_NOT_RESPONDING", "Your TinyCloud node isn't reachable right now. Make sure it's running on your computer, then try again."],
+      ["RegistryUnavailableError", "registry_unavailable", "Couldn't check where your TinyCloud lives right now. Try again in a moment."],
+    ] as const) {
+      const store = signedIn();
+      const err = Object.assign(new Error("down"), { name, code });
+      const { d } = deps({
+        restore: async () => ({ status: "restore-failed", tcw: null, error: err }),
+      });
+      const outcome = await restorePersistedSession(store, d);
+      expect(outcome).toEqual({ kind: "unavailable", message: expectedMessage });
+      expect(store.cleared).toBe(0);
+    }
+  });
+
   test("an expired or corrupt TinyCloud session still clears and signs out", async () => {
     for (const status of ["expired", "corrupt", "stale", "missing"]) {
       const store = signedIn();

@@ -17,11 +17,24 @@ export const WEBVIEW_UPDATE_LINK = {
   label: "Update Android System WebView",
 } as const;
 
+export const NODE_GUIDE_LINK = {
+  href: "https://docs.tinycloud.xyz/hosting/sovereignty",
+  label: "Check node guide",
+} as const;
+
+export const NODE_UNREACHABLE_MESSAGE =
+  "Your TinyCloud node isn't reachable right now. Make sure it's running on your computer, then try again.";
+export const NODE_NOT_FOUND_MESSAGE =
+  "No TinyCloud storage node is set up for this account yet.";
+export const REGISTRY_UNAVAILABLE_MESSAGE =
+  "Couldn't check where your TinyCloud lives right now. Try again in a moment.";
+
 const ACCOUNT_SETUP_LINK = { href: ACCOUNT_SETUP_URL, label: ACCOUNT_SETUP_BUTTON_LABEL } as const;
 
 /** The link a user needs to act on `message`, when there is one. */
 export function errorLinkFor(message: string | null): { href: string; label: string } | null {
   if (message === ACCOUNT_SETUP_MESSAGE) return ACCOUNT_SETUP_LINK;
+  if (message === NODE_UNREACHABLE_MESSAGE || message === NODE_NOT_FOUND_MESSAGE) return NODE_GUIDE_LINK;
   return message === WEBVIEW_UPDATE_MESSAGE ? WEBVIEW_UPDATE_LINK : null;
 }
 
@@ -85,11 +98,34 @@ function messageOf(error: unknown): string {
 
 const CRYPTO_UNSUPPORTED = /createPrivateKey|Ed25519|Unrecognized name|WebCrypto subtle/i;
 
+/** Map personal-node and location-registry errors to plain, recoverable copy. */
+export function routingAuthErrorMessage(error: unknown): string | null {
+  for (const link of errorChain(error)) {
+    if (typeof link !== "object" || link === null) continue;
+    const { name, code } = link as { name?: unknown; code?: unknown };
+    if (
+      name === "NodeUnreachableError" ||
+      code === "node_unreachable" ||
+      name === "NodeNotRespondingError" ||
+      code === "NODE_NOT_RESPONDING"
+    ) {
+      return NODE_UNREACHABLE_MESSAGE;
+    }
+    if (name === "NodeNotFoundError" || code === "node_not_found") {
+      return NODE_NOT_FOUND_MESSAGE;
+    }
+    if (name === "RegistryUnavailableError" || code === "registry_unavailable") {
+      return REGISTRY_UNAVAILABLE_MESSAGE;
+    }
+  }
+  return null;
+}
+
 /** A message that is safe to show for a failed sign-in or restore. Logging the raw error is the caller's job (describeAuthFailure). */
 export function authErrorMessage(error: unknown, platform: AppPlatform = appPlatform()): string {
   if (error instanceof UserFacingError) return error.message;
   if (errorChain(error).some((link) => CRYPTO_UNSUPPORTED.test(messageOf(link)))) {
     return platform === "android" ? WEBVIEW_UPDATE_MESSAGE : BROWSER_UPDATE_MESSAGE;
   }
-  return SIGN_IN_FAILED_MESSAGE;
+  return routingAuthErrorMessage(error) ?? SIGN_IN_FAILED_MESSAGE;
 }

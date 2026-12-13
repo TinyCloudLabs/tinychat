@@ -1773,3 +1773,54 @@ describe("an app update that moves the WebView to a new origin (TC-3045)", () =>
     expect(asks).toEqual(["unlock"]);
   });
 });
+
+describe("personal node delegation matching", () => {
+  test("accepts a delegation for a registered personal node when tinycloudHosts is unset", async () => {
+    const flow = makeFlow();
+    const personalNode = "https://tc-abc123456789.tinycloud.link";
+    const dynamicConfig = {
+      backendUrl: "https://api.tinycloud.chat",
+      tinycloudHost: HOST,
+      env: { VITE_OPENKEY_NATIVE_CLIENT_ID: "exo-native" },
+    };
+    flow.openkey.signIn = async () => ({
+      tokens: { accessToken: "a", refreshToken: "r" },
+      delegation: { ...delegation, tinycloudHost: personalNode },
+      sessionKey,
+    });
+    flow.deps.resolveOwnerHosts = async () => ({
+      status: "registered",
+      subject: `did:pkh:eip155:1:${ADDRESS}`,
+      source: "offchain",
+      sequence: 1,
+      hosts: [{ nodeDid: "did:key:z6MkPersonal", urls: [personalNode], source: "offchain" }],
+    });
+
+    const result = await signInNative(dynamicConfig, undefined, flow.deps);
+    expect(result.address).toBe(ADDRESS);
+    expect(flow.activation[0]?.host).toBe(personalNode);
+  });
+
+  test("rejects an unregistered personal node host even when tinycloudHosts is unset", async () => {
+    const flow = makeFlow();
+    const dynamicConfig = {
+      backendUrl: "https://api.tinycloud.chat",
+      tinycloudHost: HOST,
+      env: { VITE_OPENKEY_NATIVE_CLIENT_ID: "exo-native" },
+    };
+    flow.openkey.signIn = async () => ({
+      tokens: { accessToken: "a", refreshToken: "r" },
+      delegation: { ...delegation, tinycloudHost: "https://rogue.example" },
+      sessionKey,
+    });
+    flow.deps.resolveOwnerHosts = async () => ({
+      status: "unregistered",
+      subject: `did:pkh:eip155:1:${ADDRESS}`,
+      source: "offchain",
+      hosts: [],
+    });
+
+    await expect(signInNative(dynamicConfig, undefined, flow.deps)).rejects.toThrow();
+    expect(flow.activation).toEqual([]);
+  });
+});
