@@ -102,7 +102,12 @@ export function DueMark({ due, now, className = "" }: { due: string; now?: numbe
   return <span title={Number.isNaN(at.getTime()) ? undefined : `Due ${at.toLocaleString()}`} className={`font-medium ${overdue ? "text-destructive" : "text-foreground"} ${className}`}>{text}</span>;
 }
 
-export function CompactCard({ agentKey, author, connectedAgent, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row", editorial = false }: {
+/** "Why it's here": one quiet line on a card in "For you", named for a screen reader only. Plain text: nothing in it is a link or markup. */
+export function WhyItsHere({ why, className = "" }: { why: string; className?: string }) {
+  return <span data-why-here="" title={why} className={`block truncate text-[12.5px] leading-[18px] text-muted-foreground ${className}`}><span className="sr-only">Why it's here: </span>{why}</span>;
+}
+
+export function CompactCard({ agentKey, author, connectedAgent, platform, priority, due, now, status, replies, text, note, why, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row", editorial = false }: {
   agentKey: string; author: string; platform?: Platform; connectedAgent?: boolean;
   /** The card's task type, at the top of the row's end, or at the top right of a tile (TypeLabel). */
   type?: CardType;
@@ -123,6 +128,8 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
   text: string;
   /** Where the card stands when that is more than its post: what was chosen, when it comes back, what a ship moved. One line under the text. */
   note?: string;
+  /** "Why it's here", under the rest of the row's text; in "For you" only, and only when it adds something. */
+  why?: string;
   /** Compact muted preview of the suggested option and option count on unanswered Needs you rows. */
   suggestion?: { label: string; count: number };
   /** A post's page, as a 44px square at the row's end; `video` adds a play badge. */
@@ -148,6 +155,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
   const hasMarks = priority === 0 || priority === 1 || !!replies?.count || (!needsYou && !!status && status !== "Information");
   const marks = hasMarks && <span className="flex items-center gap-2"><PriorityMark priority={priority} /><ReplyCount replies={replies} />{!needsYou && <StatusMark status={status} />}</span>;
   const noteLine = note && <span className="mt-1 block truncate text-[13px] leading-[18px] text-muted-foreground">{note}</span>;
+  const whyLine = why && <WhyItsHere why={why} className="mt-1" />;
   const suggestionText = needsYou && suggestion
     ? `Suggested: ${suggestion.label} · ${suggestion.count} ${suggestion.count === 1 ? "option" : "options"}`
     : undefined;
@@ -180,12 +188,13 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
       <span className={textClass}>{doneMark}{text}</span>
       {noteLine}
       {suggestionLine}
+      {whyLine}
       {(marks || due) && <span className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1 text-meta text-muted-foreground">{marks}{due && <DueMark due={due} now={now} className="whitespace-nowrap" />}</span>}
     </button>;
   }
   const hasEnd = !!thumb || !!type || !!due || hasMarks;
   // The row can omit the author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
-  const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
+  const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text, why && `Why it's here: ${why}`]
     .filter((part): part is string => typeof part === "string" && part.trim() !== "").join(". ");
   if (editorial) {
     return (
@@ -213,6 +222,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
             <span className={textClass}>{doneMark}{text}</span>
             {noteLine}
             {suggestionLine}
+            {whyLine}
           </span>
           {thumb && (
             <span className="relative size-12 shrink-0 overflow-hidden rounded-[12px] border border-border bg-muted">
@@ -235,6 +245,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
         <bdi className="min-w-0 truncate font-medium">{author}</bdi>
         {origin}
       </span>}
+      {whyLine}
       {courier && <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-muted-foreground">
         <CourierMark />
         <span className="min-w-0 truncate font-medium text-foreground/80">{courier.from ?? author}</span>

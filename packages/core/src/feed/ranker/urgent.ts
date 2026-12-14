@@ -33,7 +33,7 @@ export function compareUrgent(a: { item: RankableItem; tier: UrgentTier }, b: { 
 export function urgentReason(item: RankableItem, tier: UrgentTier): string {
   if (tier === "overdue") return "Overdue";
   if (tier === "sev1") return "Urgent · sev1 incident";
-  if (tier === "reply") return `${shortName(item.agent)} replied to you`;
+  if (tier === "reply") return `${shortName(item.agentLabel ?? item.agent)} replied to you`;
   return `Urgent · ${tier.toUpperCase()}`;
 }
 

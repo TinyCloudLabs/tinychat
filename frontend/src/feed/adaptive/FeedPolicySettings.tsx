@@ -6,9 +6,11 @@ import { SectionCard } from "@/components/ui/section-card";
 import { activeTimeWindow } from "./engine";
 import { TuneFeedSheet } from "./TuneFeedSheet";
 import { useFeedPolicy } from "./useFeedPolicy";
+import { useLearnSetting } from "../ranker/useLearnSetting";
 
 export function FeedPolicySettings({ tcw }: { tcw: TinyCloudWeb }) {
   const { stored, loading, save, clear } = useFeedPolicy(tcw, true);
+  const learnOrder = useLearnSetting(tcw, true);
   const [open, setOpen] = useState(false);
 
   const activeWindow = stored ? activeTimeWindow(stored.policy, Date.now()) : null;
@@ -50,6 +52,7 @@ export function FeedPolicySettings({ tcw }: { tcw: TinyCloudWeb }) {
         onOpenChange={setOpen}
         policy={stored?.policy ?? null}
         promptText={stored?.promptText ?? ""}
+        learnOrder={learnOrder}
         connectedSources={["feed-overnight"]}
         onApply={async (nextPolicy, nextPrompt) => {
           await save(nextPolicy, nextPrompt);

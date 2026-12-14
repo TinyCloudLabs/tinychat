@@ -40,14 +40,15 @@ const CARD_TYPE_WORDS: Record<string, string> = {
   alert: "alerts",
 };
 
+const nameOf = (item: RankableItem) => shortName(item.agentLabel ?? item.agent);
 const fit = (text: string) => (text.length <= REASON_MAX_LENGTH ? text : `${text.slice(0, REASON_MAX_LENGTH - 1).trimEnd()}…`);
 
 function learnedReason(item: RankableItem, model: RankerModelV1, x: readonly number[], affinities: Affinities): string | undefined {
   const pushes = contributions(model, x);
   const push = (name: string) => pushes[FEATURE_NAMES.indexOf(name)] ?? 0;
   const candidates: [number, string][] = [
-    [push("agent_action_rate"), `You often answer ${shortName(item.agent)}`],
-    [push("window_agent_affinity"), `You often answer ${shortName(item.agent)} at this time`],
+    [push("agent_action_rate"), `You often answer ${nameOf(item)}`],
+    [push("window_agent_affinity"), `You often answer ${nameOf(item)} at this time`],
   ];
   const words = CARD_TYPE_WORDS[item.cardType];
   if (words) candidates.push([push("card_type_action_rate"), `You often act on ${words}`]);

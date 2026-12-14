@@ -9,6 +9,8 @@ import type { HomeFeedSnapshot, HomeFeedSource } from "../feedStoreTypes";
 import { learn } from "./learn";
 import { writeCachedLearnedOrder } from "./learnedCache";
 import type { LearnedOrder } from "./refresh";
+import { firstLookKey, saveFirstLooks } from "./store";
+import { sqliteFeedDatabase } from "@/test/sqliteFeedDatabase.fixture";
 import { useLearnedOrder } from "./useLearnedOrder";
 
 const values = new Map<string, string>();
@@ -29,12 +31,12 @@ const learned = (passes: boolean): LearnedOrder => {
   return { state: { ...state, verdict: { ...state.verdict, passes } }, firstLooks: new Map() };
 };
 
-function fixture(snapshot: Partial<HomeFeedSnapshot> = {}, saved = 1) {
+function fixture(snapshot: Partial<HomeFeedSnapshot> = {}, { saved = 1, db }: { saved?: number; db?: ReturnType<typeof sqliteFeedDatabase> } = {}) {
   const queries: string[] = [];
   const listeners = new Set<() => void>();
   const ok = async (sql: string) => { queries.push(sql); return { ok: true, data: { rows: sql.includes("learn_order") ? [[saved]] : [] } }; };
   const spaceId = `space-${Math.random()}`;
-  const tcw = { did, spaceId, sql: { db: () => ({ query: ok, execute: ok, batch: async () => ok("batch") }) } } as unknown as TinyCloudWeb;
+  const tcw = { did, spaceId, sql: { db: () => db ?? ({ query: ok, execute: ok, batch: async () => ok("batch") }) } } as unknown as TinyCloudWeb;
   const source = {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
     currentSnapshot: () => ({ entries: [], ...snapshot }) as unknown as HomeFeedSnapshot,
@@ -103,7 +105,7 @@ describe("useLearnedOrder", () => {
 
   test("stops before it reads a card when the owner turned it off on another device", async () => {
     open();
-    const at = fixture({}, 0);
+    const at = fixture({}, { saved: 0 });
     await render(at, true);
     expect(at.queries).toEqual(["SELECT learn_order FROM feed_ml_settings WHERE id = 1"]);
   });
@@ -113,5 +115,23 @@ describe("useLearnedOrder", () => {
     const at = fixture({ historyPending: true });
     await render(at, true);
     expect(at.queries).toEqual([]);
+  });
+
+  test("adds the line a first look wrote, from the owner's space, and keeps the scores it opened with", async () => {
+    open();
+    const db = sqliteFeedDatabase();
+    const look = (score: number, why: string) => ({ score, topic: "decision" as const, why, scoredAtMs: 1 });
+    await saveFirstLooks(db, [
+      { cardKey: "a", contentHash: "1", look: look(90, "Your seat is still open") },
+      { cardKey: "b", contentHash: "1", look: look(80, "Seen only after the Feed opened") },
+    ]);
+    const at = fixture({ historyPending: true }, { db });
+    const key = firstLookKey("a", "1");
+    // The device copy has its own score for the card, so a score read from the space would show.
+    writeCachedLearnedOrder(at.tcw, { ...learned(true), firstLooks: new Map([[key, look(40, "Left out of the device copy")]]) });
+    const seen = await render(at, true);
+    expect(seen[0]?.firstLooks.get(key)).toEqual({ score: 40, topic: "decision", scoredAtMs: 1 });
+    expect([...seen.at(-1)!.firstLooks]).toEqual([[key, { score: 40, topic: "decision", why: "Your seat is still open", scoredAtMs: 1 }]]);
+    expect(seen.at(-1)!.state).toBe(seen[0]!.state);
   });
 });

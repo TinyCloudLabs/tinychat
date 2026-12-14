@@ -31,7 +31,13 @@ import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feed
 import type { FeedRuleRecord } from "./feedRules";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
-import { MemoCompactCard, type Replies } from "./CompactCard";
+import { dueLabel, MemoCompactCard, WhyItsHere, type Replies } from "./CompactCard";
+import { cardContentHash, rankerCardKey, visitCard } from "./ranker/history";
+import { orderByLearned, placedByRules } from "./ranker/order";
+import type { LearnedOrder } from "./ranker/refresh";
+import { firstLookKey } from "./ranker/store";
+import type { LearnSetting } from "./ranker/useLearnSetting";
+import { rankableItem } from "@tinyboilerplate/core/feed/ranker";
 import { cardLead } from "./cardLead";
 import { shownTitle } from "./cardTitle";
 import { answerTakenUp, cardStatus } from "./cardStatus";
@@ -299,8 +305,8 @@ const reasonSent = (entry: HomeFeedEntry) => entry.responses?.find((response) =>
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, foot }: {
-  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean;
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, why, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, foot }: {
+  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; /** "Why it's here", shown above this. */ why?: string; rankReason?: string; adaptiveQuiet?: boolean;
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
    * unmounts) keeps what was typed, and a new source (another owner) starts empty.
@@ -465,7 +471,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     timing.deadline && `Due ${shortTime(timing.deadline, now)}`,
     // Expired: the banner above says when. Answered or closed past its expiry: no "until" a time already gone.
     !expired && timing.expiresAt && !((saved || closed) && Date.parse(timing.expiresAt) <= now) && `Matters until ${shortTime(timing.expiresAt, now)}`,
-    !adaptiveQuiet && timing.priority !== undefined && `Priority P${timing.priority}`,
+    !adaptiveQuiet && timing.priority !== undefined && !why?.endsWith(` · P${timing.priority}`) && `Priority P${timing.priority}`,
   ].filter(Boolean).join(" · ");
   const quietFootBtn = adaptiveQuiet
     ? "inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)] disabled:opacity-50"
@@ -567,6 +573,10 @@ export interface AdaptiveFeedConfig {
   onDiscussWithMain?: (prompt: string) => void;
   onOpenConnectors?: () => void;
   onOpenCapture?: () => void;
+  /** The order learned from this owner (ranker/useLearnedOrder.ts). Absent: the rules decide alone. */
+  learned?: LearnedOrder | null;
+  /** "Learn my order" in Tune feed (ranker/useLearnSetting.ts). Absent: the switch is not offered. */
+  learnOrder?: LearnSetting | null;
 }
 
 /**
@@ -1319,7 +1329,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     }
     setClock(Date.now());
   }, [activePolicy, activePrompt, adaptive?.onSavePolicy]);
-  const adaptiveEvaluation = useMemo(() => {
+  const rulesEvaluation = useMemo(() => {
     if (!adaptiveOn || !effectiveAdaptivePolicy || (sortBy !== "adaptive" && !feedPreview) || snoozedOnly || expiredOnly) return null;
     const inputs = rawMatching.map((entry) => {
       const k = keyOf(entry);
@@ -1362,10 +1372,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       laterToday: result.laterToday.filter((r) => !revealedLater.has(r.key)),
     };
   }, [adaptiveOn, effectiveAdaptivePolicy, effectiveWindowOverride, bypassQuiet, feedPreview, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater, isCardSeen, seenThisSession, timingOf, contextFor]);
+  // The learned order applies to "For you" only: not to Decide, and not while the owner previews other rules.
+  const learned = sortBy === "adaptive" && !feedPreview && !decide ? adaptive?.learned : undefined;
+  const adaptiveEvaluation = useMemo(() => {
+    if (!rulesEvaluation) return null;
+    if (!learned?.state) return { ...rulesEvaluation, active: placedByRules(rulesEvaluation.active) };
+    const active = orderByLearned(rulesEvaluation.active, ({ key, item, score, curated }) => {
+      const card = visitCard(item.state.card);
+      const context = contextFor(item);
+      const severity = (context?.record as { severity?: "sev1" | "sev2" | "sev3" } | undefined)?.severity;
+      const firstLook = learned.firstLooks.get(firstLookKey(rankerCardKey(item.source.sourceId, item.state.card.cardId), cardContentHash(card)));
+      return rankableItem(card, {
+        key,
+        sourceId: item.source.sourceId,
+        agentLabel: cardAuthor(item, context?.record).name,
+        needsResponse: attention(item),
+        ...timingOf(item),
+        ...(severity ? { severity } : {}),
+        unreadReply: (repliesOf(item)?.unread ?? 0) > 0,
+        matchesWindowRule: curated === true,
+        ruleScore: score,
+        ...(firstLook ? { firstLook } : {}),
+      });
+    }, learned.state, { nowMs: clock, windowId: rulesEvaluation.activeWindow.id });
+    return { ...rulesEvaluation, active };
+  }, [rulesEvaluation, learned, clock, contextFor, timingOf]);
   const adaptiveRankByKey = useMemo(() => {
-    const map = new Map<string, { index: number; reason: string; keptByAlgo: boolean; curated: boolean; urgent: boolean }>();
+    const map = new Map<string, { index: number; reason: string; why?: string; keptByAlgo: boolean; curated: boolean; urgent: boolean }>();
     if (!adaptiveEvaluation) return map;
-    adaptiveEvaluation.active.forEach((ranked, index) => map.set(ranked.key, { index, reason: ranked.reason, keptByAlgo: !!ranked.keptByAlgo, curated: !!ranked.curated, urgent: ranked.urgent }));
+    adaptiveEvaluation.active.forEach((ranked, index) => map.set(ranked.key, { index, reason: ranked.reason, why: ranked.why, keptByAlgo: !!ranked.keptByAlgo, curated: !!ranked.curated, urgent: ranked.urgent }));
     return map;
   }, [adaptiveEvaluation]);
   // The adaptive feed holds some cards in Later today (a Quiet window, a window rule): they wait there, not in Needs
@@ -1928,6 +1963,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const seenAt = entry.view.seenAt ?? reads.at(keyOf(entry));
     return { count: theirs.length, unread: theirs.filter((line) => !seenAt || line.at > seenAt).length, from: entry.source.label };
   }
+  /** "Why it's here", in "For you" only: the reason for the order in use, when there is something to add to the card. */
+  function whyOf(entry: HomeFeedEntry): string | undefined {
+    return sortBy === "adaptive" && !feedPreview && !decide ? adaptiveRankByKey.get(keyOf(entry))?.why : undefined;
+  }
   /** How many options a folded card that still needs an answer offers: its record's, else its plain choices. 0: none to show. */
   function optionCountOf(entry: HomeFeedEntry): number {
     if (!attention(entry) || closureOf(entry)) return 0;
@@ -1994,12 +2033,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const text = postOf(entry) ?? entry.state.card.title;
     const line = describe(entry);
     const suggestion = suggestedPreviewOf(entry);
+    const reason = whyOf(entry);
+    // The row's end already says "Overdue".
+    const why = due && dueLabel(due, clock).text === reason ? undefined : reason;
     return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} editorial={adaptiveOn} connectedAgent={entry.connectedAgent} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
       text={text} now={clock} onOpen={rowOpener(entry)} controls={openCardId(lineageKey(entry))}
       {...(line !== text ? { note: line } : {})}
       {...(suggestion ? { suggestion } : {})}
       {...(priority !== undefined ? { priority } : {})} {...(replies ? { replies } : {})} {...(status ? { status } : {})} {...(due ? { due } : {})}
-      {...(type ? { type } : {})} {...(courier ? { courier: { ...courier, via: author } } : {})} />;
+      {...(type ? { type } : {})} {...(courier ? { courier: { ...courier, via: author } } : {})} {...(why ? { why } : {})} />;
   }
   /** A post: its row in the list, opening its page. */
   function postCard(entry: HomeFeedEntry) {
@@ -2007,8 +2049,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const author = cardAuthor(entry, context?.record).name;
     const page = labPageOf(entry)!;
     const status = postStatus(entry, page, statusOf(entry, author) ?? "", answeredIn(entry));
+    const why = whyOf(entry);
     return <PostPreview entry={entry} page={page} author={author} agentKey={agentKey(entry, context?.record)} onOpen={() => { engage(entry); setPageKey(lineageKey(entry)); }}
-      {...(agentProfile(entry.state.card.payload)?.platform ? { platform: agentProfile(entry.state.card.payload)!.platform } : {})} {...(status ? { status } : {})} />;
+      {...(agentProfile(entry.state.card.payload)?.platform ? { platform: agentProfile(entry.state.card.payload)!.platform } : {})} {...(status ? { status } : {})} {...(why ? { why } : {})} />;
   }
   /** A card's adaptive blocks (timer, metrics, schedule…), live: one-tap "Log session" sends the owner's own message (never auto-logged). */
   function adaptiveBlocksOf(entry: HomeFeedEntry, key: string) {
@@ -2078,6 +2121,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const collapse = lifted ? <DesktopCardClose onClick={() => closeLifted(entry)} /> : viewMode === "expanded" ? undefined : <button type="button" data-card-fold aria-expanded aria-label="Show less" onClick={() => fold(entry)} className="-my-1 flex size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:my-0 fine:size-9"><ChevronRightIcon aria-hidden className="size-4 -rotate-90" /></button>;
     const wake = !isExpired && snoozedNow(entry, clock) ? <button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button> : undefined;
     const status = statusOf(entry, author.name);
+    const why = whyOf(entry);
     const options = retained || isExpired || resolved || lifted || viewMode === "expanded" ? 0 : optionCountOf(entry);
     const adaptiveBlocksList = adaptiveOn ? parseAdaptiveBlocks(entry.state.card.payload) : [];
     const cardSurface: CardSurface = !adaptiveBlocksList.length
@@ -2108,6 +2152,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {...(post && !draft ? { post } : {})}
       {...(options > 0 && !draft ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
       {...(status ? { status } : {})} seenControl={seenControl} collapse={collapse} inline stickyHeader={lifted} surface={cardSurface}>
+      {why && <WhyItsHere why={why} className="mt-3" />}
       {retained && <div role={refusedLabel ? "alert" : "status"} className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{refusedLabel
         ? <SeenAfterUndo onSeen={seenUnsent}><NotSent label={refusedLabel} changed={refused.has(key) || unsent?.outcome !== "closed"} {...wordsOf(refusedLabel)} /></SeenAfterUndo>
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
@@ -2182,7 +2227,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
               below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
-            } } : {})} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
+            } } : {})} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(why ? { why } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
@@ -3461,6 +3506,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         promptText={activePrompt}
         nowMs={clock}
         activePreview={feedPreview}
+        learnOrder={adaptive?.learnOrder}
         connectedSources={adaptive?.connectedSources ?? (agents.length > 0 ? ["feed-overnight"] : [])}
         onCheckOperatorReady={adaptive?.onCheckOperatorReady}
         complete={adaptive?.complete}

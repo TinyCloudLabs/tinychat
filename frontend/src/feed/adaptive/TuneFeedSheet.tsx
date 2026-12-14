@@ -16,6 +16,8 @@ import { DEFAULT_CURATOR_PROMPT, DEFAULT_TUNING_THREAD_SUBJECT } from "./curator
 import { activeTimeWindow, deviceTimeZone } from "./engine";
 import { createDefaultFeedPolicy, parseCuratorBinding, parseFeedPolicy } from "./parse";
 import type { CuratorBinding, FeedOperatorStatus, FeedPolicyV1, TimeWindowId } from "./types";
+import type { LearnSetting } from "../ranker/useLearnSetting";
+import { LearnOrderSwitch } from "./LearnOrderSwitch";
 import "../blocks/tokens.css";
 
 export interface FeedPreviewRequest {
@@ -45,6 +47,8 @@ export interface TuneFeedSheetProps {
   /** Optional Courier APIs for pairing & listing existing agents (defaults to live TinyCloud One APIs). */
   courierPeersApi?: CourierPeersApi;
   courierThreadsApi?: CourierThreadsApi;
+  /** "Learn my order". Absent: nothing to choose on this device. */
+  learnOrder?: LearnSetting | null;
   /** Opens TinyCloud One's built-in Private Agent chat prefilled with a feed-tuning prompt. */
   onDiscussWithMain?: (prompt: string) => void;
   /** Drops the user onto the live scrollable Feed in preview mode for the chosen view & policy. */
@@ -99,6 +103,7 @@ export function TuneFeedSheet({
   complete,
   courierPeersApi,
   courierThreadsApi,
+  learnOrder,
   onDiscussWithMain,
   onPreviewFeed,
   onApply,
@@ -516,6 +521,9 @@ export function TuneFeedSheet({
               )}
             </div>
           </div>
+
+          {/* "For you" needs the owner's saved rules, and the learned order starts from them. */}
+          {policy && learnOrder && <LearnOrderSwitch setting={learnOrder} />}
         </div>
 
         <div>

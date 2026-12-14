@@ -25,6 +25,7 @@ export interface RankerCardFacts {
   key: string;
   sourceId: string;
   needsResponse: boolean;
+  agentLabel?: string;
   priority?: number;
   severity?: RankableItem["severity"];
   deadline?: string;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { inBackground } from "@/lib/localFirst/requestLanes";
@@ -9,7 +9,7 @@ import { historyOf } from "./history";
 import { readCachedLearnedOrder, writeCachedLearnedOrder } from "./learnedCache";
 import { learnInWorker } from "./learnRunner";
 import { refreshLearnedOrder, type LearnedOrder } from "./refresh";
-import { readLearnSetting } from "./store";
+import { readFirstLooks, readLearnSetting } from "./store";
 
 /** At most one round per account in this time, however often the Feed changes. */
 export const REFRESH_EVERY_MS = 15 * 60_000;
@@ -25,12 +25,24 @@ export interface UseLearnedOrderInput {
   on: boolean;
 }
 
+/** The same looks, scores and topics, with the line of text the owner's space holds for each. */
+export function withFirstLookText(order: LearnedOrder, stored: LearnedOrder["firstLooks"]): LearnedOrder {
+  return {
+    ...order,
+    firstLooks: new Map([...order.firstLooks].map(([key, look]) => {
+      const why = stored.get(key)?.why;
+      return [key, why ? { ...look, why } : look];
+    })),
+  };
+}
+
 /**
  * The learned order for this visit, or null while the rules decide alone: the owner has not turned it on, or a replay
  * of their own visits has not shown it to be better than the rules.
  *
  * It is read once when the Feed opens and stays: what the background round finds is used the next time the Feed opens,
- * so cards never move under the owner's hand.
+ * so cards never move under the owner's hand. Only the lines of text a first look wrote arrive a moment later, because the
+ * device copy leaves them out: they change what a card says, never its place.
  */
 export function useLearnedOrder({ tcw, source, policy, backendUrl, sessionStore, on }: UseLearnedOrderInput): LearnedOrder | null {
   const did = tcw?.did;
@@ -84,5 +96,21 @@ export function useLearnedOrder({ tcw, source, policy, backendUrl, sessionStore,
     };
   }, [on, tcw, did, spaceId, source, policy, backendUrl, sessionStore]);
 
-  return learned?.state?.verdict.passes ? learned : null;
+  const order = learned?.state?.verdict.passes ? learned : null;
+  const [texts, setTexts] = useState<{ of: LearnedOrder; withText: LearnedOrder } | null>(null);
+  useEffect(() => {
+    if (!order?.firstLooks.size || !tcw) return;
+    let live = true;
+    void inBackground(async () => {
+      if (!live || tcw.did !== did || tcw.spaceId !== spaceId) return;
+      const stored = await readFirstLooks(feedPolicyDatabase(tcw));
+      if (live) setTexts({ of: order, withText: withFirstLookText(order, stored) });
+    }).catch((error: unknown) => {
+      // The cards keep their plain reasons.
+      if (live) console.warn("Reading the Feed's first looks stopped", error instanceof Error ? error.message : "error");
+    });
+    return () => { live = false; };
+  }, [order, tcw, did, spaceId]);
+
+  return order && texts?.of === order ? texts.withText : order;
 }
