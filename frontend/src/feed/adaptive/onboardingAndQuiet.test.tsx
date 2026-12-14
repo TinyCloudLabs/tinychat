@@ -694,3 +694,46 @@ describe("guided agent onboarding flow", () => {
     }
   });
 });
+
+describe("TuneFeedSheet quiet-hours and timezone controls", () => {
+  test("toggling Quiet night off and clearing a mismatched timezone saves cleanly", async () => {
+    const initial = compileFeedPromptLocal(STARTER_FEED_PROMPTS[0]!.prompt);
+    initial.timezone = "Asia/Tokyo";
+    const applied: Array<{ policy: FeedPolicyV1; promptText: string }> = [];
+
+    const host = await mount(
+      <TuneFeedSheet
+        open
+        onOpenChange={() => {}}
+        policy={initial}
+        promptText={STARTER_FEED_PROMPTS[0]!.prompt}
+        nowMs={Date.parse("2026-12-07T15:00:00Z")}
+        onApply={async (policy, promptText) => {
+          applied.push({ policy, promptText });
+        }}
+      />,
+    );
+
+    const nightToggle = host.querySelector<HTMLButtonElement>('[data-quiet-toggle="night"]')!;
+    expect(nightToggle.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => { nightToggle.click(); });
+    expect(nightToggle.getAttribute("aria-pressed")).toBe("false");
+
+    const localBtn = host.querySelector<HTMLButtonElement>("[data-tune-use-local-time]");
+    if (localBtn) {
+      await act(async () => { localBtn.click(); });
+    }
+
+    const applyBtn = Array.from(host.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Apply feed"),
+    )!;
+    expect(applyBtn.disabled).toBe(false);
+    await act(async () => { applyBtn.click(); });
+
+    expect(applied).toHaveLength(1);
+    expect(applied[0]!.policy.windows.find((w) => w.id === "night")?.mode).toBeUndefined();
+    if (localBtn) {
+      expect(applied[0]!.policy.timezone).toBeUndefined();
+    }
+  });
+});

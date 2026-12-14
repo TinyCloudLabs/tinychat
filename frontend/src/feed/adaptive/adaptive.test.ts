@@ -11,10 +11,12 @@ import {
   evaluateAdaptiveFeed,
   matchCourierTuningThreads,
   MAX_ADAPTIVE_BLOCKS,
+  nextWindowBoundaryMs,
   parseAdaptiveBlocks,
   parseCardDisplay,
   parseCuratorBinding,
   parseFeedPolicy,
+  quietWindowInstanceKey,
   resolveCuratorRoles,
   type AdaptiveCardInput,
   type FeedPolicyV1,
@@ -421,5 +423,57 @@ describe("Curator binding & Courier tuning handoff", () => {
     expect(curatorOnlyPrompt).toContain("Context Curator (Daily Context Curation only)");
     expect(curatorOnlyPrompt).toContain("@strategist manages the feed algorithm");
     expect(curatorOnlyPrompt).toContain("meetings, health");
+  });
+});
+
+describe("quiet-window bypass, window boundaries, and session pause keys", () => {
+  test("bypassQuiet reveals window-held cards while keeping muted and future notBefore cards out", () => {
+    const policy = sampleDailyPolicy();
+    policy.windows = policy.windows.map((w) =>
+      w.id === "night" ? { ...w, mode: "quiet" } : w,
+    );
+    policy.mutedTopics = ["finance"];
+
+    const nightMs = Date.parse("2026-12-07T01:00:00Z");
+    const cards: AdaptiveCardInput<string>[] = [
+      { key: "work-p1", sourceId: "roci", kind: "decision", createdAt: "2026-12-06T22:00:00Z", urgency: 3, priority: 1, needsResponse: true, item: "work-p1" },
+      { key: "morning-brief", sourceId: "bot", kind: "update", createdAt: "2026-12-06T22:00:00Z", urgency: 2, needsResponse: false, display: { topic: "meetings" }, item: "morning-brief" },
+      { key: "muted-card", sourceId: "bot", kind: "update", createdAt: "2026-12-06T22:00:00Z", urgency: 2, needsResponse: false, display: { topic: "finance" }, item: "muted-card" },
+      { key: "future-card", sourceId: "bot", kind: "update", createdAt: "2026-12-06T22:00:00Z", urgency: 2, needsResponse: false, display: { notBefore: "2026-12-07T08:00:00Z" }, item: "future-card" },
+    ];
+
+    const quietRes = evaluateAdaptiveFeed(cards, policy, nightMs);
+    expect(quietRes.active).toHaveLength(0);
+    expect(quietRes.laterToday.map((r) => r.key).sort()).toEqual(["morning-brief", "muted-card", "work-p1"]);
+    expect(quietRes.scheduled.map((r) => r.key)).toEqual(["future-card"]);
+
+    const fullRes = evaluateAdaptiveFeed(cards, policy, nightMs, { bypassQuiet: true });
+    expect(fullRes.active.map((r) => r.key)).toEqual(["work-p1", "morning-brief"]);
+    expect(fullRes.laterToday.map((r) => r.key)).toEqual(["muted-card"]);
+    expect(fullRes.scheduled.map((r) => r.key)).toEqual(["future-card"]);
+  });
+
+  test("nextWindowBoundaryMs resolves the next window transition including midnight wrap", () => {
+    const policy = sampleDailyPolicy();
+    expect(nextWindowBoundaryMs(policy, Date.parse("2026-12-07T05:29:15Z"))).toBe(Date.parse("2026-12-07T05:30:00.500Z"));
+    expect(nextWindowBoundaryMs(policy, Date.parse("2026-12-06T23:29:00Z"))).toBe(Date.parse("2026-12-06T23:30:00.500Z"));
+    expect(nextWindowBoundaryMs(policy, Date.parse("2026-12-06T23:45:00Z"))).toBe(Date.parse("2026-12-07T05:30:00.500Z"));
+  });
+
+  test("quietWindowInstanceKey stays identical across midnight and clears in Morning", () => {
+    const policy = sampleDailyPolicy();
+    policy.windows = policy.windows.map((w) =>
+      w.id === "evening" || w.id === "night" ? { ...w, mode: "quiet" } : w,
+    );
+
+    const beforeMidnight = quietWindowInstanceKey(policy, Date.parse("2026-12-06T23:45:00Z"), "acc-1");
+    const afterMidnight = quietWindowInstanceKey(policy, Date.parse("2026-12-07T02:15:00Z"), "acc-1");
+    const morning = quietWindowInstanceKey(policy, Date.parse("2026-12-07T05:30:00Z"), "acc-1");
+    const nextNight = quietWindowInstanceKey(policy, Date.parse("2026-12-07T23:45:00Z"), "acc-1");
+
+    expect(beforeMidnight).toBe("acc-1:night:2026-12-06:23:30-05:30");
+    expect(afterMidnight).toBe(beforeMidnight);
+    expect(morning).toBeNull();
+    expect(nextNight).toBe("acc-1:night:2026-12-07:23:30-05:30");
   });
 });
