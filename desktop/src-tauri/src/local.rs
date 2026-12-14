@@ -466,7 +466,7 @@ async fn run_tstt_in_process(
 
     let res = tokio::task::spawn_blocking(move || {
         tstt_models::verify_model_integrity(&model_dir, spec)
-            .map_err(|e| format!("model_unavailable: {e}. Download the model again."))?;
+            .map_err(|e| format!("model_unavailable: {e}"))?;
         let canonical_dir =
             std::fs::canonicalize(&model_dir).map_err(|e| format!("model_unavailable: {e}"))?;
         let model_file_name = spec

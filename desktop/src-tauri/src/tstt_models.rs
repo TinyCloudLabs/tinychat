@@ -28,6 +28,7 @@ const MAX_REDIRECTS: usize = 5;
 const DOWNLOAD_ATTEMPTS: usize = 3;
 const COPY_BUFFER: usize = 1 << 20;
 const STORAGE_HEADROOM_RESERVE_BYTES: u64 = 500 * 1024 * 1024;
+const CORRUPT_DOWNLOAD_ERROR: &str = "The download was incomplete or corrupted. Try again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelFile {
@@ -321,17 +322,44 @@ fn file_label(path: &Path) -> String {
 /// and exact SHA-256 digest of the pinned artifact.
 pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String> {
     if !real_dir(dir) {
-        return Err(format!("{} is not downloaded", spec.label));
+        return Err(format!("{} is not downloaded. Download the model again.", spec.label));
     }
     for file in spec.files {
         let path = dir.join(file.name);
         match regular_file_len(&path) {
             Some(len) if len == file.bytes => {}
-            Some(_) => return Err(format!("{} has the wrong size", file.name)),
-            None => return Err(format!("{} is missing", file.name)),
+            Some(len) => {
+                tracing::warn!(
+                    target: "exo_dev::whisper",
+                    model = spec.id,
+                    file = file.name,
+                    expected_bytes = file.bytes,
+                    actual_bytes = len,
+                    "tstt model file has the wrong size"
+                );
+                return Err(CORRUPT_DOWNLOAD_ERROR.into());
+            }
+            None => {
+                tracing::warn!(
+                    target: "exo_dev::whisper",
+                    model = spec.id,
+                    file = file.name,
+                    "tstt model file is missing or not a regular file"
+                );
+                return Err(CORRUPT_DOWNLOAD_ERROR.into());
+            }
         }
-        if sha256_file(&path)? != file.sha256 {
-            return Err(format!("{} does not match its SHA-256", file.name));
+        let actual = sha256_file(&path)?;
+        if actual != file.sha256 {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                file = file.name,
+                expected_sha256 = file.sha256,
+                actual_sha256 = %actual,
+                "tstt model file does not match its pinned SHA-256"
+            );
+            return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
     }
     Ok(())
@@ -504,7 +532,15 @@ async fn fetch_file(
     allowed_url(response.url(), 0).map_err(|e| e.to_string())?;
     if let Some(length) = response.content_length() {
         if length != file.bytes {
-            return Err(format!("{} is not the pinned size", file.name));
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                file = file.name,
+                expected_bytes = file.bytes,
+                content_length = length,
+                "tstt download content-length does not match pinned size"
+            );
+            return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
     }
     let _ = remove_entry(path);
@@ -521,7 +557,15 @@ async fn fetch_file(
     {
         let next = written + chunk.len() as u64;
         if next > file.bytes {
-            return Err(format!("{} is larger than the pinned size", file.name));
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                file = file.name,
+                expected_bytes = file.bytes,
+                received_bytes = next,
+                "tstt download exceeded pinned size"
+            );
+            return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
         hasher.update(&chunk);
         out.write_all(&chunk)
@@ -535,13 +579,36 @@ async fn fetch_file(
     out.sync_all()
         .map_err(|e| format!("Writing {}: {e}", file.name))?;
     if written != file.bytes {
-        return Err(format!("{} is smaller than the pinned size", file.name));
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            file = file.name,
+            expected_bytes = file.bytes,
+            written_bytes = written,
+            "tstt download was smaller than pinned size"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
-    if hex::encode(hasher.finalize()) != file.sha256 {
-        return Err(format!("{} does not match its SHA-256", file.name));
+    let actual_sha256 = hex::encode(hasher.finalize());
+    if actual_sha256 != file.sha256 {
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            file = file.name,
+            expected_sha256 = file.sha256,
+            actual_sha256 = %actual_sha256,
+            "tstt download SHA-256 mismatch"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
     if regular_file_len(path) != Some(file.bytes) {
-        return Err(format!("{} is not a regular file", file.name));
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            file = file.name,
+            "tstt downloaded file is not a regular file"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
     Ok(())
 }
@@ -608,7 +675,12 @@ async fn download_into(
 /// Checks the staging folder holds only the expected files and renames it to `<root>/<id>`.
 fn install(root: &Path, spec: &ModelSpec, staging: &Path) -> Result<PathBuf, String> {
     if !is_present(staging, spec) {
-        return Err(format!("{} did not download completely", spec.label));
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            "tstt staging folder incomplete before install"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
     let names: Vec<String> = std::fs::read_dir(staging)
         .map_err(|e| format!("Reading the download folder: {e}"))?
@@ -829,14 +901,14 @@ mod tests {
         assert!(is_present(&dir, &SMALL));
         assert_eq!(
             verify_model_integrity(&dir, &SMALL),
-            Err("model.q8.tstt does not match its SHA-256".into())
+            Err(CORRUPT_DOWNLOAD_ERROR.into())
         );
 
         std::fs::write(dir.join("model.q8.tstt"), "hi").unwrap();
         assert!(!is_present(&dir, &SMALL));
         assert_eq!(
             verify_model_integrity(&dir, &SMALL),
-            Err("model.q8.tstt has the wrong size".into())
+            Err(CORRUPT_DOWNLOAD_ERROR.into())
         );
 
         write_small(&dir);
@@ -849,7 +921,7 @@ mod tests {
             assert!(!is_present(&dir, &SMALL));
             assert_eq!(
                 verify_model_integrity(&dir, &SMALL),
-                Err("model.q8.tstt is missing".into())
+                Err(CORRUPT_DOWNLOAD_ERROR.into())
             );
             let linked = root.join("linked");
             std::os::unix::fs::symlink(&dir, &linked).unwrap();

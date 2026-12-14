@@ -143,7 +143,7 @@ const model = (dialog: Locator, label: string) =>
   });
 
 const modelGroup = (dialog: Locator) =>
-  dialog.getByRole("radiogroup", { name: "Local model on this Mac" });
+  dialog.getByRole("radiogroup", { name: "Local model on this computer" });
 
 describe.serial(`capture settings (${engine.name()})`, () => {
   test("opens from the gear with a labelled dialog, focus on the selected model; Escape closes and returns focus", async () => {
@@ -414,7 +414,7 @@ describe.serial(`capture settings (${engine.name()})`, () => {
       "capture-settings-interactive-none",
     );
     await gear.click();
-    await dialog.getByText("No model on this Mac yet. Get one below.").waitFor();
+    await dialog.getByText("No model on this computer yet. Get one below.").waitFor();
     expect(await modelGroup(dialog).count()).toBe(0);
     expect(await dialog.getByRole("radio", { name: /^Cohere / }).count()).toBe(0);
     const rest = dialog.getByRole("group", { name: "Available to download" });
@@ -438,7 +438,7 @@ describe.serial(`capture settings (${engine.name()})`, () => {
     const radio = model(dialog, "Cohere Transcribe 2.0");
     await focused(radio);
     expect(await modelGroup(dialog).getByRole("radio").count()).toBe(1);
-    expect(await dialog.getByText("No model on this Mac yet.").count()).toBe(0);
+    expect(await dialog.getByText("No model on this computer yet.").count()).toBe(0);
     // Not selected for you, yet it holds the tab stop as the first radio of an unchecked group.
     await attr(radio, "aria-checked", "false");
     await attr(radio, "tabindex", "0");

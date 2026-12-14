@@ -53,7 +53,7 @@ describe("SettingsPanel, app", () => {
     expect(out).toContain("2.1 GB");
     expect(out).toContain("117 MB");
     expect((out.match(/class="cs-get"/g) ?? []).length).toBe(3);
-    expect(out).toMatch(/role="radio" aria-checked="true"[^>]*><span[^>]*><\/span><span class="cs-name">Cohere Transcribe 2\.0/);
+    expect(out).toMatch(/role="radio" aria-checked="true"[^>]*><span[^>]*><\/span><span class="cs-model-text"><span class="cs-name">Cohere Transcribe 2\.0/);
     expect(out).toContain('role="radiogroup"');
   });
 
@@ -110,7 +110,7 @@ describe("SettingsPanel, app", () => {
         data: { models: models([], null), selected: null, systemAudio: false, uploadAudio: false },
       },
     });
-    expect(out).toContain("No model on this Mac yet. Get one below.");
+    expect(out).toContain("No model on this computer yet. Get one below.");
     const modelSection = out.slice(0, out.indexOf('<section aria-labelledby="cs-mic-h"'));
     expect(modelSection).not.toContain('role="radio"');
     expect(modelSection).not.toContain('role="radiogroup"');

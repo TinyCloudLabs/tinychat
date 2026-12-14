@@ -42,7 +42,8 @@ describe("CaptureSettings, Parakeet", () => {
     expect(row()?.closest('[role="group"]')?.getAttribute("aria-label")).toBe("Available to download");
     expect(row()?.querySelector(".cs-name")?.textContent).toBe("Parakeet TDT 110M (English)");
     expect(row()?.querySelector("small")?.textContent).toBe("117 MB");
-    expect(row()?.textContent).toBe("Parakeet TDT 110M (English)117 MBGet");
+    expect(row()?.querySelector(".cs-sub")?.textContent).toBe("Fastest · English only");
+    expect(row()?.textContent).toBe("Parakeet TDT 110M (English)Fastest · English only117 MBGet");
   });
 
   test("Get downloads it with progress; on disk it becomes a radio in the same group, and choosing it selects it", async () => {
@@ -65,6 +66,6 @@ describe("CaptureSettings, Parakeet", () => {
   test("selected and on disk, it is the checked radio", async () => {
     const { row } = await open({ downloaded: [COHERE_NANO, PARAKEET], selected: PARAKEET });
     expect(row()?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(row()?.textContent).toBe("Parakeet TDT 110M (English)117 MB");
+    expect(row()?.textContent).toBe("Parakeet TDT 110M (English)Fastest · English only117 MB");
   });
 });

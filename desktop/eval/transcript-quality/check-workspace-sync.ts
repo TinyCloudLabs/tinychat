@@ -36,7 +36,7 @@ async function toml(path: string): Promise<Table> {
   return table(Bun.TOML.parse(await Bun.file(path).text()), path);
 }
 
-/** Cargo config can override Rust and whisper.cpp without touching either manifest.
+/** Cargo config can override Rust and native C toolchains without touching either manifest.
  * Allow only the app's existing PostHog environment key and exactly one config
  * file. No config of any kind may live in the eval workspace.
  */

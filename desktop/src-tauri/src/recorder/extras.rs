@@ -106,7 +106,6 @@ fn accept_progress(previous: Option<&Progress>, _next: &Progress) -> bool {
 }
 
 /// Whether the desktop recorder supports this model id.
-#[cfg(test)]
 fn is_recorder_model(id: &str) -> bool {
     id == APPLE_SPEECH_MODEL_ID || crate::tstt_models::is_tstt_model(id)
 }
@@ -206,31 +205,86 @@ fn clear_stale_progress(app: &tauri::AppHandle, id: &str) {
 }
 
 /// Resolves the active model from the eligible `rows` list:
-/// - No stored selection: zero-download Apple Speech if ready, else first downloaded model,
-///   else recommended tier default (`Cohere 2.0` on `>= 12 GiB`, `Cohere 2.0 Nano` otherwise).
 /// - Stored selection present in `rows`: preserved.
-/// - Retired or hardware-ineligible stored selection: clean fallback to the first downloaded
-///   eligible model (or recommended default if none are downloaded yet).
+/// - No stored selection, or retired / hardware-ineligible stored selection: zero-download
+///   Apple Speech if ready, else first downloaded model, else recommended tier default
+///   (`Cohere 2.0` on `>= 12 GiB`, `Cohere 2.0 Nano` otherwise).
 fn effective_selected(stored: Option<&str>, rows: &[ModelRow]) -> Option<String> {
-    let default_pick = || {
-        rows.iter()
-            .find(|row| row.id == APPLE_SPEECH_MODEL_ID && row.downloaded)
-            .or_else(|| rows.iter().find(|row| row.downloaded))
-            .or_else(|| rows.iter().find(|row| row.id == COHERE_2B_MODEL_ID))
-            .or_else(|| rows.iter().find(|row| row.id == COHERE_NANO_MODEL_ID))
-            .or_else(|| rows.first())
-            .map(|row| row.id.clone())
-    };
+    if let Some(id) = stored {
+        if rows.iter().any(|row| row.id == id) {
+            return Some(id.to_string());
+        }
+    }
+    rows.iter()
+        .find(|row| row.id == APPLE_SPEECH_MODEL_ID && row.downloaded)
+        .or_else(|| rows.iter().find(|row| row.downloaded))
+        .or_else(|| rows.iter().find(|row| row.id == COHERE_2B_MODEL_ID))
+        .or_else(|| rows.iter().find(|row| row.id == COHERE_NANO_MODEL_ID))
+        .or_else(|| rows.first())
+        .map(|row| row.id.clone())
+}
+
+/// Decides whether `exo_recorder.selectedModel` should be rewritten on load:
+/// - Retired or hardware-ineligible `tstt` IDs are migrated to the effective downloaded model
+///   (or cleared to `None` if no eligible model is downloaded yet).
+/// - `None` is pinned to the effective downloaded model once one exists so downloading another
+///   model later cannot silently switch the active selection.
+fn migrated_stored_selection(stored: Option<&str>, rows: &[ModelRow]) -> Option<Option<String>> {
     match stored {
-        None => default_pick(),
-        Some(id) => {
-            if rows.iter().any(|row| row.id == id) {
-                Some(id.to_string())
-            } else {
-                rows.iter()
-                    .find(|row| row.downloaded)
-                    .map(|row| row.id.clone())
-            }
+        Some(id) if rows.iter().any(|row| row.id == id) => None,
+        // Leave `apple-speech` untouched if it is temporarily absent from `rows` due to a probe glitch.
+        Some(id) if id == APPLE_SPEECH_MODEL_ID => None,
+        Some(id) if !is_recorder_model(id) || crate::tstt_models::spec(id).is_some() => {
+            let downloaded_pick = effective_selected(None, rows)
+                .filter(|picked| rows.iter().any(|row| row.id == *picked && row.downloaded));
+            Some(downloaded_pick)
+        }
+        Some(_) => None,
+        None => effective_selected(None, rows)
+            .filter(|picked| rows.iter().any(|row| row.id == *picked && row.downloaded))
+            .map(Some),
+    }
+}
+
+/// Returns the model ID to persist in preferences when `downloaded_id` just finished downloading
+/// and became the effective selection (because no eligible model was previously pinned).
+fn selection_to_persist_after_download(
+    stored: Option<&str>,
+    downloaded_id: &str,
+    rows: &[ModelRow],
+) -> Option<String> {
+    if effective_selected(stored, rows).as_deref() == Some(downloaded_id)
+        && stored != Some(downloaded_id)
+    {
+        Some(downloaded_id.to_string())
+    } else {
+        None
+    }
+}
+
+async fn reconcile_stored_selection(
+    app: &tauri::AppHandle,
+    stored: Option<String>,
+    rows: &[ModelRow],
+) -> Option<String> {
+    let Some(next) = migrated_stored_selection(stored.as_deref(), rows) else {
+        return stored;
+    };
+    match save_preferences(app, |prefs| {
+        if let Some(updated) = migrated_stored_selection(prefs.selected_model.as_deref(), rows) {
+            prefs.selected_model = updated;
+        }
+    })
+    .await
+    {
+        Ok(prefs) => prefs.selected_model,
+        Err(error) => {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                operation = "migrate_selected_model",
+                error = %error
+            );
+            next
         }
     }
 }
@@ -253,6 +307,7 @@ pub async fn recorder_models_list(app: tauri::AppHandle) -> Result<Vec<ModelRow>
     super::ensure(&app);
     let stored = preferences(&app).await?.selected_model;
     let mut rows = eligible_rows(&app).await;
+    let stored = reconcile_stored_selection(&app, stored, &rows).await;
     let selected = effective_selected(stored.as_deref(), &rows);
     for row in &mut rows {
         row.selected = selected.as_deref() == Some(row.id.as_str());
@@ -350,6 +405,7 @@ pub async fn recorder_models_get(app: tauri::AppHandle) -> Result<Option<String>
     super::ensure(&app);
     let stored = preferences(&app).await?.selected_model;
     let rows = eligible_rows(&app).await;
+    let stored = reconcile_stored_selection(&app, stored, &rows).await;
     Ok(effective_selected(stored.as_deref(), &rows))
 }
 
@@ -432,6 +488,29 @@ async fn notify_selection_if_effective(app: &tauri::AppHandle, id: &str) {
         .ok()
         .and_then(|prefs| prefs.selected_model);
     let rows = eligible_rows(app).await;
+    if selection_to_persist_after_download(stored.as_deref(), id, &rows).is_some() {
+        if let Err(error) = save_preferences(app, |prefs| {
+            if let Some(pin) =
+                selection_to_persist_after_download(prefs.selected_model.as_deref(), id, &rows)
+            {
+                prefs.selected_model = Some(pin);
+            }
+        })
+        .await
+        {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                operation = "persist_selected_model",
+                model = id,
+                error = %error
+            );
+        }
+    }
+    let stored = preferences(app)
+        .await
+        .ok()
+        .and_then(|prefs| prefs.selected_model)
+        .or(stored);
     if effective_selected(stored.as_deref(), &rows).as_deref() == Some(id) {
         let _ = app.emit(MODEL_SELECTION_EVENT, id);
     }
@@ -945,13 +1024,92 @@ mod tests {
             effective_selected(Some(PARAKEET_110M_MODEL_ID), &rows).as_deref(),
             Some(PARAKEET_110M_MODEL_ID)
         );
+        let none_downloaded_8g = vec![
+            test_row(COHERE_NANO_MODEL_ID, false),
+            test_row(PARAKEET_110M_MODEL_ID, false),
+        ];
+        assert_eq!(
+            effective_selected(Some("QuantizedLargeTurbo"), &none_downloaded_8g).as_deref(),
+            Some(COHERE_NANO_MODEL_ID)
+        );
+        assert_eq!(
+            effective_selected(Some(COHERE_2B_MODEL_ID), &none_downloaded_8g).as_deref(),
+            Some(COHERE_NANO_MODEL_ID)
+        );
+        let none_downloaded_12g = vec![
+            test_row(COHERE_2B_MODEL_ID, false),
+            test_row(COHERE_NANO_MODEL_ID, false),
+            test_row(PARAKEET_110M_MODEL_ID, false),
+        ];
+        assert_eq!(
+            effective_selected(Some("QuantizedLargeTurbo"), &none_downloaded_12g).as_deref(),
+            Some(COHERE_2B_MODEL_ID)
+        );
+    }
+
+    #[test]
+    fn retired_id_migration_and_first_download_pin_prevent_silent_selection_jump() {
+        // 1. Upgraded Whisper user with nothing downloaded yet: clear retired ID on load.
         let none_downloaded = vec![
             test_row(COHERE_NANO_MODEL_ID, false),
             test_row(PARAKEET_110M_MODEL_ID, false),
         ];
         assert_eq!(
-            effective_selected(Some("QuantizedLargeTurbo"), &none_downloaded),
+            migrated_stored_selection(Some("QuantizedLargeTurbo"), &none_downloaded),
+            Some(None)
+        );
+        assert_eq!(
+            migrated_stored_selection(Some(COHERE_2B_MODEL_ID), &none_downloaded),
+            Some(None)
+        );
+        assert_eq!(migrated_stored_selection(None, &none_downloaded), None);
+
+        // 2. User downloads Parakeet first: first-download pin locks selection to Parakeet.
+        let parakeet_only = vec![
+            test_row(COHERE_NANO_MODEL_ID, false),
+            test_row(PARAKEET_110M_MODEL_ID, true),
+        ];
+        let pinned_from_retired = selection_to_persist_after_download(
+            Some("QuantizedLargeTurbo"),
+            PARAKEET_110M_MODEL_ID,
+            &parakeet_only,
+        );
+        assert_eq!(pinned_from_retired.as_deref(), Some(PARAKEET_110M_MODEL_ID));
+
+        let pinned_from_fresh =
+            selection_to_persist_after_download(None, PARAKEET_110M_MODEL_ID, &parakeet_only);
+        assert_eq!(pinned_from_fresh.as_deref(), Some(PARAKEET_110M_MODEL_ID));
+
+        // 3. User later downloads Cohere Nano without selecting it: selection stays on Parakeet.
+        let both_downloaded = vec![
+            test_row(COHERE_NANO_MODEL_ID, true),
+            test_row(PARAKEET_110M_MODEL_ID, true),
+        ];
+        assert_eq!(
+            effective_selected(pinned_from_retired.as_deref(), &both_downloaded).as_deref(),
+            Some(PARAKEET_110M_MODEL_ID)
+        );
+        assert_eq!(
+            selection_to_persist_after_download(
+                pinned_from_retired.as_deref(),
+                COHERE_NANO_MODEL_ID,
+                &both_downloaded,
+            ),
             None
+        );
+        assert_eq!(
+            migrated_stored_selection(pinned_from_retired.as_deref(), &both_downloaded),
+            None
+        );
+
+        // 4. On load with a retired ID (or None) when Parakeet is already on disk, migrate to Parakeet.
+        assert_eq!(
+            migrated_stored_selection(Some("QuantizedLargeTurbo"), &parakeet_only),
+            Some(Some(PARAKEET_110M_MODEL_ID.to_string()))
+        );
+        assert_eq!(
+            migrated_stored_selection(None, &parakeet_only),
+            Some(Some(PARAKEET_110M_MODEL_ID.to_string()))
         );
     }
 

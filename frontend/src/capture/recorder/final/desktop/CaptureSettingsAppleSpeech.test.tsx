@@ -39,13 +39,14 @@ async function open(options: FakeDesktopCaptureExtrasOptions) {
 describe("CaptureSettings, Apple Speech", () => {
   test("renders generic heading and orders Apple Speech first ahead of Cohere and Parakeet, with Built-in size", async () => {
     const { section, row } = await open({ downloaded: [COHERE_NANO], selected: COHERE_NANO });
-    expect(section().querySelector("#cs-model-h")?.textContent).toBe("Local model on this Mac");
+    expect(section().querySelector("#cs-model-h")?.textContent).toBe("Local model on this computer");
     const available = [...section().querySelectorAll<HTMLElement>('[role="group"] [data-model]')].map((el) => el.dataset.model);
     expect(available).toEqual([APPLE_SPEECH, COHERE_2B, PARAKEET]);
     expect(row()?.closest('[role="group"]')?.getAttribute("aria-label")).toBe("Available to download");
     expect(row()?.querySelector(".cs-name")?.textContent).toBe("Apple Speech");
     expect(row()?.querySelector("small")?.textContent).toBe("Built-in");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-inGet");
+    expect(row()?.querySelector(".cs-sub")?.textContent).toBe("Built-in · English");
+    expect(row()?.textContent).toBe("Apple SpeechBuilt-in · EnglishBuilt-inGet");
   });
 
   test("Get installs Apple Speech assets with progress, promotes to radio, and selects cleanly", async () => {
@@ -64,7 +65,7 @@ describe("CaptureSettings, Apple Speech", () => {
     expect(fake.calls).toContain(`models.select:${APPLE_SPEECH}`);
     expect(row()?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
     expect(row()?.querySelector("small")?.textContent).toBe("Built-in");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-in");
+    expect(row()?.textContent).toBe("Apple SpeechBuilt-in · EnglishBuilt-in");
   });
 
   test("when selected and installed, it is the checked radio first in the radiogroup with Built-in label", async () => {
@@ -72,7 +73,7 @@ describe("CaptureSettings, Apple Speech", () => {
     const radios = [...section().querySelectorAll<HTMLElement>('[role="radiogroup"] [data-model]')].map((el) => el.dataset.model);
     expect(radios).toEqual([APPLE_SPEECH, COHERE_NANO, PARAKEET]);
     expect(row()?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-in");
+    expect(row()?.textContent).toBe("Apple SpeechBuilt-in · EnglishBuilt-in");
   });
 
   test("when unavailable, Apple Speech is hidden from the picker", async () => {

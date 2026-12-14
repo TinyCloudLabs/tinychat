@@ -132,10 +132,10 @@ const WHISPER_REJECTION_HELP: Record<string, string> = {
   session_exists: "A recording session already exists. Resolve the conflicting session before retrying.",
   recording_unavailable: "The recording audio is unavailable. Check that the note audio still exists, then retry.",
   recording_busy: "The recording is still being saved. Wait for it to finish, then retry.",
-  server_unavailable: "The Whisper server is unavailable. Restart local transcription and retry.",
+  server_unavailable: "Local transcription is unavailable. Try again.",
 };
 
-function whisperFailure(error: unknown, engineName = "Whisper"): string {
+function whisperFailure(error: unknown, engineName = "Local transcription"): string {
   if (typeof error === "string") return error;
   if (error && typeof error === "object") {
     const { code, message } = error as { code?: unknown; message?: unknown };
@@ -165,7 +165,7 @@ const clock = (ms: number): string => {
  * less than the saved recording is incomplete, whatever its text says, so it is reported instead of saved.
  * Encoder padding and rounding get max(3 s, 3%); a response without a duration is not judged.
  */
-function decodedShortfall(recordingMs: number, response: BatchResponse, engineName = "Whisper"): string | null {
+function decodedShortfall(recordingMs: number, response: BatchResponse, engineName = "Local transcription"): string | null {
   const metadata = response.metadata;
   const seconds = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? metadata.duration : null;
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || !(recordingMs > 0)) return null;

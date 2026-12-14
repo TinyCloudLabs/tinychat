@@ -1476,7 +1476,7 @@ describe("desktop recorder adapter", () => {
     { code: "session_exists", source: "stage", advice: "Resolve the conflicting session" },
     { code: "recording_unavailable", source: "start", advice: "Check that the note audio still exists" },
     { code: "recording_busy", source: "start", advice: "Wait for it to finish" },
-    { code: "server_unavailable", source: "start", advice: "Restart local transcription" },
+    { code: "server_unavailable", source: "start", advice: "Local transcription is unavailable" },
   ] as const) {
     slow(`native ${source} rejection ${code} remains actionable on the note`, async () => {
       const bridge = new FakeBridge();
