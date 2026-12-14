@@ -1,6 +1,7 @@
 // Times in the feed, short: the time alone for today ("9:02"), the day and time on another day ("11 Nov, 9:02"),
 // and the year too when it is not this year, each in the reader's own locale and time zone. The full date and time
 // stays one hover away, and in the markup for machines.
+import { useState } from "react";
 
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
@@ -43,4 +44,69 @@ export function dayTime(at: string, now = Date.now()): string {
 /** A card's time: `relative` in lists (compact cards, tiles), `day` in an open card's header; the full stamp on hover. */
 export function ShortTime({ at, className, relative = false, day = false }: { at: string; className?: string; relative?: boolean; day?: boolean }) {
   return <time dateTime={at} title={new Date(at).toLocaleString()} className={className}>{relative ? relativeTime(at) : day ? dayTime(at) : shortTime(at)}</time>;
+}
+
+/**
+ * Progressive message time for the Agents view: "Just now", "1 min ago", "4 mins ago", "2 hours ago" under 24 hours,
+ * or the formatted date/time once >= 24 hours old (or > 1 minute in the future). Always computes `actual` for hover swap.
+ */
+export function progressiveTime(at: string, now = Date.now()): { text: string; actual: string; full: string; isRelative: boolean } {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return { text: at, actual: at, full: at, isRelative: false };
+  const actual = shortTime(at, now);
+  const full = date.toLocaleString();
+  const diffMs = now - date.getTime();
+  if (diffMs < -60_000 || diffMs >= 86_400_000) return { text: actual, actual, full, isRelative: false };
+  if (diffMs < 60_000) return { text: "Just now", actual, full, isRelative: true };
+  if (diffMs < 3_600_000) {
+    const mins = Math.floor(diffMs / 60_000);
+    return { text: mins === 1 ? "1 min ago" : `${mins} mins ago`, actual, full, isRelative: true };
+  }
+  const hours = Math.floor(diffMs / 3_600_000);
+  return { text: hours === 1 ? "1 hour ago" : `${hours} hours ago`, actual, full, isRelative: true };
+}
+
+/**
+ * Displays `progressiveTime` inline and switches from the relative label (e.g. "4 mins ago") to the actual time on hover
+ * (and on keyboard focus when not nested inside a button).
+ */
+export function ProgressiveTime({
+  at,
+  now,
+  className,
+  focusable = true,
+}: {
+  at: string;
+  now?: number;
+  className?: string;
+  focusable?: boolean;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const { text, actual, full, isRelative } = progressiveTime(at, now);
+  const showingActual = !isRelative || hovered;
+  const classes = [
+    "tabular-nums",
+    isRelative
+      ? "cursor-default rounded-sm transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <time
+      dateTime={at}
+      title={full}
+      data-progressive-time={showingActual ? "actual" : "relative"}
+      tabIndex={isRelative && focusable ? 0 : undefined}
+      onMouseEnter={isRelative ? () => setHovered(true) : undefined}
+      onMouseLeave={isRelative ? () => setHovered(false) : undefined}
+      onFocus={isRelative && focusable ? () => setHovered(true) : undefined}
+      onBlur={isRelative && focusable ? () => setHovered(false) : undefined}
+      className={classes}
+    >
+      {showingActual ? actual : text}
+    </time>
+  );
 }
