@@ -12,7 +12,7 @@ import { privateRefusal, privateAudioSourceFromMetadata, type PrivateAudioSource
 import { privateRefusalCopy } from "@/capture/recorder/privateInstead";
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
 import { deviceName } from "./notePipelineCopy";
-import { localTranscriptionUnavailable } from "./captureEngine";
+import { captureCapabilities, localTranscriptionUnavailable } from "./captureEngine";
 import { getDesktopWhisperQueue, whisperJobNeedsModel, type DesktopWhisperJob } from "./desktop/desktopWhisper";
 import { GET_WHISPER_NO_SETTINGS, openCaptureSettings } from "@/capture/recorder/final/desktop/openCaptureSettings";
 import { resolveVoiceNoteRows, SpaceLaneQueueWaitTimeout, spaceLaneSnapshot, subscribeSpaceLane } from "./voiceNoteRows";
@@ -559,7 +559,7 @@ function useNativeNotes(ids: readonly string[], rowVersion: number): NativeRead 
   const platform = useContext(PlatformContext);
   const localDevice = deviceName(platform === "tauri" ? "mac" : platform === "ios" ? "iphone" : platform === "android" ? "android" : "browser");
   const key = ids.join("\n");
-  const needed = ids.length > 0 && nativeVoiceNotesAvailable();
+  const needed = ids.length > 0 && (nativeVoiceNotesAvailable() || captureCapabilities().localTranscription);
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<{ key: string; notes: ReadonlyMap<string, NativeNote>; error: string | null }>({ key: "", notes: new Map(), error: null });
   const [listenError, setListenError] = useState<{ key: string; message: string } | null>(null);
@@ -830,7 +830,7 @@ interface PipelineState { input: NotePipelineInput; pipeline: NotePipeline; nati
 /** Desktop Whisper is a Tauri queue; Capacitor's native-plugin availability cannot gate it. */
 export function onDevicePipelineAvailable(platform: AppPlatform): boolean {
   return platform === "tauri" ? getDesktopWhisperQueue() !== null
-    : !localTranscriptionUnavailable() && nativeVoiceNotesAvailable();
+    : !localTranscriptionUnavailable() && (nativeVoiceNotesAvailable() || captureCapabilities().localTranscription);
 }
 
 function usePipelineStates(entries: readonly { id: string; source: NotePipelineSource }[]): {

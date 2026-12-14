@@ -38,11 +38,15 @@ pub struct ModelSpec {
     pub label: &'static str,
     pub repo: &'static str,
     pub revision: &'static str,
-    /// The five files' bytes together: the row's download size.
+    /// Optional base URL when artifacts are hosted outside Hugging Face.
+    pub base_url: Option<&'static str>,
+    /// True when run in-process via `tstt-engine` instead of the `exo-cohere-asr` MLX helper.
+    pub is_tstt: bool,
+    /// Total download size across all files in bytes.
     pub total_bytes: u64,
-    /// 0 when any eligible Mac runs it.
+    /// 0 when any eligible host runs it.
     pub min_memory_bytes: u64,
-    pub files: [ModelFile; 5],
+    pub files: &'static [ModelFile],
 }
 
 const PROCESSOR_CONFIG: ModelFile = ModelFile {
@@ -61,28 +65,43 @@ const TOKENIZER_CONFIG: ModelFile = ModelFile {
     sha256: "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3",
 };
 
+pub const TSTT_MODELS_BASE_URL: &str =
+    "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1";
+pub const TSTT_MODELS_HOST: &str = "tinycloud-models.sam-335.workers.dev";
+pub const MIN_TSTT_MACOS_VERSION: (u32, u32) = (14, 2);
+
+const NANO_FILES: [ModelFile; 1] = [ModelFile {
+    name: "cohere_nano.q8.tstt",
+    bytes: 445_565_308,
+    sha256: "f0a4de440b240bf4703122749826814f3f21194d1568dac0f14887fcc48762fe",
+}];
+
+const TWO_B_FILES: [ModelFile; 5] = [
+    ModelFile {
+        name: "config.json",
+        bytes: 2424,
+        sha256: "c51ecb2c4277eda94f6ecd3c07703331261585325ad7fabaec45eb4a61ec7032",
+    },
+    PROCESSOR_CONFIG,
+    TOKENIZER,
+    TOKENIZER_CONFIG,
+    ModelFile {
+        name: "model.safetensors",
+        bytes: 2_095_739_688,
+        sha256: "dcf851bfeab9fdba574b3427e75620da818b1ad3d6f56a2392b1c75f98dc6ba1",
+    },
+];
+
 pub static NANO: ModelSpec = ModelSpec {
     id: NANO_ID,
     label: "Cohere Transcribe 2.0 Nano",
-    repo: "mlx-community/cohere-transcribe-2.0-nano-8bit",
-    revision: "a672c2ff33b580749bd81473b4526a1a0b021e9f",
-    total_bytes: 566_580_888,
+    repo: "CohereLabs/cohere-transcribe-2.0-nano",
+    revision: "d99838e261282b5198596c33d7a106ca66230ff0",
+    base_url: Some(TSTT_MODELS_BASE_URL),
+    is_tstt: true,
+    total_bytes: 445_565_308,
     min_memory_bytes: 0,
-    files: [
-        ModelFile {
-            name: "config.json",
-            bytes: 2422,
-            sha256: "1d19bb6e8606415cc7471971fc8dd9fb06793167c2205a926584f1e98a73bc59",
-        },
-        PROCESSOR_CONFIG,
-        TOKENIZER,
-        TOKENIZER_CONFIG,
-        ModelFile {
-            name: "model.safetensors",
-            bytes: 564_756_357,
-            sha256: "f2f6c7d47702ff49b4b17d94f1876d92e136d6abfd74cc2364ddf0769764790f",
-        },
-    ],
+    files: &NANO_FILES,
 };
 
 pub static TWO_B: ModelSpec = ModelSpec {
@@ -90,23 +109,11 @@ pub static TWO_B: ModelSpec = ModelSpec {
     label: "Cohere Transcribe 2.0",
     repo: "mlx-community/cohere-transcribe-2.0-6bit",
     revision: "5084d9c8cb806833dbd92568fb333dfb12a4c49a",
+    base_url: None,
+    is_tstt: false,
     total_bytes: 2_097_564_221,
     min_memory_bytes: TWO_B_MIN_MEMORY_BYTES,
-    files: [
-        ModelFile {
-            name: "config.json",
-            bytes: 2424,
-            sha256: "c51ecb2c4277eda94f6ecd3c07703331261585325ad7fabaec45eb4a61ec7032",
-        },
-        PROCESSOR_CONFIG,
-        TOKENIZER,
-        TOKENIZER_CONFIG,
-        ModelFile {
-            name: "model.safetensors",
-            bytes: 2_095_739_688,
-            sha256: "dcf851bfeab9fdba574b3427e75620da818b1ad3d6f56a2392b1c75f98dc6ba1",
-        },
-    ],
+    files: &TWO_B_FILES,
 };
 
 pub fn spec(id: &str) -> Option<&'static ModelSpec> {
@@ -117,51 +124,80 @@ pub fn is_cohere_model(id: &str) -> bool {
     spec(id).is_some()
 }
 
-// --- Which Macs ---------------------------------------------------------------------------
+// --- Which hosts ---------------------------------------------------------------------------
 
-/// What eligibility reads from this Mac.
+/// What eligibility reads from this machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Host {
+    pub is_macos: bool,
+    pub is_linux: bool,
     pub apple_silicon: bool,
-    pub macos_major: Option<u32>,
+    pub macos_version: Option<(u32, u32)>,
     pub memory_bytes: Option<u64>,
 }
 
-/// Apple silicon, macOS 15 or later, the model's memory, and the helper installed.
+/// Checks OS, architecture, memory, and (for MLX 2B) the Swift helper bundle.
 pub fn eligible(spec: &ModelSpec, host: Host, helper_present: bool) -> bool {
+    let mem_ok = spec.min_memory_bytes == 0
+        || host
+            .memory_bytes
+            .is_some_and(|bytes| bytes >= spec.min_memory_bytes);
+    if !mem_ok {
+        return false;
+    }
+    if spec.is_tstt {
+        return host.is_linux
+            || (host.is_macos
+                && host
+                    .macos_version
+                    .is_some_and(|version| version >= MIN_TSTT_MACOS_VERSION));
+    }
     helper_present
+        && host.is_macos
         && host.apple_silicon
         && host
-            .macos_major
-            .is_some_and(|major| major >= MIN_MACOS_MAJOR)
-        && (spec.min_memory_bytes == 0
-            || host
-                .memory_bytes
-                .is_some_and(|bytes| bytes >= spec.min_memory_bytes))
+            .macos_version
+            .is_some_and(|(major, _)| major >= MIN_MACOS_MAJOR)
+}
+
+/// `"14.2.1"` → `(14, 2)`, `"15"` → `(15, 0)`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn parse_macos_version(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.trim().split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = match parts.next() {
+        Some(part) => part.parse().ok()?,
+        None => 0,
+    };
+    Some((major, minor))
 }
 
 /// `"15.1.1"` → 15.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_macos_major(version: &str) -> Option<u32> {
-    version.trim().split('.').next()?.parse().ok()
+    parse_macos_version(version).map(|(major, _)| major)
 }
 
 pub fn current_host() -> Host {
     #[cfg(target_os = "macos")]
     {
         Host {
+            is_macos: true,
+            is_linux: false,
             apple_silicon: cfg!(target_arch = "aarch64"),
-            macos_major: sysctl::string("kern.osproductversion")
+            macos_version: sysctl::string("kern.osproductversion")
                 .as_deref()
-                .and_then(parse_macos_major),
+                .and_then(parse_macos_version),
             memory_bytes: sysctl::u64("hw.memsize"),
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
         Host {
+            is_macos: false,
+            is_linux: cfg!(target_os = "linux"),
             apple_silicon: false,
-            macos_major: None,
+            macos_version: None,
             memory_bytes: None,
         }
     }
@@ -323,7 +359,7 @@ pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String
     if !real_dir(dir) {
         return Err(format!("{} is not downloaded", spec.label));
     }
-    for file in &spec.files {
+    for file in spec.files {
         let path = dir.join(file.name);
         match regular_file_len(&path) {
             Some(len) if len == file.bytes => {}
@@ -339,8 +375,7 @@ pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String
 
 // --- Download -----------------------------------------------------------------------------
 
-/// Hugging Face hosts only: `huggingface.co`, `hf.co` and their subdomains (its CDN and Xet
-/// storage), over HTTPS, within five redirects.
+/// Hugging Face hosts and our pinned model bucket only, over HTTPS, within five redirects.
 pub fn allowed_url(url: &reqwest::Url, redirects: usize) -> Result<(), &'static str> {
     if redirects > MAX_REDIRECTS {
         return Err("too many redirects");
@@ -356,21 +391,26 @@ pub fn allowed_url(url: &reqwest::Url, redirects: usize) -> Result<(), &'static 
         .ok_or("a download URL has no host")?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    let allowed = ["huggingface.co", "hf.co"]
-        .iter()
-        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")));
+    let allowed = host == TSTT_MODELS_HOST
+        || ["huggingface.co", "hf.co"]
+            .iter()
+            .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")));
     if allowed {
         Ok(())
     } else {
-        Err("a download redirected away from Hugging Face")
+        Err("a download redirected to an untrusted host")
     }
 }
 
 pub fn file_url(spec: &ModelSpec, file: &ModelFile) -> String {
-    format!(
-        "https://huggingface.co/{}/resolve/{}/{}",
-        spec.repo, spec.revision, file.name
-    )
+    if let Some(base) = spec.base_url {
+        format!("{base}/{}", file.name)
+    } else {
+        format!(
+            "https://huggingface.co/{}/resolve/{}/{}",
+            spec.repo, spec.revision, file.name
+        )
+    }
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -556,7 +596,7 @@ async fn download_into(
     let client = client()?;
     let mut done: u64 = 0;
     progress(0.0);
-    for file in &spec.files {
+    for file in spec.files {
         let path = staging.join(file.name);
         let mut last_error = String::new();
         for _ in 0..DOWNLOAD_ATTEMPTS {
@@ -612,35 +652,26 @@ mod tests {
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
-    fn host(major: u32, memory: u64) -> Host {
+    fn host(major: u32, minor: u32, memory: u64) -> Host {
         Host {
+            is_macos: true,
+            is_linux: false,
             apple_silicon: true,
-            macos_major: Some(major),
+            macos_version: Some((major, minor)),
             memory_bytes: Some(memory),
         }
     }
 
     #[test]
-    fn manifests_are_the_pinned_five_files() {
+    fn manifests_are_pinned_and_valid() {
         for spec in [&NANO, &TWO_B] {
-            let names: Vec<_> = spec.files.iter().map(|f| f.name).collect();
-            assert_eq!(
-                names,
-                [
-                    "config.json",
-                    "processor_config.json",
-                    "tokenizer.json",
-                    "tokenizer_config.json",
-                    "model.safetensors"
-                ]
-            );
             assert_eq!(
                 spec.files.iter().map(|f| f.bytes).sum::<u64>(),
                 spec.total_bytes,
                 "{}",
                 spec.id
             );
-            for file in &spec.files {
+            for file in spec.files {
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file
                     .sha256
@@ -649,59 +680,79 @@ mod tests {
             }
             assert_eq!(spec.revision.len(), 40);
         }
-        assert_eq!(NANO.total_bytes, 566_580_888);
+        assert_eq!(NANO.files.len(), 1);
+        assert_eq!(NANO.files[0].name, "cohere_nano.q8.tstt");
+        assert_eq!(NANO.total_bytes, 445_565_308);
+        assert!(NANO.is_tstt);
+        assert_eq!(TWO_B.files.len(), 5);
+        assert!(!TWO_B.is_tstt);
         assert_eq!(TWO_B.total_bytes, 2_097_564_221);
         assert_eq!(TWO_B_MIN_MEMORY_BYTES, 12_884_901_888);
         assert_eq!(spec(NANO_ID), Some(&NANO));
         assert_eq!(spec(TWO_B_ID), Some(&TWO_B));
         assert_eq!(spec("cohere-transcribe-2.0-8bit"), None);
         assert_eq!(
-            file_url(&NANO, &NANO.files[4]),
-            "https://huggingface.co/mlx-community/cohere-transcribe-2.0-nano-8bit/resolve/a672c2ff33b580749bd81473b4526a1a0b021e9f/model.safetensors"
+            file_url(&NANO, &NANO.files[0]),
+            "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1/cohere_nano.q8.tstt"
+        );
+        assert_eq!(
+            file_url(&TWO_B, &TWO_B.files[0]),
+            "https://huggingface.co/mlx-community/cohere-transcribe-2.0-6bit/resolve/5084d9c8cb806833dbd92568fb333dfb12a4c49a/config.json"
         );
     }
 
     #[test]
-    fn nano_needs_macos_15_on_apple_silicon_with_the_helper() {
+    fn nano_tstt_runs_on_macos_14_2_plus_intel_arm64_and_linux_without_helper() {
         for memory in [8 * GIB, 12 * GIB, 16 * GIB] {
-            assert!(!eligible(&NANO, host(14, memory), true), "macOS 14");
-            assert!(eligible(&NANO, host(15, memory), true), "macOS 15");
-            assert!(eligible(&NANO, host(26, memory), true), "macOS 26");
-            assert!(!eligible(&NANO, host(26, memory), false), "no helper");
+            assert!(!eligible(&NANO, host(14, 1, memory), true), "macOS 14.1");
+            assert!(eligible(&NANO, host(14, 2, memory), false), "macOS 14.2 without helper");
+            assert!(eligible(&NANO, host(15, 0, memory), false), "macOS 15 without helper");
+            assert!(eligible(&NANO, host(26, 0, memory), false), "macOS 26 without helper");
         }
         let intel = Host {
             apple_silicon: false,
-            ..host(15, 16 * GIB)
+            ..host(14, 2, 16 * GIB)
         };
-        assert!(!eligible(&NANO, intel, true));
-        let unknown = Host {
-            macos_major: None,
-            ..host(15, 16 * GIB)
+        assert!(eligible(&NANO, intel, false), "Intel macOS 14.2+");
+        let linux = Host {
+            is_macos: false,
+            is_linux: true,
+            apple_silicon: false,
+            macos_version: None,
+            memory_bytes: None,
         };
-        assert!(!eligible(&NANO, unknown, true));
+        assert!(eligible(&NANO, linux, false), "Linux without helper");
+        let unknown_macos = Host {
+            macos_version: None,
+            ..host(15, 0, 16 * GIB)
+        };
+        assert!(!eligible(&NANO, unknown_macos, true));
     }
 
     #[test]
-    fn the_2b_model_also_needs_12_gib() {
-        assert!(!eligible(&TWO_B, host(15, 8 * GIB), true), "8 GB");
+    fn the_2b_model_still_needs_macos_15_apple_silicon_12_gib_and_helper() {
+        assert!(!eligible(&TWO_B, host(15, 0, 8 * GIB), true), "8 GB");
         assert!(
-            !eligible(&TWO_B, host(26, 12 * GIB - 1), true),
+            !eligible(&TWO_B, host(26, 0, 12 * GIB - 1), true),
             "just under 12 GiB"
         );
-        assert!(eligible(&TWO_B, host(15, 12 * GIB), true), "12 GB");
-        assert!(eligible(&TWO_B, host(26, 16 * GIB), true), "16 GB");
-        assert!(!eligible(&TWO_B, host(14, 16 * GIB), true), "macOS 14");
-        assert!(!eligible(&TWO_B, host(15, 16 * GIB), false), "no helper");
+        assert!(eligible(&TWO_B, host(15, 0, 12 * GIB), true), "12 GB");
+        assert!(eligible(&TWO_B, host(26, 0, 16 * GIB), true), "16 GB");
+        assert!(!eligible(&TWO_B, host(14, 5, 16 * GIB), true), "macOS 14");
+        assert!(!eligible(&TWO_B, host(15, 0, 16 * GIB), false), "no helper");
         let unknown_memory = Host {
             memory_bytes: None,
-            ..host(15, 0)
+            ..host(15, 0, 0)
         };
         assert!(!eligible(&TWO_B, unknown_memory, true));
-        assert!(eligible(&NANO, unknown_memory, true));
+        assert!(eligible(&NANO, unknown_memory, false));
     }
 
     #[test]
-    fn macos_versions_parse_to_their_major() {
+    fn macos_versions_parse_to_their_major_and_minor() {
+        assert_eq!(parse_macos_version("14.2"), Some((14, 2)));
+        assert_eq!(parse_macos_version("14.7.1"), Some((14, 7)));
+        assert_eq!(parse_macos_version("26"), Some((26, 0)));
         assert_eq!(parse_macos_major("14.7.1"), Some(14));
         assert_eq!(parse_macos_major("15.0"), Some(15));
         assert_eq!(parse_macos_major("26.1\n"), Some(26));
@@ -710,13 +761,14 @@ mod tests {
     }
 
     #[test]
-    fn downloads_stay_on_hugging_face_over_https() {
+    fn downloads_stay_on_allowed_hosts_over_https() {
         let url = |s: &str| reqwest::Url::parse(s).unwrap();
         for ok in [
             "https://huggingface.co/x/resolve/r/config.json",
             "https://cdn-lfs-us-1.hf.co/repos/a/b",
             "https://cas-bridge.xethub.hf.co/xet-bridge-us/abc",
             "https://HF.CO./x",
+            "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1/cohere_nano.q8.tstt",
         ] {
             assert_eq!(allowed_url(&url(ok), 0), Ok(()), "{ok}");
         }
@@ -724,6 +776,8 @@ mod tests {
             "http://huggingface.co/x",
             "https://huggingface.co.evil.example/x",
             "https://evilhuggingface.co/x",
+            "https://other.workers.dev/x",
+            "https://sub.tinycloud-models.sam-335.workers.dev/x",
             "https://hf.com/x",
             "https://user:pw@huggingface.co/x",
             "ftp://huggingface.co/x",
@@ -740,41 +794,45 @@ mod tests {
         root
     }
 
+    const SMALL_FILES: [ModelFile; 5] = [
+        // sha256 of "a", "bb", "ccc", "dddd", "eeeee"
+        ModelFile {
+            name: "config.json",
+            bytes: 1,
+            sha256: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+        },
+        ModelFile {
+            name: "processor_config.json",
+            bytes: 2,
+            sha256: "3b64db95cb55c763391c707108489ae18b4112d783300de38e033b4c98c3deaf",
+        },
+        ModelFile {
+            name: "tokenizer.json",
+            bytes: 3,
+            sha256: "64daa44ad493ff28a96effab6e77f1732a3d97d83241581b37dbd70a7a4900fe",
+        },
+        ModelFile {
+            name: "tokenizer_config.json",
+            bytes: 4,
+            sha256: "5bf8aa57fc5a6bc547decf1cc6db63f10deb55a3c6c5df497d631fb3d95e1abf",
+        },
+        ModelFile {
+            name: "model.safetensors",
+            bytes: 5,
+            sha256: "0766fa0a0cd628539962c6464ec047994482dc5dee9a1cb77847abefc3e88a1c",
+        },
+    ];
+
     static SMALL: ModelSpec = ModelSpec {
         id: "cohere-test",
         label: "Cohere test",
         repo: "r/x",
         revision: "0000000000000000000000000000000000000000",
+        base_url: None,
+        is_tstt: false,
         total_bytes: 15,
         min_memory_bytes: 0,
-        files: [
-            // sha256 of "a", "bb", "ccc", "dddd", "eeeee"
-            ModelFile {
-                name: "config.json",
-                bytes: 1,
-                sha256: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
-            },
-            ModelFile {
-                name: "processor_config.json",
-                bytes: 2,
-                sha256: "3b64db95cb55c763391c707108489ae18b4112d783300de38e033b4c98c3deaf",
-            },
-            ModelFile {
-                name: "tokenizer.json",
-                bytes: 3,
-                sha256: "64daa44ad493ff28a96effab6e77f1732a3d97d83241581b37dbd70a7a4900fe",
-            },
-            ModelFile {
-                name: "tokenizer_config.json",
-                bytes: 4,
-                sha256: "5bf8aa57fc5a6bc547decf1cc6db63f10deb55a3c6c5df497d631fb3d95e1abf",
-            },
-            ModelFile {
-                name: "model.safetensors",
-                bytes: 5,
-                sha256: "0766fa0a0cd628539962c6464ec047994482dc5dee9a1cb77847abefc3e88a1c",
-            },
-        ],
+        files: &SMALL_FILES,
     };
 
     fn write_small(dir: &Path) {

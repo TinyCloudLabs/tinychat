@@ -90,6 +90,10 @@ optional = true
 version = "3.5"
 optional = true
 
+[dependencies.tstt-engine]
+path = "../tstt-engine"
+optional = true
+
 # `vault_base()` (session audio + settings) is read from the StartupSnapshot
 # state that only tauri-plugin-settings::init() manages, and the local-stt
 # models dir resolves through the same plugin.
@@ -226,6 +230,7 @@ transcription = [
     "dep:anlg-mp3",
     "dep:channel-diarizer",
     "dep:exo-local-transcription",
+    "dep:tstt-engine",
     "dep:hound",
     "dep:tauri-plugin-settings",
     "dep:rustix",

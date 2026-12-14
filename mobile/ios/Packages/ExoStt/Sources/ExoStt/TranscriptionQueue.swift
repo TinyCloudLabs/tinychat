@@ -170,7 +170,7 @@ private final class LocalModelBackend: TranscriptionBackend {
         case OnDeviceModelCatalog.parakeetId:
             session = try ParakeetCoreMLSession.load(directory: folder, audioURL: audioURL)
         case OnDeviceModelCatalog.cohereNanoId:
-            session = try CohereMlxSession.load(directory: folder, gate: gate, audioURL: audioURL)
+            session = try CohereTsttSession.load(directory: folder, audioURL: audioURL)
         default:
             return nil
         }
@@ -179,9 +179,7 @@ private final class LocalModelBackend: TranscriptionBackend {
     }
 
     private func release() {
-        let wasCohere = loaded?.id == OnDeviceModelCatalog.cohereNanoId
         loaded = nil
-        if wasCohere { CohereMlxSession.releaseMemory() }
     }
 }
 #endif

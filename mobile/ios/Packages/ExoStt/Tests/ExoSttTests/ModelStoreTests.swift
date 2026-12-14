@@ -240,11 +240,13 @@ final class ModelStoreTests: XCTestCase {
 
     // MARK: redirects
 
-    func testDownloadsGoOnlyToHuggingFaceOverHTTPS() {
+    func testDownloadsGoOnlyToAllowedHostsOverHTTPS() {
         let allowed = ["https://huggingface.co/x", "https://hf.co/x", "https://cdn-lfs.huggingface.co/x",
-                       "https://cas-bridge.xethub.hf.co/x", "https://CDN-LFS-US-1.HF.CO/x"]
+                       "https://cas-bridge.xethub.hf.co/x", "https://CDN-LFS-US-1.HF.CO/x",
+                       "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1/cohere_nano.q8.tstt"]
         for url in allowed { XCTAssertTrue(DownloadRedirectPolicy.allows(URL(string: url), redirectCount: 1), url) }
         let refused = ["http://huggingface.co/x", "https://huggingface.co.example.com/x", "https://nothf.co/x",
+                       "https://other.workers.dev/x", "https://sub.tinycloud-models.sam-335.workers.dev/x",
                        "https://example.com/huggingface.co", "ftp://hf.co/x", "https://hf.co.evil/x"]
         for url in refused { XCTAssertFalse(DownloadRedirectPolicy.allows(URL(string: url), redirectCount: 1), url) }
         XCTAssertTrue(DownloadRedirectPolicy.allows(URL(string: "https://hf.co/x"), redirectCount: 5))
@@ -298,6 +300,15 @@ final class ModelStoreTests: XCTestCase {
         XCTAssertEqual(store.status("test-model").state, .absent)
         XCTAssertFalse(FileManager.default.fileExists(atPath: installed().path))
         XCTAssertGreaterThan(store.generation, before)
+    }
+
+    func testCatalogDefaultsToCohereNanoAndSwitchesToAppleSpeechOnDelete() throws {
+        let store = ModelStore(root: root, specs: [OnDeviceModelCatalog.cohereNano, OnDeviceModelCatalog.appleSpeech],
+                               ramBytes: 4_000_000_000, defaults: defaults, transport: transport)
+        XCTAssertEqual(store.selectedModelId, OnDeviceModelCatalog.cohereNanoId)
+        try store.select(OnDeviceModelCatalog.cohereNanoId)
+        try store.delete(OnDeviceModelCatalog.cohereNanoId)
+        XCTAssertEqual(store.selectedModelId, OnDeviceModelCatalog.appleSpeechId)
     }
 
     func testAppleSpeechCannotBeRemovedOrDownloaded() async {

@@ -129,7 +129,9 @@ export function modeAvailability(
   if (id === "private") return { available: true };
   if (id === "powerful") return { available: true };
   if (shell === "web") {
-    return { available: false, reason: FINAL_COPY.needsApp };
+    return model
+      ? { available: true }
+      : { available: false, reason: FINAL_COPY.needsApp };
   }
   if (shell === "desktop") {
     return whisperDownloaded
@@ -152,15 +154,30 @@ export function scaleStops(
   model?: OnDeviceSttStatus | null,
   whisperDownloaded = false,
 ): Array<ModeStop & { availability: Availability }> {
-  return MODE_STOPS.map((stop) => ({
-    ...stop,
-    availability: modeAvailability(
-      stop.id,
-      shell,
-      model,
-      whisperDownloaded,
-    ),
-  }));
+  return MODE_STOPS.map((stop) => {
+    const webLocalAvailable = shell === "web" && stop.id === "local" && Boolean(model);
+    const localizedStop = webLocalAvailable
+      ? {
+          ...stop,
+          subLabel: { ...stop.subLabel, web: FINAL_COPY.inThisBrowser },
+          captions: { ...stop.captions, web: COPY.localWebAvailableCaption },
+          explanations: {
+            ...stop.explanations,
+            web: ({ modelName }: ModeExplanationContext) =>
+              COPY.localWebAvailableExplanation(modelName || "Cohere Transcribe 2.0 Nano"),
+          },
+        }
+      : stop;
+    return {
+      ...localizedStop,
+      availability: modeAvailability(
+        stop.id,
+        shell,
+        model,
+        whisperDownloaded,
+      ),
+    };
+  });
 }
 
 export function availableStops(

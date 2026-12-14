@@ -106,6 +106,7 @@ export const FINAL_COPY = {
   stopsIn: (text: string) => `Stops in ${text}`,
   recordingStopsAt: (clock: string) => `Recording stops at ${clock}`,
   needsApp: "needs the app",
+  inThisBrowser: "in this browser",
   get onThisPhone() { return `on ${captureDeviceName()}`; },
   onThisMac: "on this Mac",
   sealedEnclave: "sealed enclave",
@@ -146,6 +147,9 @@ export const FINAL_COPY = {
       `${label} transcribes on this Mac after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.`,
     localWebExplanation:
       "Runs on your phone or Mac in the TinyCloud One app. Not available in the browser.",
+    localWebAvailableCaption: "Nothing leaves this browser; runs after you stop.",
+    localWebAvailableExplanation: (label: string) =>
+      `${label} transcribes in this browser after you stop, and nothing leaves it.`,
     privateCaption: "Fast, accurate, and sealed from TinyCloud One.",
     privateExplanation:
       "Sent to a sealed hardware enclave, transcribed, then deleted. TinyCloud One never sees it.",

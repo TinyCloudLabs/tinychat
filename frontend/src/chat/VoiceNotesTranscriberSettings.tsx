@@ -15,9 +15,9 @@ import { PlatformContext } from "@/lib/platform";
 import { useStorageReadOnly } from "@/lib/useStorageReadOnly";
 import { IosLocalModelPicker } from "./IosLocalModelPicker";
 import { localModelGuide, modelActionLabel } from "@/capture/recorder/final/localModelGuide";
-import { iosLocalModels, isAppleSpeech, isIosOnDevice, isOnDeviceReady, isOnDeviceStatusLoaded, selectedLocalModelName } from "@/lib/voiceNotes/onDeviceStt";
-import { downloadOnDeviceModel, ensureOnDeviceModel, onDeviceSttStore } from "@/lib/voiceNotes/onDeviceSttStore";
-import { captureCapabilities } from "@/lib/voiceNotes/captureEngine";
+import { iosLocalModels, isAppleSpeech, isIosOnDevice, isOnDeviceReady, isOnDeviceStatusLoaded, selectedLocalModel, selectedLocalModelName, type IosLocalModelId } from "@/lib/voiceNotes/onDeviceStt";
+import { cancelLocalModelDownload, downloadLocalModel, downloadOnDeviceModel, ensureOnDeviceModel, onDeviceSttStore, removeLocalModel } from "@/lib/voiceNotes/onDeviceSttStore";
+import { captureCapabilities, subscribeCaptureCapabilities } from "@/lib/voiceNotes/captureEngine";
 import { nativeVoiceNotesAvailable, type TranscriberId } from "@/lib/voiceNotes/nativeVoiceNotes";
 import { autoStopEnabled, readAutoStopChoice, readDefaultTranscriber, readStopAfterPreference, readUploadAudioPreference, setAutoStopPreference, setDefaultTranscriber, setStopAfterPreference, setUploadAudioPreference, stopAfterMs, subscribeTranscriberPreference, type StopAfter } from "@/lib/voiceNotes/transcriberPreference";
 
@@ -56,10 +56,12 @@ export function PrivateUnavailable(props: { signedIn: boolean; transcription: Tr
 
 /** The default mode as the engine holds it. A choice moves it only once the engine has taken it; a refusal is shown. */
 export function useDefaultTranscriber() {
+  const caps = useSyncExternalStore(subscribeCaptureCapabilities, captureCapabilities, captureCapabilities);
+  const enabled = nativeVoiceNotesAvailable() || caps.localTranscription;
   const [value, setValue] = useState<TranscriberId | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    if (!nativeVoiceNotesAvailable()) return;
+    if (!enabled) return;
     const read = () => {
       readDefaultTranscriber().then(setValue).catch((err: unknown) => {
         console.error("[VoiceNotes] Could not read the default transcriber", err);
@@ -68,7 +70,7 @@ export function useDefaultTranscriber() {
     };
     read();
     return subscribeTranscriberPreference(read);
-  }, []);
+  }, [enabled]);
   const choose = (next: TranscriberId) => {
     setError(null);
     // The control follows the engine's default through the preference listener, so it only moves once the engine has it.
@@ -94,8 +96,10 @@ export function VoiceNotesTranscriberSettings({ localAlways = false }: { localAl
   const stopAfter = useSyncExternalStore(subscribeTranscriberPreference, readStopAfterPreference, readStopAfterPreference);
   const autoStopChoice = useSyncExternalStore(subscribeTranscriberPreference, readAutoStopChoice, readAutoStopChoice);
   const autoStop = autoStopEnabled(autoStopChoice);
+  const caps = useSyncExternalStore(subscribeCaptureCapabilities, captureCapabilities, captureCapabilities);
   const storageFull = useStorageReadOnly();
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [modelActionError, setModelActionError] = useState<string | null>(null);
   const { transcription, signedIn } = useRecorder();
   const { value, error, choose } = useDefaultTranscriber();
   const sttStatus = useSyncExternalStore(onDeviceSttStore.subscribe, onDeviceSttStore.snapshot, onDeviceSttStore.snapshot);
@@ -177,9 +181,12 @@ export function VoiceNotesTranscriberSettings({ localAlways = false }: { localAl
     </>
   );
 
-  if (!nativeVoiceNotesAvailable() || value === null) return <div className="flex flex-col gap-3">{stopAfterSetting}{uploadSetting}</div>;
+  if ((!nativeVoiceNotesAvailable() && !caps.localTranscription) || value === null) return <div className="flex flex-col gap-3">{stopAfterSetting}{uploadSetting}</div>;
 
   const { privateOffered, options } = transcriberOptions(signedIn, transcription);
+  const singleModel = isIosOnDevice(sttStatus) && !isAppleSpeech(sttStatus) ? selectedLocalModel(sttStatus) : null;
+  const singleModelBusy = Boolean(singleModel && !singleModel.builtIn && sttStatus.queue.some((job) => job.state === "running"));
+  const singleModelMoving = Boolean(singleModel && !singleModel.builtIn && (singleModel.state === "downloading" || singleModel.state === "queued"));
 
   return (
     <div className="flex flex-col gap-3">
@@ -191,15 +198,68 @@ export function VoiceNotesTranscriberSettings({ localAlways = false }: { localAl
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       {showLocal && iosPicker && <IosLocalModelPicker status={sttStatus} />}
       {showLocal && !iosPicker && (
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 text-xs" data-testid="voice-notes-on-device-model">
-          <span className={modelFailed ? "text-destructive" : "text-muted-foreground"} role={modelFailed ? "alert" : undefined}>
-            {!isOnDeviceStatusLoaded(sttStatus) ? `${modelLabel}: Checking…` : isOnDeviceReady(sttStatus) ? `${modelLabel}: Ready` : modelGuide.reason}
-          </span>
-          {modelGuide.action && !isOnDeviceReady(sttStatus) && (
-            <Button type="button" variant="outline" size="sm" onClick={modelGuide.action.run} className="ml-auto">
-              {modelActionLabel(modelGuide.action)}
-            </Button>
-          )}
+        <div className="flex flex-col gap-1.5" data-testid="voice-notes-on-device-model">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 text-xs">
+            <span className={modelFailed ? "text-destructive" : "text-muted-foreground"} role={modelFailed ? "alert" : undefined}>
+              {!isOnDeviceStatusLoaded(sttStatus) ? `${modelLabel}: Checking…` : isOnDeviceReady(sttStatus) ? `${modelLabel}: Ready` : modelGuide.reason}
+            </span>
+            {singleModel && !singleModel.builtIn ? (
+              singleModelMoving ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto"
+                  onClick={() => {
+                    setModelActionError(null);
+                    void cancelLocalModelDownload(singleModel.id as IosLocalModelId).then((err) => {
+                      if (err) setModelActionError(err);
+                    });
+                  }}
+                >
+                  Cancel
+                </Button>
+              ) : singleModel.state === "ready" ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={singleModelBusy}
+                  className="ml-auto text-muted-foreground"
+                  onClick={() => {
+                    setModelActionError(null);
+                    void removeLocalModel(singleModel.id as IosLocalModelId).then((err) => {
+                      if (err) setModelActionError(err);
+                    });
+                  }}
+                >
+                  Remove
+                </Button>
+              ) : modelGuide.action ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto"
+                  onClick={() => {
+                    setModelActionError(null);
+                    void downloadLocalModel(singleModel.id as IosLocalModelId).then((err) => {
+                      if (err) setModelActionError(err);
+                    });
+                  }}
+                >
+                  {modelActionLabel(modelGuide.action)}
+                </Button>
+              ) : null
+            ) : (
+              modelGuide.action && !isOnDeviceReady(sttStatus) && (
+                <Button type="button" variant="outline" size="sm" onClick={modelGuide.action.run} className="ml-auto">
+                  {modelActionLabel(modelGuide.action)}
+                </Button>
+              )
+            )}
+          </div>
+          {modelActionError && <p role="alert" className="text-xs text-destructive">{modelActionError}</p>}
         </div>
       )}
     </div>

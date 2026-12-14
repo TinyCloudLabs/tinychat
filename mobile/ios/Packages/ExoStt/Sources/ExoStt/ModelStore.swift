@@ -61,9 +61,11 @@ protocol ModelDownloadTask: AnyObject {
 enum DownloadRedirectPolicy {
     static let maxRedirects = 5
     static let allowedDomains = ["huggingface.co", "hf.co"]
+    static let allowedExactHosts = ["tinycloud-models.sam-335.workers.dev"]
 
     static func isAllowedHost(_ host: String?) -> Bool {
         guard let host = host?.lowercased(), !host.isEmpty else { return false }
+        if allowedExactHosts.contains(host) { return true }
         return allowedDomains.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
@@ -259,9 +261,10 @@ public final class ModelStore {
     /// Moves on with every change of selection and every removal, so a running pass knows to reload.
     public var generation: Int { lock.withLock { storedGeneration } }
 
-    /// The model that transcribes: the stored choice while this phone can run it, else Apple Speech.
+    /// The model that transcribes: the stored choice while this phone can run it, else Cohere Nano (or Apple Speech).
     public var selectedModelId: String {
         if let stored = defaults.string(forKey: Self.selectedModelKey), eligibleSpec(stored) != nil { return stored }
+        if eligibleSpec(OnDeviceModelCatalog.cohereNanoId) != nil { return OnDeviceModelCatalog.cohereNanoId }
         return OnDeviceModelCatalog.appleSpeechId
     }
 

@@ -7,7 +7,7 @@ const modelIds: SttModelId[] = ["parakeet-tdt-0.6b-v3-int8", "parakeet-tdt-110m-
 export const IOS_MODEL_CATALOG: readonly { id: IosLocalModelId; label: string; builtIn: boolean; foregroundOnly: boolean; totalBytes: number; minRamBytes: number }[] = [
   { id: "apple-speech", label: "Apple Speech", builtIn: true, foregroundOnly: false, totalBytes: 0, minRamBytes: 0 },
   { id: "parakeet-tdt-0.6b-v3-coreml", label: "Parakeet TDT 0.6B v3", builtIn: false, foregroundOnly: false, totalBytes: 632_169_729, minRamBytes: 5_500_000_000 },
-  { id: "cohere-transcribe-2.0-nano", label: "Cohere Transcribe 2.0 Nano", builtIn: false, foregroundOnly: true, totalBytes: 566_580_888, minRamBytes: 7_500_000_000 },
+  { id: "cohere-transcribe-2.0-nano", label: "Cohere Transcribe 2.0 Nano", builtIn: false, foregroundOnly: false, totalBytes: 445_565_308, minRamBytes: 0 },
 ];
 const ENGINE: Record<IosLocalModelId, OnDeviceSttStatus["engine"]> = {
   "apple-speech": "apple-speech", "parakeet-tdt-0.6b-v3-coreml": "parakeet", "cohere-transcribe-2.0-nano": "cohere",
