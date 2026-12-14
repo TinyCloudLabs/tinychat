@@ -30,48 +30,48 @@ const TINT_PALETTE: Record<
   }
 > = {
   cobalt: {
-    mid: "#F3F4EC",
-    base: "#DDE2F7",
+    mid: "#D1DAFF",
+    base: "#8492FF",
     rim: "#6366F1",
     rimSoft: "#818CF8",
     spark: "#6366F1",
-    edge: "rgba(41, 47, 75, 0.13)",
+    edge: "#3730A3",
     accent: "#6366F1",
   },
   emerald: {
-    mid: "#F2F7F4",
-    base: "#D7F0E5",
+    mid: "#A2F1CD",
+    base: "#24D497",
     rim: "#10B981",
     rimSoft: "#34D399",
     spark: "#10B981",
-    edge: "rgba(6, 78, 59, 0.14)",
+    edge: "#056249",
     accent: "#10B981",
   },
   amber: {
-    mid: "#FAF6EC",
-    base: "#F4E5C2",
+    mid: "#FFDF94",
+    base: "#FFA321",
     rim: "#D97706",
     rimSoft: "#F59E0B",
     spark: "#F59E0B",
-    edge: "rgba(120, 53, 15, 0.14)",
+    edge: "#98440B",
     accent: "#D97706",
   },
   sky: {
-    mid: "#F1F6FA",
-    base: "#D6EAFA",
+    mid: "#A9E5FF",
+    base: "#35B8FF",
     rim: "#0284C7",
     rimSoft: "#38BDF8",
     spark: "#0EA5E9",
-    edge: "rgba(12, 74, 110, 0.14)",
+    edge: "#075985",
     accent: "#0284C7",
   },
   rose: {
-    mid: "#FAF2F4",
-    base: "#F6DCE4",
+    mid: "#FFBDD6",
+    base: "#FF6894",
     rim: "#E11D48",
     rimSoft: "#FB7185",
     spark: "#F43F5E",
-    edge: "rgba(136, 19, 55, 0.14)",
+    edge: "#A71D50",
     accent: "#E11D48",
   },
 };
@@ -328,15 +328,15 @@ export function PrivateCloudCharacter({
           {/* Main volumetric pearlescent body gradient */}
           <linearGradient id={`${scope}-body`} x1="18%" y1="10%" x2="86%" y2="92%">
             <stop offset="0%" stopColor="#FFFFFF" />
-            <stop offset="52%" stopColor={palette.mid} />
+            <stop offset="48%" stopColor={palette.mid} />
             <stop offset="100%" stopColor={palette.base} />
           </linearGradient>
 
           {/* Upper-left pearl specular glow */}
           <radialGradient id={`${scope}-crown`} cx="36%" cy="28%" r="52%">
             <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
-            <stop offset="65%" stopColor="#FAF9F6" stopOpacity="0.4" />
-            <stop offset="100%" stopColor="#FAF9F6" stopOpacity="0" />
+            <stop offset="65%" stopColor="#FFFFFF" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
           </radialGradient>
 
           {/* Violet-indigo contemplative crown glow for thinking */}
@@ -376,7 +376,7 @@ export function PrivateCloudCharacter({
 
           {/* Inner ambient aura behind eyes */}
           <radialGradient id={`${scope}-core`} cx="50%" cy="54%" r="44%">
-            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.88" />
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.58" />
             <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
           </radialGradient>
 
@@ -473,7 +473,7 @@ export function PrivateCloudCharacter({
             </g>
           )}
 
-          {/* Volumetric cloud body with soft drop shadow & delicate edge */}
+          {/* Volumetric cloud body with soft drop shadow */}
           <g filter={`url(#${scope}-shadow)`}>
             <path d={CLOUD_SILHOUETTE_PATH} fill={`url(#${scope}-body)`} />
 
@@ -534,19 +534,17 @@ export function PrivateCloudCharacter({
                 strokeLinecap="round"
               />
             </g>
-
-            {/* Hairline surface edge so Light Mode pure-white cards keep crisp contrast */}
-            <path
-              d={CLOUD_SILHOUETTE_PATH}
-              fill="none"
-              stroke={
-                effectiveMood === "working"
-                  ? "rgba(79, 70, 229, 0.24)"
-                  : palette.edge
-              }
-              strokeWidth="1"
-            />
           </g>
+
+          {/* Draw the edge outside the shadow filter so it stays sharp even at composer size. */}
+          <path
+            d={CLOUD_SILHOUETTE_PATH}
+            fill="none"
+            stroke={effectiveMood === "working" ? "#4F46E5" : palette.edge}
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+            className="opacity-50 dark:opacity-20"
+          />
 
           {/* Role accessories above / around the body */}
           {accessory === "sprout" && (
