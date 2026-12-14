@@ -76,11 +76,19 @@ export {
 } from "./catalog";
 export {
   activeTimeWindow,
+  deviceTimeZone,
   evaluateAdaptiveFeed,
   isUrgentOverride,
+  localDateStamp,
   localMinutesOfDay,
+  nextWindowBoundaryMs,
   type EvaluateAdaptiveFeedOptions,
 } from "./engine";
+export {
+  quietWindowInstanceKey,
+  readPausedQuietWindow,
+  savePausedQuietWindow,
+} from "./quietPause";
 export {
   clearFeedPolicy,
   deliverFeedPolicy,

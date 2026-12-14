@@ -13,7 +13,7 @@ import {
 } from "./compiler";
 import { CuratorAssignmentCard } from "./CuratorAssignmentCard";
 import { DEFAULT_CURATOR_PROMPT, DEFAULT_TUNING_THREAD_SUBJECT } from "./curatorHandoff";
-import { activeTimeWindow } from "./engine";
+import { activeTimeWindow, deviceTimeZone } from "./engine";
 import { createDefaultFeedPolicy, parseCuratorBinding, parseFeedPolicy } from "./parse";
 import type { CuratorBinding, FeedOperatorStatus, FeedPolicyV1, TimeWindowId } from "./types";
 import "../blocks/tokens.css";
@@ -175,6 +175,20 @@ export function TuneFeedSheet({
   const currentWindow = useMemo(() => activeTimeWindow(effectivePolicy, nowMs), [effectivePolicy, nowMs]);
   const windowLines = useMemo(() => summarizePolicyWindows(effectivePolicy), [effectivePolicy]);
   const diffLines = useMemo(() => (preview ? diffPolicies(preview, policy) : []), [preview, policy]);
+  const localTz = useMemo(() => deviceTimeZone(), []);
+  const timezoneMismatch = Boolean(effectivePolicy.timezone && localTz && effectivePolicy.timezone !== localTz);
+  const quietToggleWindows = useMemo(
+    () => effectivePolicy.windows.filter((w) => w.id === "evening" || w.id === "night" || w.mode === "quiet"),
+    [effectivePolicy.windows],
+  );
+  const updateDraftPolicy = (updater: (current: FeedPolicyV1) => FeedPolicyV1) => {
+    const next = updater(effectivePolicy);
+    setPreview(next);
+    setJsonDraft(JSON.stringify(next, null, 2));
+    setJsonError(null);
+    setErrorMessage(null);
+    setStatusMessage(null);
+  };
   const sourceChecks = useMemo(
     () => checkPolicySources(effectivePolicy, connectedSources),
     [effectivePolicy, connectedSources],
@@ -437,6 +451,71 @@ export function TuneFeedSheet({
               </div>
             </div>
           )}
+
+          <div
+            data-quiet-hours-controls=""
+            className="space-y-2 border-t border-[var(--af-border-subtle)] pt-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[12.5px] font-medium text-[var(--af-ink-primary)]">
+                  Quiet hours
+                </p>
+                <p className="text-[12px] leading-[16px] text-[var(--af-ink-meta)]">
+                  Hold routine work during selected windows (P0 alerts still break through).
+                </p>
+              </div>
+              {timezoneMismatch && localTz && (
+                <button
+                  type="button"
+                  data-tune-use-local-time=""
+                  onClick={() =>
+                    updateDraftPolicy((current) => {
+                      const { timezone: _drop, ...rest } = current;
+                      return rest;
+                    })
+                  }
+                  className={`text-[12px] font-medium text-[var(--af-accent)] underline-offset-2 hover:underline ${focusRing}`}
+                >
+                  Use device time ({localTz})
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Quiet hours windows">
+              {quietToggleWindows.map((win) => {
+                const isQuiet = win.mode === "quiet";
+                return (
+                  <button
+                    key={win.id}
+                    type="button"
+                    aria-pressed={isQuiet}
+                    data-quiet-toggle={win.id}
+                    onClick={() =>
+                      updateDraftPolicy((current) => ({
+                        ...current,
+                        windows: current.windows.map((candidate) => {
+                          if (candidate.id !== win.id) return candidate;
+                          if (candidate.mode === "quiet") {
+                            const { mode: _drop, ...rest } = candidate;
+                            return rest;
+                          }
+                          return { ...candidate, mode: "quiet" as const };
+                        }),
+                      }))
+                    }
+                    className={`af-chip h-8 px-3 text-[12px] ${isQuiet ? "is-active" : ""} ${focusRing}`}
+                  >
+                    Quiet {win.label.toLowerCase()}
+                  </button>
+                );
+              })}
+              {effectivePolicy.timezone && (
+                <span className="ml-auto text-[11.5px] text-[var(--af-ink-meta)]">
+                  Timezone: {effectivePolicy.timezone}
+                </span>
+              )}
+            </div>
+          </div>
         </div>
 
         <div>
