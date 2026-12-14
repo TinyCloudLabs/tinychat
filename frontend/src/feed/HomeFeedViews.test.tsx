@@ -244,3 +244,42 @@ test("in Expanded a card taller than the screen counts once the screen is nearly
   await clock!.advance(1000);
   expect(seen).toEqual(["two"]);
 });
+
+test("a dwell updates open history and preserves a manual undo through later dwells", async () => {
+  const { host } = await mount(source([entry("one", "First question")]), { enabled: true, policy: createDefaultFeedPolicy() });
+  const first = item(host, "First question");
+  const indicator = () => first.querySelector<HTMLButtonElement>("[data-seen-indicator]")!;
+  const details = [...first.querySelectorAll("button")].find((button) => button.textContent?.includes("Details"))!;
+  await act(async () => details.click());
+  expect(first.textContent).not.toContain("You opened it");
+  await scrollIntoView(first);
+  expect(first.textContent).toContain("You opened it");
+  await act(async () => indicator().click());
+  await scrollIntoView(first);
+  expect(indicator().getAttribute("aria-pressed")).toBe("false");
+  await act(async () => indicator().click());
+  expect(indicator().getAttribute("aria-pressed")).toBe("true");
+  expect(seen).toEqual(["one"]);
+});
+
+test("a failed read retries on a new dwell and overlapping dwells share the write", async () => {
+  const feed = source([entry("one", "First question")]);
+  let attempts = 0;
+  let finish!: () => void;
+  feed.markSeen = async () => {
+    if (++attempts === 1) throw new Error("offline");
+    await new Promise<void>((resolve) => { finish = resolve; });
+  };
+  const { host } = await mount(feed, { enabled: true, policy: createDefaultFeedPolicy() });
+  const row = item(host, "First question");
+  const pressed = () => row.querySelector("[data-seen-indicator]")?.getAttribute("aria-pressed");
+  await scrollIntoView(row);
+  expect(pressed()).toBe("false");
+  await report(row, 0);
+  await scrollIntoView(row);
+  await scrollIntoView(row);
+  expect(attempts).toBe(2);
+  expect(pressed()).toBe("false");
+  await act(async () => finish());
+  expect(pressed()).toBe("true");
+});

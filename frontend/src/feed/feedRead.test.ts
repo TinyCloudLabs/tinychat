@@ -140,3 +140,16 @@ test("recent cards publish first, then the reader backfills and advances its app
   expect(next.history).toHaveLength(119);
   expect(next.cards[1]).toBe(full.cards[0]);
 });
+
+test("freshness tallies preserve the exact count and highest rowid, including gaps and empty tables", async () => {
+  const requests: string[] = [];
+  const output = sqlite(requests);
+  const responses = sqlite(requests);
+  value(await initializeFeedDatabases({ output, responses }));
+  expect(await readTally(output, OUTPUT_TALLY)).toEqual(["0:0", "0:0"]);
+  value(await publishFeedCard(output, card("first", 1, "First")));
+  value(await publishFeedCard(output, card("second", 1, "Second")));
+  value(await output.execute("DELETE FROM feed_cards WHERE sequence = 1"));
+  expect(await readTally(output, OUTPUT_TALLY)).toEqual(["1:2", "0:0"]);
+  expect((await readAgent(output, responses)).tally).toEqual(["1:2", "0:0", "0:0", "0:0"]);
+});
