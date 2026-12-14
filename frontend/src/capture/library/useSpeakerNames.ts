@@ -3,7 +3,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { captureEvents } from "../captureEvents";
 import { NO_CALL_SPEAKER_LABELS, readCallParticipants, speakerChoices, suggestCallSpeakerNames, suggestSpeakerNames, type CallParticipants,
   type CallSpeakerLabels } from "./callParticipants";
-import { NO_SPEAKER_NAMES, NO_SUGGESTED_SPEAKER_NAMES, readSpeakerNames, readSuggestedSpeakerNames, speakerDisplayName, suggestedSpeakers,
+import { NO_SPEAKER_NAMES, NO_SUGGESTED_SPEAKER_NAMES, SPEAKER_SUGGESTIONS_KEY, readSpeakerNames, readSuggestedSpeakerNames, speakerDisplayName, suggestedSpeakers,
   withoutSuggestedSpeakerName, withSpeakerName, type SpeakerNames, type SuggestedSpeakerNames } from "./speakerNames";
 import { readCallNamesOnThisMac, saveCallNames, saveCallSpeakerNames } from "@/lib/voiceNotes/callNames";
 import { patchRowSpeakerName } from "@/lib/voiceNotes/voiceNoteRows";
@@ -22,6 +22,8 @@ export interface SpeakerNamesController {
   names: SpeakerNames;
   /** Labels whose name the app suggested and the user has not confirmed or changed. */
   suggested: ReadonlySet<string>;
+  /** Subset with a stored acoustic match, not a calendar or transcript inference. */
+  voiceprintLabels?: ReadonlySet<string>;
   /** Names to offer when renaming `original`: the people seen in the call window, from the row or this Mac. */
   choices: (original: string) => readonly string[];
   /** Renames `original`; saving a suggested label's name unchanged confirms the suggestion. */
@@ -282,6 +284,9 @@ export function useSpeakerNames(options: {
   // A row that cannot be read has no names to show but the call's, and nowhere to save without the space.
   if (row === null && localId === null && participantsHere === null) return undefined;
   const status = change?.key === key ? change : null;
-  return { names: shown.names, suggested: suggestedSpeakers(shown.names, shown.suggestions), choices, rename,
+  const suggested = suggestedSpeakers(shown.names, shown.suggestions);
+  const sources = (metadata as Record<string, Record<string, { source?: string }>> | null)?.[SPEAKER_SUGGESTIONS_KEY];
+  const voiceprintLabels = new Set([...suggested].filter((label) => sources?.[label]?.source === "voiceprint"));
+  return { names: shown.names, suggested, voiceprintLabels, choices, rename,
     undo: status !== null && !status.value.undone ? undo : null, change: status?.value ?? null, failed: failure === key };
 }

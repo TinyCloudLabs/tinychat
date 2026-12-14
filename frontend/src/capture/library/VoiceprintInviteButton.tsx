@@ -27,6 +27,9 @@ import {
   type PendingVoiceprintInvite,
 } from "@/lib/speakerNaming/voiceprintDelegationStore";
 import type { VoiceprintDelegationCandidate } from "@/lib/speakerNaming/voiceprintMatchClient";
+import { voiceprintModelMismatch } from "@/lib/speakerNaming/voiceprintLiveMatcher";
+import { copyText } from "@/lib/copyText";
+import { appPlatform } from "@/lib/platform";
 
 export interface VoiceprintInviteButtonProps {
   tcw: TinyCloudWeb;
@@ -53,7 +56,8 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [authPromptUrl, setAuthPromptUrl] = useState<string | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [termsUrl, setTermsUrl] = useState<string>();
   const [recipientHint, setRecipientHint] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -62,24 +66,30 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
   const [pending, setPending] = useState<PendingVoiceprintInvite[]>([]);
 
   const openkeyApiUrl = resolveOpenKeyApiOrigin(openkeyHost);
-  const defaultLoginUrl = `${openkeyHost.trim().replace(/\/+$/, "")}/auth/login`;
 
   const refreshLists = useCallback(async (pollRemote: boolean) => {
     setRefreshing(true);
     setError(null);
     try {
+      const { getVoiceprintToken } = await import("@/lib/speakerNaming/voiceprintAuth");
+      const token = await getVoiceprintToken(tcw, openkeyApiUrl);
+      setConnected(Boolean(token));
       const initialActive = await loadActiveVoiceprintDelegations(tcw);
       setDelegations(initialActive);
       const initialPending = await listPendingVoiceprintInvites(tcw);
       setPending(initialPending);
-      if (pollRemote && initialPending.length > 0) {
-        const res = await pollPendingVoiceprintInvites({ tcw, openkeyApiUrl }).catch(() => null);
+      if (token && pollRemote && initialPending.length > 0) {
+        const res = await pollPendingVoiceprintInvites({ tcw, openkeyApiUrl });
         if (res && (res.claimed > 0 || res.cleared > 0)) {
           setDelegations(await loadActiveVoiceprintDelegations(tcw));
           setPending(await listPendingVoiceprintInvites(tcw));
         }
       }
     } catch (err) {
+      if (err instanceof OpenKeyAuthRequiredError) {
+        setConnected(false);
+        setTermsUrl(err.termsUrl);
+      }
       setError(err instanceof Error ? err.message : "Could not load voiceprints.");
     } finally {
       setRefreshing(false);
@@ -93,7 +103,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
 
   const copyLink = useCallback(async (linkId: string, url: string) => {
     try {
-      await navigator.clipboard?.writeText(url);
+      if (!await copyText(url)) return setError(`Copy manually: ${url}`);
       setCopiedId(linkId);
       setTimeout(() => setCopiedId((prev) => (prev === linkId ? null : prev)), 2200);
     } catch {
@@ -104,7 +114,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
   const copyMessage = useCallback(async (inv: PendingVoiceprintInvite) => {
     const msg = formatVoiceprintShareMessage(inv.shareUrl, inv.recipientHint);
     try {
-      await navigator.clipboard?.writeText(msg);
+      if (!await copyText(msg)) return setError(`Copy manually: ${msg}`);
       setCopiedMsgId(inv.linkId);
       setTimeout(() => setCopiedMsgId((prev) => (prev === inv.linkId ? null : prev)), 2200);
     } catch {
@@ -112,10 +122,25 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
     }
   }, []);
 
+  const connect = async () => {
+    setCreating(true);
+    setError(null);
+    try {
+      // Preloaded by refreshLists when the panel opens, not by the app entry.
+      const { connectVoiceprints } = await import("@/lib/speakerNaming/voiceprintAuth");
+      await connectVoiceprints(tcw, openkeyApiUrl);
+      setTermsUrl(undefined);
+      await refreshLists(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not connect OpenKey.");
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const handleCreateInvite = useCallback(async () => {
     setCreating(true);
     setError(null);
-    setAuthPromptUrl(null);
     try {
       const created = await createPeerVoiceprintInvite({
         tcw,
@@ -130,14 +155,16 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
       await copyLink(created.linkId, created.shareUrl);
     } catch (err) {
       if (err instanceof OpenKeyAuthRequiredError) {
-        setAuthPromptUrl(err.termsUrl ?? defaultLoginUrl);
+        setTermsUrl(err.termsUrl);
+        setConnected(false);
+        setError(err.message);
       } else {
         setError(err instanceof Error ? err.message : "Could not create voiceprint invite.");
       }
     } finally {
       setCreating(false);
     }
-  }, [tcw, openkeyApiUrl, openkeyHost, recipientHint, copyLink, defaultLoginUrl]);
+  }, [tcw, openkeyApiUrl, openkeyHost, recipientHint, copyLink]);
 
   const handleCancelPending = useCallback(async (linkId: string) => {
     setDeletingId(linkId);
@@ -189,31 +216,45 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
       </div>
 
       <p className="mb-2.5 text-xs text-muted-foreground">
-        Send a match-only OpenKey link to colleagues you meet with often. Once they approve, their voice is labeled automatically at zero credit cost.
+        Invite colleagues to approve match-only access. Ask them to{" "}
+        <a className="underline" href="https://voiceprints.tinycloud.xyz" target="_blank" rel="noopener noreferrer">enroll their voice</a>{" "}
+        first. For matching, OpenKey receives a voice embedding, not the recording.
+        {appPlatform() !== "web" && " Mac and phone share permissions. Browser invites are separate."}
       </p>
 
-      <div className="mb-3 flex gap-1.5">
-        <input
-          type="text"
-          value={recipientHint}
-          onChange={(e) => setRecipientHint(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !creating) void handleCreateInvite();
-          }}
-          placeholder="Colleague name (optional)"
-          className="min-w-0 flex-1 rounded-lg border border-border bg-surface-0 px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
-        />
-        <button
-          type="button"
-          onClick={() => void handleCreateInvite()}
-          disabled={creating}
-          data-testid="create-voiceprint-invite-btn"
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-foreground px-2.5 py-1.5 text-xs font-medium text-background disabled:opacity-50"
-        >
-          <PlusIcon className="size-3.5" />
-          {creating ? "Creating…" : "Invite"}
-        </button>
-      </div>
+      {!connected ? (
+        <div className="mb-3 space-y-2 text-xs" data-testid="voiceprint-openkey-auth-prompt">
+          <p>Connect OpenKey for this session to invite peers and recognize speakers.</p>
+          {termsUrl && <a className="block underline" href={termsUrl} target="_blank" rel="noopener noreferrer">Review OpenKey terms</a>}
+          <button type="button" disabled={creating || refreshing} onClick={() => void connect()}
+            className="inline-flex items-center gap-1 rounded-lg bg-foreground px-2.5 py-1.5 font-medium text-background disabled:opacity-50">
+            {creating ? "Connecting…" : "Connect OpenKey"} <ExternalLinkIcon className="size-3" />
+          </button>
+        </div>
+      ) : (
+        <div className="mb-3 flex gap-1.5">
+          <input
+            type="text"
+            value={recipientHint}
+            onChange={(e) => setRecipientHint(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !creating) void handleCreateInvite();
+            }}
+            placeholder="Colleague name (optional)"
+            className="min-w-0 flex-1 rounded-lg border border-border bg-surface-0 px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
+          />
+          <button
+            type="button"
+            onClick={() => void handleCreateInvite()}
+            disabled={creating}
+            data-testid="create-voiceprint-invite-btn"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-foreground px-2.5 py-1.5 text-xs font-medium text-background disabled:opacity-50"
+          >
+            <PlusIcon className="size-3.5" />
+            {creating ? "Creating…" : "Invite"}
+          </button>
+        </div>
+      )}
 
       {lastCreated && (
         <div
@@ -222,7 +263,8 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
         >
           <div className="flex items-start justify-between gap-2">
             <span>
-              Link copied{lastCreated.recipientHint ? ` for ${lastCreated.recipientHint}` : ""} — send it via chat or email.
+              Invite created{lastCreated.recipientHint ? ` for ${lastCreated.recipientHint}` : ""}.{" "}
+              {copiedId === lastCreated.linkId ? "Link copied." : "Send the link by chat or email."}
             </span>
             <button
               type="button"
@@ -241,38 +283,6 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
             >
               {copiedMsgId === lastCreated.linkId ? <CheckIcon className="size-3 text-emerald-500" /> : <MessageSquareIcon className="size-3" />}
               {copiedMsgId === lastCreated.linkId ? "Message copied" : "Copy ready-to-send message"}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {authPromptUrl && (
-        <div
-          role="alert"
-          data-testid="voiceprint-openkey-auth-prompt"
-          className="mb-2.5 flex flex-col gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-xs text-foreground"
-        >
-          <span>
-            Sign in to OpenKey first (and allow OpenKey cookies if Safari or Brave blocks cross-site cookies) to create voiceprint invites.
-          </span>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => window.open(authPromptUrl, "_blank", "noopener,noreferrer")}
-              className="inline-flex items-center gap-1 rounded-md bg-foreground px-2.5 py-1 text-[11px] font-medium text-background"
-            >
-              Open OpenKey
-              <ExternalLinkIcon className="size-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthPromptUrl(null);
-                void handleCreateInvite();
-              }}
-              className="rounded-md border border-border bg-surface-0 px-2 py-1 text-[11px] font-medium hover:bg-surface-2"
-            >
-              Try again
             </button>
           </div>
         </div>
@@ -341,7 +351,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
         </div>
         {delegations.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            No peer voiceprints yet. Invite colleagues you meet with often — their voice will be labeled automatically.
+            No active peer permissions yet.
           </p>
         ) : (
           <div className="flex flex-col gap-1.5">
@@ -352,6 +362,9 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-foreground">{d.displayName}</div>
                     {exp && <div className="text-[11px] text-muted-foreground">Until {exp}</div>}
+                    {voiceprintModelMismatch(tcw, d.delegateId) && (
+                      <p className="text-xs text-amber-700">Different speaker model. Ask this peer to enroll again.</p>
+                    )}
                   </div>
                   <button
                     type="button"

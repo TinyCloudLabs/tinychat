@@ -102,6 +102,18 @@ const until = (landed: () => boolean) => act(async () => {
   for (let turn = 0; turn < 500 && !landed(); turn++) await new Promise((resolve) => setImmediate(resolve));
 });
 
+test("the transcript distinguishes an auto-applied voice match from a transcript guess", async () => {
+  const metadata = {
+    ...page(), speaker_names: { "Speaker 1": "Alice Chen", "Speaker 2": "Bob Stone" },
+    speaker_suggestions: {
+      "Speaker 1": { name: "Alice Chen", source: "voiceprint", basis: "voiceprint" },
+      "Speaker 2": { name: "Bob Stone", source: "ai_transcript", basis: "introduced" },
+    },
+  };
+  await mount(space(metadata).tcw, metadata);
+  expect(all("speaker-suggested").map((badge) => badge.textContent)).toEqual([COPY.basis.voiceprint, COPY.suggested]);
+});
+
 test("a label with a suggested name shows the stored label, the name as a question, Use and Dismiss; the question opens the words it rests on", async () => {
   const { tcw } = space(page());
   await mount(tcw, page());

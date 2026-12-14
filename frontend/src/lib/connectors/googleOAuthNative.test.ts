@@ -21,10 +21,9 @@ import {
   nativeOAuthState,
   parseNativeOAuthReturn,
   startNativeOAuth,
-  type NativeListenerHandle,
   type NativeOAuthOutcome,
-  type NativeOAuthPorts,
 } from "./googleOAuthNative";
+import { fakePorts, fakeTimers, flush, type FakePorts } from "./nativeOAuth.fixture";
 
 const STATE = nativeOAuthState("Q2hhbmdlTWVQbGVhc2VfMDEyMzQ1Njc4OQ");
 const OTHER_STATE = nativeOAuthState("T3RoZXJBdHRlbXB0XzAxMjM0NTY3ODlhYg");
@@ -84,94 +83,6 @@ describe("parseNativeOAuthReturn", () => {
 });
 
 // ── The attempt's lifecycle ──────────────────────────────────────────
-
-interface FakePorts extends NativeOAuthPorts {
-  events: string[];
-  openUrl(url: string): void;
-  closeTab(): void;
-  listeners(): number;
-  closeCalls: number;
-}
-
-function fakePorts(options: {
-  openFails?: boolean;
-  registerFails?: "url" | "closed";
-  closeRejects?: boolean;
-  holdRegistration?: Promise<void>;
-  /** openBrowser resolves only when this does (the browser is still being presented). */
-  holdOpen?: Promise<void>;
-} = {}): FakePorts {
-  const urlListeners = new Set<(url: string) => void>();
-  const closedListeners = new Set<() => void>();
-  const events: string[] = [];
-  const handle = <T>(set: Set<T>, listener: T, name: string): NativeListenerHandle => ({
-    remove: () => {
-      set.delete(listener);
-      events.push(`remove:${name}`);
-    },
-  });
-  const ports: FakePorts = {
-    events,
-    closeCalls: 0,
-    async openBrowser(url) {
-      events.push(`open:${url}`);
-      await options.holdOpen;
-      if (options.openFails) throw new Error("no browser");
-    },
-    async closeBrowser() {
-      ports.closeCalls++;
-      events.push("close");
-      if (options.closeRejects) throw new Error("No active window to close!");
-    },
-    async onBrowserClosed(listener) {
-      await options.holdRegistration;
-      if (options.registerFails === "closed") throw new Error("not implemented");
-      closedListeners.add(listener);
-      events.push("listen:closed");
-      return handle(closedListeners, listener, "closed");
-    },
-    async onAppUrlOpen(listener) {
-      await options.holdRegistration;
-      if (options.registerFails === "url") throw new Error("not implemented");
-      urlListeners.add(listener);
-      events.push("listen:url");
-      return handle(urlListeners, listener, "url");
-    },
-    openUrl(url) {
-      for (const listener of [...urlListeners]) listener(url);
-    },
-    closeTab() {
-      for (const listener of [...closedListeners]) listener();
-    },
-    listeners: () => urlListeners.size + closedListeners.size,
-  };
-  return ports;
-}
-
-function fakeTimers() {
-  const pending = new Map<number, { callback: () => void; ms: number }>();
-  let next = 1;
-  return {
-    set(callback: () => void, ms: number) {
-      const id = next++;
-      pending.set(id, { callback, ms });
-      return id;
-    },
-    clear(id: unknown) {
-      pending.delete(id as number);
-    },
-    fire() {
-      const due = [...pending.entries()];
-      pending.clear();
-      for (const [, { callback }] of due) callback();
-    },
-    get delays() {
-      return [...pending.values()].map((entry) => entry.ms);
-    },
-  };
-}
-
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function start(ports: FakePorts, timers = fakeTimers()) {
   const outcomes: NativeOAuthOutcome[] = [];

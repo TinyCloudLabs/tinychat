@@ -21,8 +21,10 @@ mod google_oauth;
 mod in_app_media_guard;
 mod in_app_webview;
 mod manage_storage;
+mod oauth_loopback;
 mod privacy_policy;
 mod update_check;
+mod voiceprint_oauth;
 // Release-profile library tests validate probe names without putting the
 // self-test in the ordinary shipped binary.
 #[cfg(all(
@@ -78,6 +80,7 @@ pub fn run() {
         google_oauth::google_oauth_wait,
         google_oauth::google_oauth_cancel,
         google_oauth::google_oauth_open_browser,
+        voiceprint_oauth::voiceprint_oauth_authorize,
         manage_storage::open_manage_storage,
         privacy_policy::open_privacy_policy,
         update_check::check_desktop_update,
@@ -137,6 +140,7 @@ pub fn run() {
             google_oauth::google_oauth_wait,
             google_oauth::google_oauth_cancel,
             google_oauth::google_oauth_open_browser,
+            voiceprint_oauth::voiceprint_oauth_authorize,
             manage_storage::open_manage_storage,
             privacy_policy::open_privacy_policy,
             update_check::check_desktop_update,
@@ -210,6 +214,7 @@ pub fn run() {
             google_oauth::google_oauth_wait,
             google_oauth::google_oauth_cancel,
             google_oauth::google_oauth_open_browser,
+            voiceprint_oauth::voiceprint_oauth_authorize,
             manage_storage::open_manage_storage,
             privacy_policy::open_privacy_policy,
             update_check::check_desktop_update,

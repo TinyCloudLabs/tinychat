@@ -1,30 +1,29 @@
-// KV-backed store for received match-only biometric voiceprint delegations, pending peer invites,
-// cross-device OpenKey `/result` claiming, and `#biometric_consent=...` redirect fragment parsing.
+// KV-backed store for OpenKey match-only grant metadata, pending peer invites,
+// and authenticated cross-device OpenKey `/result` claiming.
 //
-// Each delegation lives under `biometrics/delegations/v1/<delegateId>` and each pending invite under
-// `biometrics/pending-invites/v1/<linkId>` in the user's app TinyCloud space (`tcw.kv`).
+// OpenKey binds both results and grants to the requesting OAuth client. Keep native
+// grants together but never replace or probe a browser grant from the native apps.
 // All KV operations run sequentially (TinyCloud drops concurrent requests on one space).
 import { CONNECTORS_KV_PREFIX } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { appPlatform } from "../platform";
 import type { VoiceprintDelegationCandidate } from "./voiceprintMatchClient";
 
-export const VOICEPRINT_DELEGATION_PREFIX = `${CONNECTORS_KV_PREFIX}/biometrics/delegations/v1/`;
-export const VOICEPRINT_PENDING_INVITE_PREFIX = `${CONNECTORS_KV_PREFIX}/biometrics/pending-invites/v1/`;
-const STASHED_CONSENT_HASH_KEY = "tinychat.pendingBiometricConsentHash";
+const root = `${CONNECTORS_KV_PREFIX}/biometrics${appPlatform() === "web" ? "" : "/native"}`;
+const VOICEPRINT_DELEGATION_PREFIX = `${root}/delegations/v1/`;
+const VOICEPRINT_PENDING_INVITE_PREFIX = `${root}/pending-invites/v1/`;
 const DELEGATE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const LINK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 export interface StoredVoiceprintDelegation {
   schema: "tinycloud.tinychat.voiceprint-delegation/v1";
+  /** OpenKey delegation CID. Neither the signed grant nor a voiceprint belongs in this space. */
   delegateId: string;
   displayName: string;
   ownerDid: string;
-  delegation: string;
   expiresAt: string;
   savedAt: string;
   lastUsedAt?: string;
-  /** Opaque `tinycloud.biometrics.voiceprint.sealed/v1` (or dev `v1`) payload forwarded directly to PTX. */
-  voiceprint: unknown;
 }
 
 export interface PendingVoiceprintInvite {
@@ -38,14 +37,12 @@ export interface PendingVoiceprintInvite {
 
 export interface ParsedBiometricConsentCallback {
   delegationCid: string;
-  delegation: string;
   ownerDid: string;
   optionalDisplayName: string | null;
-  purpose: string;
+  purpose: "voiceprint_peer_match";
   expiresAt: string;
   biometricOnly: true;
   linkId: string;
-  sealedVoiceprint?: unknown;
 }
 
 export function voiceprintDelegationKey(delegateId: string): string {
@@ -77,26 +74,16 @@ export function resolveOpenKeyApiOrigin(openkeyWebOrigin: string): string {
   }
 }
 
-function decodeBase64UrlUtf8(encoded: string): string {
-  const normalized = encoded.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
-  const binary = atob(padded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-}
-
-/** Validates an already-parsed callback object (shared by redirect fragment and `/result` claim). */
+/** Allowlist metadata from a claimed result, discarding the signed grant and any legacy template. */
 export function parseBiometricConsentCallbackObject(raw: unknown): ParsedBiometricConsentCallback | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const c = raw as Record<string, unknown>;
   if (
     typeof c.delegationCid !== "string" || !DELEGATE_ID_RE.test(c.delegationCid) ||
-    typeof c.delegation !== "string" || c.delegation.length === 0 ||
     typeof c.ownerDid !== "string" || !c.ownerDid.startsWith("did:") ||
     typeof c.expiresAt !== "string" || !Number.isFinite(Date.parse(c.expiresAt)) ||
-    c.biometricOnly !== true ||
-    typeof c.linkId !== "string" || c.linkId.length === 0
+    c.biometricOnly !== true || c.purpose !== "voiceprint_peer_match" ||
+    typeof c.linkId !== "string" || !LINK_ID_RE.test(c.linkId)
   ) {
     return null;
   }
@@ -105,58 +92,16 @@ export function parseBiometricConsentCallbackObject(raw: unknown): ParsedBiometr
     : null;
   return {
     delegationCid: c.delegationCid,
-    delegation: c.delegation,
     ownerDid: c.ownerDid,
     optionalDisplayName,
-    purpose: typeof c.purpose === "string" ? c.purpose : "voiceprint_peer_match",
+    purpose: c.purpose,
     expiresAt: c.expiresAt,
     biometricOnly: true,
     linkId: c.linkId,
-    ...(c.sealedVoiceprint && typeof c.sealedVoiceprint === "object" && !Array.isArray(c.sealedVoiceprint)
-      ? { sealedVoiceprint: c.sealedVoiceprint }
-      : {}),
   };
 }
 
-/**
- * Parses OpenKey's `#biometric_consent=<base64url JSON>` redirect fragment returned after a guest approves a
- * biometric consent link (`/a/<bcl_...>`). Returns null if the hash is absent or malformed.
- */
-export function parseBiometricConsentCallbackHash(hash: string): ParsedBiometricConsentCallback | null {
-  const trimmed = hash.startsWith("#") ? hash.slice(1) : hash;
-  if (!trimmed) return null;
-  const params = new URLSearchParams(trimmed);
-  const encoded = params.get("biometric_consent");
-  if (!encoded) return null;
-  try {
-    return parseBiometricConsentCallbackObject(JSON.parse(decodeBase64UrlUtf8(encoded)));
-  } catch {
-    return null;
-  }
-}
-
-/** Stashes a `#biometric_consent=...` hash across a sign-in redirect when the user is signed out. */
-export function stashPendingConsentHash(hash: string): boolean {
-  if (!parseBiometricConsentCallbackHash(hash)) return false;
-  try {
-    globalThis.sessionStorage?.setItem(STASHED_CONSENT_HASH_KEY, hash);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Reads and clears any stashed `#biometric_consent=...` hash after sign-in completes. */
-export function takeStashedConsentHash(): string | null {
-  try {
-    const raw = globalThis.sessionStorage?.getItem(STASHED_CONSENT_HASH_KEY) ?? null;
-    if (raw) globalThis.sessionStorage?.removeItem(STASHED_CONSENT_HASH_KEY);
-    return raw;
-  } catch {
-    return null;
-  }
-}
-
+/** Project both legacy v1 records and new writes onto the same metadata-only shape. */
 function parseStoredEntry(raw: unknown): StoredVoiceprintDelegation | null {
   let obj: unknown = raw;
   if (typeof raw === "string") {
@@ -168,9 +113,7 @@ function parseStoredEntry(raw: unknown): StoredVoiceprintDelegation | null {
     typeof r.delegateId !== "string" || !DELEGATE_ID_RE.test(r.delegateId) ||
     typeof r.displayName !== "string" || r.displayName.trim() === "" ||
     typeof r.ownerDid !== "string" || !r.ownerDid.startsWith("did:") ||
-    typeof r.delegation !== "string" || r.delegation.length === 0 ||
-    typeof r.expiresAt !== "string" || !Number.isFinite(Date.parse(r.expiresAt)) ||
-    r.voiceprint === undefined || r.voiceprint === null || typeof r.voiceprint !== "object"
+    typeof r.expiresAt !== "string" || !Number.isFinite(Date.parse(r.expiresAt))
   ) {
     return null;
   }
@@ -179,11 +122,9 @@ function parseStoredEntry(raw: unknown): StoredVoiceprintDelegation | null {
     delegateId: r.delegateId,
     displayName: r.displayName.trim(),
     ownerDid: r.ownerDid,
-    delegation: r.delegation,
     expiresAt: r.expiresAt,
     savedAt: typeof r.savedAt === "string" ? r.savedAt : new Date().toISOString(),
     ...(typeof r.lastUsedAt === "string" ? { lastUsedAt: r.lastUsedAt } : {}),
-    voiceprint: r.voiceprint,
   };
 }
 
@@ -215,34 +156,22 @@ export async function saveVoiceprintDelegation(
   tcw: TinyCloudWeb,
   input: Omit<StoredVoiceprintDelegation, "schema" | "savedAt"> & { savedAt?: string },
 ): Promise<boolean> {
-  if (!DELEGATE_ID_RE.test(input.delegateId) || !input.displayName.trim() || !input.voiceprint) return false;
+  const record = parseStoredEntry(input);
+  if (!record) return false;
   const space = tcw;
-  const record: StoredVoiceprintDelegation = {
-    schema: "tinycloud.tinychat.voiceprint-delegation/v1",
-    delegateId: input.delegateId,
-    displayName: input.displayName.trim(),
-    ownerDid: input.ownerDid,
-    delegation: input.delegation,
-    expiresAt: input.expiresAt,
-    savedAt: input.savedAt ?? new Date().toISOString(),
-    ...(input.lastUsedAt ? { lastUsedAt: input.lastUsedAt } : {}),
-    voiceprint: input.voiceprint,
-  };
   const res = await space.kv.put(voiceprintDelegationKey(record.delegateId), JSON.stringify(record));
   if (!res.ok) return false;
-  // Supersede older delegations for the same peer (ownerDid) so two identical templates never tie in PTX margin scoring.
-  if (record.ownerDid) {
-    const listed = await space.kv.list({ path: VOICEPRINT_DELEGATION_PREFIX, source: "network" });
-    if (listed.ok && Array.isArray(listed.data?.keys)) {
-      const ownKey = voiceprintDelegationKey(record.delegateId);
-      for (const key of listed.data.keys) {
-        if (key === ownKey || !key.startsWith(VOICEPRINT_DELEGATION_PREFIX)) continue;
-        const item = await space.kv.get(key);
-        if (!item.ok) continue;
-        const entry = parseStoredEntry(item.data?.data);
-        if (entry && entry.ownerDid === record.ownerDid && entry.delegateId !== record.delegateId) {
-          await kvDeleteKey(tcw, key).catch(() => undefined);
-        }
+  // Supersede older grants for this peer so renewals never produce duplicate matches.
+  const listed = await space.kv.list({ path: VOICEPRINT_DELEGATION_PREFIX, source: "network" });
+  if (listed.ok && Array.isArray(listed.data?.keys)) {
+    const ownKey = voiceprintDelegationKey(record.delegateId);
+    for (const key of listed.data.keys) {
+      if (key === ownKey || !key.startsWith(VOICEPRINT_DELEGATION_PREFIX)) continue;
+      const item = await space.kv.get(key);
+      if (!item.ok) continue;
+      const entry = parseStoredEntry(item.data?.data);
+      if (entry && entry.ownerDid === record.ownerDid && entry.delegateId !== record.delegateId) {
+        await kvDeleteKey(tcw, key).catch(() => undefined);
       }
     }
   }
@@ -298,20 +227,18 @@ export async function loadActiveVoiceprintDelegations(
     if (Date.parse(entry.expiresAt) <= nowMs) continue;
     entries.push(entry);
   }
-  // Keep only the newest active delegation per ownerDid so re-enrolling/renewing a peer never causes a PTX margin tie.
+  // Keep the newest active grant per peer even if an older key could not be deleted.
   entries.sort((a, b) => Date.parse(b.savedAt) - Date.parse(a.savedAt) || Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
   const seenOwners = new Set<string>();
   const candidates: VoiceprintDelegationCandidate[] = [];
   for (const entry of entries) {
-    if (entry.ownerDid) {
-      if (seenOwners.has(entry.ownerDid)) continue;
-      seenOwners.add(entry.ownerDid);
-    }
+    if (seenOwners.has(entry.ownerDid)) continue;
+    seenOwners.add(entry.ownerDid);
     candidates.push({
       delegateId: entry.delegateId,
       displayName: entry.displayName,
       lastUsedAt: entry.lastUsedAt ?? entry.savedAt,
-      voiceprint: entry.voiceprint,
+      ownerDid: entry.ownerDid,
       expiresAt: entry.expiresAt,
     });
   }
@@ -323,14 +250,11 @@ export async function saveBiometricConsentCallback(
   callback: ParsedBiometricConsentCallback,
   fallbackDisplayName = "Enrolled Speaker",
 ): Promise<boolean> {
-  if (!callback.sealedVoiceprint) return false;
   return saveVoiceprintDelegation(tcw, {
     delegateId: callback.delegationCid,
     displayName: callback.optionalDisplayName ?? fallbackDisplayName,
     ownerDid: callback.ownerDid,
-    delegation: callback.delegation,
     expiresAt: callback.expiresAt,
-    voiceprint: callback.sealedVoiceprint,
   });
 }
 
@@ -363,8 +287,8 @@ export class OpenKeyAuthRequiredError extends Error {
     super(
       message ??
         (status === 403
-          ? "Accept OpenKey Terms of Service to create voiceprint invites."
-          : "Sign in to OpenKey first (or allow OpenKey cookies) to create voiceprint invites."),
+          ? "Accept OpenKey Terms of Service to use voiceprint invites."
+          : "Connect your OpenKey account to use voiceprint invites."),
     );
     this.name = "OpenKeyAuthRequiredError";
   }
@@ -372,8 +296,8 @@ export class OpenKeyAuthRequiredError extends Error {
 
 export function formatVoiceprintShareMessage(shareUrl: string, recipientHint?: string): string {
   const name = recipientHint?.trim();
-  const greeting = name ? `Hi ${name} — ` : "";
-  return `${greeting}tap this OpenKey link to share a match-only voiceprint so my meeting notes label your voice automatically (no app install, revocable anytime): ${shareUrl}`;
+  const greeting = name ? `Hi ${name} — can` : "Can";
+  return `${greeting} I label your voice in my meeting notes? If you haven't enrolled yet, start at https://voiceprints.tinycloud.xyz. Then review this match-only request in OpenKey: ${shareUrl} You can revoke access anytime.`;
 }
 
 export async function deletePendingVoiceprintInvite(tcw: TinyCloudWeb, linkId: string): Promise<boolean> {
@@ -385,33 +309,57 @@ async function removePendingInvite(tcw: TinyCloudWeb, linkId: string): Promise<v
   await kvDeleteKey(tcw, voiceprintPendingInviteKey(linkId));
 }
 
-export interface CreatePeerInviteOptions {
+interface ConsentRequestOptions {
   tcw: TinyCloudWeb;
   openkeyApiUrl: string;
+  getAuthToken?: () => Promise<string | null>;
+  fetchImpl?: typeof fetch;
+}
+
+async function consentAuthorization(options: ConsentRequestOptions): Promise<string> {
+  // The store is loaded at startup, but requester auth is needed only for a live invite.
+  const token = options.getAuthToken
+    ? await options.getAuthToken()
+    : await (await import("./voiceprintAuth")).getVoiceprintToken(options.tcw, options.openkeyApiUrl);
+  if (!token) throw new OpenKeyAuthRequiredError(401);
+  return `Bearer ${token}`;
+}
+
+async function checkConsentAuth(response: Response): Promise<void> {
+  if (response.status === 401) throw new OpenKeyAuthRequiredError(401);
+  if (response.status === 403) {
+    const body = (await response.json().catch(() => null)) as { error?: unknown; terms_url?: unknown } | null;
+    if (body?.error === "terms_required") {
+      throw new OpenKeyAuthRequiredError(403, typeof body.terms_url === "string" ? body.terms_url : undefined);
+    }
+  }
+}
+
+export interface CreatePeerInviteOptions extends ConsentRequestOptions {
   openkeyWebUrl: string;
   requesterName: string;
   requesterLegalEntity?: string;
   recipientHint?: string;
   scopePreset?: "this_meeting" | "recurring_calls" | "annual_max";
   meetingId?: string;
-  fetchImpl?: typeof fetch;
 }
 
 /**
  * Creates a hosted OpenKey biometric consent link for a peer (`openkey.so/a/bcl_...`) and tracks it as pending
- * in `tcw.kv` so TinyChat can automatically claim the approved sealed delegation once the peer approves on
- * their own device.
+ * in `tcw.kv` so TinyChat can claim the grant after the peer approves on their own device.
  */
 export async function createPeerVoiceprintInvite(options: CreatePeerInviteOptions): Promise<PendingVoiceprintInvite> {
   const fetcher = options.fetchImpl ?? fetch.bind(globalThis);
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const webOrigin = options.openkeyWebUrl.trim().replace(/\/+$/, "");
-  const requesterDid = options.tcw.did || "did:key:z6MkTinyCloudOne";
+  const requesterDid = options.tcw.did;
+  if (!requesterDid) throw new OpenKeyAuthRequiredError(401);
+  const authorization = await consentAuthorization(options);
 
   const response = await fetcher(`${apiOrigin}/api/biometrics/consent-links`, {
     method: "POST",
-    credentials: "include",
-    headers: { "content-type": "application/json" },
+    credentials: "omit",
+    headers: { "Content-Type": "application/json", Authorization: authorization },
     body: JSON.stringify({
       schema: "tinycloud.biometrics.consent-link/request/v1",
       requesterDid,
@@ -427,33 +375,25 @@ export async function createPeerVoiceprintInvite(options: CreatePeerInviteOption
       biometricOnly: true,
     }),
   });
-  if (response.status === 401) {
-    throw new OpenKeyAuthRequiredError(401);
-  }
-  if (response.status === 403) {
-    const errBody = (await response.json().catch(() => null)) as { error?: unknown; terms_url?: unknown } | null;
-    if (errBody?.error === "terms_required") {
-      throw new OpenKeyAuthRequiredError(403, typeof errBody.terms_url === "string" ? errBody.terms_url : undefined);
-    }
-  }
+  await checkConsentAuth(response);
   if (!response.ok) {
     throw new Error(`Could not create voiceprint invite (${response.status})`);
   }
-  const created = (await response.json()) as { linkId?: unknown; path?: unknown; expiresAt?: unknown };
-  if (typeof created.linkId !== "string" || !LINK_ID_RE.test(created.linkId) || typeof created.expiresAt !== "string") {
+  const created = (await response.json()) as { linkId?: unknown; expiresAt?: unknown };
+  if (typeof created.linkId !== "string" || !LINK_ID_RE.test(created.linkId) ||
+      typeof created.expiresAt !== "string" || !Number.isFinite(Date.parse(created.expiresAt))) {
     throw new Error("OpenKey returned an unreadable consent link");
   }
-  const sharePath = typeof created.path === "string" && created.path.startsWith("/") ? created.path : `/a/${created.linkId}`;
   const pending: PendingVoiceprintInvite = {
     schema: "tinycloud.tinychat.voiceprint-pending-invite/v1",
     linkId: created.linkId,
-    shareUrl: `${webOrigin}${sharePath}`,
+    shareUrl: `${webOrigin}/a/${created.linkId}`,
     ...(options.recipientHint?.trim() ? { recipientHint: options.recipientHint.trim() } : {}),
     createdAt: new Date().toISOString(),
     expiresAt: created.expiresAt,
   };
-  const space = options.tcw;
-  await space.kv.put(voiceprintPendingInviteKey(pending.linkId), JSON.stringify(pending));
+  const saved = await options.tcw.kv.put(voiceprintPendingInviteKey(pending.linkId), JSON.stringify(pending));
+  if (!saved.ok) throw new Error("Could not save pending voiceprint invite");
   return pending;
 }
 
@@ -463,18 +403,14 @@ export interface PollPendingInvitesResult {
   cleared: number;
 }
 
-/**
- * Checks all pending peer consent links against OpenKey `GET /api/biometrics/consent-links/:id/result`.
- * Approved links are saved to `tcw.kv` (including opaque `sealedVoiceprint`) and acknowledged via `DELETE /:id/result`.
- */
+interface PollPendingInvitesOptions extends ConsentRequestOptions {
+  nowMs?: number;
+}
+
 const inFlightPolls = new WeakMap<TinyCloudWeb, Promise<PollPendingInvitesResult>>();
 
-export function pollPendingVoiceprintInvites(options: {
-  tcw: TinyCloudWeb;
-  openkeyApiUrl: string;
-  fetchImpl?: typeof fetch;
-  nowMs?: number;
-}): Promise<PollPendingInvitesResult> {
+/** Claim a peer's approval and acknowledge it only after its metadata is saved in TinyCloud. */
+export function pollPendingVoiceprintInvites(options: PollPendingInvitesOptions): Promise<PollPendingInvitesResult> {
   const existing = inFlightPolls.get(options.tcw);
   if (existing) return existing;
   const run = runPollPendingVoiceprintInvites(options).finally(() => {
@@ -484,12 +420,7 @@ export function pollPendingVoiceprintInvites(options: {
   return run;
 }
 
-async function runPollPendingVoiceprintInvites(options: {
-  tcw: TinyCloudWeb;
-  openkeyApiUrl: string;
-  fetchImpl?: typeof fetch;
-  nowMs?: number;
-}): Promise<PollPendingInvitesResult> {
+async function runPollPendingVoiceprintInvites(options: PollPendingInvitesOptions): Promise<PollPendingInvitesResult> {
   const fetcher = options.fetchImpl ?? fetch.bind(globalThis);
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const nowMs = options.nowMs ?? Date.now();
@@ -500,6 +431,7 @@ async function runPollPendingVoiceprintInvites(options: {
   let claimed = 0;
   let pending = 0;
   let cleared = 0;
+  let authorization: string | undefined;
 
   for (const key of listed.data.keys) {
     if (!key.startsWith(VOICEPRINT_PENDING_INVITE_PREFIX)) continue;
@@ -513,11 +445,14 @@ async function runPollPendingVoiceprintInvites(options: {
       continue;
     }
 
+    authorization ??= await consentAuthorization(options);
+    const resultUrl = `${apiOrigin}/api/biometrics/consent-links/${invite.linkId}/result`;
     let response: Response;
     try {
-      response = await fetcher(`${apiOrigin}/api/biometrics/consent-links/${invite.linkId}/result`, {
+      response = await fetcher(resultUrl, {
         method: "GET",
-        credentials: "include",
+        credentials: "omit",
+        headers: { Authorization: authorization },
         cache: "no-store",
       });
     } catch {
@@ -525,7 +460,9 @@ async function runPollPendingVoiceprintInvites(options: {
       continue;
     }
 
-    if (response.status === 404 || response.status === 410) {
+    await checkConsentAuth(response);
+    // A different OpenKey account or OAuth client also sees 404. Preserve the invite until expiry.
+    if (response.status === 410) {
       await removePendingInvite(options.tcw, invite.linkId);
       cleared++;
       continue;
@@ -535,32 +472,31 @@ async function runPollPendingVoiceprintInvites(options: {
       continue;
     }
 
-    const body = (await response.json().catch(() => null)) as { status?: unknown; callback?: unknown } | null;
-    if (body?.status === "pending") {
+    const body = (await response.json().catch(() => null)) as { status?: unknown; linkId?: unknown; callback?: unknown } | null;
+    if (body?.linkId !== invite.linkId) {
       pending++;
       continue;
     }
-    if (body?.status === "declined" || body?.status === "revoked" || body?.status === "claimed") {
+    if (body.status === "declined" || body.status === "revoked" || body.status === "claimed") {
       await removePendingInvite(options.tcw, invite.linkId);
       cleared++;
       continue;
     }
-    if (body?.status === "approved") {
+    if (body.status === "approved") {
       const cb = parseBiometricConsentCallbackObject(body.callback);
-      if (cb && cb.sealedVoiceprint) {
-        const ok = await saveBiometricConsentCallback(options.tcw, cb, invite.recipientHint ?? "Enrolled Speaker");
-        if (ok) {
-          claimed++;
-          await removePendingInvite(options.tcw, invite.linkId);
-          await fetcher(`${apiOrigin}/api/biometrics/consent-links/${invite.linkId}/result`, {
-            method: "DELETE",
-            credentials: "include",
-          }).catch(() => undefined);
-          continue;
-        }
+      if (cb?.linkId === invite.linkId && Date.parse(cb.expiresAt) > nowMs &&
+          await saveBiometricConsentCallback(options.tcw, cb, invite.recipientHint ?? "Enrolled Speaker")) {
+        claimed++;
+        await removePendingInvite(options.tcw, invite.linkId);
+        await fetcher(resultUrl, {
+          method: "DELETE",
+          credentials: "omit",
+          headers: { Authorization: authorization },
+        }).catch(() => undefined);
+        continue;
       }
-      pending++;
     }
+    pending++;
   }
 
   return { claimed, pending, cleared };

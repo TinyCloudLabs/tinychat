@@ -1,6 +1,6 @@
 // Voiceprint -> Calendar Elimination -> Kimi Anchors cascade helpers (pure functions).
 //
-// Integrates Track 1 match-only voiceprint results (`POST /v1/biometrics/voiceprint/match`) ahead of
+// Integrates OpenKey match-only results ahead of
 // Calendar invitee elimination and Kimi transcript consensus without ever handling raw biometric templates.
 import { cleanSpeakerName } from "@/capture/library/speakerNames";
 import { isPersonName } from "@/lib/meetingTitle";
@@ -9,7 +9,7 @@ import type { InviteeSuggestion } from "./inviteeSuggestion";
 import { flatText } from "./namingPrompt";
 import { VOICEPRINT_BASIS, type SuggestedName } from "./parseNaming";
 
-/** Mirrors `ptx#183`'s `maxCandidates` cap for a single `/v1/biometrics/voiceprint/match` request. */
+/** Bound sequential probes per speaker. */
 export const MAX_VOICEPRINT_CANDIDATES = 30;
 
 /** Metadata-only reference to an active delegated voiceprint (never contains raw template floats). */
@@ -19,12 +19,11 @@ export interface VoiceprintDelegationRef {
   lastUsedAt?: string | null;
 }
 
-/** Match-only response item returned by `POST /v1/biometrics/voiceprint/match` (`ptx#183`). */
+/** Local reconciliation row. OpenKey returns only a boolean, never a score. */
 export interface VoiceprintTrackMatchResult {
   track_id: string;
   delegate_id: string | null;
   display_name: string | null;
-  confidence: number;
   matched: boolean;
   abstained: boolean;
 }
@@ -47,7 +46,7 @@ export interface VoiceprintExtraction {
   matched: Record<string, SuggestedName>;
   /** Eligible stored label -> display name, convenient for Calendar elimination & Kimi anchors. */
   matchedNames: Record<string, string>;
-  /** Labels that cleared the similarity floor but abstained on margin (strong signal of a merged speaker cluster). */
+  /** Labels that matched multiple peers (a possible merged speaker cluster). */
   abstainedLabels: Set<string>;
   /** Delegate IDs that matched 2+ distinct labels (signals over-split diarizer clusters of the same voice). */
   duplicateDelegates: Map<string, string[]>;
@@ -125,8 +124,7 @@ function rankCandidates<T extends VoiceprintDelegationRef>(
 }
 
 /**
- * Converts `/v1/biometrics/voiceprint/match` results into TinyCloud One suggestion records while tracking
- * margin-abstaining clusters (merged speakers) and duplicate delegate matches (over-split clusters).
+ * Converts local match results into suggestions, tracking ambiguous and over-split clusters.
  */
 export function extractVoiceprintMatches(
   results: readonly VoiceprintTrackMatchResult[],
@@ -165,7 +163,7 @@ export function extractVoiceprintMatches(
  * Combines voiceprint matches, Kimi consensus suggestions, and Calendar guest reconciliation with two safety guards:
  *   1. Conflict guard: if voiceprint matched a label AND Kimi found strong verbatim transcript evidence
  *      (`self-introduction`, `introduced`, `thanked`) naming a different person on that same label, abstain (drop both).
- *   2. Merged-cluster guard: if a label abstained in voiceprint matching (margin collision between two enrolled voices),
+ *   2. Merged-cluster guard: if a label matched two enrolled voices,
  *      drop weak `inferred` LLM guesses on that label so Kimi does not pin one name onto a merged speaker.
  */
 export function reconcileCascadeNames(input: {

@@ -7,6 +7,7 @@ import { isCallPersonLabel, OTHER_SIDE_LABELS, OWN_SIDE_LABELS, SPEAKER_NAMES_CO
 import type { NameSuggestionsController } from "./useNameSuggestions";
 import type { SpeakerNamesController } from "./useSpeakerNames";
 import { OpenKeyAuthRequiredError } from "@/lib/speakerNaming/voiceprintDelegationStore";
+import { copyText } from "@/lib/copyText";
 
 /** The open note's speaker names; absent where a note's names can't be saved, and labels then stay plain text. */
 export const SpeakerNamesContext = createContext<SpeakerNamesController | undefined>(undefined);
@@ -14,7 +15,7 @@ export const SpeakerNamesContext = createContext<SpeakerNamesController | undefi
 export const NameSuggestionsContext = createContext<NameSuggestionsController | undefined>(undefined);
 
 export interface VoiceprintInviteActions {
-  openkeyHost: string;
+  connect: () => Promise<void>;
   createInviteForName: (name: string) => Promise<{ shareUrl: string; message: string }>;
 }
 
@@ -66,7 +67,9 @@ export function SpeakerLabel(props: { original: string; firstOfSpeaker?: boolean
       return <p className={suggested ? `${className} flex flex-wrap items-center gap-x-2` : className}>
         {label}
         {suggested && <span data-testid="speaker-suggested"
-          className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs font-normal text-muted-foreground">{COPY.suggested}</span>}
+          className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-xs font-normal text-muted-foreground">
+          {speakers.voiceprintLabels?.has(props.original) ? COPY.basis.voiceprint : COPY.suggested}
+        </span>}
       </p>;
     }
     return <div className={className} data-testid="speaker-suggestion">
@@ -145,7 +148,7 @@ function ContextualVoiceprintInvite({ name }: { name: string }) {
     | { kind: "idle" }
     | { kind: "creating" }
     | { kind: "copied"; message: string; msgCopied: boolean }
-    | { kind: "auth"; url: string }
+    | { kind: "auth"; termsUrl?: string }
     | { kind: "error"; text: string }
   >({ kind: "idle" });
   const lastName = useRef(name);
@@ -159,12 +162,14 @@ function ContextualVoiceprintInvite({ name }: { name: string }) {
     setState({ kind: "creating" });
     try {
       const res = await invite.createInviteForName(name);
-      await navigator.clipboard?.writeText(res.shareUrl).catch(() => undefined);
+      if (!await copyText(res.shareUrl).catch(() => false)) {
+        setState({ kind: "error", text: `Copy manually: ${res.shareUrl}` });
+        return;
+      }
       setState({ kind: "copied", message: res.message, msgCopied: false });
     } catch (err) {
       if (err instanceof OpenKeyAuthRequiredError) {
-        const loginUrl = err.termsUrl ?? `${invite.openkeyHost.replace(/\/+$/, "")}/auth/login`;
-        setState({ kind: "auth", url: loginUrl });
+        setState({ kind: "auth", termsUrl: err.termsUrl });
       } else {
         setState({ kind: "error", text: err instanceof Error ? err.message : "Could not create invite." });
       }
@@ -181,8 +186,9 @@ function ContextualVoiceprintInvite({ name }: { name: string }) {
           size="sm"
           variant="ghost"
           onClick={() => {
-            void navigator.clipboard?.writeText(state.message).catch(() => undefined);
-            setState((prev) => (prev.kind === "copied" ? { ...prev, msgCopied: true } : prev));
+            void copyText(state.message).catch(() => false).then((msgCopied) => {
+              setState((prev) => (prev.kind === "copied" ? { ...prev, msgCopied } : prev));
+            });
           }}
         >
           {state.msgCopied ? "Message copied" : "Copy message"}
@@ -193,14 +199,19 @@ function ContextualVoiceprintInvite({ name }: { name: string }) {
   if (state.kind === "auth") {
     return (
       <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="speaker-voiceprint-invite-auth">
-        <span>Sign in to OpenKey first</span>
+        {state.termsUrl && <a href={state.termsUrl} target="_blank" rel="noopener noreferrer">Review OpenKey terms</a>}
         <Button
           type="button"
           size="sm"
           variant="outline"
-          onClick={() => window.open(state.url, "_blank", "noopener,noreferrer")}
+          onClick={() => {
+            setState({ kind: "creating" });
+            void invite.connect().then(trigger, (error) => {
+              setState({ kind: "error", text: error instanceof Error ? error.message : "Could not connect OpenKey." });
+            });
+          }}
         >
-          Open OpenKey
+          Connect OpenKey and invite
           <ExternalLinkIcon className="ml-1 size-3" aria-hidden />
         </Button>
       </span>
