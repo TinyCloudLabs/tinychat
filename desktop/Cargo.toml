@@ -14,6 +14,7 @@ exclude = [
     "vendor/swift-rs",
     "vendor/anarlog-storage",
     "vendor/anarlog-listener-core",
+    "vendor/anarlog-tauri-plugin-local-stt-stub",
     "vendor/anarlog-tauri-plugin-windows",
 ]
 
@@ -21,6 +22,7 @@ exclude = [
 storage = { path = "vendor/anarlog-storage" }
 audio-chunking = { path = "vendor/anarlog-audio-chunking" }
 listener-core = { path = "vendor/anarlog-listener-core" }
+tauri-plugin-local-stt = { path = "vendor/anarlog-tauri-plugin-local-stt-stub" }
 tauri-plugin-windows = { path = "vendor/anarlog-tauri-plugin-windows" }
 
 [patch."https://github.com/yujonglee/swift-rs"]

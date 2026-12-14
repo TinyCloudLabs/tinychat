@@ -3087,6 +3087,10 @@ name = "storage"
 version = "0.1.0"
 
 [[patch.unused]]
+name = "tauri-plugin-local-stt"
+version = "0.1.0"
+
+[[patch.unused]]
 name = "tauri-plugin-windows"
 version = "0.1.0"
 
