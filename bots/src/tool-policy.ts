@@ -15,6 +15,8 @@ export const ALLOWED_TOOLS: Readonly<Record<McpServer, readonly string[]>> = {
     "tinycloud_find_meetings", "tinycloud_read_meeting", "tinycloud_search_transcripts", "tinycloud_list_meeting_actions",
     // TrustBot's feed and chat reads (feed-chat-tools.ts): read-only, through the same grant. TC-3794
     "list_feed_cards", "read_card", "list_chats", "read_chat",
+    // TrustBot's uploaded vault file reads (file-tools.ts): read-only, through the same grant.
+    "list_vault_files", "read_vault_file",
     "list_telegram_chats", "read_telegram_chat",
   ],
 };

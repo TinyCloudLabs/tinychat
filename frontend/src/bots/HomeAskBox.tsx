@@ -4,9 +4,11 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
+import { BOT_HISTORY_KEY_MAX_MS } from "./botHistoryKey";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { startVisiblePoll } from "@/lib/visiblePoll";
 
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
@@ -390,7 +392,7 @@ function MainAsk({
   const client = useMemo(() => !tcw ? api : { ...api, listMainMessages: async (signal?: AbortSignal) => {
     const canReadArchive = await botHistoryEnabled();
     if (canReadArchive) {
-      await authorizeBotHistory(tcw);
+      await authorizeBotHistory(tcw, undefined, undefined, { expiryMs: BOT_HISTORY_KEY_MAX_MS });
       await ensureBotHistoryGrant(tcw);
     }
     signal?.throwIfAborted();
@@ -454,25 +456,26 @@ function MainAsk({
     if (!tcw) return;
     let current = true;
     const renew = () => {
-      void ensureBotHistoryGrant(tcw).then(() => readHistoryNotice()).then(setNotice, () => {});
-      void ensureDefaultTrustBotReads(tcw).then((provisioned) => {
+      const historyTask = ensureBotHistoryGrant(tcw)
+        .then(() => readHistoryNotice())
+        .then(value => { if (current) setNotice(value); }, () => {});
+      const trustBotTask = ensureDefaultTrustBotReads(tcw).then((provisioned) => {
         if (current && provisioned) setReadRevision(revision => revision + 1);
         return ensureTrustBotReadGrant(tcw);
       }).then(renewed => {
         if (current && renewed) setReadRevision(revision => revision + 1);
       });
+      return Promise.all([historyTask, trustBotTask]).then(() => {});
     };
-    renew();
-    const refresh = setInterval(renew, 30_000);
-    return () => { current = false; clearInterval(refresh); };
+    const stop = startVisiblePoll({ intervalMs: 30_000, task: renew });
+    return () => { current = false; stop(); };
   }, [tcw]);
   useEffect(() => {
     if (!open || !tcw) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     let current = true;
-    const load = () => { void readHistoryNotice().then(value => { if (current) setNotice(value); }, () => {}); };
-    load();
-    const retry = setInterval(load, 30_000);
-    return () => { current = false; clearInterval(retry); };
+    void readHistoryNotice().then(value => { if (current) setNotice(value); }, () => {});
+    return () => { current = false; };
   }, [open, tcw]);
   const openChat = () => {
     setOpen(true);

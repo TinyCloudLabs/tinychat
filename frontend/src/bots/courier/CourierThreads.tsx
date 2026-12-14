@@ -1,9 +1,12 @@
 // An owner-only view: no composer, model tools or cross-thread reply controls.
 // Details: TC-4058
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowDownLeftIcon, ArrowDownUpIcon, ArrowUpRightIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { startVisiblePoll } from "@/lib/visiblePoll";
 import { courierThreadsApi, type CourierThreadsApi, type CourierThreadSummary, type CourierThreadView } from "./courierThreadsApi";
+
+const THREAD_POLL_MS = 15_000;
 
 type ThreadSortOrder = "newest" | "oldest";
 
@@ -16,22 +19,32 @@ export function CourierThreads({ api = courierThreadsApi }: { api?: CourierThrea
   const [confirm, setConfirm] = useState<"delete" | "unpair" | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleted, setDeleted] = useState(false);
+  const showingList = selected === null;
+  const lastListLoadRef = useRef<{ api: CourierThreadsApi; at: number } | null>(null);
+  const missingListRef = useRef<{ api: CourierThreadsApi; missing: boolean }>({ api, missing: false });
+  if (missingListRef.current.api !== api) {
+    missingListRef.current = { api, missing: false };
+    lastListLoadRef.current = null;
+  }
+
   useEffect(() => {
+    if (!showingList) return;
     const controller = new AbortController();
-    let missing = false;
     const load = async () => {
-      if (missing) return;
+      if (missingListRef.current.missing) return "stop" as const;
       try {
         const value = await api.list(controller.signal);
         if (controller.signal.aborted) return;
-        missing = value === null;
+        missingListRef.current.missing = value === null;
+        lastListLoadRef.current = { api, at: Date.now() };
         setThreads(value);
+        if (value === null) return "stop" as const;
       } catch { if (!controller.signal.aborted) { setThreads(old => old ?? []); setError(true); } }
     };
-    void load();
-    const timer = setInterval(() => void load(), 15_000);
-    return () => { controller.abort(); clearInterval(timer); };
-  }, [api]);
+    const initialLastRunAt = lastListLoadRef.current?.api === api ? lastListLoadRef.current.at : null;
+    const stop = startVisiblePoll({ intervalMs: THREAD_POLL_MS, initialLastRunAt, task: load });
+    return () => { controller.abort(); stop(); };
+  }, [api, showingList]);
   useEffect(() => {
     if (!selected) { setThread(null); return; }
     const controller = new AbortController();
@@ -40,9 +53,8 @@ export function CourierThreads({ api = courierThreadsApi }: { api?: CourierThrea
       try { const value = await api.read(selected, controller.signal); if (!controller.signal.aborted) { setThread(value); setError(false); } }
       catch { if (!controller.signal.aborted) setError(true); }
     };
-    void load();
-    const timer = setInterval(() => void load(), 15_000);
-    return () => { controller.abort(); clearInterval(timer); };
+    const stop = startVisiblePoll({ intervalMs: THREAD_POLL_MS, task: load });
+    return () => { controller.abort(); stop(); };
   }, [api, selected]);
   const execute = async () => {
     if (!thread || !confirm || busy) return;

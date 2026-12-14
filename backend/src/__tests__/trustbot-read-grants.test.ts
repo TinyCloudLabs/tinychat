@@ -66,8 +66,9 @@ describe("turning meetings on", () => {
     const { grants, activated, store } = setup();
     expect((await grants.status(address)).areas.meetings).toBe("off");
     const status = await grants.enable(address, "meetings", await grant());
-    expect(status).toEqual({ expiresAt: NOW + 7 * DAY, grantCid: activated[0]!.cid, areas: { meetings: "on", feed_chats: "off" } });
+    expect(status).toEqual({ expiresAt: NOW + 7 * DAY, grantCid: activated[0]!.cid, areas: { meetings: "on", feed_chats: "off", files: "off" } });
     expect(await refusal(grants.access(address, "meetings"))).toBe("allowed");
+    expect(await refusal(grants.access(address, "files"))).toBe("off");
     expect(activated.at(-1)!.resources.map(({ service, path, actions }) => ({ service, path, actions }))).toEqual([
       { service: "sql", path: `${APP_ID}/connectors`, actions: ["tinycloud.sql/read"] },
       { service: "kv", path: `${APP_ID}/connectors/`, actions: ["tinycloud.kv/get", "tinycloud.kv/list"] },
@@ -129,6 +130,7 @@ describe("each read", () => {
     const { grants, advance } = setup();
     await grants.enable(address, "meetings", await grant({ days: 2 }));
     expect(await refusal(grants.access(address, "meetings"))).toBe("allowed");
+    expect(await refusal(grants.access(address, "files"))).toBe("off");
     advance(2 * DAY);
     expect(await refusal(grants.access(address, "meetings"))).toBe("ended");
     expect((await grants.status(address)).areas.meetings).toBe("ended");
@@ -148,7 +150,7 @@ describe("each read", () => {
     await grants.enable(address, "meetings", await grant());
     expect((await grants.status(address)).grantCid).toBe(activated[0]!.cid);
     expect(await grants.disable(address, "meetings")).toEqual({
-      expiresAt: null, grantCid: null, areas: { meetings: "off", feed_chats: "off" }, disabledAreas: ["meetings"],
+      expiresAt: null, grantCid: null, areas: { meetings: "off", feed_chats: "off", files: "off" }, disabledAreas: ["meetings"],
     });
     expect(store.values.size).toBe(1);
     expect(await refusal(grants.access(address, "meetings"))).toBe("off");

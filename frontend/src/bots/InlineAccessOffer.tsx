@@ -94,13 +94,21 @@ export function InlineAccessOffer({ offer, meetings, webAccess, onReadChanged, o
   });
 
   const title = offer.kind === "read_area"
-    ? offer.area === "meetings" ? COPY.meetingsTitle : COPY.feedChatsTitle
+    ? offer.area === "meetings"
+      ? COPY.meetingsTitle
+      : offer.area === "files"
+        ? COPY.filesTitle
+        : COPY.feedChatsTitle
     : offer.kind === "web_site"
       ? COPY.webSiteTitle(canonicalHost!)
       : COPY.webOffTitle;
 
   const endedLine = offer.kind === "read_area" && offer.reason === "ended"
-    ? offer.area === "meetings" ? COPY.meetingsEnded : COPY.feedChatsEnded
+    ? offer.area === "meetings"
+      ? COPY.meetingsEnded
+      : offer.area === "files"
+        ? COPY.filesEnded
+        : COPY.feedChatsEnded
     : null;
 
   return (
@@ -118,7 +126,7 @@ export function InlineAccessOffer({ offer, meetings, webAccess, onReadChanged, o
       <div className="flex flex-wrap gap-2">
         {offer.kind === "read_area" ? (
           <Button type="button" size="sm" disabled={busy} onClick={() => void allowReadArea()}>
-            {offer.area === "meetings" ? COPY.allowMeetings : COPY.allowFeedChats}
+            {offer.area === "meetings" ? COPY.allowMeetings : offer.area === "files" ? COPY.allowFiles : COPY.allowFeedChats}
           </Button>
         ) : offer.kind === "web_site" ? (
           <Button type="button" size="sm" disabled={busy} onClick={() => void allowWebSite()}>

@@ -27,6 +27,7 @@ const STEP_OF_TOOL: Readonly<Record<string, TurnStepId>> = {
   mcp__app_tinycloud_search_transcripts: "meetings", mcp__app_tinycloud_list_meeting_actions: "meetings",
   mcp__app_list_feed_cards: "feed", mcp__app_read_card: "feed",
   mcp__app_list_chats: "chats", mcp__app_read_chat: "chats",
+  mcp__app_list_vault_files: "files", mcp__app_read_vault_file: "files",
   mcp__app_list_telegram_chats: "telegram", mcp__app_read_telegram_chat: "telegram",
   message_bot: "bot_message",
 };

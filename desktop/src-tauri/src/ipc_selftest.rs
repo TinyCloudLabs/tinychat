@@ -63,6 +63,7 @@ const SCRIPT: &str = r#"(async () => {
     ["plugin:event|emit_to", {}],
     ["local_capture_start", {}],
     ["local_transcription_start", {}],
+    ["voiceprint_oauth_authorize", { url: "https://example.invalid/", state: "invalid" }],
     ["recorder_whisper_start:traversal", { id: "../x", stageId: "whisper-bad", model: "QuantizedTinyEn" }],
     ["recorder_whisper_start:missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "QuantizedTinyEn" }],
     ["recorder_local_stt_start:traversal", { id: "../x", stageId: "whisper-bad", model: "soniqo-parakeet-batch" }],
@@ -145,6 +146,14 @@ fn assert_results(value: &serde_json::Value) -> bool {
         );
         all_pass &= passed;
     }
+    // Exercise the real main-webview grant without opening a browser or binding a port.
+    let passed = value["voiceprint_oauth_authorize"]["error"].as_str()
+        == Some("Invalid OpenKey sign-in URL");
+    eprintln!(
+        "[EXO_IPC_SELFTEST] {} voiceprint_oauth_authorize",
+        if passed { "PASS" } else { "FAIL" }
+    );
+    all_pass &= passed;
     for (label, code) in [
         ("recorder_whisper_start:traversal", "recording_unavailable"),
         ("recorder_whisper_start:missing", "recording_unavailable"),

@@ -1,0 +1,248 @@
+.pcc-root .eye-pair,
+.pcc-root .eye-caps,
+.pcc-root .greeting-open,
+.pcc-root .greeting-smile,
+.pcc-root .greeting-halo,
+.pcc-root .eye-scan,
+.pcc-root .eye-think-drift,
+.pcc-root .lobe-crown,
+.pcc-root .lobe-left,
+.pcc-root .lobe-right,
+.pcc-root .spark-orb,
+.pcc-root .sheen-band,
+.pcc-root .ripple-ring,
+.pcc-root .thought-puff,
+.pcc-root .think-glow,
+.pcc-root .work-status-dot,
+.pcc-root .pcc-sprout,
+.pcc-root .pcc-halo-float,
+.pcc-root .ground-shadow {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.pcc-root .pcc-sprout {
+  transform-origin: bottom center;
+}
+.pcc-root:not(.is-static) .pcc-sprout {
+  animation: pcc-sprout-sway 4.8s ease-in-out infinite;
+}
+.pcc-root:not(.is-static) .pcc-halo-float {
+  animation: pcc-halo-bob 4.4s ease-in-out infinite;
+}
+
+/* Out-of-phase subtle puff breathing */
+.pcc-root:not(.is-static) .lobe-crown {
+  animation: pcc-puff-a 6.0s ease-in-out infinite;
+}
+.pcc-root:not(.is-static) .lobe-left {
+  animation: pcc-puff-b 6.8s ease-in-out infinite -1.6s;
+}
+.pcc-root:not(.is-static) .lobe-right {
+  animation: pcc-puff-b 7.2s ease-in-out infinite -3.2s;
+}
+.pcc-root:not(.is-static) .ground-shadow {
+  animation: pcc-shadow-breathe 5.2s ease-in-out infinite;
+}
+
+/* Greeting welcoming hello-crinkle, single calm blink, spark wave, and single halo pulse */
+.pcc-root .greeting-smile,
+.pcc-root .greeting-halo {
+  opacity: 0;
+  pointer-events: none;
+}
+.pcc-root.mood-greeting:not(.is-static) .greeting-open {
+  animation: pcc-greeting-open 5.4s ease-in-out infinite;
+}
+.pcc-root.mood-greeting:not(.is-static) .greeting-smile {
+  animation: pcc-greeting-smile 5.4s ease-in-out infinite;
+}
+.pcc-root.mood-greeting:not(.is-static) .greeting-halo {
+  animation: pcc-greeting-halo 5.4s ease-out infinite;
+}
+.pcc-root.mood-listening:not(.is-static) .eye-caps {
+  animation: pcc-listen-eye 3.8s ease-in-out infinite;
+}
+
+/* Thinking: gentle upward-right gaze drift + pulsing crown glow + staggered thought-puffs */
+.pcc-root.mood-thinking:not(.is-static) .eye-think-drift {
+  animation: pcc-think-drift 4.8s ease-in-out infinite;
+}
+.pcc-root.mood-thinking:not(.is-static) .think-glow {
+  animation: pcc-pulse-glow 3.6s ease-in-out infinite;
+}
+.pcc-root.mood-thinking:not(.is-static) .puff-1 {
+  animation: pcc-puff-float 3.6s ease-in-out infinite 0s;
+}
+.pcc-root.mood-thinking:not(.is-static) .puff-2 {
+  animation: pcc-puff-float 3.6s ease-in-out infinite 0.5s;
+}
+.pcc-root.mood-thinking:not(.is-static) .puff-3 {
+  animation: pcc-puff-float 3.6s ease-in-out infinite 1.0s;
+}
+
+/* Working: calm horizontal scan sweep + orbital dash + active pulse */
+.pcc-root.mood-working:not(.is-static) .eye-scan {
+  animation: pcc-work-scan 2.8s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.pcc-root.mood-working:not(.is-static) .rim-glow {
+  animation: pcc-pulse-glow 2.2s ease-in-out infinite;
+}
+.pcc-root.mood-working:not(.is-static) .work-orbit-arc {
+  animation: pcc-orbit 3.2s linear infinite;
+}
+.pcc-root.mood-working:not(.is-static) .work-status-dot {
+  animation: pcc-status-pulse 2.0s ease-in-out infinite;
+}
+
+/* Listening concentric ripples */
+.pcc-root .ripple-ring {
+  opacity: 0;
+  pointer-events: none;
+}
+.pcc-root.mood-listening:not(.is-static) .ripple-1 {
+  animation: pcc-ripple 3.0s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+.pcc-root.mood-listening:not(.is-static) .ripple-2 {
+  animation: pcc-ripple 3.0s cubic-bezier(0.16, 1, 0.3, 1) infinite 1.5s;
+}
+
+/* Diagonal sheen sweep in working, thinking, or shimmer reaction */
+.pcc-root .sheen-band {
+  opacity: 0;
+}
+.pcc-root.mood-thinking:not(.is-static) .sheen-band {
+  animation: pcc-sheen 4.6s ease-in-out infinite;
+}
+.pcc-root.mood-working:not(.is-static) .sheen-band {
+  animation: pcc-sheen-bright 3.0s ease-in-out infinite;
+}
+.pcc-root.react-shimmer:not(.is-static) .sheen-band {
+  animation: pcc-sheen-bright 1.5s ease-in-out infinite;
+}
+
+/* Floating cobalt/gold spark orb for greeting, happy, resting */
+.pcc-root:not(.is-static) .spark-orb {
+  animation: pcc-spark-float 4.8s ease-in-out infinite;
+}
+.pcc-root.mood-greeting:not(.is-static) .spark-orb {
+  animation: pcc-greeting-spark 5.4s ease-in-out infinite;
+}
+.pcc-root.mood-happy:not(.is-static) .spark-orb,
+.pcc-root.react-happyHop:not(.is-static) .spark-orb {
+  animation: pcc-spark-pop 1.6s ease-in-out infinite;
+}
+.pcc-root.mood-resting .spark-orb {
+  opacity: 0.32;
+}
+
+/* Happy sparkles */
+.pcc-root .happy-spark {
+  opacity: 0;
+}
+.pcc-root.mood-happy:not(.is-static) .happy-spark,
+.pcc-root.react-happyHop:not(.is-static) .happy-spark {
+  animation: pcc-sparkle-burst 2.2s ease-in-out infinite;
+}
+
+@keyframes pcc-puff-a {
+  0%, 100% { transform: scale(1) translateY(0px); }
+  50% { transform: scale(1.035, 1.045) translateY(-1.2px); }
+}
+@keyframes pcc-puff-b {
+  0%, 100% { transform: scale(1) translateX(0px); }
+  50% { transform: scale(1.028, 1.02) translateX(0.6px); }
+}
+@keyframes pcc-shadow-breathe {
+  0%, 100% { transform: scaleX(1); opacity: 0.85; }
+  50% { transform: scaleX(0.93); opacity: 0.68; }
+}
+@keyframes pcc-greeting-open {
+  0%, 4% { opacity: 1; transform: scaleY(1); }
+  7%, 26% { opacity: 0; transform: scaleY(0.45); }
+  30%, 67%, 74%, 100% { opacity: 1; transform: scaleY(1); }
+  70.5% { opacity: 1; transform: scaleY(0.1); }
+}
+@keyframes pcc-greeting-smile {
+  0%, 5% { opacity: 0; transform: scale(0.92); }
+  9%, 24% { opacity: 1; transform: scale(1.04); }
+  28%, 100% { opacity: 0; transform: scale(0.92); }
+}
+@keyframes pcc-greeting-halo {
+  0%, 2% { transform: scale(0.95); opacity: 0; }
+  10% { opacity: 0.42; }
+  28%, 100% { transform: scale(1.16); opacity: 0; }
+}
+@keyframes pcc-greeting-spark {
+  0%, 34%, 100% { transform: translate(0px, 0px) rotate(0deg) scale(1); }
+  10% { transform: translate(2.5px, -3.5px) rotate(-12deg) scale(1.2); }
+  20% { transform: translate(3.5px, -2.5px) rotate(16deg) scale(1.24); }
+  28% { transform: translate(1px, -1px) rotate(-4deg) scale(1.08); }
+  68% { transform: translateY(-2.5px) scale(1.05); }
+}
+@keyframes pcc-listen-eye {
+  0%, 100% { transform: scale(1.02, 1.05); }
+  50% { transform: scale(1.05, 1.09); }
+}
+@keyframes pcc-think-drift {
+  0%, 100% { transform: translate(0px, 0px); }
+  50% { transform: translate(1.5px, -1.2px); }
+}
+@keyframes pcc-puff-float {
+  0%, 100% { transform: translate(0px, 0px) scale(0.94); opacity: 0.78; }
+  50% { transform: translate(1.8px, -2.8px) scale(1.09); opacity: 1; }
+}
+@keyframes pcc-work-scan {
+  0% { transform: translateX(-3.6px); }
+  68% { transform: translateX(3.6px); }
+  84% { transform: translateX(3.6px); }
+  100% { transform: translateX(-3.6px); }
+}
+@keyframes pcc-orbit {
+  0% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -268; }
+}
+@keyframes pcc-status-pulse {
+  0%, 100% { transform: scale(0.9); opacity: 0.82; }
+  50% { transform: scale(1.22); opacity: 1; }
+}
+@keyframes pcc-pulse-glow {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+@keyframes pcc-ripple {
+  0% { transform: scale(0.88); opacity: 0.62; }
+  100% { transform: scale(1.26); opacity: 0; }
+}
+@keyframes pcc-sheen {
+  0% { transform: translateX(-85px); opacity: 0; }
+  25% { opacity: 0.82; }
+  75% { opacity: 0.68; }
+  100% { transform: translateX(95px); opacity: 0; }
+}
+@keyframes pcc-sheen-bright {
+  0% { transform: translateX(-85px); opacity: 0; }
+  30% { opacity: 0.98; }
+  70% { opacity: 0.92; }
+  100% { transform: translateX(95px); opacity: 0; }
+}
+@keyframes pcc-spark-float {
+  0%, 100% { transform: translateY(0px) scale(1); }
+  50% { transform: translateY(-3px) scale(1.08); }
+}
+@keyframes pcc-spark-pop {
+  0%, 100% { transform: translateY(0px) scale(1.1); }
+  50% { transform: translateY(-4px) scale(1.35); }
+}
+@keyframes pcc-sparkle-burst {
+  0%, 100% { transform: scale(0.75); opacity: 0.25; }
+  50% { transform: scale(1.15); opacity: 0.95; }
+}
+@keyframes pcc-sprout-sway {
+  0%, 100% { transform: rotate(-3deg); }
+  50% { transform: rotate(4deg); }
+}
+@keyframes pcc-halo-bob {
+  0%, 100% { transform: translateY(0px); opacity: 0.9; }
+  50% { transform: translateY(-2.2px); opacity: 1; }
+}

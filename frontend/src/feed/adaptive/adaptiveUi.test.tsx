@@ -92,14 +92,14 @@ test("TuneFeedSheet previews compiled rules, shows source status, and applies po
 
   expect(host.textContent).toContain("Tune your feed");
 
-  const starter = findButton(host, "Daily rhythm & Gene Keys")!;
+  const starter = findButton(host, "Morning briefing & quiet evenings")!;
   await act(async () => { starter.click(); });
 
   const previewBtn = findButton(host, "Preview changes")!;
   await act(async () => { previewBtn.click(); });
 
   expect(host.textContent).toContain("Proposed changes");
-  expect(host.textContent).toContain("Gene Keys");
+  expect(host.textContent).toContain("Meetings & transcripts");
   expect(host.textContent).toContain("Connected");
   expect(host.textContent).toContain("Needs setup");
 

@@ -83,7 +83,7 @@ function Warning({ mode, onConfirm, onCancel }: { mode: MainWebMode; onConfirm: 
  * `onMissing` runs when the service has no web access route (404): the card then renders nothing, so a service that
  * has not been updated shows no broken setting. Any other failure keeps its message and Retry.
  */
-export function WebAccess({ api, onMissing }: { api: WebAccessApi; onMissing?: () => void }) {
+export function WebAccess({ api, onMissing, onChanged }: { api: WebAccessApi; onMissing?: () => void; onChanged?: (settings: MainWebSettings) => void }) {
   const id = useId();
   const [saved, setSaved] = useState<MainWebSettings | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -153,6 +153,7 @@ export function WebAccess({ api, onMissing }: { api: WebAccessApi; onMissing?: (
       setMode(stored.mode);
       setText(stored.hosts.join("\n"));
       setTouched(false);
+      onChanged?.(stored);
     } catch (error) {
       if (!alive.current) return;
       // The service kept the old setting, so the old one stays selected.

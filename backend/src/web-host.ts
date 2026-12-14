@@ -41,7 +41,7 @@ export function listedHost(input: unknown): string | undefined {
 export const MAX_ACCESS_OFFERS = 4;
 
 export type AccessOffer =
-  | { kind: "read_area"; area: "meetings" | "feed_chats"; reason: "off" | "ended"; outside?: boolean }
+  | { kind: "read_area"; area: "meetings" | "feed_chats" | "files"; reason: "off" | "ended"; outside?: boolean }
   | { kind: "web_off"; host?: string; outside?: boolean }
   | { kind: "web_site"; host: string; outside?: boolean };
 
@@ -62,7 +62,7 @@ export function parseAccessOffer(input: unknown): AccessOffer | undefined {
   const outside = input.outside === undefined ? undefined : typeof input.outside === "boolean" ? input.outside : null;
   if (outside === null) return undefined;
   if (input.kind === "read_area") {
-    if ((input.area !== "meetings" && input.area !== "feed_chats") || (input.reason !== "off" && input.reason !== "ended")) return undefined;
+    if ((input.area !== "meetings" && input.area !== "feed_chats" && input.area !== "files") || (input.reason !== "off" && input.reason !== "ended")) return undefined;
     return { kind: "read_area", area: input.area, reason: input.reason, ...(outside !== undefined ? { outside } : {}) };
   }
   if (input.kind === "web_off") {

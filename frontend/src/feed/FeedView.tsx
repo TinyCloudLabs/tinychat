@@ -1,11 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type JSX, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type JSX, type ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
-import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { HomeFeedEntries, type AdaptiveFeedConfig, type ConnectorFeedSummary } from "./HomeFeedEntries";
 import {
   adaptiveFeedEnabled,
   checkFeedOperatorReady,
@@ -30,6 +30,18 @@ import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
 import { AgentDetails, AgentMark, PlatformName, type AgentProfile } from "./AgentMark";
 import { syncCardMd } from "./cardMd";
 import { inBackground } from "../lib/localFirst/requestLanes";
+import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/useBackgroundDrain";
+import { getConnection } from "@/lib/connectors/connectorStore";
+import { CONNECTORS } from "@/lib/connectors/registry";
+import type { ConnectorConnection } from "@/lib/connectors/types";
+import {
+  deleteVaultFile,
+  listVaultFiles,
+  uploadVaultFile,
+  type VaultUploadedFileMeta,
+  type VaultUploadedFileRecord,
+} from "@/lib/vaultFiles/vaultFileStore";
+import { PATHS } from "@/shell/routes";
 import { CourierMark, StatusMark, TypeLabel } from "./CompactCard";
 import { ShortTime } from "./ShortTime";
 import { FeedLink, LinkSheetHost } from "./FeedLink";
@@ -257,8 +269,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
     : inline
       ? adaptiveSurface
         ? (stickyHeader ? "min-w-0 px-5 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-5" : "min-w-0 px-5 pb-4 pt-5 text-foreground [overflow-wrap:anywhere] cq:px-7 cq:pb-5 cq:pt-5")
-        : (stickyHeader ? "min-w-0 px-4 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-5" : "min-w-0 px-4 py-4 text-foreground [overflow-wrap:anywhere] cq:px-5")
-      : `min-w-0 overflow-hidden rounded-2xl border bg-card p-4 text-card-foreground [overflow-wrap:anywhere] cq:p-5 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`;
+        : (stickyHeader ? "min-w-0 px-5 pb-4 text-foreground [overflow-wrap:anywhere] cq:px-6" : "min-w-0 px-5 py-5 text-foreground [overflow-wrap:anywhere] cq:px-6")
+      : `min-w-0 overflow-hidden rounded-[22px] border bg-card p-5 text-card-foreground [overflow-wrap:anywhere] cq:p-6 ${agent ? "border-foreground/20 shadow-float" : "border-border shadow-sm"}`;
   // Long unbroken tokens (commit hashes, file paths, URLs) wrap instead of running past the card's edge: overflow-wrap is
   // inherited, and `anywhere` breaks a token only where it cannot fit on a line of its own.
   return (
@@ -309,10 +321,10 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
       {/* The card's task type, at the top right of its content, beside the title's first line (as on the row). */}
       {card.type
         ? card.title && card.render !== "article"
-          ? <div className="mt-4 flex min-w-0 items-start gap-3"><h2 className="min-w-0 flex-1 break-words font-display text-title-2">{card.title}</h2><span className="mt-1 shrink-0"><TypeLabel type={card.type} /></span></div>
+          ? <div className="mt-4 flex min-w-0 items-start gap-3"><h2 className="min-w-0 flex-1 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px]">{card.title}</h2><span className="mt-1 shrink-0"><TypeLabel type={card.type} /></span></div>
           : <div className="mt-4 flex justify-end"><TypeLabel type={card.type} /></div>
-        : card.title && card.render !== "article" && <h2 className="mt-4 break-words font-display text-title-2">{card.title}</h2>}
-      {card.lead.text && <CardBody text={card.lead.text} className="mt-4 text-sm leading-relaxed" />}
+        : card.title && card.render !== "article" && <h2 className="mt-4 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px]">{card.title}</h2>}
+      {card.lead.text && <CardBody text={card.lead.text} className="mt-3.5 text-[14.5px] leading-[1.6] text-foreground/90" />}
       {sample && (card.render === "post" || card.render === "image") && <CardImage image={card.lead.image} alt={card.lead.text} />}
       {card.render === "thread" && card.replies?.map((reply, index) => (
         <div key={index} className="mt-3 min-w-0 border-l-2 border-border pl-4 text-sm">
@@ -427,7 +439,13 @@ function RouterFeedView(props: ComponentProps<typeof FeedView>) {
     }
     void navigate(botPath("main"));
   }, [props.tcw?.did, navigate]);
-  return <FeedViewInner {...props} discussWithMain={discussWithMain} />;
+  const openConnectors = useCallback(() => {
+    void navigate(PATHS.connectors);
+  }, [navigate]);
+  const openCapture = useCallback(() => {
+    void navigate(PATHS.capture);
+  }, [navigate]);
+  return <FeedViewInner {...props} discussWithMain={discussWithMain} openConnectors={openConnectors} openCapture={openCapture} />;
 }
 
 export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
@@ -435,31 +453,93 @@ export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string;
   return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
 }
 
-function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void }): JSX.Element {
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
   const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
   const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
+  const [sqlConnections, setSqlConnections] = useState<Record<string, ConnectorConnection | null>>({});
+  const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
+  const drainRecord = useSyncExternalStore(
+    subscribeBackgroundDrainRecord,
+    readBackgroundDrainRecord,
+    () => null,
+  );
   useEffect(() => {
     if (!tcw || !tcw.spaceId) {
       setRegisteredAgents([]);
       setOperatorStatus(null);
+      setSqlConnections({});
+      setUploadedFiles([]);
       return;
     }
     let alive = true;
     void inBackground(async () => {
-      const [agentsList, operator] = await Promise.all([
+      const availableConnectors = CONNECTORS.filter((c) => c.status === "available");
+      const [agentsList, operator, vaultFiles, ...connResults] = await Promise.all([
         listRegisteredFeedAgents(tcw),
         adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
+        adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
+        ...availableConnectors.map((c) =>
+          getConnection(tcw, c.id)
+            .then((res) => [c.id, res.ok ? res.data : null] as const)
+            .catch(() => [c.id, null] as const),
+        ),
       ]);
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
+      setUploadedFiles(vaultFiles);
+      const nextConns: Record<string, ConnectorConnection | null> = {};
+      for (const [id, data] of connResults) nextConns[id] = data;
+      setSqlConnections(nextConns);
     }).catch(() => {});
     return () => { alive = false; };
   }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  const handleUploadVaultFile = useCallback(
+    async (file: File): Promise<VaultUploadedFileRecord> => {
+      if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
+      const saved = await uploadVaultFile(tcw, file);
+      setUploadedFiles((prev) => {
+        const { version: _v, extractedText: _t, ...meta } = saved;
+        return [meta, ...prev.filter((item) => item.id !== meta.id)];
+      });
+      return saved;
+    },
+    [tcw],
+  );
+  const handleDeleteVaultFile = useCallback(
+    async (id: string): Promise<void> => {
+      if (!tcw || !tcw.spaceId) return;
+      const next = await deleteVaultFile(tcw, id);
+      setUploadedFiles(next);
+    },
+    [tcw],
+  );
+  const connectorSummaries: readonly ConnectorFeedSummary[] = useMemo(() => {
+    return CONNECTORS.filter((c) => c.status === "available").map((c) => {
+      const conn = sqlConnections[c.id];
+      const drainEntry = drainRecord?.connectors.find((entry) => entry.source === c.source);
+      const connected = conn?.status === "connected";
+      const itemCount = conn?.itemCount ?? 0;
+      const lastSyncedAt = conn?.lastSyncedAt ?? null;
+      const syncing =
+        connected &&
+        ((drainEntry?.pendingCount ?? 0) > 0 ||
+          drainEntry?.phase === "loading" ||
+          (!lastSyncedAt && itemCount === 0));
+      return {
+        id: c.id,
+        name: c.name,
+        connected,
+        itemCount,
+        syncing,
+        lastSyncedAt,
+      };
+    });
+  }, [sqlConnections, drainRecord]);
   const handleSendToFeedAgent = useCallback(
     async (agent: RegisteredFeedAgent, text: string) => {
       if (!tcw) throw new Error("Sign in to message agents");
@@ -509,6 +589,10 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
             accountKey: tcw ? `${tcw.did}:${tcw.spaceId}` : undefined,
             policy: feedPolicy.stored?.policy ?? null,
             promptText: feedPolicy.stored?.promptText ?? "",
+            connectorSummaries,
+            uploadedFiles,
+            onUploadVaultFile: tcw?.spaceId ? handleUploadVaultFile : undefined,
+            onDeleteVaultFile: tcw?.spaceId ? handleDeleteVaultFile : undefined,
             onReloadPolicy: feedPolicy.reload,
             onSavePolicy: async (nextPolicy, nextPrompt) => { await feedPolicy.save(nextPolicy, nextPrompt); },
             onClearPolicy: async () => { await feedPolicy.clear(); },
@@ -521,9 +605,11 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
             } : undefined,
             onSendOnboardingBrief: tcw ? (brief) => saveFeedOnboardingBrief(tcw, brief) : undefined,
             onDiscussWithMain: discussWithMain,
+            onOpenConnectors: openConnectors,
+            onOpenCapture: openCapture,
           }
         : undefined,
-    [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain],
+    [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
   );
   return source
     ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel} onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />

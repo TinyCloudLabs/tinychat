@@ -584,6 +584,7 @@ const Composer: FC<{ selection: SelectionView; toolbar?: ReactNode; isEmpty: boo
       <ComposerPrimitive.Root className="flex flex-col rounded-2xl border border-input bg-card shadow-sm transition-shadow focus-within:border-ring focus-within:shadow-md">
         <ComposerPrimitive.Input
           autoFocus
+          data-chat-composer=""
           rows={1}
           placeholder="Message TinyCloud One…"
           disabled={!selection.canSend}

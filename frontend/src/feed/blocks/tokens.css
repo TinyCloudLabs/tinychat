@@ -1,108 +1,113 @@
-/* Adaptive Feed & Card Block visual tokens — derived 1:1 from the Juice design direction,
-   with calibrated dark-mode tokens so light mode matches Juice verbatim and dark mode stays calm. */
+/* Adaptive Feed & Card Block visual tokens aligned with TinyCloud One's Swiss Ink & Paper / Studio Graphite Visual DNA. */
 :root {
-  --af-bg-surface: #f8f8fa;
-  --af-bg-surface-hover: #ececef;
-  --af-bg-track: #f1f1f4;
+  --af-bg-surface: #ffffff;
+  --af-bg-surface-hover: #f3f2ed;
+  --af-bg-track: #f3f2ed;
   --af-bg-seg-active: #ffffff;
-  --af-seg-active-shadow: 0 1px 3px rgba(29, 29, 31, 0.06), 0 1px 1px rgba(29, 29, 31, 0.04);
-  --af-bg-drawer: #fafafc;
-  --af-bg-reflection: #2d2b66;
-  --af-bg-art-well: #252355;
-  --af-bg-avatar: #e8e8ec;
-  --af-ink-primary: #1d1d1f;
-  --af-ink-secondary: #6e6e73;
-  --af-ink-timer: #222222;
-  --af-ink-drawer: #333333;
-  --af-ink-chip: #444444;
-  --af-ink-meta: #96969b;
-  --af-ink-time: #888888;
-  --af-ink-join: #aaaaaa;
-  --af-ink-timer-btn: #929296;
-  --af-ink-drawer-note: #999999;
+  --af-seg-active-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 1px rgba(15, 23, 42, 0.04);
+  --af-bg-drawer: #faf9f6;
+  --af-bg-reflection: #121521;
+  --af-bg-art-well: #171b2a;
+  --af-bg-avatar: #ecebe4;
+  --af-ink-primary: #161925;
+  --af-ink-secondary: #52525b;
+  --af-ink-timer: #161925;
+  --af-ink-drawer: #27272a;
+  --af-ink-chip: #3f3f46;
+  --af-ink-meta: #71717a;
+  --af-ink-time: #71717a;
+  --af-ink-join: #a1a1aa;
+  --af-ink-timer-btn: #71717a;
+  --af-ink-drawer-note: #71717a;
   --af-ink-reflection-title: #f5f5ff;
-  --af-ink-reflection-body: #9c99bd;
-  --af-border-chip: #dddddd;
-  --af-border-subtle: #ececef;
-  --af-border-hover: #dcdce2;
-  --af-track: #e6e6eb;
-  --af-accent: #4a4de7;
-  --af-accent-border: #4a4de8;
-  --af-accent-soft: rgba(74, 77, 231, 0.1);
-  --af-status-ok-ink: #54ab82;
-  --af-status-ok-bg: #e9f8f0;
-  --af-status-warn-ink: #b58a43;
-  --af-status-warn-bg: #faf0df;
-  --af-stroke-muted: #bfc0c8;
-  --af-stroke-sparkline: #bfc0c9;
-  --af-tune-bg: #f8f8fa;
-  --af-tune-bg-hover: #f1f1f4;
-  --af-tune-ink: #1d1d1f;
-  --af-tune-border: #ececef;
-  --af-seen-ink: #5c9e7e;
-  --af-seen-bg: rgba(92, 158, 126, 0.14);
-  --af-seen-unseen: #96969b;
+  --af-ink-reflection-body: #b8c1ec;
+  --af-border-chip: rgba(15, 23, 42, 0.14);
+  --af-border-subtle: rgba(15, 23, 42, 0.08);
+  --af-border-hover: rgba(15, 23, 42, 0.18);
+  --af-track: rgba(15, 23, 42, 0.08);
+  --af-accent: #4338ca;
+  --af-accent-border: #4f46e5;
+  --af-accent-soft: rgba(79, 70, 229, 0.08);
+  --af-status-ok-ink: #047857;
+  --af-status-ok-bg: rgba(16, 185, 129, 0.08);
+  --af-status-warn-ink: #b45309;
+  --af-status-warn-bg: rgba(217, 119, 6, 0.08);
+  --af-stroke-muted: #9ca3af;
+  --af-stroke-sparkline: #4f46e5;
+  --af-tune-bg: #faf9f6;
+  --af-tune-bg-hover: #f3f2ed;
+  --af-tune-ink: #161925;
+  --af-tune-border: rgba(15, 23, 42, 0.10);
+  --af-seen-ink: #059669;
+  --af-seen-bg: rgba(16, 185, 129, 0.10);
+  --af-seen-unseen: #71717a;
 }
 
 .dark {
-  --af-bg-surface: #141418;
-  --af-bg-surface-hover: #1f1f26;
-  --af-bg-track: #1c1c21;
-  --af-bg-seg-active: #2c2c34;
+  --af-bg-surface: #111318;
+  --af-bg-surface-hover: #181c24;
+  --af-bg-track: #151820;
+  --af-bg-seg-active: #1b1f2a;
   --af-seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  --af-bg-drawer: #111115;
-  --af-bg-reflection: #262459;
-  --af-bg-art-well: #1d1b47;
-  --af-bg-avatar: #2e2c52;
-  --af-ink-primary: #f5f5f7;
+  --af-bg-drawer: #0d0f14;
+  --af-bg-reflection: #121521;
+  --af-bg-art-well: #171b2a;
+  --af-bg-avatar: #1d212c;
+  --af-ink-primary: #f4f4f0;
   --af-ink-secondary: #a1a1aa;
-  --af-ink-timer: #f5f5f7;
-  --af-ink-drawer: #ededf0;
-  --af-ink-chip: #c7c7cf;
-  --af-ink-meta: #9898a3;
+  --af-ink-timer: #f4f4f0;
+  --af-ink-drawer: #e4e4e7;
+  --af-ink-chip: #d4d4d8;
+  --af-ink-meta: #8a8f9e;
   --af-ink-time: #a1a1aa;
-  --af-ink-join: #9898a3;
-  --af-ink-timer-btn: #52525b;
-  --af-ink-drawer-note: #8e8e98;
+  --af-ink-join: #8a8f9e;
+  --af-ink-timer-btn: #71717a;
+  --af-ink-drawer-note: #8a8f9e;
   --af-ink-reflection-title: #f5f5ff;
-  --af-ink-reflection-body: #b0add4;
-  --af-border-chip: #32323c;
-  --af-border-subtle: #23232c;
-  --af-border-hover: #343440;
-  --af-track: #262630;
-  --af-accent: #6c6ff2;
-  --af-accent-border: #6c6ff2;
-  --af-accent-soft: rgba(108, 111, 242, 0.18);
-  --af-status-ok-ink: #64c496;
-  --af-status-ok-bg: rgba(84, 171, 130, 0.16);
-  --af-status-warn-ink: #dbb064;
-  --af-status-warn-bg: rgba(181, 138, 67, 0.18);
-  --af-stroke-muted: #5b5c68;
-  --af-stroke-sparkline: #6b6c7a;
-  --af-tune-bg: #18181e;
-  --af-tune-bg-hover: #24242d;
-  --af-tune-ink: #f5f5f7;
-  --af-tune-border: #2a2a35;
-  --af-seen-ink: #64c496;
-  --af-seen-bg: rgba(100, 196, 150, 0.18);
-  --af-seen-unseen: #9898a3;
+  --af-ink-reflection-body: #b8c1ec;
+  --af-border-chip: rgba(255, 255, 255, 0.14);
+  --af-border-subtle: rgba(255, 255, 255, 0.09);
+  --af-border-hover: rgba(255, 255, 255, 0.18);
+  --af-track: rgba(255, 255, 255, 0.10);
+  --af-accent: #6366f1;
+  --af-accent-border: #818cf8;
+  --af-accent-soft: rgba(129, 140, 248, 0.14);
+  --af-status-ok-ink: #34d399;
+  --af-status-ok-bg: rgba(16, 185, 129, 0.12);
+  --af-status-warn-ink: #fbbf24;
+  --af-status-warn-bg: rgba(245, 158, 11, 0.12);
+  --af-stroke-muted: #646978;
+  --af-stroke-sparkline: #818cf8;
+  --af-tune-bg: #151820;
+  --af-tune-bg-hover: #1d212c;
+  --af-tune-ink: #f4f4f0;
+  --af-tune-border: rgba(255, 255, 255, 0.10);
+  --af-seen-ink: #34d399;
+  --af-seen-bg: rgba(52, 211, 153, 0.14);
+  --af-seen-unseen: #8a8f9e;
 }
 
 .af-block-surface {
   background: var(--af-bg-surface);
+  border: 1px solid var(--af-border-subtle);
   border-radius: 24px;
   padding: 24px;
   color: var(--af-ink-primary);
+  box-shadow: 0 12px 32px -24px rgba(15, 23, 42, 0.16);
+}
+
+.dark .af-block-surface {
+  box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.65);
 }
 
 @media (min-width: 560px) {
   .af-block-surface {
-    border-radius: 28px;
-    padding: 32px;
+    border-radius: 24px;
+    padding: 28px;
   }
 }
 
-/* Outer flexible feed card surfaces — one cohesive card container, zero card-inside-a-card nesting. */
+/* Outer flexible feed card surfaces: cohesive archival paper / studio graphite container. */
 [data-card-surface="surface"],
 [data-card-surface="bleed"] {
   background: var(--af-bg-surface);
@@ -118,13 +123,13 @@
 [data-card-surface="reflection"] {
   background: var(--af-bg-reflection);
   color: var(--af-ink-reflection-title);
-  --card: 242 41% 28%;
+  --card: 228 29% 10%;
   --card-foreground: 240 100% 98%;
   --foreground: 240 100% 98%;
-  --muted: 242 36% 24%;
-  --muted-foreground: 245 22% 72%;
-  --surface-2: 242 36% 34%;
-  --border: 245 30% 38%;
+  --muted: 228 27% 13%;
+  --muted-foreground: 230 22% 72%;
+  --surface-2: 228 27% 16%;
+  --border: 230 24% 24%;
   --ring: 240 100% 95%;
   --af-seen-ink: #a8e8c8;
   --af-seen-bg: rgba(168, 232, 200, 0.16);
@@ -132,18 +137,19 @@
 }
 
 .af-block-heading {
-  font-size: 24px;
-  line-height: 30px;
+  font-family: "Literata Variable", Georgia, serif;
+  font-size: 22px;
+  line-height: 28px;
   font-weight: 500;
-  letter-spacing: -0.6px;
+  letter-spacing: -0.025em;
   color: var(--af-ink-primary);
 }
 
 @media (min-width: 560px) {
   .af-block-heading {
-    font-size: 32px;
-    line-height: 38px;
-    letter-spacing: -0.85px;
+    font-size: 28px;
+    line-height: 34px;
+    letter-spacing: -0.028em;
   }
 }
 
@@ -160,25 +166,28 @@
   align-items: center;
   font-size: 11px;
   line-height: 14px;
-  font-weight: 500;
-  padding: 4px 9px;
-  border-radius: 16px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
   white-space: nowrap;
 }
 
 .af-status-pill--ok {
   color: var(--af-status-ok-ink);
   background: var(--af-status-ok-bg);
+  border: 1px solid rgba(16, 185, 129, 0.25);
 }
 
 .af-status-pill--warn {
   color: var(--af-status-warn-ink);
   background: var(--af-status-warn-bg);
+  border: 1px solid rgba(217, 119, 6, 0.24);
 }
 
 .af-status-pill--accent {
   color: var(--af-accent);
   background: var(--af-accent-soft);
+  border: 1px solid rgba(79, 70, 229, 0.25);
 }
 
 .af-chip {

@@ -18,8 +18,9 @@ import { readAuditArea, TRUSTBOT_MEETING_TOOLS, type ReadAudit, type ReadOutcome
 import { isReadArea, READ_AREA_NAMES } from "../trustbot-reads/areas.js";
 import { ReadGrantInvalid, ReadGrantRefused, type ReadStatus, type TrustBotReadGrants } from "../trustbot-reads/grants.js";
 import { delegatedFeedChatSql, FEED_CHAT_FIRST_DATABASE, FeedChatReadError, isFeedChatTool, listChats, readChat, runFeedChatTool } from "../trustbot-reads/feed-chat.js";
+import { delegatedFilesKv, isVaultFileTool, runVaultFileTool, VAULT_FILES_PREFIX, VaultFileReadError } from "../trustbot-reads/files.js";
 import type { StandingReadControl } from "../trustbot-reads/standing.js";
-import { isStandingArea } from "../trustbot-reads/standing-types.js";
+import { isStandingArea, type StandingArea } from "../trustbot-reads/standing-types.js";
 import { delegatedMeetingPort } from "../trustbot-reads/meeting-port.js";
 import { delegatedTelegramPort, isTelegramTool, listTelegramChats, runTelegramTool, TelegramReadError } from "../trustbot-reads/telegram.js";
 import { botOwnerDid, botsServiceHeaders, enterBotsCalls, withBotsCallGate, type BotsConfig } from "./bots.js";
@@ -216,7 +217,7 @@ export function createTrustBotReadsRouter(
     }
     const address = req.user!.address;
     try {
-      await grants.enableAreas(address, areas as ("meetings" | "feed_chats")[], { serialized, siwe, signature }, req.user!.renewal);
+      await grants.enableAreas(address, areas as StandingArea[], { serialized, siwe, signature }, req.user!.renewal);
       const status = await readStatus(grants, telegramGrants, address);
       if (!await pushToService(config, address, status)) console.warn("[trustbot-reads] service_push=failed");
       res.json(readView(status));
@@ -389,6 +390,7 @@ export function createTrustBotReadsInternalRouter(
       return;
     }
     const feedChat = isFeedChatTool(tool) ? tool : undefined;
+    const vaultFile = isVaultFileTool(tool) ? tool : undefined;
     let args: unknown;
     try { args = (JSON.parse(bytesOf(req).toString("utf8")) as { args?: unknown }).args; } catch { args = undefined; }
     if (!args || typeof args !== "object" || Array.isArray(args)) { await answer(400, { ok: false, error: "invalid" }, "error"); return; }
@@ -398,6 +400,7 @@ export function createTrustBotReadsInternalRouter(
         if (!telegramGrants) throw new ReadGrantRefused("off");
         await telegramGrants.access(address, "telegram");
       } else if (feedChat) await grants.access(address, "feed_chats", FEED_CHAT_FIRST_DATABASE[feedChat]);
+      else if (vaultFile) await grants.access(address, "files", VAULT_FILES_PREFIX);
       else await grants.access(address, "meetings");
     } catch (error) {
       await answer(200, refusal(error), grantAuditOutcome(error));
@@ -440,6 +443,22 @@ export function createTrustBotReadsInternalRouter(
       } catch (error) {
         if (error instanceof ReadGrantRefused) { await answer(200, refusal(error), grantAuditOutcome(error)); return; }
         if (!(error instanceof FeedChatReadError)) { await answer(200, { ok: false, error: "unavailable" }, "error"); return; }
+        if (error.code === "rejected") {
+          grants.forgetActivation(address);
+          await answer(200, { ok: false, error: "unavailable" }, "unavailable");
+          return;
+        }
+        await answer(200, { ok: false, error: error.code === "not_found" ? "not_found" : "invalid", code: error.code }, error.code === "not_found" ? "not_found" : "error");
+      }
+      return;
+    }
+    if (vaultFile) {
+      try {
+        const kv = delegatedFilesKv(resource => grants.access(address, "files", resource));
+        await answer(200, { ok: true, text: await runVaultFileTool(vaultFile, args as Record<string, unknown>, kv) }, "ok");
+      } catch (error) {
+        if (error instanceof ReadGrantRefused) { await answer(200, refusal(error), grantAuditOutcome(error)); return; }
+        if (!(error instanceof VaultFileReadError)) { await answer(200, { ok: false, error: "unavailable" }, "error"); return; }
         if (error.code === "rejected") {
           grants.forgetActivation(address);
           await answer(200, { ok: false, error: "unavailable" }, "unavailable");

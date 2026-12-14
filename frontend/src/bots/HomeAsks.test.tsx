@@ -281,3 +281,56 @@ test("a refused app reply (409 no_reply) is quiet: no error, no retry, and the r
   expect(chat.querySelector('[role="alert"]')).toBeNull();
   expect(chat.textContent).not.toContain("Try again");
 });
+
+test("pauses ask polling while hidden and catches up only when visible after the poll interval", async () => {
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  const realNow = Date.now;
+  let nowMs = 1_000_000;
+  let nextId = 10_000;
+  const pendingTimers = new Map<number, { delay: number; fn: () => void }>();
+  Date.now = () => nowMs;
+  globalThis.setTimeout = ((fn: (...args: any[]) => void, delay = 0, ...args: any[]) => {
+    if (delay < 500) return realSet(fn, delay, ...args);
+    const id = nextId++;
+    pendingTimers.set(id, { delay, fn: () => fn(...args) });
+    return id as unknown as ReturnType<typeof globalThis.setTimeout>;
+  }) as typeof globalThis.setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof globalThis.setTimeout>) => {
+    if (typeof id === "number" && pendingTimers.delete(id)) return;
+    realClear(id);
+  }) as typeof globalThis.clearTimeout;
+
+  const { api, log } = service();
+  try {
+    await render(api);
+    expect(log.listed).toBe(1);
+    expect([...pendingTimers.values()].map((t) => t.delay)).toContain(30_000);
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(pendingTimers.size).toBe(0);
+
+    // Returning within 10s (< 30s closed interval) schedules the remaining wait without an immediate fetch.
+    nowMs += 10_000;
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await flush();
+    expect(log.listed).toBe(1);
+    expect([...pendingTimers.values()].map((t) => t.delay)).toEqual([20_000]);
+
+    // Hiding again for >= 30s triggers immediate catch-up upon return.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    nowMs += 30_000;
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await flush();
+    expect(log.listed).toBe(2);
+  } finally {
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+    Date.now = realNow;
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+});

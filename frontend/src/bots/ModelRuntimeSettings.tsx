@@ -44,6 +44,12 @@ function choiceOf(provider: TrustbotProvider): Choice {
   return regime === "tee" ? "tinycloud-hosted" : regime;
 }
 
+const SEGMENT_LABEL: Record<Choice, string> = {
+  "tinycloud-hosted": "Confidential",
+  local: "Local",
+  "byo-cloud": "API key",
+};
+
 const inputClass =
   "block w-full rounded-xl border border-input bg-transparent px-3 py-2 text-body text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -180,34 +186,55 @@ export function ModelRuntimeSettings({ api }: { api: ModelRuntimeApi }) {
           {RUNTIME_STRINGS.description(runtimeFromConfig(config, "device"))}
         </p>
       </div>
-      <fieldset disabled={busy} className="flex flex-col gap-1 border-0 p-0">
+      <fieldset disabled={busy} className="relative flex flex-col gap-2 border-0 p-0">
         <legend className="sr-only">{COPY.title}</legend>
-        {CHOICES.map((option) => {
-          const disabled = option !== "tinycloud-hosted" && !api.localRunner;
-          return (
-            <label key={option} className={`flex items-start gap-3 rounded-xl px-1 py-2 ${disabled ? "opacity-50" : "cursor-pointer"}`}>
-              <input
-                type="radio"
-                name={`${id}-choice`}
-                value={option}
-                checked={choice === option}
-                disabled={disabled}
-                onChange={() => pick(option)}
-                aria-describedby={`${id}-${option}`}
-                className="mt-1 size-4 shrink-0 accent-primary"
-              />
-              <span className="flex min-w-0 flex-col">
-                <span className="text-body">
+        <div className="grid grid-cols-[1.25fr_0.85fr_0.9fr] gap-1 rounded-xl border border-border bg-surface-2 p-1">
+          {CHOICES.map((option) => {
+            const disabled = option !== "tinycloud-hosted" && !api.localRunner;
+            const selected = choice === option;
+            return (
+              <label
+                key={option}
+                className={`relative flex items-center justify-center rounded-[9px] px-1.5 py-1.5 text-center text-meta transition-all has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${
+                  selected
+                    ? "bg-card font-medium text-foreground shadow-xs"
+                    : "font-normal text-muted-foreground hover:text-foreground"
+                } ${disabled ? "opacity-50" : "cursor-pointer"}`}
+              >
+                <input
+                  type="radio"
+                  name={`${id}-choice`}
+                  value={option}
+                  checked={selected}
+                  disabled={disabled}
+                  onChange={() => pick(option)}
+                  aria-describedby={`${id}-${option}`}
+                  className="sr-only"
+                />
+                <span aria-hidden className="truncate">{SEGMENT_LABEL[option]}</span>
+                <span className="sr-only">
                   {COPY.options[option].label}
-                  {active === option ? <span className="ml-2 text-meta text-muted-foreground">{COPY.active}</span> : null}
+                  {active === option ? ` ${COPY.active}` : ""}
                 </span>
-                <span id={`${id}-${option}`} className="text-callout text-muted-foreground">
-                  {disabled ? COPY.needsDesktop : COPY.options[option].description}
-                </span>
-              </span>
-            </label>
-          );
-        })}
+              </label>
+            );
+          })}
+        </div>
+        <div className="relative flex flex-col gap-1">
+          {CHOICES.map((option) => {
+            const disabled = option !== "tinycloud-hosted" && !api.localRunner;
+            const showLine = choice === option || (!api.localRunner && option === "local");
+            return (
+              <p
+                key={option}
+                id={`${id}-${option}`}
+                className={showLine ? "text-meta text-muted-foreground" : "sr-only"}
+              >
+                {disabled ? COPY.needsDesktop : COPY.options[option].description}
+              </p>
+            );
+          })}
+        </div>
       </fieldset>
 
       {choice !== "tinycloud-hosted" ? (

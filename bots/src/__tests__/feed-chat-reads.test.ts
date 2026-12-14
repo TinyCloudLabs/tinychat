@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { type GatewayConfig, PINNED_FETCH_URL, PINNED_UPSTREAM, PINNED_WEB_API } from "../config";
 import { FEED_CHAT_ERRORS, FEED_CHAT_TOOL_NAMES } from "../feed-chat-tools";
+import { FILE_TOOL_NAMES } from "../file-tools";
 import { type BudgetSnapshot, type BudgetStore, Gateway, type UpstreamFetch } from "../gateway";
 import { type HeldStore, MeetingDesk } from "../meeting-reads";
 import { MEETING_TOOL_NAMES } from "../meeting-tools";
@@ -125,7 +126,7 @@ describe("the four feed and chat tools under tool-policy", () => {
 describe("feed and chat reads while the owner's setting is off", () => {
   test("lists the feed and chat tools and refuses every call without reaching the backend", async () => {
     const { gateway, api } = setup();
-    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES]);
+    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES, ...FILE_TOOL_NAMES]);
     for (const name of FEED_CHAT_TOOL_NAMES) expect(await call(gateway, "/v1/mcp/app", name, {})).toEqual({ text: FEED_CHAT_ERRORS.off, isError: true });
     expect(api.calls).toEqual([]);
   });
@@ -133,7 +134,7 @@ describe("feed and chat reads while the owner's setting is off", () => {
   test("meetings on does not turn feed and chats on", async () => {
     const { gateway, api } = setup();
     set(gateway, ["meetings"]);
-    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES]);
+    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES, ...FILE_TOOL_NAMES]);
     expect(await call(gateway, "/v1/mcp/app", "list_chats", {})).toEqual({ text: FEED_CHAT_ERRORS.off, isError: true });
     expect(api.calls).toEqual([]);
   });
@@ -141,9 +142,9 @@ describe("feed and chat reads while the owner's setting is off", () => {
   test("turned off after being on, the tools stay listed and calls are refused", async () => {
     const { gateway, api } = setup();
     set(gateway, ["feed_chats"]);
-    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES]);
+    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES, ...FILE_TOOL_NAMES]);
     set(gateway, []);
-    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES]);
+    expect(await tools(gateway)).toEqual([...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES, ...FILE_TOOL_NAMES]);
     expect(await call(gateway, "/v1/mcp/app", "read_chat", { chat: "t1" })).toEqual({ text: FEED_CHAT_ERRORS.off, isError: true });
     expect(api.calls).toEqual([]);
   });

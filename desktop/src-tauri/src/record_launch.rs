@@ -37,19 +37,44 @@ pub const STOP_REQUESTED_EVENT: &str = "exo://recorder-stop-requested";
 /// nobody just asked for.
 const START_REQUEST_TTL: Duration = Duration::from_secs(15);
 
+/// One key press can arrive twice: as the global shortcut and as the app menu's New Recording
+/// accelerator (the same keys) while the window is focused. A second request this soon after an
+/// accepted one is the same press.
+const START_REQUEST_DEDUPE: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct RequestSlot {
+    /// The latest unclaimed request.
+    pending: Option<Instant>,
+    /// The latest accepted request, claimed or not.
+    last_requested: Option<Instant>,
+}
+
 /// The latest unclaimed Start recording request.
 #[derive(Default)]
-pub struct StartRequest(Mutex<Option<Instant>>);
+pub struct StartRequest(Mutex<RequestSlot>);
 
 impl StartRequest {
-    fn request(&self, at: Instant) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+    /// Holds a request made at `at`; false (and nothing held) when it repeats the one accepted
+    /// less than `START_REQUEST_DEDUPE` before.
+    pub(crate) fn request_at(&self, at: Instant) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if slot
+            .last_requested
+            .is_some_and(|last| at.saturating_duration_since(last) < START_REQUEST_DEDUPE)
+        {
+            return false;
+        }
+        slot.last_requested = Some(at);
+        slot.pending = Some(at);
+        true
     }
 
     fn take(&self, now: Instant) -> bool {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .pending
             .take()
             .is_some_and(|at| now.saturating_duration_since(at) <= START_REQUEST_TTL)
     }
@@ -109,25 +134,23 @@ fn launch<R: Runtime>(app: &AppHandle<R>, launch: Launch) {
     }
 }
 
+/// The app menu's File > New Recording: the same path as the shortcut and the menu-bar item.
+pub(crate) fn launch_record<R: Runtime>(app: &AppHandle<R>) {
+    launch(app, Launch::Record);
+}
+
 /// Brings the main window forward. Also used by the call prompt when a start needs the user.
 pub(crate) fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_window("main") {
-        for (operation, result) in [
-            ("show", window.show()),
-            ("unminimize", window.unminimize()),
-            ("set_focus", window.set_focus()),
-        ] {
-            if let Err(error) = result {
-                tracing::warn!(target: "exo_dev::record_launch", operation, error = %error);
-            }
-        }
-    }
+    crate::app_menu::show_main_window(app);
 }
 
 /// Asks the web app to start a recording, as the shortcut and the menu-bar item do. Also used
 /// by the call prompt's "Start", which brings no window forward when nothing needs the user.
+/// A repeat of the same press is dropped, so the web app is prompted once.
 pub(crate) fn request_start<R: Runtime>(app: &AppHandle<R>) {
-    app.state::<StartRequest>().request(Instant::now());
+    if !app.state::<StartRequest>().request_at(Instant::now()) {
+        return;
+    }
     if let Err(error) = app.emit(START_REQUESTED_EVENT, ()) {
         tracing::warn!(target: "exo_dev::record_launch", operation = "emit", error = %error);
     }
@@ -139,7 +162,9 @@ pub(crate) fn request_stop<R: Runtime>(app: &AppHandle<R>) {
     let Some(request) = app.try_state::<StopRequest>() else {
         return;
     };
-    request.0.request(Instant::now());
+    if !request.0.request_at(Instant::now()) {
+        return;
+    }
     if let Err(error) = app.emit(STOP_REQUESTED_EVENT, ()) {
         tracing::warn!(target: "exo_dev::record_launch", operation = "emit_stop", error = %error);
     }
@@ -235,12 +260,30 @@ mod tests {
         let request = StartRequest::default();
         let at = Instant::now();
         assert!(!request.take(at));
-        request.request(at);
+        assert!(request.request_at(at));
         assert!(request.take(at + START_REQUEST_TTL));
         assert!(!request.take(at + START_REQUEST_TTL));
-        request.request(at);
-        assert!(!request.take(at + START_REQUEST_TTL + Duration::from_millis(1)));
-        assert!(!request.take(at));
+        let later = at + Duration::from_secs(1);
+        assert!(request.request_at(later));
+        assert!(!request.take(later + START_REQUEST_TTL + Duration::from_millis(1)));
+        assert!(!request.take(later));
+    }
+
+    #[test]
+    fn a_repeat_of_the_same_press_is_dropped() {
+        let request = StartRequest::default();
+        let at = Instant::now();
+        assert!(request.request_at(at));
+        // The menu accelerator and the global shortcut for one press.
+        assert!(!request.request_at(at + Duration::from_millis(1)));
+        assert!(!request.request_at(at + START_REQUEST_DEDUPE - Duration::from_millis(1)));
+        assert!(request.take(at));
+        assert!(!request.take(at), "the dropped repeat holds nothing");
+        // Measured from the last accepted request, claimed or not.
+        assert!(request.request_at(at + START_REQUEST_DEDUPE));
+        assert!(request.take(at + START_REQUEST_DEDUPE));
+        assert!(!request.request_at(at + START_REQUEST_DEDUPE + Duration::from_millis(499)));
+        assert!(request.request_at(at + START_REQUEST_DEDUPE * 2));
     }
 
     #[test]
@@ -255,13 +298,14 @@ mod tests {
         let request = StopRequest::default();
         let at = Instant::now();
         assert!(!request.0.take(at));
-        request.0.request(at);
+        assert!(request.0.request_at(at));
         assert!(request.0.take(at + START_REQUEST_TTL));
         assert!(!request.0.take(at + START_REQUEST_TTL));
-        request.0.request(at);
+        let later = at + Duration::from_secs(1);
+        assert!(request.0.request_at(later));
         assert!(!request
             .0
-            .take(at + START_REQUEST_TTL + Duration::from_millis(1)));
+            .take(later + START_REQUEST_TTL + Duration::from_millis(1)));
         assert_ne!(STOP_REQUESTED_EVENT, START_REQUESTED_EVENT);
     }
 }

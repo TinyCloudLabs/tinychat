@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { standingReadSummary, type ReadSummary } from "./trustbotStandingReads";
 
-const areaLabels = { meetings: "Meetings", feed_chats: "Feed and chats" };
+const areaLabels: Record<string, string> = { meetings: "Meetings", feed_chats: "Feed and chats", files: "Uploaded files" };
 const toolLabels = new Map([
   ["tinycloud_find_meetings", "Find meetings"],
   ["tinycloud_read_meeting", "Read a meeting"],
@@ -11,6 +11,8 @@ const toolLabels = new Map([
   ["read_card", "Read a feed card"],
   ["list_chats", "List chats"],
   ["read_chat", "Read a chat"],
+  ["list_vault_files", "Listed uploaded files"],
+  ["read_vault_file", "Read an uploaded file"],
 ]);
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 

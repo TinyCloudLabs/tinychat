@@ -67,7 +67,7 @@ test("a TrustBot read-grant record written by 0.13.4 opens with this code", asyn
     store: { get: async key => stored.get(key), put: async () => true, delete: async () => true },
     host: "http://127.0.0.1:9", sealSecret, keyPrefix, now: () => now,
   });
-  expect(await grants.status(owner)).toEqual({ expiresAt: record.expiresAt, grantCid: "bafy-0134", areas: { meetings: "on", feed_chats: "off" } });
+  expect(await grants.status(owner)).toEqual({ expiresAt: record.expiresAt, grantCid: "bafy-0134", areas: { meetings: "on", feed_chats: "off", files: "off" } });
   expect(await grants.renewalStatus(owner)).toMatchObject({ grantCid: "bafy-0134", renewAfter: now + 43_200_000, replacedGrantCid: null });
   expect([...await grants.deniedChatIds(owner)]).toEqual([]);
 });

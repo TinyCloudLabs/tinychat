@@ -33,6 +33,7 @@ export function AgentPrompt({ copyButton, aside }: { copyButton: (props: { onCli
     }
   }
   return <>
+    <p className="mt-2 text-sm text-muted-foreground">{WELCOME_AGENT_BODY}</p>
     <p ref={promptRef} className="mt-3 select-all rounded-xl bg-muted px-4 py-3 font-mono text-sm [overflow-wrap:anywhere]">{WELCOME_AGENT_PROMPT}</p>
     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
       {copyButton({ onClick: () => void copy(), children: <>{status === "copied" ? <CheckIcon aria-hidden className="size-4" /> : <CopyIcon aria-hidden className="size-4" />}{WELCOME_AGENT_COPY}</> })}
@@ -41,6 +42,10 @@ export function AgentPrompt({ copyButton, aside }: { copyButton: (props: { onCli
         {status === "copied" ? WELCOME_AGENT_COPIED : status === "failed" ? WELCOME_AGENT_COPY_FAILED : ""}
       </span>
     </div>
+    <p className="mt-2 text-sm text-muted-foreground">
+      Review any OpenKey request before approving. Setup may ask to manage all Feed cards and replies.
+      Return to your agent to finish, then look for its “Connected” card in your Feed.
+    </p>
   </>;
 }
 
@@ -48,7 +53,6 @@ export function AgentPromptCard() {
   return (
     <section aria-labelledby="home-agent-prompt" className="mt-6 rounded-2xl border border-border bg-card p-4 text-card-foreground sm:p-5">
       <h2 id="home-agent-prompt" className="font-display text-lg font-semibold">{WELCOME_AGENT_TITLE}</h2>
-      <p className="mt-1 text-sm text-muted-foreground">{WELCOME_AGENT_BODY}</p>
       <AgentPrompt copyButton={({ onClick, children }) => <Button variant="outline" className="h-10 px-4" onClick={onClick}>{children}</Button>} />
     </section>
   );

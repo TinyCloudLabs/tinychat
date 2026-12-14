@@ -89,7 +89,7 @@ describe("TrustBot primary 90-day grants, persistent disabledAreas, and verified
     // 90-day combined grant for meetings + feed_chats succeeds in one call.
     const g90 = await mintGrant(["meetings", "feed_chats"], { expMs: NOW + 90 * DAY });
     const status90 = await primary.enableAreas(OWNER_ADDRESS, ["meetings", "feed_chats"], g90.envelope);
-    expect(status90.areas).toEqual({ meetings: "on", feed_chats: "on" });
+    expect(status90.areas).toEqual({ meetings: "on", feed_chats: "on", files: "off" });
     expect(status90.disabledAreas ?? []).toEqual([]);
     expect(status90.expiresAt).toBe(NOW + 90 * DAY);
 
@@ -146,11 +146,11 @@ describe("TrustBot primary 90-day grants, persistent disabledAreas, and verified
     await primary.enableAreas(OWNER_ADDRESS, ["meetings", "feed_chats"], both.envelope);
 
     const afterOne = await primary.disable(OWNER_ADDRESS, "meetings");
-    expect(afterOne.areas).toEqual({ meetings: "off", feed_chats: "on" });
+    expect(afterOne.areas).toEqual({ meetings: "off", feed_chats: "on", files: "off" });
     expect(afterOne.disabledAreas).toEqual(["meetings"]);
 
     const afterBoth = await primary.disable(OWNER_ADDRESS, "feed_chats");
-    expect(afterBoth.areas).toEqual({ meetings: "off", feed_chats: "off" });
+    expect(afterBoth.areas).toEqual({ meetings: "off", feed_chats: "off", files: "off" });
     expect(afterBoth.disabledAreas).toEqual(["meetings", "feed_chats"]);
     expect(afterBoth.grantCid).toBeNull();
     expect(afterBoth.expiresAt).toBeNull();
@@ -161,7 +161,7 @@ describe("TrustBot primary 90-day grants, persistent disabledAreas, and verified
     // Re-enabling meetings removes only meetings from disabledAreas.
     const meetingsOnly = await mintGrant(["meetings"], { expMs: NOW + 30 * DAY });
     const reenabled = await primary.enable(OWNER_ADDRESS, "meetings", meetingsOnly.envelope);
-    expect(reenabled.areas).toEqual({ meetings: "on", feed_chats: "off" });
+    expect(reenabled.areas).toEqual({ meetings: "on", feed_chats: "off", files: "off" });
     expect(reenabled.disabledAreas).toEqual(["feed_chats"]);
   });
 

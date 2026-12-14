@@ -11,7 +11,7 @@ import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
 /** A card's status as the compact card and the grid show it. `status` is cardStatus's word, or a post's progress. */
 export function StatusMark({ status }: { status?: string }) {
   if (!status || status === "Information") return null;
-  if (status === "Needs you") return <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-foreground px-2 text-[11px] font-semibold text-background">Needs you</span>;
+  if (status === "Needs you") return <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-indigo-600 px-2.5 text-[11px] font-semibold text-white dark:bg-indigo-500">Needs you</span>;
   if (status === "Expired") return <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border bg-muted/70 px-1.5 text-label font-medium text-muted-foreground [&_svg]:size-3"><TimerOffIcon aria-hidden />Expired</span>;
   const quiet = "inline-flex shrink-0 items-center gap-1 text-meta text-muted-foreground [&_svg]:size-3.5";
   if (status.startsWith("Waiting on")) return <span className={quiet} title={status}><Clock3Icon aria-hidden />Waiting</span>;
@@ -102,7 +102,7 @@ export function DueMark({ due, now, className = "" }: { due: string; now?: numbe
   return <span title={Number.isNaN(at.getTime()) ? undefined : `Due ${at.toLocaleString()}`} className={`font-medium ${overdue ? "text-destructive" : "text-foreground"} ${className}`}>{text}</span>;
 }
 
-export function CompactCard({ agentKey, author, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row" }: {
+export function CompactCard({ agentKey, author, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row", editorial = false }: {
   agentKey: string; author: string; platform?: Platform;
   /** The card's task type, at the top of the row's end, or at the top right of a tile (TypeLabel). */
   type?: CardType;
@@ -134,12 +134,16 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
   opensPage?: boolean;
   /** "row": the feed's row. "tile": a tile in the Cards view. */
   layout?: "row" | "tile";
+  /** Editorial card chrome used by Adaptive Feed rows. */
+  editorial?: boolean;
 }) {
   const needsYou = status === "Needs you";
   const done = status === "Dropped" || status === "Acknowledged" || status === "Done" || status === "Closed";
   const opens = opensPage ? { "aria-haspopup": "dialog" as const } : { "aria-expanded": false, ...(controls ? { "aria-controls": controls } : {}), "data-card-row": "" };
   const ring = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none";
-  const textClass = "line-clamp-4 break-words text-[15px] leading-[22px] [text-wrap:pretty] min-[600px]:text-base min-[600px]:leading-6";
+  const textClass = editorial
+    ? "line-clamp-4 break-words text-[15.5px] font-medium leading-[22px] text-foreground [text-wrap:pretty]"
+    : "line-clamp-4 break-words text-[15px] leading-[22px] [text-wrap:pretty] min-[600px]:text-base min-[600px]:leading-6";
   const doneMark = done && <CheckIcon aria-hidden className="mr-1 inline size-3.5 align-[-2px] text-muted-foreground" />;
   const hasMarks = priority === 0 || priority === 1 || !!replies?.count || (!needsYou && !!status && status !== "Information");
   const marks = hasMarks && <span className="flex items-center gap-2"><PriorityMark priority={priority} /><ReplyCount replies={replies} />{!needsYou && <StatusMark status={status} />}</span>;
@@ -147,7 +151,18 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
   const suggestionText = needsYou && suggestion
     ? `Suggested: ${suggestion.label} · ${suggestion.count} ${suggestion.count === 1 ? "option" : "options"}`
     : undefined;
-  const suggestionLine = suggestionText && <span data-suggested-preview="" className="mt-1 block truncate text-[12.5px] leading-[17px] text-muted-foreground">{suggestionText}</span>;
+  const suggestionLine = suggestionText && (
+    <span
+      data-suggested-preview=""
+      className={
+        editorial
+          ? "mt-2 inline-flex max-w-full truncate rounded-full bg-indigo-500/[0.07] px-2.5 py-0.5 text-[12px] font-medium text-indigo-700 dark:bg-indigo-400/[0.12] dark:text-indigo-200"
+          : "mt-1 block truncate text-[12.5px] leading-[17px] text-muted-foreground"
+      }
+    >
+      {suggestionText}
+    </span>
+  );
   if (layout === "tile") {
     return <button type="button" onClick={onOpen} {...opens}
       className={`flex h-full min-h-[132px] w-full min-w-0 flex-col gap-1.5 p-3.5 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/30 ${ring}`}>
@@ -170,6 +185,43 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
   // The row prints no author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
   const name = [courier?.from ?? author, text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
     .filter((part): part is string => typeof part === "string" && part.trim() !== "").join(". ");
+  if (editorial) {
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        {...opens}
+        aria-label={name}
+        className="flex min-h-11 w-full min-w-0 flex-col gap-2 px-5 py-4 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+      >
+        <span className="flex w-full min-w-0 items-center gap-2 text-[12.5px] leading-[18px] text-muted-foreground">
+          <AgentMark agentKey={agentKey} name={author} small />
+          {courier && <CourierMark />}
+          <span className="min-w-0 truncate font-semibold text-foreground/85">{courier?.from ?? author}</span>
+          {courier?.from && <span className="sr-only">{`via ${courier.via}`}</span>}
+          {platform && <span className="flex min-w-0 shrink-0 items-center"><PlatformName platform={platform} logoOnly /></span>}
+          <span className="ml-auto flex shrink-0 items-center gap-2">
+            <TypeLabel type={type} />
+            {due && <DueMark due={due} now={now} className="whitespace-nowrap text-[12px]" />}
+            {needsYou ? <StatusMark status={status} /> : marks}
+          </span>
+        </span>
+        <span className="flex w-full min-w-0 items-start gap-3">
+          <span className="min-w-0 flex-1">
+            <span className={textClass}>{doneMark}{text}</span>
+            {noteLine}
+            {suggestionLine}
+          </span>
+          {thumb && (
+            <span className="relative size-12 shrink-0 overflow-hidden rounded-[12px] border border-border bg-muted">
+              <img src={thumb.src} alt="" loading="lazy" className="size-full object-cover" />
+              {thumb.video && <span aria-hidden className="absolute bottom-0.5 left-0.5 flex size-4 items-center justify-center rounded-full bg-black/60 text-white"><PlayIcon className="size-[9px]" /></span>}
+            </span>
+          )}
+        </span>
+      </button>
+    );
+  }
   return <button type="button" onClick={onOpen} {...opens} aria-label={name}
     className="flex min-h-11 w-full min-w-0 items-start gap-3 px-4 pb-3 pt-3.5 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none min-[600px]:px-5 min-[600px]:pb-3.5 min-[600px]:pt-4">
     <span className="-my-[3px] shrink-0"><AgentMark agentKey={agentKey} name={author} small /></span>

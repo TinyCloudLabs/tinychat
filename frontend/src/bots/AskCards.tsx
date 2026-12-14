@@ -49,57 +49,67 @@ function AskCard({ request, asks }: { request: AskRequest; asks: Asks }) {
       aria-labelledby={`${id}-title`}
       data-ask-card=""
       data-ask-id={request.id}
-      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
+      className="flex flex-col gap-3 rounded-[18px] border-2 border-[#2f9be6] bg-card p-4 shadow-[0_10px_24px_rgba(47,155,230,0.08)]"
     >
-      <p id={`${id}-title`} className="text-headline">{COPY.asking}</p>
-      <p className="whitespace-pre-wrap break-words text-body" data-ask-question="">{COPY.quote(question)}</p>
-      <p className="text-callout text-muted-foreground">{askedAgo(now - Date.parse(request.askedAt))}</p>
+      <div className="flex items-baseline justify-between gap-2">
+        <p id={`${id}-title`} className="text-meta font-medium text-[#1b7fd1] dark:text-[#60b6ff]">{COPY.asking}</p>
+        <p className="text-meta text-muted-foreground">{askedAgo(now - Date.parse(request.askedAt))}</p>
+      </div>
+      <p className="whitespace-pre-wrap break-words text-body font-medium text-foreground" data-ask-question="">{COPY.quote(question)}</p>
       {request.outside ? <p className="text-callout" data-ask-outside="">{COPY.outside}</p> : null}
-      <p className="text-callout text-muted-foreground">{COPY.footer}</p>
       <form
-        className="flex flex-col gap-3"
+        className="flex flex-col gap-2.5"
         onSubmit={(event) => {
           event.preventDefault();
           if (text) void submit({ decision: "answer", answer: text });
         }}
       >
-        <label className="flex flex-col gap-1.5">
+        {choices.length > 0 ? (
+          <div className="flex flex-col gap-1.5" data-ask-choices="">
+            {choices.map(({ index, label }, position) => (
+              <button
+                key={index}
+                type="button"
+                disabled={busy}
+                data-choice-letter={`${String.fromCharCode(65 + position)} · `}
+                onClick={() => void submit({ decision: "answer", choice: index })}
+                className="tap-transparent flex min-h-11 w-full items-center rounded-xl border border-transparent bg-chrome px-3 py-2 text-left text-callout text-foreground transition-colors before:mr-1 before:font-medium before:text-muted-foreground before:content-[attr(data-choice-letter)] hover:border-border hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:min-h-9"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <label className="relative flex flex-col gap-1">
           <span className="sr-only">{COPY.answerLabel}</span>
           <textarea
             value={answer}
             onChange={(event) => setAnswer(event.target.value)}
             maxLength={MAX_ANSWER}
-            rows={2}
+            rows={1}
+            placeholder={COPY.answer}
             disabled={busy}
             aria-describedby={`${id}-hint`}
-            className="block w-full resize-y rounded-xl border border-input bg-transparent px-3 py-2 text-body text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="block min-h-11 w-full resize-y rounded-xl border border-input bg-transparent px-3 py-2.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 fine:py-2 fine:text-callout"
           />
         </label>
-        <p id={`${id}-hint`} className="text-callout text-muted-foreground">{COPY.answerHint}</p>
-        {asks.webOn ? <p className="text-callout text-muted-foreground" data-ask-web="">{COPY.webAccessOn}</p> : null}
-        {choices.length > 0 ? (
-          <div className="flex flex-wrap gap-2" data-ask-choices="">
-            {choices.map(({ index, label }) => (
-              <Button key={index} type="button" variant="outline" disabled={busy} onClick={() => void submit({ decision: "answer", choice: index })}>
-                {label}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-        <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={busy || !text}>{COPY.answer}</Button>
-          <Button type="button" variant="outline" disabled={busy} onClick={() => void submit({ decision: "decline" })}>{COPY.notNow}</Button>
+        <p id={`${id}-hint`} className="text-meta text-muted-foreground">{COPY.answerHint}</p>
+        {asks.webOn ? <p className="text-meta text-muted-foreground" data-ask-web="">{COPY.webAccessOn}</p> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="submit" size="sm" disabled={busy || !text}>{COPY.answer}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void submit({ decision: "decline" })}>{COPY.notNow}</Button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => { setBusy(true); void asks.stop().then((result) => { setBusy(false); if (result === "failed") setFailed(true); }); }}
+            className="ml-auto inline-flex min-h-11 items-center text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-0"
+          >
+            {COPY.stop}
+          </button>
         </div>
       </form>
+      <p className="text-meta text-muted-foreground">{COPY.footer}</p>
       {failed ? <p role="alert" className="text-callout text-muted-foreground">{COPY.sendFailed}</p> : null}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => { setBusy(true); void asks.stop().then((result) => { setBusy(false); if (result === "failed") setFailed(true); }); }}
-        className="self-start text-callout text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {COPY.stop}
-      </button>
     </section>
   );
 }

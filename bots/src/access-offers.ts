@@ -7,7 +7,7 @@ import { listedHost } from "./web-policy";
 
 export const MAX_ACCESS_OFFERS = 4;
 
-export type PrimaryReadArea = "meetings" | "feed_chats";
+export type PrimaryReadArea = "meetings" | "feed_chats" | "files";
 
 export type AccessOffer =
   | { kind: "read_area"; area: PrimaryReadArea; reason: "off" | "ended"; outside?: boolean }
@@ -27,7 +27,7 @@ export function parseAccessOffer(input: unknown): AccessOffer | undefined {
   const outside = input.outside === undefined ? undefined : typeof input.outside === "boolean" ? input.outside : null;
   if (outside === null) return undefined;
   if (input.kind === "read_area") {
-    if ((input.area !== "meetings" && input.area !== "feed_chats") || (input.reason !== "off" && input.reason !== "ended")) return undefined;
+    if ((input.area !== "meetings" && input.area !== "feed_chats" && input.area !== "files") || (input.reason !== "off" && input.reason !== "ended")) return undefined;
     return { kind: "read_area", area: input.area, reason: input.reason, ...(outside !== undefined ? { outside } : {}) };
   }
   if (input.kind === "web_off") {

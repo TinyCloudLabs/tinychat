@@ -168,7 +168,7 @@ export function AskBox({
                 className="tap-transparent flex h-[var(--tc-control-height)] shrink-0 items-center gap-1.5 rounded-full bg-surface-2 pl-1.5 pr-2.5 text-meta font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {activeAgent.kind === "bot" ? (
-                  <BotAvatar bot={activeAgent.bot ?? MAIN_BOT} size={26} decorative />
+                  <BotAvatar bot={activeAgent.bot ?? MAIN_BOT} size={30} decorative />
                 ) : (
                   <AgentMark agentKey={activeAgent.agentKey ?? activeAgent.id} name={activeAgent.label} small />
                 )}
@@ -240,7 +240,7 @@ export function AskBox({
                             }}
                             className="flex min-h-10 w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[13.5px] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
-                            <BotAvatar bot={option.bot ?? MAIN_BOT} size={24} decorative />
+                            <BotAvatar bot={option.bot ?? MAIN_BOT} size={28} decorative />
                             <span className="min-w-0 flex-1 truncate font-medium">{option.handle}</span>
                             {selected && <CheckIcon aria-hidden className="size-4 shrink-0 text-foreground" />}
                           </button>
@@ -272,7 +272,7 @@ export function AskBox({
               aria-label={BOTS_STRINGS.openMain}
               className="tap-transparent flex h-[var(--tc-control-height)] shrink-0 items-center gap-1.5 rounded-full bg-surface-2 pl-1.5 pr-3 text-meta font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <BotAvatar bot={MAIN_BOT} size={26} decorative />
+              <BotAvatar bot={MAIN_BOT} size={30} decorative />
               <span>{BOTS_STRINGS.mainHandle}</span>
             </button>
           )}

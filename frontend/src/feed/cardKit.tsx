@@ -107,9 +107,9 @@ export function OptionButtons({ options: given, suggested: recommended, saving, 
   const { options, suggested } = displayOptions(given, recommended);
   return <div role="group" aria-label="Answers" className="mt-3.5 grid gap-2 min-[480px]:grid-cols-2">
     {options.map((option) => <button key={option.id} type="button" disabled={disabled} onClick={() => onChoose(option.id)}
-      className={`grid min-h-14 min-w-0 content-center gap-px rounded-xl px-3.5 py-[9px] text-left ${controlEdge} hover:bg-muted disabled:cursor-default disabled:hover:bg-transparent ${saving === option.id ? "bg-muted" : ""} ${focusRing}`}>
-      <span className="text-[15px] font-semibold text-foreground">{saving === option.id ? "Saving…" : option.label}{option.id === suggested && saving !== option.id && <> <span className="ml-1 inline-flex h-5 items-center whitespace-nowrap rounded-full bg-muted px-2 align-[1px] text-xs font-semibold">{tag}</span></>}</span>
-      {option.detail && <span className={`break-words text-[13px] text-muted-foreground ${full ? "" : "line-clamp-2"}`}>{option.detail}</span>}
+      className={`grid min-h-14 min-w-0 content-center gap-0.5 rounded-2xl border border-black/[0.09] bg-[#FAF9F6] px-4 py-3 text-left transition-colors hover:border-indigo-500/45 hover:bg-indigo-500/[0.04] disabled:cursor-default disabled:hover:bg-transparent dark:border-white/[0.1] dark:bg-[#151820] dark:hover:border-indigo-400/45 ${saving === option.id ? "border-indigo-500/50 bg-indigo-500/[0.08]" : ""} ${focusRing}`}>
+      <span className="text-[14.5px] font-semibold text-foreground">{saving === option.id ? "Saving…" : option.label}{option.id === suggested && saving !== option.id && <> <span className="ml-1 inline-flex h-5 items-center whitespace-nowrap rounded-full bg-indigo-500/12 px-2 align-[1px] text-[11px] font-semibold text-indigo-700 dark:text-indigo-200">{tag}</span></>}</span>
+      {option.detail && <span className={`break-words text-[12.5px] leading-snug text-muted-foreground ${full ? "" : "line-clamp-2"}`}>{option.detail}</span>}
     </button>)}
   </div>;
 }

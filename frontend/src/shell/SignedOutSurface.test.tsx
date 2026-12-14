@@ -20,14 +20,14 @@ test("the signed-out Home page has exactly one main landmark and one h1", () => 
   expect(count(markup, /<h1[\s>]/g)).toBe(1);
 });
 
-test("the front page offers the agent prompt in the hero and moves What is TinyCloud? below the sample cards", () => {
+test("the front page leads with the interactive showcase and tucks optional external agent setup and What is TinyCloud? below", () => {
   const markup = renderToStaticMarkup(<SignedOutSurface {...base} />);
-  const agent = markup.indexOf("Let your agent share to your TinyCloud");
   const demo = markup.indexOf('aria-label="Demo feed"');
+  const agent = markup.indexOf("Let your agent share to your TinyCloud");
   const learn = markup.indexOf("What is TinyCloud?");
-  expect(agent).toBeGreaterThan(markup.indexOf("Sign in to TinyCloud One"));
-  expect(agent).toBeLessThan(demo);
-  expect(learn).toBeGreaterThan(demo);
+  expect(demo).toBeGreaterThan(markup.indexOf("Sign in to TinyCloud One"));
+  expect(agent).toBeGreaterThan(demo);
+  expect(learn).toBeGreaterThan(agent);
 });
 
 test("the desktop app keeps the TinyCloud One sign-in screen, with one main landmark", () => {

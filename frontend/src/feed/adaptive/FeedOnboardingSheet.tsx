@@ -40,6 +40,7 @@ import type {
 } from "./types";
 import { FEED_AGENT_ROLES } from "./types";
 import type { FeedPreviewRequest } from "./TuneFeedSheet";
+import { backoffSchedule, startVisiblePoll } from "@/lib/visiblePoll";
 import { useSpeechCapture } from "./useSpeechCapture";
 import "../blocks/tokens.css";
 
@@ -74,7 +75,7 @@ export interface FeedOnboardingSheetProps {
   onPreviewFeed?: (preview: FeedPreviewRequest) => void;
 }
 
-const POLL_INTERVAL_MS = 3500;
+const POLL_BACKOFF_MS = [3500, 7000, 15_000] as const;
 
 export function FeedOnboardingSheet({
   open,
@@ -119,6 +120,22 @@ export function FeedOnboardingSheet({
   const baselinePeerHandlesRef = useRef<Set<string> | null>(null);
   const consumedPairArtifactsRef = useRef<Set<string>>(new Set());
   const syncedOnReadyRef = useRef(false);
+  const stepRef = useRef(step);
+  stepRef.current = step;
+  const rolesRef = useRef(roles);
+  rolesRef.current = roles;
+  const courierAvailableRef = useRef<boolean | null>(courierAvailable);
+  const autoPairStateRef = useRef<"idle" | "pairing" | "awaiting_final" | "paired">(autoPairState);
+  const operatorReadyRef = useRef(false);
+
+  const updateCourierAvailable = (next: boolean | null) => {
+    courierAvailableRef.current = next;
+    setCourierAvailable(next);
+  };
+  const updateAutoPairState = (next: "idle" | "pairing" | "awaiting_final" | "paired") => {
+    autoPairStateRef.current = next;
+    setAutoPairState(next);
+  };
 
   const speech = useSpeechCapture({
     onFinalTranscript: (chunk) => {
@@ -144,6 +161,9 @@ export function FeedOnboardingSheet({
     setShowPromptText(false);
     setCourierAvailable(null);
     setAutoPairState("idle");
+    courierAvailableRef.current = null;
+    autoPairStateRef.current = "idle";
+    operatorReadyRef.current = false;
     setIdealFeedText(promptText);
     setUsedVoice(false);
     setUsedTyping(Boolean(promptText.trim()));
@@ -161,16 +181,16 @@ export function FeedOnboardingSheet({
     if (!open || mode !== "courier_peer") return;
     let alive = true;
 
-    const tryAutoPair = async (artifact: string, isFinal = false) => {
-      if (!artifact || consumedPairArtifactsRef.current.has(artifact)) return;
+    const tryAutoPair = async (artifact: string, isFinal = false): Promise<boolean> => {
+      if (!artifact || consumedPairArtifactsRef.current.has(artifact)) return false;
       consumedPairArtifactsRef.current.add(artifact);
-      if (alive) setAutoPairState("pairing");
+      if (alive) updateAutoPairState("pairing");
       try {
         const result = await peersApi.pairPeer({ artifact });
-        if (!alive) return;
-        setCourierAvailable(true);
+        if (!alive) return false;
+        updateCourierAvailable(true);
         if ("pending" in result) {
-          setAutoPairState("awaiting_final");
+          updateAutoPairState("awaiting_final");
           if (onSaveCourierHandshake) {
             await onSaveCourierHandshake({
               phase: "accept",
@@ -180,14 +200,15 @@ export function FeedOnboardingSheet({
               updatedAt: new Date().toISOString(),
             });
           }
+          return true;
         } else {
-          setAutoPairState("paired");
+          updateAutoPairState("paired");
           setOperatorStatus((prev) => ({
             agentId: prev?.agentId ?? result.peer.handle,
             ready: true,
             label: prev?.label ?? `@${result.peer.handle}`,
             peerHandle: result.peer.handle,
-            roles: prev?.roles ?? roles,
+            roles: prev?.roles ?? rolesRef.current,
             note: `Courier paired (@${result.peer.handle}) and ready in TinyCloud.`,
             updatedAt: new Date().toISOString(),
           }));
@@ -198,96 +219,125 @@ export function FeedOnboardingSheet({
               updatedAt: new Date().toISOString(),
             });
           }
+          return true;
         }
       } catch (cause) {
-        if (!alive) return;
+        if (!alive) return false;
         if (cause instanceof BotsRouteMissing) {
-          setCourierAvailable(false);
-          setAutoPairState("idle");
+          updateCourierAvailable(false);
+          updateAutoPairState("idle");
         } else if (!isFinal) {
-          setAutoPairState("idle");
+          updateAutoPairState("idle");
         }
+        return false;
       }
     };
 
     const probe = async () => {
+      let madeProgress = false;
+      const autoPairTasks: Promise<boolean>[] = [];
       try {
         if (onCheckOperatorReady) {
           const found = await onCheckOperatorReady();
           if (alive && found?.ready) {
+            if (!operatorReadyRef.current) {
+              operatorReadyRef.current = true;
+              madeProgress = true;
+            }
             setOperatorStatus((prev) => ({
               ...found,
               peerHandle: found.peerHandle ?? prev?.peerHandle,
-              note: prev?.note && autoPairState === "paired" ? prev.note : found.note,
+              note: prev?.note && autoPairStateRef.current === "paired" ? prev.note : found.note,
             }));
             if (!syncedOnReadyRef.current) {
               syncedOnReadyRef.current = true;
+              madeProgress = true;
               void onSyncBriefToAgents?.();
             }
-            if (found.pairArtifact && courierAvailable !== false) {
-              void tryAutoPair(found.pairArtifact, false);
+            if (found.pairArtifact && courierAvailableRef.current !== false) {
+              autoPairTasks.push(tryAutoPair(found.pairArtifact, false));
             }
-            if (found.finalArtifact && courierAvailable !== false) {
-              void tryAutoPair(found.finalArtifact, true);
+            if (found.finalArtifact && courierAvailableRef.current !== false) {
+              autoPairTasks.push(tryAutoPair(found.finalArtifact, true));
             }
           }
         }
 
-        if (onReadCourierHandshake && courierAvailable !== false) {
+        if (onReadCourierHandshake && courierAvailableRef.current !== false) {
           const hs = await onReadCourierHandshake().catch(() => null);
           if (alive && hs?.phase === "final" && hs.finalArtifact) {
-            void tryAutoPair(hs.finalArtifact, true);
+            autoPairTasks.push(tryAutoPair(hs.finalArtifact, true));
           }
         }
 
-        const res = await peersApi.listPeers().then(
-          (ok) => {
-            if (alive) setCourierAvailable(true);
-            return ok;
-          },
-          (cause) => {
-            if (alive && cause instanceof BotsRouteMissing) setCourierAvailable(false);
-            return null;
-          },
-        );
-        if (!alive || !res) return;
-        const paired = res.peers.filter((p) => p.status === "paired");
-        if (baselinePeerHandlesRef.current === null) {
-          baselinePeerHandlesRef.current = new Set(paired.map((p) => p.handle.toLowerCase()));
-        } else {
-          const newlyPaired = paired.find((p) => !baselinePeerHandlesRef.current!.has(p.handle.toLowerCase()));
-          if (newlyPaired) {
-            setAutoPairState("paired");
-            setOperatorStatus({
-              agentId: newlyPaired.handle,
-              ready: true,
-              label: `@${newlyPaired.handle}`,
-              peerHandle: newlyPaired.handle,
-              roles,
-              note: `Courier paired (@${newlyPaired.handle}) and ready.`,
-              updatedAt: new Date().toISOString(),
-            });
-            if (!syncedOnReadyRef.current) {
-              syncedOnReadyRef.current = true;
-              void onSyncBriefToAgents?.();
+        if (courierAvailableRef.current !== false) {
+          const res = await peersApi.listPeers().then(
+            (ok) => {
+              if (alive) updateCourierAvailable(true);
+              return ok;
+            },
+            (cause) => {
+              if (alive && cause instanceof BotsRouteMissing) updateCourierAvailable(false);
+              return null;
+            },
+          );
+          if (!alive) return;
+          if (res) {
+            const paired = res.peers.filter((p) => p.status === "paired");
+            if (baselinePeerHandlesRef.current === null) {
+              baselinePeerHandlesRef.current = new Set(paired.map((p) => p.handle.toLowerCase()));
+            } else {
+              const newlyPaired = paired.find((p) => !baselinePeerHandlesRef.current!.has(p.handle.toLowerCase()));
+              if (newlyPaired) {
+                updateAutoPairState("paired");
+                madeProgress = true;
+                setOperatorStatus({
+                  agentId: newlyPaired.handle,
+                  ready: true,
+                  label: `@${newlyPaired.handle}`,
+                  peerHandle: newlyPaired.handle,
+                  roles: rolesRef.current,
+                  note: `Courier paired (@${newlyPaired.handle}) and ready.`,
+                  updatedAt: new Date().toISOString(),
+                });
+                if (!syncedOnReadyRef.current) {
+                  syncedOnReadyRef.current = true;
+                  void onSyncBriefToAgents?.();
+                }
+              }
             }
           }
+        }
+
+        if (autoPairTasks.length > 0) {
+          const outcomes = await Promise.all(autoPairTasks);
+          if (!alive) return;
+          if (outcomes.some(Boolean)) madeProgress = true;
         }
       } catch {
         /* stay quietly in listening state */
       }
+      if (!alive) return;
+      const pairingSettled =
+        autoPairStateRef.current === "paired" ||
+        courierAvailableRef.current === false ||
+        (stepRef.current === "done" && autoPairStateRef.current === "idle");
+      if (operatorReadyRef.current && syncedOnReadyRef.current && pairingSettled) {
+        return "stop" as const;
+      }
+      if (madeProgress) return "progress" as const;
     };
 
-    void probe();
-    const interval = window.setInterval(() => {
-      void probe();
-    }, POLL_INTERVAL_MS);
+    const stop = startVisiblePoll({
+      intervalMs: backoffSchedule(POLL_BACKOFF_MS),
+      task: probe,
+    });
 
     return () => {
       alive = false;
-      window.clearInterval(interval);
+      stop();
     };
-  }, [open, mode, onCheckOperatorReady, onReadCourierHandshake, onSaveCourierHandshake, onSyncBriefToAgents, peersApi, roles, courierAvailable, autoPairState]);
+  }, [open, mode, onCheckOperatorReady, onReadCourierHandshake, onSaveCourierHandshake, onSyncBriefToAgents, peersApi]);
 
   const previewBasePolicy = useMemo(
     () => policy ?? createDefaultFeedPolicy("Daily Rhythm"),
@@ -665,7 +715,7 @@ export function FeedOnboardingSheet({
                   setUsedTyping(true);
                   setSubmitError(null);
                 }}
-                placeholder="e.g. In the morning show today's meetings, my sleep report, and an overnight digest from my agents. Keep evenings strictly calm with a daily Gene Keys reflection and a 10-minute meditation timer—hold work until morning unless it's P0."
+                placeholder="e.g. Show today's meetings and an overnight summary from my agents in the morning, put decisions first during work hours, and hold routine work updates in the evening."
                 className={`w-full resize-y rounded-2xl border border-[var(--af-border-chip)] bg-[var(--af-bg-seg-active)] p-3.5 text-[14.5px] leading-[21px] text-[var(--af-ink-primary)] placeholder:text-[var(--af-ink-meta)] ${focusRing}`}
               />
 

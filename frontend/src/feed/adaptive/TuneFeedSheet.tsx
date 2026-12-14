@@ -452,7 +452,7 @@ export function TuneFeedSheet({
               setStatusMessage(null);
             }}
             rows={4}
-            placeholder="e.g. In the morning show today's meetings, my sleep report, and overnight agent updates. Pull a daily Gene Keys reflection, and give me a 10m meditation timer in the evening."
+            placeholder="e.g. Show today's schedule and overnight agent updates in the morning, prioritize decisions during work hours, and keep evenings quiet except for urgent alerts."
             className={`w-full resize-y rounded-2xl border border-[var(--af-border-chip)] bg-[var(--af-bg-surface)] p-4 text-[15px] leading-[22px] text-[var(--af-ink-primary)] placeholder:text-[var(--af-ink-meta)] ${focusRing}`}
           />
 

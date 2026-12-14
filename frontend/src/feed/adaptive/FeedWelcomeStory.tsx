@@ -1,0 +1,864 @@
+import { useRef, useState } from "react";
+import { Link, useInRouterContext } from "react-router-dom";
+import {
+  ArrowRightIcon,
+  CalendarIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  FileTextIcon,
+  MicIcon,
+  PencilIcon,
+  ShieldCheckIcon,
+  SparklesIcon,
+  UploadIcon,
+  XIcon,
+} from "lucide-react";
+import { BotWorkingStatus } from "@/bots/BotWorking";
+import { MAIN_BOT } from "@/bots/BotAvatar";
+import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
+import type { VaultExtractionStatus } from "@/lib/vaultFiles/extractFileText";
+import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
+import { cn } from "@/lib/utils";
+import { PATHS } from "@/shell/routes";
+import { focusRing } from "../cardKit";
+import "../blocks/tokens.css";
+
+const WELCOME_SEEN_KEY = "tinychat:feed-welcome-story-seen:v1";
+const ASSISTANT_NAME_KEY = "tinychat:private-assistant-name:v1";
+
+function readAssistantName(): string {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return "TrustBot";
+    const stored = window.localStorage.getItem(ASSISTANT_NAME_KEY)?.trim();
+    return stored && stored.length > 0 ? stored : "TrustBot";
+  } catch {
+    return "TrustBot";
+  }
+}
+
+function saveAssistantName(name: string): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    const trimmed = name.trim();
+    if (trimmed) window.localStorage.setItem(ASSISTANT_NAME_KEY, trimmed);
+  } catch {
+    /* localStorage unavailable */
+  }
+}
+
+export function readWelcomeStorySeen(accountKey?: string | null): boolean {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+    const raw = window.localStorage.getItem(WELCOME_SEEN_KEY);
+    if (!raw) return false;
+    if (!accountKey) return raw === "1";
+    const parsed = JSON.parse(raw) as unknown;
+    return Boolean(
+      parsed &&
+        typeof parsed === "object" &&
+        (parsed as Record<string, unknown>)[accountKey] === true,
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function saveWelcomeStorySeen(seen: boolean, accountKey?: string | null): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (!accountKey) {
+      if (seen) window.localStorage.setItem(WELCOME_SEEN_KEY, "1");
+      else window.localStorage.removeItem(WELCOME_SEEN_KEY);
+      return;
+    }
+    let map: Record<string, boolean> = {};
+    try {
+      const existing = JSON.parse(window.localStorage.getItem(WELCOME_SEEN_KEY) || "{}") as unknown;
+      if (existing && typeof existing === "object" && !Array.isArray(existing)) {
+        map = existing as Record<string, boolean>;
+      }
+    } catch {
+      map = {};
+    }
+    if (seen) map[accountKey] = true;
+    else delete map[accountKey];
+    window.localStorage.setItem(WELCOME_SEEN_KEY, JSON.stringify(map));
+  } catch {
+    /* localStorage unavailable */
+  }
+}
+
+export type WelcomeBeatId = "seed" | "routines";
+
+export interface WelcomeConnectorSummary {
+  id: string;
+  name: string;
+  connected: boolean;
+  itemCount: number;
+  syncing: boolean;
+  lastSyncedAt: string | null;
+}
+
+export interface AttachedSeedFile {
+  id?: string;
+  name: string;
+  sizeKb: number;
+  content?: string;
+  persisted?: boolean;
+  extractionStatus?: VaultExtractionStatus;
+  extractedChars?: number;
+}
+
+const STARTER_ROUTINES = [
+  {
+    id: "morning",
+    title: "Morning brief & top decisions",
+    desc: "Start each day with what actually needs your input across work and life.",
+    promptClause: "morning brief highlighting today's meetings, key health stats, and urgent decisions",
+  },
+  {
+    id: "prep",
+    title: "Prep me before meetings",
+    desc: "Surface context from past notes and transcripts before you join.",
+    promptClause: "surface meeting prep briefs from past notes and transcripts before scheduled calls",
+  },
+  {
+    id: "calls",
+    title: "Summarize calls I bring in",
+    desc: "Turn Granola, Fireflies, or recorded calls into takeaways and next steps.",
+    promptClause: "summarize new calls and voice notes into takeaways and clear next steps",
+  },
+  {
+    id: "calm",
+    title: "Keep evenings calm",
+    desc: "Hold non-urgent work updates after hours until tomorrow morning.",
+    promptClause: "keep evenings calm by holding routine work updates until morning unless P0 urgent",
+  },
+] as const;
+
+const BRAIN_DUMP_IDEAS = [
+  "Deciding Q3 pricing & prepping my next partner call",
+  "Balancing upcoming travel prep with deep work blocks",
+] as const;
+
+const DEFAULT_CONNECTOR_ROWS: ReadonlyArray<{ id: string; name: string; detail: string }> = [
+  { id: "google-meet", name: "Google Meet & Calendar", detail: "Upcoming calls & transcripts" },
+  { id: "granola", name: "Granola", detail: "Past meeting notes" },
+  { id: "fireflies", name: "Fireflies", detail: "Call transcripts" },
+];
+
+const TEXT_FILE_EXT = /\.(txt|md|markdown|csv|json|log|yaml|yml)$/i;
+
+export async function readLocalSeedFile(file: File): Promise<AttachedSeedFile> {
+  const sizeKb = Math.max(1, Math.round(file.size / 1024));
+  const isText = file.type.startsWith("text/") || TEXT_FILE_EXT.test(file.name);
+  if (!isText || file.size > 2_000_000) {
+    return { name: file.name, sizeKb };
+  }
+  try {
+    const raw = (await file.text()).trim();
+    if (!raw) return { name: file.name, sizeKb };
+    const clipped = raw.length > 4500 ? `${raw.slice(0, 4500)}\n…[truncated]` : raw;
+    return { name: file.name, sizeKb, content: clipped };
+  } catch {
+    return { name: file.name, sizeKb };
+  }
+}
+
+export interface FeedWelcomeStoryProps {
+  /** Number of live items already waiting in the user's Feed (0 for brand-new users). */
+  cardCount?: number;
+  /** Live SQL + drain status of the owner's connectors. */
+  connectorSummaries?: readonly WelcomeConnectorSummary[];
+  /** Previously uploaded files already stored in TinyCloud KV. */
+  uploadedFiles?: readonly VaultUploadedFileMeta[];
+  /** Persists a dropped/chosen file to TinyCloud KV with extracted text. */
+  onUploadVaultFile?: (file: File) => Promise<VaultUploadedFileRecord>;
+  /** Deletes a previously uploaded file from TinyCloud KV. */
+  onDeleteVaultFile?: (id: string) => Promise<void>;
+  /** Dismisses / completes the welcome tour. */
+  onDismiss: () => void;
+  /** Focuses the Private Agent ask box on Feed or navigates to Chat. */
+  onAskPrivateAgent: () => void;
+  /** Optional callback when navigating to Private Call / Voice Recording (`/chat/capture`). */
+  onOpenRecording?: () => void;
+  /** Navigates to `/chat/connectors` when the user taps Connect on a tool. */
+  onOpenConnectors?: () => void;
+  /** Persists the user's chosen routines as a real FeedPolicyV1 + onboarding brief. */
+  onSaveRoutines?: (input: {
+    routineIds: string[];
+    promptText: string;
+    note?: string;
+    fileSummary?: { name: string; content?: string };
+  }) => Promise<void> | void;
+  /** Opens TrustBot with the user's dropped file / quick note so Day-1 produces a real answer right away. */
+  onAskWithSeed?: (prompt: string) => void;
+}
+
+export function FeedWelcomeStory({
+  cardCount = 0,
+  connectorSummaries,
+  uploadedFiles,
+  onUploadVaultFile,
+  onDeleteVaultFile,
+  onDismiss,
+  onAskPrivateAgent,
+  onOpenRecording,
+  onOpenConnectors,
+  onSaveRoutines,
+  onAskWithSeed,
+}: FeedWelcomeStoryProps) {
+  const inRouter = useInRouterContext();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [step, setStep] = useState<"seed" | "routines">("seed");
+  const [assistantName, setAssistantName] = useState<string>(() => readAssistantName());
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(assistantName);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+
+  const [localAttachedFile, setLocalAttachedFile] = useState<AttachedSeedFile | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [brainDump, setBrainDump] = useState("");
+  const [selectedRoutines, setSelectedRoutines] = useState<string[]>(["morning", "prep"]);
+  const [savingRoutines, setSavingRoutines] = useState(false);
+
+  const persistedFirst = uploadedFiles?.[0];
+  const attachedFile: AttachedSeedFile | null =
+    localAttachedFile ??
+    (persistedFirst
+      ? {
+          id: persistedFirst.id,
+          name: persistedFirst.name,
+          sizeKb: Math.max(1, Math.round(persistedFirst.sizeBytes / 1024)),
+          content: persistedFirst.excerpt || undefined,
+          persisted: true,
+          extractionStatus: persistedFirst.extractionStatus,
+          extractedChars: persistedFirst.extractedChars,
+        }
+      : null);
+
+  const connectedList = (connectorSummaries ?? []).filter((c) => c.connected);
+  const hasSeed = Boolean(attachedFile || brainDump.trim() || connectedList.length > 0);
+  const seedCount = (attachedFile ? 1 : 0) + (brainDump.trim() ? 1 : 0) + connectedList.length;
+
+  const commitName = () => {
+    const cleaned = nameDraft.trim().slice(0, 24);
+    if (cleaned) {
+      setAssistantName(cleaned);
+      saveAssistantName(cleaned);
+    } else {
+      setNameDraft(assistantName);
+    }
+    setEditingName(false);
+  };
+
+  const handleFiles = async (files: FileList | null) => {
+    const first = files?.[0];
+    if (!first) return;
+    setUploadError(null);
+    if (onUploadVaultFile) {
+      setUploadingFile(true);
+      try {
+        const saved = await onUploadVaultFile(first);
+        setLocalAttachedFile({
+          id: saved.id,
+          name: saved.name,
+          sizeKb: Math.max(1, Math.round(saved.sizeBytes / 1024)),
+          content:
+            saved.extractedText.length > 4500
+              ? `${saved.extractedText.slice(0, 4500)}\n…[truncated]`
+              : saved.extractedText || undefined,
+          persisted: true,
+          extractionStatus: saved.extractionStatus,
+          extractedChars: saved.extractedChars,
+        });
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : "Could not upload file to TinyCloud.");
+      } finally {
+        setUploadingFile(false);
+      }
+      return;
+    }
+    const loaded = await readLocalSeedFile(first);
+    setLocalAttachedFile(loaded);
+  };
+
+  const handleRemoveAttachedFile = async () => {
+    setUploadError(null);
+    const id = attachedFile?.persisted ? attachedFile.id : undefined;
+    setLocalAttachedFile(null);
+    if (id && onDeleteVaultFile) {
+      try {
+        await onDeleteVaultFile(id);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : "Could not remove file.");
+      }
+    }
+  };
+
+  const toggleRoutine = (id: string) => {
+    setSelectedRoutines((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const handleFinish = async () => {
+    const chosen = STARTER_ROUTINES.filter((r) => selectedRoutines.includes(r.id));
+    const promptText =
+      chosen.length > 0
+        ? chosen.map((r) => r.promptClause).join(". ") + "."
+        : "Keep my Feed focused on today's priorities and urgent decisions.";
+    const trimmedNote = brainDump.trim();
+
+    setSavingRoutines(true);
+    try {
+      await onSaveRoutines?.({
+        routineIds: selectedRoutines,
+        promptText,
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+        ...(attachedFile
+          ? { fileSummary: { name: attachedFile.name, content: attachedFile.content } }
+          : {}),
+      });
+
+      if (attachedFile || trimmedNote) {
+        const parts: string[] = [];
+        if (attachedFile) {
+          parts.push(
+            attachedFile.content
+              ? `Here is a private file I just brought in (${attachedFile.name}):\n\n${attachedFile.content}`
+              : `I just attached a file (${attachedFile.name}, ${attachedFile.sizeKb} KB). Ask me how to use it or summarize what I should focus on next.`,
+          );
+        }
+        if (trimmedNote) {
+          parts.push(`What is top of mind this week: ${trimmedNote}`);
+        }
+        if (chosen.length > 0) {
+          parts.push(`Active Feed routines: ${chosen.map((r) => r.title).join(", ")}.`);
+        }
+        parts.push("Give me 3 crisp takeaways and recommended next steps based on this.");
+        onDismiss();
+        if (onAskWithSeed) {
+          onAskWithSeed(parts.join("\n\n"));
+        } else {
+          onAskPrivateAgent();
+        }
+        return;
+      }
+
+      onDismiss();
+    } finally {
+      setSavingRoutines(false);
+    }
+  };
+
+  const renderConnectorAction = (toolId: string, name: string, summary?: WelcomeConnectorSummary) => {
+    if (summary?.connected) {
+      return (
+        <span className="shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+          {summary.syncing
+            ? "Syncing…"
+            : summary.itemCount > 0
+              ? `Connected · ${summary.itemCount}`
+              : "Connected"}
+        </span>
+      );
+    }
+    if (onOpenConnectors) {
+      return (
+        <button
+          type="button"
+          data-welcome-connect-tool={toolId}
+          onClick={onOpenConnectors}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
+        >
+          Connect
+          <ArrowRightIcon aria-hidden className="size-3" />
+        </button>
+      );
+    }
+    if (inRouter) {
+      return (
+        <Link
+          to={PATHS.connectors}
+          data-welcome-connect-tool={toolId}
+          aria-label={`Connect ${name}`}
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
+        >
+          Connect
+          <ArrowRightIcon aria-hidden className="size-3" />
+        </Link>
+      );
+    }
+    return (
+      <a
+        href={PATHS.connectors}
+        data-welcome-connect-tool={toolId}
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
+      >
+        Connect
+        <ArrowRightIcon aria-hidden className="size-3" />
+      </a>
+    );
+  };
+
+  return (
+    <section
+      data-feed-welcome-story=""
+      aria-labelledby="feed-welcome-story-title"
+      className="mb-6 rounded-[24px] border border-black/[0.08] bg-white p-5 shadow-[0_18px_48px_-32px_rgba(15,23,42,0.18)] sm:p-6 dark:border-white/[0.09] dark:bg-[#111318] dark:shadow-[0_22px_52px_-32px_rgba(0,0,0,0.72)]"
+    >
+      {/* Top step pills + Dismiss */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div role="tablist" aria-label="Setup steps" className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-[#FAF9F6] p-1 dark:border-white/[0.09] dark:bg-[#151820]">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={step === "seed"}
+            data-welcome-step="seed"
+            onClick={() => setStep("seed")}
+            className={cn(
+              "min-h-7 cursor-pointer rounded-full px-3 text-[12px] font-semibold transition-colors",
+              step === "seed"
+                ? "bg-foreground text-background"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            1. Seed your vault
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={step === "routines"}
+            data-welcome-step="routines"
+            onClick={() => setStep("routines")}
+            className={cn(
+              "min-h-7 cursor-pointer rounded-full px-3 text-[12px] font-semibold transition-colors",
+              step === "routines"
+                ? "bg-foreground text-background"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            2. Starter routines
+          </button>
+        </div>
+
+        <button
+          type="button"
+          aria-label="Skip setup for now"
+          data-welcome-dismiss=""
+          onClick={onDismiss}
+          className={`flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.07] ${focusRing}`}
+        >
+          <XIcon aria-hidden className="size-4" />
+        </button>
+      </div>
+
+      {step === "seed" ? (
+        <div data-welcome-panel="seed">
+          <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start">
+            <PrivateCloudCharacter mood={hasSeed ? "happy" : "greeting"} size="md" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
+                  Private · Only you can unlock
+                </span>
+                {!editingName ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNameDraft(assistantName);
+                      setEditingName(true);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/[0.08] bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground dark:border-white/[0.09] dark:bg-[#151820]"
+                  >
+                    <span>Named {assistantName}</span>
+                    <PencilIcon aria-hidden className="size-2.5" />
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") commitName();
+                        if (e.key === "Escape") setEditingName(false);
+                      }}
+                      aria-label="Assistant name"
+                      className="h-6 w-28 rounded-full border border-indigo-500/50 bg-background px-2.5 text-[11px] font-medium focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={commitName}
+                      className="cursor-pointer rounded-full bg-foreground px-2 py-0.5 text-[11px] font-semibold text-background"
+                    >
+                      Save
+                    </button>
+                  </span>
+                )}
+              </div>
+
+              <h2
+                id="feed-welcome-story-title"
+                className="font-display text-xl font-medium tracking-tight text-foreground sm:text-2xl"
+              >
+                Hi, I&rsquo;m {assistantName}. Let&rsquo;s give your vault something to work with.
+              </h2>
+              <p className="text-[13px] leading-relaxed text-muted-foreground sm:text-sm">
+                {cardCount > 0
+                  ? `You already have ${cardCount} ${cardCount === 1 ? "item" : "items"} in your Feed. Bring in a file, connect a tool, or jot down this week's focus so I can tailor your briefs.`
+                  : "Your space starts empty and private. Bring one thing you care about — a file, an account you already use, or a quick note — and I'll build your first brief around it."}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setPrivacyOpen((p) => !p)}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+            >
+              <ShieldCheckIcon aria-hidden className="size-3.5" />
+              How your data stays private
+              {privacyOpen ? <ChevronUpIcon aria-hidden className="size-3.5" /> : <ChevronDownIcon aria-hidden className="size-3.5" />}
+            </button>
+            {privacyOpen && (
+              <p className="mt-2 rounded-xl border border-black/[0.07] bg-[#FAF9F6] px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground dark:border-white/[0.08] dark:bg-[#151820]">
+                Notes, files, and recordings live inside your own encrypted database. {assistantName} runs on confidential compute without training public models, and connected AI apps can only read what you explicitly share.
+              </p>
+            )}
+          </div>
+
+          <div className="mt-4 space-y-3.5 border-t border-black/[0.07] pt-4 dark:border-white/[0.08]">
+            {/* 1. Real File Drop / Pick */}
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-foreground">
+                  1. Bring in a file or note right now
+                </p>
+                <span className="text-[11px] text-muted-foreground">Instant first brief</span>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                data-welcome-file-input=""
+                className="sr-only"
+                accept=".txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.log,.pdf,.xlsx,.docx"
+                onChange={(e) => {
+                  void handleFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+
+              {attachedFile ? (
+                <div
+                  data-welcome-attached-file=""
+                  className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-emerald-600/35 bg-emerald-500/[0.07] px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200"
+                >
+                  <span className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
+                    <FileTextIcon aria-hidden className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span className="truncate">{attachedFile.name}</span>
+                    <span className="shrink-0 text-[11px] opacity-75">({attachedFile.sizeKb} KB)</span>
+                    {attachedFile.persisted && (
+                      <span
+                        data-vault-saved-badge=""
+                        className="shrink-0 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-400/20 dark:text-emerald-200"
+                      >
+                        Saved in TinyCloud
+                        {attachedFile.extractionStatus === "extracted" ? " · Readable" : ""}
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove attached file"
+                    data-welcome-remove-file=""
+                    onClick={() => void handleRemoveAttachedFile()}
+                    className="shrink-0 cursor-pointer rounded-full p-1 hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <XIcon aria-hidden className="size-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-welcome-drop-file=""
+                  disabled={uploadingFile}
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOver(true);
+                  }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOver(false);
+                    void handleFiles(e.dataTransfer?.files ?? null);
+                  }}
+                  className={cn(
+                    "mt-2 flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-dashed px-4 py-3 text-left text-xs transition-colors disabled:opacity-60",
+                    dragOver
+                      ? "border-indigo-500 bg-indigo-500/[0.08]"
+                      : "border-black/[0.14] bg-[#FAF9F6] hover:border-indigo-500/45 dark:border-white/[0.14] dark:bg-[#151820]",
+                  )}
+                >
+                  <span className="flex items-center gap-2.5 text-foreground">
+                    <UploadIcon aria-hidden className="size-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                    <span>
+                      <strong>
+                        {uploadingFile ? "Saving to your TinyCloud vault…" : "Drop a doc, transcript, or notes file"}
+                      </strong>{" "}
+                      <span className="text-muted-foreground">(.pdf, .xlsx, .docx, .md, .txt, .csv)</span>
+                    </span>
+                  </span>
+                  <span className="shrink-0 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] font-medium text-foreground dark:border-white/[0.1] dark:bg-[#111318]">
+                    {uploadingFile ? "Uploading…" : "Choose file"}
+                  </span>
+                </button>
+              )}
+              {uploadError && (
+                <p role="alert" className="mt-1.5 text-[11px] font-medium text-destructive">
+                  {uploadError}
+                </p>
+              )}
+            </div>
+
+            {/* 2. Real Connected Sources */}
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-foreground">
+                  2. Sync a tool or capture a call
+                </p>
+                <span className="text-[11px] text-muted-foreground">Live vault connectors</span>
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {DEFAULT_CONNECTOR_ROWS.map((row) => {
+                  const live = connectorSummaries?.find((c) => c.id === row.id);
+                  return (
+                    <div
+                      key={row.id}
+                      className={cn(
+                        "flex items-center justify-between gap-2 rounded-xl border px-3 py-2",
+                        live?.connected
+                          ? "border-emerald-600/35 bg-emerald-500/[0.06]"
+                          : "border-black/[0.08] bg-[#FAF9F6] dark:border-white/[0.08] dark:bg-[#151820]",
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <CalendarIcon
+                          aria-hidden
+                          className={cn(
+                            "size-3.5 shrink-0",
+                            live?.connected ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground",
+                          )}
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-foreground">{row.name}</p>
+                          <p className="truncate text-[11px] text-muted-foreground">{row.detail}</p>
+                        </div>
+                      </div>
+                      {renderConnectorAction(row.id, row.name, live)}
+                    </div>
+                  );
+                })}
+
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-black/[0.08] bg-[#FAF9F6] px-3 py-2 dark:border-white/[0.08] dark:bg-[#151820]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <MicIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-foreground">On-device calls</p>
+                      <p className="truncate text-[11px] text-muted-foreground">Record &amp; transcribe locally</p>
+                    </div>
+                  </div>
+                  {inRouter ? (
+                    <Link
+                      to={PATHS.capture}
+                      onClick={() => onOpenRecording?.()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] dark:bg-[#111318]"
+                    >
+                      Open
+                      <ArrowRightIcon aria-hidden className="size-3" />
+                    </Link>
+                  ) : (
+                    <a
+                      href={PATHS.capture}
+                      onClick={() => onOpenRecording?.()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] dark:bg-[#111318]"
+                    >
+                      Open
+                      <ArrowRightIcon aria-hidden className="size-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Quick 1-line note */}
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-foreground">
+                  3. Or write one sentence about this week
+                </p>
+                <span className="text-[11px] text-muted-foreground">Optional</span>
+              </div>
+              <input
+                type="text"
+                value={brainDump}
+                onChange={(e) => setBrainDump(e.target.value)}
+                placeholder="What are you deciding or juggling this week?"
+                aria-label={`Quick note for ${assistantName}`}
+                data-welcome-note-input=""
+                className="mt-2 h-10 w-full rounded-xl border border-black/[0.09] bg-[#FAF9F6] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-indigo-500 focus:outline-none dark:border-white/[0.09] dark:bg-[#151820]"
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {BRAIN_DUMP_IDEAS.map((idea) => (
+                  <button
+                    key={idea}
+                    type="button"
+                    onClick={() => setBrainDump(idea)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/[0.07] bg-background px-2.5 py-1 text-[11px] text-muted-foreground hover:text-foreground dark:border-white/[0.08]"
+                  >
+                    <SparklesIcon aria-hidden className="size-2.5 text-indigo-500" />
+                    {idea}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]">
+            <button
+              type="button"
+              data-welcome-next=""
+              onClick={() => setStep("routines")}
+              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+            >
+              <span>
+                {seedCount > 0
+                  ? `Continue with ${seedCount} ${seedCount === 1 ? "source" : "sources"}`
+                  : "Continue to routines"}
+              </span>
+              <ArrowRightIcon aria-hidden className="size-3.5" />
+            </button>
+
+            <button
+              type="button"
+              data-welcome-skip=""
+              onClick={onDismiss}
+              className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground"
+            >
+              Skip to Feed
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div data-welcome-panel="routines">
+          <div className="flex items-start gap-3.5">
+            <PrivateCloudCharacter mood={savingRoutines ? "working" : "thinking"} size="sm" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
+                {hasSeed ? "Personalized from your vault" : "Ready whenever you add a source"}
+              </span>
+              <h2
+                id="feed-welcome-story-title"
+                className="font-display text-xl font-medium tracking-tight text-foreground"
+              >
+                How should {assistantName} organize your Feed?
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {attachedFile || brainDump.trim()
+                  ? `Ready to analyze ${attachedFile ? attachedFile.name : "your note"} right after saving.`
+                  : connectedList.length > 0
+                    ? `Active on ${connectedList.map((c) => c.name).join(", ")}.`
+                    : "Pick starter routines now and drop files or sync accounts whenever you want."}
+              </p>
+            </div>
+          </div>
+
+          {savingRoutines ? (
+            <div className="mt-5 rounded-2xl border border-indigo-500/30 bg-[#FAF9F6] px-4 py-5 dark:bg-[#151820]">
+              <BotWorkingStatus
+                bot={{ ...MAIN_BOT, name: assistantName }}
+                size={32}
+                step={`Saving your routines and opening ${assistantName}…`}
+              />
+            </div>
+          ) : (
+            <>
+              <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                {STARTER_ROUTINES.map((item) => {
+                  const checked = selectedRoutines.includes(item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={checked}
+                      data-starter-routine={item.id}
+                      onClick={() => toggleRoutine(item.id)}
+                      className={cn(
+                        "flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3.5 text-left transition-colors",
+                        checked
+                          ? "border-indigo-500/45 bg-indigo-500/[0.06]"
+                          : "border-black/[0.08] bg-[#FAF9F6] hover:border-black/[0.18] dark:border-white/[0.08] dark:bg-[#151820]",
+                      )}
+                    >
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border",
+                          checked
+                            ? "border-indigo-600 bg-indigo-600 text-white"
+                            : "border-black/20 bg-white dark:border-white/25 dark:bg-transparent",
+                        )}
+                      >
+                        {checked && <CheckIcon className="size-3" />}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold text-foreground">{item.title}</span>
+                        <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">{item.desc}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-black/[0.07] pt-4 dark:border-white/[0.08]">
+                <button
+                  type="button"
+                  data-welcome-done=""
+                  onClick={() => void handleFinish()}
+                  className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+                >
+                  <CheckIcon aria-hidden className="size-3.5" />
+                  <span>
+                    {attachedFile || brainDump.trim()
+                      ? `Save routines & brief me with ${assistantName}`
+                      : selectedRoutines.length > 0
+                        ? `Turn on ${selectedRoutines.length} ${selectedRoutines.length === 1 ? "routine" : "routines"} & open Feed`
+                        : "Open my Feed"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStep("seed")}
+                  className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground"
+                >
+                  Back to sources
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

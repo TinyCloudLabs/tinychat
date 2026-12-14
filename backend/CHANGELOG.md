@@ -1,5 +1,17 @@
 # @tinychat/backend
 
+## 0.18.0-beta.1
+
+### Minor Changes
+
+- c13b007: Add TinyCloud Vault document uploader (PDF, DOCX, XLSX, Markdown, CSV, TXT, JSON) stored under the disjoint xyz.tinycloud.tinychat/threads/uploads/ KV prefix and wire TrustBot files read-only access controls, tools, and contextual offers.
+
+## 0.17.2-beta.0
+
+### Patch Changes
+
+- 5bd95b0: Reduce redundant KV polling across bots, Courier, adaptive onboarding, and TrustBot standing-read sweeps by gating frontend timers on page visibility, backing off onboarding probes, pausing background thread-list polling inside open threads, and caching settled owner sweep metadata between periodic full scans.
+
 ## 0.17.1
 
 ### Patch Changes

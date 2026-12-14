@@ -5,10 +5,17 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
+import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import { useSizeClass } from "@/lib/sizeClass";
 import { BotAvatar } from "./BotAvatar";
+import {
+  CLOUD_ACCESSORY_OPTIONS,
+  CLOUD_TINT_OPTIONS,
+  colourToCloudTint,
+  shapeToCloudAccessory,
+} from "./botCloudAppearance";
 import { BotRosterError, isBotName, type CreateBotInput } from "./botRosterApi";
-import { BOT_COLOUR_IDS, BOT_COLOURS, BOT_SHAPES, BotShape, type ColourId, type ShapeId } from "./botShapes";
+import { type ColourId, type ShapeId } from "./botShapes";
 import { BOT_MANAGE_STRINGS as copy, CREATE_BOT_STRINGS as create } from "./botsStrings";
 
 /** What the panel may do to the bot on screen. */
@@ -72,21 +79,22 @@ export function EditBotDialog({ botKey, name: current, manage, onClose }: { botK
       dismissible={!saving}
       title={copy.edit}
       contentProps={{ "data-edit-bot-dialog": "" }}
-      footer={<div className="flex justify-end gap-2">
+      footer={<div className="flex w-full items-center justify-end gap-2">
         <Button type="button" variant="ghost" disabled={saving} onClick={onClose}>{create.cancel}</Button>
-        <Button type="submit" form={formId} disabled={disabled}>{saving ? copy.saving : copy.save}</Button>
+        <Button type="submit" form={formId} disabled={disabled} className="rounded-full px-5">{saving ? copy.saving : copy.save}</Button>
       </div>}
     >
       <ResponsiveSheetBody className="px-4 pb-5 pt-2">
         <form id={formId} onSubmit={submit} className="space-y-5">
-          <div className="flex justify-center py-1">
-            <BotAvatar bot={{ key: botKey, name: trimmed, shape, colour }} size={76} decorative />
+          <div className="flex justify-center py-2">
+            <BotAvatar bot={{ key: botKey, name: trimmed, shape, colour }} size={96} motion="auto" interactive decorative />
           </div>
           <div className="space-y-1.5">
-            <label htmlFor={`${formId}-name`} className="text-sm font-medium">{create.name}</label>
+            <label htmlFor={`${formId}-name`} className="text-meta font-medium text-muted-foreground">{create.name}</label>
             <input
               type="text"
-              className="block w-full rounded-md border border-input bg-background px-3 py-2.5 text-base text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
+              placeholder={create.name}
+              className="block w-full rounded-2xl border border-input bg-surface-2/50 px-4 py-2.5 text-base text-foreground outline-none transition-colors focus:bg-background focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive"
               id={`${formId}-name`}
               value={name}
               autoComplete="off"
@@ -98,23 +106,56 @@ export function EditBotDialog({ botKey, name: current, manage, onClose }: { botK
             <div id={`${formId}-error`} role="status" className="text-sm text-muted-foreground empty:hidden">{error}</div>
           </div>
           <fieldset disabled={saving} className="min-w-0">
-            <legend className="mb-2 text-sm font-medium">{create.shape}</legend>
-            <div className="grid grid-cols-6 gap-1 min-[360px]:grid-cols-7">
-              {BOT_SHAPES.map((id) => (
-                <label key={id} className="relative flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-transparent text-foreground/80 hover:bg-accent has-[:checked]:border-foreground/60 has-[:checked]:bg-accent has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
-                  <input type="radio" name={`${formId}-shape`} className="sr-only" checked={shape === id} aria-label={create.shapes[id]} onChange={() => setShape(id)} />
-                  <BotShape shape={id} size={32} />
+            <legend className="mb-2 text-meta font-medium text-muted-foreground">Accessory</legend>
+            <div className="grid grid-cols-3 gap-2">
+              {CLOUD_ACCESSORY_OPTIONS.map((opt) => (
+                <label
+                  key={opt.shape}
+                  className="relative flex min-h-16 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-border/70 bg-background/60 px-2 py-2 text-foreground transition-colors hover:bg-surface-2 has-[:checked]:border-foreground/70 has-[:checked]:bg-surface-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                >
+                  <input
+                    type="radio"
+                    name={`${formId}-shape`}
+                    className="sr-only"
+                    checked={shapeToCloudAccessory(shape) === opt.accessory}
+                    aria-label={opt.label}
+                    onChange={() => setShape(opt.shape)}
+                  />
+                  <PrivateCloudCharacter
+                    mood="greeting"
+                    tint={colourToCloudTint(colour)}
+                    accessory={opt.accessory}
+                    pixelSize={44}
+                    interactive={false}
+                    staticMotion
+                  />
+                  <span className="text-[11px] font-medium text-muted-foreground">{opt.label}</span>
                 </label>
               ))}
             </div>
           </fieldset>
           <fieldset disabled={saving} className="min-w-0">
-            <legend className="mb-2 text-sm font-medium">{create.colour}</legend>
-            <div className="grid grid-cols-6 fine:grid-cols-11">
-              {BOT_COLOUR_IDS.map((id) => (
-                <label key={id} className="relative flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-transparent hover:bg-accent has-[:checked]:border-foreground/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
-                  <input type="radio" name={`${formId}-colour`} className="sr-only" checked={colour === id} aria-label={create.colours[id]} onChange={() => setColour(id)} />
-                  <span aria-hidden className="size-6 rounded-full border border-black/15" style={{ backgroundColor: `oklch(0.72 ${id === "slate" ? 0.045 : 0.13} ${BOT_COLOURS[id]})` }} />
+            <legend className="mb-2 text-meta font-medium text-muted-foreground">Color</legend>
+            <div className="grid grid-cols-5 gap-2">
+              {CLOUD_TINT_OPTIONS.map((opt) => (
+                <label
+                  key={opt.colour}
+                  className="relative flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-background/60 px-2 py-1.5 transition-colors hover:bg-surface-2 has-[:checked]:border-foreground/70 has-[:checked]:bg-surface-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                >
+                  <input
+                    type="radio"
+                    name={`${formId}-colour`}
+                    className="sr-only"
+                    checked={colourToCloudTint(colour) === opt.tint}
+                    aria-label={opt.label}
+                    onChange={() => setColour(opt.colour)}
+                  />
+                  <span
+                    aria-hidden
+                    className="size-4 shrink-0 rounded-full border border-black/15"
+                    style={{ backgroundColor: opt.swatch }}
+                  />
+                  <span className="text-xs font-medium">{opt.label}</span>
                 </label>
               ))}
             </div>

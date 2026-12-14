@@ -3,6 +3,7 @@
     any(debug_assertions, feature = "ipc-selftest")
 ))]
 mod ipc_selftest;
+mod app_menu;
 #[cfg(feature = "transcription")]
 mod ptx_upload;
 #[cfg(feature = "transcription")]
@@ -22,8 +23,10 @@ mod in_app_media_guard;
 mod in_app_webview;
 mod live_transcript_state;
 mod manage_storage;
+mod oauth_loopback;
 mod privacy_policy;
 mod update_check;
+mod voiceprint_oauth;
 // Release-profile library tests validate probe names without putting the
 // self-test in the ordinary shipped binary.
 #[cfg(all(
@@ -71,7 +74,10 @@ pub fn run() {
     dev_log::install();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(google_oauth::GoogleOAuthListener::default());
+        .manage(google_oauth::GoogleOAuthListener::default())
+        // The menu bar (src/app_menu.rs), installed in each build's setup below.
+        .manage(app_menu::AppMenuState::default())
+        .on_menu_event(|app, event| app_menu::handle_menu_event(app, event.id().as_ref()));
 
     #[cfg(not(feature = "transcription"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -79,6 +85,7 @@ pub fn run() {
         google_oauth::google_oauth_wait,
         google_oauth::google_oauth_cancel,
         google_oauth::google_oauth_open_browser,
+        voiceprint_oauth::voiceprint_oauth_authorize,
         manage_storage::open_manage_storage,
         privacy_policy::open_privacy_policy,
         update_check::check_desktop_update,
@@ -87,7 +94,14 @@ pub fn run() {
         in_app_webview::in_app_webview_resize,
         in_app_webview::in_app_webview_close,
         in_app_webview::in_app_webview_set_visible,
+        app_menu::desktop_menu_sync_state,
+        app_menu::desktop_menu_take_pending_action,
     ]);
+    #[cfg(not(feature = "transcription"))]
+    let builder = builder.setup(|app| {
+        app_menu::install(app)?;
+        Ok(())
+    });
 
     // anarlog (MIT) transcription stack: local capture + on-device Whisper.
     // Ordering is load-bearing:
@@ -138,6 +152,7 @@ pub fn run() {
             google_oauth::google_oauth_wait,
             google_oauth::google_oauth_cancel,
             google_oauth::google_oauth_open_browser,
+            voiceprint_oauth::voiceprint_oauth_authorize,
             manage_storage::open_manage_storage,
             privacy_policy::open_privacy_policy,
             update_check::check_desktop_update,
@@ -146,6 +161,8 @@ pub fn run() {
             in_app_webview::in_app_webview_resize,
             in_app_webview::in_app_webview_close,
             in_app_webview::in_app_webview_set_visible,
+            app_menu::desktop_menu_sync_state,
+            app_menu::desktop_menu_take_pending_action,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -213,6 +230,7 @@ pub fn run() {
             google_oauth::google_oauth_wait,
             google_oauth::google_oauth_cancel,
             google_oauth::google_oauth_open_browser,
+            voiceprint_oauth::voiceprint_oauth_authorize,
             manage_storage::open_manage_storage,
             privacy_policy::open_privacy_policy,
             update_check::check_desktop_update,
@@ -221,6 +239,8 @@ pub fn run() {
             in_app_webview::in_app_webview_resize,
             in_app_webview::in_app_webview_close,
             in_app_webview::in_app_webview_set_visible,
+            app_menu::desktop_menu_sync_state,
+            app_menu::desktop_menu_take_pending_action,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -303,6 +323,7 @@ pub fn run() {
                 tracing::error!(target: "exo_dev::call_prompt", operation = "add_capability",
                     error = %error);
             }
+            app_menu::install(app)?;
             // Shortcut and menu-bar item start a recording. Neither is required
             // for the app to work, so a failure is logged, not fatal.
             if let Err(error) = record_launch::install(app) {

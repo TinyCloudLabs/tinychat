@@ -24,10 +24,13 @@
     "allow-google-oauth-wait",
     "allow-google-oauth-cancel",
     "allow-google-oauth-open-browser",
+    "allow-voiceprint-oauth-authorize",
     "allow-open-manage-storage",
     "allow-open-privacy-policy",
     "allow-check-desktop-update",
     "allow-open-desktop-release",
+    "allow-desktop-menu-sync-state",
+    "allow-desktop-menu-take-pending-action",
     "core:image:deny-from-path",
     "core:event:deny-emit",
     "core:event:deny-emit-to"
