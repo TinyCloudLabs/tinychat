@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.0-beta.2
+
+### Patch Changes
+
+- d0ac849: TrustBot lists and reads the owner's uploaded vault files.
+
 ## 0.18.0-beta.1
 
 ### Minor Changes

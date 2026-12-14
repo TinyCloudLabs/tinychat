@@ -1,5 +1,19 @@
 # exo-desktop
 
+## 0.30.0-beta.10
+
+### Patch Changes
+
+- 1190ee7: Feed pages open inside the desktop app again. Desktop pages opened from the Feed run with no device permissions. A link to a private-network address (a tailnet, `.local`, localhost or a local IP) shows "This page is on a private network." with Open in browser.
+
+## 0.30.0-beta.9
+
+No changes in this release.
+
+## 0.30.0-beta.8
+
+No changes in this release.
+
 ## 0.30.0-beta.7
 
 ### Minor Changes

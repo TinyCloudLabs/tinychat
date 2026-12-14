@@ -101,4 +101,18 @@ describe("bots gateway files read area", () => {
     expect(okRes.text).toStartWith("<<<OWNER DATA: vault file.");
     expect(okRes.text).toContain("Memo.pdf");
   });
+
+  test("an invalid request is answered with what to pass, and a backend refusal of the route as unavailable", async () => {
+    let answer: () => Response = () => Response.json({ ok: false, error: "invalid", code: "invalid" });
+    const desk = new MeetingDesk({ backendOrigin: "https://api.test", backendCallSecret: SECRET, fetch: async () => answer() });
+    const gateway = new Gateway(cfg(), { store: memoryBudget(), meetings: desk });
+    gateway.setToken(BOT, TOKEN);
+    expect(gateway.setReads(BOT, { owner: OWNER, areas: ["files"], conversation: CONVERSATION })).toBe(true);
+
+    expect(await call(gateway, "read_vault_file", { file: "notes.txt" })).toEqual({ text: FILE_ERRORS.invalid, isError: true });
+    answer = () => Response.json({ ok: false, error: "invalid" }, { status: 400 });
+    expect(await call(gateway, "list_vault_files", { limit: 1.5 })).toEqual({ text: FILE_ERRORS.invalid, isError: true });
+    answer = () => Response.json({ error: "forbidden" }, { status: 403 });
+    expect(await call(gateway, "list_vault_files", {})).toEqual({ text: FILE_ERRORS.unavailable, isError: true });
+  });
 });

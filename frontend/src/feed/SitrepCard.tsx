@@ -11,6 +11,7 @@ import { safeUrl } from "./feedData";
 import { homeFeedKey } from "./feedIdentity";
 import type { HomeFeedEntry, HomeFeedOwnerEvent, HomeFeedSource } from "./feedStoreTypes";
 import { HomeCardThread } from "./HomeCardThread";
+import { useHistoryEntry } from "./visitReads";
 import { HistoryTimeline, historyFromEntry, joinHistory, type HistoryItem } from "./HistoryTimeline";
 import { isOwnerAction } from "./ownerActions";
 import { HISTORY, POSTED_TO_BOARD, SHIP_RECORD, SHOW_ME_AGAIN, SHOW_ME_LATER, WENT_LIVE } from "./updatesStrings";
@@ -408,9 +409,10 @@ export function SitrepCard(props: Props) {
   // An update's face carries its whole life as one rail: the record's own steps, then the owner's (opened, comments,
   // snoozes). A step both lists once. A question keeps its rail under Details.
   const update = !entry.state.card.needsResponse;
+  const historyEntry = useHistoryEntry(entry);
   const updateHistory = update ? joinHistory(
     [...(record.kind === "ship" ? [{ key: "went-live", at: record.at, title: WENT_LIVE }] : []), { key: "posted", at: entry.state.card.createdAt, title: POSTED_TO_BOARD }],
-    historyFromEntry({ ...entry, responses: (entry.responses ?? []).filter((response) => !isOwnerAction(response)) }).filter((item) => item.key !== "posted"),
+    historyFromEntry({ ...historyEntry, responses: (entry.responses ?? []).filter((response) => !isOwnerAction(response)) }).filter((item) => item.key !== "posted"),
     entry.viewEvents?.some((event) => event.kind === "snoozed") ? [] : history.filter((item) => item.key.startsWith("snooze:")),
   ) : [];
 

@@ -18,6 +18,6 @@ export function AgentView({ entries, page, contextFor, author, agentKey, lineage
   });
   const agent = page !== "list" ? agents.find((thread) => thread.key === page) : undefined;
   return agent
-    ? <AgentConversation agent={agent} onBack={() => onPage("list")} onOpenCard={onOpenCard} />
+    ? <AgentConversation agent={agent} now={now} onBack={() => onPage("list")} onOpenCard={onOpenCard} />
     : <AgentList agents={agents} now={now} onOpen={onPage} onBack={() => onPage(null)} />;
 }

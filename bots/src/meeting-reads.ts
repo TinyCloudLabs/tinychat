@@ -36,11 +36,11 @@ export const READ_ERRORS = {
   unavailable: "Meetings can't be read right now.",
   ...READ_LIMIT_ERRORS,
 } as const;
-type ReadError = "off" | "ended" | "unavailable" | "budget" | "busy" | "not_found" | "denied" | "not_ready";
+type ReadError = "off" | "ended" | "unavailable" | "budget" | "busy" | "not_found" | "denied" | "not_ready" | "invalid";
 export type ReadToolName = MeetingToolName | FeedChatTool | FileTool | TelegramTool;
 
 /** Each area's tools and the fixed sentences its refusals give; an area without `not_found` says `unavailable`. */
-const AREA_TOOLS: Readonly<Record<ReadArea, { tools: ReadonlyArray<{ name: string }>; errors: Record<Exclude<ReadError, "not_found" | "denied" | "not_ready">, string> & Partial<Record<"not_found" | "denied" | "not_ready", string>> }>> = {
+const AREA_TOOLS: Readonly<Record<ReadArea, { tools: ReadonlyArray<{ name: string }>; errors: Record<Exclude<ReadError, "not_found" | "denied" | "not_ready" | "invalid">, string> & Partial<Record<"not_found" | "denied" | "not_ready" | "invalid", string>> }>> = {
   meetings: { tools: MEETING_TOOLS, errors: READ_ERRORS },
   feed_chats: { tools: FEED_CHAT_TOOLS, errors: { ...FEED_CHAT_ERRORS, ...READ_LIMIT_ERRORS } },
   files: { tools: FILE_TOOLS, errors: { ...FILE_ERRORS, ...READ_LIMIT_ERRORS } },
@@ -338,7 +338,7 @@ export class MeetingDesk {
       const answer: unknown = JSON.parse(new TextDecoder().decode(bytes));
       if (!isRecord(answer)) return { ok: false, error: "unavailable" };
       if (answer.ok === true && typeof answer.text === "string") return { ok: true, text: answer.text };
-      const error = answer.error === "off" || answer.error === "ended" || answer.error === "not_found" || answer.error === "denied" || answer.error === "not_ready" ? answer.error : "unavailable";
+      const error = answer.error === "off" || answer.error === "ended" || answer.error === "not_found" || answer.error === "denied" || answer.error === "not_ready" || answer.error === "invalid" ? answer.error : "unavailable";
       return { ok: false, error };
     } catch {
       // No usable answer arrived; the backend may never have seen the call.

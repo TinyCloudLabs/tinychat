@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ONE_APPS, ONE_HOST_ORIGINS, appTarget, framedApp, framesAppsHere, frameUrl, oneApp, oneAppsFor, type FramedOneApp } from "./registry";
+import { NATIVE_STEP_UP_CEILINGS, ONE_APPS, ONE_HOST_ORIGINS, appTarget, framedApp, framesAppsHere, frameUrl, oneApp, oneAppsFor, type FramedOneApp } from "./registry";
 import { joinScopes } from "./strings";
 
 const framed = (apps: readonly { kind: string }[]) => apps.filter((app): app is FramedOneApp => app.kind === "framed");
@@ -66,7 +66,7 @@ describe("registry", () => {
     expect(oneAppsFor("android").some((app) => app.id === "xyz.tinycloud.account")).toBe(true);
   });
 
-  test("Courier is framed from exactly https://share.tinycloud.xyz/courier, read-only, and no other share page is framed", () => {
+  test("Courier is framed from exactly https://share.tinycloud.xyz/courier, reading only its mailbox, and no other share page is framed", () => {
     // Courier is framed inside One; its entry's origin, path and access are what this checks.
     const courier = oneApp("xyz.tinycloud.courier");
     if (courier?.kind !== "framed") throw new Error("Courier is a TinyCloud web app");
@@ -74,9 +74,17 @@ describe("registry", () => {
     expect(new URL(frameUrl(courier)).pathname).toBe("/courier");
     expect(framed(ONE_APPS).filter((app) => new URL(app.origin).hostname === "share.tinycloud.xyz").map((app) => app.id))
       .toEqual(["xyz.tinycloud.courier"]);
-    expect(courier.ceiling({ address: "0x1111111111111111111111111111111111111111", chainId: 1 }).map(({ permission }) => permission)).toEqual([
-      { service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["get", "list"], skipPrefix: true },
+    const ceiling = courier.ceiling({ address: "0x1111111111111111111111111111111111111111", chainId: 1 });
+    // Exactly one read-only entry: no write anywhere and no Channels path (Channels opens Courier in its own tab).
+    expect(ceiling).toEqual([
+      { scope: "courier", permission: { service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["get", "list"], skipPrefix: true } },
     ]);
+    for (const { permission } of ceiling) {
+      expect(permission.actions.some((action) => /put|del|write/.test(action))).toBe(false);
+      expect(permission.path.startsWith("xyz.tinycloud.channels")).toBe(false);
+    }
+    // The phone app's step-up ceiling for Courier is the same single read.
+    expect(NATIVE_STEP_UP_CEILINGS["xyz.tinycloud.courier"]).toEqual(ceiling);
   });
 
   test("the phone app frames only the Ship ledger, only on its exact origins; Drive, Account, Courier and the rest open outside", () => {

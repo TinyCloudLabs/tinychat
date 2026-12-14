@@ -16,6 +16,28 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0-beta.10
+
+### Minor Changes
+
+- d56ea28: Messages in the TinyCloud One Agents view now show a small time underneath, such as "4 mins ago", or the date and time once a message is a day old. Hover over it to see the exact time.
+
+### Patch Changes
+
+- 1190ee7: Feed pages open inside the desktop app again. Desktop pages opened from the Feed run with no device permissions. A link to a private-network address (a tailnet, `.local`, localhost or a local IP) shows "This page is on a private network." with Open in browser.
+
+## 0.30.0-beta.9
+
+### Patch Changes
+
+- a259c79: Keep scrolling smooth by updating the card you read individually and checking for new feed entries more efficiently.
+
+## 0.30.0-beta.8
+
+### Patch Changes
+
+- add6195: Add one-tap Show full feed and Back to quiet controls during Quiet evening/night windows, bypass quiet holding in Decide mode and Later today Show all, auto-advance Feed time windows across boundaries and tab resume, and add direct Quiet hours and local-time controls in Tune feed.
+
 ## 0.30.0-beta.7
 
 ### Patch Changes
