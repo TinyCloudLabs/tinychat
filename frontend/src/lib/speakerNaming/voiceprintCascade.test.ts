@@ -25,7 +25,6 @@ import {
   type VoiceprintDelegationRef,
   type VoiceprintMatcher,
 } from "./voiceprintCascade";
-import { createPtxVoiceprintMatcher } from "./voiceprintMatchClient";
 
 const sentence = (speaker_name: string, start_time: number, end_time: number, text: string, channel = 1, speaker_id = "spk"): FirefliesSentence => ({
   index: start_time,
@@ -85,10 +84,10 @@ describe("extractVoiceprintMatches & reconcileCascadeNames", () => {
   test("extracts matched labels, records abstained merged clusters, and flags duplicate delegates", () => {
     const eligible = new Set(["Them 1", "Them 2", "Them 3"]);
     const extracted = extractVoiceprintMatches([
-      { track_id: "Them 1", delegate_id: "dlg-h", display_name: "Hunter Horsfall", confidence: 0.91, matched: true, abstained: false },
-      { track_id: "Them 2", delegate_id: null, display_name: null, confidence: 0.85, matched: false, abstained: true },
-      { track_id: "Them 3", delegate_id: "dlg-h", display_name: "Hunter Horsfall", confidence: 0.88, matched: true, abstained: false },
-      { track_id: "Me", delegate_id: "dlg-r", display_name: "Roman Svistel", confidence: 0.96, matched: true, abstained: false },
+      { track_id: "Them 1", delegate_id: "dlg-h", display_name: "Hunter Horsfall", matched: true, abstained: false },
+      { track_id: "Them 2", delegate_id: null, display_name: null, matched: false, abstained: true },
+      { track_id: "Them 3", delegate_id: "dlg-h", display_name: "Hunter Horsfall", matched: true, abstained: false },
+      { track_id: "Me", delegate_id: "dlg-r", display_name: "Roman Svistel", matched: true, abstained: false },
     ], eligible);
 
     expect(extracted.matched).toEqual({
@@ -207,8 +206,8 @@ describe("createNamingRunner voiceprint cascade", () => {
     const matchVoiceprints: VoiceprintMatcher = async ({ eligibleLabels }) => {
       expect(eligibleLabels).toEqual(["Speaker 1", "Speaker 2"]);
       return [
-        { track_id: "Speaker 1", delegate_id: "dlg-a", display_name: "Hunter Horsfall", confidence: 0.92, matched: true, abstained: false },
-        { track_id: "Speaker 2", delegate_id: "dlg-b", display_name: "Samuel Gbafa", confidence: 0.90, matched: true, abstained: false },
+        { track_id: "Speaker 1", delegate_id: "dlg-a", display_name: "Hunter Horsfall", matched: true, abstained: false },
+        { track_id: "Speaker 2", delegate_id: "dlg-b", display_name: "Samuel Gbafa", matched: true, abstained: false },
       ];
     };
     const runner = createNamingRunner({
@@ -250,8 +249,8 @@ describe("createNamingRunner voiceprint cascade", () => {
       automatic: async () => true,
       voiceprintEnabled: () => true,
       matchVoiceprints: async () => [
-        { track_id: "Them 1", delegate_id: "dlg-h", display_name: "Hunter Horsfall", confidence: 0.91, matched: true, abstained: false },
-        { track_id: "Them 2", delegate_id: null, display_name: null, confidence: 0.22, matched: false, abstained: false },
+        { track_id: "Them 1", delegate_id: "dlg-h", display_name: "Hunter Horsfall", matched: true, abstained: false },
+        { track_id: "Them 2", delegate_id: null, display_name: null, matched: false, abstained: false },
       ],
       read: async () => { llmCalls++; return { replies: [], paywall: false }; },
     });
@@ -280,8 +279,8 @@ describe("createNamingRunner voiceprint cascade", () => {
       automatic: async () => true,
       voiceprintEnabled: () => true,
       matchVoiceprints: async () => [
-        { track_id: "Speaker 1", delegate_id: "dlg-a", display_name: "Alice Chen", confidence: 0.89, matched: true, abstained: false },
-        { track_id: "Speaker 2", delegate_id: null, display_name: null, confidence: 0.19, matched: false, abstained: false },
+        { track_id: "Speaker 1", delegate_id: "dlg-a", display_name: "Alice Chen", matched: true, abstained: false },
+        { track_id: "Speaker 2", delegate_id: null, display_name: null, matched: false, abstained: false },
       ],
       read: async (messages) => {
         prompts.push(messages);
@@ -305,7 +304,7 @@ describe("createNamingRunner voiceprint cascade", () => {
       tcw: space.tcw,
       automatic: async () => true,
       voiceprintEnabled: () => true,
-      matchVoiceprints: async () => { throw new Error("ptx offline"); },
+      matchVoiceprints: async () => { throw new Error("OpenKey offline"); },
       read: async () => { llmCalls++; return { replies: [CALL_REPLY, CALL_REPLY, CALL_REPLY], paywall: false }; },
     });
     runner.consider("call");
@@ -313,128 +312,5 @@ describe("createNamingRunner voiceprint cascade", () => {
     expect(llmCalls).toBe(1);
     const saved = space.metadata("call").speaker_name_suggestions as NameSuggestions;
     expect(saved.names["Speaker 1"]?.name).toBe("Alice Chen");
-  });
-});
-
-describe("createPtxVoiceprintMatcher", () => {
-  test("posts prioritized <=30 candidates directly to PTX /v1/biometrics/voiceprint/match, strips extra fields, and handles 404 disabled", async () => {
-    let seenUrl = "";
-    let seenAuth = "";
-    let seenBody: { tracks: { track_id: string; audio_b64: string }[]; candidates: { delegate_id: string; display_name: string }[] } | null = null;
-
-    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      seenUrl = String(url);
-      seenAuth = String((init?.headers as Record<string, string>)?.authorization ?? "");
-      seenBody = JSON.parse(String(init?.body ?? "{}"));
-      return new Response(JSON.stringify({
-        model_id: "nemo-en-titanet-small",
-        model_version: "1",
-        results: [
-          {
-            track_id: "Them 1",
-            delegate_id: "dlg-hunter",
-            display_name: "Hunter Horsfall",
-            confidence: 0.91,
-            matched: true,
-            abstained: false,
-            unexpected_extra_field: "must-be-stripped",
-          },
-        ],
-      }), { status: 200, headers: { "content-type": "application/json" } });
-    }) as unknown as typeof fetch;
-
-    const matcher = createPtxVoiceprintMatcher({
-      ptxOrigin: "https://ptx.tinycloud.xyz/",
-      getAuthToken: async () => "tc_live_bio_token",
-      loadDelegations: async () => [
-        ...Array.from({ length: 35 }, (_, i) => ({
-          delegateId: `dlg-${i}`,
-          displayName: `Contact ${i}`,
-          voiceprint: { schema: "tinycloud.biometrics.voiceprint/v1", id: i },
-        })),
-        { delegateId: "dlg-hunter", displayName: "Hunter Horsfall", voiceprint: { schema: "tinycloud.biometrics.voiceprint/v1", id: "h" } },
-      ],
-      loadTracks: async () => ({
-        tracks: [{ track_id: "Them 1", track_mode: "isolated_opted_in", encoding: "pcm_s16le", sample_rate: 16000, audio_b64: "AAAA" }],
-      }),
-      fetchImpl: fakeFetch,
-    });
-
-    const results = await matcher(
-      { sourceId: "note-1", eligibleLabels: ["Them 1"], candidateNames: ["Hunter Horsfall"] },
-      new AbortController().signal,
-    );
-
-    expect(seenUrl).toBe("https://ptx.tinycloud.xyz/v1/biometrics/voiceprint/match");
-    expect(seenAuth).toBe("Bearer tc_live_bio_token");
-    expect(seenBody!.candidates).toHaveLength(30);
-    expect(seenBody!.candidates[0]!.delegate_id).toBe("dlg-hunter");
-    expect(results).toEqual([
-      { track_id: "Them 1", delegate_id: "dlg-hunter", display_name: "Hunter Horsfall", confidence: 0.91, matched: true, abstained: false },
-    ]);
-
-    // 404 biometrics_disabled returns [] cleanly (lets Calendar + Kimi take over).
-    const disabledMatcher = createPtxVoiceprintMatcher({
-      ptxOrigin: "https://ptx.tinycloud.xyz",
-      getAuthToken: async () => "tc_live_bio_token",
-      loadDelegations: async () => [{ delegateId: "dlg-hunter", displayName: "Hunter Horsfall", voiceprint: {} }],
-      loadTracks: async () => ({
-        tracks: [{ track_id: "Them 1", track_mode: "isolated_opted_in", encoding: "pcm_s16le", sample_rate: 16000, audio_b64: "AAAA" }],
-      }),
-      fetchImpl: (async () => new Response(JSON.stringify({ error: "biometrics_disabled" }), { status: 404 })) as unknown as typeof fetch,
-    });
-    expect(await disabledMatcher({ sourceId: "note-1", eligibleLabels: ["Them 1"], candidateNames: [] }, new AbortController().signal)).toEqual([]);
-  });
-
-  test("encodes speaker labels containing spaces to collision-free PTX REF wire IDs and maps responses back", async () => {
-    const PTX_REF = /^[A-Za-z0-9._:-]{1,128}$/;
-    let sentTrackIds: string[] = [];
-
-    const echoingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body ?? "{}")) as { tracks: { track_id: string }[] };
-      sentTrackIds = body.tracks.map((t) => t.track_id);
-      return new Response(JSON.stringify({
-        model_id: "nemo-en-titanet-small",
-        model_version: "1",
-        results: body.tracks.map((t, idx) => ({
-          track_id: t.track_id,
-          delegate_id: idx === 0 ? "dlg-hunter" : "dlg-roman",
-          display_name: idx === 0 ? "Hunter Horsfall" : "Roman Svistel",
-          confidence: 0.88,
-          matched: true,
-          abstained: false,
-        })),
-      }), { status: 200, headers: { "content-type": "application/json" } });
-    }) as unknown as typeof fetch;
-
-    const matcher = createPtxVoiceprintMatcher({
-      ptxOrigin: "https://ptx.tinycloud.xyz",
-      getAuthToken: async () => "tc_live_bio_token",
-      loadDelegations: async () => [
-        { delegateId: "dlg-hunter", displayName: "Hunter Horsfall", voiceprint: { schema: "tinycloud.biometrics.voiceprint/v1" } },
-      ],
-      loadTracks: async () => ({
-        tracks: [
-          { track_id: "Them 1", track_mode: "isolated_opted_in", encoding: "wav", sample_rate: 16000, audio_b64: "AAAA" },
-          { track_id: "track_0", track_mode: "isolated_opted_in", encoding: "wav", sample_rate: 16000, audio_b64: "BBBB" },
-        ],
-      }),
-      fetchImpl: echoingFetch,
-    });
-
-    const results = await matcher(
-      { sourceId: "note-2", eligibleLabels: ["Them 1", "track_0"], candidateNames: [] },
-      new AbortController().signal,
-    );
-
-    expect(sentTrackIds).toHaveLength(2);
-    expect(new Set(sentTrackIds).size).toBe(2);
-    for (const id of sentTrackIds) expect(PTX_REF.test(id)).toBe(true);
-    expect(sentTrackIds[0]).toBe("track_1");
-    expect(sentTrackIds[1]).toBe("track_0");
-    expect(results.map((r) => ({ track_id: r.track_id, display_name: r.display_name }))).toEqual([
-      { track_id: "Them 1", display_name: "Hunter Horsfall" },
-      { track_id: "track_0", display_name: "Roman Svistel" },
-    ]);
   });
 });

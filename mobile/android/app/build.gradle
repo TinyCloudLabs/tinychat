@@ -61,7 +61,7 @@ android {
         // @openkey/sdk-capacitor's auth activity claims the OpenKey sign-in
         // return, xyz.tinycloud.exo://openkey/callback (TC-775). The plugin's
         // intent filter is scheme+host (it matches /callback itself), so it
-        // stays clear of the oauth/google filter on MainActivity.
+        // stays clear of MainActivity's oauth/google and oauth/voiceprints filters.
         manifestPlaceholders += [openkeyRedirectScheme: 'xyz.tinycloud.exo', openkeyRedirectHost: 'openkey']
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

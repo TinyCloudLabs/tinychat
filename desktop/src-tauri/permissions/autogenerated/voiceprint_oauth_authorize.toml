@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voiceprint-oauth-authorize"
+description = "Enables the voiceprint_oauth_authorize command without any pre-configured scope."
+commands.allow = ["voiceprint_oauth_authorize"]
+
+[[permission]]
+identifier = "deny-voiceprint-oauth-authorize"
+description = "Denies the voiceprint_oauth_authorize command without any pre-configured scope."
+commands.deny = ["voiceprint_oauth_authorize"]

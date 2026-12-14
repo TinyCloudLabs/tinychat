@@ -69,6 +69,7 @@ fn main() {
             "google_oauth_wait",
             "google_oauth_cancel",
             "google_oauth_open_browser",
+            "voiceprint_oauth_authorize",
             "open_manage_storage",
             "open_privacy_policy",
             "check_desktop_update",

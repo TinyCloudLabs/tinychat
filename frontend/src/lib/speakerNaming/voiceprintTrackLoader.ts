@@ -1,16 +1,15 @@
 // Browser/WebAudio speaker track clipper for Track 1 voiceprint matching.
 //
-// Reads a voice note's transcript timestamps and stored audio from `tcw.kv` (or an injected reader), decodes to
-// 16 kHz PCM via WebAudio (`webAudioDecoder`), slices up to 15 seconds of non-overlapping speech per eligible
-// speaker label from the right channel, encodes 16-bit mono WAV, and zeroes all transient PCM buffers in `finally`.
+// Match against the signed-in account's recording, including when audio upload is off.
+// The matcher owns the resulting 16 kHz clips and must clear or transfer them.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { audioBaseKey, getAudio } from "@/lib/audio/audioStore";
 import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { scheduledSpace } from "@/lib/spaceQueue";
+import { captureEngineAvailable } from "@/lib/voiceNotes/captureEngine";
+import { nativeRecordingSource, VoiceNotes } from "@/lib/voiceNotes/nativeVoiceNotes";
+import { withSourceLease } from "@/lib/voiceNotes/sourcePins";
 import {
-  bytesToBase64,
-  downmixToMono,
-  encodeWavPcm16,
   TRANSCRIPTION_SAMPLE_RATE,
   webAudioDecoder,
   type AudioDecoder,
@@ -21,9 +20,8 @@ import { VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
 import { readTranscript } from "@/lib/connectors/meetingExplorer";
 import type { VoiceprintAudioTrack } from "./voiceprintMatchClient";
 
-/** Maximum seconds clipped per speaker track (matches PTX pooled-window sweet spot). */
-export const MAX_VOICEPRINT_CLIP_SECS = 15;
-/** Minimum seconds needed to avoid sending tracks PTX will trivially abstain on. */
+/** Up to three ten-second windows per speaker. */
+export const MAX_VOICEPRINT_CLIP_SECS = 30;
 export const MIN_VOICEPRINT_CLIP_SECS = 2;
 /** Cap on downloaded voice-note audio bytes decoded in-browser (100 MiB). */
 const MAX_DOWNLOAD_AUDIO_BYTES = 100 * 1024 * 1024;
@@ -44,21 +42,21 @@ function overlapsOtherSpeaker(seg: TimeRange, others: readonly TimeRange[]): boo
 
 /**
  * Pure speaker-track clipper: slices up to `maxClipSecs` per eligible speaker label from decoded 16 kHz audio.
- * Prefers non-overlapping segments on the speaker's channel; zeroes temporary PCM/WAV buffers in `finally`.
+ * Exclude overlapping turns: they cannot establish which peer spoke.
  */
 export function clipSpeakerTracks(
   decoded: DecodedAudio,
   sentences: readonly FirefliesSentence[],
   eligibleLabels: readonly string[],
   options: { maxClipSecs?: number; minClipSecs?: number } = {},
-): { tracks: VoiceprintAudioTrack[]; allParticipantsOptedIn?: boolean } {
+): { tracks: VoiceprintAudioTrack[] } {
   const sampleRate = decoded.sampleRate;
   if (sampleRate !== TRANSCRIPTION_SAMPLE_RATE || decoded.channels.length === 0) {
     return { tracks: [] };
   }
   const maxSamples = Math.round((options.maxClipSecs ?? MAX_VOICEPRINT_CLIP_SECS) * sampleRate);
   const minSamples = Math.round((options.minClipSecs ?? MIN_VOICEPRINT_CLIP_SECS) * sampleRate);
-  const monoFallback = decoded.channels.length === 1 ? decoded.channels[0]! : downmixToMono(decoded.channels);
+  const sharedLength = Math.min(...decoded.channels.map((channel) => channel.length));
 
   const byLabel = new Map<string, TimeRange[]>();
   for (const s of sentences) {
@@ -66,7 +64,8 @@ export function clipSpeakerTracks(
     if (!label) continue;
     if (typeof s.start_time !== "number" || typeof s.end_time !== "number" || s.end_time <= s.start_time) continue;
     const list = byLabel.get(label) ?? [];
-    list.push({ start: s.start_time, end: s.end_time, channel: typeof s.channel === "number" ? s.channel : undefined });
+    const channel = typeof s.channel === "number" && decoded.channels[s.channel] ? s.channel : undefined;
+    list.push({ start: s.start_time, end: s.end_time, channel });
     byLabel.set(label, list);
   }
 
@@ -80,56 +79,74 @@ export function clipSpeakerTracks(
       if (otherLabel !== label) others.push(...segs);
     }
 
-    // Prefer clean non-overlapping turns; fall back to all turns on this label's channel if everything overlaps.
-    const clean = own.filter((seg) => !overlapsOtherSpeaker(seg, others));
-    const chosen = clean.length > 0 ? clean : own;
-    const isIsolated = clean.length > 0;
-
-    // Sort longest turns first so we capture the cleanest contiguous speech within the 15s budget.
-    const ordered = [...chosen].sort((a, b) => (b.end - b.start) - (a.end - a.start));
-    const slices: Float32Array[] = [];
+    const ordered = own.filter((seg) => !overlapsOtherSpeaker(seg, others))
+      .sort((a, b) => (b.end - b.start) - (a.end - a.start));
+    const slices: { channel?: Float32Array; start: number; count: number }[] = [];
     let totalSamples = 0;
 
     for (const seg of ordered) {
       if (totalSamples >= maxSamples) break;
-      const chIdx = seg.channel !== undefined && seg.channel >= 0 && seg.channel < decoded.channels.length
-        ? seg.channel
-        : null;
-      const pcm = chIdx !== null ? decoded.channels[chIdx]! : monoFallback;
-      const startSample = Math.max(0, Math.floor(seg.start * sampleRate));
-      const endSample = Math.min(pcm.length, Math.ceil(seg.end * sampleRate));
-      if (endSample <= startSample) continue;
-      const take = Math.min(endSample - startSample, maxSamples - totalSamples);
-      if (take <= 0) continue;
-      slices.push(pcm.subarray(startSample, startSample + take));
-      totalSamples += take;
+      const channel = seg.channel === undefined ? undefined : decoded.channels[seg.channel];
+      const start = Math.max(0, Math.floor(seg.start * sampleRate));
+      const end = Math.min(channel?.length ?? sharedLength, Math.ceil(seg.end * sampleRate));
+      const count = Math.min(end - start, maxSamples - totalSamples);
+      if (!(count > 0)) continue;
+      slices.push({ channel, start, count });
+      totalSamples += count;
     }
 
     if (totalSamples < minSamples) continue;
 
     const combined = new Float32Array(totalSamples);
-    let wav: Uint8Array | null = null;
-    try {
-      let offset = 0;
-      for (const slice of slices) {
-        combined.set(slice, offset);
-        offset += slice.length;
+    let offset = 0;
+    for (const { channel, start, count } of slices) {
+      if (channel) {
+        combined.set(channel.subarray(start, start + count), offset);
+      } else {
+        // Downmix only the selected spans, not the entire call.
+        for (const source of decoded.channels) {
+          for (let i = 0; i < count; i++) combined[offset + i] += source[start + i] / decoded.channels.length;
+        }
       }
-      wav = encodeWavPcm16(combined, TRANSCRIPTION_SAMPLE_RATE);
-      tracks.push({
-        track_id: label,
-        track_mode: isIsolated ? "isolated_opted_in" : "mixed",
-        encoding: "wav",
-        sample_rate: 16000,
-        audio_b64: bytesToBase64(wav),
-      });
-    } finally {
-      combined.fill(0);
-      wav?.fill(0);
+      offset += count;
     }
+    tracks.push({ track_id: label, pcm: combined });
   }
-
   return { tracks };
+}
+
+async function recordingBytes(tcw: TinyCloudWeb, id: string, signal: AbortSignal): Promise<ArrayBuffer | null> {
+  const owner = tcw.did;
+  if (owner && captureEngineAvailable()) {
+    const local = await withSourceLease(owner, id, async () => {
+      const { recordings } = await VoiceNotes.listPending();
+      const note = recordings.find((item) => item.id === id && item.owner === owner);
+      if (!note || note.ledger?.audio.verifiedInSpace || note.sizeBytes <= 0 ||
+          note.sizeBytes > MAX_DOWNLOAD_AUDIO_BYTES || (note.ledger?.spaceId && note.ledger.spaceId !== tcw.spaceId)) return null;
+      signal.throwIfAborted();
+      const source = nativeRecordingSource(note);
+      const bytes = new Uint8Array(source.size);
+      try {
+        const chunk = 1024 * 1024;
+        for (let offset = 0; offset < source.size; offset += chunk) {
+          signal.throwIfAborted();
+          const part = await source.readPart(offset, Math.min(chunk, source.size - offset));
+          bytes.set(part, offset);
+          part.fill(0);
+        }
+        return bytes.buffer;
+      } catch (error) {
+        bytes.fill(0);
+        throw error;
+      }
+    });
+    if (local) return local;
+  }
+  signal.throwIfAborted();
+  const blob = await getAudio(scheduledSpace(tcw).kv, audioBaseKey(VOICE_NOTE_SOURCE, id), {
+    signal, maxBytes: MAX_DOWNLOAD_AUDIO_BYTES,
+  });
+  return blob && !signal.aborted ? blob.arrayBuffer() : null;
 }
 
 export function createSpaceVoiceprintTrackLoader(
@@ -142,7 +159,7 @@ export function createSpaceVoiceprintTrackLoader(
     sourceId: string,
     eligibleLabels: readonly string[],
     signal: AbortSignal,
-  ): Promise<{ tracks: readonly VoiceprintAudioTrack[]; allParticipantsOptedIn?: boolean }> => {
+  ): Promise<{ tracks: readonly VoiceprintAudioTrack[] }> => {
     if (eligibleLabels.length === 0 || signal.aborted) return { tracks: [] };
     const space = scheduledSpace(tcw);
     const commit = await readTranscriptCommit(space, sourceId);
@@ -151,20 +168,17 @@ export function createSpaceVoiceprintTrackLoader(
     const transcript = await readTranscript(space, VOICE_NOTE_SOURCE, sourceId, commit.bodyKey);
     if (transcript.status !== "ok" || signal.aborted) return { tracks: [] };
 
-    const blob = await getAudio(space.kv, audioBaseKey(VOICE_NOTE_SOURCE, sourceId), {
-      signal,
-      maxBytes: MAX_DOWNLOAD_AUDIO_BYTES,
-    });
-    if (!blob || signal.aborted) return { tracks: [] };
-
-    const rawBytes = await blob.arrayBuffer();
-    if (signal.aborted) return { tracks: [] };
-
-    const decoded = await decode(rawBytes, TRANSCRIPTION_SAMPLE_RATE);
+    const rawBytes = await recordingBytes(tcw, sourceId, signal);
+    if (!rawBytes) return { tracks: [] };
+    let decoded: DecodedAudio | undefined;
     try {
+      if (signal.aborted) return { tracks: [] };
+      decoded = await decode(rawBytes, TRANSCRIPTION_SAMPLE_RATE);
+      if (signal.aborted) return { tracks: [] };
       return clipSpeakerTracks(decoded, transcript.sentences, eligibleLabels);
     } finally {
-      for (const ch of decoded.channels) ch.fill(0);
+      if (rawBytes.byteLength) new Uint8Array(rawBytes).fill(0);
+      if (decoded) for (const ch of decoded.channels) ch.fill(0);
     }
   };
 }

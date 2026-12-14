@@ -48,6 +48,18 @@
                     android:path="/google" />
             </intent-filter>
 
+            <!-- The OpenKey voiceprint PKCE return belongs to the running WebView,
+                 not the native sign-in plugin (which handles //openkey/callback). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="xyz.tinycloud.exo"
+                    android:host="oauth"
+                    android:path="/voiceprints" />
+            </intent-filter>
+
             <!-- Recording share links (TC-3195): https://tinycloud.one/s/<id>#… can open here
                  (`appUrlOpen`). This filter has no android:autoVerify, so Android opens these links in the
                  browser by default. -->
