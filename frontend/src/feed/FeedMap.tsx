@@ -29,8 +29,8 @@ export function FeedMap({ value, needs, updates, present, onSelect, className }:
       const checked = option.value === value;
       const count = counts[option.value];
       return <button key={option.value} type="button" disabled={!present[option.value]} aria-current={checked ? "true" : undefined} onClick={() => onSelect(option.value)}
-        className={cn("relative z-10 flex min-h-11 min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-1 text-[13px] xl:text-[15px] leading-[18px] transition-[color,transform] duration-300 fine:min-h-8 active:scale-[0.96] max-[359px]:gap-1 max-[359px]:px-0 max-[359px]:text-[12px]",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--af-accent,#4a4de7)] focus-visible:ring-offset-1 disabled:opacity-45 disabled:active:scale-100",
+        className={cn("relative z-10 flex min-h-11 min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-1 text-[13px] leading-[18px] transition-[color,transform] duration-300 fine:min-h-8 active:scale-[0.96] max-[359px]:gap-1 max-[359px]:px-0 max-[359px]:text-[12px]",
+          "xl:text-[15px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--af-accent,#4a4de7)] focus-visible:ring-offset-1 disabled:opacity-45 disabled:active:scale-100",
           checked
             ? "font-medium text-[var(--af-ink-primary,#1d1d1f)] dark:text-[var(--af-ink-primary,#f5f5f7)]"
             : "font-normal text-[var(--af-ink-secondary,#6e6e73)] enabled:hover:text-[var(--af-ink-primary,#1d1d1f)] dark:text-[var(--af-ink-secondary,#a1a1aa)] dark:enabled:hover:text-[var(--af-ink-primary,#f5f5f7)]")}>

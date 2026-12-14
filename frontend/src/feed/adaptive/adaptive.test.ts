@@ -275,6 +275,18 @@ describe("algorithm-aware seen filtering", () => {
     expect(res.active.find((r) => r.key === "seen-this-session")?.keptByAlgo).toBeUndefined();
   });
 
+  test("reading a card cannot push it out of a capped slot until the next visit", () => {
+    const policy = sampleSeenPolicy("demote");
+    policy.windowRules.morning = [{ id: "digest", label: "Digest", match: { kinds: ["update"] }, boost: 40, maxVisible: 1 }];
+    const newer = { key: "newer", sourceId: "bot", kind: "update", createdAt: "2026-06-15T07:30:00Z", urgency: 1, needsResponse: false, seen: false, item: "newer" };
+    const older = { ...newer, key: "older", item: "older", createdAt: "2026-06-15T07:00:00Z" };
+    const rank = (card: AdaptiveCardInput<string>) => evaluateAdaptiveFeed([card, older], policy, MORNING_UTC);
+    const before = rank(newer);
+    expect(before.active.map((r) => r.key)).toEqual(["newer"]);
+    expect(rank({ ...newer, seen: true, seenThisSession: true })).toEqual(before);
+    expect(rank({ ...newer, seen: true }).active.map((r) => r.key)).toEqual(["older"]);
+  });
+
   test("respects seenBehavior='keep' and seenBehavior='demote'", () => {
     const cards: AdaptiveCardInput<string>[] = [
       { key: "unseen", sourceId: "bot", kind: "update", createdAt: "2026-06-15T07:00:00Z", urgency: 1, needsResponse: false, seen: false, item: "unseen" },

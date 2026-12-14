@@ -290,9 +290,8 @@ export function evaluateAdaptiveFeed<T>(
 
     const seenBehavior = policy.seenBehavior ?? "hide_on_return";
     const keptByAlgo = bestRule?.keepWhenSeen === true;
-    // Cards seen on a prior visit leave the active stream unless the algorithm keeps them in this window,
-    // they need a response, or they trigger the urgent override. Cards seen *during this session* stay in place.
-    // Applying a penalty during dwell would move the next card into view and mark that one seen in turn.
+    // Apply both hiding and demotion only on return. Otherwise reading one card in Expanded
+    // moves the next into view, marking it seen in turn and reshuffling the feed again.
     const seenBeforeVisit = card.seen && !card.seenThisSession;
     if (seenBeforeVisit && !urgent && !card.needsResponse && seenBehavior === "hide_on_return" && !keptByAlgo) {
       seenEarlier.push({
