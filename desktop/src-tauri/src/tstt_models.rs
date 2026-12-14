@@ -319,9 +319,13 @@ fn file_label(path: &Path) -> String {
 }
 
 /// Re-checks every file before a transcription: regular files (no symlinks), exact byte size,
-/// and exact SHA-256 digest of the pinned artifact.
+/// and exact SHA-256 digest of the pinned artifact. Removes the corrupt model directory on any
+/// size, file-type, or digest mismatch so the user can download a clean copy without looping.
 pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String> {
     if !real_dir(dir) {
+        if std::fs::symlink_metadata(dir).is_ok() {
+            let _ = remove_entry(dir);
+        }
         return Err(format!("{} is not downloaded. Download the model again.", spec.label));
     }
     for file in spec.files {
@@ -335,8 +339,9 @@ pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String
                     file = file.name,
                     expected_bytes = file.bytes,
                     actual_bytes = len,
-                    "tstt model file has the wrong size"
+                    "tstt model file has the wrong size; removing corrupt model directory"
                 );
+                let _ = remove_entry(dir);
                 return Err(CORRUPT_DOWNLOAD_ERROR.into());
             }
             None => {
@@ -344,8 +349,9 @@ pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String
                     target: "exo_dev::whisper",
                     model = spec.id,
                     file = file.name,
-                    "tstt model file is missing or not a regular file"
+                    "tstt model file is missing or not a regular file; removing corrupt model directory"
                 );
+                let _ = remove_entry(dir);
                 return Err(CORRUPT_DOWNLOAD_ERROR.into());
             }
         }
@@ -357,12 +363,19 @@ pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String
                 file = file.name,
                 expected_sha256 = file.sha256,
                 actual_sha256 = %actual,
-                "tstt model file does not match its pinned SHA-256"
+                "tstt model file does not match its pinned SHA-256; removing corrupt model directory"
             );
+            let _ = remove_entry(dir);
             return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
     }
     Ok(())
+}
+
+/// Checks presence and full SHA-256 integrity before short-circuiting a download.
+/// Evicts the model directory if a same-size corrupted or tampered file is on disk.
+pub fn is_present_and_verified(dir: &Path, spec: &ModelSpec) -> bool {
+    is_present(dir, spec) && verify_model_integrity(dir, spec).is_ok()
 }
 
 /// Required free disk space before starting a download: `2 * total_bytes + 500 MB`.
@@ -374,8 +387,17 @@ pub fn required_free_bytes(spec: &ModelSpec) -> u64 {
 
 #[cfg(unix)]
 fn check_storage_headroom(root: &Path, spec: &ModelSpec) -> Result<(), String> {
-    let Ok(stat) = rustix::fs::statvfs(root) else {
-        return Ok(());
+    let stat = match rustix::fs::statvfs(root) {
+        Ok(stat) => stat,
+        Err(error) => {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                error = %error,
+                "could not query free disk space before tstt download; continuing"
+            );
+            return Ok(());
+        }
     };
     let available = u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize));
     let required = required_free_bytes(spec);
@@ -896,20 +918,27 @@ mod tests {
         write_small(&dir);
         assert!(is_present(&dir, &SMALL));
         assert_eq!(verify_model_integrity(&dir, &SMALL), Ok(()));
+        assert!(dir.exists());
 
+        // Same-size corrupted file is evicted on verify so the user can re-download cleanly.
         std::fs::write(dir.join("model.q8.tstt"), "world").unwrap();
         assert!(is_present(&dir, &SMALL));
         assert_eq!(
             verify_model_integrity(&dir, &SMALL),
             Err(CORRUPT_DOWNLOAD_ERROR.into())
         );
+        assert!(!dir.exists());
+        assert!(!is_present(&dir, &SMALL));
 
+        // Wrong-size file is also evicted on verify.
+        write_small(&dir);
         std::fs::write(dir.join("model.q8.tstt"), "hi").unwrap();
         assert!(!is_present(&dir, &SMALL));
         assert_eq!(
             verify_model_integrity(&dir, &SMALL),
             Err(CORRUPT_DOWNLOAD_ERROR.into())
         );
+        assert!(!dir.exists());
 
         write_small(&dir);
         #[cfg(unix)]
@@ -923,10 +952,37 @@ mod tests {
                 verify_model_integrity(&dir, &SMALL),
                 Err(CORRUPT_DOWNLOAD_ERROR.into())
             );
+            assert!(!dir.exists());
+            write_small(&dir);
             let linked = root.join("linked");
             std::os::unix::fs::symlink(&dir, &linked).unwrap();
             assert!(!is_present(&linked, &SMALL));
+            assert!(verify_model_integrity(&linked, &SMALL).is_err());
+            assert!(std::fs::symlink_metadata(&linked).is_err());
+            assert!(dir.exists(), "removing symlink must not delete target dir");
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn same_size_corrupted_model_is_evicted_and_not_short_circuited_by_download() {
+        let root = temp_root();
+        let dir = model_dir(&root, &SMALL);
+        write_small(&dir);
+        assert!(is_present_and_verified(&dir, &SMALL));
+        assert!(dir.exists());
+
+        // Overwrite with same byte length ("world", 5 bytes) to simulate on-disk corruption.
+        std::fs::write(dir.join("model.q8.tstt"), "world").unwrap();
+        assert!(is_present(&dir, &SMALL), "size-only check still sees file");
+        assert!(
+            !is_present_and_verified(&dir, &SMALL),
+            "download pre-check must reject same-size corrupted model instead of short-circuiting"
+        );
+        assert!(
+            !dir.exists() && !is_present(&dir, &SMALL),
+            "corrupt model folder must be removed so re-download and picker state recover"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

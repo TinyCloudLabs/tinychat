@@ -1,0 +1,8 @@
+# Minimal in-repo stub replacing fastrepl/anarlog's `tauri-plugin-local-stt` crate
+# (MIT-licensed, rev 864ddc1f692116d128eea2692fd72b0a51007768).
+# See PROVENANCE.md for why this stub exists.
+[package]
+name = "tauri-plugin-local-stt"
+version = "0.1.0"
+edition = "2021"
+publish = false

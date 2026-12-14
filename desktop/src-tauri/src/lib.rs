@@ -104,12 +104,13 @@ pub fn run() {
         Ok(())
     });
 
-    // anarlog (MIT) transcription stack: local capture + on-device Whisper.
+    // anarlog (MIT) transcription stack: local capture + OS-native Apple Speech
+    // (downloadable local models run in-process via `tstt-engine`).
     // Ordering is load-bearing:
     //   1. `manage(Arc<dyn AudioProvider>)` — tauri-plugin-transcription's setup
     //      calls `app.state::<Arc<dyn AudioProvider>>()` and panics without it.
     //   2. `tauri_plugin_settings` — `vault_base()` (session audio dir) reads the
-    //      StartupSnapshot this plugin manages, and local-stt resolves the models
+    //      StartupSnapshot this plugin manages, and `tstt_models` resolves the models
     //      dir through it.
     // The transcription permissions live in `capabilities-transcription/` and are
     // injected at runtime below, so a build without the feature never fails

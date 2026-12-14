@@ -83,6 +83,13 @@ struct TsttModel {
     ptr: *mut tstt_model,
 }
 
+fn file_label(path: &Path, fallback: &str) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 impl TsttModel {
     fn load(path: &Path) -> Result<Self, TsttError> {
         let path_str = path
@@ -94,8 +101,8 @@ impl TsttModel {
         let ptr = unsafe { tstt_load(c_path.as_ptr()) };
         if ptr.is_null() {
             return Err(TsttError::ModelLoad(format!(
-                "Could not load tstt model at {}",
-                path.display()
+                "Could not load tstt model {}",
+                file_label(path, "model")
             )));
         }
         Ok(Self { ptr })
@@ -300,8 +307,9 @@ fn segment_channel(samples_16k: &[f32]) -> Result<Vec<Segment>, TsttError> {
 }
 
 fn decode_audio_channels(audio_path: &Path) -> Result<(Vec<Vec<f32>>, u32), TsttError> {
-    let file = File::open(audio_path)
-        .map_err(|e| TsttError::AudioDecode(format!("Opening {}: {e}", audio_path.display())))?;
+    let file = File::open(audio_path).map_err(|e| {
+        TsttError::AudioDecode(format!("Opening {}: {e}", file_label(audio_path, "audio")))
+    })?;
     let mut hint = Hint::new();
     if let Some(ext) = audio_path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -667,8 +675,22 @@ mod tests {
     }
 
     #[test]
-    fn missing_model_returns_error() {
-        assert!(TsttModel::load(Path::new("/nonexistent/missing.tstt")).is_err());
+    fn missing_model_and_audio_errors_omit_parent_paths() {
+        let model_err = TsttModel::load(Path::new("/Users/example-home/private/missing.tstt"))
+            .err()
+            .expect("missing model should error");
+        let model_msg = model_err.to_string();
+        assert!(model_msg.contains("missing.tstt"), "msg={model_msg}");
+        assert!(!model_msg.contains("example-home"), "msg={model_msg}");
+        assert!(!model_msg.contains("/Users/"), "msg={model_msg}");
+
+        let audio_err = decode_audio_channels(Path::new("/Users/example-home/private/missing.wav"))
+            .err()
+            .expect("missing audio should error");
+        let audio_msg = audio_err.to_string();
+        assert!(audio_msg.contains("missing.wav"), "msg={audio_msg}");
+        assert!(!audio_msg.contains("example-home"), "msg={audio_msg}");
+        assert!(!audio_msg.contains("/Users/"), "msg={audio_msg}");
     }
 
     #[test]

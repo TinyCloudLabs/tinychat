@@ -82,7 +82,7 @@ path = "../tstt-engine"
 optional = true
 
 # `vault_base()` (session audio + settings) is read from the StartupSnapshot
-# state that only tauri-plugin-settings::init() manages, and the local-stt
+# state that only tauri-plugin-settings::init() manages, and the `tstt`
 # models dir resolves through the same plugin.
 [dependencies.tauri-plugin-settings]
 git = "https://github.com/fastrepl/anarlog"
@@ -171,10 +171,17 @@ windows-core = "0.61"
 # with the plugin's own `WindowsPluginExt::windows()` (E0034 on macOS); the
 # vendored copy calls the plugin trait explicitly. See
 # vendor/anarlog-tauri-plugin-windows/PROVENANCE.md.
+# `tauri-plugin-local-stt` is replaced by a minimal zero-dependency stub crate
+# exporting only an uninhabited `Error` type: upstream `tauri-plugin-transcription`
+# references only `tauri_plugin_local_stt::Error` in its `Error` enum and never
+# initializes or runs the plugin, so stubbing it removes the retired axum server,
+# whisper.cpp, and downloader dependency graph from `Cargo.lock` and the binary.
+# See vendor/anarlog-tauri-plugin-local-stt-stub/PROVENANCE.md.
 [patch."https://github.com/fastrepl/anarlog"]
 storage = { path = "../vendor/anarlog-storage" }
 audio-chunking = { path = "../vendor/anarlog-audio-chunking" }
 listener-core = { path = "../vendor/anarlog-listener-core" }
+tauri-plugin-local-stt = { path = "../vendor/anarlog-tauri-plugin-local-stt-stub" }
 tauri-plugin-windows = { path = "../vendor/anarlog-tauri-plugin-windows" }
 
 # The yujonglee swift-rs fork runs `swift build` with SwiftPM's default build

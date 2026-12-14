@@ -362,6 +362,12 @@ async fn apple_speech_row(app: &tauri::AppHandle) -> Option<ModelRow> {
     })
 }
 
+/// Returns `Some(true)` if Apple Speech is supported and downloaded, `Some(false)` if supported
+/// on this Mac but not yet downloaded, or `None` if unsupported on this host.
+pub(crate) async fn apple_speech_status(app: &tauri::AppHandle) -> Option<bool> {
+    apple_speech_row(app).await.map(|row| row.downloaded)
+}
+
 fn build_tstt_row(
     spec: &'static crate::tstt_models::ModelSpec,
     downloads: &Mutex<HashSet<String>>,
@@ -719,7 +725,14 @@ async fn download_tstt_until_done(
         .lock()
         .unwrap()
         .remove(spec.id);
-    if tstt_downloaded(&app, spec) {
+    let root = crate::local::tstt_models_root(&app)?;
+    let dir = crate::tstt_models::model_dir(&root, spec);
+    let verified = tokio::task::spawn_blocking(move || {
+        crate::tstt_models::is_present_and_verified(&dir, spec)
+    })
+    .await
+    .unwrap_or(false);
+    if verified {
         finish_tstt_download(
             guard,
             || notify_selection_if_effective(&app, spec.id),
@@ -738,7 +751,6 @@ async fn download_tstt_until_done(
         .await;
         return Ok(());
     }
-    let root = crate::local::tstt_models_root(&app)?;
     let reporter = app.clone();
     let last = Mutex::new(-1.0f32);
     let result = crate::tstt_models::download(spec, &root, move |fraction| {
