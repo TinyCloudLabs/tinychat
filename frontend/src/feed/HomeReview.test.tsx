@@ -214,14 +214,11 @@ for (const engagement of ["empty field focus", "consent link activation"] as con
     const transport = owner.fresh(); const view = await mount(transport);
     let input: HTMLInputElement | undefined;
     if (engagement === "empty field focus") {
-      await click(transport, button(foldedStep(view.host, ask.title), "Got a code? Paste it"));
       input = codeInput(foldedStep(view.host, ask.title));
       expect(input.value).toBe("");
       await act(async () => input?.focus());
       expect(document.activeElement === input).toBe(true);
     } else {
-      // The code box stays closed: only the consent link is activated.
-      expect(foldedStep(view.host, ask.title).querySelector('[aria-label="Approval code"]')).toBeNull();
       const link = foldedStep(view.host, ask.title).querySelector<HTMLAnchorElement>('a[href="https://openkey.so/delegate?fixture=engagement-original"]');
       if (!link) throw new Error("Original approval consent link is missing");
       // Cancel navigation at document bubble phase, after React handles the
@@ -232,36 +229,32 @@ for (const engagement of ["empty field focus", "consent link activation"] as con
     }
     const replacement: FeedCard = { ...original, revision: 2, issuanceId: "replacement-consent-issuance", payload: { sitrep: { version: 1, record: { ...grant, issuedAt: SITREP_NOW, url: "https://openkey.so/delegate?fixture=engagement-replacement" } } } };
     value(await publishFeedCard(agent.output, replacement)); await transport.notify();
-    // A real user can only reveal/enter/click what is enabled. Before the fix
+    // A real user can only enter/click what is enabled. Before the fix
     // that incorrectly posts an old-consent code to the replacement issuance.
-    const reveal = [...foldedStep(view.host, ask.title).querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent?.trim() === "Got a code? Paste it");
-    if (reveal && !reveal.disabled) await click(transport, reveal);
     const afterReissue = foldedStep(view.host, ask.title).querySelector<HTMLInputElement>('[aria-label="Approval code"]');
     if (afterReissue && !afterReissue.disabled) {
       await enterCode(afterReissue, "CODE-FROM-ORIGINAL-CONSENT");
-      await click(transport, button(foldedStep(view.host, ask.title), "Save code"));
+      await click(transport, button(foldedStep(view.host, ask.title), "Send code"));
     }
     expect(value(await listFeedResponses(agent.responses))).toEqual([]);
     if (input) {
       expect(afterReissue === input).toBe(true);
       expect(input.disabled).toBe(true);
     } else expect(afterReissue === null || afterReissue.disabled).toBe(true);
-    // The engaged step stays on the original consent; the new UI prints no raw identity.
-    expect(foldedStep(view.host, ask.title).querySelector('a[href="https://openkey.so/delegate?fixture=engagement-original"]') !== null).toBe(true);
-    expect(foldedStep(view.host, ask.title).querySelector('a[href="https://openkey.so/delegate?fixture=engagement-replacement"]')).toBeNull();
+    // Once superseded, the OpenKey link is hidden so the owner never follows a replaced link.
+    expect(foldedStep(view.host, ask.title).querySelector('a[href*="openkey.so"]')).toBeNull();
     expect(value(await getFeedCardState(agent.output, agent.responses, identity(original))).response).toBeNull();
     await click(transport, button(foldedStep(view.host, ask.title), "Open the new request"));
     const askCard = cardArticle(view.host, ask.title);
     const current = cardArticle(view.host, original.title, askCard);
     expect(current.querySelector('a[href="https://openkey.so/delegate?fixture=engagement-replacement"]') !== null).toBe(true);
-    await click(transport, button(current, "Got a code? Paste it"));
     const currentInput = codeInput(current);
     expect(currentInput === input).toBe(false);
     expect(currentInput.value).toBe("");
     await enterCode(currentInput, "FRESH-CODE-FROM-EXPLICIT-REPLACEMENT-CONSENT");
     // The code waits out the undo window, then is written once.
     clock = installFakeClock();
-    await click(transport, button(current, "Save code"));
+    await click(transport, button(current, "Send code"));
     expect(value(await listFeedResponses(agent.responses))).toEqual([]);
     await clock.advance(5000); await transport.settle();
     const headers = value(await listFeedResponses(agent.responses));

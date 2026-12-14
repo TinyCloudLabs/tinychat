@@ -11,7 +11,7 @@ import { readLocalSeedFile } from "./adaptive/FeedWelcomeStory";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView, type CardSurface } from "./FeedView";
-import { CARD_TYPES, courierMessage, parseCardType, safeUrl, type FeedCard } from "./feedData";
+import { CARD_TYPES, courierMessage, isCourierPublisher, parseCardType, safeUrl, type FeedCard } from "./feedData";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 import type { FeedCardLink } from "./feedCardLink";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
@@ -122,7 +122,7 @@ function SeenAfterUndo({ onSeen, children }: { onSeen: () => void; children: Rea
 export { newestByLineage };
 /** A typed card's revision whose board record is closed: the record's last word. */
 function closesRecord(entry: HomeFeedEntry): boolean {
-  const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record;
+  const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record;
   return !!record && record.kind === entry.state.card.kind && isClosed(record);
 }
 function snoozedNow(entry: HomeFeedEntry, now: number): boolean {
@@ -175,9 +175,14 @@ function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadlin
   // A typed ask or task expires when its projection says (explicit expiresAt, else its urgency default, pushed back by
   // a deadline, decideBy or snooze); none when it never expires ("never", every step ticked), whatever the payload says.
   const projected = context?.projection.expiryAt;
+  const recordExpiresAt = isoField(record?.expiresAt);
+  const payloadExpiresAt = isoField(payload.expiresAt);
+  const clampedApprovalExpiry = recordExpiresAt && payloadExpiresAt
+    ? (Date.parse(recordExpiresAt) <= Date.parse(payloadExpiresAt) ? recordExpiresAt : payloadExpiresAt)
+    : recordExpiresAt ?? payloadExpiresAt;
   const expiresAt = context && (context.record.kind === "ask" || context.record.kind === "task")
     ? projected != null && Number.isFinite(projected) ? new Date(projected).toISOString() : undefined
-    : context ? isoField(record?.expiresAt) ?? isoField(payload.expiresAt) : isoField(payload.expiresAt);
+    : context ? (context.record.kind === "approval" ? clampedApprovalExpiry : recordExpiresAt ?? payloadExpiresAt) : payloadExpiresAt;
   return { ...(deadline ? { deadline } : {}), ...(expiresAt ? { expiresAt } : {}), ...(priority !== undefined ? { priority } : {}) };
 }
 /** An agent's link, as it was posted: one that looks like a secret or an approval link (an OpenKey one-tap link, a code in its query) is not shown, as the board would not have written it. */
@@ -1064,10 +1069,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
    * ask is dropped by its answer: "Drop this card" sends the agent a drop, and the card leaves with it.
    */
   const closureOf = useMemo(() => {
-    const closures = new WeakMap<HomeFeedEntry, ReturnType<typeof ownerClosure>>();
+    const closures = new WeakMap<HomeFeedEntry, ReturnType<typeof ownerClosure> | "Declined">();
     return (entry: HomeFeedEntry) => {
+      const action = contextFor(entry)?.projection.answer?.action;
       if (!closures.has(entry)) closures.set(entry, ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
-        ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" : undefined));
+        ?? (action === "drop" ? "Dropped" : action === "decline" ? "Declined" : undefined));
       return closures.get(entry);
     };
   }, [contextFor, replyChain]);
@@ -1931,7 +1937,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }
   /** The card's post: its record's, else the summary a plain card carries. Absent when the agent wrote none. It stands in for the title, so it is shown as one (shownTitle). */
   function postOf(entry: HomeFeedEntry): string | undefined {
-    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record;
+    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record;
     const summary = entry.state.card.payload?.summary;
     const post = record?.post?.trim() || (typeof summary === "string" && summary.trim() ? summary : undefined);
     return post ? shownTitle(post) : undefined;
@@ -1948,7 +1954,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     }
     const post = postOf(entry);
     if (post) return post;
-    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record;
+    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record;
     const lead = record && cardLead(record);
     return lead ? shownTitle(lead) : entry.state.card.title;
   }

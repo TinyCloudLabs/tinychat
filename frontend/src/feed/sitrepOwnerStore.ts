@@ -1,6 +1,7 @@
 import type { FeedDatabase, FeedResponse, FeedResponsePayload } from "@tinycloud/sdk-services/feed";
 import { cardGroup, emptySitrepOwnerData, mergeSitrepStates, ownerThreadResponseKey, parseSitrepCardPayload, validateAnswer, validateClaimDecision, validateGroupPriority, validateSitrepAction, validateState, decodeOwnerThreadMessage, type GroupPriority, type SamState, type SitrepOwnerData, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
 import type { HomeFeedEntry, HomeFeedOwnerEvent } from "./feedStoreTypes";
+import { isCourierPublisher } from "./feedData";
 import { homeGroupScope, ownerCardKey } from "./feedIdentity";
 import { privateFeedDatabase, parseOwnerJSON } from "./privateFeedDatabase";
 
@@ -31,7 +32,7 @@ async function appendPrivateEvent(database: FeedDatabase, entry: HomeFeedEntry, 
 
 export async function savePrivateOwnerState(database: FeedDatabase, entry: HomeFeedEntry, event: HomeFeedOwnerEvent): Promise<void> {
   database = privateFeedDatabase(database);
-  const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+  const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
   if (!event.eventId || !payload) throw new Error("Private owner state does not identify this typed card");
   const action = validateSitrepAction(payload.record, "sitrep.state", event.state, new Date().toISOString());
   if (action.type !== "sitrep.state") throw new Error("Invalid private owner state");
@@ -57,7 +58,7 @@ export async function savePrivateOwnerState(database: FeedDatabase, entry: HomeF
 }
 
 export async function savePrivateHeldNote(database: FeedDatabase, entry: HomeFeedEntry, note: SitrepHeldNote): Promise<void> {
-  const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+  const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
   if (!payload || !note.intendedRecipient || note.intendedRecipient.length > 120) throw new Error("Held note has no typed card or logical recipient");
   const checked = validateState({ kind: payload.record.kind, id: payload.record.id, notes: [{ at: note.at, text: note.text }], updatedAt: note.at });
   if (!checked.ok) throw new Error("Held note is invalid");
@@ -67,7 +68,7 @@ export async function savePrivateHeldNote(database: FeedDatabase, entry: HomeFee
 }
 
 export async function savePrivateGroupPriority(database: FeedDatabase, entry: HomeFeedEntry, group: string, on: boolean): Promise<void> {
-  const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+  const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
   if (!payload || cardGroup(payload.record) !== group) throw new Error("Private group decision does not identify this card's group");
   const at = new Date().toISOString();
   const parsed = validateGroupPriority({ groups: { [group]: { on, at } }, updatedAt: at });
@@ -112,7 +113,7 @@ export function privateOwnerStateFromRows(rows: readonly unknown[][], archiveSco
 
 /** Only explicit payload reads reach this owner-only projection. */
 export function addCanonicalOwnerEvent(owner: SitrepOwnerData, entry: HomeFeedEntry, response: FeedResponse, payload: FeedResponsePayload): ReturnType<typeof decodeOwnerThreadMessage> | undefined {
-  const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+  const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
   if (!typed || payload.version !== 1) throw new Error("Unsupported typed response payload version");
   const record = typed.record;
   const sourceKey = owner.responseOrigins?.[response.responseId]?.sourceKey ?? `response/${entry.source.sourceId}/${response.responseId}`;
