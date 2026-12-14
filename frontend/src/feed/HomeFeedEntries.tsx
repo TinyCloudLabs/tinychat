@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import { BotWorkingStatus } from "@/bots/BotWorking";
@@ -78,6 +78,7 @@ import { sameData, shareSnapshot } from "./snapshotSharing";
 import { updatesToday } from "./updatesToday";
 import { lastInteractionOf } from "./pendingItems";
 import { HISTORY_PAGE_SIZE, historyWindow } from "./historyWindow";
+import { CardSeenIndicator, createVisitReads, useHistoryEntry, VisitReads, withVisitRead } from "./visitReads";
 import { entryKey as keyOf, isTypedPayload, lineageIndex, newestByLineage } from "./feedLineage";
 
 /** How long "Sent to <agent>" stays once an answer's held write has landed. */
@@ -255,6 +256,7 @@ function hasBlockingOverlay(): boolean {
 
 /** The card's facts and history, in Details. */
 function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string }) {
+  const historyEntry = useHistoryEntry(entry);
   const agent = entry.state.card.payload?.agent;
   const job = agent && typeof agent === "object" && typeof (agent as Record<string, unknown>).job === "string" ? (agent as Record<string, string>).job : undefined;
   const rows: [string, ReactNode][] = [
@@ -271,7 +273,7 @@ function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: 
   ];
   return <>
     <dl>{rows.map(([term, value]) => <div key={term} className="flex items-baseline justify-between gap-4 border-t border-border py-2 first:border-t-0 first:pt-0"><dt className="shrink-0 text-muted-foreground">{term}</dt><dd className="min-w-0 text-right">{value}</dd></div>)}</dl>
-    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry({ ...entry, responses: (entry.responses ?? []).filter((response) => !isOwnerAction(response)) })} /></section>
+    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry({ ...historyEntry, responses: (entry.responses ?? []).filter((response) => !isOwnerAction(response)) })} /></section>
   </>;
 }
 
@@ -637,8 +639,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [revealedLater, setRevealedLater] = useState<ReadonlySet<string>>(() => new Set());
   const [unmarkedSeen, setUnmarkedSeen] = useState<ReadonlySet<string>>(() => (adaptiveOn ? readUnmarkedSeen() : new Set()));
   const [manualSeen, setManualSeen] = useState<ReadonlySet<string>>(() => new Set());
-  const [seenThisSession, setSeenThisSession] = useState<ReadonlySet<string>>(() => new Set());
-  const [justSeen, setJustSeen] = useState<ReadonlySet<string>>(() => new Set());
+  const reads = useMemo(() => createVisitReads(source), [source]);
   const [sortBy, setSortByState] = useState<FeedSortBy>(() => adaptive?.defaultSort ?? readFeedSort());
   const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
   // When a saved feed_policy loads and the owner has never picked a different sort, default to "For you" (adaptive).
@@ -1246,8 +1247,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     clock, contextFor, timingOf, expired, lapsed, closureOf, answeredIn, sortBy, snoozedOnly, expiredOnly, sticky, heldOutcomes]);
   const isCardSeen = useCallback((entry: HomeFeedEntry) => {
     const k = keyOf(entry);
-    return (Boolean(entry.view.seenAt) || manualSeen.has(k)) && !unmarkedSeen.has(k);
-  }, [manualSeen, unmarkedSeen]);
+    return (Boolean(entry.view.seenAt ?? reads.at(k)) || manualSeen.has(k)) && !unmarkedSeen.has(k);
+  }, [manualSeen, unmarkedSeen, reads]);
+  const seenThisSession = useCallback((key: string) => reads.has(key) || manualSeen.has(key), [reads, manualSeen]);
   const effectiveAdaptivePolicy = feedPreview?.policy ?? activePolicy;
   const effectiveWindowOverride = feedPreview?.windowId ?? null;
   const adaptiveEvaluation = useMemo(() => {
@@ -1266,7 +1268,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         ...(record?.severity ? { severity: record.severity } : {}),
         needsResponse: attention(entry),
         seen: isCardSeen(entry),
-        seenThisSession: seenThisSession.has(k),
+        seenThisSession: seenThisSession(k),
         display: parseCardDisplay(entry.state.card.payload),
         item: entry,
       };
@@ -1529,7 +1531,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   // In Expanded every card is open, so opening cannot mark it seen: a card counts as seen once enough of it has stayed
   // on screen for a moment (expandedSeen.ts), not because it is somewhere down the list or was scrolled past. A post
   // keeps its row and its own rule.
-  const [inView, setInView] = useState<ReadonlySet<string>>(() => new Set());
+  const onDwell = useEffectEvent((key: string) => {
+    if (viewMode !== "expanded" || unmarkedSeen.has(key) || reads.has(key)) return;
+    const entry = shown.find((candidate) => keyOf(candidate) === key);
+    if (entry && !labPageOf(entry)) void reads.mark(entry);
+  });
   const expandedKeys = viewMode === "expanded" ? shown.filter((entry) => !labPageOf(entry)).map(keyOf).join("|") : "";
   useEffect(() => {
     const root = mainRef.current;
@@ -1550,7 +1556,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         } else if (!dwelling.has(key)) {
           dwelling.set(key, setTimeout(() => {
             dwelling.delete(key);
-            setInView((current) => current.has(key) ? current : new Set(current).add(key));
+            onDwell(key);
           }, SEEN_DWELL_MS));
         }
       }
@@ -1558,28 +1564,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const keys = new Set(expandedKeys.split("|"));
     for (const node of root.querySelectorAll<HTMLElement>("li[data-card-key]")) if (keys.has(node.dataset.cardKey ?? "")) observer.observe(node);
     return () => { observer.disconnect(); for (const timer of dwelling.values()) clearTimeout(timer); };
-  }, [expandedKeys]);
-  // A card counts as seen once it shows open (or, in Expanded, once enough of it has stayed on screen for a moment).
-  const seenAsked = useRef(new Set<string>());
-  const seenNow = shown.filter((entry) => {
-    const k = keyOf(entry);
-    if (unmarkedSeen.has(k)) return false;
-    return (isOpen(entry) || lineageKey(entry) === pageKey || (viewMode === "expanded" && !labPageOf(entry) && inView.has(k))) && !entry.view.seenAt && !seenAsked.current.has(k);
-  });
+  }, [expandedKeys, source]);
+  // Explicit opens also refresh the Pending stamp and the folded row's unread count.
+  const markOpened = useCallback((entry: HomeFeedEntry) => {
+    void reads.mark(entry).then((seenAt) => {
+      if (!seenAt || source !== currentSource.current) return;
+      setSnapshot((current) => updateSnapshotEntry(current, keyOf(entry), (candidate) => ({ ...candidate, view: { ...candidate.view, seenAt } })));
+    });
+  }, [reads, source]);
+  const seenNow = shown.filter((entry) => (isOpen(entry) || lineageKey(entry) === pageKey)
+    && !entry.view.seenAt && !unmarkedSeen.has(keyOf(entry)) && !reads.has(keyOf(entry)));
   useEffect(() => {
-    for (const entry of seenNow) {
-      const key = keyOf(entry);
-      seenAsked.current.add(key);
-      if (adaptiveOn) {
-        setSeenThisSession((current) => current.has(key) ? current : new Set(current).add(key));
-        setJustSeen((current) => current.has(key) ? current : new Set(current).add(key));
-      }
-      void source.markSeen(entry).then(() => {
-        const seenAt = new Date().toISOString();
-        setSnapshot((current) => updateSnapshotEntry(current, key, (candidate) => ({ ...candidate, view: { ...candidate.view, seenAt } })));
-      }).catch(() => { seenAsked.current.delete(key); });
-    }
-  }, [source, adaptiveOn, seenNow.map(keyOf).join("|")]);
+    for (const entry of seenNow) markOpened(entry);
+  }, [markOpened, seenNow.map(keyOf).join("|")]);
   const toggleSeen = useCallback((entry: HomeFeedEntry) => {
     const key = keyOf(entry);
     const currentlySeen = isCardSeen(entry);
@@ -1590,8 +1587,6 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         return next;
       });
       setManualSeen((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
-      setSeenThisSession((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
-      setJustSeen((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
     } else {
       setUnmarkedSeen((current) => {
         if (!current.has(key)) return current;
@@ -1601,17 +1596,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         return next;
       });
       setManualSeen((current) => current.has(key) ? current : new Set(current).add(key));
-      setSeenThisSession((current) => current.has(key) ? current : new Set(current).add(key));
-      setJustSeen((current) => current.has(key) ? current : new Set(current).add(key));
-      if (!entry.view.seenAt && !seenAsked.current.has(key)) {
-        seenAsked.current.add(key);
-        void source.markSeen(entry).then(() => {
-          const seenAt = new Date().toISOString();
-          setSnapshot((current) => updateSnapshotEntry(current, key, (candidate) => ({ ...candidate, view: { ...candidate.view, seenAt } })));
-        }).catch(() => { seenAsked.current.delete(key); });
-      }
+      markOpened(entry);
     }
-  }, [isCardSeen, source]);
+  }, [isCardSeen, markOpened]);
   // Only the feed scrolls, never the page around it. An opened card comes to just under the sticky heading (on a phone,
   // always; elsewhere only when its top is out of view); a card folded from its foot comes back into view if its row is not.
   useEffect(() => {
@@ -1864,7 +1851,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (context) return undefined;
     const theirs = plainConversation(entry, revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))).filter((line) => !line.mine);
     if (!theirs.length) return undefined;
-    const seenAt = entry.view.seenAt;
+    const seenAt = entry.view.seenAt ?? reads.at(keyOf(entry));
     return { count: theirs.length, unread: theirs.filter((line) => !seenAt || line.at > seenAt).length, from: entry.source.label };
   }
   /** How many options a folded card that still needs an answer offers: its record's, else its plain choices. 0: none to show. */
@@ -2032,9 +2019,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const displayCard = hasSelfTitledBlock ? { ...shownCard, title: undefined } : shownCard;
     const entryKey = keyOf(entry);
     const seenControl = adaptiveOn ? (
-      <SeenIndicator
+      <CardSeenIndicator cardKey={entryKey} unmarked={unmarkedSeen.has(entryKey)}
         seen={isCardSeen(entry)}
-        justSeen={justSeen.has(entryKey)}
+        justSeen={manualSeen.has(entryKey)}
         keptByAlgo={adaptiveRankByKey.get(entryKey)?.keptByAlgo ?? false}
         onToggle={() => toggleSeen(entry)}
       />
@@ -2542,6 +2529,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
     <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[760px] lg:px-8 lg:pt-10">
     <MorphConfig>
+    <VisitReads.Provider value={reads}>
       {/* One header for every state, phone and desktop (briefs/feed-lab/design/toprow). "Feed" with the Agents pill on
           its line, the summary, then one row: the island (Needs you · Updates · History, the stream's map), Sort, and
           Filter. Scrolled, the row stays at the top over the cards; the title comes back on scroll up. */}
@@ -3266,7 +3254,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           anyOpen: !lift && pendingEntries.some((entry) => opened.has(lineageKey(entry))),
           build: () => pendingEntries.map((entry): PendingItem => {
             const record = contextFor(entry)?.record;
-            const lastInteraction = lastInteractionOf(entry, answeredIn(entry));
+            const lastInteraction = lastInteractionOf(withVisitRead(entry, reads.at(keyOf(entry))), answeredIn(entry));
             const post = postOf(entry);
             return { key: keyOf(entry), agentKey: agentKey(entry, record), author: cardAuthor(entry, record).name, title: entry.state.card.title, status: pendingStatus(entry)!, detail: describe(entry), at: lastInteraction.at, lastInteraction,
               ...(post ? { post } : {}), ...(waits.has(lineageKey(entry)) ? { waiting: true } : {}),
@@ -3296,6 +3284,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           return <DesktopCard key={lineageKey(entry)} id={openCardId(lineageKey(entry))} rowKey={keyOf(entry)} label={entry.state.card.title} open={entry === liftedShown} onClose={() => closeLifted(entry)} footer={footer}>{fullCard(entry, false, true)}</DesktopCard>;
         })}
       </AnimatePresence>
+    </VisitReads.Provider>
     </MorphConfig>
     </div>
     {pageEntry && pageOpen && (() => {

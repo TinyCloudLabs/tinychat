@@ -33,7 +33,9 @@ function unwrap<T>(result: { ok: boolean; data?: T; error?: { message?: string }
 }
 
 /** `count:highest rowid`. Every feed table only appends, so any write changes it. */
-const tally = (table: string) => `(SELECT count(*) || ':' || ifnull(max(rowid), 0) FROM ${table})`;
+// Separate scalar subqueries let SQLite use its count and last-row shortcuts.
+// Both values still come from the same statement and snapshot, including after a restore.
+const tally = (table: string) => `(SELECT count(*) FROM ${table}) || ':' || ifnull((SELECT max(rowid) FROM ${table}), 0)`;
 const AGENTS = "(SELECT group_concat(quote(agent_id) || quote(agent_did) || quote(label) || quote(output_resource) || quote(response_resource) || quote(authorization_json), ',') FROM (SELECT * FROM feed_agents ORDER BY agent_id))";
 
 /** The freshness tally of each database the Feed reads. The agent registry is compared by value. */
