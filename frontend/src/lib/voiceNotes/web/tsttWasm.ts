@@ -48,6 +48,16 @@ export async function createTsttWasmInstance(wasmBytes: ArrayBuffer | Uint8Array
   let lastErrorLine = "";
 
   const wasiImports = {
+    clock_time_get(clockId: number, _precision: bigint, outPtr: number): number {
+      if (!memory) return EBADF;
+      const view = new DataView(memory.buffer);
+      const ns =
+        clockId === 0
+          ? BigInt(Date.now()) * 1_000_000n
+          : BigInt(Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) * 1e6));
+      view.setBigUint64(outPtr >>> 0, ns, true);
+      return 0;
+    },
     fd_write(fd: number, iovsPtr: number, iovsLen: number, nwrittenPtr: number): number {
       if (!memory) return EBADF;
       const view = new DataView(memory.buffer);

@@ -9,6 +9,9 @@
   - `src/{tstt.h,internal.h,simd.h,cohere.inc,frontend.c,model.c,wav.c,dispatch.c,threads.c,kernels.c,kernels_arm64_sdot.c,kernels_arm64_fp16.c,kernels_x86_vnni.c}`
   - `cli/{segmenter.h,segmenter.c}`
   - `wasm/build.sh`
+- **Prebuilt WebAssembly binaries (copied byte-for-byte from upstream tag `v0.3.0`, commit `0a789ffee9aad317c8d79699dfbfb73da0957d4d`, mode `0644`):**
+  - `frontend/public/wasm/tstt-lib-cohere-simd128.wasm` ← `https://github.com/spelabs-ai/tstt/blob/0a789ffee9aad317c8d79699dfbfb73da0957d4d/web/wasm/tstt-lib-cohere-simd128.wasm` (`193,121` bytes, SHA-256 `110466e4a4a48a40f12d68f28ff26c2cf1752157c294657db14e02da84ba1d9c`)
+  - `frontend/public/wasm/tstt-lib-cohere-relaxed.wasm` ← `https://github.com/spelabs-ai/tstt/blob/0a789ffee9aad317c8d79699dfbfb73da0957d4d/web/wasm/tstt-lib-cohere-relaxed.wasm` (`193,372` bytes, SHA-256 `d088fda9f805ba0b0585d7a77408f2af75859199c22b56b22ee78cecc25f3dc7`)
 
 ### Local modifications
 

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { TSTT_SAMPLE_RATE, rmsDbfs, splitSpeechWindows } from "./segmenter";
 import { createTsttWasmInstance } from "./tsttWasm";
 import { WEB_COHERE_PARTS } from "./webTsttModel";
+import { wasmSimdVariant } from "./webTsttSupport";
 
 function fillTone(out: Float32Array, start: number, count: number, amplitude: number, freqHz = 220): void {
   for (let i = 0; i < count; i += 1) {
@@ -79,12 +80,29 @@ describe("segmenter", () => {
 });
 
 const WASM_PATH = resolve(import.meta.dir, "../../../../public/wasm/tstt-lib-cohere-simd128.wasm");
+const RELAXED_WASM_PATH = resolve(import.meta.dir, "../../../../public/wasm/tstt-lib-cohere-relaxed.wasm");
 // Local fixtures for the end-to-end run: TSTT_TEST_MODEL (a Cohere Nano q4 .tstt file) and TSTT_TEST_WAV (16 kHz mono PCM).
 const TEST_Q4_MODEL = process.env.TSTT_TEST_MODEL ?? "";
 const TEST_WAV = process.env.TSTT_TEST_WAV ?? "";
 const hasWasmFixtures = TEST_Q4_MODEL !== "" && TEST_WAV !== "" && existsSync(WASM_PATH) && existsSync(TEST_Q4_MODEL) && existsSync(TEST_WAV);
 
 describe("tsttWasm integration", () => {
+  test("instantiates upstream v0.3.0 wasm binaries with the minimal WASI shim", async () => {
+    const paths = wasmSimdVariant() === "relaxed" ? [WASM_PATH, RELAXED_WASM_PATH] : [WASM_PATH];
+    for (const wasmPath of paths) {
+      const wasmBytes = readFileSync(wasmPath);
+      const instance = await createTsttWasmInstance(wasmBytes);
+      try {
+        expect(instance.isModelLoaded).toBe(false);
+        const bad = new Uint8Array(64);
+        await expect(instance.loadModelFromParts(bad.byteLength, 1, async () => bad)).rejects.toThrow();
+        expect(instance.isModelLoaded).toBe(false);
+      } finally {
+        instance.dispose();
+      }
+    }
+  });
+
   test.if(hasWasmFixtures)("transcribes en_test.wav end-to-end with chunked Cohere Nano q4 model", async () => {
     const wasmBytes = readFileSync(WASM_PATH);
     const modelBytes = readFileSync(TEST_Q4_MODEL);
