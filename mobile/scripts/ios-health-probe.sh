@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Health spike (TC-525): does HealthKit authorize in the iOS Simulator without an Apple team or profile?
+# HealthKit v1 probe: verify read-only HealthKit authorization and read in the iOS Simulator.
 #
 # Installs an AD-HOC SIGNED Debug simulator build of Exo (CODE_SIGN_IDENTITY=-, "Sign to Run Locally": the HealthKit
 # entitlements in App/App.entitlements are embedded the way any local simulator build has them), launches it with
 # EXO_HEALTH_PROBE=1 and records what ExoBridgeViewController's HealthKit probe logs, one `EXO_HEALTH_PROBE {json}`
-# line per step: availability, authorization status, the authorization request, sample data, a 7-day read,
-# background delivery and the status afterwards. When AXe (https://github.com/cameroncooke/AXe) is installed it answers
-# each Health sheet ("Turn On All", then "Allow", tapped by position); without it the first request stays open and the
-# later steps never run.
+# line per step: availability, authorization status, read-only authorization request, 7-day read, and status.
+# When AXe (https://github.com/cameroncooke/AXe) is installed it answers the Health sheet ("Turn On All", then "Allow",
+# tapped by position); without it the first request stays open and the later steps never run.
 #
 # Informational only (CI runs it with continue-on-error). Exits 0 when the 7-day read succeeded. Writes
 # entitlements.txt, console.log, probe.jsonl, sheet-*.png, after.png, axe.log and summary.md to <out-dir>.
@@ -141,7 +140,7 @@ answer_sheet() { # answer_sheet <name>: the probe's requesting-<name> stage, ans
   fi
 }
 
-answer_sheet authorized-read && answer_sheet authorized-write
+answer_sheet authorized-read
 wait_for_stage done 90 || log "the probe did not finish"
 log "sheets: ${sheets[*]}"
 
@@ -169,7 +168,7 @@ stage() { jq -c --arg s "$1" 'select(.stage == $s) | .response' "$out/probe.json
   echo
   echo "| Step | Response |"
   echo "|---|---|"
-  for s in availability status authorized-read authorized-write inserted read background status-after read-steps-only; do
+  for s in availability status authorized-read read status-after read-steps-only; do
     r=$(stage "$s" | cut -c1-600)
     echo "| $s | \`${r:-(not reached)}\` |"
   done

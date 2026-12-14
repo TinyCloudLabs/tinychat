@@ -2,14 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Debug entitlements, wired to the App target's DEBUG configuration only (CODE_SIGN_ENTITLEMENTS). Release builds use
-  App.Release.entitlements. The HealthKit keys are the Health spike (TC-525), compiled with the EXO_HEALTH Swift
-  condition (HealthPlugin.swift): the App ID xyz.tinycloud.home would need the HealthKit capability first, and App
-  Review then expects the HealthKit integration to be visible in the app and its description
-  (mobile/docs/health-spike.md).
+  App.Release.entitlements. Debug and Release carry identical read-only foreground HealthKit entitlements.
 
-  - healthkit: read (and, for the spike's sample data, write) HealthKit.
+  - healthkit: read-only foreground HealthKit access for Apple Health v1 (background delivery deferred to Phase 2).
   - healthkit.access: empty = no clinical health records (Health Records / FHIR).
-  - healthkit.background-delivery: HKObserverQuery wakes via enableBackgroundDelivery (iOS 15+ requires it).
   - associated-domains: webcredentials:openkey.so, as in App.Release.entitlements (TC-520). openkey.so's
     apple-app-site-association lists only R4QVKA785H.xyz.tinycloud.home, so other bundle IDs get no association.
 -->
@@ -19,8 +15,6 @@
 	<true/>
 	<key>com.apple.developer.healthkit.access</key>
 	<array/>
-	<key>com.apple.developer.healthkit.background-delivery</key>
-	<true/>
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>webcredentials:openkey.so</string>

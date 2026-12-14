@@ -1,28 +1,20 @@
-#if EXO_HEALTH
 import Capacitor
 import Foundation
 import HealthKit
 import UIKit
 
-/// Health spike (TC-525): read health data from HealthKit. Compiled only with the `EXO_HEALTH` Swift condition,
-/// which only the Debug configuration sets (with the HealthKit entitlements, App/App.entitlements), so a Release
-/// build has no HealthKit code, entitlement or plugin. Same JS contract as the Android plugin
-/// (frontend/src/lib/health/nativeHealth.ts):
+/// Apple Health (HealthKit) v1 plugin: read-only foreground access to daily summaries. Compiled into both Debug and
+/// Release iOS builds. Same JS contract as `frontend/src/lib/health/nativeHealth.ts`:
 ///
-///   availability()                        → { platform, status, reason, permissionsDeclared, backgroundRead,
-///                                             historyRead }
-///   authorizationStatus({ types? })       → { readStateKnowable: false, types: { steps: ... }, background,
-///                                             sampleWrite }
-///   requestAuthorization({ types?, sampleWrite? }) → the same, after the Health sheet is answered
+///   availability()                  → { platform, status, reason, permissionsDeclared, backgroundRead, historyRead }
+///   authorizationStatus({ types? }) → { readStateKnowable: false, types: { steps: ... }, background }
+///   requestAuthorization({ types? }) → the same, after the Health sheet is answered (read-only)
 ///   readDailySummaries({ days?, types? }) → { platform, source, timeZone, readAt, notGranted, days: [...] }
-///   insertSampleData()                    → { inserted } (development: sample steps, sleep, heart rate)
-///   openSettings()                        → {} (opens the Health app; iOS has no deep link to an app's access)
-///   enableBackgroundDelivery({ types? })  → { enabled, errors, frequency }; then "healthDataChanged" events
+///   openSettings()                  → {} (opens the Health app; iOS has no deep link to an app's access)
 ///
 /// HealthKit never tells an app whether it may READ a type: a denied read looks exactly like no data. What the app
 /// can learn is whether it has already asked (getRequestStatusForAuthorization: shouldRequest vs unnecessary),
-/// so a read type's state is "not_determined" (never asked) or "unknown" (asked; the answer is private). Write
-/// (share) authorization is visible, which is what `sampleWrite` reports.
+/// so a read type's state is "not_determined" (never asked) or "unknown" (asked; the answer is private).
 @objc(HealthPlugin)
 public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "HealthPlugin"
@@ -32,27 +24,25 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "authorizationStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "requestAuthorization", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "readDailySummaries", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "insertSampleData", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "enableBackgroundDelivery", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "openSettings", returnType: CAPPluginReturnPromise)
     ]
 
-    static let allTypes = ["steps", "sleep", "heartRate"]
-    static let supportedTypes = ["steps", "sleep", "heartRate", "hrv", "restingHeartRate"]
+    static let allTypes = ["steps", "sleep", "heartRate", "restingHeartRate", "hrv"]
+    static let supportedTypes = ["steps", "sleep", "heartRate", "restingHeartRate", "hrv"]
     private static let maxDays = 30
-    /// HKCategoryValueSleepAnalysis raw values that mean asleep: asleepUnspecified (iOS 15's `asleep`), asleepCore,
+    /// HKCategoryValueSleepAnalysis raw values that mean asleep: asleepUnspecified (iOS 15's `asleep`), asleepCore (3),
     /// asleepDeep (4), asleepREM (5). inBed (0) and awake (2) are not sleep.
     private static let asleepValues: Set<Int> = [1, 3, 4, 5]
+    private static let coreSleepValue = 3
     private static let deepSleepValue = 4
     private static let remSleepValue = 5
     /// A sleep interval counts for day D when it ends between 18:00 on D-1 and 18:00 on D (the night of the 3rd to
-    /// the 4th is the 4th; an afternoon nap is its own day). Android uses the same rule.
+    /// the 4th is the 4th; an afternoon nap is its own day).
     private static let sleepDayStartHour = 18
     private static let bpm = HKUnit.count().unitDivided(by: HKUnit.minute())
     private static let ms = HKUnit.secondUnit(with: .milli)
 
     private let store = HKHealthStore()
-    private var observers: [HKObserverQuery] = []
 
     private static func sampleType(_ type: String) -> HKSampleType? {
         switch type {
@@ -92,9 +82,8 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
             "status": available ? "available" : "unavailable",
             "reason": NSNull(),
             "permissionsDeclared": Bundle.main.object(forInfoDictionaryKey: "NSHealthShareUsageDescription") != nil,
-            // Background delivery is an entitlement, not a user permission; enableBackgroundDelivery reports it.
-            "backgroundRead": "unknown",
-            // HealthKit has no history limit; Health Connect reads 30 days before the first grant without one.
+            // v1 is foreground-only; background delivery is deferred to Phase 2.
+            "backgroundRead": "unavailable",
             "historyRead": "available"
         ]
         if !available { ret["reason"] = "device_unsupported" }
@@ -120,12 +109,9 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         var read = Set<HKObjectType>()
-        var share = Set<HKSampleType>()
-        let sampleWrite = call.getBool("sampleWrite", false)
         for type in types {
             guard let sampleType = Self.sampleType(type) else { continue }
             read.insert(sampleType)
-            if sampleWrite { share.insert(sampleType) }
         }
         // Shows the Health sheet only for types never asked for; the completion's `success` says the request was
         // handled, never whether reading was allowed. HealthKit presents its sheet on whatever is on screen: a
@@ -133,7 +119,7 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         // present … on HKHealthPrivacyHostAuthorizationViewController") and its completion never runs, so wait
         // for the screen to be clear before asking, and before reporting.
         afterPresentationsSettle {
-            self.store.requestAuthorization(toShare: share, read: read) { _, error in
+            self.store.requestAuthorization(toShare: [], read: read) { _, error in
                 if let error = error {
                     self.reject(call, error, fallback: "request_failed")
                     return
@@ -168,7 +154,7 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         guard HKHealthStore.isHealthDataAvailable() else {
             var states: [String: String] = [:]
             for type in types { states[type] = "unavailable" }
-            completion(.success(["readStateKnowable": false, "types": states, "background": "unavailable", "sampleWrite": "not_granted"]))
+            completion(.success(["readStateKnowable": false, "types": states, "background": "unavailable"]))
             return
         }
         let group = DispatchGroup()
@@ -194,16 +180,10 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
                 completion(.failure(failure))
                 return
             }
-            var sampleWrite = true
-            for type in types {
-                guard let sampleType = Self.sampleType(type) else { continue }
-                if self.store.authorizationStatus(for: sampleType) != .sharingAuthorized { sampleWrite = false }
-            }
             completion(.success([
                 "readStateKnowable": false,
                 "types": states,
-                "background": "not_applicable",
-                "sampleWrite": sampleWrite ? "granted" : "not_granted"
+                "background": "not_applicable"
             ]))
         }
     }
@@ -213,6 +193,7 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
     private struct Day {
         var steps: Double?
         var sleep: [(Date, Date)] = []
+        var coreSleep: [(Date, Date)] = []
         var deepSleep: [(Date, Date)] = []
         var remSleep: [(Date, Date)] = []
         var heartRateMin: Double?
@@ -351,7 +332,8 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
                     guard byDay[day] != nil else { continue }
                     let interval = (sample.startDate, sample.endDate)
                     byDay[day]?.sleep.append(interval)
-                    if sample.value == Self.deepSleepValue { byDay[day]?.deepSleep.append(interval) }
+                    if sample.value == Self.coreSleepValue { byDay[day]?.coreSleep.append(interval) }
+                    else if sample.value == Self.deepSleepValue { byDay[day]?.deepSleep.append(interval) }
                     else if sample.value == Self.remSleepValue { byDay[day]?.remSleep.append(interval) }
                     byDay[day]?.sources.insert(sample.sourceRevision.source.bundleIdentifier)
                 }
@@ -385,6 +367,8 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
                         json["sleepMinutes"] = NSNull()
                     }
                     json["sleepBlocks"] = blocks
+                    let (coreMinutes, coreBlocks) = Self.asleep(day.coreSleep)
+                    if coreBlocks > 0 { json["coreSleepMinutes"] = coreMinutes }
                     let (deepMinutes, deepBlocks) = Self.asleep(day.deepSleep)
                     if deepBlocks > 0 { json["deepSleepMinutes"] = deepMinutes }
                     let (remMinutes, remBlocks) = Self.asleep(day.remSleep)
@@ -471,74 +455,6 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
-    // MARK: - Development helpers
-
-    /// Saves a week of made-up steps, sleep and heart rate as Exo, for the simulator or a phone with no Watch.
-    /// Needs write (share) access: requestAuthorization with sampleWrite. Each sample has a sync identifier, so a
-    /// second run does not duplicate them. The user can delete them in Health → Browse → (type) → Data Sources.
-    @objc func insertSampleData(_ call: CAPPluginCall) {
-        guard HKHealthStore.isHealthDataAvailable(),
-              let stepsType = HKObjectType.quantityType(forIdentifier: .stepCount),
-              let heartRateType = HKObjectType.quantityType(forIdentifier: .heartRate),
-              let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
-            call.reject("Health data is not available on this device", "unavailable")
-            return
-        }
-        let calendar = Calendar.current
-        let now = Date()
-        let today = calendar.startOfDay(for: now)
-        let canWriteSteps = store.authorizationStatus(for: stepsType) == .sharingAuthorized
-        let canWriteHeartRate = store.authorizationStatus(for: heartRateType) == .sharingAuthorized
-        let canWriteSleep = store.authorizationStatus(for: sleepType) == .sharingAuthorized
-        var samples: [HKObject] = []
-        for offset in 0..<7 {
-            guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { continue }
-            let seed = calendar.ordinality(of: .day, in: .year, for: day) ?? offset
-            let key = Self.dateString(day, calendar: calendar)
-            if canWriteSteps {
-                for hour in [8, 12, 18] {
-                    guard let start = calendar.date(byAdding: .hour, value: hour, to: day) else { continue }
-                    let end = start.addingTimeInterval(45 * 60)
-                    if end > now { continue }
-                    let count = Double(900 + (seed * 37 + hour * 101) % 2600)
-                    samples.append(HKQuantitySample(type: stepsType, quantity: HKQuantity(unit: .count(), doubleValue: count),
-                                                    start: start, end: end, metadata: Self.sampleMetadata("exo-sample-steps-\(key)-\(hour)")))
-                }
-            }
-            if canWriteHeartRate, let start = calendar.date(byAdding: .hour, value: 10, to: day) {
-                for minute in 0..<6 {
-                    let time = start.addingTimeInterval(TimeInterval(60 * minute))
-                    if time > now { continue }
-                    let value = Double(58 + (seed * 7 + minute * 5) % 35)
-                    samples.append(HKQuantitySample(type: heartRateType, quantity: HKQuantity(unit: Self.bpm, doubleValue: value),
-                                                    start: time, end: time, metadata: Self.sampleMetadata("exo-sample-hr-\(key)-\(minute)")))
-                }
-            }
-            if canWriteSleep,
-               let start = calendar.date(byAdding: .minute, value: -60 + seed % 50, to: day),
-               let end = calendar.date(byAdding: .minute, value: 6 * 60 + 30 + seed % 40, to: day),
-               end <= now {
-                samples.append(HKCategorySample(type: sleepType, value: 1, start: start, end: end,
-                                                metadata: Self.sampleMetadata("exo-sample-sleep-\(key)")))
-            }
-        }
-        if samples.isEmpty {
-            call.reject("No write access: request authorization with sampleWrite first", "not_authorized")
-            return
-        }
-        store.save(samples) { _, error in
-            if let error = error {
-                self.reject(call, error, fallback: "write_failed")
-            } else {
-                call.resolve(["inserted": samples.count])
-            }
-        }
-    }
-
-    private static func sampleMetadata(_ syncIdentifier: String) -> [String: Any] {
-        [HKMetadataKeySyncIdentifier: syncIdentifier, HKMetadataKeySyncVersion: 1, HKMetadataKeyWasUserEntered: true]
-    }
-
     @objc func openSettings(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             guard let url = URL(string: "x-apple-health://") else {
@@ -548,53 +464,6 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
             UIApplication.shared.open(url) { opened in
                 if opened { call.resolve() } else { call.reject("Could not open the Health app", "unavailable") }
             }
-        }
-    }
-
-    // MARK: - Background delivery
-
-    /// Registers an HKObserverQuery per type and asks HealthKit to wake the app (at most hourly for steps) when
-    /// new samples arrive; each wake emits "healthDataChanged". Needs the background-delivery entitlement. A
-    /// real sync must re-register the observers in application(_:didFinishLaunchingWithOptions:) (HealthKit
-    /// relaunches the app into the background for them), read with an HKAnchoredObjectQuery, write to TinyCloud
-    /// natively (the WebView may not run), and call the completion handler promptly: HealthKit backs off after
-    /// three missed handlers. See mobile/docs/health-spike.md.
-    @objc func enableBackgroundDelivery(_ call: CAPPluginCall) {
-        guard let types = types(call) else { return }
-        guard HKHealthStore.isHealthDataAvailable() else {
-            call.reject("Health data is not available on this device", "unavailable")
-            return
-        }
-        let group = DispatchGroup()
-        let lock = NSLock()
-        var enabled: [String] = []
-        var errors: [String: String] = [:]
-        for type in types {
-            guard let sampleType = Self.sampleType(type) else { continue }
-            if !observers.contains(where: { $0.objectType?.identifier == sampleType.identifier }) {
-                let query = HKObserverQuery(sampleType: sampleType, predicate: nil) { [weak self] _, completionHandler, error in
-                    var event: [String: Any] = ["type": type, "at": Int(Date().timeIntervalSince1970 * 1000)]
-                    if let error = error { event["error"] = error.localizedDescription }
-                    self?.notifyListeners("healthDataChanged", data: event, retainUntilConsumed: true)
-                    completionHandler()
-                }
-                store.execute(query)
-                observers.append(query)
-            }
-            group.enter()
-            store.enableBackgroundDelivery(for: sampleType, frequency: .hourly) { success, error in
-                lock.lock()
-                if success {
-                    enabled.append(type)
-                } else {
-                    errors[type] = error?.localizedDescription ?? "failed"
-                }
-                lock.unlock()
-                group.leave()
-            }
-        }
-        group.notify(queue: .global(qos: .userInitiated)) {
-            call.resolve(["enabled": enabled, "errors": errors, "frequency": "hourly"])
         }
     }
 
@@ -616,4 +485,3 @@ public class HealthPlugin: CAPPlugin, CAPBridgedPlugin {
         call.reject("\(nsError.localizedDescription) [\(nsError.domain) \(nsError.code)]", code, error)
     }
 }
-#endif

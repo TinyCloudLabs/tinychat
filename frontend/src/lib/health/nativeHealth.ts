@@ -1,30 +1,23 @@
-// Health spike (TC-525): the native Health plugin of the Exo mobile shell.
-//   Android: mobile/android/.../health/HealthPlugin.java (Health Connect)
-//   iOS:     mobile/ios/App/App/HealthPlugin.swift (HealthKit; compiled into Debug builds only)
-// Off by default twice over: the UI exists only in builds with VITE_EXO_HEALTH_SPIKE=true
-// (`healthSpikeEnabled`), and only debug builds of the apps declare health permissions (Android) or carry
-// the HealthKit entitlement and plugin (iOS). On the web and in the desktop app the plugin does not exist.
+// Apple Health (HealthKit) native plugin bridge for the iOS Exo shell.
+//   iOS: mobile/ios/App/App/HealthPlugin.swift (compiled into Debug and Release iOS builds)
+// Web, desktop, and Android builds either do not ship this plugin or return false from `nativeHealthAvailable()`
+// in v1 (Android Health Connect is deferred to Phase 2).
 //
-// The two platforms do not report the same things, and this contract does not pretend they do:
-//   - Health Connect says exactly which read permissions the app holds. It does not say whether a missing
-//     one was refused or never asked for, so the plugin remembers what it asked for ("denied" = asked and
-//     not granted).
-//   - HealthKit never says whether the app may READ a type. A denied type returns no samples, exactly like
-//     a type with no data. The app only knows whether it has asked ("not_determined" vs "unknown").
-// Hence `readStateKnowable`, and every null in a summary means "no data" on Android but "no data, or not
-// allowed" on iOS.
+// HealthKit privacy model:
+//   - HealthKit never reports whether the user granted READ access for a type. A denied type returns no
+//     samples, indistinguishable from a type with no data. The plugin only reports whether the app has asked
+//     ("not_determined" vs "unknown").
+//   - Hence `readStateKnowable` is false on iOS, and every null in a summary means "no data, or not allowed".
 
-import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 
-export type HealthDataType = "steps" | "sleep" | "heartRate" | "hrv" | "restingHeartRate";
-export const HEALTH_DATA_TYPES: readonly HealthDataType[] = ["steps", "sleep", "heartRate"];
-/** Expanded Adaptive Feed health set including HRV (SDNN ms) and resting heart rate (bpm). */
-export const ADAPTIVE_HEALTH_DATA_TYPES: readonly HealthDataType[] = [
+export type HealthDataType = "steps" | "sleep" | "heartRate" | "restingHeartRate" | "hrv";
+export const HEALTH_DATA_TYPES: readonly HealthDataType[] = [
   "steps",
   "sleep",
   "heartRate",
-  "hrv",
   "restingHeartRate",
+  "hrv",
 ];
 
 export type HealthPlatform = "ios" | "android";
@@ -33,31 +26,27 @@ export type HealthSource = "healthkit" | "health_connect";
 export interface HealthAvailability {
   platform: HealthPlatform;
   /**
-   * `needs_update`: Android 9-13 with an outdated Health Connect app (openSettings() opens Play to update it).
-   * `unavailable`: no Health Connect (Android: `os_too_old`, `not_installed`) or no HealthKit (iOS:
-   * `device_unsupported`, e.g. some iPads).
+   * `needs_update`: Android 9-13 with an outdated Health Connect app.
+   * `unavailable`: no HealthKit (iOS: `device_unsupported`, e.g. some iPads) or no Health Connect.
    */
   status: "available" | "needs_update" | "unavailable";
   reason: string | null;
-  /** Android API level. */
+  /** Android API level when reported. */
   sdkInt?: number;
-  /**
-   * Whether this build can ask at all: Android debug builds declare the health permissions, release builds
-   * do not; iOS needs NSHealthShareUsageDescription (and, not checkable here, the entitlement).
-   */
+  /** Whether this build declares NSHealthShareUsageDescription (or Android manifest permissions). */
   permissionsDeclared: boolean;
-  /** Android: Health Connect's FEATURE_READ_HEALTH_DATA_IN_BACKGROUND. iOS: "unknown" (an entitlement, see enableBackgroundDelivery). */
+  /** Background delivery is deferred to Phase 2 ("unavailable" in iOS v1). */
   backgroundRead: "available" | "unavailable" | "unknown";
-  /** Android: reading more than 30 days before the first grant (FEATURE_READ_HEALTH_DATA_HISTORY). iOS: always. */
+  /** Historical HealthKit reads are unrestricted on iOS. */
   historyRead: "available" | "unavailable" | "unknown";
 }
 
 /**
  * What the app knows about reading one type:
- *  - `granted` / `denied`: Android only; `denied` = asked, not granted (refused, or revoked later).
- *  - `not_determined`: never asked, on either platform.
- *  - `unknown`: iOS after asking. HealthKit keeps the answer from the app.
- *  - `unavailable`: no Health Connect / HealthKit on this device.
+ *  - `not_determined`: never asked.
+ *  - `unknown`: iOS after asking. HealthKit hides the read grant answer from the app.
+ *  - `unavailable`: HealthKit is unavailable on this device.
+ *  - `granted` / `denied`: platform states reserved for platforms with queryable read grants.
  */
 export type ReadAuthorization = "granted" | "denied" | "not_determined" | "unknown" | "unavailable";
 
@@ -65,10 +54,8 @@ export interface HealthAuthorization {
   /** false on iOS: read states are never `granted` or `denied` there. */
   readStateKnowable: boolean;
   types: Partial<Record<HealthDataType, ReadAuthorization>>;
-  /** Android READ_HEALTH_DATA_IN_BACKGROUND; iOS `not_applicable` (background delivery is an entitlement). */
+  /** Background read status (`not_applicable` on iOS v1 foreground-only sync). */
   background: "granted" | "denied" | "not_determined" | "unavailable" | "not_applicable";
-  /** Development only: write access for insertSampleData (visible on both platforms). */
-  sampleWrite: "granted" | "not_granted";
 }
 
 export interface HealthHeartRate {
@@ -86,17 +73,19 @@ export interface HealthDaySummary {
   sleepMinutes?: number | null;
   /** Separate asleep stretches in that night after merging overlaps. */
   sleepBlocks?: number;
-  /** Optional deep sleep stage duration in minutes when reported by the watch/platform. */
+  /** Core (light) sleep stage duration in minutes when reported by the watch/platform. */
+  coreSleepMinutes?: number | null;
+  /** Deep sleep stage duration in minutes when reported by the watch/platform. */
   deepSleepMinutes?: number | null;
-  /** Optional REM sleep stage duration in minutes when reported by the watch/platform. */
+  /** REM sleep stage duration in minutes when reported by the watch/platform. */
   remSleepMinutes?: number | null;
   /** Beats per minute over the day. */
   heartRate?: HealthHeartRate | null;
-  /** Resting heart rate in bpm (HealthKit restingHeartRate / Health Connect RestingHeartRateRecord). */
+  /** Resting heart rate in bpm (HealthKit restingHeartRate). */
   restingHeartRateBpm?: number | null;
   /** Heart rate variability SDNN in milliseconds. */
   hrvMs?: number | null;
-  /** Apps (Android packages) or HealthKit sources (bundle ids) that recorded the day's data. */
+  /** HealthKit source bundle ids (or platform package names) that recorded the day's data. */
   sources: string[];
 }
 
@@ -107,54 +96,28 @@ export interface HealthDailySummaries {
   /** Epoch ms. */
   readAt: number;
   readStateKnowable: boolean;
-  /** Not read: Android, not granted; iOS, never asked for (a denial on iOS just reads as null). */
+  /** Types not requested / not authorized (`not_determined` on iOS). */
   notGranted: HealthDataType[];
   /** Oldest first. */
   days: HealthDaySummary[];
 }
 
-export interface HealthChangedEvent {
-  type: HealthDataType;
-  at: number;
-  error?: string;
-}
-
 export interface HealthPlugin {
   availability(): Promise<HealthAvailability>;
   authorizationStatus(options?: { types?: HealthDataType[] }): Promise<HealthAuthorization>;
-  /** Shows the OS sheet (Health Connect's permission screen, HealthKit's Health Access sheet), then reports. */
-  requestAuthorization(options?: {
-    types?: HealthDataType[];
-    /** Android: also ask for READ_HEALTH_DATA_IN_BACKGROUND (when Health Connect supports it). */
-    background?: boolean;
-    /** Development: also ask to write, for insertSampleData. */
-    sampleWrite?: boolean;
-  }): Promise<HealthAuthorization>;
+  /** Shows Apple Health's read-only authorization sheet, then reports status. */
+  requestAuthorization(options?: { types?: HealthDataType[] }): Promise<HealthAuthorization>;
   /** Use `readHealthDailySummaries`, which validates the result. */
   readDailySummaries(options?: { days?: number; types?: HealthDataType[] }): Promise<unknown>;
-  /** Development: writes a week of sample steps, sleep and heart rate as Exo. */
-  insertSampleData(): Promise<{ inserted: number }>;
-  /** Android: Health Connect's page for Exo (or Play, to update it). iOS: the Health app. */
+  /** Opens the Apple Health app on iOS. */
   openSettings(): Promise<void>;
-  /** iOS: HKObserverQuery + background delivery. Android rejects `not_supported`. */
-  enableBackgroundDelivery(options?: { types?: HealthDataType[] }): Promise<{
-    enabled: HealthDataType[];
-    errors: Record<string, string>;
-    frequency: string;
-  }>;
-  addListener(event: "healthDataChanged", listener: (event: HealthChangedEvent) => void): Promise<PluginListenerHandle>;
 }
 
 export const Health = registerPlugin<HealthPlugin>("Health");
 
-/** The spike's build flag. Off (unset) in every normal build. ConnectorsPage inlines the same check. */
-export function healthSpikeEnabled(env: { VITE_EXO_HEALTH_SPIKE?: string } = import.meta.env): boolean {
-  return env.VITE_EXO_HEALTH_SPIKE === "true";
-}
-
-/** The plugin exists only in the native app (and, on iOS, only in Debug builds). */
+/** Apple Health v1 runs only on the native iOS shell when the Health plugin is registered. */
 export function nativeHealthAvailable(): boolean {
-  return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("Health");
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "ios" && Capacitor.isPluginAvailable("Health");
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -181,12 +144,12 @@ function heartRate(value: unknown): HealthHeartRate | null {
 }
 
 function isHealthDataType(value: unknown): value is HealthDataType {
-  return typeof value === "string" && (ADAPTIVE_HEALTH_DATA_TYPES as readonly string[]).includes(value);
+  return typeof value === "string" && (HEALTH_DATA_TYPES as readonly string[]).includes(value);
 }
 
 /**
  * Validates the plugin's readDailySummaries result. Fields the request did not include stay absent; a
- * requested field Android omitted (an older shell dropping JSON nulls) becomes null.
+ * requested field omitted by an older shell becomes null.
  */
 export function parseDailySummaries(raw: unknown, requested: readonly HealthDataType[] = HEALTH_DATA_TYPES): HealthDailySummaries {
   if (!raw || typeof raw !== "object") throw new Error("health summary: not an object");
@@ -206,6 +169,7 @@ export function parseDailySummaries(raw: unknown, requested: readonly HealthData
     if (requested.includes("sleep")) {
       day.sleepMinutes = nullableNumber(d.sleepMinutes, "sleepMinutes");
       day.sleepBlocks = nullableNumber(d.sleepBlocks, "sleepBlocks") ?? 0;
+      if ("coreSleepMinutes" in d) day.coreSleepMinutes = nullableNumber(d.coreSleepMinutes, "coreSleepMinutes");
       if ("deepSleepMinutes" in d) day.deepSleepMinutes = nullableNumber(d.deepSleepMinutes, "deepSleepMinutes");
       if ("remSleepMinutes" in d) day.remSleepMinutes = nullableNumber(d.remSleepMinutes, "remSleepMinutes");
     }

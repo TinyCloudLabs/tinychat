@@ -2940,6 +2940,8 @@ test('ios-signing.sh verify_entitlements accepts omitted or exact keychain-acces
     'application-identifier': `${team}.${appBundle}`,
     'beta-reports-active': true,
     'com.apple.developer.associated-domains': associatedDomains,
+    'com.apple.developer.healthkit': true,
+    'com.apple.developer.healthkit.access': [],
     'com.apple.developer.team-identifier': team,
     'get-task-allow': false,
   };
@@ -2957,7 +2959,7 @@ test('ios-signing.sh verify_entitlements accepts omitted or exact keychain-acces
   for (const [label, bundle, isApp, payload] of [
     ['app without keychain-access-groups', appBundle, true, appWithoutKag],
     ['app with exact keychain-access-groups', appBundle, true, appWithKag],
-    ['app with unsorted keys', appBundle, true, { 'get-task-allow': false, 'com.apple.developer.team-identifier': team, 'application-identifier': `${team}.${appBundle}`, 'beta-reports-active': true, 'com.apple.developer.associated-domains': associatedDomains }],
+    ['app with unsorted keys', appBundle, true, { 'get-task-allow': false, 'com.apple.developer.team-identifier': team, 'com.apple.developer.healthkit.access': [], 'com.apple.developer.healthkit': true, 'application-identifier': `${team}.${appBundle}`, 'beta-reports-active': true, 'com.apple.developer.associated-domains': associatedDomains }],
     ['widget without keychain-access-groups', widgetBundle, false, widgetWithoutKag],
     ['widget with exact keychain-access-groups', widgetBundle, false, widgetWithKag],
   ]) {
@@ -2966,7 +2968,9 @@ test('ios-signing.sh verify_entitlements accepts omitted or exact keychain-acces
     assert.match(res.stdout, new RegExp(`^${bundle.replaceAll('.', '\\.')}: entitlements \\{`), label);
   }
 
-  // Every wildcard, foreign/empty keychain group, extra key, associated-domains drift, or get-task-allow=true fails closed.
+  const { 'com.apple.developer.healthkit': _hk, ...appWithoutHealthKit } = appWithoutKag;
+
+  // Every wildcard, foreign/empty keychain group, extra key, associated-domains drift, HealthKit drift, or get-task-allow=true fails closed.
   for (const [label, bundle, isApp, payload] of [
     ['app wildcard keychain group', appBundle, true, { ...appWithoutKag, 'keychain-access-groups': [`${team}.*`] }],
     ['widget wildcard keychain group', widgetBundle, false, { ...widgetWithoutKag, 'keychain-access-groups': [`${team}.*`] }],
@@ -2978,7 +2982,12 @@ test('ios-signing.sh verify_entitlements accepts omitted or exact keychain-acces
     ['widget empty keychain groups', widgetBundle, false, { ...widgetWithoutKag, 'keychain-access-groups': [] }],
     ['app unexpected extra entitlement', appBundle, true, { ...appWithoutKag, 'aps-environment': 'production' }],
     ['widget unexpected extra entitlement', widgetBundle, false, { ...widgetWithoutKag, 'aps-environment': 'production' }],
-    ['app missing associated-domains', appBundle, true, { 'application-identifier': `${team}.${appBundle}`, 'beta-reports-active': true, 'com.apple.developer.team-identifier': team, 'get-task-allow': false }],
+    ['app missing healthkit entitlement', appBundle, true, appWithoutHealthKit],
+    ['app healthkit false', appBundle, true, { ...appWithoutKag, 'com.apple.developer.healthkit': false }],
+    ['app non-empty healthkit access', appBundle, true, { ...appWithoutKag, 'com.apple.developer.healthkit.access': ['HKHealthShareUsageDescription'] }],
+    ['app unexpected healthkit background-delivery', appBundle, true, { ...appWithoutKag, 'com.apple.developer.healthkit.background-delivery': true }],
+    ['widget unexpected healthkit entitlement', widgetBundle, false, { ...widgetWithoutKag, 'com.apple.developer.healthkit': true }],
+    ['app missing associated-domains', appBundle, true, { 'application-identifier': `${team}.${appBundle}`, 'beta-reports-active': true, 'com.apple.developer.healthkit': true, 'com.apple.developer.healthkit.access': [], 'com.apple.developer.team-identifier': team, 'get-task-allow': false }],
     ['app extra associated-domain', appBundle, true, { ...appWithoutKag, 'com.apple.developer.associated-domains': [...associatedDomains, 'applinks:evil.example'] }],
     ['app wildcard associated-domains', appBundle, true, { ...appWithoutKag, 'com.apple.developer.associated-domains': ['*'] }],
     ['widget unexpected associated-domains', widgetBundle, false, { ...widgetWithoutKag, 'com.apple.developer.associated-domains': associatedDomains }],

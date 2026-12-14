@@ -95,10 +95,8 @@ class ExoBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(ReplicaStorePlugin())
         // Network path + Low Data Mode / Low Power Mode gate for background sync.
         bridge?.registerPluginInstance(NetworkConditionsPlugin())
-        #if EXO_HEALTH
-        // Health spike (TC-525): Debug builds only (see HealthPlugin.swift).
+        // Apple Health (iOS) v1: read-only foreground sync (see HealthPlugin.swift).
         bridge?.registerPluginInstance(HealthPlugin())
-        #endif
         #if DEBUG
         if Bundle.main.bundleIdentifier == "xyz.tinycloud.home.dev" {
             bridge?.registerPluginInstance(ExoDevLogPlugin())
@@ -303,9 +301,7 @@ class ExoBridgeViewController: CAPBridgeViewController {
                     }
                 }
             } else { publish(line) }
-            #if EXO_HEALTH
             self.startHealthProbe()
-            #endif
             if ProcessInfo.processInfo.environment["EXO_LOCATION_SMOKE"] == "1" { self.runLocationProbe() }
             if let phase = ProcessInfo.processInfo.environment["EXO_REPLICA_SMOKE"] { self.runReplicaProbe(phase) }
         }
@@ -465,23 +461,18 @@ class ExoBridgeViewController: CAPBridgeViewController {
         }
     }
 
-    #if EXO_HEALTH
-    // MARK: - HealthKit probe (Debug builds, and only when launched with EXO_HEALTH_PROBE=1)
+    // MARK: - HealthKit probe (Debug builds only, and only when launched with EXO_HEALTH_PROBE=1)
 
-    /// The CI HealthKit spike (mobile/scripts/ios-health-probe.sh) launches an ad-hoc signed build with
+    /// The CI HealthKit probe (mobile/scripts/ios-health-probe.sh) launches an ad-hoc signed build with
     /// SIMCTL_CHILD_EXO_HEALTH_PROBE=1. Once the smoke probe has seen React mount, this drives the Health plugin over
     /// the bridge the way the web app would, logging one `EXO_HEALTH_PROBE {"stage":…,"response":…}` line per step:
-    /// availability and status, a read-only authorization request (the product's), then the write request the
-    /// sample data needs (the script answers each Health sheet, if it can), sample data, a 7-day read and
-    /// background delivery. Before each request it logs `requesting-<stage>` so the script knows a sheet is up.
+    /// availability and status, a read-only authorization request, and a 7-day read. Before the request it logs
+    /// `requesting-<stage>` so the script knows the Health sheet is up.
     private static let healthProbeSteps: [(stage: String, method: String, args: [String: Any])] = [
         ("availability", "availability", [:]),
         ("status", "authorizationStatus", [:]),
         ("authorized-read", "requestAuthorization", [:]),
-        ("authorized-write", "requestAuthorization", ["sampleWrite": true]),
-        ("inserted", "insertSampleData", [:]),
         ("read", "readDailySummaries", ["days": 7]),
-        ("background", "enableBackgroundDelivery", ["types": ["steps"]]),
         ("status-after", "authorizationStatus", [:]),
         ("read-steps-only", "readDailySummaries", ["days": 3, "types": ["steps"]])
     ]
@@ -523,7 +514,6 @@ class ExoBridgeViewController: CAPBridgeViewController {
         print("EXO_HEALTH_PROBE \(line)")
         Logger(subsystem: "xyz.tinycloud.exo", category: "health").notice("EXO_HEALTH_PROBE \(line, privacy: .public)")
     }
-    #endif
 
     private static func smokeProbeError(_ message: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: ["error": message]) else { return #"{"error":"unknown"}"# }
