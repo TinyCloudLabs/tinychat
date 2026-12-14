@@ -263,6 +263,12 @@ export function createTrustBotReadsRouter(
 
 type ToolAnswer = { ok: true; text: string } | { ok: false; error: "off" | "ended" | "unavailable" | "invalid" | "not_found" | "denied" | "not_ready"; code?: string };
 
+/** One line when a read answers "unavailable": the step that failed and its error class; never the owner, arguments or content. */
+function logReadUnavailable(tool: string, step: "grant" | "read", error: unknown): void {
+  const cause = error instanceof Error && error.cause !== undefined ? { cause: logSafeError(error.cause) } : {};
+  console.warn(JSON.stringify({ event: "trustbot_reads_unavailable", route: "read", tool, step, ...logSafeError(error), ...cause }));
+}
+
 /** A refused grant as the gateway reports it: the owner's setting, an ended grant, or the service being down. */
 function refusal(error: unknown): ToolAnswer {
   const code = error instanceof ReadGrantRefused ? error.code : "unavailable";
@@ -403,7 +409,9 @@ export function createTrustBotReadsInternalRouter(
       else if (vaultFile) await grants.access(address, "files", VAULT_FILES_PREFIX);
       else await grants.access(address, "meetings");
     } catch (error) {
-      await answer(200, refusal(error), grantAuditOutcome(error));
+      const refused = refusal(error);
+      if (refused.ok === false && refused.error === "unavailable") logReadUnavailable(tool, "grant", error);
+      await answer(200, refused, grantAuditOutcome(error));
       return;
     }
     if (telegram) {
@@ -457,9 +465,19 @@ export function createTrustBotReadsInternalRouter(
         const kv = delegatedFilesKv(resource => grants.access(address, "files", resource));
         await answer(200, { ok: true, text: await runVaultFileTool(vaultFile, args as Record<string, unknown>, kv) }, "ok");
       } catch (error) {
-        if (error instanceof ReadGrantRefused) { await answer(200, refusal(error), grantAuditOutcome(error)); return; }
-        if (!(error instanceof VaultFileReadError)) { await answer(200, { ok: false, error: "unavailable" }, "error"); return; }
+        if (error instanceof ReadGrantRefused) {
+          const refused = refusal(error);
+          if (refused.ok === false && refused.error === "unavailable") logReadUnavailable(vaultFile, "grant", error);
+          await answer(200, refused, grantAuditOutcome(error));
+          return;
+        }
+        if (!(error instanceof VaultFileReadError)) {
+          logReadUnavailable(vaultFile, "read", error);
+          await answer(200, { ok: false, error: "unavailable" }, "error");
+          return;
+        }
         if (error.code === "rejected") {
+          logReadUnavailable(vaultFile, "read", error);
           grants.forgetActivation(address);
           await answer(200, { ok: false, error: "unavailable" }, "unavailable");
           return;

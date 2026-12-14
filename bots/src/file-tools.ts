@@ -23,7 +23,7 @@ export const FILE_TOOLS = [
       type: "object",
       properties: {
         file: { type: "string", description: "The file id, as list_vault_files gave it." },
-        maxChars: { type: "integer", minimum: 1, maximum: 60000, description: "Maximum characters to return (default 24000, max 60000)." },
+        maxChars: { type: "integer", minimum: 1, maximum: 16000, description: "Maximum characters to return (default and max 16000)." },
       },
       required: ["file"],
       additionalProperties: false,
@@ -44,5 +44,6 @@ export const FILE_ERRORS = {
   off: "Reading uploaded vault files is off. Ask the owner in one short sentence to allow vault files access so they can tap Allow below your reply.",
   ended: "Your access to the owner's uploaded vault files has ended. Ask the owner in one short sentence to renew vault files access so they can tap Allow below your reply.",
   not_found: "That uploaded file isn't there.",
+  invalid: "That request wasn't valid. Call list_vault_files and pass a file's id (not its name) to read_vault_file.",
   unavailable: "Uploaded vault files can't be read right now.",
 } as const;

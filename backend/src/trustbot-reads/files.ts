@@ -8,8 +8,13 @@ export const VAULT_FILES_INDEX_KEY = `${VAULT_FILES_PREFIX}index.json`;
 
 export const FILES_LIST_DEFAULT = 20;
 export const FILES_LIST_MAX = 50;
-export const FILE_TEXT_DEFAULT_CHARS = 24_000;
-export const FILE_TEXT_MAX_CHARS = 60_000;
+export const FILE_TEXT_DEFAULT_CHARS = 16_000;
+export const FILE_TEXT_MAX_CHARS = 16_000;
+/**
+ * The most bytes one read_vault_file answer may take once the route wraps it (`{"ok":true,"text":"<this JSON>"}`).
+ * The gateway accepts 64 KiB per answer; this leaves room for the wrapper and for JSON escaping.
+ */
+export const FILE_ANSWER_BYTES = 56 * 1024;
 const QUERY_CHARS = 100;
 const FILE_ID_PATTERN = /^[a-zA-Z0-9_-]{4,80}$/;
 
@@ -21,6 +26,14 @@ export class VaultFileReadError extends Error {
   constructor(readonly code: "invalid" | "not_found" | "out_of_scope" | "rejected") {
     super(code);
     this.name = "VaultFileReadError";
+  }
+}
+
+/** The node answered a file read with something other than the value, a missing key or a refusal. */
+export class VaultFileStoreError extends Error {
+  constructor(readonly code: string, readonly status?: number) {
+    super("vault_file_read_failed");
+    this.name = "VaultFileStoreError";
   }
 }
 
@@ -39,12 +52,14 @@ export function delegatedFilesKv(access: (resource: string) => Promise<Delegated
   return scopedFilesKv({
     async getText(key) {
       const delegated = await access(VAULT_FILES_PREFIX);
-      const result = await delegated.kv.get<unknown>(key);
+      // `key` is the full path. An access scoped to the one uploads resource otherwise puts that resource's path in
+      // front of the key again, so the empty prefix keeps the read on the key the owner's upload was stored under.
+      const result = await delegated.kv.get<unknown>(key, { prefix: "" });
       if (isKvMissingKeyResult(result, key)) return undefined;
       if (!result.ok) {
         const status = (result.error as { meta?: { status?: unknown } }).meta?.status;
         if (status === 401 || status === 403) throw new VaultFileReadError("rejected");
-        throw new Error(`vault_file_read_failed:${result.error.code}`);
+        throw new VaultFileStoreError(result.error.code, typeof status === "number" ? status : undefined);
       }
       const value = result.data.data;
       return typeof value === "string" ? value : JSON.stringify(value);
@@ -175,17 +190,36 @@ export async function readVaultFile(
     throw new VaultFileReadError("not_found");
   }
 
-  const clipped = parsed.extractedText.length > maxChars;
-  return {
+  const base = {
     id: parsed.id,
     name: parsed.name.slice(0, 200),
     mimeType: parsed.mimeType.slice(0, 120),
     sizeBytes: parsed.sizeBytes,
     uploadedAt: parsed.uploadedAt.slice(0, 64),
-    extractionStatus: parsed.extractionStatus === "extracted" ? "extracted" : "metadata_only",
-    truncated: parsed.truncated === true || clipped,
-    text: clipped ? parsed.extractedText.slice(0, maxChars) : parsed.extractedText,
+    extractionStatus: parsed.extractionStatus === "extracted" ? ("extracted" as const) : ("metadata_only" as const),
   };
+  const source = parsed.extractedText;
+  const answer = (chars: number) => ({ ...base, truncated: parsed.truncated === true || chars < source.length, text: source.slice(0, chars) });
+  // Clip to the character limit, then further if escaping or multi-byte text would make the answer too large to deliver.
+  let chars = Math.min(source.length, maxChars);
+  if (answerBytes(answer(chars)) > FILE_ANSWER_BYTES) {
+    let low = 0;
+    let high = chars;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (answerBytes(answer(mid)) <= FILE_ANSWER_BYTES) low = mid;
+      else high = mid - 1;
+    }
+    chars = low;
+  }
+  // Never end on half of a surrogate pair.
+  if (chars > 0 && chars < source.length && /[\uD800-\uDBFF]/.test(source[chars - 1]!)) chars--;
+  return answer(chars);
+}
+
+/** The bytes of the route's answer around this result: `{"ok":true,"text":"<JSON of result>"}`. */
+export function answerBytes(result: unknown): number {
+  return Buffer.byteLength(JSON.stringify({ ok: true, text: JSON.stringify(result) }), "utf8");
 }
 
 export const TRUSTBOT_FILE_TOOLS = ["list_vault_files", "read_vault_file"] as const;
