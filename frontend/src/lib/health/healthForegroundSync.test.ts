@@ -71,14 +71,22 @@ function createFakeSyncDeps(opts: { hasPerms?: boolean; holdRead?: boolean } = {
   let promptCalls = 0;
   let readCalls = 0;
   let putCalls = 0;
+  let getNetworkCalls = 0;
+  let hostSpaceCalls = 0;
   let releaseRead: (() => void) | null = null;
   const authRequests: unknown[] = [];
 
   const client: HealthAccessClient = {
     session: () => ({ address: OWNER, chainId: 1, sessionKey: "sk", signature: "sig", siwe: "" }) as ReturnType<HealthAccessClient["session"]>,
     hasPermissions: () => hasPerms,
-    getEncryptionNetwork: async () => ({} as never),
-    ensureOwnedSpaceHosted: async () => spaceId,
+    getEncryptionNetwork: async () => {
+      getNetworkCalls += 1;
+      return {} as never;
+    },
+    ensureOwnedSpaceHosted: async () => {
+      hostSpaceCalls += 1;
+      return spaceId;
+    },
     requestPermissions: async () => {
       promptCalls += 1;
       hasPerms = true;
@@ -166,6 +174,8 @@ function createFakeSyncDeps(opts: { hasPerms?: boolean; holdRead?: boolean } = {
     getPromptCalls: () => promptCalls,
     getReadCalls: () => readCalls,
     getPutCalls: () => putCalls,
+    getNetworkCalls: () => getNetworkCalls,
+    getHostSpaceCalls: () => hostSpaceCalls,
     releaseRead: () => releaseRead?.(),
     authRequests,
   };
@@ -209,6 +219,8 @@ describe("healthForegroundSync", () => {
     expect(first.status).toBe("synced");
     expect(deps.getReadCalls()).toBe(1);
     expect(deps.getPutCalls()).toBe(1);
+    expect(deps.getNetworkCalls()).toBe(0);
+    expect(deps.getHostSpaceCalls()).toBe(0);
 
     clock += HEALTH_AUTO_SYNC_MIN_INTERVAL_MS - 1_000;
     const throttled = await syncAppleHealthNow(deps.client, { plugin: deps.plugin, interactive: false, force: false, now: () => clock });

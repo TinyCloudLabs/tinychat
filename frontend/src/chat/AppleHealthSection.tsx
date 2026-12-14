@@ -51,14 +51,33 @@ export function formatShortDid(did: string): string {
 }
 
 function formatSleepCell(day: HealthDailyRecord): string {
-  if (day.sleepMinutes === undefined) return "–";
-  if (day.sleepMinutes === null) return "—";
+  if (day.sleepMinutes === undefined || day.sleepMinutes === null) return "—";
   const parts: string[] = [];
   if (typeof day.coreSleepMinutes === "number") parts.push(`Core ${formatMinutes(day.coreSleepMinutes)}`);
   if (typeof day.deepSleepMinutes === "number") parts.push(`Deep ${formatMinutes(day.deepSleepMinutes)}`);
   if (typeof day.remSleepMinutes === "number") parts.push(`REM ${formatMinutes(day.remSleepMinutes)}`);
   const base = formatMinutes(day.sleepMinutes);
   return parts.length > 0 ? `${base} (${parts.join(", ")})` : base;
+}
+
+export function formatHealthSyncNotice(mode: "connect" | "sync", savedCount: number): string {
+  if (savedCount === 0) {
+    return "No health summaries found for the last 7 days.";
+  }
+  const unit = savedCount === 1 ? "summary" : "summaries";
+  return mode === "connect" ? `Synced ${savedCount} daily ${unit}.` : `Updated ${savedCount} daily ${unit}.`;
+}
+
+export async function connectAppleHealth(
+  tcw: Parameters<typeof syncAppleHealthNow>[0],
+  syncFn: typeof syncAppleHealthNow = syncAppleHealthNow,
+) {
+  const addr = tcw.session?.()?.address;
+  const outcome = await syncFn(tcw, { interactive: true, force: true });
+  if (addr) {
+    setHealthSyncEnabled(addr, outcome.status === "synced");
+  }
+  return outcome;
 }
 
 function formatExpiryDate(iso: string): string {
@@ -80,6 +99,7 @@ export interface AppleHealthViewProps {
   selectedDelegateDid: string;
   grantLabel: string;
   grantDays: number;
+  showCustomAgentInput: boolean;
   grants: readonly HealthReadGrantRecord[];
   lastMintedSlip: { cid: string; label: string; serializedDelegation: string } | null;
   slipCopied: boolean;
@@ -96,6 +116,7 @@ export interface AppleHealthViewProps {
   onChangeGrantLabel: (label: string) => void;
   onChangeGrantDays: (days: number) => void;
   onSelectAgent: (agent: ConnectedFeedAgent) => void;
+  onToggleCustomAgentInput: () => void;
   onGrantAccess: () => void;
   onRevokeGrant: (cid: string) => void;
   onCopyPermissionSlip: () => void;
@@ -115,6 +136,7 @@ export function AppleHealthView(props: AppleHealthViewProps) {
     selectedDelegateDid,
     grantLabel,
     grantDays,
+    showCustomAgentInput,
     grants,
     lastMintedSlip,
     slipCopied,
@@ -131,6 +153,7 @@ export function AppleHealthView(props: AppleHealthViewProps) {
     onChangeGrantLabel,
     onChangeGrantDays,
     onSelectAgent,
+    onToggleCustomAgentInput,
     onGrantAccess,
     onRevokeGrant,
     onCopyPermissionSlip,
@@ -138,6 +161,9 @@ export function AppleHealthView(props: AppleHealthViewProps) {
 
   const isBusy = busyAction !== null || syncing;
   const connected = enabled && hasStoragePermission;
+  const canCreateGrant = connected || hasStoragePermission;
+  const showGrantSection = canCreateGrant || grants.length > 0;
+  const showRawDidInputs = agents.length === 0 || showCustomAgentInput;
   const deviceReady = availability?.status === "available" && availability.permissionsDeclared;
   const trimmedDid = selectedDelegateDid.trim();
   const didInvalid = trimmedDid.length > 0 && !isAllowedHealthDelegateDid(trimmedDid);
@@ -147,7 +173,7 @@ export function AppleHealthView(props: AppleHealthViewProps) {
     <SectionCard icon={HeartPulseIcon} title="Apple Health" id="apple-health">
       <p className="text-xs text-muted-foreground">
         Read-only sync of steps, sleep stages, heart rate, resting heart rate, and HRV whenever you open the app or
-        refresh manually. Stored encrypted in your isolated <code>:health</code> space (<code>health/v1</code>).
+        refresh manually. Stored encrypted in your private health space.
       </p>
       <div className="mt-1">
         <PrivacyPolicyLink />
@@ -261,6 +287,9 @@ export function AppleHealthView(props: AppleHealthViewProps) {
               </Button>
             )}
           </div>
+          <p className="text-xs text-muted-foreground" data-testid="apple-health-settings-path">
+            Manage categories in Apple Health: Sharing → Apps → TinyCloud One.
+          </p>
         </div>
       )}
 
@@ -271,9 +300,14 @@ export function AppleHealthView(props: AppleHealthViewProps) {
         >
           <p className="font-medium text-foreground">Delete all synced Apple Health summaries?</p>
           <p className="mt-1 text-muted-foreground">
-            This permanently deletes synced daily summaries from your <code>:health</code> space and disconnects sync.
+            This permanently deletes synced daily summaries from your private health space and disconnects sync.
             Data inside the Apple Health app on your iPhone is untouched.
           </p>
+          {grants.length > 0 && (
+            <p className="mt-1 text-muted-foreground" data-testid="apple-health-delete-grants-note">
+              Active agent read grants stay listed below until you revoke them or they expire.
+            </p>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
             <Button
               type="button"
@@ -311,6 +345,16 @@ export function AppleHealthView(props: AppleHealthViewProps) {
         </p>
       )}
 
+      {deviceReady && connected && records.length === 0 && (
+        <div className="mt-3 rounded-md border border-border bg-muted/30 p-3 text-xs" data-testid="apple-health-empty">
+          <p className="font-medium text-foreground">No health summaries found for the last 7 days.</p>
+          <p className="mt-1 text-muted-foreground">
+            iOS keeps read choices private, so TinyCloud One cannot tell whether no data was recorded or read access is
+            turned off. Open Apple Health → Sharing → Apps → TinyCloud One to review allowed categories.
+          </p>
+        </div>
+      )}
+
       {records.length > 0 && (
         <div className="mt-4 overflow-x-auto" data-testid="apple-health-summaries">
           <table className="w-full text-left text-xs">
@@ -329,25 +373,21 @@ export function AppleHealthView(props: AppleHealthViewProps) {
                 <tr key={day.date} data-testid="apple-health-day" className="border-t border-border">
                   <td className="py-1 pr-2 whitespace-nowrap">{day.date}</td>
                   <td className="py-1 pr-2">
-                    {day.steps === undefined ? "–" : day.steps === null ? "—" : day.steps.toLocaleString()}
+                    {day.steps === undefined || day.steps === null ? "—" : day.steps.toLocaleString()}
                   </td>
                   <td className="py-1 pr-2">{formatSleepCell(day)}</td>
                   <td className="py-1 pr-2 whitespace-nowrap">
-                    {day.heartRate === undefined
-                      ? "–"
-                      : day.heartRate === null
-                        ? "—"
-                        : `${day.heartRate.avg} (${day.heartRate.min}–${day.heartRate.max}) bpm`}
+                    {day.heartRate === undefined || day.heartRate === null
+                      ? "—"
+                      : `${day.heartRate.avg} (${day.heartRate.min}–${day.heartRate.max}) bpm`}
                   </td>
                   <td className="py-1 pr-2 whitespace-nowrap">
-                    {day.restingHeartRateBpm === undefined
-                      ? "–"
-                      : day.restingHeartRateBpm === null
-                        ? "—"
-                        : `${day.restingHeartRateBpm} bpm`}
+                    {day.restingHeartRateBpm === undefined || day.restingHeartRateBpm === null
+                      ? "—"
+                      : `${day.restingHeartRateBpm} bpm`}
                   </td>
                   <td className="py-1 whitespace-nowrap">
-                    {day.hrvMs === undefined ? "–" : day.hrvMs === null ? "—" : `${day.hrvMs} ms`}
+                    {day.hrvMs === undefined || day.hrvMs === null ? "—" : `${day.hrvMs} ms`}
                   </td>
                 </tr>
               ))}
@@ -359,110 +399,139 @@ export function AppleHealthView(props: AppleHealthViewProps) {
         </div>
       )}
 
-      {(connected || grants.length > 0 || records.length > 0) && (
+      {showGrantSection && (
         <div className="mt-4 border-t border-border pt-3" data-testid="apple-health-grants">
           <div className="flex items-center gap-1.5 text-xs font-medium">
             <KeyRoundIcon className="size-3.5 text-muted-foreground" />
             <span>Feed Curator &amp; agent read access</span>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Connected agents cannot read your health data unless you grant explicit, read-only access scoped to{" "}
-            <code>:health</code> and <code>health/v1</code>.
+            Connected agents cannot read your health data unless you grant them separate, read-only access to your
+            private health space.
           </p>
 
-          {agents.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5" data-testid="apple-health-agent-picks">
-              {agents.map((agent) => (
+          {canCreateGrant && (
+            <>
+              {agents.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="apple-health-agent-picks">
+                  {agents.map((agent) => (
+                    <Button
+                      key={agent.agentId}
+                      type="button"
+                      size="sm"
+                      variant={selectedDelegateDid === agent.agentDid ? "default" : "outline"}
+                      onClick={() => onSelectAgent(agent)}
+                      disabled={isBusy}
+                    >
+                      {agent.label}
+                    </Button>
+                  ))}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={onToggleCustomAgentInput}
+                    disabled={isBusy}
+                    data-testid="apple-health-custom-agent-toggle"
+                  >
+                    {showCustomAgentInput ? "Hide custom agent ID" : "Another agent (enter ID)"}
+                  </Button>
+                </div>
+              )}
+
+              {showRawDidInputs && (
+                <>
+                  <p className="mt-2 text-xs text-muted-foreground" data-testid="apple-health-custom-agent-hint">
+                    Copy the agent&apos;s verifiable ID from its settings or profile (<code>did:key</code>,{" "}
+                    <code>did:pkh</code>, or <code>did:jwk</code>).
+                  </p>
+                  <div className="mt-1.5 grid gap-2 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      value={selectedDelegateDid}
+                      onChange={(e) => onChangeDelegateDid(e.target.value)}
+                      placeholder="Agent ID (did:key, did:pkh, or did:jwk)"
+                      aria-label="Agent DID"
+                      className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:col-span-2"
+                      data-testid="apple-health-delegate-did"
+                    />
+                    <input
+                      type="text"
+                      value={grantLabel}
+                      onChange={(e) => onChangeGrantLabel(e.target.value)}
+                      placeholder="Label (e.g. Feed Curator)"
+                      aria-label="Agent label"
+                      className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                      data-testid="apple-health-delegate-label"
+                    />
+                  </div>
+                </>
+              )}
+
+              {didInvalid && (
+                <p className="mt-1 text-xs text-destructive" data-testid="apple-health-did-invalid">
+                  Enter a verified <code>did:key</code>, <code>did:pkh</code> (eip155), or <code>did:jwk</code>{" "}
+                  identifier.
+                </p>
+              )}
+
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  Duration
+                  <select
+                    value={grantDays}
+                    onChange={(e) => onChangeGrantDays(Number(e.target.value))}
+                    aria-label="Grant duration"
+                    className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                    data-testid="apple-health-grant-days"
+                  >
+                    {HEALTH_READ_GRANT_OPTIONS_DAYS.map((days) => (
+                      <option key={days} value={days}>
+                        {days} days
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <Button
-                  key={agent.agentId}
                   type="button"
                   size="sm"
-                  variant={selectedDelegateDid === agent.agentDid ? "default" : "outline"}
-                  onClick={() => onSelectAgent(agent)}
-                  disabled={isBusy}
+                  variant="outline"
+                  disabled={!canGrant}
+                  onClick={onGrantAccess}
+                  data-testid="apple-health-grant-submit"
                 >
-                  {agent.label}
+                  {busyAction === "grant" && <Loader2Icon className="size-3.5 animate-spin" />}
+                  Grant read access
                 </Button>
-              ))}
-            </div>
-          )}
+              </div>
 
-          <div className="mt-2 grid gap-2 sm:grid-cols-3">
-            <input
-              type="text"
-              value={selectedDelegateDid}
-              onChange={(e) => onChangeDelegateDid(e.target.value)}
-              placeholder="Agent DID (did:key, did:pkh, did:jwk)"
-              aria-label="Agent DID"
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs sm:col-span-2"
-              data-testid="apple-health-delegate-did"
-            />
-            <input
-              type="text"
-              value={grantLabel}
-              onChange={(e) => onChangeGrantLabel(e.target.value)}
-              placeholder="Label (e.g. Feed Curator)"
-              aria-label="Agent label"
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-              data-testid="apple-health-delegate-label"
-            />
-          </div>
-
-          {didInvalid && (
-            <p className="mt-1 text-xs text-destructive" data-testid="apple-health-did-invalid">
-              Enter a verified <code>did:key</code>, <code>did:pkh</code> (eip155), or <code>did:jwk</code> identifier.
-            </p>
-          )}
-
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              Duration
-              <select
-                value={grantDays}
-                onChange={(e) => onChangeGrantDays(Number(e.target.value))}
-                aria-label="Grant duration"
-                className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                data-testid="apple-health-grant-days"
-              >
-                {HEALTH_READ_GRANT_OPTIONS_DAYS.map((days) => (
-                  <option key={days} value={days}>
-                    {days} days
-                  </option>
-                ))}
-              </select>
-            </label>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!canGrant}
-              onClick={onGrantAccess}
-              data-testid="apple-health-grant-submit"
-            >
-              {busyAction === "grant" && <Loader2Icon className="size-3.5 animate-spin" />}
-              Grant read access
-            </Button>
-          </div>
-
-          {lastMintedSlip && (
-            <div
-              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs"
-              data-testid="apple-health-minted-slip"
-            >
-              <span>
-                Read-only permission slip created for <strong>{lastMintedSlip.label}</strong> (<code>:health</code> only).
-              </span>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={onCopyPermissionSlip}
-                data-testid="apple-health-copy-slip"
-              >
-                {slipCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-                {slipCopied ? "Copied" : "Copy permission slip"}
-              </Button>
-            </div>
+              {lastMintedSlip && (
+                <div
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs"
+                  data-testid="apple-health-minted-slip"
+                >
+                  <div className="flex flex-col gap-0.5">
+                    <span>
+                      Read-only permission slip created for <strong>{lastMintedSlip.label}</strong> (health summaries
+                      only).
+                    </span>
+                    <span className="text-muted-foreground">
+                      Paste this permission slip into your agent so it can read your health summaries.
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={onCopyPermissionSlip}
+                    data-testid="apple-health-copy-slip"
+                  >
+                    {slipCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+                    {slipCopied ? "Copied" : "Copy permission slip"}
+                  </Button>
+                </div>
+              )}
+            </>
           )}
 
           {grants.length > 0 && (
@@ -492,6 +561,19 @@ export function AppleHealthView(props: AppleHealthViewProps) {
               ))}
             </ul>
           )}
+
+          <p className="mt-2 text-xs text-muted-foreground" data-testid="apple-health-delegations-link">
+            Grants listed here are tracked on this device. View or revoke grants from any device at{" "}
+            <a
+              href="https://account.tinycloud.xyz/delegations"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:text-foreground"
+            >
+              account.tinycloud.xyz/delegations
+            </a>
+            .
+          </p>
         </div>
       )}
     </SectionCard>
@@ -511,6 +593,7 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
   const [selectedDelegateDid, setSelectedDelegateDid] = useState("");
   const [grantLabel, setGrantLabel] = useState("");
   const [grantDays, setGrantDays] = useState<number>(29);
+  const [showCustomAgentInput, setShowCustomAgentInput] = useState(false);
   const [lastMintedSlip, setLastMintedSlip] = useState<{ cid: string; label: string; serializedDelegation: string } | null>(null);
   const [slipCopied, setSlipCopied] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -563,13 +646,11 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
     setError(null);
     setNotice(null);
     try {
-      setHealthSyncEnabled(addr, true);
-      const outcome = await syncAppleHealthNow(tcw, { interactive: true, force: true });
+      const outcome = await connectAppleHealth(tcw);
       await refreshState();
       if (outcome.status === "synced") {
-        setNotice(`Synced ${outcome.outcome.saved.length} daily ${outcome.outcome.saved.length === 1 ? "summary" : "summaries"} to your :health space.`);
+        setNotice(formatHealthSyncNotice("connect", outcome.outcome.saved.length));
       } else if (outcome.status === "error") {
-        setHealthSyncEnabled(addr, false);
         setError(outcome.error);
       }
     } finally {
@@ -585,7 +666,7 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
       const outcome = await syncAppleHealthNow(tcw, { interactive: true, force: true });
       await refreshState();
       if (outcome.status === "synced") {
-        setNotice(`Updated ${outcome.outcome.saved.length} daily ${outcome.outcome.saved.length === 1 ? "summary" : "summaries"}.`);
+        setNotice(formatHealthSyncNotice("sync", outcome.outcome.saved.length));
       } else if (outcome.status === "error") {
         setError(outcome.error);
       }
@@ -614,7 +695,7 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
     setConfirmDeleteOpen(false);
     setHealthSyncEnabled(addr, false);
     setSyncSnapshot(getHealthSyncSnapshot(addr));
-    setNotice("Apple Health foreground sync disconnected. Stored records stay in :health unless you delete them.");
+    setNotice("Apple Health sync disconnected. Previously synced summaries stay in your private health space until you delete them.");
     setBusyAction(null);
   };
 
@@ -634,7 +715,7 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
       setRecords([]);
       setConfirmDeleteOpen(false);
       setSyncSnapshot(getHealthSyncSnapshot(addr));
-      setNotice(`Deleted ${deleted.data.deleted} daily health ${deleted.data.deleted === 1 ? "record" : "records"} from your :health space.`);
+      setNotice(`Deleted ${deleted.data.deleted} daily health ${deleted.data.deleted === 1 ? "summary" : "summaries"} from your private health space.`);
     } finally {
       setBusyAction(null);
     }
@@ -662,6 +743,7 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
       });
       setSelectedDelegateDid("");
       setGrantLabel("");
+      setShowCustomAgentInput(false);
       const addr = tcw.session()?.address;
       if (addr) setGrants(readTrackedHealthReadGrants(addr));
     } finally {
@@ -712,6 +794,7 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
       selectedDelegateDid={selectedDelegateDid}
       grantLabel={grantLabel}
       grantDays={grantDays}
+      showCustomAgentInput={showCustomAgentInput}
       grants={grants}
       lastMintedSlip={lastMintedSlip}
       slipCopied={slipCopied}
@@ -730,6 +813,17 @@ function AppleHealthController({ tcw }: { tcw: TinyCloudWeb }) {
       onSelectAgent={(agent) => {
         setSelectedDelegateDid(agent.agentDid);
         setGrantLabel(agent.label);
+        setShowCustomAgentInput(false);
+      }}
+      onToggleCustomAgentInput={() => {
+        setShowCustomAgentInput((prev) => {
+          const next = !prev;
+          if (next && agents.some((agent) => agent.agentDid === selectedDelegateDid)) {
+            setSelectedDelegateDid("");
+            setGrantLabel("");
+          }
+          return next;
+        });
       }}
       onGrantAccess={() => void handleGrantAccess()}
       onRevokeGrant={(cid) => void handleRevokeGrant(cid)}

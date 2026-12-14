@@ -247,6 +247,16 @@ export type HealthStoreClient = Pick<TinyCloudWeb, "session" | "kvForSpace" | "k
 };
 
 async function ensureActiveHealthDescriptor(tcw: HealthStoreClient, networkId: string): Promise<KeyDescriptor> {
+  const describe = tcw.keys.describeKey;
+  if (typeof describe === "function") {
+    const existing = await describe.call(tcw.keys, HEALTH_KEY_PATH, { networkId });
+    if (existing !== null) {
+      if (existing.state !== "active" || existing.kind !== "deterministic") {
+        throw new Error(`health_key_descriptor_invalid: state=${existing.state} kind=${existing.kind}`);
+      }
+      return existing;
+    }
+  }
   const descriptor = await tcw.keys.ensureKey(HEALTH_KEY_PATH, { networkId });
   if (descriptor.state !== "active" || descriptor.kind !== "deterministic") {
     throw new Error(`health_key_descriptor_invalid: state=${descriptor.state} kind=${descriptor.kind}`);

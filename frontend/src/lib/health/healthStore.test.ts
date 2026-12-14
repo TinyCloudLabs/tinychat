@@ -311,4 +311,63 @@ describe("healthStore (:health + health/v1)", () => {
     expect(store.has(`${healthDailyKvPrefix()}2026-12-13`)).toBe(false);
     expect(store.has("other/key")).toBe(true);
   });
+
+  test("saveHealthDailySummaries reads active descriptor via describeKey without calling ensureKey, and falls back when null", async () => {
+    const { client, networkId } = createHealthStoreFake();
+    const activeDescriptor: KeyDescriptor = {
+      networkId,
+      keyPath: HEALTH_KEY_PATH,
+      alg: "x25519-aes256gcm/v1",
+      keyVersion: 1,
+      publicEncryptionKey: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+      kind: "deterministic",
+      state: "active",
+    };
+
+    let describeCalls = 0;
+    let ensureCalls = 0;
+    const describeOnlyClient: HealthStoreClient = {
+      ...client,
+      keys: {
+        ...client.keys,
+        async describeKey(keyPath: string, keyOpts?: { networkId?: string }) {
+          describeCalls += 1;
+          expect(keyPath).toBe(HEALTH_KEY_PATH);
+          expect(keyOpts?.networkId).toBe(networkId);
+          return activeDescriptor;
+        },
+        async ensureKey() {
+          ensureCalls += 1;
+          return activeDescriptor;
+        },
+      } as unknown as HealthStoreClient["keys"],
+    };
+
+    const res1 = await saveHealthDailySummaries(describeOnlyClient, sampleSummaries);
+    expect(res1.ok).toBe(true);
+    expect(describeCalls).toBe(1);
+    expect(ensureCalls).toBe(0);
+
+    let fallbackDescribeCalls = 0;
+    let fallbackEnsureCalls = 0;
+    const fallbackClient: HealthStoreClient = {
+      ...client,
+      keys: {
+        ...client.keys,
+        async describeKey() {
+          fallbackDescribeCalls += 1;
+          return null;
+        },
+        async ensureKey() {
+          fallbackEnsureCalls += 1;
+          return activeDescriptor;
+        },
+      } as unknown as HealthStoreClient["keys"],
+    };
+
+    const res2 = await saveHealthDailySummaries(fallbackClient, sampleSummaries);
+    expect(res2.ok).toBe(true);
+    expect(fallbackDescribeCalls).toBe(1);
+    expect(fallbackEnsureCalls).toBe(1);
+  });
 });
