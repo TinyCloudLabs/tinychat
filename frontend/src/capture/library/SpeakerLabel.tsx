@@ -14,7 +14,7 @@ export const SpeakerNamesContext = createContext<SpeakerNamesController | undefi
 export const NameSuggestionsContext = createContext<NameSuggestionsController | undefined>(undefined);
 
 export interface VoiceprintInviteActions {
-  openkeyHost: string;
+  connect: () => Promise<void>;
   createInviteForName: (name: string) => Promise<{ shareUrl: string; message: string }>;
 }
 
@@ -145,7 +145,7 @@ function ContextualVoiceprintInvite({ name }: { name: string }) {
     | { kind: "idle" }
     | { kind: "creating" }
     | { kind: "copied"; message: string; msgCopied: boolean }
-    | { kind: "auth"; url: string }
+    | { kind: "auth"; termsUrl?: string }
     | { kind: "error"; text: string }
   >({ kind: "idle" });
   const lastName = useRef(name);
@@ -163,8 +163,7 @@ function ContextualVoiceprintInvite({ name }: { name: string }) {
       setState({ kind: "copied", message: res.message, msgCopied: false });
     } catch (err) {
       if (err instanceof OpenKeyAuthRequiredError) {
-        const loginUrl = err.termsUrl ?? `${invite.openkeyHost.replace(/\/+$/, "")}/auth/login`;
-        setState({ kind: "auth", url: loginUrl });
+        setState({ kind: "auth", termsUrl: err.termsUrl });
       } else {
         setState({ kind: "error", text: err instanceof Error ? err.message : "Could not create invite." });
       }
@@ -193,14 +192,19 @@ function ContextualVoiceprintInvite({ name }: { name: string }) {
   if (state.kind === "auth") {
     return (
       <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="speaker-voiceprint-invite-auth">
-        <span>Sign in to OpenKey first</span>
+        {state.termsUrl && <a href={state.termsUrl} target="_blank" rel="noopener noreferrer">Review OpenKey terms</a>}
         <Button
           type="button"
           size="sm"
           variant="outline"
-          onClick={() => window.open(state.url, "_blank", "noopener,noreferrer")}
+          onClick={() => {
+            setState({ kind: "creating" });
+            void invite.connect().then(trigger, (error) => {
+              setState({ kind: "error", text: error instanceof Error ? error.message : "Could not connect OpenKey." });
+            });
+          }}
         >
-          Open OpenKey
+          Connect OpenKey and invite
           <ExternalLinkIcon className="ml-1 size-3" aria-hidden />
         </Button>
       </span>

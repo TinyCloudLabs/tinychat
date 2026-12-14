@@ -152,7 +152,8 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
     if (!voiceprintNamingEnabled() || !openkeyHost) return undefined;
     const apiOrigin = resolveOpenKeyApiOrigin(openkeyHost);
     return {
-      openkeyHost,
+      // Load browser OAuth only when the user requests it.
+      connect: async () => (await import("@/lib/speakerNaming/voiceprintAuth")).connectVoiceprints(tcw, apiOrigin),
       createInviteForName: async (name: string) => {
         const created = await createPeerVoiceprintInvite({
           tcw,

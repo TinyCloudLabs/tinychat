@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionStore } from "@tinyboilerplate/client";
 import type { FirefliesSentence } from "@/lib/connectors/firefliesClient";
 import { audioBaseKey, putAudio, blobPartSource } from "@/lib/audio/audioStore";
 import { VOICE_NOTE_SOURCE } from "@/lib/voiceNotes/voiceNoteStore";
@@ -7,7 +6,7 @@ import { encodeWavPcm16, TRANSCRIPTION_SAMPLE_RATE } from "@/lib/voiceNotes/voic
 import { namingSpace } from "./namingSpace.fixture";
 import {
   loadActiveVoiceprintDelegations,
-  parseBiometricConsentCallbackHash,
+  parseBiometricConsentCallbackObject,
   saveBiometricConsentCallback,
   createPeerVoiceprintInvite,
   deletePendingVoiceprintInvite,
@@ -16,8 +15,6 @@ import {
   OpenKeyAuthRequiredError,
   pollPendingVoiceprintInvites,
   saveVoiceprintDelegation,
-  stashPendingConsentHash,
-  takeStashedConsentHash,
 } from "./voiceprintDelegationStore";
 import { clipSpeakerTracks } from "./voiceprintTrackLoader";
 import { createLiveVoiceprintMatcher } from "./voiceprintLiveMatcher";
@@ -38,7 +35,7 @@ const SEALED_ENVELOPE = {
 };
 
 describe("voiceprintDelegationStore", () => {
-  test("parses OpenKey #biometric_consent fragment, saves to tcw.kv, and filters expired delegations", async () => {
+  test("saves only OpenKey result metadata to tcw.kv and filters expired delegations", async () => {
     const space = namingSpace();
     const now = Date.parse("2026-12-08T12:00:00Z");
 
@@ -53,11 +50,10 @@ describe("voiceprintDelegationStore", () => {
       linkId: "bcl_test123",
       sealedVoiceprint: SEALED_ENVELOPE,
     };
-    const hash = `#biometric_consent=${Buffer.from(JSON.stringify(callback), "utf8").toString("base64url")}`;
-    const parsed = parseBiometricConsentCallbackHash(hash);
+    const parsed = parseBiometricConsentCallbackObject(callback);
     expect(parsed).not.toBeNull();
     expect(parsed!.delegationCid).toBe("bafkreihunter1234567890");
-    expect(parsed!.sealedVoiceprint).toEqual(SEALED_ENVELOPE);
+    expect(parsed).not.toHaveProperty("sealedVoiceprint");
 
     expect(await saveBiometricConsentCallback(space.tcw, parsed!)).toBe(true);
 
@@ -66,9 +62,7 @@ describe("voiceprintDelegationStore", () => {
       delegateId: "bafkreiexpired999",
       displayName: "Expired Guest",
       ownerDid: "did:pkh:eip155:1:0x1111111111111111111111111111111111111111",
-      delegation: "expired",
       expiresAt: "2026-12-01T00:00:00Z",
-      voiceprint: SEALED_ENVELOPE,
     })).toBe(true);
 
     const active = await loadActiveVoiceprintDelegations(space.tcw, { nowMs: now });
@@ -76,15 +70,14 @@ describe("voiceprintDelegationStore", () => {
     expect(active[0]).toMatchObject({
       delegateId: "bafkreihunter1234567890",
       displayName: "Hunter Horsfall",
-      voiceprint: SEALED_ENVELOPE,
+      ownerDid: callback.ownerDid,
     });
   });
 
-  test("rejects malformed or non-biometric callback hashes", () => {
-    expect(parseBiometricConsentCallbackHash("")).toBeNull();
-    expect(parseBiometricConsentCallbackHash("#biometric_consent=not-json")).toBeNull();
-    const bad = Buffer.from(JSON.stringify({ delegationCid: "bad id with spaces", biometricOnly: true }), "utf8").toString("base64url");
-    expect(parseBiometricConsentCallbackHash(`#biometric_consent=${bad}`)).toBeNull();
+  test("rejects malformed or non-biometric consent results", () => {
+    expect(parseBiometricConsentCallbackObject(null)).toBeNull();
+    expect(parseBiometricConsentCallbackObject("not-json")).toBeNull();
+    expect(parseBiometricConsentCallbackObject({ delegationCid: "bad id with spaces", biometricOnly: true })).toBeNull();
   });
 });
 
@@ -107,17 +100,13 @@ describe("clipSpeakerTracks", () => {
     );
     expect(tracks).toHaveLength(1);
     expect(tracks[0]!.track_id).toBe("Them 1");
-    expect(tracks[0]!.track_mode).toBe("isolated_opted_in");
-    expect(tracks[0]!.encoding).toBe("wav");
-    // 15s of 16 kHz mono 16-bit PCM = 44 + 480000 bytes
-    const rawWav = Buffer.from(tracks[0]!.audio_b64, "base64");
-    expect(rawWav.subarray(0, 4).toString("ascii")).toBe("RIFF");
-    expect(rawWav.byteLength).toBe(44 + 15 * sr * 2);
+    expect(tracks[0]!.pcm.length).toBe(15 * sr);
+    expect(tracks[0]!.pcm.every((sample) => sample === Math.fround(0.4))).toBe(true);
   });
 });
 
 describe("createLiveVoiceprintMatcher", () => {
-  test("mints & caches short-lived backend match token, loads KV delegations + clipped tracks, and posts directly to PTX", async () => {
+  test("embeds clipped PCM locally and sends only the probe and grant to OpenKey", async () => {
     const space = namingSpace();
     const sr = TRANSCRIPTION_SAMPLE_RATE;
     const sentences: FirefliesSentence[] = [
@@ -149,54 +138,30 @@ describe("createLiveVoiceprintMatcher", () => {
       delegateId: "bafkreihunterlive",
       displayName: "Hunter Horsfall",
       ownerDid: "did:pkh:eip155:1:0x7F2176e7a10F20a38fD06488Db8A41AbBCeA52ce",
-      delegation: "dlg",
       expiresAt: "2027-01-01T00:00:00Z",
-      voiceprint: SEALED_ENVELOPE,
     });
 
-    let tokenMints = 0;
-    let ptxMatchCalls = 0;
-    const fakeFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      const target = String(url);
-      if (target === "https://api.tinychat.test/api/transcriber/private-cloud/biometrics/match-token") {
-        tokenMints++;
-        expect((init?.headers as Record<string, string>)["X-Requested-With"]).toBe("XMLHttpRequest");
-        expect((init?.headers as Record<string, string>).authorization).toBe("Bearer session-jwt");
-        return new Response(JSON.stringify({
-          ptx_origin: "https://ptx.tinycloud.test",
-          token: "tcbm_live_short_token.sig",
-          expires_at: "2026-12-08T12:05:00Z",
-          ttl_seconds: 300,
-        }), { status: 201, headers: { "content-type": "application/json" } });
-      }
-      if (target === "https://ptx.tinycloud.test/v1/biometrics/voiceprint/match") {
-        ptxMatchCalls++;
-        expect((init?.headers as Record<string, string>).authorization).toBe("Bearer tcbm_live_short_token.sig");
-        const body = JSON.parse(String(init?.body ?? "{}")) as { tracks: { track_id: string }[]; candidates: { voiceprint: unknown }[] };
-        expect(body.candidates[0]!.voiceprint).toEqual(SEALED_ENVELOPE);
-        return new Response(JSON.stringify({
-          model_id: "nemo-en-titanet-small",
-          model_version: "1",
-          results: [{
-            track_id: body.tracks[0]!.track_id,
-            delegate_id: "bafkreihunterlive",
-            display_name: "Hunter Horsfall",
-            confidence: 0.89,
-            matched: true,
-            abstained: false,
-          }],
-        }), { status: 200, headers: { "content-type": "application/json" } });
-      }
-      throw new Error(`Unexpected fetch URL: ${target}`);
+    const calls: string[] = [];
+    const embedding = Buffer.alloc(192 * 4, 1).toString("base64");
+    const fakeFetch = (async (url: string, init: RequestInit) => {
+      calls.push(url);
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer openkey-token");
+      expect(JSON.parse(String(init.body))).toEqual({
+        delegationCid: "bafkreihunterlive", dim: 192, model_id: "nemo-titanet-large", embedding_fp32_b64: embedding,
+      });
+      return Response.json({ match: true });
     }) as unknown as typeof fetch;
-
-    const fakeSession = { getToken: () => "session-jwt", isExpired: () => false } as unknown as SessionStore;
-    const fakeDecode = async () => ({ channels: [pcm, pcm], sampleRate: sr });
+    const fakeDecode = async () => ({ channels: [pcm.slice(), pcm.slice()], sampleRate: sr });
 
     const matcher = createLiveVoiceprintMatcher({
       tcw: space.tcw,
-      backendUrl: "https://api.tinychat.test",
-      sessionStore: fakeSession,
+      openkeyApiUrl: "https://api.openkey.so",
+      getAuthToken: async () => "openkey-token",
+      embed: async (clip) => {
+        expect(clip.length).toBe(7 * sr);
+        expect(clip[0]).toBe(pcm[5 * sr]);
+        return embedding;
+      },
       fetchImpl: fakeFetch,
       decode: fakeDecode,
       now: () => Date.parse("2026-12-08T12:00:00Z"),
@@ -205,13 +170,11 @@ describe("createLiveVoiceprintMatcher", () => {
     const r1 = await matcher({ sourceId: "note-live", eligibleLabels: ["Them 1"], candidateNames: [] }, new AbortController().signal);
     const r2 = await matcher({ sourceId: "note-live", eligibleLabels: ["Them 1"], candidateNames: [] }, new AbortController().signal);
 
-    expect(tokenMints).toBe(1); // cached across calls within TTL
-    expect(ptxMatchCalls).toBe(2);
+    expect(calls).toEqual(Array(2).fill("https://api.openkey.so/api/biometrics/match"));
     expect(r1).toEqual([{
       track_id: "Them 1",
       delegate_id: "bafkreihunterlive",
       display_name: "Hunter Horsfall",
-      confidence: 0.89,
       matched: true,
       abstained: false,
     }]);
@@ -220,7 +183,7 @@ describe("createLiveVoiceprintMatcher", () => {
 });
 
 describe("cross-device peer voiceprint invite & claim loop", () => {
-  test("creates pending invite, polls pending -> approved, saves sealed delegation to tcw.kv, and DELETEs /result", async () => {
+  test("creates pending invite, polls pending -> approved, saves metadata to tcw.kv, and DELETEs /result", async () => {
     const space = namingSpace();
     // Add del() to namingSpace mock kv
     const kvMap = new Map<string, string>();
@@ -275,6 +238,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
       openkeyWebUrl: "https://openkey.so",
       requesterName: "Roman",
       recipientHint: "Hunter",
+      getAuthToken: async () => "openkey-token",
       fetchImpl: fakeFetch,
     });
     expect(created.shareUrl).toBe("https://openkey.so/a/bcl_peer_12345");
@@ -282,6 +246,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
 
     // Poll while pending
     const p1 = await pollPendingVoiceprintInvites({
+      getAuthToken: async () => "openkey-token",
       tcw: space.tcw, openkeyApiUrl: "https://api.openkey.so", fetchImpl: fakeFetch, nowMs: Date.parse("2026-12-08T12:00:00Z"),
     });
     expect(p1).toEqual({ claimed: 0, pending: 1, cleared: 0 });
@@ -289,6 +254,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
     // Peer approves on their device -> creator polls -> claimed & saved & deleted on OpenKey
     phase = "approved";
     const p2 = await pollPendingVoiceprintInvites({
+      getAuthToken: async () => "openkey-token",
       tcw: space.tcw, openkeyApiUrl: "https://api.openkey.so", fetchImpl: fakeFetch, nowMs: Date.parse("2026-12-08T12:00:00Z"),
     });
     expect(p2).toEqual({ claimed: 1, pending: 0, cleared: 0 });
@@ -297,37 +263,11 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
 
     const active = await loadActiveVoiceprintDelegations(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") });
     expect(active).toHaveLength(1);
-    expect(active[0]).toMatchObject({ delegateId: "bafkreipeerhunter123", displayName: "Hunter Horsfall", voiceprint: SEALED_ENVELOPE });
+    expect(active[0]).toMatchObject({ delegateId: "bafkreipeerhunter123", displayName: "Hunter Horsfall" });
+    expect(active[0]).not.toHaveProperty("voiceprint");
   });
 
-  test("stashes and drains #biometric_consent hash across sign-in via sessionStorage", () => {
-    const store = new Map<string, string>();
-    (globalThis as unknown as { sessionStorage: Storage }).sessionStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => { store.set(k, v); },
-      removeItem: (k: string) => { store.delete(k); },
-      clear: () => { store.clear(); },
-      key: () => null,
-      length: 0,
-    };
-    const cb = {
-      delegationCid: "bafkreistash123",
-      delegation: "dlg",
-      ownerDid: "did:pkh:eip155:1:0x7F2176e7a10F20a38fD06488Db8A41AbBCeA52ce",
-      optionalDisplayName: "Hunter",
-      purpose: "voiceprint_peer_match",
-      expiresAt: "2027-01-01T00:00:00Z",
-      biometricOnly: true,
-      linkId: "bcl_stash",
-      sealedVoiceprint: SEALED_ENVELOPE,
-    };
-    const hash = `#biometric_consent=${Buffer.from(JSON.stringify(cb), "utf8").toString("base64url")}`;
-    expect(stashPendingConsentHash(hash)).toBe(true);
-    expect(takeStashedConsentHash()).toBe(hash);
-    expect(takeStashedConsentHash()).toBeNull();
-  });
-
-  test("supersedes older delegations for the same ownerDid so re-inviting a peer never causes a PTX margin tie", async () => {
+  test("supersedes older delegations for the same ownerDid so re-inviting a peer never causes a tie", async () => {
     const space = namingSpace();
     const kvMap = new Map<string, string>();
     const origPut = space.tcw.kv.put.bind(space.tcw.kv);
@@ -342,19 +282,15 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
       delegateId: "bafkreiold111",
       displayName: "Alice Old",
       ownerDid,
-      delegation: "dlg-old",
       expiresAt: "2027-01-01T00:00:00Z",
       savedAt: "2026-12-01T00:00:00Z",
-      voiceprint: SEALED_ENVELOPE,
     });
     await saveVoiceprintDelegation(space.tcw, {
       delegateId: "bafkreinew222",
       displayName: "Alice New",
       ownerDid,
-      delegation: "dlg-new",
       expiresAt: "2027-06-01T00:00:00Z",
       savedAt: "2026-12-08T00:00:00Z",
-      voiceprint: SEALED_ENVELOPE,
     });
 
     const active = await loadActiveVoiceprintDelegations(space.tcw, { nowMs: Date.parse("2026-12-08T12:00:00Z") });
@@ -377,6 +313,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
       openkeyApiUrl: "https://api.openkey.so",
       openkeyWebUrl: "https://openkey.so",
       requesterName: "TinyCloud One",
+      getAuthToken: async () => "expired",
       fetchImpl: (async () => new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 })) as unknown as typeof fetch,
     })).rejects.toBeInstanceOf(OpenKeyAuthRequiredError);
 
@@ -386,6 +323,7 @@ describe("cross-device peer voiceprint invite & claim loop", () => {
       openkeyWebUrl: "https://openkey.so",
       requesterName: "TinyCloud One",
       recipientHint: "Alice",
+      getAuthToken: async () => "openkey-token",
       fetchImpl: (async () => new Response(JSON.stringify({
         linkId: "bcl_cancel_999",
         path: "/a/bcl_cancel_999",

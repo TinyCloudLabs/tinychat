@@ -1,4 +1,5 @@
 import fs from "fs";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "path";
@@ -75,6 +76,7 @@ const exoBuildInfo = {
 };
 
 export default defineConfig(({ command, mode }) => {
+  const voiceprints = loadEnv(mode, rootDir, "VITE_").VITE_BIOMETRICS_VOICEPRINTS === "true";
   if (command === "build") {
     const origin = loadEnv(mode, rootDir, "VITE_").VITE_EXO_PTX_UPLOAD_ORIGIN;
     let valid = false;
@@ -101,6 +103,26 @@ export default defineConfig(({ command, mode }) => {
   // Vite externalizes Node builtins in the browser, which silently broke the
   // GPU cert-chain check and an on-chain quote encoding. Polyfill the globals.
   plugins: [
+    // The enrollment origin does not allow browser CORS. Publish only verified, same-origin
+    // parts on enabled builds; keep each part below Pages' per-file limit.
+    voiceprints && {
+      name: "tinychat-titanet-model",
+      apply: "build",
+      async generateBundle() {
+        const digest = createHash("sha256");
+        for (let i = 0; i < 4; i++) {
+          const fileName = `models/titanet-large.onnx.part${i}`;
+          const response = await fetch(`https://voiceprints.tinycloud.xyz/${fileName}`);
+          if (!response.ok) throw new Error(`${fileName}: HTTP ${response.status}`);
+          const source = new Uint8Array(await response.arrayBuffer());
+          digest.update(source);
+          this.emitFile({ type: "asset", fileName, source });
+        }
+        if (digest.digest("hex") !== "d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77") {
+          throw new Error("TitaNet model checksum mismatch");
+        }
+      },
+    },
     {
       name: "tinychat-agent-artifacts",
       apply: "build",
@@ -227,6 +249,8 @@ export default defineConfig(({ command, mode }) => {
         // fetched when the replication flag is ON (lazy import in lib/replication); runtime-cached below.
         // assets/404.html is Pages' answer for a missing build file (public/assets/404.html), never a page to cache.
         globIgnores: [
+          // Neither the speaker model nor its runtime belongs in the install-time download.
+          "assets/titanet*.js", "assets/ort-wasm-*.wasm", "models/**",
           "agents/**", "assets/tauri-window-*.js", "**/franken_markdown_bg*.wasm",
           "assets/kv-storage*.js", "assets/replica-*.js", "assets/profile-gate-*.js", "assets/404.html",
           // The desktop app's tile page and its own script and style (src/callPrompt): a web install never shows it.
@@ -239,7 +263,7 @@ export default defineConfig(({ command, mode }) => {
         // ...except the static /agents docs (and /api, should one ever be same-origin). Precached files
         // still win: their route is registered first. Mirrors Pages: public/_redirects for /agents, and its
         // single-page-app fallback for every other path (no top-level 404.html).
-        navigateFallbackDenylist: [/^\/agents(?:\/|$)/, /^\/api(?:\/|$)/],
+        navigateFallbackDenylist: [/^\/agents(?:\/|$)/, /^\/api(?:\/|$)/, /^\/voiceprint-connect\//],
         // The runtime caches are the notes renderer's WASM and the replication chunks, same-origin and content-hashed.
         // Everything else outside the precache is not intercepted, so API and cross-origin traffic
         // (api.tinycloud.chat, the TinyCloud nodes, OpenKey, RedPill, Google, Fireflies …) always goes
@@ -302,6 +326,7 @@ export default defineConfig(({ command, mode }) => {
   optimizeDeps: {
     exclude: ["@tinycloud/web-sdk"],
   },
+  worker: { format: "es" },
   build: {
     rollupOptions: {
       // The app. The desktop app's tile page (CALL_PROMPT_PAGE above, which shares only the Tauri core chunk) is an
@@ -326,6 +351,16 @@ export default defineConfig(({ command, mode }) => {
   },
   server: {
     port: 5186,
+    proxy: voiceprints ? {
+      "^/models/titanet-large\\.onnx\\.part[0-3]$": {
+        target: "https://voiceprints.tinycloud.xyz",
+        changeOrigin: true,
+        configure: (proxy) => proxy.on("proxyReq", (request) => {
+          request.removeHeader("cookie");
+          request.removeHeader("authorization");
+        }),
+      },
+    } : undefined,
     allowedHosts: true,
     ...(fs.existsSync("./localhost.pem") && {
       https: {

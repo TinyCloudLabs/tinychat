@@ -40,5 +40,5 @@ VITE_CALENDAR_LINKING = "true"
 # onAccountSetupPending listener still keeps web-sdk's own setup toast away.
 # Adaptive, agent-programmable Feed (Phases 1 & 2).
 VITE_ADAPTIVE_FEED = "true"
-# Track 1 opt-in voiceprint speaker naming (flip to "true" after PTX + OpenKey biometrics are live).
+# Keep production off until OpenKey speaker naming is verified on real calls.
 VITE_BIOMETRICS_VOICEPRINTS = "false"
