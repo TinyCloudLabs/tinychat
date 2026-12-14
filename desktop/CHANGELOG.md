@@ -1,5 +1,15 @@
 # exo-desktop
 
+## 0.30.0-beta.7
+
+### Minor Changes
+
+- 2f3097e: Add native Mac, Windows, and Linux application menus to TinyCloud One Desktop, including About TinyCloud One, Check for Updates, Settings, New Chat, New Recording, View zoom/reload controls, and Help links.
+
+### Patch Changes
+
+- 7ca752f: Mac and phone betas can now suggest speaker names using OpenKey match-only permissions. In Settings → Summaries & Speaker Names, connect OpenKey for this session and invite each enrolled peer. Mac and phone share approvals; web approvals are separate. The beta includes the verified TitaNet model (about 100 MB). Matching sends a voice embedding and grant reference to OpenKey, not the recording. Look for “Matched by voiceprint” in the transcript. Unmatched speakers still use calendar and transcript suggestions.
+
 ## 0.30.0-beta.6
 
 No changes in this release.

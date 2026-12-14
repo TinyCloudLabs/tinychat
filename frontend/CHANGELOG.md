@@ -16,6 +16,12 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0-beta.7
+
+### Patch Changes
+
+- 7ca752f: Mac and phone betas can now suggest speaker names using OpenKey match-only permissions. In Settings → Summaries & Speaker Names, connect OpenKey for this session and invite each enrolled peer. Mac and phone share approvals; web approvals are separate. The beta includes the verified TitaNet model (about 100 MB). Matching sends a voice embedding and grant reference to OpenKey, not the recording. Look for “Matched by voiceprint” in the transcript. Unmatched speakers still use calendar and transcript suggestions.
+
 ## 0.30.0-beta.6
 
 ### Patch Changes
