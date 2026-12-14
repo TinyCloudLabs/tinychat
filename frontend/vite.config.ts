@@ -21,6 +21,9 @@ const requireFromApp = createRequire(import.meta.url);
 const CALL_PROMPT_PAGE = "call-prompt.html";
 const isCallPromptPage = (ctx: { filename: string }) => path.basename(ctx.filename) === CALL_PROMPT_PAGE;
 
+// Workbox tests pathname + search, so exact endpoints may also end with a query.
+export const appShellExclusions = [/^\/agents(?:\/|\?|$)/, /^\/api(?:\/|\?|$)/, /^\/voiceprint-connect(?:\/|\?|$)/];
+
 /**
  * The tile page as small as it can be: without Vite's modulepreload polyfill, which a second page would otherwise move
  * out of the app's entry chunk into a shared chunk the app then loads too, and without the web app's manifest link.
@@ -285,10 +288,8 @@ export default defineConfig(({ command, mode }) => {
         maximumFileSizeToCacheInBytes: 24 * 1024 * 1024,
         // App routes (/, /chat/*) are client-side: serve the precached index.html for navigations.
         navigateFallback: "index.html",
-        // ...except the static /agents docs (and /api, should one ever be same-origin). Precached files
-        // still win: their route is registered first. Mirrors Pages: public/_redirects for /agents, and its
-        // single-page-app fallback for every other path (no top-level 404.html).
-        navigateFallbackDenylist: [/^\/agents(?:\/|$)/, /^\/api(?:\/|$)/, /^\/voiceprint-connect\//],
+        // Keep agent docs, API requests and the PKCE callback out of the app shell.
+        navigateFallbackDenylist: appShellExclusions,
         // The runtime caches are the notes renderer's WASM and the replication chunks, same-origin and content-hashed.
         // Everything else outside the precache is not intercepted, so API and cross-origin traffic
         // (api.tinycloud.chat, the TinyCloud nodes, OpenKey, RedPill, Google, Fireflies …) always goes
