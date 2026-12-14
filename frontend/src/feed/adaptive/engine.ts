@@ -18,6 +18,64 @@ function hhmmToMinutes(hhmm: string): number {
   return (h ?? 0) * 60 + (m ?? 0);
 }
 
+/** IANA timezone of the current browser/device runtime, when available. */
+export function deviceTimeZone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === "string" && tz.trim().length > 0 ? tz : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Calendar date `YYYY-MM-DD` in `timezone` (or device local time if unset/invalid). */
+export function localDateStamp(nowMs: number, timezone?: string): string {
+  const date = new Date(nowMs);
+  if (timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(date);
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      const d = parts.find((p) => p.type === "day")?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {
+      /* Fall back to local device timezone if IANA string is unsupported. */
+    }
+  }
+  const y = String(date.getFullYear()).padStart(4, "0");
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/** Timestamp of the next time-of-day window boundary after `nowMs`, or `null` when windows do not rotate. */
+export function nextWindowBoundaryMs(policy: FeedPolicyV1, nowMs: number): number | null {
+  const windows = policy.windows.length ? policy.windows : DEFAULT_FEED_WINDOWS;
+  const boundaries = new Set<number>();
+  for (const win of windows) {
+    if (win.start === win.end) continue;
+    boundaries.add(((hhmmToMinutes(win.start) % 1440) + 1440) % 1440);
+    boundaries.add(((hhmmToMinutes(win.end) % 1440) + 1440) % 1440);
+  }
+  if (boundaries.size === 0) return null;
+  const currentMin = localMinutesOfDay(nowMs, policy.timezone);
+  let minDelta = 1441;
+  for (const boundary of boundaries) {
+    let delta = boundary - currentMin;
+    if (delta <= 0) delta += 1440;
+    if (delta < minDelta) minDelta = delta;
+  }
+  if (minDelta > 1440) return null;
+  // Aim 500ms past the minute mark so any timer firing slightly early still lands in the new window.
+  const subMinuteMs = ((nowMs % 60_000) + 60_000) % 60_000;
+  return Math.max(nowMs + 1_000, nowMs + minDelta * 60_000 - subMinuteMs + 500);
+}
+
 /** Minutes since midnight [0..1439] in `timezone` (or device local time if unset/invalid). */
 export function localMinutesOfDay(nowMs: number, timezone?: string): number {
   const date = new Date(nowMs);
@@ -148,6 +206,8 @@ function compareRanked<T>(a: RankedAdaptiveItem<T>, b: RankedAdaptiveItem<T>, cr
 export interface EvaluateAdaptiveFeedOptions {
   /** Manually evaluate the feed as if this time-of-day window were active (used for View Preview mode). */
   windowOverride?: TimeWindowId | null;
+  /** Temporarily show routine/window-held cards in the active stream (still keeps muted and scheduled cards out). */
+  bypassQuiet?: boolean;
 }
 
 /**
@@ -227,55 +287,57 @@ export function evaluateAdaptiveFeed<T>(
         continue;
       }
 
-      const explicitWindows = card.display?.windows;
-      const explicitlyInWindow = Boolean(explicitWindows?.includes(activeWindow.id));
-      if (explicitWindows?.length && !explicitlyInWindow) {
-        const targetWin = policy.windows.find((w) => w.id === explicitWindows[0])?.label ?? explicitWindows[0]!;
-        laterToday.push({
-          key: card.key,
-          item: card.item,
-          score: 0,
-          urgent: false,
-          reason: `Scheduled for ${targetWin}`,
-        });
-        continue;
-      }
-
-      const positiveActiveRule = activeRules.find((r) => r.boost > 0 && matchesRule(card, r.match));
-      const strongSuppressRule = !positiveActiveRule
-        ? activeRules.find((r) => r.boost <= -50 && matchesRule(card, r.match))
-        : undefined;
-      if (strongSuppressRule) {
-        laterToday.push({
-          key: card.key,
-          item: card.item,
-          score: strongSuppressRule.boost,
-          urgent: false,
-          reason: `${activeWindow.label} · ${strongSuppressRule.label}`,
-        });
-        continue;
-      }
-      if (!positiveActiveRule) {
-        if (activeWindow.mode === "quiet" && !explicitlyInWindow) {
+      if (!options?.bypassQuiet) {
+        const explicitWindows = card.display?.windows;
+        const explicitlyInWindow = Boolean(explicitWindows?.includes(activeWindow.id));
+        if (explicitWindows?.length && !explicitlyInWindow) {
+          const targetWin = policy.windows.find((w) => w.id === explicitWindows[0])?.label ?? explicitWindows[0]!;
           laterToday.push({
             key: card.key,
             item: card.item,
             score: 0,
             urgent: false,
-            reason: `Quiet ${activeWindow.label.toLowerCase()} · Held for Morning`,
+            reason: `Scheduled for ${targetWin}`,
           });
           continue;
         }
-        const heldReason = hiddenByOtherWindowRule(card, policy, activeWindow.id);
-        if (heldReason) {
+
+        const positiveActiveRule = activeRules.find((r) => r.boost > 0 && matchesRule(card, r.match));
+        const strongSuppressRule = !positiveActiveRule
+          ? activeRules.find((r) => r.boost <= -50 && matchesRule(card, r.match))
+          : undefined;
+        if (strongSuppressRule) {
           laterToday.push({
             key: card.key,
             item: card.item,
-            score: 0,
+            score: strongSuppressRule.boost,
             urgent: false,
-            reason: heldReason,
+            reason: `${activeWindow.label} · ${strongSuppressRule.label}`,
           });
           continue;
+        }
+        if (!positiveActiveRule) {
+          if (activeWindow.mode === "quiet" && !explicitlyInWindow) {
+            laterToday.push({
+              key: card.key,
+              item: card.item,
+              score: 0,
+              urgent: false,
+              reason: `Quiet ${activeWindow.label.toLowerCase()} · Held for Morning`,
+            });
+            continue;
+          }
+          const heldReason = hiddenByOtherWindowRule(card, policy, activeWindow.id);
+          if (heldReason) {
+            laterToday.push({
+              key: card.key,
+              item: card.item,
+              score: 0,
+              urgent: false,
+              reason: heldReason,
+            });
+            continue;
+          }
         }
       }
     }

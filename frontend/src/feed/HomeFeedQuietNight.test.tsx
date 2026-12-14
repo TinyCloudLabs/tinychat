@@ -4,7 +4,7 @@ import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
-import { compileFeedPromptLocal, STARTER_FEED_PROMPTS } from "./adaptive";
+import { compileFeedPromptLocal, savePausedQuietWindow, STARTER_FEED_PROMPTS, type FeedPolicyV1 } from "./adaptive";
 import { HomeFeedEntries } from "./HomeFeedEntries";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
 
@@ -45,13 +45,19 @@ class QuietObserver { observe() {} unobserve() {} disconnect() {} takeRecords() 
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
+  savePausedQuietWindow(null);
+  try { window.localStorage?.clear(); } catch { /* ignore */ }
   delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
   MotionGlobalConfig.skipAnimations = false;
   restore?.(); restore = undefined;
   setSystemTime();
 });
 
-async function mount(entries: HomeFeedEntry[], at = NIGHT) {
+async function mount(
+  entries: HomeFeedEntry[],
+  at = NIGHT,
+  options?: { policy?: FeedPolicyV1; onSavePolicy?: (policy: FeedPolicyV1, promptText: string) => Promise<void> | void },
+) {
   restore ??= installDom();
   setSystemTime(new Date(at));
   (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = QuietObserver;
@@ -66,15 +72,31 @@ async function mount(entries: HomeFeedEntry[], at = NIGHT) {
     async markSeen() {}, async snooze() {}, async setDefaultSelector() {},
     subscribe() { return () => {}; },
   };
-  const policy = compileFeedPromptLocal(STARTER_FEED_PROMPTS[0]!.prompt);
-  policy.timezone = "UTC";
+  const policy = options?.policy ?? (() => {
+    const compiled = compileFeedPromptLocal(STARTER_FEED_PROMPTS[0]!.prompt);
+    compiled.timezone = "UTC";
+    return compiled;
+  })();
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.add(root);
-  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={source} adaptive={{ enabled: true, policy, promptText: "daily rhythm", defaultSort: "adaptive" }} /></MemoryRouter>));
+  await act(async () => root.render(
+    <MemoryRouter>
+      <HomeFeedEntries
+        source={source}
+        adaptive={{
+          enabled: true,
+          policy,
+          promptText: "daily rhythm",
+          defaultSort: "adaptive",
+          ...(options?.onSavePolicy ? { onSavePolicy: options.onSavePolicy } : {}),
+        }}
+      />
+    </MemoryRouter>,
+  ));
   await act(async () => {});
-  return { host, messages };
+  return { host, messages, root };
 }
 
 test("in a Quiet window, decisions held in Later today are not counted as needing the owner now", async () => {
@@ -103,4 +125,135 @@ test("outside a Quiet window the same decisions count as needing the owner", asy
   const { host } = await mount([ask(1), ask(2)], Date.parse("2026-12-07T10:00:00Z"));
   expect(host.querySelector("header p")!.textContent).toContain("2 need you.");
   expect(host.querySelector("[data-held-needs]")).toBeNull();
+});
+
+test("Show full feed unlocks held cards for this night window, persists across reopen, and Back to quiet restores calm", async () => {
+  const first = await mount([ask(1), ask(2), ask(3), timer], Date.parse("2026-12-06T23:45:00Z"));
+  expect(first.host.querySelector('section[aria-label="Needs you"]')).toBeNull();
+
+  await act(async () => {
+    first.host.querySelector<HTMLButtonElement>("[data-show-full-feed]")!.click();
+  });
+
+  expect(first.host.querySelector("header p")!.textContent).toContain("3 need you.");
+  expect(first.host.querySelector('section[aria-label="Needs you"]')?.textContent).toContain("Approve draft 1");
+  expect(first.host.querySelector("[data-quiet-window-strip]")).toBeNull();
+  expect(first.host.querySelector("[data-quiet-paused-strip]")?.textContent).toContain("Showing full feed");
+
+  await act(async () => first.root.unmount());
+  roots.delete(first.root);
+  first.host.remove();
+
+  // Reopening after midnight (00:15) during the same Night window stays paused without extra clicks.
+  const reopened = await mount([ask(1), ask(2), ask(3), timer], Date.parse("2026-12-07T00:15:00Z"));
+  expect(reopened.host.querySelector("header p")!.textContent).toContain("3 need you.");
+  expect(reopened.host.querySelector("[data-quiet-paused-strip]")).not.toBeNull();
+
+  await act(async () => {
+    reopened.host.querySelector<HTMLButtonElement>("[data-resume-quiet]")!.click();
+  });
+  expect(reopened.host.querySelector("header p")!.textContent).toContain("Nothing needs you now.");
+  expect(reopened.host.querySelector("[data-quiet-window-strip]")).not.toBeNull();
+});
+
+test("Later today Show all brings all held cards into the active feed", async () => {
+  const { host } = await mount([ask(1), ask(2), timer]);
+  expect(host.querySelector("[data-later-today-drawer]")?.textContent).toContain("2");
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>("[data-later-show-all]")!.click();
+  });
+  expect(host.querySelector("header p")!.textContent).toContain("2 need you.");
+  expect(host.querySelector("[data-later-today-drawer]")).toBeNull();
+});
+
+test("Decide mode shows pending decisions even during Quiet night", async () => {
+  const { host } = await mount([ask(1), ask(2), timer]);
+  expect(host.querySelector('section[aria-label="Needs you"]')).toBeNull();
+
+  const decideBtn = [...host.querySelectorAll("button")].find((btn) => btn.textContent?.trim() === "Decide");
+  expect(decideBtn).toBeTruthy();
+  await act(async () => decideBtn!.click());
+
+  expect(host.querySelector("header p")!.textContent).toContain("2 need you.");
+  expect(host.querySelector('section[data-stream="needs"]')?.textContent).toContain("Approve draft 1");
+});
+
+test("mismatched policy timezone offers Use local time and clears the stale timezone", async () => {
+  const saved: FeedPolicyV1[] = [];
+  const tokyoPolicy = compileFeedPromptLocal(STARTER_FEED_PROMPTS[0]!.prompt);
+  tokyoPolicy.timezone = "Asia/Tokyo"; // 15:00 UTC is 00:00 JST (Quiet night)
+
+  const RealDateTimeFormat = Intl.DateTimeFormat;
+  const FakeDateTimeFormat = function (this: unknown, locales?: Intl.LocalesArgument, options?: Intl.DateTimeFormatOptions) {
+    const instance = new RealDateTimeFormat(locales, options);
+    return new Proxy(instance, {
+      get(target, prop, receiver) {
+        if (prop === "resolvedOptions") {
+          return () => ({ ...target.resolvedOptions(), timeZone: "UTC" });
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  } as unknown as typeof Intl.DateTimeFormat;
+  Object.setPrototypeOf(FakeDateTimeFormat, RealDateTimeFormat);
+  (Intl as { DateTimeFormat: typeof Intl.DateTimeFormat }).DateTimeFormat = FakeDateTimeFormat;
+
+  try {
+    let activePolicy = tokyoPolicy;
+    const mounted = await mount([ask(1), ask(2)], Date.parse("2026-12-07T15:00:00Z"), {
+      policy: activePolicy,
+      onSavePolicy: (next) => {
+        saved.push(next);
+        activePolicy = next;
+      },
+    });
+    expect(mounted.host.querySelector("[data-quiet-window-strip]")?.textContent).toContain("Using Asia/Tokyo");
+    const useLocalBtn = mounted.host.querySelector<HTMLButtonElement>("[data-use-local-time]");
+    expect(useLocalBtn).not.toBeNull();
+
+    await act(async () => useLocalBtn!.click());
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.timezone).toBeUndefined();
+
+    // Re-render with updated policy (simulating useFeedPolicy update) -> no longer held in Night.
+    await act(async () => {
+      mounted.root.render(
+        <MemoryRouter>
+          <HomeFeedEntries
+            source={{
+              currentSnapshot: () => ({ entries: [ask(1), ask(2)], settings: { defaultSelector: "both" } }),
+              load: async () => ({ entries: [ask(1), ask(2)], settings: { defaultSelector: "both" } }),
+              async saveResponse() { throw new Error("unused"); },
+              async markSeen() {},
+              async snooze() {},
+              async setDefaultSelector() {},
+              subscribe() { return () => {}; },
+            }}
+            adaptive={{ enabled: true, policy: activePolicy, promptText: "daily rhythm", defaultSort: "adaptive" }}
+          />
+        </MemoryRouter>,
+      );
+    });
+    expect(mounted.host.querySelector("[data-quiet-window-strip]")).toBeNull();
+  } finally {
+    (Intl as { DateTimeFormat: typeof Intl.DateTimeFormat }).DateTimeFormat = RealDateTimeFormat;
+  }
+});
+
+test("visibilitychange after crossing from Quiet night into Morning releases held cards automatically", async () => {
+  const { host } = await mount([ask(1), ask(2)], Date.parse("2026-12-07T05:29:00Z"));
+  expect(host.querySelector("[data-quiet-window-strip]")).not.toBeNull();
+
+  setSystemTime(new Date("2026-12-07T05:30:10Z"));
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  try {
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(host.querySelector("header p")!.textContent).toContain("2 need you.");
+    expect(host.querySelector("[data-quiet-window-strip]")).toBeNull();
+  } finally {
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+  }
 });

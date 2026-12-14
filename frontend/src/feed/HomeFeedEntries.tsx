@@ -43,7 +43,7 @@ import { FEED_VIEW_MODE_KEY, FEED_VIEW_MODES, readFeedViewMode, saveFeedViewMode
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_KEY, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
-import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, compileFeedPromptLocal, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
+import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, compileFeedPromptLocal, deviceTimeZone, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, localDateStamp, nextWindowBoundaryMs, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, quietWindowInstanceKey, readPausedQuietWindow, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, savePausedQuietWindow, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -634,9 +634,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (adaptiveOn) setWelcomeSeen(readWelcomeStorySeen(adaptive?.accountKey));
   }, [adaptiveOn, adaptive?.accountKey]);
   const [feedPreview, setFeedPreview] = useState<FeedPreviewRequest | null>(null);
+  const effectiveAdaptivePolicy = feedPreview?.policy ?? activePolicy;
+  const effectiveWindowOverride = feedPreview?.windowId ?? null;
   const [showPreviewSamples, setShowPreviewSamples] = useState(true);
   const [applyingPreview, setApplyingPreview] = useState(false);
   const [revealedLater, setRevealedLater] = useState<ReadonlySet<string>>(() => new Set());
+  const [pausedQuietKey, setPausedQuietKey] = useState<string | null>(() => readPausedQuietWindow());
   const [unmarkedSeen, setUnmarkedSeen] = useState<ReadonlySet<string>>(() => (adaptiveOn ? readUnmarkedSeen() : new Set()));
   const [manualSeen, setManualSeen] = useState<ReadonlySet<string>>(() => new Set());
   const reads = useMemo(() => createVisitReads(source), [source]);
@@ -1163,10 +1166,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const entries = snoozedOnly || expiredOnly
     ? deduplicatedAll
     : snapshot?.entries ?? NO_ENTRIES;
-  // The clock moves on when something on screen changes with time: a snooze ends, a card expires or falls due.
+  // The clock moves on when something on screen changes with time: a snooze ends, a card expires or falls due,
+  // or the active time-of-day window changes (e.g. Quiet night -> Morning).
   useEffect(() => {
     let next = Infinity;
     const consider = (value: number | undefined | null) => { if (value && value > clock) next = Math.min(next, value); };
+    if (adaptiveOn && effectiveAdaptivePolicy && !feedPreview) {
+      consider(nextWindowBoundaryMs(effectiveAdaptivePolicy, clock));
+    }
     for (const entry of [...entries, ...(snapshot?.relatedEntries ?? []), ...(snapshot?.focusedEntry ? [snapshot.focusedEntry] : []), ...(active ? [active] : [])]) {
       consider(Date.parse(entry.view.snoozedUntil ?? ""));
       const timing = cardTiming(entry);
@@ -1185,7 +1192,27 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (!Number.isFinite(next)) return;
     const timer = window.setTimeout(() => setClock(Date.now()), Math.min(Math.max(0, next - Date.now() + 1), 2_147_483_647));
     return () => window.clearTimeout(timer);
-  }, [snapshot, clock, contextFor, active]);
+  }, [snapshot, clock, contextFor, active, adaptiveOn, effectiveAdaptivePolicy, feedPreview]);
+  // Returning to an idle tab after sleeping or switching windows updates the clock immediately so Quiet hours do not linger.
+  useEffect(() => {
+    const syncClock = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      setClock((prev) => {
+        if (now - prev >= 10_000) return now;
+        if (adaptiveOn && effectiveAdaptivePolicy && activeTimeWindow(effectiveAdaptivePolicy, prev).id !== activeTimeWindow(effectiveAdaptivePolicy, now).id) {
+          return now;
+        }
+        return prev;
+      });
+    };
+    document.addEventListener("visibilitychange", syncClock);
+    window.addEventListener("focus", syncClock);
+    return () => {
+      document.removeEventListener("visibilitychange", syncClock);
+      window.removeEventListener("focus", syncClock);
+    };
+  }, [adaptiveOn, effectiveAdaptivePolicy]);
   const matchesFilters = (entry: HomeFeedEntry) => (!agent || entry.source.sourceId === agent) && (!kind || kindOf(entry) === kind) && (!taskType || parseCardType(entry.state.card.payload?.type) === taskType) && (!project || projectOf(entry) === project)
     && (!priorityMax || (timingOf(entry).priority ?? 9) <= Number(priorityMax));
   const attention = (entry: HomeFeedEntry) => needsAttention(entry, clock, contextFor(entry)?.projection) && !answeredIn(entry) && !closureOf(entry) && !lapsed(entry) && !resolvedOf(entry);
@@ -1250,8 +1277,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     return (Boolean(entry.view.seenAt ?? reads.at(k)) || manualSeen.has(k)) && !unmarkedSeen.has(k);
   }, [manualSeen, unmarkedSeen, reads]);
   const seenThisSession = useCallback((key: string) => reads.has(key) || manualSeen.has(key), [reads, manualSeen]);
-  const effectiveAdaptivePolicy = feedPreview?.policy ?? activePolicy;
-  const effectiveWindowOverride = feedPreview?.windowId ?? null;
+  const currentQuietWindowKey = useMemo(
+    () => (adaptiveOn && !feedPreview && activePolicy ? quietWindowInstanceKey(activePolicy, clock, adaptive?.accountKey) : null),
+    [adaptiveOn, feedPreview, activePolicy, clock, adaptive?.accountKey],
+  );
+  const quietPaused = Boolean(currentQuietWindowKey && pausedQuietKey === currentQuietWindowKey);
+  const bypassQuiet = !feedPreview && (quietPaused || decide);
+  const pauseQuietNow = useCallback(() => {
+    if (!currentQuietWindowKey) return;
+    setPausedQuietKey(currentQuietWindowKey);
+    savePausedQuietWindow(currentQuietWindowKey);
+  }, [currentQuietWindowKey]);
+  const resumeQuietNow = useCallback(() => {
+    setPausedQuietKey(null);
+    savePausedQuietWindow(null);
+    setRevealedLater(new Set());
+  }, []);
+  const localTz = useMemo(() => deviceTimeZone(), []);
+  const policyTimezoneMismatch = Boolean(activePolicy?.timezone && localTz && activePolicy.timezone !== localTz);
+  const applyLocalTime = useCallback(async () => {
+    if (!activePolicy) return;
+    const { timezone: _drop, ...rest } = activePolicy;
+    const nextPolicy: FeedPolicyV1 = { ...rest };
+    if (adaptive?.onSavePolicy) {
+      await adaptive.onSavePolicy(nextPolicy, activePrompt);
+    } else {
+      setLocalAdaptivePolicy(nextPolicy);
+    }
+    setClock(Date.now());
+  }, [activePolicy, activePrompt, adaptive?.onSavePolicy]);
   const adaptiveEvaluation = useMemo(() => {
     if (!adaptiveOn || !effectiveAdaptivePolicy || (sortBy !== "adaptive" && !feedPreview) || snoozedOnly || expiredOnly) return null;
     const inputs = rawMatching.map((entry) => {
@@ -1273,11 +1327,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         item: entry,
       };
     });
+    const evalOptions =
+      effectiveWindowOverride || bypassQuiet
+        ? {
+            ...(effectiveWindowOverride ? { windowOverride: effectiveWindowOverride } : {}),
+            ...(bypassQuiet ? { bypassQuiet: true } : {}),
+          }
+        : undefined;
     const result = evaluateAdaptiveFeed(
       inputs,
       effectiveAdaptivePolicy,
       clock,
-      effectiveWindowOverride ? { windowOverride: effectiveWindowOverride } : undefined,
+      evalOptions,
     );
     if (revealedLater.size === 0) return result;
     const promoted = result.laterToday.filter((r) => revealedLater.has(r.key));
@@ -1287,7 +1348,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       active: [...result.active, ...promoted],
       laterToday: result.laterToday.filter((r) => !revealedLater.has(r.key)),
     };
-  }, [adaptiveOn, effectiveAdaptivePolicy, effectiveWindowOverride, feedPreview, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater, isCardSeen, seenThisSession, timingOf, contextFor]);
+  }, [adaptiveOn, effectiveAdaptivePolicy, effectiveWindowOverride, bypassQuiet, feedPreview, sortBy, snoozedOnly, expiredOnly, rawMatching, clock, revealedLater, isCardSeen, seenThisSession, timingOf, contextFor]);
   const adaptiveRankByKey = useMemo(() => {
     const map = new Map<string, { index: number; reason: string; keptByAlgo: boolean; curated: boolean; urgent: boolean }>();
     if (!adaptiveEvaluation) return map;
@@ -1352,15 +1413,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     return buildPreviewSampleCards(feedPreview.policy, feedPreview.windowId, activeProbes, sources);
   }, [adaptiveOn, feedPreview, showPreviewSamples, adaptiveEvaluation, adaptive?.connectedSources, entries.length]);
   const calmFloorCard = useMemo(() => {
-    if (!adaptiveOn || feedPreview || !activePolicy || !activeWindowDef || !adaptiveEvaluation) return null;
+    if (!adaptiveOn || feedPreview || quietPaused || decide || !activePolicy || !activeWindowDef || !adaptiveEvaluation) return null;
     const existingProbes = [...adaptiveEvaluation.active, ...adaptiveEvaluation.seenEarlier].map((ranked) => ({
       slotId: ranked.slotId,
       display: parseCardDisplay(ranked.item.state.card.payload),
       blockTypes: parseAdaptiveBlocks(ranked.item.state.card.payload).map((b) => b.type),
     }));
-    const dateStamp = new Date(clock).toISOString().slice(0, 10);
+    const dateStamp = localDateStamp(clock, activePolicy.timezone);
     return buildCalmFloorCard(activePolicy, activeWindowDef.id, existingProbes, dateStamp);
-  }, [adaptiveOn, feedPreview, activePolicy, activeWindowDef, adaptiveEvaluation, clock]);
+  }, [adaptiveOn, feedPreview, quietPaused, decide, activePolicy, activeWindowDef, adaptiveEvaluation, clock]);
   const rowsOf = useCallback((list: HomeFeedEntry[]): Row[] => {
     const grouped = groupCards(list, (entry) => {
       const record = contextFor(entry)?.record;
@@ -2746,23 +2807,78 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           }}
         />
       )}
-      {adaptiveOn && !feedPreview && activeWindowDef?.mode === "quiet" && adaptiveEvaluation && adaptiveEvaluation.laterToday.length > 0 && agentPage === null && (
+      {adaptiveOn && !feedPreview && !quietPaused && !decide && activeWindowDef?.mode === "quiet" && adaptiveEvaluation && adaptiveEvaluation.laterToday.length > 0 && agentPage === null && (
         <div
           data-quiet-window-strip=""
-          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[18px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] px-4 py-2.5 text-[13px] text-[var(--af-ink-secondary)]"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-[18px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] px-4 py-2.5 text-[13px] text-[var(--af-ink-secondary)]"
         >
-          <span>
+          <span className="min-w-0">
             <b className="font-medium text-[var(--af-ink-primary)]">Quiet {activeWindowDef.label.toLowerCase()}</b>
             {" · "}
             {adaptiveEvaluation.laterToday.length} {adaptiveEvaluation.laterToday.length === 1 ? "item" : "items"} held until Morning (P0 urgent alerts still break through).
+            {policyTimezoneMismatch && activePolicy?.timezone && (
+              <>
+                {" · "}
+                Using {activePolicy.timezone}
+              </>
+            )}
           </span>
-          <button
-            type="button"
-            onClick={() => setTuneOpen(true)}
-            className={`text-[12.5px] font-medium text-[var(--af-accent)] underline-offset-2 hover:underline ${focusRing}`}
-          >
-            Tune
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-show-full-feed=""
+              onClick={pauseQuietNow}
+              className={`inline-flex min-h-8 cursor-pointer items-center rounded-full bg-[var(--af-accent)] px-3 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90 ${focusRing}`}
+            >
+              Show full feed
+            </button>
+            {policyTimezoneMismatch && (
+              <button
+                type="button"
+                data-use-local-time=""
+                onClick={() => void applyLocalTime()}
+                className={`inline-flex min-h-8 cursor-pointer items-center rounded-full border border-[var(--af-border-subtle)] bg-[var(--af-bg-track)] px-3 text-[12.5px] font-medium text-[var(--af-ink-primary)] transition-colors hover:bg-[var(--af-bg-surface-hover)] ${focusRing}`}
+              >
+                Use local time
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTuneOpen(true)}
+              className={`min-h-8 px-1 text-[12.5px] font-medium text-[var(--af-accent)] underline-offset-2 hover:underline ${focusRing}`}
+            >
+              Tune
+            </button>
+          </div>
+        </div>
+      )}
+      {adaptiveOn && !feedPreview && quietPaused && !decide && activeWindowDef?.mode === "quiet" && agentPage === null && (
+        <div
+          data-quiet-paused-strip=""
+          className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-[18px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] px-4 py-2.5 text-[13px] text-[var(--af-ink-secondary)]"
+        >
+          <span className="min-w-0">
+            <b className="font-medium text-[var(--af-ink-primary)]">Showing full feed</b>
+            {" · "}
+            Quiet {activeWindowDef.label.toLowerCase()} paused.
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-resume-quiet=""
+              onClick={resumeQuietNow}
+              className={`inline-flex min-h-8 cursor-pointer items-center rounded-full border border-[var(--af-border-subtle)] bg-[var(--af-bg-track)] px-3 text-[12.5px] font-medium text-[var(--af-ink-primary)] transition-colors hover:bg-[var(--af-bg-surface-hover)] ${focusRing}`}
+            >
+              Back to quiet
+            </button>
+            <button
+              type="button"
+              onClick={() => setTuneOpen(true)}
+              className={`min-h-8 px-1 text-[12.5px] font-medium text-[var(--af-accent)] underline-offset-2 hover:underline ${focusRing}`}
+            >
+              Tune
+            </button>
+          </div>
         </div>
       )}
       {adaptiveOn && feedPreview && activeWindowDef && agentPage === null && (
@@ -3211,6 +3327,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             {adaptiveEvaluation.laterToday.length > 0 && (
               <LaterTodayDrawer
                 urgentOverride={effectiveAdaptivePolicy?.urgentOverride}
+                showAllLabel="Show all"
+                onShowAll={() => {
+                  if (activeWindowDef?.mode === "quiet" && !feedPreview && currentQuietWindowKey) {
+                    pauseQuietNow();
+                  } else {
+                    setRevealedLater((current) => new Set([...current, ...adaptiveEvaluation.laterToday.map((r) => r.key)]));
+                  }
+                }}
                 items={{ count: adaptiveEvaluation.laterToday.length, build: () => adaptiveEvaluation.laterToday.map((ranked): LaterTodayItem => ({
                   key: ranked.key,
                   title: postOf(ranked.item) ?? ranked.item.state.card.title,
