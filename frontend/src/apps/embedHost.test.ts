@@ -291,7 +291,9 @@ describe("EmbedHost: two apps' step-ups on one session key (TC-3568)", () => {
   const courier = framedApp("xyz.tinycloud.courier")!;
   const explorerStepUp = (entry: PermissionEntry) =>
     entry.space === space("public") || (entry.space === space("applications") && entry.service === "tinycloud.sql");
-  const courierStepUp = (entry: PermissionEntry) => entry.space === space("agents") && entry.path === "xyz.tinycloud.courier/";
+  // Courier's only entry: its mailbox read.
+  const courierStepUp = (entry: PermissionEntry) =>
+    entry.space === space("agents") && entry.path === "xyz.tinycloud.courier/";
   const bothHeld = (entry: PermissionEntry) =>
     entry.space === space("applications") || explorerStepUp(entry) || courierStepUp(entry);
 
@@ -301,10 +303,27 @@ describe("EmbedHost: two apps' step-ups on one session key (TC-3568)", () => {
     expect(run.delegated.flatMap(({ entries }) => entries)).toEqual(
       courier.ceiling(owner).map(({ permission }) => ({ ...permission, space: space("agents") })),
     );
+    // Exactly the single read-only mailbox entry: no write and no Channels path is ever delegated to the frame.
+    expect(run.delegated.flatMap(({ entries }) => entries)).toEqual([
+      { service: "tinycloud.kv", space: space("agents"), path: "xyz.tinycloud.courier/", actions: ["get", "list"], skipPrefix: true },
+    ]);
     await run.send(request([{ service: "tinycloud.kv", space: "public", path: "", actions: ["get", "list"] }]));
     await run.send(request([{ service: "tinycloud.sql", space: "applications", path: "default", actions: ["read"] }], "nonce-request-00002"));
     expect(run.stepUps).toEqual([]);
     expect(run.delegated.flatMap(({ entries }) => entries).every(courierStepUp)).toBe(true);
+    expect(run.posted.filter((message) => message.type === "tc-embed/denied")).toHaveLength(2);
+  });
+
+  test("Courier's frame asking for Channels device writes or a mailbox write is denied without a step-up", async () => {
+    const run = setup({ app: courier, held: bothHeld });
+    await run.send(hello({ appId: courier.id }));
+    const before = run.delegated.length;
+    await run.send(request([{ service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.channels/devices/", actions: ["get", "list", "put"] }]));
+    await run.send(request([{ service: "tinycloud.kv", space: "agents", path: "xyz.tinycloud.courier/", actions: ["put"] }], "nonce-request-00002"));
+    expect(run.stepUps).toEqual([]);
+    expect(run.delegated).toHaveLength(before);
+    expect(run.delegated.flatMap(({ entries }) => entries).every(courierStepUp)).toBe(true);
+    expect(run.delegated.flatMap(({ entries }) => entries).some((entry) => entry.actions.includes("put"))).toBe(false);
     expect(run.posted.filter((message) => message.type === "tc-embed/denied")).toHaveLength(2);
   });
 

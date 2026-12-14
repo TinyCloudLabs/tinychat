@@ -25,6 +25,12 @@ control routes return 404. Only explicit addresses in `BOTS_TEST_ACCOUNTS` are e
 The gateway polls paired peers in-process every 15 seconds. An expired owner grant or peer delegation
 stops intake. No CLI, wake adapter or sandbox is used.
 
+Pairing uses the headless API of `@tinycloud/courier` 0.11.0 and accepts only signed-challenge artifacts
+(`challengeVersion: 1`, signed C completion). 0.11 artifacts advertise `peerDelegationDays`, which must be
+a whole number from 1 to 3650 days. That number is not used to set any lifetime. The grant TrustBot issues
+from an unsigned A lasts 7 days (library-owned). A finalized peer whose effective expiry is more than
+30 days away is refused and revoked. When a pairing expires, the owner pairs again.
+
 The gateway seals `courier-intake/` beside its budget file with the dstack sealing key. A receipt is saved
 before the model or send runs. A crash can lose a reply; a claimed receipt restored at startup is logged
 as `reply_lost` and never retried. Malformed or unreadable receipt state disables Courier rather than

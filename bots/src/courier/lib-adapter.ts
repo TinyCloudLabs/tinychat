@@ -58,10 +58,6 @@ export class CourierUpdateRequired extends Error {
   readonly code = "courier_update_required";
   constructor() { super("courier_update_required"); }
 }
-export class RenewalUnavailable extends Error {
-  readonly code = "renewal_unavailable";
-  constructor() { super("renewal_unavailable"); }
-}
 /** An earlier attempt's grant was prepared but its activation is unconfirmed: unpair this reference, then accept again. */
 export class CourierPairingPending extends Error {
   readonly code = "pair_pending";
@@ -81,9 +77,9 @@ export function normalizeCourierError(error: unknown): unknown {
   return error;
 }
 
-/** beta.17 is development-only: missing headless exports refuse, never fall back to unsigned pairing or CLI state. */
+/** Missing headless exports refuse (fail closed), never fall back to unsigned pairing or CLI state. */
 function library<K extends keyof LibraryApi>(name: K): LibraryApi[K] {
-  // Pinned beta lacks these exports, so a named import cannot link; detect on the namespace at call time.
+  // Detected on the namespace at call time, so a library lacking an export refuses typed instead of failing to link.
   const value: unknown = (courier as Record<string, unknown>)[name];
   if (typeof value !== "function") throw new CourierUpdateRequired();
   const call = (...args: unknown[]) => {
@@ -230,9 +226,4 @@ export async function sendMessage(ctx: CourierContext, peer: PairedPeer, threadI
   const expected = createHash("sha256").update(JSON.stringify([peer.peerDid, threadId, reply.inReplyTo])).digest("hex");
   if (reply.idempotencyKey !== expected) throw new Error("invalid Courier reply binding");
   return library("sendMessage")(context(ctx), reference(peer), threadId, text, reply);
-}
-
-/** Finite pairing (at most COURIER_PEER_MAX_MS, 30 days) is v1; successor renewal is the explicitly deferred P1 library feature. */
-export async function renewPeer(_ctx: CourierContext, _peer: PairedPeer): Promise<PairedPeer> {
-  throw new RenewalUnavailable();
 }

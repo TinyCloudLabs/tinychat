@@ -6,8 +6,8 @@
       "name": "@tinychat/bots",
       "dependencies": {
         "@phala/aci-verifier": "0.11.0",
-        "@tinycloud/courier": "0.8.1",
-        "@tinycloud/node-sdk": "3.23.0",
+        "@tinycloud/courier": "0.11.0",
+        "@tinycloud/node-sdk": "3.25.1",
         "@tinycloud/share-envelope": "1.7.0",
         "viem": "2.52.0",
       },
@@ -65,21 +65,21 @@
 
     "@tinycloud/bootstrap": ["@tinycloud/bootstrap@2.10.0", "", { "dependencies": { "viem": "^2.21.53" } }, "sha512-FPoNBKJ1caAIOJ0lNC1FyYPWuGn8XJ+twuVEMkKZpuP06ZwdJAEK56YALL+y81N7oFfIAkFrWBdqQVpR4EVluA=="],
 
-    "@tinycloud/courier": ["@tinycloud/courier@0.8.1", "", { "dependencies": { "@tinycloud/node-sdk": "3.14.0", "@tinycloud/sdk-core": "3.14.0", "@tinycloud/share-envelope": "1.6.0", "@tinycloud/share-sdk": "1.6.0", "ulid": "^3.0.2" }, "bin": { "courier": "dist/cli.js" } }, "sha512-6qrSxzUTCakW/DwcXNwWOF6z+rW8L6nSHaUHiYNH9vdWNXgh5RPWYmddYSy1TFPDW6P5H2VWSFwZSNo8YqhKJA=="],
+    "@tinycloud/courier": ["@tinycloud/courier@0.11.0", "", { "dependencies": { "@tinycloud/node-sdk": "3.21.0", "@tinycloud/sdk-core": "3.21.0", "@tinycloud/share-envelope": "1.7.0", "@tinycloud/share-sdk": "1.8.0", "ulid": "^3.0.2" }, "bin": { "courier": "dist/cli.js" } }, "sha512-axfy3+OYpp2QQlCbauOsITkDP/ZD921Qj+AJxy/CZKkmn7qo3rSxVwYI+ao05MswpLXi9x5mLFcMwuzTzrkJ2A=="],
 
-    "@tinycloud/node-sdk": ["@tinycloud/node-sdk@3.23.0", "", { "dependencies": { "@noble/hashes": "1.8.0", "@tinycloud/node-sdk-wasm": "1.8.0", "@tinycloud/replica": "0.4.14", "@tinycloud/sdk-core": "3.23.0", "@tinycloud/sdk-services": "3.23.0", "@tinycloud/share-envelope": "1.7.0", "@tinycloud/share-sdk": "1.8.0", "siwe": "^3.0.0" } }, "sha512-m6578IzwplIlbbvlLUUpVHfmTQkrqWDAVoqGaKCtfjb53kIpOohsn/oWUIQqqiq6jJZj39bq/G+lDmY+QwEy0w=="],
+    "@tinycloud/node-sdk": ["@tinycloud/node-sdk@3.25.1", "", { "dependencies": { "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/node-sdk-wasm": "1.8.0", "@tinycloud/replica": "0.4.17", "@tinycloud/sdk-core": "3.25.1", "@tinycloud/sdk-services": "3.25.1", "@tinycloud/share-envelope": "1.7.0", "@tinycloud/share-sdk": "1.8.0" } }, "sha512-fQt9iTXLZCrUPyc74T8a0s8zu8vhp9dWH4aHY81lDkT99TSW9uAhD0oBiXyw8Wsh0eAH8jAfoK3gLbo+d4OT1Q=="],
 
     "@tinycloud/node-sdk-wasm": ["@tinycloud/node-sdk-wasm@1.8.0", "", {}, "sha512-YWeCKQHCgNSGEUk1lAggi7KqZo30J/aoRJ+ljZax4nnjSGGko4IxaLDLL794SobdqNnMUxzYtpI01Ap/h+hj6g=="],
 
-    "@tinycloud/replica": ["@tinycloud/replica@0.4.14", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "@tinycloud/sdk-services": "3.23.0" } }, "sha512-lUN+ZR3UlBW4nuJLSahNfJfuMIhAsKAXst4zbD9mutNrD0/lFF5cVrBc8yItTe1volOnoUvIcz3Q/N7thYHYag=="],
+    "@tinycloud/replica": ["@tinycloud/replica@0.4.17", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "@tinycloud/sdk-services": "3.25.1" } }, "sha512-QKmba9zTuIGEet0MwfoSeBdpSDCh/9LrVgCBxFi/LaUmn5H4qW+mR3lw3pMQLEJbsLuIaF2bVtSy5uK7OI0rLQ=="],
 
-    "@tinycloud/sdk-core": ["@tinycloud/sdk-core@3.14.0", "", { "dependencies": { "@multiformats/multiaddr": "^13.0.1", "@multiformats/multiaddr-to-uri": "^12.0.0", "@multiformats/uri-to-multiaddr": "^10.0.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.10.0", "@tinycloud/sdk-services": "3.14.0", "@tinycloud/share-envelope": "1.6.0", "@tinycloud/share-sdk": "1.6.0", "ms": "^2.1.3", "multiformats": "^13.4.1", "siwe": "^3.0.0", "viem": "^2.21.53", "zod": "^3.22.0", "zod-to-json-schema": "^3.25.2" } }, "sha512-iZRSXlbdhJdHCptzF2WauEoTi7maNiOcY8gIK+R5G5e6QZ30yssPeZIMrDMS+2c/qQ/V+A07ZyIAegXl9GLz7g=="],
+    "@tinycloud/sdk-core": ["@tinycloud/sdk-core@3.21.0", "", { "dependencies": { "@multiformats/multiaddr": "^13.0.1", "@multiformats/multiaddr-to-uri": "^12.0.0", "@multiformats/uri-to-multiaddr": "^10.0.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.10.0", "@tinycloud/sdk-services": "3.21.0", "@tinycloud/share-envelope": "1.7.0", "@tinycloud/share-sdk": "1.8.0", "ms": "^2.1.3", "multiformats": "^13.4.1", "siwe": "^3.0.0", "viem": "^2.21.53", "zod": "^3.22.0", "zod-to-json-schema": "^3.25.2" } }, "sha512-ja27lqG/b8fc7xkKtHfmS3f/eB0MyVrx1sBAUd0j5mW1Cyd/Fk8FqEJ5uurBHDWL5ktVq5SIudvLzxDCvwUlDw=="],
 
-    "@tinycloud/sdk-services": ["@tinycloud/sdk-services@3.23.0", "", { "dependencies": { "@noble/ciphers": "1.3.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.11.0", "zod": "^3.23.0" } }, "sha512-5DCjz5ssgPLyE7i6ToRc/nteiwL8VwmDzqU5kyY6CoL3Gg4vZdLJyNBuECFL7Dazb6R1V+YsCDqH61LBefdJcg=="],
+    "@tinycloud/sdk-services": ["@tinycloud/sdk-services@3.25.1", "", { "dependencies": { "@noble/ciphers": "1.3.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.11.0", "zod": "^3.23.0" } }, "sha512-a2hbSABdt/nyYvCmz0YqgYnLLwyGaqUhF3JYo53AY9nPQmMw1HT8RJC4XSgJLhSoRF7AChMgML0YhM1ZFhbwSQ=="],
 
     "@tinycloud/share-envelope": ["@tinycloud/share-envelope@1.7.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "multiformats": "^13.3.6", "zod": "^3.25.67" } }, "sha512-YgNIu4OwBFb7qNtb+Z5lDAsPVKyXwpxat34Hxv3S/qOhpX9Yl7cbNsRLn/md+mY9qkT+yQw2KRLy82cwcPnA2w=="],
 
-    "@tinycloud/share-sdk": ["@tinycloud/share-sdk@1.6.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "@tinycloud/share-envelope": "1.6.0", "multiformats": "^13.3.6" } }, "sha512-+rXs1Mt8F8NyK1AkSA1IqpHgZTQw7EBxsSz8JjhA2MfdgAiGFOWNvkADXfadM43nSBdKbiAXoQNRCtIpQtIfwA=="],
+    "@tinycloud/share-sdk": ["@tinycloud/share-sdk@1.8.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "@tinycloud/share-envelope": "1.7.0", "multiformats": "^13.3.6" } }, "sha512-QvPx1Gmw1ZLH9iTaqrZcC5iSFvC2dI43GL0us3AqDb9FCdLjJpG260ZwgBcp8A7qXJ0F49UtEsmiluDhW1zn+g=="],
 
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 
@@ -191,21 +191,13 @@
 
     "@scure/bip32/@noble/curves": ["@noble/curves@1.9.1", "", { "dependencies": { "@noble/hashes": "1.8.0" } }, "sha512-k11yZxZg+t+gWvBbIswW0yoJlu8cHOC7dhunwOzoWH/mXGBiYyR4YY6hAEK/3EUs4UpB8la1RfdRpeGsFHkWsA=="],
 
-    "@tinycloud/courier/@tinycloud/node-sdk": ["@tinycloud/node-sdk@3.14.0", "", { "dependencies": { "@tinycloud/node-sdk-wasm": "1.8.0", "@tinycloud/replica": "0.4.7", "@tinycloud/sdk-core": "3.14.0", "@tinycloud/sdk-services": "3.14.0", "@tinycloud/share-envelope": "1.6.0", "@tinycloud/share-sdk": "1.6.0", "siwe": "^3.0.0" } }, "sha512-YgPbM65uYhcuhGloNczpmVNnLUcQ+qyS14q4C21jJezZetAmtk40Vm0SkHXR6YSsBfkk9UxH0iuv0e2MUG0oLg=="],
+    "@tinycloud/courier/@tinycloud/node-sdk": ["@tinycloud/node-sdk@3.21.0", "", { "dependencies": { "@tinycloud/node-sdk-wasm": "1.8.0", "@tinycloud/replica": "0.4.11", "@tinycloud/sdk-core": "3.21.0", "@tinycloud/sdk-services": "3.21.0", "@tinycloud/share-envelope": "1.7.0", "@tinycloud/share-sdk": "1.8.0", "siwe": "^3.0.0" } }, "sha512-J3JrIkxh/Vc/pCzWgig0ikSilkKFcJ9VAWi9dYiZy9B/IIrDTBxxMnCDhucYOagitSLrVP/2uIxYhxdsYjWrZw=="],
 
-    "@tinycloud/courier/@tinycloud/share-envelope": ["@tinycloud/share-envelope@1.6.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "multiformats": "^13.3.6", "zod": "^3.25.67" } }, "sha512-AnKLZgp1ItCfRDA8Sx5iGsB9pWaDUkj+LHF04LgDjZGTqa80i1LQgHxDDnpBahp2ZXOnm41eZQp6pWuY66SjKQ=="],
+    "@tinycloud/node-sdk/@tinycloud/sdk-core": ["@tinycloud/sdk-core@3.25.1", "", { "dependencies": { "@multiformats/multiaddr": "^13.0.1", "@multiformats/multiaddr-to-uri": "^12.0.0", "@multiformats/uri-to-multiaddr": "^10.0.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@spruceid/siwe-parser": "^3.0.0", "@tinycloud/bootstrap": "2.11.0", "@tinycloud/sdk-services": "3.25.1", "@tinycloud/share-envelope": "1.7.0", "@tinycloud/share-sdk": "1.8.0", "ms": "^2.1.3", "multiformats": "^13.4.1", "zod": "^3.22.0", "zod-to-json-schema": "^3.25.2" } }, "sha512-Olms291nBrCSs8iQNUHKXUOxtJnddY2UUVqLhlCgf5f/zCthghYsXdLgPHWnZC+IPBWtZ6IkThrSYPt9wLdTFA=="],
 
-    "@tinycloud/node-sdk/@tinycloud/sdk-core": ["@tinycloud/sdk-core@3.23.0", "", { "dependencies": { "@multiformats/multiaddr": "^13.0.1", "@multiformats/multiaddr-to-uri": "^12.0.0", "@multiformats/uri-to-multiaddr": "^10.0.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.11.0", "@tinycloud/sdk-services": "3.23.0", "@tinycloud/share-envelope": "1.7.0", "@tinycloud/share-sdk": "1.8.0", "ms": "^2.1.3", "multiformats": "^13.4.1", "siwe": "^3.0.0", "zod": "^3.22.0", "zod-to-json-schema": "^3.25.2" } }, "sha512-jIDIjmD2RS95mNH23qvMQ7BiBkSUszSNOAyoSaikHTWbxJYC9DnvII3RYX4yWrAS3LR3DYE/z/snSeFmEioByg=="],
-
-    "@tinycloud/node-sdk/@tinycloud/share-sdk": ["@tinycloud/share-sdk@1.8.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "@tinycloud/share-envelope": "1.7.0", "multiformats": "^13.3.6" } }, "sha512-QvPx1Gmw1ZLH9iTaqrZcC5iSFvC2dI43GL0us3AqDb9FCdLjJpG260ZwgBcp8A7qXJ0F49UtEsmiluDhW1zn+g=="],
-
-    "@tinycloud/sdk-core/@tinycloud/sdk-services": ["@tinycloud/sdk-services@3.14.0", "", { "dependencies": { "@noble/ciphers": "1.3.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.10.0", "zod": "^3.23.0" } }, "sha512-9E3XtAoxMufz/hJ5R/Mr9JJbFYy8WjIsJ4pe/nGUDEqKEdudbODKw5ApasAKe6rwnqbyZylTRSPZz7iUbmHcww=="],
-
-    "@tinycloud/sdk-core/@tinycloud/share-envelope": ["@tinycloud/share-envelope@1.6.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "multiformats": "^13.3.6", "zod": "^3.25.67" } }, "sha512-AnKLZgp1ItCfRDA8Sx5iGsB9pWaDUkj+LHF04LgDjZGTqa80i1LQgHxDDnpBahp2ZXOnm41eZQp6pWuY66SjKQ=="],
+    "@tinycloud/sdk-core/@tinycloud/sdk-services": ["@tinycloud/sdk-services@3.21.0", "", { "dependencies": { "@noble/ciphers": "1.3.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.10.0", "zod": "^3.23.0" } }, "sha512-EvJuwJwvZAOVRwcllbQBLNiJpufA4G/EGex7Y4exOg/ngCiyxaZPlxajIaUMeiAPw8scuGjL9MZeoNjErcfyLw=="],
 
     "@tinycloud/sdk-services/@tinycloud/bootstrap": ["@tinycloud/bootstrap@2.11.0", "", { "dependencies": { "@noble/hashes": "1.8.0" } }, "sha512-6oCMKYOeprN6UKLs2ylhGVjXQIAN6qirbbcf9I/r5Fg9PQkDAQ/m3uawiE3bTKqsXi6dutRigG+i6tgjaz6l2Q=="],
-
-    "@tinycloud/share-sdk/@tinycloud/share-envelope": ["@tinycloud/share-envelope@1.6.0", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "multiformats": "^13.3.6", "zod": "^3.25.67" } }, "sha512-AnKLZgp1ItCfRDA8Sx5iGsB9pWaDUkj+LHF04LgDjZGTqa80i1LQgHxDDnpBahp2ZXOnm41eZQp6pWuY66SjKQ=="],
 
     "asn1.js/bn.js": ["bn.js@4.12.5", "", {}, "sha512-3aRg6/JxfffFD+OlOjOFR3Vo79l39ooBTFucxx+MT3dhCtzn3EmiUPQo+6/OZuI2jbXi3YKgmiTFBgChQMwIRQ=="],
 
@@ -227,9 +219,9 @@
 
     "viem/@noble/curves": ["@noble/curves@1.9.1", "", { "dependencies": { "@noble/hashes": "1.8.0" } }, "sha512-k11yZxZg+t+gWvBbIswW0yoJlu8cHOC7dhunwOzoWH/mXGBiYyR4YY6hAEK/3EUs4UpB8la1RfdRpeGsFHkWsA=="],
 
-    "@tinycloud/courier/@tinycloud/node-sdk/@tinycloud/replica": ["@tinycloud/replica@0.4.7", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "@tinycloud/sdk-services": "3.14.0" } }, "sha512-ljlBQ1614WEhTOZ9+ofK50gUBcvqh9C9/ZOjJwXuO6XFQ2/iUjElhj17f3nxU+F/FztYEpVeYDJ4FmKEk6a18Q=="],
+    "@tinycloud/courier/@tinycloud/node-sdk/@tinycloud/replica": ["@tinycloud/replica@0.4.11", "", { "dependencies": { "@noble/curves": "^1.9.2", "@noble/hashes": "^1.8.0", "@tinycloud/sdk-services": "3.21.0" } }, "sha512-Bl1rby8rjori/l1cKckyFgCFUBmHJTKgzgUADUeh5jflSc8l8GcrXHXGo7OAL3neuyggo5eAvhGusYqr2AVVqw=="],
 
-    "@tinycloud/courier/@tinycloud/node-sdk/@tinycloud/sdk-services": ["@tinycloud/sdk-services@3.14.0", "", { "dependencies": { "@noble/ciphers": "1.3.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.10.0", "zod": "^3.23.0" } }, "sha512-9E3XtAoxMufz/hJ5R/Mr9JJbFYy8WjIsJ4pe/nGUDEqKEdudbODKw5ApasAKe6rwnqbyZylTRSPZz7iUbmHcww=="],
+    "@tinycloud/courier/@tinycloud/node-sdk/@tinycloud/sdk-services": ["@tinycloud/sdk-services@3.21.0", "", { "dependencies": { "@noble/ciphers": "1.3.0", "@noble/curves": "^1.9.7", "@noble/hashes": "1.8.0", "@tinycloud/bootstrap": "2.10.0", "zod": "^3.23.0" } }, "sha512-EvJuwJwvZAOVRwcllbQBLNiJpufA4G/EGex7Y4exOg/ngCiyxaZPlxajIaUMeiAPw8scuGjL9MZeoNjErcfyLw=="],
 
     "@tinycloud/node-sdk/@tinycloud/sdk-core/@tinycloud/bootstrap": ["@tinycloud/bootstrap@2.11.0", "", { "dependencies": { "@noble/hashes": "1.8.0" } }, "sha512-6oCMKYOeprN6UKLs2ylhGVjXQIAN6qirbbcf9I/r5Fg9PQkDAQ/m3uawiE3bTKqsXi6dutRigG+i6tgjaz6l2Q=="],
 

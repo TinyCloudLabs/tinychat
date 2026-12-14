@@ -162,6 +162,52 @@ test("maintenance never renews an unpaired peer", async () => {
   expect(await pairing.list(owner)).toEqual([]);
 });
 
+test("without a library renewal, maintenance keeps the finite peer unchanged and logs nothing", async () => {
+  const { pairing, adapter, store, advance } = setup();
+  delete adapter.renewPeer;
+  await pairing.pair(owner, JSON.stringify(start));
+  await pairing.pair(owner, JSON.stringify(final));
+  const before = await store.getRuntime(owner, "reader");
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    for (let tick = 0; tick < 3; tick++) { await pairing.maintain(owner); advance(86_400_000); }
+    expect(log).not.toHaveBeenCalled();
+  } finally { log.mockRestore(); }
+  expect(await store.getRuntime(owner, "reader")).toEqual(before);
+  advance(30 * 86_400_000);
+  expect(await pairing.list(owner)).toMatchObject([{ handle: "reader", status: "expired" }]);
+});
+
+test("Courier 0.11 artifacts advertising peerDelegationDays pair, still within the 30-day cap", async () => {
+  const { pairing, adapter, store } = setup();
+  const pending = await pairing.pair(owner, JSON.stringify({ ...start, peerDelegationDays: 90 }));
+  expect(pending).toMatchObject({ pending: true, handle: "reader" });
+  // The peer may sign a 90-day C for us; the effective authority TrustBot stores stays capped at thirty days.
+  const finalize = adapter.finalizePairing;
+  adapter.finalizePairing = async (...args) => ({ ...(await finalize(...args)), delegationExpiresAt: Date.parse(start.issuedAt) + 90 * 86_400_000 });
+  await expect(pairing.pair(owner, JSON.stringify({ ...final, peerDelegationDays: 90 }))).rejects.toThrow("invalid");
+  expect(await store.listRuntime(owner)).toEqual([]);
+});
+
+test("Courier 0.11 C with peerDelegationDays completes the pending pairing", async () => {
+  const { pairing } = setup();
+  await pairing.pair(owner, JSON.stringify({ ...start, peerDelegationDays: 90 }));
+  const paired = await pairing.pair(owner, JSON.stringify({ ...final, peerDelegationDays: 90 }));
+  expect(paired).toMatchObject({ peer: { handle: "reader", status: "paired" } });
+});
+
+test("an implausible peerDelegationDays advertisement is refused before any accept", async () => {
+  const { pairing, adapter, store } = setup();
+  let accepts = 0;
+  const accept = adapter.acceptPairing;
+  adapter.acceptPairing = async (...args) => { accepts++; return accept(...args); };
+  for (const days of [0, -1, 1.5, 3651, "90", null, { days: 90 }]) {
+    expect(await pairing.pair(owner, JSON.stringify({ ...start, peerDelegationDays: days })).catch(error => error)).toMatchObject({ code: "invalid", status: 400 });
+  }
+  expect(accepts).toBe(0);
+  expect(await store.getPending(owner, "reader")).toBeUndefined();
+});
+
 test("delegation expiry is a public expired state rather than an API error", async () => {
   const { pairing, advance } = setup();
   await pairing.pair(owner, JSON.stringify(start));
