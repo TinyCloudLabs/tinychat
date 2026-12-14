@@ -245,6 +245,11 @@ recorder-failpoints = []
 ractor = "0.15"
 tokio = { version = "1", features = ["rt", "macros"] }
 tempfile = "3"
+# Parses the app menu's accelerators in tests (src/app_menu.rs): Tauri drops one that does not
+# parse without an error. The same muda Tauri already uses.
+muda = { version = "0.19", default-features = false }
+# tauri::test's mock runtime exercises app menu state, events, and (off macOS) native menu building in tests (src/app_menu.rs).
+tauri = { version = "2", features = ["test"] }
 
 
 # macOS 27 dyld rejects some stripped proc-macro dylibs with a misaligned

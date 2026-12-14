@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-menu-sync-state"
+description = "Enables the desktop_menu_sync_state command without any pre-configured scope."
+commands.allow = ["desktop_menu_sync_state"]
+
+[[permission]]
+identifier = "deny-desktop-menu-sync-state"
+description = "Denies the desktop_menu_sync_state command without any pre-configured scope."
+commands.deny = ["desktop_menu_sync_state"]
