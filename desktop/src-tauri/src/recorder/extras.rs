@@ -28,7 +28,7 @@ pub struct ExtrasState {
     pub progress: Mutex<HashMap<String, Progress>>,
     pub failures: Mutex<HashMap<String, String>>,
     /// `tstt` models being downloaded: one download per model at a time.
-    pub tstt_downloads: Mutex<HashSet<String>>,
+    pub tstt_downloads: Arc<Mutex<HashSet<String>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -362,6 +362,25 @@ async fn apple_speech_row(app: &tauri::AppHandle) -> Option<ModelRow> {
     })
 }
 
+fn build_tstt_row(
+    spec: &'static crate::tstt_models::ModelSpec,
+    downloads: &Mutex<HashSet<String>>,
+    is_on_disk: impl FnOnce() -> bool,
+    progress: impl FnOnce() -> Option<f32>,
+) -> ModelRow {
+    let downloading = downloads.lock().unwrap().contains(spec.id);
+    let downloaded = !downloading && is_on_disk();
+    ModelRow {
+        id: spec.id.into(),
+        label: spec.label.into(),
+        size_bytes: spec.total_bytes,
+        downloaded,
+        selected: false,
+        downloading,
+        progress: if downloading { progress() } else { None },
+    }
+}
+
 /// A `tstt` model row, listed only on hosts that satisfy its OS and memory gates.
 fn tstt_row(
     app: &tauri::AppHandle,
@@ -370,26 +389,13 @@ fn tstt_row(
     if !crate::local::tstt_eligible(spec) {
         return None;
     }
-    let downloading = app
-        .state::<ExtrasState>()
-        .tstt_downloads
-        .lock()
-        .unwrap()
-        .contains(spec.id);
-    let downloaded = !downloading && tstt_downloaded(app, spec);
-    Some(ModelRow {
-        id: spec.id.into(),
-        label: spec.label.into(),
-        size_bytes: spec.total_bytes,
-        downloaded,
-        selected: false,
-        downloading,
-        progress: if downloading {
-            active_progress(app, spec.id)
-        } else {
-            None
-        },
-    })
+    let state = app.state::<ExtrasState>();
+    Some(build_tstt_row(
+        spec,
+        &state.tstt_downloads,
+        || tstt_downloaded(app, spec),
+        || active_progress(app, spec.id),
+    ))
 }
 
 fn tstt_downloaded(app: &tauri::AppHandle, spec: &crate::tstt_models::ModelSpec) -> bool {
@@ -523,6 +529,7 @@ async fn download_apple_speech_until_done(app: tauri::AppHandle) -> Result<(), S
     let state = crate::local::apple_speech_download_state(locale.clone()).await?;
     if state.status == "ready" {
         clear_stale_progress(&app, APPLE_SPEECH_MODEL_ID);
+        notify_selection_if_effective(&app, APPLE_SPEECH_MODEL_ID).await;
         report_progress(
             &app,
             Progress {
@@ -532,7 +539,6 @@ async fn download_apple_speech_until_done(app: tauri::AppHandle) -> Result<(), S
                 error: None,
             },
         );
-        notify_selection_if_effective(&app, APPLE_SPEECH_MODEL_ID).await;
         return Ok(());
     }
     if state.status == "error" {
@@ -589,6 +595,7 @@ async fn download_apple_speech_until_done(app: tauri::AppHandle) -> Result<(), S
         let state = crate::local::apple_speech_download_state(locale.clone()).await?;
         match state.status.as_str() {
             "ready" => {
+                notify_selection_if_effective(&app, APPLE_SPEECH_MODEL_ID).await;
                 report_progress(
                     &app,
                     Progress {
@@ -598,7 +605,6 @@ async fn download_apple_speech_until_done(app: tauri::AppHandle) -> Result<(), S
                         error: None,
                     },
                 );
-                notify_selection_if_effective(&app, APPLE_SPEECH_MODEL_ID).await;
                 return Ok(());
             }
             "error" => {
@@ -637,19 +643,28 @@ async fn download_apple_speech_until_done(app: tauri::AppHandle) -> Result<(), S
 
 /// Clears the model's download mark when the download ends, however it ends.
 struct TsttDownloadGuard {
-    app: tauri::AppHandle,
+    downloads: Arc<Mutex<HashSet<String>>>,
     id: &'static str,
 }
 
 impl Drop for TsttDownloadGuard {
     fn drop(&mut self) {
-        self.app
-            .state::<ExtrasState>()
-            .tstt_downloads
-            .lock()
-            .unwrap()
-            .remove(self.id);
+        self.downloads.lock().unwrap().remove(self.id);
     }
+}
+
+/// Drops `guard` (clearing `tstt_downloads`) before running `notify`, then emits `"done"` via
+/// `report_done` so both `notify_selection_if_effective` and any UI reload triggered by `"done"`
+/// observe `downloaded: true, downloading: false` and the persisted selection.
+async fn finish_tstt_download<N, NFut, R>(guard: TsttDownloadGuard, notify: N, report_done: R)
+where
+    N: FnOnce() -> NFut,
+    NFut: std::future::Future<Output = ()>,
+    R: FnOnce(),
+{
+    drop(guard);
+    notify().await;
+    report_done();
 }
 
 /// Downloads a pinned `tstt` model (`src/tstt_models.rs`) with progress on `PROGRESS_EVENT`.
@@ -690,8 +705,8 @@ async fn download_tstt_until_done(
                 .unwrap_or_else(|| "model_download_cancelled".into()))
         };
     }
-    let _guard = TsttDownloadGuard {
-        app: app.clone(),
+    let guard = TsttDownloadGuard {
+        downloads: Arc::clone(&app.state::<ExtrasState>().tstt_downloads),
         id: spec.id,
     };
     app.state::<ExtrasState>()
@@ -705,16 +720,22 @@ async fn download_tstt_until_done(
         .unwrap()
         .remove(spec.id);
     if tstt_downloaded(&app, spec) {
-        report_progress(
-            &app,
-            Progress {
-                id: spec.id.into(),
-                fraction: 1.0,
-                status: "done",
-                error: None,
+        finish_tstt_download(
+            guard,
+            || notify_selection_if_effective(&app, spec.id),
+            || {
+                report_progress(
+                    &app,
+                    Progress {
+                        id: spec.id.into(),
+                        fraction: 1.0,
+                        status: "done",
+                        error: None,
+                    },
+                );
             },
-        );
-        notify_selection_if_effective(&app, spec.id).await;
+        )
+        .await;
         return Ok(());
     }
     let root = crate::local::tstt_models_root(&app)?;
@@ -740,16 +761,22 @@ async fn download_tstt_until_done(
     .await;
     match result {
         Ok(_) => {
-            report_progress(
-                &app,
-                Progress {
-                    id: spec.id.into(),
-                    fraction: 1.0,
-                    status: "done",
-                    error: None,
+            finish_tstt_download(
+                guard,
+                || notify_selection_if_effective(&app, spec.id),
+                || {
+                    report_progress(
+                        &app,
+                        Progress {
+                            id: spec.id.into(),
+                            fraction: 1.0,
+                            status: "done",
+                            error: None,
+                        },
+                    );
                 },
-            );
-            notify_selection_if_effective(&app, spec.id).await;
+            )
+            .await;
             Ok(())
         }
         Err(error) => {
@@ -1111,6 +1138,106 @@ mod tests {
             migrated_stored_selection(None, &parakeet_only),
             Some(Some(PARAKEET_110M_MODEL_ID.to_string()))
         );
+    }
+
+    #[tokio::test]
+    async fn tstt_download_guard_drops_before_pin_notify_and_done_event() {
+        for first_spec in [&crate::tstt_models::PARAKEET_110M, &crate::tstt_models::NANO] {
+            let downloads = Arc::new(Mutex::new(HashSet::new()));
+            downloads.lock().unwrap().insert(first_spec.id.to_string());
+            let guard = TsttDownloadGuard {
+                downloads: Arc::clone(&downloads),
+                id: first_spec.id,
+            };
+
+            let build_12g_rows = |on_disk_id: &str| -> Vec<ModelRow> {
+                crate::tstt_models::ALL_SPECS
+                    .into_iter()
+                    .map(|spec| {
+                        build_tstt_row(spec, &downloads, || spec.id == on_disk_id, || Some(1.0))
+                    })
+                    .collect()
+            };
+
+            // While the download guard is still alive, `build_tstt_row` treats the model as
+            // downloading (not downloaded), so `effective_selected` falls through to `TWO_B`.
+            let rows_while_guarded = build_12g_rows(first_spec.id);
+            let guarded_row = rows_while_guarded
+                .iter()
+                .find(|row| row.id == first_spec.id)
+                .unwrap();
+            assert!(guarded_row.downloading);
+            assert!(!guarded_row.downloaded);
+            assert_eq!(
+                selection_to_persist_after_download(None, first_spec.id, &rows_while_guarded),
+                None
+            );
+
+            // `finish_tstt_download` drops `guard` before running `notify` and runs `report_done`
+            // only after `notify` completes.
+            let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+            let persisted = Arc::new(Mutex::new(None::<String>));
+            let emitted_selection = Arc::new(Mutex::new(None::<String>));
+
+            let notify_downloads = Arc::clone(&downloads);
+            let notify_events = Arc::clone(&events);
+            let notify_persisted = Arc::clone(&persisted);
+            let notify_emitted = Arc::clone(&emitted_selection);
+
+            let done_downloads = Arc::clone(&downloads);
+            let done_events = Arc::clone(&events);
+            let done_persisted = Arc::clone(&persisted);
+
+            finish_tstt_download(
+                guard,
+                move || async move {
+                    assert!(
+                        !notify_downloads.lock().unwrap().contains(first_spec.id),
+                        "tstt_downloads must be cleared before notify runs"
+                    );
+                    let rows: Vec<ModelRow> = crate::tstt_models::ALL_SPECS
+                        .into_iter()
+                        .map(|spec| {
+                            build_tstt_row(
+                                spec,
+                                &notify_downloads,
+                                || spec.id == first_spec.id,
+                                || Some(1.0),
+                            )
+                        })
+                        .collect();
+                    let completed = rows.iter().find(|row| row.id == first_spec.id).unwrap();
+                    assert!(completed.downloaded);
+                    assert!(!completed.downloading);
+                    assert_eq!(completed.progress, None);
+
+                    let pin = selection_to_persist_after_download(None, first_spec.id, &rows);
+                    assert_eq!(pin.as_deref(), Some(first_spec.id));
+                    *notify_persisted.lock().unwrap() = pin.clone();
+                    if effective_selected(pin.as_deref(), &rows).as_deref() == Some(first_spec.id)
+                    {
+                        *notify_emitted.lock().unwrap() = Some(first_spec.id.to_string());
+                    }
+                    notify_events.lock().unwrap().push("notify");
+                },
+                move || {
+                    assert!(!done_downloads.lock().unwrap().contains(first_spec.id));
+                    assert_eq!(
+                        done_persisted.lock().unwrap().as_deref(),
+                        Some(first_spec.id)
+                    );
+                    done_events.lock().unwrap().push("done");
+                },
+            )
+            .await;
+
+            assert_eq!(*events.lock().unwrap(), vec!["notify", "done"]);
+            assert_eq!(persisted.lock().unwrap().as_deref(), Some(first_spec.id));
+            assert_eq!(
+                emitted_selection.lock().unwrap().as_deref(),
+                Some(first_spec.id)
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 target/
 gen/schemas/
-# Staged build artifacts and bundled resources (see build.rs and tauri.macos.conf.json).
+# Staged build artifacts and bundled resources (see build.rs and tauri.conf.json).
 bin/
 resources/

@@ -4,7 +4,7 @@ TinyCloud One desktop local transcription runs in-process via `tstt` and OS-nati
 
 ## Runtime engine
 
-- [`spelabs-ai/tstt`](https://github.com/spelabs-ai/tstt) (`v0.3.0`, commit `0a789ffee9aad317c8d79699dfbfb73da0957d4d`), vendored under `desktop/vendor/tstt-sys/csrc/`: **MIT License**.
+- [`spelabs-ai/tstt`](https://github.com/spelabs-ai/tstt) (`v0.3.0`, commit `0a789ffee9aad317c8d79699dfbfb73da0957d4d`), vendored under `third_party/tstt/` (`src/` and `LICENSE`, built by `desktop/tstt-engine/build.rs`): **MIT License**.
 
 ## Downloaded model weights
 

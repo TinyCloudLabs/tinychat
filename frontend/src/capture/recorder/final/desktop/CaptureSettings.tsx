@@ -208,7 +208,7 @@ const MODEL_SUBTITLES: Record<string, string> = {
   "cohere-transcribe-2.0": "Most accurate · Multilingual",
   "cohere-transcribe-2.0-nano": "Fast · Multilingual",
   "parakeet-tdt-110m-en": "Fastest · English only",
-  "apple-speech": "Built-in · English",
+  "apple-speech": "English only",
 };
 
 function modelSubtitle(id: string): string | null {

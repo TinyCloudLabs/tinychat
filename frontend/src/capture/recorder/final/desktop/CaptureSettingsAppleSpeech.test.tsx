@@ -45,8 +45,8 @@ describe("CaptureSettings, Apple Speech", () => {
     expect(row()?.closest('[role="group"]')?.getAttribute("aria-label")).toBe("Available to download");
     expect(row()?.querySelector(".cs-name")?.textContent).toBe("Apple Speech");
     expect(row()?.querySelector("small")?.textContent).toBe("Built-in");
-    expect(row()?.querySelector(".cs-sub")?.textContent).toBe("Built-in · English");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-in · EnglishBuilt-inGet");
+    expect(row()?.querySelector(".cs-sub")?.textContent).toBe("English only");
+    expect(row()?.textContent).toBe("Apple SpeechEnglish onlyBuilt-inGet");
   });
 
   test("Get installs Apple Speech assets with progress, promotes to radio, and selects cleanly", async () => {
@@ -65,7 +65,7 @@ describe("CaptureSettings, Apple Speech", () => {
     expect(fake.calls).toContain(`models.select:${APPLE_SPEECH}`);
     expect(row()?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
     expect(row()?.querySelector("small")?.textContent).toBe("Built-in");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-in · EnglishBuilt-in");
+    expect(row()?.textContent).toBe("Apple SpeechEnglish onlyBuilt-in");
   });
 
   test("when selected and installed, it is the checked radio first in the radiogroup with Built-in label", async () => {
@@ -73,7 +73,7 @@ describe("CaptureSettings, Apple Speech", () => {
     const radios = [...section().querySelectorAll<HTMLElement>('[role="radiogroup"] [data-model]')].map((el) => el.dataset.model);
     expect(radios).toEqual([APPLE_SPEECH, COHERE_NANO, PARAKEET]);
     expect(row()?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-in · EnglishBuilt-in");
+    expect(row()?.textContent).toBe("Apple SpeechEnglish onlyBuilt-in");
   });
 
   test("when unavailable, Apple Speech is hidden from the picker", async () => {
