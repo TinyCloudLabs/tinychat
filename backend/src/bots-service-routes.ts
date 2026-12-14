@@ -19,6 +19,14 @@ export const BOTS_SERVICE_ROUTES: ReadonlyArray<{ method: string; path: string }
   { method: "POST", path: "/api/internal/bots/main/reads/read_card" },
   { method: "POST", path: "/api/internal/bots/main/reads/list_chats" },
   { method: "POST", path: "/api/internal/bots/main/reads/read_chat" },
+  // TrustBot's vault file tools, one route each (routes/trustbot-reads.ts).
+  { method: "POST", path: "/api/internal/bots/main/reads/list_vault_files" },
+  { method: "POST", path: "/api/internal/bots/main/reads/read_vault_file" },
+  // TrustBot's Telegram tools, one route each (routes/trustbot-reads.ts).
+  { method: "POST", path: "/api/internal/bots/main/reads/list_telegram_chats" },
+  { method: "POST", path: "/api/internal/bots/main/reads/read_telegram_chat" },
+  // The owner's enabled read areas and denied chats, for Courier (bots/src/courier/denied-chats.ts).
+  { method: "POST", path: "/api/internal/bots/main/reads/read_status" },
 ];
 
 /** The bots service's scheme (SIGNED_SCHEME), in any case: HTTP schemes are case-insensitive. */

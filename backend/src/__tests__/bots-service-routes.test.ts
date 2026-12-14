@@ -8,6 +8,10 @@ import type { Server } from "node:http";
 import { BOTS_SERVICE_ROUTES, createBotsServiceGuardRouter } from "../bots-service-routes.js";
 import { signedCallHeader } from "../bots-signed-call.js";
 import { NEVER, neverRoute } from "../../../bots/src/tool-policy";
+import { FEED_CHAT_TOOL_NAMES } from "../../../bots/src/feed-chat-tools";
+import { FILE_TOOL_NAMES } from "../../../bots/src/file-tools";
+import { MEETING_TOOL_NAMES } from "../../../bots/src/meeting-tools";
+import { TELEGRAM_TOOL_NAMES } from "../../../bots/src/telegram-tools";
 
 const secret = "b".repeat(64);
 const owner = `did:pkh:eip155:1:${"a".repeat(40)}`;
@@ -46,6 +50,16 @@ describe("the bots service's backend routes", () => {
     for (const route of BOTS_SERVICE_ROUTES) {
       expect({ ...route, never: neverRoute(route.method, route.path) }).toEqual({ ...route, never: undefined });
     }
+  });
+
+  test("every read the gateway asks the backend for is on the list, and passes the guard", async () => {
+    reached.length = 0;
+    const reads = [...MEETING_TOOL_NAMES, ...FEED_CHAT_TOOL_NAMES, ...FILE_TOOL_NAMES, ...TELEGRAM_TOOL_NAMES, "read_status", "audit/refusal"];
+    for (const name of reads) {
+      const path = `/api/internal/bots/main/reads/${name}`;
+      expect({ path, status: (await signed("POST", path, "{}")).status }).toEqual({ path, status: 200 });
+    }
+    expect(reached).toHaveLength(reads.length);
   });
 
   test("every never-list route is refused with the bots credential before any router runs", async () => {

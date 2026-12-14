@@ -44,7 +44,10 @@ export interface GrantEnvelope { serialized: string; siwe: string; signature: st
 /** `none`: nothing stored. `off`: the owner has not turned this area on. `ended`: the grant expired. */
 export type ReadRefusal = "none" | "off" | "ended" | "rejected" | "unavailable";
 export class ReadGrantRefused extends Error {
-  constructor(readonly code: ReadRefusal, readonly auditOutcome?: StandingReadPolicyRefusal) { super(`trustbot_read_${code}`); this.name = "ReadGrantRefused"; }
+  constructor(readonly code: ReadRefusal, readonly auditOutcome?: StandingReadPolicyRefusal, options?: { cause?: unknown }) {
+    super(`trustbot_read_${code}`, options);
+    this.name = "ReadGrantRefused";
+  }
 }
 /** The grant the owner sent does not match what turning the area on needs. */
 export class ReadGrantInvalid extends Error {
@@ -348,7 +351,7 @@ export class TrustBotReadGrants {
     const standing = await this.#standing?.access(owner, area, path, outcome => { auditOutcome = outcome; });
     if (standing?.state === "active") return standing.access;
     let stored: StoredReads | undefined;
-    try { stored = (await this.#load(owner))?.record; } catch { throw new ReadGrantRefused("unavailable"); }
+    try { stored = (await this.#load(owner))?.record; } catch (cause) { throw new ReadGrantRefused("unavailable", undefined, { cause }); }
     if (!stored) throw new ReadGrantRefused(
       standing?.state === "unavailable" || standing?.state === "ended" ? standing.state : "none", auditOutcome,
     );
@@ -365,7 +368,7 @@ export class TrustBotReadGrants {
       this.#activations.set(cacheKey, { access, until: Math.min(now + ACTIVATION_REUSE_MS, verified.verified.expiresAt.getTime()) });
       return access;
     } catch (error) {
-      throw new ReadGrantRefused(error instanceof DelegationActivationError && error.status < 500 ? "rejected" : "unavailable");
+      throw new ReadGrantRefused(error instanceof DelegationActivationError && error.status < 500 ? "rejected" : "unavailable", undefined, { cause: error });
     }
   }
 
