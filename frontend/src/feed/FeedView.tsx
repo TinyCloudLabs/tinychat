@@ -295,17 +295,17 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
                 <span className="shrink-0 before:mr-1 before:content-['·']"><ShortTime at={card.at} day className="tabular-nums" /></span>
               </span>
             </span>
-            : <>
-          <span data-agent-line className="flex min-w-0 max-w-[60%] shrink-0 items-center gap-1.5">
-            {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
-            {onAuthor
-              ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className={`-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left text-foreground fine:my-0 fine:min-h-6 fine:min-w-0 ${adaptiveSurface ? "font-medium" : "font-semibold"}`}><span className={`truncate decoration-border underline-offset-2 ${adaptiveSurface ? "hover:underline" : "underline"}`}>{card.author.name}</span></button>
-              : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
-            {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
-          </span>
-          {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
-          <p className="flex shrink-0 items-center gap-1.5 before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
-            </>}
+            : <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                <span data-agent-line className="flex min-w-0 max-w-full shrink-0 items-center gap-1.5">
+                  {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
+                  {onAuthor
+                    ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className={`-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left text-foreground fine:my-0 fine:min-h-6 fine:min-w-0 ${adaptiveSurface ? "font-medium" : "font-semibold"}`}><span className={`truncate decoration-border underline-offset-2 ${adaptiveSurface ? "hover:underline" : "underline"}`}>{card.author.name}</span></button>
+                    : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
+                  {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
+                </span>
+                {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
+                <p className="flex shrink-0 items-center gap-1.5 cq:before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
+              </div>}
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {sample && <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{FEED_STRINGS.provenance}</span>}
             {/* The same status mark as the compact card, so a card keeps its status look when it opens. */}

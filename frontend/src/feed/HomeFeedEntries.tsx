@@ -2642,7 +2642,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                     role="radio"
                     aria-checked={selected}
                     onClick={() => setViewMode(mode)}
-                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] xl:text-sm font-medium transition-colors ${focusRing} ${
+                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2 lg:px-2.5 text-[12px] xl:text-sm font-medium transition-colors ${focusRing} ${
                       selected
                         ? "bg-[var(--af-bg-seg-active)] text-[var(--af-ink-primary)] shadow-[var(--af-seg-active-shadow)]"
                         : "text-[var(--af-ink-secondary)] hover:text-[var(--af-ink-primary)]"
@@ -2660,7 +2660,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] xl:text-[15px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
               : `relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
             <ArrowUpDownIcon aria-hidden className="size-4 shrink-0" />
-            <span className={adaptiveOn ? "hidden min-[380px]:inline" : "hidden min-[600px]:inline"}>{sortLabel}</span>
+            {/* The map moves alongside Sort at 560px. Give counts room until both labels fit again. */}
+            <span className={adaptiveOn ? "hidden min-[424px]:inline min-[560px]:hidden min-[672px]:inline" : "hidden min-[600px]:inline"}>{sortLabel}</span>
           </button>
           <button ref={filterButton} type="button" aria-expanded={panel === "filter"} aria-controls="home-feed-filters" aria-label={filtersOn ? `Filter, ${filtersOn} on` : undefined} onClick={() => setPanel(panel === "filter" ? null : "filter")}
             className={adaptiveOn
@@ -2673,7 +2674,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             <button
               type="button"
               onClick={() => { setPanel(null); setTuneOpen(true); }}
-              className="af-pill-btn af-pill-btn--tune ml-auto min-h-10 shrink-0 px-3.5 text-[13px] xl:text-[15px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-[560px]:ml-0 fine:h-9 fine:min-h-9"
+              className="af-pill-btn--tune ml-auto inline-flex min-h-10 shrink-0 items-center justify-center rounded-full px-2.5 lg:px-3.5 text-[13px] xl:text-[15px] leading-[18px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-[560px]:ml-0 fine:h-9 fine:min-h-9"
             >
               Tune feed
             </button>
@@ -2701,6 +2702,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {adaptiveOn && !feedPreview && agentPage === null && snapshot && (welcomeManualOpen || (!welcomeSeen && (bare || Boolean(adaptive?.accountKey)))) && (
         <LazyFeedWelcomeStory
           cardCount={rawMatching.length}
+          startCompact={desktop && listed.length > 0 && !welcomeManualOpen}
           connectorSummaries={adaptive?.connectorSummaries}
           uploadedFiles={adaptive?.uploadedFiles}
           onUploadVaultFile={adaptive?.onUploadVaultFile}

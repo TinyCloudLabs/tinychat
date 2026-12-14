@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
 import {
   ArrowRightIcon,
@@ -169,6 +169,8 @@ export async function readLocalSeedFile(file: File): Promise<AttachedSeedFile> {
 export interface FeedWelcomeStoryProps {
   /** Number of live items already waiting in the user's Feed (0 for brand-new users). */
   cardCount?: number;
+  /** Start with a disclosure when cards are already waiting on desktop. */
+  startCompact?: boolean;
   /** Live SQL + drain status of the owner's connectors. */
   connectorSummaries?: readonly WelcomeConnectorSummary[];
   /** Previously uploaded files already stored in TinyCloud KV. */
@@ -198,6 +200,7 @@ export interface FeedWelcomeStoryProps {
 
 export function FeedWelcomeStory({
   cardCount = 0,
+  startCompact = false,
   connectorSummaries,
   uploadedFiles,
   onUploadVaultFile,
@@ -212,6 +215,10 @@ export function FeedWelcomeStory({
   const inRouter = useInRouterContext();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Fix the initial presentation for this visit. A sync or resize must not interrupt a half-written note.
+  const guideId = useId();
+  const [collapsible] = useState(startCompact);
+  const [expanded, setExpanded] = useState(!startCompact);
   const [step, setStep] = useState<"seed" | "routines">("seed");
   const [assistantName, setAssistantName] = useState<string>(() => readAssistantName());
   const [editingName, setEditingName] = useState(false);
@@ -406,10 +413,24 @@ export function FeedWelcomeStory({
     );
   };
 
-  return (
+  const dismiss = (
+    <button
+      type="button"
+      aria-label="Skip setup for now"
+      data-welcome-dismiss=""
+      onClick={onDismiss}
+      className={`flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.07] ${focusRing}`}
+    >
+      <XIcon aria-hidden className="size-4" />
+    </button>
+  );
+
+  const guide = (
     <section
       data-feed-welcome-story=""
       aria-labelledby="feed-welcome-story-title"
+      id={guideId}
+      hidden={!expanded}
       className="mb-6 rounded-[24px] border border-black/[0.08] bg-white p-5 shadow-[0_18px_48px_-32px_rgba(15,23,42,0.18)] sm:p-6 dark:border-white/[0.09] dark:bg-[#111318] dark:shadow-[0_22px_52px_-32px_rgba(0,0,0,0.72)]"
     >
       {/* Top step pills + Dismiss */}
@@ -447,15 +468,7 @@ export function FeedWelcomeStory({
           </button>
         </div>
 
-        <button
-          type="button"
-          aria-label="Skip setup for now"
-          data-welcome-dismiss=""
-          onClick={onDismiss}
-          className={`flex size-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-black/[0.05] hover:text-foreground dark:hover:bg-white/[0.07] ${focusRing}`}
-        >
-          <XIcon aria-hidden className="size-4" />
-        </button>
+        {!collapsible && dismiss}
       </div>
 
       {step === "seed" ? (
@@ -860,5 +873,29 @@ export function FeedWelcomeStory({
         </div>
       )}
     </section>
+  );
+
+  if (!collapsible) return guide;
+  return (
+    <>
+      <div className={cn("flex items-center gap-2 rounded-2xl border border-border bg-card px-3 py-2", expanded ? "mb-2" : "mb-6")}>
+        <PrivateCloudCharacter size="sm" interactive={false} staticMotion />
+        <button
+          type="button"
+          className={`flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-xl text-left ${focusRing}`}
+          aria-expanded={expanded}
+          aria-controls={guideId}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+            <span className="break-words font-medium">Set up {assistantName}</span>
+            <span className="text-sm text-muted-foreground">Add a file, connect a tool or choose a routine.</span>
+          </span>
+          <ChevronDownIcon aria-hidden className={cn("size-4 shrink-0 text-muted-foreground", expanded && "rotate-180")} />
+        </button>
+        {dismiss}
+      </div>
+      {guide}
+    </>
   );
 }
