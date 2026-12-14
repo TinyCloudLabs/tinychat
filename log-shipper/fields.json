@@ -216,6 +216,7 @@
         "window_kind": { "type": "enum", "values": ["day", "week"] },
         "outcome": { "type": "enum", "values": ["success", "limit_stop", "failed", "timed_out", "cancelled"] },
         "started_attempts": { "type": "integer", "min": 0, "max": 1000 },
+        "timeout_capped": { "type": "boolean" },
         "read_area": { "type": "enum", "values": ["meetings", "feed_chats", "other"] },
         "read_tool": { "type": "enum", "values": ["tinycloud_find_meetings", "tinycloud_read_meeting", "tinycloud_search_transcripts", "tinycloud_list_meeting_actions", "list_feed_cards", "read_card", "list_chats", "read_chat", "other"] },
         "read_outcome": { "type": "enum", "values": ["ok", "off", "no_grant", "not_owner", "expired", "revoked", "budget", "busy", "not_found", "unavailable", "error", "other"] },
