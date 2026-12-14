@@ -11,7 +11,7 @@ export type CloudMood =
   | "happy"
   | "resting";
 
-export type CloudTint = "cobalt" | "emerald" | "amber" | "sky" | "rose";
+export type CloudTint = "white" | "cobalt" | "emerald" | "amber" | "sky" | "rose";
 
 export type CloudAccessory = "none" | "glasses" | "headphones" | "sprout" | "visor" | "halo";
 
@@ -29,6 +29,15 @@ const TINT_PALETTE: Record<
     accent: string;
   }
 > = {
+  white: {
+    mid: "#FCFDFF",
+    base: "#E6EBF3",
+    rim: "#B5C0D4",
+    rimSoft: "#DBE2EE",
+    spark: "#6366F1",
+    edge: "#38465E",
+    accent: "#64748B",
+  },
   cobalt: {
     mid: "#D1DAFF",
     base: "#8492FF",
@@ -540,10 +549,10 @@ export function PrivateCloudCharacter({
           <path
             d={CLOUD_SILHOUETTE_PATH}
             fill="none"
-            stroke={effectiveMood === "working" ? "#4F46E5" : palette.edge}
+            stroke={palette.edge}
             strokeWidth="1"
             vectorEffect="non-scaling-stroke"
-            className="opacity-50 dark:opacity-20"
+            className={tint === "white" ? "opacity-70 dark:opacity-10" : "opacity-50 dark:opacity-20"}
           />
 
           {/* Role accessories above / around the body */}

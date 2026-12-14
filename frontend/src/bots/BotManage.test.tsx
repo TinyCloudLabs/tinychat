@@ -132,6 +132,20 @@ test("Edit sends only what changed, and a name another bot has is refused before
   expect(document.body.querySelector("[data-edit-bot-dialog]")).toBeNull();
 });
 
+test("Classic White previews on the current bot and saves only its neutral roster color", async () => {
+  const { host, calls } = await render(RESEARCH);
+  await act(async () => labelled(host, "Edit")!.click());
+  const dialog = document.body.querySelector("[data-edit-bot-dialog]")!;
+  const white = dialog.querySelector<HTMLInputElement>('input[aria-label="Classic White"]')!;
+  expect(white.checked).toBe(false);
+  await act(async () => white.click());
+  expect(white.checked).toBe(true);
+  expect(dialog.querySelector("[data-cloud-accessory='sprout']")?.getAttribute("data-cloud-tint")).toBe("white");
+  await act(async () => labelled(dialog, "Save")!.click());
+  await flush();
+  expect(calls).toEqual([`update ${RESEARCH} {"colour":"slate"}`]);
+});
+
 test("a refused save keeps the dialog open with the reason", async () => {
   const { host, calls, failures } = await render(RESEARCH);
   failures.update = new BotRosterError("name_taken");

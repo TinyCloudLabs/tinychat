@@ -50,7 +50,7 @@ test("all 13 BOT_SHAPES and 11 BOT_COLOUR_IDS render Cloud Companions cleanly", 
   }
 
   for (const colour of BOT_COLOUR_IDS) {
-    expect(["cobalt", "sky", "emerald", "amber", "rose"]).toContain(colourToCloudTint(colour));
+    expect(["white", "cobalt", "sky", "emerald", "amber", "rose"]).toContain(colourToCloudTint(colour));
   }
 });
 
