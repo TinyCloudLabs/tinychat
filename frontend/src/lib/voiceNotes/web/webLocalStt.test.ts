@@ -201,6 +201,73 @@ describe("webLocalStt", () => {
     expect(h.sttUpdates.at(-1)?.stt.state).toBe("done");
   });
 
+  test("transcribes every note queued while the model downloads", async () => {
+    const h = createTestHarnesses();
+    h.addNote("n1");
+    h.addNote("n2");
+    h.addNote("n3");
+    controller = createWebLocalStt({
+      store: h.store,
+      modelStore: h.modelStore,
+      workerClientFactory: h.workerClientFactory,
+      decodeAudio: async () => new Float32Array(16_000),
+      idleTimeoutMs: 5_000,
+    });
+
+    const transcribed: string[] = [];
+    await controller.plugin.addListener("transcribed", (e) => transcribed.push(e.id));
+
+    await controller.plugin.enqueue({ id: "n1" });
+    await controller.plugin.enqueue({ id: "n2" });
+    await controller.plugin.enqueue({ id: "n3" });
+    await tick();
+    expect((await controller.plugin.status()).models[0]?.state).toBe("downloading");
+    expect(transcribed).toEqual([]);
+
+    h.finishDownload();
+    await tick(120);
+
+    expect(transcribed).toEqual(["n1", "n2", "n3"]);
+    expect(h.savedTranscripts.map((entry) => entry.id)).toEqual(["n1", "n2", "n3"]);
+  });
+
+  test("deleteModel waits for an in-flight download to settle before removing the cache", async () => {
+    const h = createTestHarnesses();
+    const order: string[] = [];
+    const modelStore: WebTsttModelStore = {
+      ...h.modelStore,
+      async download(opts) {
+        try {
+          await h.modelStore.download(opts);
+        } finally {
+          order.push("download-settled");
+        }
+      },
+      async remove() {
+        order.push("remove");
+        await h.modelStore.remove();
+      },
+    };
+    controller = createWebLocalStt({
+      store: h.store,
+      modelStore,
+      workerClientFactory: h.workerClientFactory,
+      decodeAudio: async () => new Float32Array(16_000),
+      idleTimeoutMs: 5_000,
+    });
+
+    const dl = controller.plugin.downloadModel({ id: WEB_COHERE_MODEL_ID });
+    await tick();
+    expect((await controller.plugin.status()).models[0]?.state).toBe("downloading");
+
+    await controller.plugin.deleteModel({ id: WEB_COHERE_MODEL_ID });
+    await expect(dl).rejects.toMatchObject({ code: "download_cancelled" });
+
+    expect(order).toEqual(["download-settled", "remove"]);
+    expect(h.getMetrics().removed).toBe(1);
+    expect((await controller.plugin.status()).models[0]?.state).toBe("absent");
+  });
+
   test("cancelDownload resets state to absent; deleteModel drops cache and terminates worker", async () => {
     const h = createTestHarnesses();
     controller = createWebLocalStt({

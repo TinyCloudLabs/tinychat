@@ -458,7 +458,8 @@ export function createWebLocalStt(options: WebLocalSttOptions): WebLocalSttContr
     }
     pumping = true;
     try {
-      do {
+      // Drain every waiting note, not just the first: notes queued while the model downloads all wait here.
+      while (!disposed) {
         pumpAgain = false;
         await syncCacheState();
         if (disposed || modelState !== "ready") break;
@@ -470,11 +471,13 @@ export function createWebLocalStt(options: WebLocalSttOptions): WebLocalSttContr
           emitStatus();
         }
         await processOne(next);
-      } while (pumpAgain && !disposed);
+      }
     } finally {
       pumping = false;
       scheduleWorkerCleanup();
     }
+    // A pump asked for while this one was checking the model (e.g. the download just finished) runs now.
+    if (pumpAgain && !disposed) void pump();
   }
 
   async function downloadSelectedModel(): Promise<void> {
@@ -613,8 +616,11 @@ export function createWebLocalStt(options: WebLocalSttOptions): WebLocalSttContr
 
     async deleteModel({ id }): Promise<void> {
       validateModelId(id);
+      const pendingDownload = downloadPromise;
       downloadAbort?.abort();
       dropWorker();
+      // Let a cancelled download finish writing before the cache is removed, so no parts are left behind.
+      await pendingDownload?.catch(() => {});
       await modelStore.remove();
       modelState = "absent";
       modelBytes = 0;

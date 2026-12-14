@@ -79,9 +79,10 @@ describe("segmenter", () => {
 });
 
 const WASM_PATH = resolve(import.meta.dir, "../../../../public/wasm/tstt-lib-cohere-simd128.wasm");
-const TEST_Q4_MODEL = "/var/tmp/tstt-artifacts/out/cohere_nano.q4.tstt";
-const TEST_WAV = "/var/tmp/tstt-artifacts/en_test.wav";
-const hasWasmFixtures = existsSync(WASM_PATH) && existsSync(TEST_Q4_MODEL) && existsSync(TEST_WAV);
+// Local fixtures for the end-to-end run: TSTT_TEST_MODEL (a Cohere Nano q4 .tstt file) and TSTT_TEST_WAV (16 kHz mono PCM).
+const TEST_Q4_MODEL = process.env.TSTT_TEST_MODEL ?? "";
+const TEST_WAV = process.env.TSTT_TEST_WAV ?? "";
+const hasWasmFixtures = TEST_Q4_MODEL !== "" && TEST_WAV !== "" && existsSync(WASM_PATH) && existsSync(TEST_Q4_MODEL) && existsSync(TEST_WAV);
 
 describe("tsttWasm integration", () => {
   test.if(hasWasmFixtures)("transcribes en_test.wav end-to-end with chunked Cohere Nano q4 model", async () => {
