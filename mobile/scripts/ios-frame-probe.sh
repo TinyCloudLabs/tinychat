@@ -28,7 +28,9 @@ app=${1:?$usage}
 out=${2:?$usage}
 bundle_id=xyz.tinycloud.home
 timeout_s=${FRAME_PROBE_TIMEOUT:-240}
-handoff_timeout_s=${FRAME_PROBE_HANDOFF_TIMEOUT:-60}
+# Longer than FrameProbe.swift's handoffDelay + handoffAttempts * handoffWait (5 + 2 * 40 s), with room for a slow
+# open call on a freshly booted simulator (TC-4303).
+handoff_timeout_s=${FRAME_PROBE_HANDOFF_TIMEOUT:-180}
 outside_settle_s=${FRAME_PROBE_OUTSIDE_SETTLE:-3}
 
 mkdir -p "$out"
@@ -101,7 +103,8 @@ done
 handoff=""
 if [ -n "$probe" ]; then
   log "frame probe reported"
-  # The app keeps One on screen for 5 s after the line, then hands a URL to the system.
+  # The app keeps One on screen for 5 s after the line, then hands a URL to the system (and tries again while the
+  # system has not answered that it opened it).
   screenshot one.png
   handoff_deadline=$((SECONDS + handoff_timeout_s))
   while [ "$SECONDS" -lt "$handoff_deadline" ]; do
@@ -110,6 +113,10 @@ if [ -n "$probe" ]; then
     sleep 1
   done
   log "hand-off: $([ -n "$handoff" ] && echo reported || echo none)"
+  # Whether the system was slow to answer or never answered: the app's own timings and state.
+  [ -z "$handoff" ] || log "hand-off: $(jq -r '"opened \(.opened), answered \(.answered), attempts \(.attempts // "?"), " +
+    "\(.ms // "?") ms after the first open (\(.delayMs // "?") ms after the probe line), state \(.state // "?") -> \(.endState // "?")"' \
+    <<<"$handoff" 2>/dev/null)"
   sleep "$outside_settle_s"
   screenshot outside.png
 else

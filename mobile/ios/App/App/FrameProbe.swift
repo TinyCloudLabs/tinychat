@@ -38,7 +38,8 @@ final class FrameProbe: NSObject {
     private var frames: [String: (info: WKFrameInfo, report: [String: Any])] = [:]
     fileprivate var pings: [String] = []
     fileprivate var holdingOpens = false
-    private var held: [(url: URL, options: [UIApplication.OpenExternalURLOptionsKey: Any], completion: ((Bool) -> Void)?)] = []
+    private typealias HeldOpen = (url: URL, options: [UIApplication.OpenExternalURLOptionsKey: Any], completion: ((Bool) -> Void)?)
+    private var held: [HeldOpen] = []
 
     private init(webView: WKWebView, navigation: FrameProbeNavigation) {
         self.webView = webView
@@ -284,21 +285,96 @@ final class FrameProbe: NSObject {
         ])
 
         // Leave One on screen for the script's screenshot, then let the system open the first held URL for real.
-        try? await Task.sleep(for: .seconds(5))
+        let reported = Date()
+        try? await Task.sleep(for: .seconds(Self.handoffDelay))
         holdingOpens = false
         guard let first = held.first else {
             Self.publish(handoff: true, ["held": 0, "opened": false])
             return
         }
-        var opened: Bool?
-        UIApplication.shared.exoFrameProbeOpen(first.url, options: first.options) { success in
-            opened = success
-            first.completion?(success)
+        var out = await handOff(first, reported: reported)
+        out["held"] = held.count
+        Self.publish(handoff: true, out)
+    }
+
+    /// One stays on screen this long after the `EXO_FRAME_PROBE` line (ios-frame-probe.sh's one.png).
+    static let handoffDelay = 5
+    /// Each open of the held URL waits this long, by the wall clock, for UIKit's answer.
+    static let handoffWait = 40
+    /// Opens of the held URL in all; another starts only while no open has been answered `true` (TC-4303).
+    /// ios-frame-probe.sh's FRAME_PROBE_HANDOFF_TIMEOUT is longer than handoffDelay + handoffAttempts * handoffWait.
+    static let handoffAttempts = 2
+
+    /// One open of the held URL and what UIKit answered.
+    private final class OpenAttempt {
+        let started = Date()
+        var callMs: Int?
+        var answer: Bool?
+        var answerMs: Int?
+    }
+
+    /// Opens `entry`'s URL through UIKit's `open(_:options:completionHandler:)`, the call One makes for a frame's
+    /// link, and reports whether the system opened it. On a freshly booted simulator the first open also launches
+    /// Safari for the first time, which can take tens of seconds (TC-4303): each attempt waits `handoffWait` s by the
+    /// wall clock, and an open with no `true` answer is tried again. `opened` is true only when UIKit answered `true`.
+    /// The diagnostics say where the time went: `delayMs` (the `EXO_FRAME_PROBE` line to the first open), `ms` (the
+    /// first open to the first `true` answer, or to giving up), the app state before and after, and each attempt's
+    /// `callMs` (time inside the call), `answer` and `ms` (the call to its answer).
+    @MainActor
+    private func handOff(_ entry: HeldOpen, reported: Date) async -> [String: Any] {
+        let app = UIApplication.shared
+        let started = Date()
+        let state = Self.describe(app.applicationState)
+        var attempts: [OpenAttempt] = []
+        var passedOn = false
+        func opened() -> Bool { attempts.contains { $0.answer == true } }
+        while !opened(), attempts.count < Self.handoffAttempts {
+            let attempt = OpenAttempt()
+            attempts.append(attempt)
+            app.exoFrameProbeOpen(entry.url, options: entry.options) { success in
+                attempt.answer = success
+                attempt.answerMs = Self.ms(since: attempt.started)
+                if !passedOn {
+                    passedOn = true
+                    entry.completion?(success)
+                }
+            }
+            attempt.callMs = Self.ms(since: attempt.started)
+            let deadline = attempt.started.addingTimeInterval(TimeInterval(Self.handoffWait))
+            while !opened(), Date() < deadline { try? await Task.sleep(for: .milliseconds(100)) }
         }
-        for _ in 0..<40 where opened == nil { try? await Task.sleep(for: .milliseconds(250)) }
-        Self.publish(handoff: true, [
-            "held": held.count, "url": first.url.absoluteString, "opened": opened ?? false, "answered": opened != nil,
-        ])
+        let openedMs = attempts.compactMap { attempt -> Int? in
+            guard attempt.answer == true, let answerMs = attempt.answerMs else { return nil }
+            return Self.ms(from: started, to: attempt.started) + answerMs
+        }.min()
+        return [
+            "url": entry.url.absoluteString,
+            "opened": opened(),
+            "answered": attempts.contains { $0.answer != nil },
+            "attempts": attempts.count,
+            "delayMs": Self.ms(from: reported, to: started),
+            "ms": openedMs ?? Self.ms(since: started),
+            "state": state,
+            "endState": Self.describe(app.applicationState),
+            "tries": attempts.map { attempt -> [String: Any] in [
+                "callMs": Self.json(attempt.callMs), "answer": Self.json(attempt.answer), "ms": Self.json(attempt.answerMs),
+            ] },
+        ]
+    }
+
+    private static func json(_ value: Any?) -> Any { value ?? NSNull() }
+
+    private static func ms(since start: Date) -> Int { ms(from: start, to: Date()) }
+
+    private static func ms(from start: Date, to end: Date) -> Int { Int((end.timeIntervalSince(start) * 1000).rounded()) }
+
+    private static func describe(_ state: UIApplication.State) -> String {
+        switch state {
+        case .active: return "active"
+        case .inactive: return "inactive"
+        case .background: return "background"
+        @unknown default: return "unknown"
+        }
     }
 
     private func frameReported(_ message: WKScriptMessage) {
