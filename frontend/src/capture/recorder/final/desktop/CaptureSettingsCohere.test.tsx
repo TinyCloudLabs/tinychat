@@ -6,14 +6,13 @@ import { createFakeDesktopCaptureExtras, type FakeDesktopCaptureExtrasOptions } 
 import { installDom } from "@/test/dom";
 import { CaptureSettings } from "./CaptureSettings";
 
-// Cohere Transcribe in the ⚙︎ popover: two rows in the same model list as Whisper, in the app's order (Apple Speech,
-// Cohere Transcribe 2.0 Nano, Parakeet, Cohere Transcribe 2.0, then Whisper), with Get, progress and select like the
-// others. A Mac that cannot run them gets no rows from the app, so the picker shows none.
+// Desktop local model catalog in the ⚙︎ popover: Apple Speech (when available), Cohere Transcribe 2.0
+// (>= 12 GiB RAM), Cohere Transcribe 2.0 Nano, and Parakeet TDT 110M (English).
 
 const APPLE_SPEECH = "apple-speech";
-const COHERE_NANO = "cohere-transcribe-2.0-nano";
-const PARAKEET = "soniqo-parakeet-batch";
 const COHERE_2B = "cohere-transcribe-2.0";
+const COHERE_NANO = "cohere-transcribe-2.0-nano";
+const PARAKEET = "parakeet-tdt-110m-en";
 
 let root: Root | null = null;
 let restoreDom: (() => void) | null = null;
@@ -29,7 +28,7 @@ const settle = (ms = 20) => act(async () => { await new Promise((resolve) => set
 
 async function open(options: FakeDesktopCaptureExtrasOptions) {
   restoreDom = installDom();
-  const fake = createFakeDesktopCaptureExtras({ appleSpeech: true, cohereNano: true, parakeet: true, cohere2B: true, ...options });
+  const fake = createFakeDesktopCaptureExtras({ appleSpeech: true, cohere2B: true, cohereNano: true, parakeet: true, ...options });
   const host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -42,9 +41,9 @@ async function open(options: FakeDesktopCaptureExtrasOptions) {
 }
 
 describe("CaptureSettings, Cohere Transcribe", () => {
-  test("lists Apple Speech, Cohere Transcribe 2.0 Nano, Parakeet, Cohere Transcribe 2.0, then Whisper, with names and sizes", async () => {
-    const { row, available } = await open({ downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
-    expect(available().slice(0, 5)).toEqual([APPLE_SPEECH, COHERE_NANO, PARAKEET, COHERE_2B, "QuantizedTiny"]);
+  test("lists Apple Speech, Cohere Transcribe 2.0, Cohere Transcribe 2.0 Nano, and Parakeet TDT 110M with names and sizes", async () => {
+    const { row, available } = await open({ downloaded: [APPLE_SPEECH], selected: APPLE_SPEECH });
+    expect(available()).toEqual([COHERE_2B, COHERE_NANO, PARAKEET]);
     expect(row(COHERE_NANO)?.closest('[role="group"]')?.getAttribute("aria-label")).toBe("Available to download");
     expect(row(COHERE_NANO)?.querySelector(".cs-name")?.textContent).toBe("Cohere Transcribe 2.0 Nano");
     expect(row(COHERE_NANO)?.querySelector("small")?.textContent).toBe("446 MB");
@@ -55,7 +54,7 @@ describe("CaptureSettings, Cohere Transcribe", () => {
   });
 
   test("Get downloads Cohere Transcribe 2.0 Nano with progress; on disk it becomes a radio, and choosing it selects it", async () => {
-    const { fake, row } = await open({ downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
+    const { fake, row } = await open({ downloaded: [APPLE_SPEECH], selected: APPLE_SPEECH });
     await act(async () => row(COHERE_NANO)!.querySelector<HTMLButtonElement>(`[data-testid="get-${COHERE_NANO}"]`)!.click());
     expect(fake.calls).toContain(`models.download:${COHERE_NANO}`);
     await act(async () => fake.emitProgress(COHERE_NANO, 0.42));
@@ -63,7 +62,7 @@ describe("CaptureSettings, Cohere Transcribe", () => {
     await act(async () => fake.finishDownload(COHERE_NANO));
     await settle();
     const radio = row(COHERE_NANO)?.querySelector<HTMLElement>('[role="radio"]');
-    expect(radio?.closest('[role="radiogroup"]')?.querySelector('[data-model="QuantizedTinyEn"]')).not.toBeNull();
+    expect(radio?.closest('[role="radiogroup"]')?.querySelector(`[data-model="${APPLE_SPEECH}"]`)).not.toBeNull();
     expect(radio?.getAttribute("aria-checked")).toBe("false");
     await act(async () => radio!.click());
     await settle();
@@ -73,7 +72,7 @@ describe("CaptureSettings, Cohere Transcribe", () => {
   });
 
   test("Get downloads Cohere Transcribe 2.0 with progress, and choosing it selects it", async () => {
-    const { fake, row } = await open({ downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
+    const { fake, row } = await open({ downloaded: [APPLE_SPEECH], selected: APPLE_SPEECH });
     await act(async () => row(COHERE_2B)!.querySelector<HTMLButtonElement>(`[data-testid="get-${COHERE_2B}"]`)!.click());
     expect(fake.calls).toContain(`models.download:${COHERE_2B}`);
     await act(async () => fake.emitProgress(COHERE_2B, 0.9));
@@ -86,30 +85,21 @@ describe("CaptureSettings, Cohere Transcribe", () => {
     expect(row(COHERE_2B)?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
   });
 
-  test("on disk, both are radios in the app's order, and the selected one is checked", async () => {
+  test("on disk, all four models are radios in the app's order, and the selected one is checked", async () => {
     const { section, row } = await open({
-      downloaded: [APPLE_SPEECH, COHERE_NANO, PARAKEET, COHERE_2B, "QuantizedTinyEn"], selected: COHERE_2B,
+      downloaded: [APPLE_SPEECH, COHERE_2B, COHERE_NANO, PARAKEET], selected: COHERE_2B,
     });
     const radios = [...section().querySelectorAll<HTMLElement>('[role="radiogroup"] [data-model]')].map((el) => el.dataset.model);
-    expect(radios).toEqual([APPLE_SPEECH, COHERE_NANO, PARAKEET, COHERE_2B, "QuantizedTinyEn"]);
+    expect(radios).toEqual([APPLE_SPEECH, COHERE_2B, COHERE_NANO, PARAKEET]);
     expect(row(COHERE_2B)?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
     expect(row(COHERE_NANO)?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("false");
     expect(row(COHERE_2B)?.textContent).toBe("Cohere Transcribe 2.02.1 GB");
   });
 
-  test("a Mac the app lists neither Cohere row for shows neither", async () => {
-    const { row, available } = await open({
-      cohereNano: false, cohere2B: false, downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn",
-    });
-    expect(row(COHERE_NANO)).toBeNull();
-    expect(row(COHERE_2B)).toBeNull();
-    expect(available().slice(0, 3)).toEqual([APPLE_SPEECH, PARAKEET, "QuantizedTiny"]);
-  });
-
-  test("a Mac the app lists only Cohere Transcribe 2.0 Nano for shows only that one", async () => {
-    const { row, available } = await open({ cohere2B: false, downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
+  test("a Mac below 12 GiB omits Cohere Transcribe 2.0 and shows Nano and Parakeet", async () => {
+    const { row, available } = await open({ cohere2B: false, downloaded: [APPLE_SPEECH], selected: APPLE_SPEECH });
     expect(row(COHERE_NANO)).not.toBeNull();
     expect(row(COHERE_2B)).toBeNull();
-    expect(available().slice(0, 4)).toEqual([APPLE_SPEECH, COHERE_NANO, PARAKEET, "QuantizedTiny"]);
+    expect(available()).toEqual([COHERE_NANO, PARAKEET]);
   });
 });

@@ -115,7 +115,7 @@ impl TsttModel {
         let rc = unsafe { tstt_set_language(self.ptr, c_lang.as_ptr()) };
         if rc != 0 {
             return Err(TsttError::InvalidInput(format!(
-                "Unsupported Cohere language code: {code}"
+                "Unsupported tstt language code: {code}"
             )));
         }
         Ok(())
@@ -679,12 +679,17 @@ mod tests {
         let Ok(wav) = std::env::var("TSTT_TEST_WAV") else {
             return;
         };
+        let model_id = std::env::var("TSTT_TEST_MODEL_ID")
+            .unwrap_or_else(|_| "cohere-transcribe-2.0-nano".to_string());
+        let expected = std::env::var("TSTT_TEST_EXPECTED").unwrap_or_else(|_| {
+            "Congress began funding the Obscenity Initiative in fiscal 2005 and specified that the FBI must devote 10 agents to adult pornography.".to_string()
+        });
         let cancel = AtomicBool::new(false);
         let mut updates = Vec::new();
         let resp = transcribe_file(
             Path::new(&model),
             Path::new(&wav),
-            "cohere-transcribe-2.0-nano",
+            &model_id,
             Some("en"),
             &cancel,
             |p| updates.push(p),
@@ -693,10 +698,7 @@ mod tests {
         let text = resp["results"]["channels"][0]["alternatives"][0]["transcript"]
             .as_str()
             .unwrap();
-        assert_eq!(
-            text,
-            "Congress began funding the Obscenity Initiative in fiscal 2005 and specified that the FBI must devote 10 agents to adult pornography."
-        );
+        assert_eq!(text, expected);
         assert!(!updates.is_empty());
         assert_eq!(updates.last().copied(), Some(1.0));
     }

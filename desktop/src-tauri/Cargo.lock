@@ -965,7 +965,7 @@ dependencies = [
  "mime",
  "pin-project-lite",
  "serde_core",
- "serde_html_form 0.2.8",
+ "serde_html_form",
  "serde_path_to_error",
  "tower-layer",
  "tower-service",
@@ -1065,8 +1065,6 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "itertools 0.13.0",
- "log",
- "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -2946,7 +2944,6 @@ dependencies = [
  "tauri-build",
  "tauri-nspanel",
  "tauri-plugin-global-shortcut",
- "tauri-plugin-local-stt",
  "tauri-plugin-opener",
  "tauri-plugin-settings",
  "tauri-plugin-transcription",
@@ -3046,6 +3043,7 @@ dependencies = [
 [[package]]
 name = "file"
 version = "0.1.0"
+source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -5648,6 +5646,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "local-model"
 version = "0.1.0"
+source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
 dependencies = [
  "am",
  "file",
@@ -5918,6 +5917,7 @@ dependencies = [
 [[package]]
 name = "model-downloader"
 version = "0.1.0"
+source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
 dependencies = [
  "download-interface",
  "file",
@@ -5928,16 +5928,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "zip 2.4.2",
-]
-
-[[package]]
-name = "model-manager"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "thiserror 2.0.20",
- "tokio",
- "whisper-local",
 ]
 
 [[package]]
@@ -7465,20 +7455,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
-name = "pyannote-local"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "dasp",
- "knf-rs",
- "onnx",
- "serde",
- "simsimd",
- "specta",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8575,19 +8551,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_html_form"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f0346d7a342ab90f405cfc08f25d15075f944f42fcabbc5eac923829fa6d228"
-dependencies = [
- "form_urlencoded",
- "indexmap 2.14.0",
- "itoa",
- "serde_core",
- "zmij",
-]
-
-[[package]]
 name = "serde_json"
 version = "1.0.151"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8903,15 +8866,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "simsimd"
-version = "6.5.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4fb3bc3cdce07a7d7d4caa4c54f8aa967f6be41690482b54b24100a2253fa70"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "siphasher"
@@ -10173,8 +10127,6 @@ dependencies = [
  "tracing",
  "transcribe-soniqo",
  "transcribe-speechanalyzer",
- "transcribe-whisper-local",
- "whisper-local",
  "whisper-local-model",
 ]
 
@@ -11219,36 +11171,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "transcribe-whisper-local"
-version = "0.1.0"
-dependencies = [
- "audio-chunking",
- "audio-interface",
- "audio-utils",
- "axum",
- "bytes",
- "futures-util",
- "hound",
- "libc",
- "model-manager",
- "owhisper-interface",
- "pyannote-local",
- "rodio",
- "serde_html_form 0.4.1",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "tower",
- "tracing",
- "transcribe-core",
- "whisper",
- "whisper-local",
- "ws-utils",
-]
-
-[[package]]
 name = "transcript"
 version = "0.1.0"
 source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
@@ -12111,56 +12033,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "whisper-local"
-version = "0.1.0"
-dependencies = [
- "audio-interface",
- "audio-utils",
- "dasp",
- "futures-util",
- "hound",
- "lazy_static",
- "regex",
- "rodio",
- "serde",
- "serde_json",
- "specta",
- "thiserror 2.0.20",
- "tracing",
- "uuid",
- "whisper",
- "whisper-rs",
-]
-
-[[package]]
 name = "whisper-local-model"
 version = "0.1.0"
+source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
 dependencies = [
  "language",
  "serde",
  "specta",
  "strum",
-]
-
-[[package]]
-name = "whisper-rs"
-version = "0.16.0"
-source = "git+https://codeberg.org/tazz4843/whisper-rs?rev=129b982#129b9826dc8c385f6a28198bdc4f8a275385fe85"
-dependencies = [
- "tracing",
- "whisper-rs-sys",
-]
-
-[[package]]
-name = "whisper-rs-sys"
-version = "0.15.0"
-source = "git+https://codeberg.org/tazz4843/whisper-rs?rev=129b982#129b9826dc8c385f6a28198bdc4f8a275385fe85"
-dependencies = [
- "bindgen 0.72.1",
- "cfg-if",
- "cmake",
- "fs_extra",
- "semver",
 ]
 
 [[package]]
@@ -12821,23 +12701,6 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-tungstenite",
- "tracing",
-]
-
-[[package]]
-name = "ws-utils"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "audio-interface",
- "audio-utils",
- "axum",
- "futures-util",
- "owhisper-interface",
- "pin-project",
- "serde_json",
- "tokio",
- "tokio-util",
  "tracing",
 ]
 

@@ -11,7 +11,7 @@ test("stereo Whisper words become time ordered Me and Them turns", () => {
       { word: "Yes", start: 0.6, end: 1.1, channel: 1 },
     ] }] },
   ] } };
-  const transcript = whisperLocalTranscript({ id: "note", durationMs: 2000, channels: 2 }, "QuantizedTinyEn", response as never);
+  const transcript = whisperLocalTranscript({ id: "note", durationMs: 2000, channels: 2 }, "cohere-transcribe-2.0-nano", response as never);
   expect(transcript.segments).toEqual([
     { start: 0, end: 1000, text: "Ask again", speaker: "Me", channel: 0, timing: "coarse" },
     { start: 600, end: 1100, text: "Yes", speaker: "Them", channel: 1, timing: "coarse" },
@@ -24,6 +24,6 @@ test("a silent right channel produces no Them turn", () => {
     { alternatives: [{ transcript: "Hello", words: [{ word: "Hello", start: 0.2, end: 0.6, channel: 0 }] }] },
     { alternatives: [{ transcript: "", words: [] }] },
   ] } };
-  const transcript = whisperLocalTranscript({ id: "note", durationMs: 1000, channels: 2 }, "QuantizedTinyEn", response as never);
+  const transcript = whisperLocalTranscript({ id: "note", durationMs: 1000, channels: 2 }, "cohere-transcribe-2.0-nano", response as never);
   expect(transcript.segments.map((segment) => segment.speaker)).toEqual(["Me"]);
 });

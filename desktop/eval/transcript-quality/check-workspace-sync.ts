@@ -9,20 +9,13 @@ const locks = [resolve(desktop, "Cargo.lock"), resolve(desktop, "src-tauri/Cargo
 const appCargoDir = resolve(desktop, "src-tauri/.cargo");
 const evalCargoDir = resolve(desktop, ".cargo");
 const appCargoConfig = resolve(appCargoDir, "config.toml");
-const roots = ["transcribe-whisper-local", "mp3", "owhisper-client", "exo-local-transcription"];
-const featureParity = ["whisper-local", "transcribe-whisper-local", "audio-chunking", "exo-local-transcription", "whisper-rs", "whisper-rs-sys"];
+const roots = ["tstt-engine", "mp3", "exo-local-transcription"];
+const featureParity = ["tstt-engine", "exo-local-transcription"];
 // The eval tests pull in anarlog's sample `data` crate; it is not shipped by the app.
 const evalOnlyDevDependencies: Record<string, true> = { data: true };
-// The app enables Metal unconditionally. Linux compiles the CPU runner, so
-// only these accelerator features may differ among the six transcription
-// crates. Other shared packages allow app-only features, never eval-only ones.
-// macOS checks the runner's Metal build against the app with no exceptions.
-const linuxAcceleratorFeatures: Record<string, readonly string[]> = {
-  "whisper-local": ["metal"],
-  "transcribe-whisper-local": ["metal"],
-  "whisper-rs": ["_gpu", "metal"],
-  "whisper-rs-sys": ["metal"],
-};
+// `tstt-engine` compiles the same portable C99 multi-ISA library on Linux and macOS, so
+// transcription features match exactly across both platforms.
+const linuxAcceleratorFeatures: Record<string, readonly string[]> = {};
 type Platform = "linux" | "macos";
 
 type Table = Record<string, unknown>;
@@ -103,12 +96,11 @@ function identity(pkg: Package, resolved: CargoMetadata["packages"][number]): Id
   };
 }
 
-function metadata(manifest: string, runnerMetal = false): CargoMetadata {
+function metadata(manifest: string): CargoMetadata {
   // Cargo.lock omits a source for dependencies such as "swift-rs 1.0.7",
   // even when path and registry packages share that name and version. Cargo's
   // resolved graph carries exact package IDs; never guess which source won.
   const command = ["cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path", manifest];
-  if (runnerMetal) command.push("--features", "transcript-quality-runner/metal");
   const result = Bun.spawnSync(command, {
     stdout: "pipe", stderr: "pipe",
   });
@@ -225,7 +217,7 @@ async function main(): Promise<void> {
       throw new Error(`${path}: release build-override must keep strip = "none"`);
   }
   const [evalLock, appLock] = await Promise.all(locks.map(toml));
-  const evalClosure = closure(evalLock, metadata(manifests[0], platform === "macos"), locks[0]);
+  const evalClosure = closure(evalLock, metadata(manifests[0]), locks[0]);
   const appClosure = closure(appLock, metadata(manifests[1]), locks[1]);
   assertDependencyParity(evalClosure, appClosure, platform);
   const output = resolve(outputArg ?? resolve(import.meta.dir, "closure.json"));

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { BatchResponse, StreamResponse, TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
-import { PARAKEET_MODEL_ID } from "@/lib/localTranscriber";
+import { PARAKEET_110M_MODEL_ID } from "@/lib/localTranscriber";
 import { saveCallNames } from "../callNames";
 import { CALL_ROSTERS_KEY, nameCallSpeakersOnThisMac, rememberCallRoster, rememberedCallRoster } from "../callSpeakersOnThisMac";
 import { getDesktopCaptureExtras, registerDesktopCaptureExtras } from "../desktopCaptureExtras";
@@ -60,7 +60,7 @@ function desktop(callNames: FakeDesktopCaptureExtrasOptions["callNames"] = { ena
 /** A queue over one stereo note; `job()` runs its first transcription, `rerun()` a new one. */
 function queueFor(options: { model?: string; channels?: 1 | 2;
   nameCallSpeakers?: Parameters<typeof createDesktopWhisperQueue>[0]["nameCallSpeakers"] } = {}) {
-  const model = options.model ?? "QuantizedLargeTurbo";
+  const model = options.model ?? "cohere-transcribe-2.0";
   const saved: LocalTranscript[] = [];
   const note = { id: "note-1", durationMs: 60_000, channels: options.channels ?? 2, owner: null,
     options: { transcriber: "on-device" } } as unknown as VoiceNoteRecording;
@@ -81,16 +81,17 @@ function queueFor(options: { model?: string; channels?: 1 | 2;
     listener({ type: "completed", session_id: id, mode: "streamed", response } as TranscriptionEvent);
   };
   const whisper: DesktopWhisperBridge = {
-    startServer: async () => "http://127.0.0.1:0",
-    stopServer: async () => {},
     stopTranscription: async () => {},
     onTranscription: async (cb) => { listener = cb; return () => {}; },
-    startTranscription: async ({ id }) => finish(id),
-    startLocalStt: async ({ id }) => {
-      listener({ type: "completed", session_id: id, mode: "streamed", response: { metadata: { duration: 60, channels: 2 }, results: { channels: [
-        { alternatives: [{ transcript: "hello", confidence: 1, words: [{ word: "hello", start: 0.5, end: 1, confidence: 1, channel: 0 }] }] },
-        { alternatives: [{ transcript: "yes", confidence: 1, words: [{ word: "yes", start: 4, end: 5, confidence: 1, channel: 1 }] }] },
-      ] } } as unknown as BatchResponse } as TranscriptionEvent);
+    startLocalStt: async ({ id, model: activeModel }) => {
+      if (activeModel === PARAKEET_110M_MODEL_ID) {
+        listener({ type: "completed", session_id: id, mode: "streamed", response: { metadata: { duration: 60, channels: 2 }, results: { channels: [
+          { alternatives: [{ transcript: "hello", confidence: 1, words: [{ word: "hello", start: 0.5, end: 1, confidence: 1, channel: 0 }] }] },
+          { alternatives: [{ transcript: "yes", confidence: 1, words: [{ word: "yes", start: 4, end: 5, confidence: 1, channel: 1 }] }] },
+        ] } } as unknown as BatchResponse } as TranscriptionEvent);
+      } else {
+        finish(id);
+      }
     },
   };
   const queue = createDesktopWhisperQueue({ store, files, whisper, captureLive: () => false, nameCallSpeakers: options.nameCallSpeakers });
@@ -209,9 +210,9 @@ describe("the Whisper job", () => {
 
   test("asks nothing on the Parakeet route, for a recording of one side, or in a build without the timeline", async () => {
     const fake = desktop();
-    const parakeet = queueFor({ model: PARAKEET_MODEL_ID });
+    const parakeet = queueFor({ model: PARAKEET_110M_MODEL_ID });
     try { await parakeet.job(); } finally { parakeet.dispose(); }
-    expect(parakeet.saved[0]?.engine).toBe("parakeet-tdt-0.6b-v3");
+    expect(parakeet.saved[0]?.engine).toBe("parakeet-tdt-110m-en");
     expect(parakeet.saved[0]?.segments.some((segment) => segment.speakerId)).toBe(false);
     const mono = queueFor({ channels: 1 });
     try { await mono.job(); } finally { mono.dispose(); }

@@ -16,7 +16,7 @@ function response(decodedSeconds: number): BatchResponse {
   } as unknown as BatchResponse;
 }
 
-async function run(model: string, { decodedSeconds = 120, localSttBridge = true, onDisk = true } = {}) {
+async function run(model: string, { decodedSeconds = 120, onDisk = true } = {}) {
   const calls: string[] = [];
   const started: unknown[] = [];
   const updates: NoteSttState[] = [];
@@ -39,16 +39,11 @@ async function run(model: string, { decodedSeconds = 120, localSttBridge = true,
   const complete = (id: string) =>
     listener({ type: "completed", session_id: id, mode: "direct", response: response(decodedSeconds) });
   const whisper: DesktopWhisperBridge = {
-    startServer: async (server) => { calls.push(`startServer:${server}`); return "http://127.0.0.1:0"; },
-    stopServer: async () => { calls.push("stopServer"); },
     stopTranscription: async () => {},
     onTranscription: async (cb) => { listener = cb; return () => {}; },
-    startTranscription: async (params) => { calls.push("startTranscription"); started.push(params); complete(params.id); },
-    ...(localSttBridge ? {
-      startLocalStt: async (params: { id: string; stageId: string; model: InProcessLocalSttModel }) => {
-        calls.push("startLocalStt"); started.push(params); complete(params.id);
-      },
-    } : {}),
+    startLocalStt: async (params: { id: string; stageId: string; model: InProcessLocalSttModel }) => {
+      calls.push("startLocalStt"); started.push(params); complete(params.id);
+    },
   };
   const queue = createDesktopWhisperQueue({ store, files, whisper, captureLive: () => false });
   try {
@@ -65,14 +60,11 @@ async function run(model: string, { decodedSeconds = 120, localSttBridge = true,
   }
 }
 
-test("an Apple Speech job starts recorder_local_stt_start on the staged recording and leases no Whisper server", async () => {
+test("an Apple Speech job starts recorder_local_stt_start on the staged recording", async () => {
   const { job, calls, started, saved, updates } = await run(APPLE_SPEECH);
   expect(job?.state).toBe("done");
   expect(calls).toContain("recorder_whisper_stage_audio");
   expect(calls).toContain("startLocalStt");
-  expect(calls).not.toContain("startTranscription");
-  expect(calls.some((call) => call.startsWith("startServer"))).toBe(false);
-  expect(calls).not.toContain("stopServer");
   expect(started).toEqual([{ id: "note-1", stageId: expect.stringMatching(/^whisper-[0-9a-f]{32}$/), model: APPLE_SPEECH }]);
   expect(saved).toHaveLength(1);
   expect(saved[0]).toMatchObject({ engine: "apple-speech", model: APPLE_SPEECH, transcriber: "on-device" });
@@ -92,13 +84,4 @@ test("Apple Speech selected but assets not installed waits for installation and 
   expect(job?.error).toBe("unavailable: the selected Apple Speech model is not downloaded");
   expect(calls).not.toContain("startLocalStt");
   expect(calls).not.toContain("recorder_whisper_stage_audio");
-});
-
-test("a bridge without startLocalStt waits for a Whisper model before staging and starts nothing", async () => {
-  const { job, calls } = await run(APPLE_SPEECH, { localSttBridge: false });
-  expect(job?.state).toBe("waiting_for_model");
-  expect(job?.error).toStartWith("unavailable:");
-  expect(calls).not.toContain("recorder_whisper_stage_audio");
-  expect(calls).not.toContain("startTranscription");
-  expect(calls.some((call) => call.startsWith("startServer"))).toBe(false);
 });

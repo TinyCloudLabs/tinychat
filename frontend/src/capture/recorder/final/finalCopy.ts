@@ -121,7 +121,7 @@ export const FINAL_COPY = {
   identifySpeakers: "Identify speakers",
   notSupported: "Not supported",
   speakerTurns: "Labels each speaker's turns",
-  whisperUnavailable: "Get Whisper for this Mac",
+  whisperUnavailable: "Get a local model for this Mac",
   modelUnavailable: "Get the on-device model",
   modelTryAgain: "Try again",
   speechGet: "Get speech from iOS",

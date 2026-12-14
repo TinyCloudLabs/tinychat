@@ -1,55 +1,47 @@
 import { mountedVoiceNoteDid } from "../accountContext";
 import type { BatchResponse, TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
 import { logPipeline, logPipelineError } from "@/lib/debugLog";
-import { APPLE_SPEECH_MODEL_ID, COHERE_2B_MODEL_ID, COHERE_NANO_MODEL_ID, PARAKEET_MODEL_ID, type LocalSttModel,
-  type WhisperModel } from "@/lib/localTranscriber";
-import { leaseWhisperServer, SHARED_WHISPER_SERVER_SCOPE, type WhisperServerLease } from "@/lib/whisperServerLease";
+import { APPLE_SPEECH_MODEL_ID, COHERE_2B_MODEL_ID, COHERE_NANO_MODEL_ID, PARAKEET_110M_MODEL_ID, type LocalSttModel } from "@/lib/localTranscriber";
 import type { LocalTranscript, NoteSttState, VoiceNoteRecording } from "../nativeVoiceNotes";
 import type { WebStore } from "../web/webStore";
 import type { DesktopBridge } from "./desktopVoiceNotes";
 import { commandAbsent } from "./tauriDesktopCaptureExtras";
 import { whisperLocalTranscript } from "./whisperTranscript";
 
-const MODEL_IDS = new Set<LocalSttModel>(["QuantizedTinyEn", "QuantizedTiny", "QuantizedBaseEn", "QuantizedBase",
-  "QuantizedSmallEn", "QuantizedSmall", "QuantizedLargeTurbo", PARAKEET_MODEL_ID, APPLE_SPEECH_MODEL_ID, COHERE_NANO_MODEL_ID, COHERE_2B_MODEL_ID]);
+const MODEL_IDS = new Set<LocalSttModel>([
+  APPLE_SPEECH_MODEL_ID,
+  COHERE_2B_MODEL_ID,
+  COHERE_NANO_MODEL_ID,
+  PARAKEET_110M_MODEL_ID,
+]);
 type WhisperEvent = TranscriptionEvent;
 
-export type InProcessLocalSttModel = typeof PARAKEET_MODEL_ID | typeof APPLE_SPEECH_MODEL_ID
-  | typeof COHERE_NANO_MODEL_ID | typeof COHERE_2B_MODEL_ID;
+export type InProcessLocalSttModel = LocalSttModel;
 
 const isCohereModel = (model: LocalSttModel): model is typeof COHERE_NANO_MODEL_ID | typeof COHERE_2B_MODEL_ID =>
   model === COHERE_NANO_MODEL_ID || model === COHERE_2B_MODEL_ID;
 
-const isInProcessLocalModel = (model: LocalSttModel): model is InProcessLocalSttModel =>
-  model === PARAKEET_MODEL_ID || model === APPLE_SPEECH_MODEL_ID || isCohereModel(model);
-
 const engineForModel = (model: LocalSttModel): Exclude<NoteSttState["engine"], null> =>
-  model === PARAKEET_MODEL_ID ? "parakeet"
+  model === PARAKEET_110M_MODEL_ID ? "parakeet"
     : model === APPLE_SPEECH_MODEL_ID ? "apple-speech"
     : isCohereModel(model) ? "cohere"
-    : "whisper";
+    : "cohere";
 
 const engineLabel = (model: LocalSttModel): string =>
-  model === PARAKEET_MODEL_ID ? "Parakeet"
+  model === PARAKEET_110M_MODEL_ID ? "Parakeet"
     : model === APPLE_SPEECH_MODEL_ID ? "Apple Speech"
-    : isCohereModel(model) ? "Cohere Transcribe"
-    : "Whisper";
+    : "Cohere Transcribe";
 
-/** Local STT commands and Exo's session-id-only recorder transcription command. */
+/** Local STT commands on desktop (all models run in-process via `tstt-engine` or Apple Speech). */
 export interface DesktopWhisperBridge {
-  serverScope?: object;
-  startServer(model: WhisperModel): Promise<string>;
-  stopServer(): Promise<void>;
-  startTranscription(params: { id: string; stageId: string; model: WhisperModel }): Promise<void>;
-  /** Parakeet, Apple Speech or Cohere Transcribe on the same staged recording: no Whisper server. Absent where unsupported. */
-  startLocalStt?(params: { id: string; stageId: string; model: InProcessLocalSttModel }): Promise<void>;
+  startLocalStt(params: { id: string; stageId: string; model: LocalSttModel }): Promise<void>;
   stopTranscription(id: string): Promise<void>;
   onTranscription(cb: (event: WhisperEvent) => void): Promise<() => void>;
 }
 
 export async function loadDesktopWhisperBridge(): Promise<DesktopWhisperBridge> {
-  const [localStt, transcription, { invoke }] = await Promise.all([
-    import("@/lib/anarlog/localStt.gen"), import("@/lib/anarlog/transcription.gen"),
+  const [transcription, { invoke }] = await Promise.all([
+    import("@/lib/anarlog/transcription.gen"),
     import("@tauri-apps/api/core"),
   ]);
   const unwrap = <T>(result: { status: "ok"; data: T } | { status: "error"; error: string }): T => {
@@ -57,12 +49,7 @@ export async function loadDesktopWhisperBridge(): Promise<DesktopWhisperBridge> 
     return result.data;
   };
   return {
-    serverScope: SHARED_WHISPER_SERVER_SCOPE,
-    startServer: async (model) => unwrap(await localStt.commands.startServer(model)),
-    stopServer: async () => { unwrap(await localStt.commands.stopServer("internal")); },
-    startTranscription: async (params) => { await invoke("recorder_whisper_start", params); },
     startLocalStt: async (params) => { await invoke("recorder_local_stt_start", params); },
-    // `recorder_local_stt_stop` stops the note's Cohere helper and any plugin transcription; older apps lack it.
     stopTranscription: async (id) => {
       try { await invoke("recorder_local_stt_stop", { id }); }
       catch (error) {
@@ -135,7 +122,7 @@ export const __desktopWhisperQueueReadsForTests = () => queueReads;
 export function registerDesktopWhisperQueue(queue: DesktopWhisperQueue | null): void { registered = queue; }
 
 const stt = (state: NoteSttState["state"], error: string | null = null,
-  rerun: DesktopWhisperRerun | null = null, engine: NoteSttState["engine"] = "whisper"): NoteSttState => ({
+  rerun: DesktopWhisperRerun | null = null, engine: NoteSttState["engine"] = "cohere"): NoteSttState => ({
   state, pack: null, engine, segmentsDone: 0, windowsDone: 0, error,
   rerunRev: rerun?.rev ?? null, rerunBaseRev: rerun?.baseRev ?? null, rerunBaseHash: rerun?.baseHash ?? null,
 });
@@ -224,8 +211,7 @@ export function createDesktopWhisperQueue(args: {
   let active: string | null = null;
   let activeRun: Promise<void> | null = null;
   let transcribing = false;
-  let serverLease: WhisperServerLease | null = null;
-  /** Notes whose current job runs without a Whisper server (`parakeet`, `apple-speech` or `cohere`). */
+  /** Engine for each active note (`parakeet`, `apple-speech`, or `cohere`). */
   const jobEngines = new Map<string, NoteSttState["engine"]>();
   let disposed = false;
   let stopping = false;
@@ -248,7 +234,7 @@ export function createDesktopWhisperQueue(args: {
   };
   const mark = async (id: string, state: NoteSttState["state"], error: string | null = null, progress = 0,
     rerun: DesktopWhisperRerun | null = reruns.get(id) ?? failedReruns.get(id) ?? null) => {
-    await store.updateStt(id, stt(state, error, rerun, jobEngines.get(id) ?? "whisper"));
+    await store.updateStt(id, stt(state, error, rerun, jobEngines.get(id) ?? "cohere"));
     publish(id, state === "running" ? "transcribing" : state === "cancelled" ? "queued" : state, error,
       state === "running" ? progress : null);
   };
@@ -269,7 +255,7 @@ export function createDesktopWhisperQueue(args: {
     const rerun = reruns.get(id) ?? null;
     let stagedId: string | null = null;
     let yieldedForCapture = false;
-    let engineName = "Whisper";
+    let engineName = "Local transcription";
     try {
       const existing = (await store.getTranscript({ id })).transcript;
       if (!rerun && existing?.noteId === id && (existing.outcome === "no_speech" || existing.segments.some((segment) => segment.text.trim()))) {
@@ -278,25 +264,14 @@ export function createDesktopWhisperQueue(args: {
         return;
       }
       const model = await selectedModel();
-      // Parakeet, Apple Speech and Cohere Transcribe run without a Whisper server: none is leased or started.
       const engine = engineForModel(model);
-      if (isInProcessLocalModel(model)) {
-        engineName = engineLabel(model);
-        if (!whisper.startLocalStt) throw new Error(`unavailable: this app cannot run ${engineName}; select a Whisper model in Capture settings`);
-        jobEngines.set(id, engine);
-      }
+      engineName = engineLabel(model);
+      jobEngines.set(id, engine);
       logPipeline("transcription", id, "start", { engine });
       await mark(id, "running");
       stagedId = await stageId(id);
       await stageAudio(id, stagedId);
       if (disposed || stopping || captureLive()) throw new Error("capture_has_priority");
-      if (!isInProcessLocalModel(model)) {
-        const lease = leaseWhisperServer(model, () => whisper.startServer(model), () => whisper.stopServer(),
-          whisper.serverScope ?? whisper);
-        serverLease = lease;
-        await lease.ready;
-        if (disposed || stopping || captureLive()) throw new Error("capture_has_priority");
-      }
       const chunks: Extract<import("@/lib/anarlog/transcription.gen").StreamResponse, { type: "Results" }>[] = [];
       const response = await new Promise<BatchResponse>((resolve, reject) => {
         let settled = false;
@@ -344,8 +319,7 @@ export function createDesktopWhisperQueue(args: {
             stop = await whisper.onTranscription(finish);
             if (settled) { stop(); return; }
             transcribing = true;
-            if (isInProcessLocalModel(model)) await whisper.startLocalStt!({ id, stageId: stagedId!, model });
-            else await whisper.startTranscription({ id, stageId: stagedId!, model });
+            await whisper.startLocalStt({ id, stageId: stagedId!, model });
           } catch (error) { if (!settled) { settled = true; clearTimeout(timer); stop(); reject(error); } }
         })();
       });
@@ -386,8 +360,6 @@ export function createDesktopWhisperQueue(args: {
     } finally {
       transcribing = false;
       jobEngines.delete(id);
-      serverLease?.release();
-      serverLease = null;
       if (stagedId) {
         try { await files.invoke("delete_audio_file", { id: stagedId }); }
         catch (error) { console.warn("[desktopWhisper] Could not remove staged audio", error); }
@@ -404,7 +376,7 @@ export function createDesktopWhisperQueue(args: {
     const next = notes.find((note) => (!note.ledger?.localAudio || note.ledger.localAudio.state === "ready")
       && (reruns.has(note.id) || note.options?.transcriber === "on-device"
         && !NOT_STARTABLE.includes(note.stt?.state ?? "queued")));
-    if (!next) { serverLease?.release(); return; }
+    if (!next) return;
     active = next.id;
     activeRun = one(next).catch((error: unknown) => {
       console.error("[desktopWhisper] Could not update note status", error);
@@ -572,7 +544,6 @@ export function createDesktopWhisperQueue(args: {
         try { void whisper.stopTranscription(active).catch(() => { /* A terminal event may already be in flight. */ }); }
         catch { /* A failed cancellation must never fail Record. */ }
       }
-      if (serverLease) await serverLease.releaseAndWait(150);
       // Neither model loading nor a late native terminal event may block Record.
     },
     async modelAvailable() {
@@ -588,7 +559,6 @@ export function createDesktopWhisperQueue(args: {
     dispose() {
       disposed = true;
       stopping = true;
-      serverLease?.release();
       if (active && transcribing) {
         try { void whisper.stopTranscription(active).catch(() => {}); } catch { /* WebView teardown continues. */ }
       }

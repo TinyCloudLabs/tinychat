@@ -10,7 +10,6 @@ import { createVoiceNoteRecorderController } from "@/capture/recorder/voiceNoteR
 import type { TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
 import { subscribeCaptureCapabilities } from "../captureEngine";
 import { __setVoiceNotesForTests, VoiceNotes, type MissingAudioSpan } from "../nativeVoiceNotes";
-import { leaseWhisperServer } from "@/lib/whisperServerLease";
 const originalVoiceNotes = VoiceNotes;
 
 type Callback = (payload: never) => void;
@@ -236,23 +235,18 @@ class FakeBridge implements DesktopBridge {
 }
 
 class FakeWhisper implements DesktopWhisperBridge {
-  serverScope?: object;
-  calls: Parameters<DesktopWhisperBridge["startTranscription"]>[0][] = [];
+  calls: Parameters<DesktopWhisperBridge["startLocalStt"]>[0][] = [];
   stops: string[] = [];
-  serverStops = 0;
-  serverStarts = 0;
-  onStopServer: (() => void) | null = null;
+  onStopTranscription: ((id: string) => void) | null = null;
   fail = false;
   startError: unknown = null;
   pending = false;
   listeners = new Set<(event: TranscriptionEvent) => void>();
-  async startServer() { this.serverStarts++; return "http://fixture"; }
-  async stopServer() { this.serverStops++; this.onStopServer?.(); }
   async onTranscription(cb: (event: TranscriptionEvent) => void) {
     this.listeners.add(cb);
     return () => { this.listeners.delete(cb); };
   }
-  async startTranscription(params: Parameters<DesktopWhisperBridge["startTranscription"]>[0]) {
+  async startLocalStt(params: Parameters<DesktopWhisperBridge["startLocalStt"]>[0]) {
     this.calls.push(params);
     if (this.startError !== null) throw this.startError;
     if (this.pending) return;
@@ -261,7 +255,11 @@ class FakeWhisper implements DesktopWhisperBridge {
       : { type: "completed", session_id: params.id, mode: "direct",
         response: { metadata: null, results: { channels: [{ alternatives: [{ transcript: "hello", confidence: 1 }] }] } } }));
   }
-  async stopTranscription(id: string) { this.stops.push(id); this.emit({ type: "stopped", session_id: id }); }
+  async stopTranscription(id: string) {
+    this.stops.push(id);
+    if (this.onStopTranscription) { this.onStopTranscription(id); return; }
+    this.emit({ type: "stopped", session_id: id });
+  }
   emit(event: TranscriptionEvent) { for (const cb of this.listeners) cb(event); }
 }
 
@@ -745,8 +743,8 @@ describe("desktop recorder adapter", () => {
       return handle;
     }) as typeof setTimeout;
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
     let completeStop!: () => void;
@@ -764,10 +762,8 @@ describe("desktop recorder adapter", () => {
       if (timeoutHandle !== null) clearTimeout(timeoutHandle);
       await waitFor(() => whisper.stops.includes(id));
       expect(bridge.files.has(stagedId)).toBe(true);
-      expect(whisper.serverStops).toBe(0);
       completeStop();
       await waitFor(() => engine.whisper?.snapshot().get(id)?.state === "failed" && !bridge.files.has(stagedId));
-      expect(whisper.serverStops).toBeGreaterThan(0);
     } finally {
       globalThis.setTimeout = originalSetTimeout;
       if (timeoutHandle !== null) clearTimeout(timeoutHandle);
@@ -791,8 +787,8 @@ describe("desktop recorder adapter", () => {
       return handle;
     }) as typeof setTimeout;
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
     whisper.stopTranscription = async (id) => {
@@ -813,7 +809,6 @@ describe("desktop recorder adapter", () => {
       fireStopDeadline!();
       await waitFor(() => engine.whisper?.snapshot().get(id)?.state === "failed" && !bridge.files.has(stagedId));
       expect(engine.whisper?.snapshot().get(id)?.error).toContain("timed out");
-      await waitFor(() => whisper.serverStops > 0);
       whisper.pending = false;
       await engine.whisper!.retry(id);
       await waitFor(() => engine.whisper?.snapshot().get(id)?.state === "done");
@@ -1027,8 +1022,8 @@ describe("desktop recorder adapter", () => {
 
   test("Whisper resume skips preparing audio until finishing publishes ready", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     let release!: () => void;
     bridge.finishGate = new Promise<void>((resolve) => { release = resolve; });
     const whisper = new FakeWhisper();
@@ -1070,8 +1065,8 @@ describe("desktop recorder adapter", () => {
 
   slow("stop queues Whisper and commits a local transcript once", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     const env = newIdbEnv();
     const dbName = crypto.randomUUID();
@@ -1084,13 +1079,12 @@ describe("desktop recorder adapter", () => {
     bridge.elapsed = 1000;
     await engine.plugin.stop();
     await waitFor(() => engine.whisper?.snapshot().get(id)?.state === "done");
-    await waitFor(() => whisper.serverStops === 1);
     expect(whisper.calls).toHaveLength(1);
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
     const stageId = `whisper-${Array.from(digest.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
-    expect(whisper.calls[0]).toEqual({ id, stageId, model: "QuantizedTinyEn" });
+    expect(whisper.calls[0]).toEqual({ id, stageId, model: "cohere-transcribe-2.0-nano" });
     expect(bridge.stageCalls).toEqual([{ id, stageId }]);
-    expect((await engine.plugin.getTranscript({ id })).transcript).toMatchObject({ engine: "whispercpp", outcome: "transcribed",
+    expect((await engine.plugin.getTranscript({ id })).transcript).toMatchObject({ engine: "cohere-transcribe-2.0-nano", outcome: "transcribed",
       segments: [{ text: "hello" }] });
     const completed: string[] = [];
     const stopDone = engine.whisper!.onDone((doneId) => completed.push(doneId));
@@ -1122,8 +1116,8 @@ describe("desktop recorder adapter", () => {
   });
   slow("explicit desktop Whisper rerun replaces an existing local transcript at the requested revision", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     const engine = await openDesktopVoiceNotes({ bridge, whisper,
       storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
@@ -1144,8 +1138,8 @@ describe("desktop recorder adapter", () => {
   });
   slow("explicit desktop Whisper reruns decode Private and Powerful notes", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     const env = newIdbEnv();
     const dbName = crypto.randomUUID();
@@ -1170,8 +1164,8 @@ describe("desktop recorder adapter", () => {
   });
   slow("Whisper subscribers observe queued, transcribing and completed status", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     const engine = await openDesktopVoiceNotes({ bridge, whisper,
       storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
@@ -1194,8 +1188,8 @@ describe("desktop recorder adapter", () => {
 
   slow("Whisper progress is visible on the queued note", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
     const engine = await openDesktopVoiceNotes({ bridge, whisper, now: () => bridge.now,
@@ -1217,8 +1211,8 @@ describe("desktop recorder adapter", () => {
 
   slow("Off and private-cloud notes never start Whisper", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     const engine = await openDesktopVoiceNotes({ bridge, whisper, now: () => bridge.now,
       storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
@@ -1238,11 +1232,11 @@ describe("desktop recorder adapter", () => {
 
   slow("starting another recording stops Whisper before opening the microphone", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
-    whisper.onStopServer = () => expect(bridge.state).toBe("idle");
+    whisper.onStopTranscription = (id) => { expect(bridge.state).toBe("idle"); whisper.emit({ type: "stopped", session_id: id }); };
     const engine = await openDesktopVoiceNotes({ bridge, whisper, now: () => bridge.now,
       storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
     const first = (await engine.plugin.start()).id;
@@ -1253,16 +1247,16 @@ describe("desktop recorder adapter", () => {
     const second = (await engine.plugin.start()).id;
     expect(second).not.toBe(first);
     expect((await engine.plugin.status()).state).toBe("recording");
-    expect(whisper.serverStops).toBeGreaterThan(0);
+    expect(whisper.stops).toContain(first);
     await waitFor(() => whisper.listeners.size === 0);
-    whisper.onStopServer = null;
+    whisper.onStopTranscription = null;
     await engine.plugin.discard();
     engine.dispose();
   });
   slow("capture preemption resumes a desktop rerun instead of completing the old transcript", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     const env = newIdbEnv();
     const dbName = crypto.randomUUID();
@@ -1302,8 +1296,8 @@ describe("desktop recorder adapter", () => {
 
   slow("desktop resume preserves a failed rerun base so it can be retried", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     const env = newIdbEnv();
     const dbName = crypto.randomUUID();
@@ -1324,7 +1318,7 @@ describe("desktop recorder adapter", () => {
     await engine.whisper!.rerun({ id, rev: 2, baseRev: 1, baseHash: "a".repeat(32) });
     await waitFor(() => engine.whisper?.snapshot().get(id)?.state === "failed");
     await engine.whisper!.resume();
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     await engine.whisper!.modelAvailable();
     expect(engine.whisper!.snapshot().get(id)).toMatchObject({ state: "failed", explicitRerun: true });
     expect(whisper.calls).toHaveLength(1);
@@ -1345,8 +1339,8 @@ describe("desktop recorder adapter", () => {
   slow("resume restores failed explicit rerun identity for every original provider without restarting it", async () => {
     for (const transcriber of ["on-device", "private-cloud", "assemblyai"] as const) {
       const bridge = new FakeBridge();
-      bridge.selectedModel = "QuantizedTinyEn";
-      bridge.downloadedModels.add("QuantizedTinyEn");
+      bridge.selectedModel = "cohere-transcribe-2.0-nano";
+      bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
       const whisper = new FakeWhisper();
       const env = newIdbEnv();
       const dbName = crypto.randomUUID();
@@ -1390,8 +1384,8 @@ describe("desktop recorder adapter", () => {
 
   slow("completed Whisper is not stopped while its audio cleanup is pending", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     let release!: () => void;
     bridge.deleteGate = new Promise<void>((resolve) => { release = resolve; });
     const whisper = new FakeWhisper();
@@ -1415,10 +1409,10 @@ describe("desktop recorder adapter", () => {
     }
   });
 
-  slow("a server failure during Record requeues the interrupted note", async () => {
+  slow("a transcription failure during Record requeues the interrupted note", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
     const engine = await openDesktopVoiceNotes({ bridge, whisper,
@@ -1427,80 +1421,24 @@ describe("desktop recorder adapter", () => {
     bridge.files.set(first, Uint8Array.of(1));
     await engine.plugin.stop();
     await waitFor(() => whisper.calls.length === 1);
-    whisper.onStopServer = () => whisper.emit({ type: "failed", session_id: first,
+    whisper.onStopTranscription = () => whisper.emit({ type: "failed", session_id: first,
       code: "unknown", error: "connection refused" });
 
     await engine.plugin.start();
     await waitFor(() => engine.whisper?.snapshot().get(first)?.state === "queued");
     expect(engine.whisper?.snapshot().get(first)?.error).toBeNull();
     expect((await engine.plugin.listPending()).recordings.find((note) => note.id === first)?.stt?.state).toBe("queued");
-    whisper.onStopServer = null;
+    whisper.onStopTranscription = null;
     await engine.plugin.discard();
     engine.dispose();
   });
 
-  slow("a different-model lease released for Record requeues the waiting note", async () => {
-    const scope = {};
-    const meeting = leaseWhisperServer("QuantizedBase", async () => "http://meeting", async () => {}, scope);
-    await meeting.ready;
+  slow("native local STT cancellation errors never reject Record", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
-    const whisper = new FakeWhisper();
-    whisper.serverScope = scope;
-    const engine = await openDesktopVoiceNotes({ bridge, whisper,
-      storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
-    const first = (await engine.plugin.start()).id;
-    bridge.files.set(first, Uint8Array.of(1));
-    await engine.plugin.stop();
-    await waitFor(() => bridge.calls.includes("recorder_whisper_stage_audio"));
-    await Bun.sleep(10);
-    expect(whisper.serverStarts).toBe(0);
-
-    await engine.plugin.start();
-    await waitFor(() => engine.whisper?.snapshot().get(first)?.state === "queued");
-    expect(engine.whisper?.snapshot().get(first)?.error).toBeNull();
-    expect((await engine.plugin.listPending()).recordings.find((note) => note.id === first)?.stt?.state).toBe("queued");
-    engine.dispose();
-    meeting.release();
-  });
-
-  slow("a 15 second model load never delays a new recording", async () => {
-    const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
-    const whisper = new FakeWhisper();
-    let finishLoad: (url: string) => void = () => {};
-    whisper.startServer = async () => {
-      whisper.serverStarts++;
-      return new Promise<string>((resolve) => { finishLoad = resolve; });
-    };
-    const engine = await openDesktopVoiceNotes({ bridge, whisper, now: () => bridge.now,
-      storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
-    const first = (await engine.plugin.start()).id;
-    bridge.files.set(first, Uint8Array.of(1));
-    bridge.elapsed = 1000;
-    await engine.plugin.stop();
-    await waitFor(() => whisper.serverStarts === 1);
-    const second = await Promise.race([engine.plugin.start(), Bun.sleep(500).then(() => { throw new Error("Record waited for Whisper"); })]);
-    expect(second.id).not.toBe(first);
-    expect(whisper.serverStops).toBeGreaterThan(0);
-    bridge.now += 15_000;
-    finishLoad("http://fixture");
-    await waitFor(() => whisper.serverStops >= 2);
-    await waitFor(() => engine.whisper?.snapshot().get(first)?.state === "queued");
-    expect((await engine.plugin.status()).state).toBe("recording");
-    await engine.plugin.discard();
-    engine.dispose();
-  });
-
-  slow("native Whisper cancellation errors never reject Record", async () => {
-    const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
-    whisper.stopServer = async () => { throw new Error("server already stopped"); };
     whisper.stopTranscription = async () => { throw new Error("task already stopped"); };
     const engine = await openDesktopVoiceNotes({ bridge, whisper,
       storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
@@ -1516,8 +1454,8 @@ describe("desktop recorder adapter", () => {
 
   slow("a model failure during transcription fails promptly", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
     const engine = await openDesktopVoiceNotes({ bridge, whisper,
@@ -1542,8 +1480,8 @@ describe("desktop recorder adapter", () => {
   ] as const) {
     slow(`native ${source} rejection ${code} remains actionable on the note`, async () => {
       const bridge = new FakeBridge();
-      bridge.selectedModel = "QuantizedTinyEn";
-      bridge.downloadedModels.add("QuantizedTinyEn");
+      bridge.selectedModel = "cohere-transcribe-2.0-nano";
+      bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
       const whisper = new FakeWhisper();
       const diagnostic = `native diagnostic for ${code}`;
       const rejection = { code, message: diagnostic };
@@ -1577,8 +1515,8 @@ describe("desktop recorder adapter", () => {
 
   slow("Whisper failure stays on the note until Retry; a missing model reports unavailable", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.fail = true;
     const engine = await openDesktopVoiceNotes({ bridge, whisper, now: () => bridge.now,
@@ -1601,7 +1539,7 @@ describe("desktop recorder adapter", () => {
     engine.dispose();
 
     const missing = new FakeBridge();
-    missing.selectedModel = "QuantizedTinyEn";
+    missing.selectedModel = "cohere-transcribe-2.0-nano";
     const missingWhisper = new FakeWhisper();
     const absent = await openDesktopVoiceNotes({ bridge: missing, whisper: missingWhisper,
       storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
@@ -1620,8 +1558,8 @@ describe("desktop recorder adapter", () => {
     unsubscribeUnavailable();
     expect(absent.whisper?.snapshot().get(missingId)?.error).toContain("unavailable");
     expect(missingWhisper.calls).toHaveLength(0);
-    missing.downloadedModels.add("QuantizedTinyEn");
-    await missing.invoke("recorder_models_select", { id: "QuantizedTinyEn" });
+    missing.downloadedModels.add("cohere-transcribe-2.0-nano");
+    await missing.invoke("recorder_models_select", { id: "cohere-transcribe-2.0-nano" });
     await waitFor(() => absent.whisper?.snapshot().get(missingId)?.state === "done");
     expect(missingWhisper.calls).toHaveLength(1);
     absent.dispose();
@@ -1629,8 +1567,8 @@ describe("desktop recorder adapter", () => {
 
   slow("relaunch requeues interrupted Whisper without making a duplicate transcript", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const env = newIdbEnv();
     const dbName = crypto.randomUUID();
     const firstWhisper = new FakeWhisper();
@@ -1783,7 +1721,7 @@ describe("desktop recorder adapter", () => {
 
   test("signed-out capture uses Whisper only with a selected downloaded model", async () => {
     const missing = new FakeBridge();
-    missing.selectedModel = "QuantizedTinyEn";
+    missing.selectedModel = "cohere-transcribe-2.0-nano";
     const audioOnly = await rig(missing);
     expect(audioOnly.plugin.capabilities.desktopWhisper).toBe(false);
     await audioOnly.plugin.start();
@@ -1791,8 +1729,8 @@ describe("desktop recorder adapter", () => {
     audioOnly.dispose();
 
     const ready = new FakeBridge();
-    ready.selectedModel = "QuantizedTinyEn";
-    ready.downloadedModels.add("QuantizedTinyEn");
+    ready.selectedModel = "cohere-transcribe-2.0-nano";
+    ready.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = await rig(ready);
     expect(whisper.plugin.capabilities).toMatchObject({ desktopWhisper: true, localTranscription: false });
     await whisper.plugin.start();
@@ -1802,10 +1740,10 @@ describe("desktop recorder adapter", () => {
 
   test("selecting a downloaded model refreshes desktopWhisper without a reload", async () => {
     const bridge = new FakeBridge();
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const engine = await rig(bridge);
     expect(engine.plugin.capabilities.desktopWhisper).toBe(false);
-    await bridge.invoke("recorder_models_select", { id: "QuantizedTinyEn" });
+    await bridge.invoke("recorder_models_select", { id: "cohere-transcribe-2.0-nano" });
     await refreshDesktopWhisperCapability();
     await waitFor(() => engine.plugin.capabilities.desktopWhisper);
     expect((await engine.plugin.start()).id).toBe("note-1");
@@ -1815,13 +1753,13 @@ describe("desktop recorder adapter", () => {
 
   test("a selection change tells capability listeners, and reports the flip once so the defaults can resync", async () => {
     const bridge = new FakeBridge();
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const flips: number[] = [];
     const engine = await openDesktopVoiceNotes({ bridge, now: () => bridge.now, onWhisperReadyChanged: async () => void flips.push(1),
       storeOptions: { env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null } });
     let notified = 0;
     const stop = subscribeCaptureCapabilities(() => void notified++);
-    await bridge.invoke("recorder_models_select", { id: "QuantizedTinyEn" });
+    await bridge.invoke("recorder_models_select", { id: "cohere-transcribe-2.0-nano" });
     await waitFor(() => engine.plugin.capabilities.desktopWhisper);
     expect(notified).toBeGreaterThan(0);
     expect(flips).toEqual([1]);
@@ -1982,8 +1920,8 @@ describe("desktop recorder adapter", () => {
 
   test("TC-2785 Whisper completes for A while B sees no transcript or queue identity", async () => {
     const bridge = new FakeBridge();
-    bridge.selectedModel = "QuantizedTinyEn";
-    bridge.downloadedModels.add("QuantizedTinyEn");
+    bridge.selectedModel = "cohere-transcribe-2.0-nano";
+    bridge.downloadedModels.add("cohere-transcribe-2.0-nano");
     const whisper = new FakeWhisper();
     whisper.pending = true;
     const engine = await openDesktopVoiceNotes({ bridge, whisper, now: () => bridge.now,

@@ -10,77 +10,60 @@ import type { BatchResponse } from "./anarlog/transcription.gen";
 export const LOCAL_MEETING_SOURCE = "exo-local";
 export const LOCAL_MEETING_SOURCE_LABEL = "TinyCloud One Local";
 
-export type WhisperModel =
-  | "QuantizedTinyEn"
-  | "QuantizedTiny"
-  | "QuantizedBaseEn"
-  | "QuantizedBase"
-  | "QuantizedSmallEn"
-  | "QuantizedSmall"
-  | "QuantizedLargeTurbo";
-
-/** Parakeet TDT v3, run on this Mac by the desktop app's Soniqo runtime: an option next to the Whisper models. */
-export const PARAKEET_MODEL_ID = "soniqo-parakeet-batch";
-
-/** Built-in macOS 26+ on-device SpeechAnalyzer engine: zero download from TinyCloud or HF. */
+/** Built-in macOS 26+ on-device SpeechAnalyzer engine: zero download from TinyCloud. */
 export const APPLE_SPEECH_MODEL_ID = "apple-speech";
 
-/** Cohere Transcribe 2.0 Nano, run on this Mac via the in-process `tstt` C engine. */
-export const COHERE_NANO_MODEL_ID = "cohere-transcribe-2.0-nano";
-
-/** Cohere Transcribe 2.0, run on this Mac by the desktop app's MLX helper. */
+/** Cohere Transcribe 2.0 (2B), run on desktop via the in-process `tstt` C engine (`>= 12 GiB` RAM). */
 export const COHERE_2B_MODEL_ID = "cohere-transcribe-2.0";
 
+/** Cohere Transcribe 2.0 Nano, run on desktop via the in-process `tstt` C engine. */
+export const COHERE_NANO_MODEL_ID = "cohere-transcribe-2.0-nano";
+
+/** Parakeet TDT 110M (English), run on desktop via the in-process `tstt` C engine. */
+export const PARAKEET_110M_MODEL_ID = "parakeet-tdt-110m-en";
+
 /** A model the desktop recorder can transcribe with after a recording stops. */
-export type LocalSttModel = WhisperModel | typeof PARAKEET_MODEL_ID | typeof APPLE_SPEECH_MODEL_ID
-  | typeof COHERE_NANO_MODEL_ID | typeof COHERE_2B_MODEL_ID;
+export type LocalSttModel =
+  | typeof APPLE_SPEECH_MODEL_ID
+  | typeof COHERE_2B_MODEL_ID
+  | typeof COHERE_NANO_MODEL_ID
+  | typeof PARAKEET_110M_MODEL_ID;
 
-/** The Apple Speech row as the app lists it (desktop/src-tauri/src/recorder/extras.rs). */
-export const LOCAL_APPLE_SPEECH_MODEL = { id: APPLE_SPEECH_MODEL_ID, label: "Apple Speech", sizeBytes: 0 } as const;
-
-/** The Parakeet row as the app lists it (desktop/src-tauri/src/recorder/extras.rs): its label and download bytes. */
-export const LOCAL_PARAKEET_MODEL = { id: PARAKEET_MODEL_ID, label: "Parakeet TDT 0.6B v3", sizeBytes: 674_356_069 } as const;
-
-/** The Cohere Transcribe 2.0 Nano row as the app lists it (desktop/src-tauri/src/recorder/extras.rs). */
-export const LOCAL_COHERE_NANO_MODEL = { id: COHERE_NANO_MODEL_ID, label: "Cohere Transcribe 2.0 Nano", sizeBytes: 445_565_308 } as const;
-
-/** The Cohere Transcribe 2.0 row as the app lists it (desktop/src-tauri/src/recorder/extras.rs). */
-export const LOCAL_COHERE_2B_MODEL = { id: COHERE_2B_MODEL_ID, label: "Cohere Transcribe 2.0", sizeBytes: 2_097_564_221 } as const;
-
-export interface LocalWhisperModel {
-  id: WhisperModel;
-  label: string;
-  /** English-only ggml models transcribe English better than their multilingual twin. */
-  englishOnly: boolean;
-  /** Approximate on-disk size; shown so the download isn't a surprise. */
-  approxSizeMb: number;
+export interface LocalDesktopModel {
+  readonly id: LocalSttModel;
+  readonly label: string;
+  readonly sizeBytes: number;
 }
 
-/** Quantized whisper.cpp models exposed at the pinned rev. Sizes are anarlog's
- *  `WhisperModel::model_size_bytes` (crates/whisper-local-model) in decimal MB. */
-export const LOCAL_WHISPER_MODELS: readonly LocalWhisperModel[] = [
-  { id: "QuantizedTinyEn", label: "Whisper Tiny (English)", englishOnly: true, approxSizeMb: 44 },
-  { id: "QuantizedTiny", label: "Whisper Tiny (multilingual)", englishOnly: false, approxSizeMb: 44 },
-  { id: "QuantizedBaseEn", label: "Whisper Base (English)", englishOnly: true, approxSizeMb: 82 },
-  { id: "QuantizedBase", label: "Whisper Base (multilingual)", englishOnly: false, approxSizeMb: 82 },
-  { id: "QuantizedSmallEn", label: "Whisper Small (English)", englishOnly: true, approxSizeMb: 264 },
-  { id: "QuantizedSmall", label: "Whisper Small (multilingual)", englishOnly: false, approxSizeMb: 264 },
-  { id: "QuantizedLargeTurbo", label: "Whisper Large Turbo", englishOnly: false, approxSizeMb: 874 },
+/** The Apple Speech row as the app lists it (desktop/src-tauri/src/recorder/extras.rs). */
+export const LOCAL_APPLE_SPEECH_MODEL: LocalDesktopModel = { id: APPLE_SPEECH_MODEL_ID, label: "Apple Speech", sizeBytes: 0 };
+
+/** The Cohere Transcribe 2.0 row as the app lists it (desktop/src-tauri/src/tstt_models.rs). */
+export const LOCAL_COHERE_2B_MODEL: LocalDesktopModel = { id: COHERE_2B_MODEL_ID, label: "Cohere Transcribe 2.0", sizeBytes: 2_146_686_844 };
+
+/** The Cohere Transcribe 2.0 Nano row as the app lists it (desktop/src-tauri/src/tstt_models.rs). */
+export const LOCAL_COHERE_NANO_MODEL: LocalDesktopModel = { id: COHERE_NANO_MODEL_ID, label: "Cohere Transcribe 2.0 Nano", sizeBytes: 445_565_308 };
+
+/** The Parakeet TDT 110M row as the app lists it (desktop/src-tauri/src/tstt_models.rs). */
+export const LOCAL_PARAKEET_110M_MODEL: LocalDesktopModel = { id: PARAKEET_110M_MODEL_ID, label: "Parakeet TDT 110M (English)", sizeBytes: 116_518_407 };
+
+/** Ordered desktop local transcription catalog (`tstt` + OS-native Apple Speech). */
+export const LOCAL_DESKTOP_MODELS: readonly LocalDesktopModel[] = [
+  LOCAL_APPLE_SPEECH_MODEL,
+  LOCAL_COHERE_2B_MODEL,
+  LOCAL_COHERE_NANO_MODEL,
+  LOCAL_PARAKEET_110M_MODEL,
 ];
 
-/** Catalog models the model picker does not offer, unless the user has the model selected, downloading, or on disk.
- *  They stay in the catalog: evals, CI, and existing selections still resolve them. */
-export const HIDDEN_FROM_PICKER: Partial<Record<LocalSttModel, true>> = { QuantizedLargeTurbo: true };
-
-/** A transcript made on this Mac by whisper.cpp. */
+/** A transcript made locally on desktop. */
 export interface OnDeviceTranscriptResult {
   engine?: "on-device";
   sessionId: string;
   /** ISO timestamp captured at start(), used for the meeting's startedAt. */
   startedAt: string;
-  model: WhisperModel;
+  model: LocalSttModel;
   language: string;
-  /** Raw whisper.cpp batch response (channels → alternatives → words). */
+  /** Batch response (channels → alternatives → words). */
   response: BatchResponse;
 }
 

@@ -1,12 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "transcription",
-  "description": "Desktop recorder: guarded batch capture and identifier-only local Whisper; plugin capture/transcription starts are not granted, and scoped to main webview only.",
+  "description": "Desktop recorder: guarded batch capture and identifier-only local STT; plugin capture/transcription starts are not granted, and scoped to main webview only.",
   "webviews": ["main"],
   "permissions": [
     "transcription:allow-stop-transcription",
-    "local-stt:allow-start-server",
-    "local-stt:allow-stop-server",
     "allow-append-audio-chunk",
     "allow-append-dev-log",
     "allow-debug-logging-enabled",
@@ -18,7 +16,6 @@
     "allow-finalize-audio-file",
     "allow-recorder-whisper-stage-audio",
     "allow-recorder-audio-envelope",
-    "allow-recorder-whisper-start",
     "allow-recorder-local-stt-start",
     "allow-recorder-local-stt-stop",
     "allow-recorder-diarize-channel",

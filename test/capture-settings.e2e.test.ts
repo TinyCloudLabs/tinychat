@@ -137,7 +137,9 @@ const CAUSED_SETTING_ERROR = /^\[CaptureSettings\] Could not change the setting/
 
 const model = (dialog: Locator, label: string) =>
   dialog.getByRole("radio", {
-    name: new RegExp(`^${label.replace(/[()]/g, "\\$&")}`),
+    name: new RegExp(
+      `^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\s+Nano)(?:\\s|$)`,
+    ),
   });
 
 const modelGroup = (dialog: Locator) =>
@@ -151,7 +153,7 @@ describe.serial(`capture settings (${engine.name()})`, () => {
     await dialog.waitFor({ state: "visible" });
     await attr(gear, "aria-expanded", "true");
     await modelGroup(dialog).waitFor();
-    await focused(model(dialog, "Whisper Tiny (English)"));
+    await focused(model(dialog, "Apple Speech"));
     expect(await dialog.getByText("Shortcuts").count()).toBe(0);
 
     await page.keyboard.press("Escape");
@@ -197,60 +199,59 @@ describe.serial(`capture settings (${engine.name()})`, () => {
     await gear.click();
     const group = modelGroup(dialog);
     await group.waitFor();
-    const tiny = model(dialog, "Whisper Tiny (English)");
-    const base = model(dialog, "Whisper Base (English)");
+    const apple = model(dialog, "Apple Speech");
+    const nano = model(dialog, "Cohere Transcribe 2.0 Nano");
     const selects = async () =>
       (await calls()).filter((call) => call.startsWith("models.select"));
 
-    // Two models are on disk, so two radios; the other four are outside the group, each with a Get. Large Turbo is hidden from the picker.
+    // Two models are on disk, so two radios; the other two (`Cohere Transcribe 2.0`, `Parakeet TDT 110M (English)`) have Get.
     expect(await group.getByRole("radio").count()).toBe(2);
     expect(await group.getByRole("button").count()).toBe(0);
     const rest = dialog.getByRole("group", { name: "Available to download" });
-    expect(await rest.getByRole("button", { name: /^Get / }).count()).toBe(4);
-    expect(await rest.getByRole("button", { name: /Large Turbo/ }).count()).toBe(0);
+    expect(await rest.getByRole("button", { name: /^Get / }).count()).toBe(2);
     expect(await rest.getByRole("radio").count()).toBe(0);
-    await focused(tiny);
-    await attr(tiny, "aria-checked", "true");
+    await focused(apple);
+    await attr(apple, "aria-checked", "true");
 
     await page.keyboard.press("ArrowDown");
-    await focused(base);
-    await attr(base, "aria-checked", "true");
-    await attr(tiny, "aria-checked", "false");
-    await attr(base, "tabindex", "0");
-    await attr(tiny, "tabindex", "-1");
-    expect(await selects()).toEqual(["models.select:QuantizedBaseEn"]);
+    await focused(nano);
+    await attr(nano, "aria-checked", "true");
+    await attr(apple, "aria-checked", "false");
+    await attr(nano, "tabindex", "0");
+    await attr(apple, "tabindex", "-1");
+    expect(await selects()).toEqual(["models.select:cohere-transcribe-2.0-nano"]);
 
     // Wrapping, both ways; Left/Right work like Up/Down.
     await page.keyboard.press("ArrowDown");
-    await focused(tiny);
-    await attr(tiny, "aria-checked", "true");
+    await focused(apple);
+    await attr(apple, "aria-checked", "true");
     await page.keyboard.press("ArrowUp");
-    await focused(base);
-    await attr(base, "aria-checked", "true");
+    await focused(nano);
+    await attr(nano, "aria-checked", "true");
     await page.keyboard.press("ArrowLeft");
-    await focused(tiny);
+    await focused(apple);
     await page.keyboard.press("ArrowRight");
-    await focused(base);
-    await attr(base, "aria-checked", "true");
+    await focused(nano);
+    await attr(nano, "aria-checked", "true");
 
     // Space checks the focused radio.
-    await tiny.focus();
-    await attr(tiny, "aria-checked", "false");
+    await apple.focus();
+    await attr(apple, "aria-checked", "false");
     await page.keyboard.press("Space");
-    await attr(tiny, "aria-checked", "true");
-    await attr(base, "aria-checked", "false");
+    await attr(apple, "aria-checked", "true");
+    await attr(nano, "aria-checked", "false");
 
     // Tab leaves the group (the next stop is the first Get, not another radio); Shift+Tab returns to the checked radio.
     await page.keyboard.press("Tab");
     await focused(
-      dialog.getByRole("button", { name: "Get Whisper Tiny (multilingual)" }),
+      dialog.getByRole("button", { name: "Get Cohere Transcribe 2.0" }),
     );
     await page.keyboard.press("ArrowDown");
     await focused(
-      dialog.getByRole("button", { name: "Get Whisper Tiny (multilingual)" }),
+      dialog.getByRole("button", { name: "Get Cohere Transcribe 2.0" }),
     );
     await page.keyboard.press("Shift+Tab");
-    await focused(tiny);
+    await focused(apple);
     expect(errors).toEqual([]);
     await page.context().close();
   });
@@ -260,40 +261,40 @@ describe.serial(`capture settings (${engine.name()})`, () => {
     await gear.click();
     const group = modelGroup(dialog);
     await group.waitFor();
-    const small = dialog.getByRole("button", {
-      name: "Get Whisper Small (English)",
+    const parakeet = dialog.getByRole("button", {
+      name: "Get Parakeet TDT 110M (English)",
     });
-    await small.focus();
+    await parakeet.focus();
     await page.keyboard.press("Enter");
     const bar = dialog.getByRole("progressbar", {
-      name: "Whisper Small (English) download",
+      name: "Parakeet TDT 110M (English) download",
     });
     await bar.waitFor();
     await focused(bar);
     await attr(bar, "aria-valuenow", "0");
 
-    await script(page, "emitProgress", "QuantizedSmallEn", 0.4);
+    await script(page, "emitProgress", "parakeet-tdt-110m-en", 0.4);
     await attr(bar, "aria-valuenow", "40");
     await attr(bar, "aria-valuetext", "Downloading, 40%");
     expect(await dialog.getByText("40%").count()).toBe(1);
     await focused(bar);
 
-    await script(page, "finishDownload", "QuantizedSmallEn");
-    const radio = model(dialog, "Whisper Small (English)");
+    await script(page, "finishDownload", "parakeet-tdt-110m-en");
+    const radio = model(dialog, "Parakeet TDT 110M (English)");
     await focused(radio);
     await bar.waitFor({ state: "hidden" });
     expect(await group.getByRole("radio").count()).toBe(3);
     await attr(radio, "aria-checked", "false");
-    await attr(model(dialog, "Whisper Tiny (English)"), "aria-checked", "true");
-    expect(await calls()).not.toContain("models.select:QuantizedSmallEn");
+    await attr(model(dialog, "Apple Speech"), "aria-checked", "true");
+    expect(await calls()).not.toContain("models.select:parakeet-tdt-110m-en");
     await dialog
       .getByRole("status")
-      .filter({ hasText: "Whisper Small (English) downloaded" })
+      .filter({ hasText: "Parakeet TDT 110M (English) downloaded" })
       .waitFor();
 
     // The new radio is a member of the group: the arrows reach it and select it.
     await page.keyboard.press("ArrowUp");
-    await focused(model(dialog, "Whisper Base (English)"));
+    await focused(model(dialog, "Cohere Transcribe 2.0 Nano"));
     await page.keyboard.press("ArrowDown");
     await focused(radio);
     await attr(radio, "aria-checked", "true");
@@ -306,17 +307,17 @@ describe.serial(`capture settings (${engine.name()})`, () => {
     await gear.click();
     await modelGroup(dialog).waitFor();
     await dialog
-      .getByRole("button", { name: "Get Whisper Small (English)" })
+      .getByRole("button", { name: "Get Parakeet TDT 110M (English)" })
       .click();
     const bar = dialog.getByRole("progressbar", {
-      name: "Whisper Small (English) download",
+      name: "Parakeet TDT 110M (English) download",
     });
     await focused(bar);
-    const tiny = model(dialog, "Whisper Tiny (English)");
-    await tiny.focus();
-    await script(page, "finishDownload", "QuantizedSmallEn");
-    await model(dialog, "Whisper Small (English)").waitFor();
-    await focused(tiny);
+    const apple = model(dialog, "Apple Speech");
+    await apple.focus();
+    await script(page, "finishDownload", "parakeet-tdt-110m-en");
+    await model(dialog, "Parakeet TDT 110M (English)").waitFor();
+    await focused(apple);
     expect(errors).toEqual([]);
     await page.context().close();
   });
@@ -325,22 +326,22 @@ describe.serial(`capture settings (${engine.name()})`, () => {
     const { page, errors, gear, dialog } = await open([CAUSED_DOWNLOAD_ERROR]);
     await gear.click();
     const get = dialog.getByRole("button", {
-      name: "Get Whisper Tiny (multilingual)",
+      name: "Get Cohere Transcribe 2.0",
     });
     await get.focus();
     await page.keyboard.press("Enter");
     const bar = dialog.getByRole("progressbar", {
-      name: "Whisper Tiny (multilingual) download",
+      name: "Cohere Transcribe 2.0 download",
     });
     await focused(bar);
-    await script(page, "failDownload", "QuantizedTiny", "The network dropped");
+    await script(page, "failDownload", "cohere-transcribe-2.0", "The network dropped");
     await dialog
       .getByText(
-        "Could not download Whisper Tiny (multilingual): The network dropped",
+        "Could not download Cohere Transcribe 2.0: The network dropped",
       )
       .waitFor();
     const retry = dialog.getByRole("button", {
-      name: "Retry Whisper Tiny (multilingual)",
+      name: "Retry Cohere Transcribe 2.0",
     });
     await focused(retry);
     await page.keyboard.press("Enter");
@@ -353,55 +354,55 @@ describe.serial(`capture settings (${engine.name()})`, () => {
 
   test("opened during a download started elsewhere: progress, not Get; finished elsewhere, it becomes a radio", async () => {
     const { page, errors, gear, dialog, calls } = await open();
-    await script(page, "startExternalDownload", "QuantizedBase", 0.3);
+    await script(page, "startExternalDownload", "cohere-transcribe-2.0", 0.3);
     await gear.click();
     const bar = dialog.getByRole("progressbar", {
-      name: "Whisper Base (multilingual) download",
+      name: "Cohere Transcribe 2.0 download",
     });
     await bar.waitFor();
     await attr(bar, "aria-valuenow", "30");
     expect(
       await dialog
-        .getByRole("button", { name: "Get Whisper Base (multilingual)" })
+        .getByRole("button", { name: "Get Cohere Transcribe 2.0", exact: true })
         .count(),
     ).toBe(0);
 
-    await script(page, "emitProgress", "QuantizedBase", 0.7);
+    await script(page, "emitProgress", "cohere-transcribe-2.0", 0.7);
     await attr(bar, "aria-valuenow", "70");
-    await script(page, "finishDownload", "QuantizedBase");
-    const base = model(dialog, "Whisper Base (multilingual)");
-    await base.waitFor();
+    await script(page, "finishDownload", "cohere-transcribe-2.0");
+    const cohere2b = model(dialog, "Cohere Transcribe 2.0");
+    await cohere2b.waitFor();
     await bar.waitFor({ state: "hidden" });
     await dialog
       .getByRole("status")
-      .filter({ hasText: "Whisper Base (multilingual) downloaded" })
+      .filter({ hasText: "Cohere Transcribe 2.0 downloaded" })
       .waitFor();
 
-    await base.click();
-    await attr(base, "aria-checked", "true");
-    expect(await calls()).not.toContain("models.download:QuantizedBase");
-    expect(await calls()).toContain("models.select:QuantizedBase");
+    await cohere2b.click();
+    await attr(cohere2b, "aria-checked", "true");
+    expect(await calls()).not.toContain("models.download:cohere-transcribe-2.0");
+    expect(await calls()).toContain("models.select:cohere-transcribe-2.0");
     expect(errors).toEqual([]);
     await page.context().close();
   });
 
   test("a download that fails elsewhere shows the error on its row, and Retry is offered", async () => {
     const { page, errors, gear, dialog } = await open();
-    await script(page, "startExternalDownload", "QuantizedSmall", 0.2);
+    await script(page, "startExternalDownload", "parakeet-tdt-110m-en", 0.2);
     await gear.click();
     await dialog
       .getByRole("progressbar", {
-        name: "Whisper Small (multilingual) download",
+        name: "Parakeet TDT 110M (English) download",
       })
       .waitFor();
-    await script(page, "failDownload", "QuantizedSmall", "The disk is full");
+    await script(page, "failDownload", "parakeet-tdt-110m-en", "The disk is full");
     await dialog
       .getByText(
-        "Could not download Whisper Small (multilingual): The disk is full",
+        "Could not download Parakeet TDT 110M (English): The disk is full",
       )
       .waitFor();
     await dialog
-      .getByRole("button", { name: "Retry Whisper Small (multilingual)" })
+      .getByRole("button", { name: "Retry Parakeet TDT 110M (English)" })
       .waitFor();
     expect(errors).toEqual([]);
     await page.context().close();
@@ -415,34 +416,36 @@ describe.serial(`capture settings (${engine.name()})`, () => {
     await gear.click();
     await dialog.getByText("No model on this Mac yet. Get one below.").waitFor();
     expect(await modelGroup(dialog).count()).toBe(0);
-    expect(await dialog.getByRole("radio", { name: /^Whisper / }).count()).toBe(0);
+    expect(await dialog.getByRole("radio", { name: /^Cohere / }).count()).toBe(0);
     const rest = dialog.getByRole("group", { name: "Available to download" });
-    expect(await rest.getByRole("button", { name: /^Get / }).count()).toBe(6);
-    expect(await rest.getByRole("button", { name: /Large Turbo/ }).count()).toBe(0);
+    expect(await rest.getByRole("button", { name: /^Get / }).count()).toBe(3);
 
     // With no model radio, the microphone choice holds the initial focus.
     await focused(dialog.getByTestId("settings-mic").getByRole("radio", { name: "MacBook Pro Microphone" }));
-    const first = dialog.getByRole("button", { name: "Get Whisper Tiny (English)" });
+    const first = dialog.getByRole("button", {
+      name: "Get Cohere Transcribe 2.0",
+      exact: true,
+    });
     await first.focus();
     await focused(first);
     await page.keyboard.press("Enter");
     const bar = dialog.getByRole("progressbar", {
-      name: "Whisper Tiny (English) download",
+      name: "Cohere Transcribe 2.0 download",
     });
     await focused(bar);
-    await script(page, "finishDownload", "QuantizedTinyEn");
+    await script(page, "finishDownload", "cohere-transcribe-2.0");
 
-    const radio = model(dialog, "Whisper Tiny (English)");
+    const radio = model(dialog, "Cohere Transcribe 2.0");
     await focused(radio);
     expect(await modelGroup(dialog).getByRole("radio").count()).toBe(1);
     expect(await dialog.getByText("No model on this Mac yet.").count()).toBe(0);
     // Not selected for you, yet it holds the tab stop as the first radio of an unchecked group.
     await attr(radio, "aria-checked", "false");
     await attr(radio, "tabindex", "0");
-    expect(await calls()).not.toContain("models.select:QuantizedTinyEn");
+    expect(await calls()).not.toContain("models.select:cohere-transcribe-2.0");
     await dialog
       .getByRole("status")
-      .filter({ hasText: "Whisper Tiny (English) downloaded" })
+      .filter({ hasText: "Cohere Transcribe 2.0 downloaded" })
       .waitFor();
     await page.keyboard.press("Space");
     await attr(radio, "aria-checked", "true");

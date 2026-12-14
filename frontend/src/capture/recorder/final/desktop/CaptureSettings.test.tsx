@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
+import { LOCAL_DESKTOP_MODELS } from "@/lib/localTranscriber";
 import type { WhisperModelInfo } from "@/lib/voiceNotes/desktopCaptureExtras";
 import { CaptureSettings, SettingsPanel, type SettingsPanelProps } from "./CaptureSettings";
 
 const models = (downloaded: string[], selected: string | null): WhisperModelInfo[] =>
-  LOCAL_WHISPER_MODELS.map((m) => ({
+  LOCAL_DESKTOP_MODELS.map((m) => ({
     id: m.id,
     label: m.label,
-    sizeBytes: m.approxSizeMb * 1_000_000,
+    sizeBytes: m.sizeBytes,
     downloaded: downloaded.includes(m.id),
     selected: m.id === selected,
     downloading: false,
@@ -23,8 +23,8 @@ const APP: SettingsPanelProps = {
   load: {
     status: "ready",
     data: {
-      models: models(["QuantizedLargeTurbo"], "QuantizedLargeTurbo"),
-      selected: "QuantizedLargeTurbo",
+      models: models(["cohere-transcribe-2.0"], "cohere-transcribe-2.0"),
+      selected: "cohere-transcribe-2.0",
       systemAudio: true,
       uploadAudio: false,
     },
@@ -48,11 +48,12 @@ const html = (props: Partial<SettingsPanelProps>) =>
 describe("SettingsPanel, app", () => {
   test("lists the models with sizes, Get on those not on disk, and the selected one checked", () => {
     const out = html({});
-    expect(out).toContain("Whisper Tiny (English)");
-    expect(out).toContain("44 MB");
-    expect(out).toContain("874 MB");
-    expect((out.match(/class="cs-get"/g) ?? []).length).toBe(6);
-    expect(out).toMatch(/role="radio" aria-checked="true"[^>]*><span[^>]*><\/span><span class="cs-name">Whisper Large Turbo/);
+    expect(out).toContain("Cohere Transcribe 2.0 Nano");
+    expect(out).toContain("446 MB");
+    expect(out).toContain("2.1 GB");
+    expect(out).toContain("117 MB");
+    expect((out.match(/class="cs-get"/g) ?? []).length).toBe(3);
+    expect(out).toMatch(/role="radio" aria-checked="true"[^>]*><span[^>]*><\/span><span class="cs-name">Cohere Transcribe 2\.0/);
     expect(out).toContain('role="radiogroup"');
   });
 
@@ -66,8 +67,8 @@ describe("SettingsPanel, app", () => {
       load: {
         status: "ready",
         data: {
-          models: models(["QuantizedTinyEn", "QuantizedBaseEn"], "QuantizedBaseEn"),
-          selected: "QuantizedBaseEn",
+          models: models(["apple-speech", "cohere-transcribe-2.0-nano"], "cohere-transcribe-2.0-nano"),
+          selected: "cohere-transcribe-2.0-nano",
           systemAudio: false,
           uploadAudio: false,
         },
@@ -76,13 +77,13 @@ describe("SettingsPanel, app", () => {
     const group = out.slice(out.indexOf('role="radiogroup"'), out.indexOf('role="group"'));
     expect((group.match(/role="radio"/g) ?? []).length).toBe(2);
     expect(group).not.toContain("cs-get");
-    expect(group).not.toContain("Whisper Small");
+    expect(group).not.toContain("Parakeet TDT 110M");
     const rest = out.slice(out.indexOf('role="group"'), out.indexOf('<section aria-labelledby="cs-mic-h"'));
     expect(rest).toContain('aria-label="Available to download"');
     expect(rest).not.toContain('role="radio"');
-    expect((rest.match(/class="cs-get"/g) ?? []).length).toBe(5);
-    expect(rest).toContain("Whisper Large Turbo");
-    expect(rest).toContain("874 MB");
+    expect((rest.match(/class="cs-get"/g) ?? []).length).toBe(2);
+    expect(rest).toContain("Cohere Transcribe 2.0");
+    expect(rest).toContain("2.1 GB");
     expect(out).not.toContain("aria-disabled");
   });
 
@@ -91,7 +92,7 @@ describe("SettingsPanel, app", () => {
       load: {
         status: "ready",
         data: {
-          models: models(["QuantizedBaseEn", "QuantizedSmall"], null),
+          models: models(["cohere-transcribe-2.0-nano", "parakeet-tdt-110m-en"], null),
           selected: null,
           systemAudio: false,
           uploadAudio: false,
@@ -99,7 +100,7 @@ describe("SettingsPanel, app", () => {
       },
     });
     expect((out.split('<section aria-labelledby="cs-mic-h"')[0]!.match(/role="radio"[^>]*tabindex="0"/g) ?? []).length).toBe(1);
-    expect(out).toMatch(/role="radio" aria-checked="false" tabindex="0"[^>]*>.*?Whisper Base \(English\)/);
+    expect(out).toMatch(/role="radio" aria-checked="false" tabindex="0"[^>]*>.*?Cohere Transcribe 2\.0 Nano/);
   });
 
   test("with nothing on disk there is no radio, no tab stop, and one line saying so; every model has Get", () => {
@@ -113,13 +114,13 @@ describe("SettingsPanel, app", () => {
     const modelSection = out.slice(0, out.indexOf('<section aria-labelledby="cs-mic-h"'));
     expect(modelSection).not.toContain('role="radio"');
     expect(modelSection).not.toContain('role="radiogroup"');
-    expect((out.match(/class="cs-get"/g) ?? []).length).toBe(7);
+    expect((out.match(/class="cs-get"/g) ?? []).length).toBe(4);
   });
 
   test("a downloading row is a focusable progressbar with a label and spoken value text", () => {
-    const out = html({ downloads: { QuantizedSmall: { status: "downloading", fraction: 0.4 } } });
+    const out = html({ downloads: { "cohere-transcribe-2.0-nano": { status: "downloading", fraction: 0.4 } } });
     expect(out).toMatch(
-      /role="progressbar" tabindex="0" aria-label="Whisper Small \(multilingual\) download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40" aria-valuetext="Downloading, 40%"/,
+      /role="progressbar" tabindex="0" aria-label="Cohere Transcribe 2\.0 Nano download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40" aria-valuetext="Downloading, 40%"/,
     );
   });
 
@@ -143,17 +144,17 @@ describe("SettingsPanel, app", () => {
   });
 
   test("a download shows its percentage as a progressbar in place of Get", () => {
-    const out = html({ downloads: { QuantizedSmall: { status: "downloading", fraction: 0.4 } } });
+    const out = html({ downloads: { "cohere-transcribe-2.0-nano": { status: "downloading", fraction: 0.4 } } });
     expect(out).toContain('role="progressbar"');
     expect(out).toContain('aria-valuenow="40"');
     expect(out).toContain("40%");
-    expect(out).not.toContain('data-testid="get-QuantizedSmall"');
+    expect(out).not.toContain('data-testid="get-cohere-transcribe-2.0-nano"');
   });
 
   test("a failed download says so on its row and offers Retry", () => {
-    const out = html({ downloads: { QuantizedSmall: { status: "error", message: "Network lost" } } });
-    expect(out).toContain("Could not download Whisper Small (multilingual): Network lost");
-    expect(out).toContain('aria-label="Retry Whisper Small (multilingual)"');
+    const out = html({ downloads: { "cohere-transcribe-2.0-nano": { status: "error", message: "Network lost" } } });
+    expect(out).toContain("Could not download Cohere Transcribe 2.0 Nano: Network lost");
+    expect(out).toContain('aria-label="Retry Cohere Transcribe 2.0 Nano"');
   });
 
   test("a failed switch shows its error and keeps its value", () => {
