@@ -67,7 +67,16 @@ describe("PWA build config", () => {
     expect(rules).toContain("kv-storage|replica|profile-gate");
     expect(rules).toContain('handler: "CacheFirst"');
     expect(config).toContain('navigateFallback: "index.html"');
-    expect(config).toContain("navigateFallbackDenylist: [/^\\/agents(?:\\/|$)/, /^\\/api(?:\\/|$)/]");
+  });
+
+  test("navigation serves the callback and agent docs directly, not the cached app shell", async () => {
+    const { appShellExclusions } = await import("../../vite.config");
+    const servesApp = (path: string) => !appShellExclusions.some((rule) => rule.test(path));
+    for (const path of ["/voiceprint-connect/?code=one&state=two", "/voiceprint-connect/?error=access_denied",
+      "/agents", "/agents/setup.md", "/api", "/api/session"]) expect(servesApp(path)).toBe(false);
+    for (const path of ["/", "/chat/agents", "/chat/settings/summaries", "/voiceprint-connections"]) {
+      expect(servesApp(path)).toBe(true);
+    }
   });
 
   test("the replication chunks (2.2 MB worker) are not precached: a flag-OFF install never downloads them", () => {

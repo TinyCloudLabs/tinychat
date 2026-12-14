@@ -25,12 +25,16 @@ export function LaterTodayDrawer({
   title = "Later today",
   subtitle,
   variant = "later-today",
+  onShowAll,
+  showAllLabel = "Show all",
 }: {
   items: readonly LaterTodayItem[] | LaterTodayItemsSource;
   urgentOverride?: UrgentOverrideConfig;
   title?: string;
   subtitle?: string;
   variant?: "later-today" | "seen-earlier";
+  onShowAll?: () => void;
+  showAllLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
@@ -54,14 +58,14 @@ export function LaterTodayDrawer({
     <section
       {...dataAttr}
       aria-labelledby={`${bodyId}-heading`}
-      className="overflow-hidden rounded-[18px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-drawer)] px-[18px] sm:rounded-[20px] sm:px-6"
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center overflow-hidden rounded-[18px] border border-[var(--af-border-subtle)] bg-[var(--af-bg-drawer)] px-[18px] sm:rounded-[20px] sm:px-6"
     >
       <button
         type="button"
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={() => setOpen((current) => !current)}
-        className={`flex min-h-[64px] w-full items-center justify-between gap-4 py-3.5 text-left ${focusRing}`}
+        className={`flex min-h-[64px] min-w-0 w-full items-center justify-between gap-3 py-3.5 text-left ${onShowAll ? "pr-3" : "col-span-full"} ${focusRing}`}
       >
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -97,8 +101,20 @@ export function LaterTodayDrawer({
         </svg>
       </button>
 
+      {onShowAll && (
+        <button
+          type="button"
+          data-later-show-all=""
+          aria-label="Show all held items in feed"
+          onClick={onShowAll}
+          className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] px-3 text-[12.5px] font-medium text-[var(--af-accent)] transition-colors hover:bg-[var(--af-bg-surface-hover)] ${focusRing}`}
+        >
+          {showAllLabel}
+        </button>
+      )}
+
       {open && (
-        <div id={bodyId} className="border-t border-[var(--af-border-subtle)] pb-4 pt-3.5">
+        <div id={bodyId} className="col-span-full border-t border-[var(--af-border-subtle)] pb-4 pt-3.5">
           <ul className="flex flex-col gap-3">
             {items.map((item) => (
               <li key={item.key} className="flex items-center gap-2">

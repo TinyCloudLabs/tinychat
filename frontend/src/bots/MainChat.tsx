@@ -74,6 +74,7 @@ function Composer({ composer, inputRef }: { composer: ReturnType<typeof useDraft
         <span className="sr-only">{BOTS_STRINGS.messageMain}</span>
         <textarea
           ref={inputRef}
+          data-chat-composer=""
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => sendOnEnter(event, send)}

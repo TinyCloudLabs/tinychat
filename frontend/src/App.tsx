@@ -64,12 +64,8 @@ import { openkeyPasskeysSupported } from "./lib/openkeyPasskeys";
 import { useVisualViewportFit } from "./lib/useVisualViewport";
 import { voiceprintNamingEnabled } from "./lib/speakerNaming/voiceprintFeature";
 import {
-  parseBiometricConsentCallbackHash,
   pollPendingVoiceprintInvites,
   resolveOpenKeyApiOrigin,
-  saveBiometricConsentCallback,
-  stashPendingConsentHash,
-  takeStashedConsentHash,
 } from "./lib/speakerNaming/voiceprintDelegationStore";
 import { createLiveVoiceprintMatcher } from "./lib/speakerNaming/voiceprintLiveMatcher";
 import { createWebSignInPrefetch, WEB_APP_MANIFEST, type WebSignInPrefetch } from "./lib/webSignInPrefetch";
@@ -101,6 +97,7 @@ import { DEFAULT_CONTEXT_TOKENS } from "./chat/compaction";
 import { loadSharedThreadFromToken, readShareTokenFromLocation } from "./lib/tinychatShareLinks";
 import { bindShareStores } from "./lib/shareStoresBinding";
 import { isShareLinkPath } from "./lib/nativeShares/link";
+import { computeDesktopMenuState, requestNewChat } from "./lib/desktopMenu";
 import { historyPrefetch } from "./lib/historyPrefetch";
 import { createCalendarAutojoinClient } from "./lib/connectors/calendarAutojoinApi";
 import { afterFeedFirst, noteScreen } from "./lib/localFirst/requestLanes";
@@ -143,6 +140,7 @@ import { ONE_ADD_APP_ENABLED, ONE_NAV_ENABLED } from "./shell/navPins";
 import {
   HOME_PATH,
   legacyRedirectFor,
+  PATHS,
   redirectsWhenSignedOut,
   screenFor,
 } from "./shell/routes";
@@ -260,6 +258,8 @@ const NativeSignIn = lazy(() => import("./shell/NativeSignIn").then((m) => ({ de
 const LegacyConnectorKeys = lazy(() => import("./shell/LegacyConnectorKeys").then((m) => ({ default: m.LegacyConnectorKeys })));
 const ModelPicker = lazy(() => import("./chat/ModelPicker").then((m) => ({ default: m.ModelPicker })));
 const UsageIndicator = lazy(() => import("./chat/UsageIndicator").then((m) => ({ default: m.UsageIndicator })));
+// The desktop app's menu bar (lib/desktopMenu.ts); its chunk loads in the desktop app only.
+const DesktopMenuHost = lazy(() => import("./components/DesktopMenuHost").then((m) => ({ default: m.DesktopMenuHost })));
 
 // AppState and stateLabel live in lib/appState; re-exported for imports from App.
 export { stateLabel, type AppState } from "./lib/appState";
@@ -1700,6 +1700,20 @@ export function App() {
     native: nativeSignIn, state, localHome: deviceCapture && state !== "recoverableError", signIn, restoreSession, settleSignedOut,
   });
   const authAction = nativeSignInFlow.authAction;
+  // Which desktop menu items lead somewhere on the screen now (lib/desktopMenu.ts).
+  const desktopMenuState = computeDesktopMenuState({
+    isReady, deviceCapture, nativeSignInScreenShown: nativeSignInFlow.screenShown, voiceNotesInApp,
+    shareLinkActive: Boolean(shareToken) || (isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown),
+    localValidation: LOCAL_VALIDATION,
+  });
+  const openSettingsFromMenu = useCallback(() => navigate(PATHS.settings), [navigate]);
+  // File > New Chat: the Chat screen (not Home, which is the Feed), then a new chat there.
+  const openNewChatFromMenu = useCallback(() => {
+    setChatSlotMounted(true);
+    navigate(PATHS.chat);
+    requestNewChat();
+  }, [navigate]);
+  const openHelpFromMenu = useCallback(() => navigate(PATHS.about), [navigate]);
   // Which social buttons the native sign-in screen may offer; Apple appears only once OpenKey lists it.
   const [socialProviders, setSocialProviders] = useState<OpenKeySocialProvider[]>([]);
   useEffect(() => {
@@ -1770,51 +1784,22 @@ export function App() {
     }
   }, [navigate]);
 
-  // Track 1 voiceprint matcher (live browser audio clipper + KV delegation index + short-lived PTX match token).
+  // Extract speaker embeddings locally; only OpenKey can compare them with enrolled peers.
   const liveVoiceprintMatcher = useMemo(() => {
     if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) return undefined;
-    return createLiveVoiceprintMatcher({
-      tcw,
-      backendUrl: BACKEND_URL,
-      sessionStore: sessionStoreRef.current,
-    });
+    return createLiveVoiceprintMatcher({ tcw, openkeyApiUrl: resolveOpenKeyApiOrigin(OPENKEY_HOST) });
   }, [tcw]);
 
-  // Persist an OpenKey biometric consent-link callback (`#biometric_consent=<base64url JSON>`) into `tcw.kv`.
-  // If the redirect lands while signed out, stash it in sessionStorage until sign-in completes so OAuth redirects
-  // do not drop the fragment. Also claim any approved cross-device peer invites on sign-in and window focus.
+  // Only authenticated OpenKey results can supply peer names and grant IDs, never a URL fragment.
   useEffect(() => {
-    if (LOCAL_VALIDATION || !voiceprintNamingEnabled()) return;
-    const rawHash = window.location.hash;
-    if (!tcw) {
-      if (stashPendingConsentHash(rawHash)) {
-        const clean = `${window.location.pathname}${window.location.search}`;
-        window.history.replaceState(window.history.state, "", clean);
-      }
-      return;
-    }
-    let cancelled = false;
-    const candidateHash = parseBiometricConsentCallbackHash(rawHash) ? rawHash : (takeStashedConsentHash() ?? "");
-    const parsed = parseBiometricConsentCallbackHash(candidateHash);
-    if (parsed) {
-      void saveBiometricConsentCallback(tcw, parsed).then(() => {
-        if (cancelled) return;
-        if (window.location.hash === candidateHash) {
-          const clean = `${window.location.pathname}${window.location.search}`;
-          window.history.replaceState(window.history.state, "", clean);
-        }
-      }).catch(() => undefined);
-    }
+    if (!tcw || LOCAL_VALIDATION || !voiceprintNamingEnabled()) return;
     const openkeyApiUrl = resolveOpenKeyApiOrigin(OPENKEY_HOST);
     const poll = () => {
-      if (!cancelled) void pollPendingVoiceprintInvites({ tcw, openkeyApiUrl }).catch(() => undefined);
+      void pollPendingVoiceprintInvites({ tcw, openkeyApiUrl }).catch(() => undefined);
     };
     poll();
     window.addEventListener("focus", poll);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("focus", poll);
-    };
+    return () => window.removeEventListener("focus", poll);
   }, [tcw]);
 
   const onSelectionAuthFailure = useCallback(() => {
@@ -2029,6 +2014,12 @@ export function App() {
         {shouldMountRecordingOverlay({ voiceNotesInApp, isReady, deviceCapture,
           nativeSignInScreenShown: nativeSignInFlow.screenShown, shareTokenPresent: !!shareToken }) && <RecordingOverlay />}
       </Suspense>
+      {platform === "tauri" && (
+        <Suspense fallback={null}>
+          <DesktopMenuHost menuState={desktopMenuState} onOpenSettings={openSettingsFromMenu}
+            onOpenNewChat={openNewChatFromMenu} onOpenHelpInApp={openHelpFromMenu} />
+        </Suspense>
+      )}
       {/* Face ID / passcode covers the phone app on cold launch and when it re-locks. */}
       <AppLockGate />
       {ReportBugHost && !LOCAL_VALIDATION && (

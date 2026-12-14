@@ -175,7 +175,7 @@ interface Timers {
   clear(handle: unknown): void;
 }
 
-const DEFAULT_TIMERS: Timers = {
+export const NATIVE_OAUTH_TIMERS: Timers = {
   set: (callback, ms) => setTimeout(callback, ms),
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
@@ -198,12 +198,14 @@ export function startNativeOAuth(input: {
   ports: NativeOAuthPorts;
   url: string;
   expectedState: string;
+  /** Google uses its strict tagged return by default. Other providers own their callback format. */
+  parseReturn?: (url: string, expectedState: string) => NativeOAuthReturn | null;
   onOutcome: (outcome: NativeOAuthOutcome) => void;
   closedGraceMs?: number;
   timers?: Timers;
 }): NativeOAuthAttempt {
-  const { ports, expectedState, onOutcome } = input;
-  const timers = input.timers ?? DEFAULT_TIMERS;
+  const { ports, expectedState, onOutcome, parseReturn = parseNativeOAuthReturn } = input;
+  const timers = input.timers ?? NATIVE_OAUTH_TIMERS;
   const graceMs = input.closedGraceMs ?? BROWSER_CLOSED_GRACE_MS;
   let finished = false;
   let graceTimer: unknown = null;
@@ -229,7 +231,7 @@ export function startNativeOAuth(input: {
 
   const onUrl = (url: string): void => {
     if (finished) return;
-    const parsed = parseNativeOAuthReturn(url, expectedState);
+    const parsed = parseReturn(url, expectedState);
     // Not ours, stale (an earlier attempt's link), or forged: ignored, and the
     // attempt keeps waiting for its own return.
     if (parsed === null) return;
@@ -244,21 +246,21 @@ export function startNativeOAuth(input: {
     }, graceMs);
   };
 
+  // Retain each handle as it lands: a timeout must remove it even if the other
+  // plugin has not responded. A handle arriving after cancellation is removed too.
+  const register = async (listen: () => Promise<NativeListenerHandle>) => {
+    const handle = await listen();
+    if (finished) removeQuietly(handle);
+    else handles.push(handle);
+  };
+
   void (async () => {
-    const registered = await Promise.allSettled([
-      ports.onAppUrlOpen(onUrl),
-      ports.onBrowserClosed(onClosed),
-    ]);
-    const ok = registered.flatMap((result) =>
-      result.status === "fulfilled" ? [result.value] : [],
-    );
-    if (finished || ok.length !== registered.length) {
-      for (const handle of ok) removeQuietly(handle);
-      settle({ kind: "browser-unavailable" });
-      return;
-    }
-    handles.push(...ok);
     try {
+      await Promise.all([
+        register(() => ports.onAppUrlOpen(onUrl)),
+        register(() => ports.onBrowserClosed(onClosed)),
+      ]);
+      if (finished) return;
       await ports.openBrowser(input.url);
     } catch {
       settle({ kind: "browser-unavailable" });

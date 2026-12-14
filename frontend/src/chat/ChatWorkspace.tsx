@@ -18,6 +18,7 @@ import {
   type BillingStatus,
 } from "../lib/billingApi";
 import { useSizeClass } from "@/lib/sizeClass";
+import { setClassicNewChat } from "@/lib/desktopMenu";
 import { createConnectorMeetingsClient } from "../lib/connectors/meetingsApi";
 import { createConnectorWebhooksClient } from "../lib/connectors/webhooksApi";
 import {
@@ -180,6 +181,8 @@ export function ChatWorkspace(props: {
   );
 
   const runtime = useChatRuntime(deps);
+  // File > New Chat in the desktop app starts a new thread here (lib/desktopMenu.ts).
+  useEffect(() => setClassicNewChat(() => void runtime.threads.switchToNewThread()), [runtime]);
   // The Chats sheet (phones and tablets). A remount (an import's refresh)
   // starts it closed, and it closes itself once the Chats column shows.
   const [chatsOpen, setChatsOpen] = useState(false);

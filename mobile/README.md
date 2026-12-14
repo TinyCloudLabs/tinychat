@@ -170,6 +170,18 @@ certificate (TC-519) and the Apple Team ID (TC-518).
 OpenKey's own "Continue with Google" inside its sign-in widget is OpenKey's
 flow, not this one; OpenKey sign-in inside the app is tracked in TC-520.
 
+## OpenKey peer voiceprints (internal beta)
+
+Connecting Peer Voiceprints is separate from app sign-in and Google connectors.
+The app opens OpenKey in the system browser with a public PKCE client and
+`openid offline_access`. Register `xyz.tinycloud.exo://oauth/voiceprints` as
+the exact mobile redirect, not the sign-in plugin's `//openkey/callback`.
+Android routes this path to `MainActivity`; iOS registers the existing
+`xyz.tinycloud.exo` scheme and forwards URLs through `SceneDelegateProxy`.
+The app accepts a code only for that exact destination and the pending state.
+The verifier and tokens stay in memory. A cancelled or timed-out attempt (three
+minutes), or restarting the app, requires a new connection.
+
 ## Develop (Android, on Linux)
 
 Prereqs: JDK 21 and the Android SDK (platform 36, build-tools 36, emulator,
