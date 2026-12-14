@@ -17,7 +17,8 @@ final class CohereTsttSessionTests: XCTestCase {
     }
 
     func testMissingModelReturnsCleanLoadError() {
-        XCTAssertThrowsError(try CohereTsttSession.load(directory: tempDir, audioURL: { _ in tempDir })) { error in
+        let dir: URL = tempDir
+        XCTAssertThrowsError(try CohereTsttSession.load(directory: dir, audioURL: { _ in dir })) { error in
             XCTAssertEqual(error as? CohereTsttSessionError, .loadFailed(CohereTsttSession.modelFileName))
         }
     }
@@ -25,7 +26,8 @@ final class CohereTsttSessionTests: XCTestCase {
     func testCorruptOrTruncatedModelFileReturnsCleanLoadError() throws {
         let modelURL = tempDir.appendingPathComponent(CohereTsttSession.modelFileName)
         try Data("not-a-valid-tstt-checkpoint".utf8).write(to: modelURL)
-        XCTAssertThrowsError(try CohereTsttSession.load(directory: tempDir, audioURL: { _ in tempDir })) { error in
+        let dir: URL = tempDir
+        XCTAssertThrowsError(try CohereTsttSession.load(directory: dir, audioURL: { _ in dir })) { error in
             XCTAssertEqual(error as? CohereTsttSessionError, .loadFailed(CohereTsttSession.modelFileName))
         }
     }
