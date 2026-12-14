@@ -174,4 +174,42 @@ describe("FeedWelcomeStory", () => {
     expect(onDeleteVaultFile).toHaveBeenCalledWith("vf_saved_1");
     expect(host.querySelector("[data-welcome-attached-file]")).toBeNull();
   });
+
+  test("compact setup keeps a draft when collapsed and stays closed across Feed refreshes", async () => {
+    const onDismiss = mock(() => {});
+    const onSaveRoutines = mock(async () => {});
+    const guide = (cardCount: number) => (
+      <FeedWelcomeStory
+        cardCount={cardCount}
+        startCompact={cardCount > 0}
+        onDismiss={onDismiss}
+        onAskPrivateAgent={() => {}}
+        onSaveRoutines={onSaveRoutines}
+      />
+    );
+    const host = await mount(guide(7));
+    const toggle = host.querySelector<HTMLButtonElement>("button[aria-controls][aria-expanded]")!;
+    const panel = host.querySelector<HTMLElement>("[data-feed-welcome-story]")!;
+    expect(toggle.getAttribute("aria-controls")).toBe(panel.id);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hidden).toBe(true);
+    await act(async () => toggle.click());
+    expect(panel.hidden).toBe(false);
+    const input = host.querySelector<HTMLInputElement>("[data-welcome-note-input]")!;
+    const suggestion = input.nextElementSibling!.querySelector<HTMLButtonElement>("button")!;
+    const draft = suggestion.textContent!.trim();
+    expect(draft.length).toBeGreaterThan(0);
+    await act(async () => suggestion.click());
+    expect(input.value).toBe(draft);
+    await act(async () => toggle.click());
+    await act(async () => roots[0]!.root.render(<MemoryRouter>{guide(0)}</MemoryRouter>));
+    expect(panel.hidden).toBe(true);
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector<HTMLInputElement>("[data-welcome-note-input]")!.value).toBe(draft);
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(onSaveRoutines).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-dismiss]")!.click());
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
 });

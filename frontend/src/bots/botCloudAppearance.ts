@@ -35,6 +35,9 @@ export function shapeToCloudAccessory(shape: ShapeId): CloudAccessory {
  */
 export function colourToCloudTint(colour: ColourId): CloudTint {
   switch (colour) {
+    // Slate is the roster’s neutral color. Use it for Classic White without changing the saved catalog.
+    case "slate":
+      return "white";
     case "teal":
       return "sky";
     case "green":
@@ -49,7 +52,6 @@ export function colourToCloudTint(colour: ColourId): CloudTint {
     case "blue":
     case "indigo":
     case "purple":
-    case "slate":
     default:
       return "cobalt";
   }
@@ -74,6 +76,7 @@ export const CLOUD_TINT_OPTIONS: ReadonlyArray<{
   label: string;
   swatch: string;
 }> = [
+  { colour: "slate", tint: "white", label: "Classic White", swatch: "#FFFFFF" },
   { colour: "blue", tint: "cobalt", label: "Cobalt", swatch: "#4F46E5" },
   { colour: "teal", tint: "sky", label: "Sky", swatch: "#0284C7" },
   { colour: "green", tint: "emerald", label: "Emerald", swatch: "#059669" },

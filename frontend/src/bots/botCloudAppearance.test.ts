@@ -21,8 +21,9 @@ test("every backend shape maps deterministically to a cloud accessory", () => {
 test("every backend colour maps deterministically to a cloud tint", () => {
   for (const colour of BOT_COLOUR_IDS) {
     const tint = colourToCloudTint(colour);
-    expect(["cobalt", "sky", "emerald", "amber", "rose"]).toContain(tint);
+    expect(["white", "cobalt", "sky", "emerald", "amber", "rose"]).toContain(tint);
   }
+  expect(colourToCloudTint("slate")).toBe("white");
   expect(colourToCloudTint("blue")).toBe("cobalt");
   expect(colourToCloudTint("teal")).toBe("sky");
   expect(colourToCloudTint("green")).toBe("emerald");
@@ -37,7 +38,8 @@ test("curated accessory and color options use valid backend catalog IDs", () => 
     expect(shapeToCloudAccessory(opt.shape)).toBe(opt.accessory);
   }
 
-  expect(CLOUD_TINT_OPTIONS).toHaveLength(5);
+  expect(CLOUD_TINT_OPTIONS).toHaveLength(6);
+  expect(new Set(CLOUD_TINT_OPTIONS.map(opt => opt.tint)).size).toBe(6);
   for (const opt of CLOUD_TINT_OPTIONS) {
     expect(BOT_COLOUR_IDS).toContain(opt.colour);
     expect(colourToCloudTint(opt.colour)).toBe(opt.tint);
