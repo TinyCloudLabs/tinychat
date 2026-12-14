@@ -206,6 +206,8 @@ export interface StreamChatOptions {
   /** Extraction-only reasoning preference; visible replies leave this absent. */
   reasoning?: BackgroundReasoningPreference;
   abortSignal?: AbortSignal;
+  /** Background work nobody is waiting for: a 402 throws PaywallError without opening the pricing dialog. */
+  quietPaywall?: boolean;
   /**
    * Called once when the SSE usage chunk (final frame with empty `choices` and
    * `usage: { prompt_tokens, completion_tokens, ... }`) is observed. The
@@ -240,7 +242,7 @@ export const PRIVATE_RESPONSE_UNVERIFIED = "private_response_unverified";
 export async function* streamChat(options: StreamChatOptions): AsyncGenerator<string, void, unknown> {
   const {
     backendUrl, sessionStore, model, messages, maxTokens, maxOutputTokens,
-    reasoning, abortSignal, onUsage, onCompletionId, onReceiptVerification, onReceiptRejected,
+    reasoning, abortSignal, quietPaywall, onUsage, onCompletionId, onReceiptVerification, onReceiptRejected,
   } = options;
 
   const token = sessionStore.getToken();
@@ -289,7 +291,7 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<st
         tier: "free",
       };
     }
-    emitBilling({ type: "paywall", payload });
+    if (!quietPaywall) emitBilling({ type: "paywall", payload });
     throw new PaywallError(payload);
   }
   if (res.status === 403) {

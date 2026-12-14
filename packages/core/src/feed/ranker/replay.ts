@@ -115,8 +115,8 @@ export const meanOf = (values: readonly number[]) => values.reduce((sum, value) 
 
 /** The learned order needs this much more NDCG@5 than the baseline, as a share of the baseline's. */
 export const REQUIRED_TOP5_LIFT = 0.05;
-/** Fewer visits than this cannot turn the learned order on. */
-export const REQUIRED_VISITS = 5;
+/** Fewer visits than this cannot turn the learned order on: over a handful, a 5% difference comes and goes by chance. */
+export const REQUIRED_VISITS = 20;
 
 export interface ReplayVerdict {
   passes: boolean;

@@ -27,6 +27,8 @@ describe("clearAccountSignOutStorage", () => {
       [`tinychat:index:${otherDid}`]: "other index",
       [`tinychat:feed-policy:${did.toLowerCase()}\u0000space-a`]: "feed policy copy",
       [`tinychat:feed-policy:${otherDid}\u0000space-b`]: "other feed policy copy",
+      [`tinychat:feed-ranker:${did.toLowerCase()}\u0000space-a`]: "learned order copy",
+      [`tinychat:feed-ranker:${otherDid}\u0000space-b`]: "other learned order copy",
       [`exo.voiceNotes.partialAudio.${encodeURIComponent(otherDid)}.applications`]: "other account metadata",
       "exo.capture.transitionGen": "7",
       "exo.voiceNotes.partialAudio.signed-out.local": "local recording",
@@ -42,6 +44,8 @@ describe("clearAccountSignOutStorage", () => {
     expect(storage.values.has(`tinychat:index:${otherDid}`)).toBe(true);
     expect(storage.values.has(`tinychat:feed-policy:${did.toLowerCase()}\u0000space-a`)).toBe(false);
     expect(storage.values.has(`tinychat:feed-policy:${otherDid}\u0000space-b`)).toBe(true);
+    expect(storage.values.has(`tinychat:feed-ranker:${did.toLowerCase()}\u0000space-a`)).toBe(false);
+    expect(storage.values.has(`tinychat:feed-ranker:${otherDid}\u0000space-b`)).toBe(true);
     expect(storage.values.has(`exo.voiceNotes.partialAudio.${encodeURIComponent(otherDid)}.applications`)).toBe(true);
     expect(storage.values.get("exo.capture.transitionGen")).toBe("7");
     expect(storage.values.get("exo.voiceNotes.partialAudio.signed-out.local")).toBe("local recording");

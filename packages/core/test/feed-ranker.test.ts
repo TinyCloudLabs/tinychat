@@ -206,20 +206,20 @@ describe("replay", () => {
   });
 
   test("passes when habits are real, with no urgent card moved down", () => {
-    const sessions = habit(12).map((session, day) => ({ ...session, items: [...session.items, item(`urgent-${day}`, { priority: 1, agent: "Lantern" })] }));
+    const sessions = habit(24).map((session, day) => ({ ...session, items: [...session.items, item(`urgent-${day}`, { priority: 1, agent: "Lantern" })] }));
     const report = replayRanker(sessions, { rules: byRules });
     const verdict = replayVerdict(report, "rules");
-    expect(report.visits).toHaveLength(12);
+    expect(report.visits).toHaveLength(24);
     expect(verdict.urgentDemotions).toBe(0);
     expect(verdict.top5Lift).toBeGreaterThan(0.5);
     expect(verdict.passes).toBe(true);
   });
 
   test("does not pass on too few visits, or when the rules already had it right", () => {
-    expect(replayVerdict(replayRanker(habit(4), { rules: byRules }), "rules").passes).toBe(false);
+    expect(replayVerdict(replayRanker(habit(19), { rules: byRules }), "rules").passes).toBe(false);
     const right: BaselineOrder = (session, keys) => session.items.filter((entry) => keys.has(entry.key))
       .sort((a, b) => Number(b.key in session.outcomes) - Number(a.key in session.outcomes)).map((entry) => entry.key);
-    expect(replayVerdict(replayRanker(habit(12), { right }), "right").passes).toBe(false);
+    expect(replayVerdict(replayRanker(habit(24), { right }), "right").passes).toBe(false);
   });
 
   test("skips visits where every card, or none, was acted on", () => {

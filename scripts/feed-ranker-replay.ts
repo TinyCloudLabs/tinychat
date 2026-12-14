@@ -14,26 +14,17 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
   meanOf,
-  rankableItem,
   replayRanker,
   replayVerdict,
   urgentTier,
   type BaselineOrder,
-  type RankOutcome,
-  type RankSession,
-  type RankerCard,
 } from "@tinyboilerplate/core/feed/ranker";
 import { evaluateAdaptiveFeed } from "../frontend/src/feed/adaptive/engine";
-import { parseCardDisplay, parseFeedPolicy } from "../frontend/src/feed/adaptive/parse";
+import { parseFeedPolicy } from "../frontend/src/feed/adaptive/parse";
 import type { AdaptiveCardInput, FeedPolicyV1 } from "../frontend/src/feed/adaptive/types";
 import { compareNeedsKeys } from "../frontend/src/feed/feedSort";
+import { rebuildVisits, type CardHistory, type VisitCard } from "../frontend/src/feed/ranker/visits";
 
-const VISIT_GAP_MS = 30 * 60_000;
-
-interface Card extends RankerCard {
-  cardId: string;
-  urgency: number;
-}
 export type RevisionRow = [sequence: number, cardId: string, revision: number, issuanceId: string, cardJson: string];
 export interface ReplayResponse {
   cardId: string;
@@ -41,16 +32,14 @@ export interface ReplayResponse {
   createdAt: string;
 }
 
-const iso = (value: unknown) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined);
-
 /** Rebuilds the visits: which cards were open when each began, and which the owner answered during it. */
 export function buildVisits(rows: readonly RevisionRow[], responses: readonly ReplayResponse[], policy: FeedPolicyV1) {
-  const revisions = new Map<string, { sequence: number; createdMs: number; card: Card }[]>();
+  const history = new Map<string, CardHistory>();
   for (const [sequence, cardId, , , json] of rows) {
-    const card = JSON.parse(json) as Card;
-    const list = revisions.get(cardId) ?? [];
-    list.push({ sequence, createdMs: Date.parse(card.createdAt), card });
-    revisions.set(cardId, list);
+    const card = JSON.parse(json) as VisitCard;
+    const known = history.get(cardId) ?? { key: cardId, sourceId: "feed", revisions: [], actions: [] };
+    known.revisions.push({ sequence, createdMs: Date.parse(card.createdAt), card });
+    history.set(cardId, known);
   }
   const answeredAt = new Map<string, number>();
   for (const response of responses) {
@@ -58,62 +47,14 @@ export function buildVisits(rows: readonly RevisionRow[], responses: readonly Re
     const at = Date.parse(response.createdAt);
     answeredAt.set(response.cardId, Math.min(answeredAt.get(response.cardId) ?? Number.POSITIVE_INFINITY, at));
   }
-  const groups: { cardId: string; atMs: number }[][] = [];
-  for (const [cardId, atMs] of [...answeredAt].sort((a, b) => a[1] - b[1])) {
-    const group = groups.at(-1);
-    if (group && atMs - group.at(-1)!.atMs <= VISIT_GAP_MS) group.push({ cardId, atMs });
-    else groups.push([{ cardId, atMs }]);
+  for (const [key, atMs] of answeredAt) {
+    // An answer to a card that is not in the export still marks a visit.
+    const known = history.get(key) ?? { key, sourceId: "feed", revisions: [], actions: [] };
+    history.set(key, { ...known, actions: [{ atMs, gain: 1 }], leftMs: atMs });
   }
-
-  const liveOrders = new Map<RankSession, AdaptiveCardInput<string>[]>();
-  const sessions = groups.map((group): RankSession => {
-    const startMs = group[0]!.atMs - 1000;
-    const inputs: AdaptiveCardInput<string>[] = [];
-    const cards = new Map<string, Card>();
-    for (const [cardId, list] of revisions) {
-      const live = list.filter((revision) => revision.createdMs <= startMs).sort((a, b) => b.sequence - a.sequence)[0]?.card;
-      if (!live || live.payload.resolution || live.payload.withdrawn || (answeredAt.get(cardId) ?? Infinity) <= startMs) continue;
-      const expiresAt = iso(live.payload.expiresAt);
-      if (expiresAt && Date.parse(expiresAt) <= startMs) continue;
-      cards.set(cardId, live);
-      inputs.push({
-        key: cardId,
-        sourceId: "feed",
-        kind: live.kind,
-        createdAt: live.createdAt,
-        urgency: live.urgency,
-        ...(typeof live.payload.priority === "number" ? { priority: live.payload.priority } : {}),
-        needsResponse: live.needsResponse,
-        seen: false,
-        seenThisSession: false,
-        display: parseCardDisplay(live.payload),
-        item: cardId,
-      });
-    }
-    // Quiet hours hold cards back; the owner answered these, so the replay looks at the order with them shown.
-    const ranked = evaluateAdaptiveFeed(inputs, policy, startMs, { bypassQuiet: true });
-    const byKey = new Map([...ranked.active, ...ranked.laterToday].map((entry) => [entry.key, entry]));
-    const items = [...cards].map(([key, card]) => {
-      const priority = card.payload.priority;
-      const deadline = iso(card.payload.deadline);
-      const expiresAt = iso(card.payload.expiresAt);
-      return rankableItem(card, {
-        key,
-        sourceId: "feed",
-        needsResponse: card.needsResponse,
-        ...(typeof priority === "number" ? { priority } : {}),
-        ...(deadline ? { deadline } : {}),
-        ...(expiresAt ? { expiresAt } : {}),
-        matchesWindowRule: byKey.get(key)?.curated === true,
-        ruleScore: byKey.get(key)?.score ?? 0,
-      });
-    });
-    const outcomes: Record<string, RankOutcome> = {};
-    for (const { cardId, atMs } of group) if (cards.has(cardId)) outcomes[cardId] = { gain: 1, atMs };
-    const session: RankSession = { startMs, endMs: group.at(-1)!.atMs, windowId: ranked.activeWindow.id, items, outcomes };
-    liveOrders.set(session, inputs);
-    return session;
-  });
+  const visits = rebuildVisits([...history.values()], policy);
+  const sessions = visits.map((visit) => visit.session);
+  const liveOrders = new Map(visits.map((visit) => [visit.session, visit.inputs]));
 
   /** "For you" as it ships today. */
   const forYou: BaselineOrder = (session, keys) => {
