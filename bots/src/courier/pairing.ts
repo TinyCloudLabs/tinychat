@@ -1,13 +1,16 @@
 // A is an unsigned invitation, not a peer. Only a verified C can promote it to the intake store.
 import { createHash } from "node:crypto";
-import { parseArtifact, validateArtifactIdentity, type PairArtifact } from "@tinycloud/courier";
+import { advertisedPeerDays, parseArtifact, validateArtifactIdentity, type PairArtifact } from "@tinycloud/courier";
 import { isRecord } from "../guards";
 import type { CourierGrant, CourierGrantStore } from "./grant-store";
 import type { CourierContext, CourierPeerReference, PairedPeer, PairPending } from "./lib-adapter";
 import { COURIER_HANDLE, type CourierPeer, type CourierPeerStore, type PendingPairing, type RetiredCourierPeer } from "./peer-store";
 
 export const COURIER_PAIRING_TTL_MS = 15 * 60_000;
-/** TC-4601: a paired peer's delegation lasts at most 30 days, the Courier library's own peer delegation expiry (PEER_DELEGATION_EXPIRY). */
+/**
+ * TC-4601: TrustBot's own cap on a paired peer's effective authority, 30 days. Courier 0.11 issues and accepts up to 90
+ * days (PEER_DELEGATION_DAYS); this tighter bound is TrustBot policy and finalize refuses anything longer.
+ */
 export const COURIER_PEER_MAX_MS = 30 * 86_400_000;
 export const COURIER_MAX_ARTIFACT = 64 * 1024;
 export const COURIER_MAX_PENDING = 10;
@@ -21,7 +24,8 @@ export interface PairingAdapter {
   acceptPairing(ctx: CourierContext, artifact: string): Promise<PairPending>;
   finalizePairing(ctx: CourierContext, pending: PairPending, artifact: string): Promise<PairedPeer>;
   unpair(ctx: CourierContext, peer: RetiredCourierPeer): Promise<void>;
-  renewPeer(ctx: CourierContext, peer: PairedPeer): Promise<PairedPeer>;
+  /** Optional verified successor. Production pairings end at delegationExpiresAt. */
+  renewPeer?(ctx: CourierContext, peer: PairedPeer): Promise<PairedPeer>;
   peerReference(record: unknown): CourierPeerReference;
 }
 export type CourierPairResult = { pending: true; handle: string; acceptArtifact: string; pendingExpiresAt: number } | { peer: CourierPeer };
@@ -77,13 +81,16 @@ function checkedArtifact(input: string): PairArtifact {
   if (typeof input !== "string" || input.length === 0 || input.length > COURIER_MAX_ARTIFACT) throw new PairingError("invalid", 400);
   const artifact = parseArtifact(input);
   validateArtifactIdentity(artifact);
-  const common = ["type", "v", "step", "from", "spaceId", "peer", "callMe", "issuedAt"];
+  // Courier 0.11+ advertises the longest peer delegation it accepts. The advertisement never widens TrustBot's own
+  // bounds: the library issues B for 7 days and finalize refuses any effective peer expiry over COURIER_PEER_MAX_MS.
+  const common = ["type", "v", "step", "from", "spaceId", "peer", "callMe", "issuedAt", "peerDelegationDays"];
   const allowed = artifact.step === "A" ? [...common, "challengeVersion"] : [...common, "delegation", "delegationExpiresAt", "completion"];
   if ((artifact.step !== "A" && artifact.step !== "C") || Object.keys(artifact).some(key => !allowed.includes(key))
     || Object.keys(artifact.from).some(key => !["owner", "courier", "label"].includes(key))
     || !COURIER_HANDLE.test(artifact.peer) || !COURIER_HANDLE.test(artifact.callMe)
     || typeof artifact.issuedAt !== "string" || !Number.isFinite(Date.parse(artifact.issuedAt))
     || (artifact.from.label !== undefined && (typeof artifact.from.label !== "string" || artifact.from.label.length > 256))
+    || ("peerDelegationDays" in artifact && advertisedPeerDays(artifact.peerDelegationDays) === undefined)
     || (artifact.step === "C" && (typeof artifact.delegation !== "string" || !artifact.delegation))) throw new PairingError("invalid", 400);
   // Signed-challenge pairing only, decided here as well as in the library: an older Courier's A is told to update,
   // and a C without its signed completion is never sent for verification.
@@ -134,7 +141,7 @@ export function createCourierPairing(options: {
     (options.libraryReady ?? lib.courierLibraryReady)();
     return {
       context: lib.courierContext, acceptPairing: lib.acceptPairing, finalizePairing: lib.finalizePairing, unpair: lib.unpair,
-      renewPeer: lib.renewPeer, peerReference: lib.peerReference,
+      peerReference: lib.peerReference,
     };
   }
   async function context(api: PairingAdapter, owner: string) {
@@ -317,13 +324,16 @@ export function createCourierPairing(options: {
           }
           if (orphans) await cleanRetired(owner);
         }
+        // Preserve finite expiry for adapters with fixed-term pairings.
+        const renewPeer = api.renewPeer?.bind(api);
+        if (!renewPeer) return;
         const peers = await store.listRuntime(owner);
         if (!peers.some(peer => peer.delegationExpiresAt > now())) return;
         for (const peer of peers) {
           if (peer.delegationExpiresAt <= now()) continue;
           const logKey = `${owner.toLowerCase()} ${peer.peerDid}`;
           try {
-            const renewed = await api.renewPeer(ctx, peer);
+            const renewed = await renewPeer(ctx, peer);
             if (renewed.delegationExpiresAt > now() + COURIER_PEER_MAX_MS) throw new Error("invalid_courier_successor");
             if (renewed.delegationExpiresAt > peer.delegationExpiresAt) await store.renewRuntime(owner, peer, renewed);
             renewalLogged.delete(logKey);

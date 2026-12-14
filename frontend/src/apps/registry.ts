@@ -168,6 +168,11 @@ const DRIVE_CEILING: readonly CeilingEntry[] = [
   kv("ownFiles", "default", "", ["get", "list", "metadata", "put"]),
   kv("agentsData", "agents", "", ["get", "list", "metadata"]),
 ];
+/**
+ * Courier in the frame reads its mailbox and nothing else: get and list under `xyz.tinycloud.courier/` in `agents`.
+ * No write anywhere and no Channels path. Approving, denying, saving orders and Channels all open Courier in its own
+ * tab, where the owner signs in themselves.
+ */
 const COURIER_CEILING: readonly CeilingEntry[] = [kv("courier", "agents", "xyz.tinycloud.courier/", ["get", "list"])];
 /**
  * The Rocinante sitrep's prefixes the Ledger reads (TC-3768), read only. Not `board/approval/` (approval links are bearer
@@ -264,7 +269,7 @@ const ALL_APPS: readonly OneApp[] = [
   },
   {
     // Courier's data view lives on the share site; only its `/courier` pages may be framed (share repo headers).
-    // Read-only in the frame: approving, denying and saving orders open Courier in a new tab.
+    // Read only in the frame: approving, denying, saving orders and Channels open Courier in a new tab.
     id: "xyz.tinycloud.courier",
     kind: "framed",
     framed: true,
@@ -303,6 +308,7 @@ const ALL_APPS: readonly OneApp[] = [
  */
 export const NATIVE_STEP_UP_CEILINGS: Readonly<Partial<Record<FramedAppId, readonly CeilingEntry[]>>> = Object.freeze({
   "xyz.tinycloud.account": ACCOUNT_CEILING,
+  // Courier's whole ceiling is read only, so the phone app's copy is the same entry.
   "xyz.tinycloud.courier": COURIER_CEILING,
 });
 

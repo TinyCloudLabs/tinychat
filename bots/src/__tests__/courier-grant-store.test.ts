@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as courierLib from "@tinycloud/courier";
 import { AGENT_GRANT } from "@tinycloud/courier";
 import { NodeWasmBindings, PrivateKeySigner, TinyCloudNode } from "@tinycloud/node-sdk";
 import { courierIdentity } from "../courier/identity";
@@ -10,7 +11,8 @@ import { createCourierGrantStore } from "../courier/grant-store";
 import { createCourierControl } from "../courier/control";
 import { createCourierPairing } from "../courier/pairing";
 import { createCourierPeerStore } from "../courier/peer-store";
-import { courierContext, courierLibraryReady, CourierUnpairPending, CourierUpdateRequired, normalizeCourierError, renewPeer, sendMessage, verifiedCourierContext, type PairedPeer } from "../courier/lib-adapter";
+import * as libAdapter from "../courier/lib-adapter";
+import { courierContext, courierLibraryReady, CourierUnpairPending, CourierUpdateRequired, normalizeCourierError, sendMessage, verifiedCourierContext, type PairedPeer } from "../courier/lib-adapter";
 
 // A fixed test-only signer, derived at runtime so no key literal lives in the source.
 const signingKey = createHash("sha256").update("tinychat courier grant-store test signer").digest("hex");
@@ -169,12 +171,13 @@ test("the context handed to the library holds only the courier-key session resto
   expect(reader.restorableSession.delegationCid).toBe(f.grant.raw.delegationCid);
 });
 
-test("renewal is a typed refusal and replies must carry the bound idempotency key", async () => {
+test("the production adapter preserves finite pairing and replies must carry the bound idempotency key", async () => {
+  expect("renewPeer" in libAdapter).toBe(false);
+  expect("renewPeer" in courierLib).toBe(false);
   const f = await fixture();
   const context = await verifiedCourierContext(f.owner, f.grant, { async transaction(_s, op) { return op({ async get() { return undefined; }, async save() {} }); } });
   const ref = { handle: "peer", peerDid: "did:key:zPeer", pairingId: "p1" };
   const peer: PairedPeer = { handle: ref.handle, peerDid: ref.peerDid, delegationExpiresAt: Date.now() + 86_400_000, proof: { cid: "bafy" }, delegation: { ref, record: {} } };
-  await expect(renewPeer(context, peer)).rejects.toMatchObject({ code: "renewal_unavailable" });
   await expect(sendMessage(context, peer, "t1", "hi", { inReplyTo: "m1", idempotencyKey: "0".repeat(64) })).rejects.toThrow("invalid Courier reply binding");
 });
 
