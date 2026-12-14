@@ -31,6 +31,8 @@
     "allow-open-desktop-release",
     "allow-desktop-menu-sync-state",
     "allow-desktop-menu-take-pending-action",
+    "allow-desktop-update-status",
+    "allow-desktop-update-restart",
     "core:image:deny-from-path",
     "core:event:deny-emit",
     "core:event:deny-emit-to"

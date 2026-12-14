@@ -16,6 +16,7 @@ mod call_prompt;
 mod channel_diarizer;
 #[cfg(feature = "transcription")]
 mod cohere_models;
+mod desktop_update;
 #[cfg(debug_assertions)]
 mod dev_log;
 mod google_oauth;
@@ -73,6 +74,8 @@ pub fn run() {
     dev_log::install();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // In-app updates (src/desktop_update.rs). No capability grants the plugin's commands to the webview.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(google_oauth::GoogleOAuthListener::default())
         // The menu bar (src/app_menu.rs), installed in each build's setup below.
         .manage(app_menu::AppMenuState::default())
@@ -95,10 +98,13 @@ pub fn run() {
         in_app_webview::in_app_webview_set_visible,
         app_menu::desktop_menu_sync_state,
         app_menu::desktop_menu_take_pending_action,
+        desktop_update::desktop_update_status,
+        desktop_update::desktop_update_restart,
     ]);
     #[cfg(not(feature = "transcription"))]
     let builder = builder.setup(|app| {
         app_menu::install(app)?;
+        desktop_update::install(app);
         Ok(())
     });
 
@@ -162,6 +168,8 @@ pub fn run() {
             in_app_webview::in_app_webview_set_visible,
             app_menu::desktop_menu_sync_state,
             app_menu::desktop_menu_take_pending_action,
+            desktop_update::desktop_update_status,
+            desktop_update::desktop_update_restart,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -238,6 +246,8 @@ pub fn run() {
             in_app_webview::in_app_webview_set_visible,
             app_menu::desktop_menu_sync_state,
             app_menu::desktop_menu_take_pending_action,
+            desktop_update::desktop_update_status,
+            desktop_update::desktop_update_restart,
             recorder::files::append_audio_chunk,
             ptx_upload::ptx_audio_metadata,
             ptx_upload::ptx_upload_audio,
@@ -301,6 +311,7 @@ pub fn run() {
 
         builder.setup(|app| {
             install_recorder_runtime(app);
+            desktop_update::install(app);
             if let Err(error) = recorder::refresh_finishing_quit(app.handle()) {
                 FINISHING_QUIT.store(false, std::sync::atomic::Ordering::SeqCst);
                 tracing::error!(target: "exo_dev::recorder", kind = "pipeline",
