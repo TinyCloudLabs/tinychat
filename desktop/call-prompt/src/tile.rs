@@ -5,8 +5,10 @@
 //! - one shape for the `call_prompt_state` command and the [`EVENT`] event: [`TileState`],
 //!   `{ "phase": "hidden" | "offered" | "starting" | "recording", "elapsedMs"?, "paused"? }`,
 //!   the last two only in `recording`, which is sent at least once a second while it lasts;
-//! - `call_prompt_start`, `call_prompt_dismiss` and `call_prompt_stop` from the tile: no
-//!   arguments, no answer;
+//! - one shape for the [`LEVEL_EVENT`] event while the bar is visible: [`TileLevel`],
+//!   `{ "level", "mic", "system", "speaking" }`;
+//! - `call_prompt_start`, `call_prompt_dismiss`, `call_prompt_stop` and `call_prompt_open` from
+//!   the tile: no arguments, no answer;
 //! - `call_prompt_get` from the main window: [`Setting`], `{ "enabled", "supported" }`;
 //!   `call_prompt_set` takes `{ "enabled": boolean }`.
 
@@ -20,18 +22,30 @@ pub const WINDOW_LABEL: &str = "call-prompt";
 pub const PAGE: &str = "call-prompt.html";
 /// Native to tile: the tile's new [`TileState`].
 pub const EVENT: &str = "exo://call-prompt";
+/// Native to tile: the live audio amplitude for the compact recording bar.
+pub const LEVEL_EVENT: &str = "exo://call-prompt-level";
 /// The tile's size, in logical pixels.
 pub const WIDTH: f64 = 200.0;
 pub const HEIGHT: f64 = 150.0;
-/// The tile as a bar while it shows a recording, in logical pixels.
-pub const BAR_WIDTH: f64 = 180.0;
-pub const BAR_HEIGHT: f64 = 52.0;
+/// The tile as a compact Granola-style pill bar while it shows a recording, in logical pixels.
+pub const BAR_WIDTH: f64 = 120.0;
+pub const BAR_HEIGHT: f64 = 38.0;
 /// The gap between the tile and the right edge of the screen's usable area.
 pub const EDGE_MARGIN: f64 = 16.0;
 /// How long an offer that is due waits for the tile's page to ask for its state. The window is
 /// never shown before that, so a page that failed to load cannot leave an empty window over the
 /// call; after this wait the offer counts as "Not now" for the call.
 pub const PAGE_WAIT: Duration = Duration::from_secs(2);
+
+/// Live audio reading forwarded to the compact recording bar.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TileLevel {
+    pub level: f32,
+    pub mic: f32,
+    pub system: f32,
+    pub speaking: bool,
+}
 
 /// What the tile shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -95,5 +109,22 @@ pub fn dock(area: Area) -> (f64, f64) {
 pub fn dock_sized(area: Area, width: f64, height: f64) -> (f64, f64) {
     let x = area.x + (area.width - width - EDGE_MARGIN).max(0.0);
     let y = area.y + ((area.height - height) / 2.0).max(0.0);
+    (x, y)
+}
+
+/// Repositions a user-dragged tile when resizing between the offer card and the compact bar:
+/// keeps the right edge and vertical center anchored, clamped inside `area`.
+pub fn reposition_on_resize(
+    area: Area,
+    current_origin: (f64, f64),
+    old_size: (f64, f64),
+    new_size: (f64, f64),
+) -> (f64, f64) {
+    let right = current_origin.0 + old_size.0;
+    let mid_y = current_origin.1 + old_size.1 / 2.0;
+    let max_x = (area.x + area.width - new_size.0).max(area.x);
+    let max_y = (area.y + area.height - new_size.1).max(area.y);
+    let x = (right - new_size.0).clamp(area.x, max_x);
+    let y = (mid_y - new_size.1 / 2.0).clamp(area.y, max_y);
     (x, y)
 }

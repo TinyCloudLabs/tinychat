@@ -115,6 +115,7 @@ fn main() {
             "recorder_failed_list",
             "recorder_failed_retry",
             "recorder_failed_delete",
+            "recorder_live_transcript",
             "recorder_models_list",
             "recorder_models_get",
             "recorder_models_select",
@@ -136,6 +137,7 @@ fn main() {
             "call_prompt_start",
             "call_prompt_dismiss",
             "call_prompt_stop",
+            "call_prompt_open",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recorder-live-transcript"
+description = "Enables the recorder_live_transcript command without any pre-configured scope."
+commands.allow = ["recorder_live_transcript"]
+
+[[permission]]
+identifier = "deny-recorder-live-transcript"
+description = "Denies the recorder_live_transcript command without any pre-configured scope."
+commands.deny = ["recorder_live_transcript"]
