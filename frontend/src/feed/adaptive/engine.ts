@@ -292,7 +292,9 @@ export function evaluateAdaptiveFeed<T>(
     const keptByAlgo = bestRule?.keepWhenSeen === true;
     // Cards seen on a prior visit leave the active stream unless the algorithm keeps them in this window,
     // they need a response, or they trigger the urgent override. Cards seen *during this session* stay in place.
-    if (card.seen && !card.seenThisSession && !urgent && !card.needsResponse && seenBehavior === "hide_on_return" && !keptByAlgo) {
+    // Applying a penalty during dwell would move the next card into view and mark that one seen in turn.
+    const seenBeforeVisit = card.seen && !card.seenThisSession;
+    if (seenBeforeVisit && !urgent && !card.needsResponse && seenBehavior === "hide_on_return" && !keptByAlgo) {
       seenEarlier.push({
         key: card.key,
         item: card.item,
@@ -309,7 +311,7 @@ export function evaluateAdaptiveFeed<T>(
     const needsBonus = card.needsResponse ? 18 : 0;
     const priorityBonus = card.priority !== undefined ? Math.max(0, (5 - card.priority) * 5) : 0;
     const recency = recencyScore(card.createdAt, nowMs);
-    const seenPenalty = card.seen && !keptByAlgo && seenBehavior !== "keep" ? -12 : 0;
+    const seenPenalty = seenBeforeVisit && !keptByAlgo && seenBehavior !== "keep" ? -12 : 0;
     const urgentBand = urgent ? 1000 : 0;
 
     const score = Math.round((urgentBand + slotBoost + sourceWeight + needsBonus + priorityBonus + recency + seenPenalty) * 10) / 10;

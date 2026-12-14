@@ -2498,7 +2498,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
         {heading && (
           <div className="mb-3 flex items-center justify-between gap-2 px-1">
-            <h2 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--af-ink-meta)]">
+            <h2 className="flex items-center gap-1.5 text-[11px] xl:text-[13px] font-semibold uppercase tracking-[0.08em] text-[var(--af-ink-meta)]">
               <span>{heading}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{countOf(list)}</span>
@@ -2540,7 +2540,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     </section>;
   };
   return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
-    <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[760px] lg:px-8 lg:pt-10">
+    <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[848px] lg:px-8 lg:pt-10 xl:max-w-[920px]">
     <MorphConfig>
       {/* One header for every state, phone and desktop (briefs/feed-lab/design/toprow). "Feed" with the Agents pill on
           its line, the summary, then one row: the island (Needs you · Updates · History, the stream's map), Sort, and
@@ -2642,14 +2642,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                     role="radio"
                     aria-checked={selected}
                     onClick={() => setViewMode(mode)}
-                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium transition-colors ${focusRing} ${
+                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] xl:text-sm font-medium transition-colors ${focusRing} ${
                       selected
                         ? "bg-[var(--af-bg-seg-active)] text-[var(--af-ink-primary)] shadow-[var(--af-seg-active-shadow)]"
                         : "text-[var(--af-ink-secondary)] hover:text-[var(--af-ink-primary)]"
                     }`}
                   >
                     <Icon aria-hidden className="size-3.5 shrink-0" />
-                    <span className="hidden sm:inline">{label}</span>
+                    <span className="sr-only lg:not-sr-only">{label}</span>
                   </button>
                 );
               })}
@@ -2657,10 +2657,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           )}
           <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
             className={adaptiveOn
-              ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
+              ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] xl:text-[15px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
               : `relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
             <ArrowUpDownIcon aria-hidden className="size-4 shrink-0" />
-            <span className={adaptiveOn ? "inline" : "hidden min-[600px]:inline"}>{sortLabel}</span>
+            <span className={adaptiveOn ? "hidden min-[380px]:inline" : "hidden min-[600px]:inline"}>{sortLabel}</span>
           </button>
           <button ref={filterButton} type="button" aria-expanded={panel === "filter"} aria-controls="home-feed-filters" aria-label={filtersOn ? `Filter, ${filtersOn} on` : undefined} onClick={() => setPanel(panel === "filter" ? null : "filter")}
             className={adaptiveOn
@@ -2673,7 +2673,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             <button
               type="button"
               onClick={() => { setPanel(null); setTuneOpen(true); }}
-              className="af-pill-btn af-pill-btn--tune ml-auto min-h-10 shrink-0 px-3.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-[560px]:ml-0 fine:h-9 fine:min-h-9"
+              className="af-pill-btn af-pill-btn--tune ml-auto min-h-10 shrink-0 px-3.5 text-[13px] xl:text-[15px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-[560px]:ml-0 fine:h-9 fine:min-h-9"
             >
               Tune feed
             </button>

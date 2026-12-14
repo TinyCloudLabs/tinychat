@@ -359,7 +359,7 @@ export function FeedWelcomeStory({
   const renderConnectorAction = (toolId: string, name: string, summary?: WelcomeConnectorSummary) => {
     if (summary?.connected) {
       return (
-        <span className="shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+        <span className="shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] lg:text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
           {summary.syncing
             ? "Syncing…"
             : summary.itemCount > 0
@@ -374,7 +374,7 @@ export function FeedWelcomeStory({
           type="button"
           data-welcome-connect-tool={toolId}
           onClick={onOpenConnectors}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] lg:text-[13px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
         >
           Connect
           <ArrowRightIcon aria-hidden className="size-3" />
@@ -387,7 +387,7 @@ export function FeedWelcomeStory({
           to={PATHS.connectors}
           data-welcome-connect-tool={toolId}
           aria-label={`Connect ${name}`}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] lg:text-[13px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
         >
           Connect
           <ArrowRightIcon aria-hidden className="size-3" />
@@ -398,7 +398,7 @@ export function FeedWelcomeStory({
       <a
         href={PATHS.connectors}
         data-welcome-connect-tool={toolId}
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] lg:text-[13px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
       >
         Connect
         <ArrowRightIcon aria-hidden className="size-3" />
@@ -422,7 +422,7 @@ export function FeedWelcomeStory({
             data-welcome-step="seed"
             onClick={() => setStep("seed")}
             className={cn(
-              "min-h-7 cursor-pointer rounded-full px-3 text-[12px] font-semibold transition-colors",
+              "min-h-7 cursor-pointer rounded-full px-3 text-[12px] lg:text-sm font-semibold transition-colors",
               step === "seed"
                 ? "bg-foreground text-background"
                 : "text-muted-foreground hover:text-foreground",
@@ -437,7 +437,7 @@ export function FeedWelcomeStory({
             data-welcome-step="routines"
             onClick={() => setStep("routines")}
             className={cn(
-              "min-h-7 cursor-pointer rounded-full px-3 text-[12px] font-semibold transition-colors",
+              "min-h-7 cursor-pointer rounded-full px-3 text-[12px] lg:text-sm font-semibold transition-colors",
               step === "routines"
                 ? "bg-foreground text-background"
                 : "text-muted-foreground hover:text-foreground",
@@ -464,7 +464,7 @@ export function FeedWelcomeStory({
             <PrivateCloudCharacter mood={hasSeed ? "happy" : "greeting"} size="md" />
             <div className="min-w-0 flex-1 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] lg:text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
                   <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
                   Private · Only you can unlock
                 </span>
@@ -475,7 +475,7 @@ export function FeedWelcomeStory({
                       setNameDraft(assistantName);
                       setEditingName(true);
                     }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/[0.08] bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground dark:border-white/[0.09] dark:bg-[#151820]"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/[0.08] bg-[#FAF9F6] px-2.5 py-0.5 text-[11px] lg:text-[13px] font-medium text-muted-foreground hover:text-foreground dark:border-white/[0.09] dark:bg-[#151820]"
                   >
                     <span>Named {assistantName}</span>
                     <PencilIcon aria-hidden className="size-2.5" />
@@ -491,12 +491,12 @@ export function FeedWelcomeStory({
                         if (e.key === "Escape") setEditingName(false);
                       }}
                       aria-label="Assistant name"
-                      className="h-6 w-28 rounded-full border border-indigo-500/50 bg-background px-2.5 text-[11px] font-medium focus:outline-none"
+                      className="h-6 w-28 rounded-full border border-indigo-500/50 bg-background px-2.5 text-[11px] lg:text-[13px] font-medium focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={commitName}
-                      className="cursor-pointer rounded-full bg-foreground px-2 py-0.5 text-[11px] font-semibold text-background"
+                      className="cursor-pointer rounded-full bg-foreground px-2 py-0.5 text-[11px] lg:text-[13px] font-semibold text-background"
                     >
                       Save
                     </button>
@@ -510,7 +510,7 @@ export function FeedWelcomeStory({
               >
                 Hi, I&rsquo;m {assistantName}. Let&rsquo;s give your vault something to work with.
               </h2>
-              <p className="text-[13px] leading-relaxed text-muted-foreground sm:text-sm">
+              <p className="text-[13px] leading-relaxed text-muted-foreground sm:text-sm lg:text-base">
                 {cardCount > 0
                   ? `You already have ${cardCount} ${cardCount === 1 ? "item" : "items"} in your Feed. Bring in a file, connect a tool, or jot down this week's focus so I can tailor your briefs.`
                   : "Your space starts empty and private. Bring one thing you care about — a file, an account you already use, or a quick note — and I'll build your first brief around it."}
@@ -522,14 +522,14 @@ export function FeedWelcomeStory({
             <button
               type="button"
               onClick={() => setPrivacyOpen((p) => !p)}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-300"
+              className="inline-flex cursor-pointer items-center gap-1.5 text-xs lg:text-sm font-medium text-indigo-700 hover:underline dark:text-indigo-300"
             >
               <ShieldCheckIcon aria-hidden className="size-3.5" />
               How your data stays private
               {privacyOpen ? <ChevronUpIcon aria-hidden className="size-3.5" /> : <ChevronDownIcon aria-hidden className="size-3.5" />}
             </button>
             {privacyOpen && (
-              <p className="mt-2 rounded-xl border border-black/[0.07] bg-[#FAF9F6] px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground dark:border-white/[0.08] dark:bg-[#151820]">
+              <p className="mt-2 rounded-xl border border-black/[0.07] bg-[#FAF9F6] px-3.5 py-2.5 text-xs lg:text-sm leading-relaxed text-muted-foreground dark:border-white/[0.08] dark:bg-[#151820]">
                 Notes, files, and recordings live inside your own encrypted database. {assistantName} runs on confidential compute without training public models, and connected AI apps can only read what you explicitly share.
               </p>
             )}
@@ -539,10 +539,10 @@ export function FeedWelcomeStory({
             {/* 1. Real File Drop / Pick */}
             <div>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-foreground">
+                <p className="text-xs lg:text-[15px] font-semibold text-foreground">
                   1. Bring in a file or note right now
                 </p>
-                <span className="text-[11px] text-muted-foreground">Instant first brief</span>
+                <span className="text-[11px] lg:text-[13px] text-muted-foreground">Instant first brief</span>
               </div>
 
               <input
@@ -560,16 +560,16 @@ export function FeedWelcomeStory({
               {attachedFile ? (
                 <div
                   data-welcome-attached-file=""
-                  className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-emerald-600/35 bg-emerald-500/[0.07] px-3.5 py-2.5 text-xs text-emerald-900 dark:text-emerald-200"
+                  className="mt-2 flex items-center justify-between gap-2 rounded-2xl border border-emerald-600/35 bg-emerald-500/[0.07] px-3.5 py-2.5 text-xs lg:text-sm text-emerald-900 dark:text-emerald-200"
                 >
                   <span className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
                     <FileTextIcon aria-hidden className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                     <span className="truncate">{attachedFile.name}</span>
-                    <span className="shrink-0 text-[11px] opacity-75">({attachedFile.sizeKb} KB)</span>
+                    <span className="shrink-0 text-[11px] lg:text-[13px] opacity-75">({attachedFile.sizeKb} KB)</span>
                     {attachedFile.persisted && (
                       <span
                         data-vault-saved-badge=""
-                        className="shrink-0 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-400/20 dark:text-emerald-200"
+                        className="shrink-0 rounded-full bg-emerald-600/15 px-2 py-0.5 text-[10px] lg:text-xs font-semibold text-emerald-800 dark:bg-emerald-400/20 dark:text-emerald-200"
                       >
                         Saved in TinyCloud
                         {attachedFile.extractionStatus === "extracted" ? " · Readable" : ""}
@@ -603,7 +603,7 @@ export function FeedWelcomeStory({
                     void handleFiles(e.dataTransfer?.files ?? null);
                   }}
                   className={cn(
-                    "mt-2 flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-dashed px-4 py-3 text-left text-xs transition-colors disabled:opacity-60",
+                    "mt-2 flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border border-dashed px-4 py-3 text-left text-xs lg:text-sm transition-colors disabled:opacity-60",
                     dragOver
                       ? "border-indigo-500 bg-indigo-500/[0.08]"
                       : "border-black/[0.14] bg-[#FAF9F6] hover:border-indigo-500/45 dark:border-white/[0.14] dark:bg-[#151820]",
@@ -618,13 +618,13 @@ export function FeedWelcomeStory({
                       <span className="text-muted-foreground">(.pdf, .xlsx, .docx, .md, .txt, .csv)</span>
                     </span>
                   </span>
-                  <span className="shrink-0 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] font-medium text-foreground dark:border-white/[0.1] dark:bg-[#111318]">
+                  <span className="shrink-0 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] lg:text-[13px] font-medium text-foreground dark:border-white/[0.1] dark:bg-[#111318]">
                     {uploadingFile ? "Uploading…" : "Choose file"}
                   </span>
                 </button>
               )}
               {uploadError && (
-                <p role="alert" className="mt-1.5 text-[11px] font-medium text-destructive">
+                <p role="alert" className="mt-1.5 text-[11px] lg:text-[13px] font-medium text-destructive">
                   {uploadError}
                 </p>
               )}
@@ -633,12 +633,12 @@ export function FeedWelcomeStory({
             {/* 2. Real Connected Sources */}
             <div>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-foreground">
+                <p className="text-xs lg:text-[15px] font-semibold text-foreground">
                   2. Sync a tool or capture a call
                 </p>
-                <span className="text-[11px] text-muted-foreground">Live vault connectors</span>
+                <span className="text-[11px] lg:text-[13px] text-muted-foreground">Live vault connectors</span>
               </div>
-              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {DEFAULT_CONNECTOR_ROWS.map((row) => {
                   const live = connectorSummaries?.find((c) => c.id === row.id);
                   return (
@@ -660,8 +660,8 @@ export function FeedWelcomeStory({
                           )}
                         />
                         <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-foreground">{row.name}</p>
-                          <p className="truncate text-[11px] text-muted-foreground">{row.detail}</p>
+                          <p className="truncate text-xs lg:text-sm font-semibold text-foreground">{row.name}</p>
+                          <p className="truncate text-[11px] lg:text-[13px] text-muted-foreground">{row.detail}</p>
                         </div>
                       </div>
                       {renderConnectorAction(row.id, row.name, live)}
@@ -673,15 +673,15 @@ export function FeedWelcomeStory({
                   <div className="flex min-w-0 items-center gap-2">
                     <MicIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-foreground">On-device calls</p>
-                      <p className="truncate text-[11px] text-muted-foreground">Record &amp; transcribe locally</p>
+                      <p className="truncate text-xs lg:text-sm font-semibold text-foreground">On-device calls</p>
+                      <p className="truncate text-[11px] lg:text-[13px] text-muted-foreground">Record &amp; transcribe locally</p>
                     </div>
                   </div>
                   {inRouter ? (
                     <Link
                       to={PATHS.capture}
                       onClick={() => onOpenRecording?.()}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] dark:bg-[#111318]"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] lg:text-[13px] font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] dark:bg-[#111318]"
                     >
                       Open
                       <ArrowRightIcon aria-hidden className="size-3" />
@@ -690,7 +690,7 @@ export function FeedWelcomeStory({
                     <a
                       href={PATHS.capture}
                       onClick={() => onOpenRecording?.()}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] dark:bg-[#111318]"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/[0.09] bg-white px-2.5 py-1 text-[11px] lg:text-[13px] font-medium text-foreground hover:bg-black/[0.03] dark:border-white/[0.1] dark:bg-[#111318]"
                     >
                       Open
                       <ArrowRightIcon aria-hidden className="size-3" />
@@ -703,10 +703,10 @@ export function FeedWelcomeStory({
             {/* 3. Quick 1-line note */}
             <div>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-foreground">
+                <p className="text-xs lg:text-[15px] font-semibold text-foreground">
                   3. Or write one sentence about this week
                 </p>
-                <span className="text-[11px] text-muted-foreground">Optional</span>
+                <span className="text-[11px] lg:text-[13px] text-muted-foreground">Optional</span>
               </div>
               <input
                 type="text"
@@ -715,7 +715,7 @@ export function FeedWelcomeStory({
                 placeholder="What are you deciding or juggling this week?"
                 aria-label={`Quick note for ${assistantName}`}
                 data-welcome-note-input=""
-                className="mt-2 h-10 w-full rounded-xl border border-black/[0.09] bg-[#FAF9F6] px-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-indigo-500 focus:outline-none dark:border-white/[0.09] dark:bg-[#151820]"
+                className="mt-2 h-10 w-full rounded-xl border border-black/[0.09] bg-[#FAF9F6] px-3 text-xs lg:text-base text-foreground placeholder:text-muted-foreground focus:border-indigo-500 focus:outline-none dark:border-white/[0.09] dark:bg-[#151820]"
               />
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {BRAIN_DUMP_IDEAS.map((idea) => (
@@ -723,7 +723,7 @@ export function FeedWelcomeStory({
                     key={idea}
                     type="button"
                     onClick={() => setBrainDump(idea)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/[0.07] bg-background px-2.5 py-1 text-[11px] text-muted-foreground hover:text-foreground dark:border-white/[0.08]"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/[0.07] bg-background px-2.5 py-1 text-[11px] lg:text-[13px] text-muted-foreground hover:text-foreground dark:border-white/[0.08]"
                   >
                     <SparklesIcon aria-hidden className="size-2.5 text-indigo-500" />
                     {idea}
@@ -738,7 +738,7 @@ export function FeedWelcomeStory({
               type="button"
               data-welcome-next=""
               onClick={() => setStep("routines")}
-              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-4 text-xs lg:text-sm font-semibold text-background transition-opacity hover:opacity-90"
             >
               <span>
                 {seedCount > 0
@@ -752,7 +752,7 @@ export function FeedWelcomeStory({
               type="button"
               data-welcome-skip=""
               onClick={onDismiss}
-              className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground"
+              className="cursor-pointer text-xs lg:text-sm font-medium text-muted-foreground hover:text-foreground"
             >
               Skip to Feed
             </button>
@@ -763,7 +763,7 @@ export function FeedWelcomeStory({
           <div className="flex items-start gap-3.5">
             <PrivateCloudCharacter mood={savingRoutines ? "working" : "thinking"} size="sm" />
             <div className="min-w-0 flex-1 space-y-1">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] lg:text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
                 <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
                 {hasSeed ? "Personalized from your vault" : "Ready whenever you add a source"}
               </span>
@@ -773,7 +773,7 @@ export function FeedWelcomeStory({
               >
                 How should {assistantName} organize your Feed?
               </h2>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs lg:text-sm text-muted-foreground">
                 {attachedFile || brainDump.trim()
                   ? `Ready to analyze ${attachedFile ? attachedFile.name : "your note"} right after saving.`
                   : connectedList.length > 0
@@ -793,7 +793,7 @@ export function FeedWelcomeStory({
             </div>
           ) : (
             <>
-              <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {STARTER_ROUTINES.map((item) => {
                   const checked = selectedRoutines.includes(item.id);
                   return (
@@ -822,8 +822,8 @@ export function FeedWelcomeStory({
                         {checked && <CheckIcon className="size-3" />}
                       </span>
                       <span className="min-w-0">
-                        <span className="block text-xs font-semibold text-foreground">{item.title}</span>
-                        <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">{item.desc}</span>
+                        <span className="block text-xs lg:text-sm font-semibold text-foreground">{item.title}</span>
+                        <span className="mt-0.5 block text-[11px] lg:text-[13px] leading-snug text-muted-foreground">{item.desc}</span>
                       </span>
                     </button>
                   );
@@ -835,7 +835,7 @@ export function FeedWelcomeStory({
                   type="button"
                   data-welcome-done=""
                   onClick={() => void handleFinish()}
-                  className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90"
+                  className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-4 text-xs lg:text-sm font-semibold text-background transition-opacity hover:opacity-90"
                 >
                   <CheckIcon aria-hidden className="size-3.5" />
                   <span>
@@ -850,7 +850,7 @@ export function FeedWelcomeStory({
                 <button
                   type="button"
                   onClick={() => setStep("seed")}
-                  className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground"
+                  className="cursor-pointer text-xs lg:text-sm font-medium text-muted-foreground hover:text-foreground"
                 >
                   Back to sources
                 </button>
