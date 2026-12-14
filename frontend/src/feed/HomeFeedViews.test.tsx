@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
-import { HomeFeedEntries } from "./HomeFeedEntries";
+import { createDefaultFeedPolicy } from "./adaptive";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
 
 // The feed's three views (Compact, Expanded, Cards), chosen in the Filter panel and kept on the device.
@@ -87,7 +88,7 @@ function source(entries: HomeFeedEntry[]): HomeFeedSource {
   };
 }
 
-async function mount(feed: HomeFeedSource) {
+async function mount(feed: HomeFeedSource, adaptive?: AdaptiveFeedConfig) {
   restore ??= installDom();
   clock ??= installFakeClock();
   globalThis.fetch = (async () => new Response(null, { status: 404 })) as typeof fetch;
@@ -99,7 +100,7 @@ async function mount(feed: HomeFeedSource) {
   document.body.append(host);
   const root = createRoot(host);
   roots.add(root);
-  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={feed} /></MemoryRouter>));
+  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={feed} adaptive={adaptive} /></MemoryRouter>));
   await act(async () => {});
   await act(async () => {});
   return { host, async unmount() { await act(async () => root.unmount()); roots.delete(root); host.remove(); } };
@@ -177,6 +178,24 @@ test("in Expanded a card counts as seen when it scrolls into view, not when the 
   expect(seen).toEqual(["two"]);
   await scrollIntoView(item(view.host, "Third question"));
   expect(seen).toEqual(["two", "three"]);
+});
+
+test("For you keeps decisions in reading order when Expanded marks them seen", async () => {
+  const { host } = await mount(source([entry("one", "First question"), entry("two", "Second question")]), {
+    enabled: true, policy: createDefaultFeedPolicy(), defaultSort: "adaptive",
+  });
+  const first = item(host, "First question");
+  const second = item(host, "Second question");
+  const order = () => [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].map((row) => row.dataset.cardKey);
+  const initial = [first.dataset.cardKey, second.dataset.cardKey];
+  expect(order()).toEqual(initial);
+  await scrollIntoView(first);
+  expect(seen).toEqual(["one"]);
+  expect(first.querySelector("[data-seen-indicator]")?.getAttribute("aria-pressed")).toBe("true");
+  expect(order()).toEqual(initial);
+  await scrollIntoView(second);
+  expect(seen).toEqual(["one", "two"]);
+  expect(order()).toEqual(initial);
 });
 
 test("in Compact and Cards scrolling past a closed card does not mark it seen", async () => {
