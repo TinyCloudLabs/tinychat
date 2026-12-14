@@ -13,8 +13,7 @@ afterAll(() => {
   mock.module("./inAppLink", () => actualInAppLink);
 });
 
-// The shipped flag is false (desktop links open in the system browser). The close-not-hide lifecycle below is what the
-// sheet does once the flag is on, so it is exercised with the flag on.
+// The shipped flag is on; the mock pins it so this lifecycle stays covered if the flag is turned off.
 mock.module("./inAppLink", () => ({ ...actualInAppLink, DESKTOP_CHILD_WEBVIEW_ENABLED: true }));
 
 mock.module("../components/ui/bottom-sheet", () => ({

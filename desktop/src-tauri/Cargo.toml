@@ -162,6 +162,15 @@ block2 = "0.6"
 # anarlog's tauri-plugin-windows: same source and branch, so the lock keeps one copy.
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
 
+# The in-app child WebView's permission handler and settings (src/in_app_media_guard.rs). Same versions wry
+# already uses, so the lock keeps one copy of each.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.38"
+windows-core = "0.61"
+
 # anarlog's `storage` crate hardcodes `~/Library/Application Support/anarlog`
 # for release builds, which would share (or be redirected by) a real anarlog
 # install's vault and models. The vendored copy keeps every build under the
