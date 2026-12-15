@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.0-beta.4
+
+### Patch Changes
+
+- fc59252: Use Classic White for new TrustBots and as the starting color when creating an agent. Existing agents keep their saved colors.
+
 ## 0.18.0-beta.3
 
 ### Minor Changes
