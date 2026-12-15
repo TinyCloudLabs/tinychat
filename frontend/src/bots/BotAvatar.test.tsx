@@ -27,13 +27,21 @@ async function render(node: React.ReactNode) {
   return host;
 }
 
-test("MAIN_BOT renders volumetric Cloud Companion in cobalt with primary badge", async () => {
+test("MAIN_BOT defaults to Classic White with the primary badge", async () => {
   const host = await render(<BotAvatar bot={MAIN_BOT} size={48} primary />);
   const cloud = host.querySelector<HTMLElement>("[data-private-cloud-character]")!;
   expect(cloud).not.toBeNull();
-  expect(cloud.getAttribute("data-cloud-tint")).toBe("cobalt");
+  expect(cloud.getAttribute("data-cloud-tint")).toBe("white");
   expect(cloud.getAttribute("data-cloud-accessory")).toBe("none");
   expect(host.querySelector("[data-bot-primary-badge]")).not.toBeNull();
+});
+
+test("a missing color uses Classic White and an existing blue TrustBot stays cobalt", async () => {
+  const host = await render(<>
+    <BotAvatar bot={{ name: MAIN_BOT.name, icon: MAIN_BOT.icon, hue: MAIN_BOT.hue }} />
+    <BotAvatar bot={{ key: "main", name: MAIN_BOT.name, shape: "pebble", colour: "blue" }} />
+  </>);
+  expect([...host.querySelectorAll("[data-cloud-tint]")].map(node => node.getAttribute("data-cloud-tint"))).toEqual(["white", "cobalt"]);
 });
 
 test("all 13 BOT_SHAPES and 11 BOT_COLOUR_IDS render Cloud Companions cleanly", async () => {

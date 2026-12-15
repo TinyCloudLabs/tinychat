@@ -34,6 +34,7 @@ mock.module("../components/ui/alert-dialog", () => ({
   AlertDialogFooter: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
 const { BotsChat } = await import("./BotsChat");
+const { CreateBotDialog } = await import("./CreateBotDialog");
 
 let restore: (() => void) | undefined;
 let stopSize: (() => void) | undefined;
@@ -130,6 +131,30 @@ test("Edit sends only what changed, and a name another bot has is refused before
   await flush();
   expect(calls).toEqual([`update ${RESEARCH} {"name":"Notes"}`]);
   expect(document.body.querySelector("[data-edit-bot-dialog]")).toBeNull();
+});
+
+test("New bot starts with Classic White and lets the owner pick Cobalt", async () => {
+  restore = installDom();
+  stopSize = initSizeClass(window);
+  const host = document.createElement("div");
+  document.body.append(host);
+  mounted = createRoot(host);
+  await act(async () => mounted!.render(
+    <CreateBotDialog
+      open
+      onOpenChange={() => {}}
+      roster={{ bots: [], deleted: [], limits: null, capMode: "flat3", canCreate: { private: true, regular: false } }}
+      onCreate={async () => { throw new Error("unexpected create"); }}
+    />,
+  ));
+  const white = host.querySelector<HTMLInputElement>('input[aria-label="Classic White"]')!;
+  const cobalt = host.querySelector<HTMLInputElement>('input[aria-label="Cobalt"]')!;
+  expect(white.checked).toBe(true);
+  expect(host.querySelector("[data-cloud-tint]")?.getAttribute("data-cloud-tint")).toBe("white");
+  await act(async () => cobalt.click());
+  expect(cobalt.checked).toBe(true);
+  expect(white.checked).toBe(false);
+  expect(host.querySelector("[data-cloud-tint]")?.getAttribute("data-cloud-tint")).toBe("cobalt");
 });
 
 test("Classic White previews on the current bot and saves only its neutral roster color", async () => {

@@ -101,7 +101,7 @@ export function PrivateCloudCharacter({
   mood = "greeting",
   size = "md",
   pixelSize,
-  tint = "cobalt",
+  tint = "white",
   accessory = "none",
   interactive = true,
   staticMotion = false,

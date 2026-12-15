@@ -11,7 +11,7 @@ import {
   colourToCloudTint,
   shapeToCloudAccessory,
 } from "./botCloudAppearance";
-import { type ColourId, type ShapeId } from "./botShapes";
+import { DEFAULT_BOT_COLOUR, type ColourId, type ShapeId } from "./botShapes";
 import { BotRosterError, isBotName, type BotRoster, type CreateBotInput, type RosterBot } from "./botRosterApi";
 import { CREATE_BOT_STRINGS as copy, MAIN_BOT_NAME, MAIN_BOT_OLD_NAME } from "./botsStrings";
 import { BotHistoryApprovalNeeded } from "./historyGrant";
@@ -33,7 +33,7 @@ function CreateBotForm({ onOpenChange, roster, onCreate, onCreated }: Omit<Creat
   const { size } = useSizeClass();
   const [name, setName] = useState("");
   const [shape, setShape] = useState<ShapeId>("pebble");
-  const [colour, setColour] = useState<ColourId>("blue");
+  const [colour, setColour] = useState<ColourId>(DEFAULT_BOT_COLOUR);
   const [creating, setCreating] = useState(false);
   const [serverError, setServerError] = useState("");
   const submitting = useRef(false);
