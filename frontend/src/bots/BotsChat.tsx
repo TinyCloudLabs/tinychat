@@ -17,6 +17,7 @@ import type { BotManagement } from "./BotManage";
 import { runtimeFromConfig } from "./botRuntime";
 import { BOT_VIEW_STRINGS, MAIN_BOT_OLD_NAME, type BotRuntime } from "./botsStrings";
 import { takeSignedOutTrustBotDraft } from "./signedOutDraft";
+import { reconnectChat, restoreChatDrafts, type ChatReconnect } from "./chatReconnect";
 import type { ModelRuntimeApi } from "./ModelRuntimeSettings";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import type { HistoryNotice } from "./historyNotice";
@@ -87,7 +88,7 @@ export interface BotsChatProps<Bot extends ControllerBot> {
   history: BotHistoryAccess | null;
   /** The Chat slot is on screen. */
   active: boolean;
-  onReconnect?: () => void;
+  onReconnect?: ChatReconnect;
   chatApi?: BotChatApi;
   /** Receives the conversations, for the navigation's rings and dots. */
   onChats?: (chats: BotChats | null) => void;
@@ -167,6 +168,9 @@ export function BotsChat<Bot extends ControllerBot>({
   const refreshRequests = useRef<() => void>(() => {});
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const sourceFor = useCallback((key: string): BotChatSource => {
+    // A source is created for one send or one history load. When a send starts
+    // its own load the exact same source has just completed the grant checks.
+    let prepared: boolean | undefined;
     const authorize = async () => {
       if (!history || history.saves?.(key) === false || !(await history.enabled())) return false;
       await history.authorize((waiting) => setUnlocking(waiting ? key : null));
@@ -175,7 +179,7 @@ export function BotsChat<Bot extends ControllerBot>({
     };
     const listConversation: NonNullable<BotChatSource["listConversation"]> = async (signal, onSnapshot) => {
       // The service can read its journal without waking the sandbox once the history grant arrives.
-      const canReadArchive = await authorize();
+      const canReadArchive = prepared ?? await authorize();
       signal?.throwIfAborted();
       const local = chatApi.listConversation
         ? await chatApi.listConversation(key, signal)
@@ -188,7 +192,7 @@ export function BotsChat<Bot extends ControllerBot>({
       list: async (signal) => (await listConversation(signal)).messages,
       listConversation,
       send: (text, onEvent, signal, options) => chatApi.send(key, text, onEvent, signal, options),
-      prepare: async () => { await authorize(); },
+      prepare: async () => { prepared = await authorize(); },
       onNoReply: key === "main" ? () => refreshRequests.current() : undefined,
     };
   }, [chatApi, history]);
@@ -199,6 +203,7 @@ export function BotsChat<Bot extends ControllerBot>({
   // Flush any draft from the signed-out TrustBot hero or message/draft from Feed's AskBox while BotsSurface loaded.
   useEffect(() => {
     if (!chats) return;
+    if (tcw) restoreChatDrafts(tcw, chats);
     const signedOutDraft = takeSignedOutTrustBotDraft();
     if (signedOutDraft !== null && !chats.draft("main")) chats.setDraft("main", signedOutDraft);
     if (!account) return;
@@ -209,7 +214,7 @@ export function BotsChat<Bot extends ControllerBot>({
       chats.setDraft("main", "");
       void chats.send("main", queued);
     }
-  }, [chats, account]);
+  }, [chats, account, tcw]);
 
   const bots = viewableBots(controller);
   const listed = bots.find((bot) => bot.key === selected);
@@ -395,7 +400,7 @@ export function BotsChat<Bot extends ControllerBot>({
         active={active}
         notice={notice?.key === shown.key ? notice.notice : null}
         acknowledgeNotice={acknowledgeNotice}
-        onReconnect={onReconnect}
+        onReconnect={onReconnect && (() => reconnectChat(onReconnect, tcw, chats, shown.key))}
         strip={strip}
         onOpenHub={onOpenHub}
         openPanelSignal={openPanelSignal}

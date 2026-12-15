@@ -10,6 +10,7 @@ import type { BotChatApi } from "./botChatApi";
 import type { BotRosterApi } from "./botRosterApi";
 import { botsApi as defaultBotsApi, type BotsApi } from "./botsApi";
 import type { BotHistoryAccess } from "./BotsChat";
+import type { ChatReconnect } from "./chatReconnect";
 import { useSavedChatView } from "./chatViewSetting";
 import { useBotsAdmitted } from "./useBotsAdmitted";
 import { preloadBotNav } from "./lazyBotNav";
@@ -23,7 +24,7 @@ export interface ChatSlotProps {
   tcw: TinyCloudWeb;
   /** The Chat slot is on screen. */
   active: boolean;
-  onReconnect?: () => void;
+  onReconnect?: ChatReconnect;
   api?: BotsApi;
   chatApi?: BotChatApi;
   rosterApi?: BotRosterApi;

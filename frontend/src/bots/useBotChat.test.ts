@@ -20,6 +20,44 @@ function fakeBot(earlier: BotMessage[] = []) {
   return { source, turns, lists: () => lists };
 }
 
+test("user timing splits the wait once, at the first nonblank text, with no names or content", async () => {
+  const bot = fakeBot();
+  const chats = createBotChats(() => bot.source);
+  const phases = ["access", "history", "response", "first-text"].map(part => "tinycloud.chat." + part);
+  const measures = () => phases.flatMap(name => performance.getEntriesByName(name));
+  phases.forEach(name => performance.clearMeasures(name));
+  try {
+    const request = chats.send("private-bot", "private question");
+    await flush();
+    const turn = bot.turns[0]!;
+    turn.emit({ type: "status", state: "working" });
+    turn.emit({ type: "delta", text: " " });
+    expect(measures()).toHaveLength(0);
+    turn.emit({ type: "delta", text: "private answer" });
+    const timing = measures();
+    expect(timing.map(m => m.name)).toEqual(phases);
+    expect(timing[3]!.duration).toBeCloseTo(timing.slice(0, 3).reduce((sum, m) => sum + m.duration, 0), 2);
+    expect(JSON.stringify(timing)).not.toContain("private");
+    turn.emit({ type: "delta", text: "more" });
+    expect(measures()).toEqual(timing);
+    turn.emit({ type: "done", messageId: "done" });
+    turn.finish();
+    await request;
+  } finally {
+    phases.forEach(name => performance.clearMeasures(name));
+    chats.dispose();
+  }
+});
+
+test("history ending during the first send pauses the turn before transport", async () => {
+  const bot = fakeBot();
+  const chats = createBotChats(() => ({ ...bot.source, list: async () => { throw new Error("history_signed_out"); } }));
+  await chats.send("main", "Do not send");
+  expect(chats.get("main").turn?.error).toBe("signed_out");
+  expect(bot.turns).toHaveLength(0);
+  chats.dispose();
+});
+
 test("a turn survives switching to another bot, and its reply is marked unseen until its bot is shown again", async () => {
   const research = fakeBot();
   const main = fakeBot([{ id: "m1", role: "bot", text: "Earlier", at: "" }]);

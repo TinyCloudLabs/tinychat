@@ -4,10 +4,11 @@
 // not the view's; without one it is the view's own and stops when the view goes.
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { BotsError, BotsNoReply, type AccessOffer, type AppDecision, type BotMessage, type BotStep, type BotsApi, type SecretLine } from "./botsApi";
+import { BotsNoReply, type AccessOffer, type AppDecision, type BotMessage, type BotStep, type BotsApi, type SecretLine } from "./botsApi";
 import type { BotsErrorCode } from "./botsStrings";
 import { isDeclinedReply } from "./askText";
-import { clearHistoryDecline, isHistoryDeclined } from "./historyAuthorization";
+import { clearHistoryDecline } from "./historyAuthorization";
+import { chatFailure, historyFailure } from "./chatFailure";
 import { createMainChatStore, endVisitIfLeft, mainChatFor, mountedView, setMainChat, setMainChatDraft, stopMainChat, type MainChatCallbacks } from "./mainChatStore";
 import type { ReadArea } from "./trustbotReadAreas";
 import { accessOfferKey } from "./webHost";
@@ -79,18 +80,11 @@ export interface MainTurn {
 
 export interface MainChatState {
   lines: ChatLine[];
-  history: "idle" | "loading" | "loaded" | "failed" | "declined";
+  history: "idle" | "loading" | "loaded" | "failed" | "declined" | "signed_out";
   turn: MainTurn | null;
 }
 
 export const isWorking = (turn: MainTurn | null): boolean => !!turn && turn.state !== "error";
-
-/** What the console keeps of a failure: never the object itself, which may carry a session or delegation. */
-function errorFields(value: unknown): Record<string, unknown> {
-  if (!(value instanceof Error)) return { type: typeof value };
-  const code = "code" in value && (typeof value.code === "string" || typeof value.code === "number") ? value.code : undefined;
-  return { name: value.name, message: value.message, code, stack: value.stack };
-}
 
 /** Which kept chat a view joins: the bots client it talks through, and the signed-in account and space. */
 export interface MainChatScope {
@@ -163,14 +157,10 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
         });
       } catch (cause) {
         if (signal.aborted) return;
-        // The failure view says only that it failed; the console keeps why, for support. Details: TC-3019
-        console.warn("[bots] Main's earlier messages did not load", {
-          ...errorFields(cause),
-          cause: cause instanceof Error && cause.cause !== undefined ? errorFields(cause.cause) : undefined,
-        });
+        const history = historyFailure(cause);
         setState((current) => (generation !== store.cleared ? current : {
           ...current,
-          history: isHistoryDeclined(cause) ? "declined" : "failed",
+          history,
         }));
       } finally {
         store.historyPending = false;
@@ -250,7 +240,7 @@ export function useMainChat(api: BotsApi, prepare?: () => Promise<void>, onNoRep
         // Nothing was left to send for that request (another tab sent it): no error to show, only a fresh read of the requests.
         setState((current) => ({ ...current, turn: null }));
         mountedView(store)?.onNoReply?.();
-      } else setTurn((turn) => ({ ...turn, state: "error", error: cause instanceof BotsError ? cause.code : isHistoryDeclined(cause) ? "history_declined" : "failed" }));
+      } else setTurn((turn) => ({ ...turn, state: "error", error: chatFailure(cause) }));
     } finally {
       if (store.turnController === controller) store.turnController = null;
       // A decision the owner made while a turn was running goes out as soon as that turn ends.

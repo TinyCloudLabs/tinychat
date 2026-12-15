@@ -18,6 +18,8 @@ export const BOTS_STRINGS = {
   mainSettings: `${MAIN_BOT_NAME} settings`,
   backToChat: "Back to chat",
   tryAgain: "Try again",
+  signIn: "Sign in",
+  historySignedOut: "Your session expired. Sign in again to see earlier messages.",
   historyLoading: "Loading older messages…",
   historyFailed: `Couldn't load your older messages with ${MAIN_BOT_NAME}.`,
   // Monica, TC-3823, 2026-11-23.

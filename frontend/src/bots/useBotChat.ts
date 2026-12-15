@@ -5,8 +5,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isDeclinedReply } from "./askText";
 import type { BotConversation } from "./botChatApi";
-import { BotsError, BotsNoReply, type AccessOffer, type BotActivity, type BotMessage, type BotStep, type MainEvent, type SendOptions } from "./botsApi";
-import { isHistoryDeclined } from "./historyAuthorization";
+import { BotsNoReply, type AccessOffer, type BotActivity, type BotMessage, type BotStep, type MainEvent, type SendOptions } from "./botsApi";
+import { chatFailure, historyFailure } from "./chatFailure";
+import { measureReply } from "./replyTiming";
 import type { ReadArea } from "./trustbotReadAreas";
 import type { AppReply, ChatLine, MainChatState, MainTurn } from "./useMainChat";
 import { accessOfferKey } from "./webHost";
@@ -72,6 +73,8 @@ export interface BotChats {
   /** Loads the earlier messages again, unless a turn is in flight (its reply is not in them yet). */
   loadHistory(key: string): Promise<void>;
   send(key: string, text: string): Promise<void>;
+  /** Sign-in can restore text but never authorizes sending it. */
+  restoreUnsent(key: string, draft: string, paused: string[]): void;
   cancelFollowUp(key: string, id: number): void;
   sendNext(key: string): void;
   /** Tells a bot what the owner decided on a request/proposal card; queued behind an in-flight turn. */
@@ -97,6 +100,7 @@ export interface BotChats {
 }
 
 interface Entry {
+  awaitingResume?: boolean;
   state: BotChatState;
   history: Promise<void> | null;
   /** Resolves when this history read cannot include the next user message. */
@@ -122,13 +126,6 @@ const BUSY_DELAYS_MS = [150, 450, 900];
 
 const EMPTY: BotChatState = { lines: [], history: "idle", turn: null, unseen: false, followUps: [] };
 const NO_ACTIVITY: ActivityItem[] = [];
-
-/** What the console keeps of a failure: never the object itself, which may carry a session or delegation. */
-function errorFields(value: unknown): Record<string, unknown> {
-  if (!(value instanceof Error)) return { type: typeof value };
-  const code = "code" in value && (typeof value.code === "string" || typeof value.code === "number") ? value.code : undefined;
-  return { name: value.name, message: value.message, code, stack: value.stack };
-}
 
 /**
  * The activity lines of a loaded conversation, each placed after the last message sent at or before it. A message with
@@ -191,7 +188,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     if (known.some((item) => item.inTurn)) setActivity(key, known.map((item) => (item.inTurn ? { ...item, after: userId, inTurn: false } : item)));
   };
 
-  const loadHistory = (key: string): Promise<void> => {
+  const loadHistory = (key: string, prepared?: BotChatSource): Promise<void> => {
     const target = entry(key);
     if (target.history && target.state.history === "loading") return target.history;
     const signal = lifetime.signal;
@@ -201,7 +198,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     const run = (async () => {
       update(key, (state) => ({ ...state, history: "loading" }));
       try {
-        const source = sourceFor(key);
+        const source = prepared ?? sourceFor(key);
         const install = ({ messages, activity }: BotConversation, history: "loading" | "loaded") => {
           if (signal.aborted || generation !== target.cleared) return;
           const listed = messages.map(({ id, role, text, origin, decision, secret, unreadableHistory }): ChatLine => ({
@@ -238,12 +235,8 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
         install(result, "loaded");
       } catch (cause) {
         if (signal.aborted) return;
-        // The failure row says only that it failed; the console keeps why, for support.
-        console.warn("[bots] a bot's earlier messages did not load", {
-          ...errorFields(cause),
-          cause: cause instanceof Error && cause.cause !== undefined ? errorFields(cause.cause) : undefined,
-        });
-        update(key, (state) => (generation !== target.cleared ? state : { ...state, history: isHistoryDeclined(cause) ? "declined" : "failed" }));
+        const history = historyFailure(cause);
+        update(key, (state) => (generation !== target.cleared ? state : { ...state, history }));
       } finally {
         release();
       }
@@ -256,12 +249,16 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
   const sendNext = (key: string) => {
     const target = entry(key);
     const next = target.state.followUps[0];
-    if (next && !target.turn) void run(key, next.text, { followUp: true });
+    if (next && !target.turn) {
+      target.awaitingResume = false;
+      void run(key, next.text, { followUp: true });
+    }
   };
 
   const run = async (key: string, text: string, { retry, appReply, continuation, followUp }: TurnOptions = {}) => {
     const target = entry(key);
     if (target.turn || lifetime.signal.aborted) return;
+    let started = appReply || continuation ? undefined : performance.now();
     const controller = new AbortController();
     target.turn = controller;
     const stop = () => controller.abort();
@@ -280,14 +277,21 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     try {
       await source.prepare?.();
       if (controller.signal.aborted) return;
+      const ready = performance.now();
       // Wait for the snapshot, not decryption of every archived record. Sources
       // that cannot signal an earlier snapshot release only when the list settles.
-      if (target.state.history === "declined") void loadHistory(key);
-      else void ensureHistory(key);
+      if (!target.history || target.state.history === "declined" || target.state.history === "signed_out") {
+        void loadHistory(key, source);
+      }
       if (target.state.history === "loading") setTurn(key, (turn) => ({ ...turn, phase: "history" }));
       await target.snapshot;
       if (controller.signal.aborted) return;
+      if (target.state.history === "signed_out") {
+        setTurn(key, (turn) => ({ ...turn, state: "error", error: "signed_out" }));
+        return;
+      }
       setTurn(key, (turn) => ({ ...turn, phase: "sending" }));
+      const sent = performance.now();
       let reply = "";
       const areas: ReadArea[] = [];
       const sendOptions = appReply ? { appReply: { requestId: appReply.requestId } } : continuation ? { continuation: true as const } : undefined;
@@ -295,6 +299,10 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
         if (controller.signal.aborted || target.turn !== controller) return;
         if (event.type === "status") setTurn(key, (turn) => ({ ...turn, state: event.state, phase: event.state }));
         else if (event.type === "delta") {
+          if (started !== undefined && /\S/.test(event.text)) {
+            measureReply(started, ready, sent);
+            started = undefined;
+          }
           reply += event.text;
           setTurn(key, (turn) => ({ ...turn, state: "working", phase: "working", reply, step: { step: "writing" } }));
         } else if (event.type === "step") {
@@ -341,7 +349,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
         update(key, (state) => ({ ...state, turn: null }));
         source.onNoReply?.();
       } else {
-        setTurn(key, (turn) => ({ ...turn, state: "error", error: cause instanceof BotsError ? cause.code : isHistoryDeclined(cause) ? "history_declined" : "failed" }));
+        setTurn(key, (turn) => ({ ...turn, state: "error", error: chatFailure(cause) }));
       }
     } finally {
       lifetime.signal.removeEventListener("abort", stop);
@@ -350,7 +358,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
         // A decision may unblock the bot. Keep its existing priority and request ID.
         const decision = target.appReplies.shift();
         if (decision) void run(key, "", { appReply: decision });
-        else if (!target.state.turn) sendNext(key);
+        else if (!target.state.turn && !target.awaitingResume) sendNext(key);
       }
     }
   };
@@ -365,11 +373,19 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     loadHistory: (key) => (entry(key).turn ? ensureHistory(key) : loadHistory(key)),
     async send(key, text) {
       const target = entry(key);
-      if (!target.turn && !target.state.followUps.length) return run(key, text);
+      if (!target.turn && !target.state.followUps.length && target.state.turn?.error !== "signed_out") return run(key, text);
       update(key, (state) => ({ ...state, followUps: [...state.followUps, { id: ++localId, text }] }));
+    },
+    restoreUnsent(key, draft, paused) {
+      const target = entry(key);
+      if (target.turn || target.draft || target.state.followUps.length) return;
+      target.draft = draft;
+      target.awaitingResume = paused.length > 0;
+      update(key, state => ({ ...state, followUps: paused.map(text => ({ id: ++localId, text })) }));
     },
     cancelFollowUp(key, id) {
       update(key, (state) => ({ ...state, followUps: state.followUps.filter((item) => item.id !== id) }));
+      if (!entry(key).state.followUps.length) entry(key).awaitingResume = false;
     },
     sendNext,
     sendAppReply(key, reply) {
@@ -383,6 +399,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
       target.turn?.abort();
       target.turn = null;
       target.appReplies = [];
+      target.awaitingResume = false;
       target.history = Promise.resolve();
       target.snapshot = undefined;
       update(key, (state) => ({ ...state, lines: [], turn: null, history: "loaded", followUps: [] }));
@@ -417,7 +434,9 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     },
     draft: (key) => entries.get(key)?.draft ?? "",
     setDraft(key, text) {
+      if (entry(key).draft === text) return;
       entry(key).draft = text;
+      for (const listener of listeners) listener();
     },
     dispose() {
       lifetime.abort();

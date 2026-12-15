@@ -2,7 +2,7 @@
 // top, the messages (yours on the right, the bot's on the left, as Markdown that never becomes HTML), and Main's
 // composer at the foot (8,000 characters, Enter sends, the draft kept per bot). Kept from Main's chat: the line for
 // private bots, the history expiry notice with Reconnect, and the retry rows.
-import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { ChevronLeftIcon, ListEndIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,7 @@ import { BotAvatar } from "./BotAvatar";
 import { BotWorkingStatus } from "./BotWorking";
 import { BOT_VIEW_STRINGS, BOTS_STRINGS, HISTORY_RECONNECT_LABEL, HOSTED_RUNTIME, RUNTIME_STRINGS, type BotRuntime } from "./botsStrings";
 import { CourierSetup } from "./courier/CourierSetup";
-import { clearHistoryDecline } from "./historyAuthorization";
+import { ChatFailureRow as Failure } from "./ChatFailureRow";
 import { LazyEarlierHistoryAction } from "./LazyEarlierHistoryAction";
 import type { EarlierHistoryMove } from "./earlierHistory";
 import { historyNoticeDeadline, type HistoryNotice } from "./historyNotice";
@@ -173,17 +173,6 @@ function TurnProgress({ bot, turn, awaitingOwner }: { bot: ViewBot; turn: BotTur
   );
 }
 
-function Failure({ text, onRetry, declined = false }: { text: string; onRetry: () => void; declined?: boolean }) {
-  return (
-    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-callout text-muted-foreground">
-      <p>{text}</p>
-      <Button type="button" variant="outline" size="sm" onClick={declined ? () => { clearHistoryDecline(); onRetry(); } : onRetry}>
-        {declined ? BOTS_STRINGS.reviewRequest : BOTS_STRINGS.tryAgain}
-      </Button>
-    </div>
-  );
-}
-
 function ExpiryNotice({ bot, notice, acknowledge, onReconnect }: {
   bot: ViewBot;
   notice: HistoryNotice;
@@ -211,7 +200,6 @@ function ExpiryNotice({ bot, notice, acknowledge, onReconnect }: {
 function Composer({
   bot,
   chats,
-  active,
   queueing,
   onSend,
   onOpenApps,
@@ -220,19 +208,14 @@ function Composer({
 }: {
   bot: ViewBot;
   chats: BotChats;
-  active: boolean;
   queueing: boolean;
   onSend: (text: string) => void;
   onOpenApps?: () => void;
   prefill?: { text: string; seq: number } | null;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
-  const [draft, setDraftState] = useState(() => chats.draft(bot.key));
-  useEffect(() => {
-    if (active) setDraftState(chats.draft(bot.key));
-  }, [active, chats, bot.key]);
+  const draft = useSyncExternalStore(chats.subscribe, () => chats.draft(bot.key));
   const setDraft = useCallback((text: string) => {
-    setDraftState(text);
     chats.setDraft(bot.key, text);
   }, [chats, bot.key]);
   useEffect(() => {
@@ -417,7 +400,7 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
       mainSettings={mainSettings}
     />
   ) : null;
-  const emptyThread = lines.length === 0 && !turn && history !== "failed" && history !== "declined" && !notice;
+  const emptyThread = lines.length === 0 && !turn && history !== "failed" && history !== "signed_out" && history !== "declined" && !notice;
   const waking = emptyThread && history === "loading";
   const heroEmpty = emptyThread && !waking;
 
@@ -532,7 +515,8 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
                   onReconnect={onReconnect}
                 />
               ) : null}
-              {history === "failed" && !working ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
+              {history === "signed_out" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historySignedOut} signedOut onReconnect={onReconnect} /> : null}
+              {history === "failed" && !working && turn?.error !== "signed_out" ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
               {history === "declined" && !turn && !unlocking ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
               {earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
               <CompletedMessages lines={lines} activity={activity} name={bot.name} face={bot.face} />
@@ -579,7 +563,7 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
                   {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
                   {turn.reply ? <Line role="bot" text={turn.reply} face={bot.face} /> : null}
                   {working && !unlocking ? <TurnProgress key={turn.startedAt} bot={bot} turn={turn} awaitingOwner={awaitingOwner} /> : null}
-                  {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} /> : null}
+                  {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} signedOut={turn.error === "signed_out"} onReconnect={onReconnect} /> : null}
                 </>
               ) : null}
               {main?.active && main.asks ? <AskCards asks={main.asks} outcomes /> : null}
@@ -606,8 +590,8 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
               <section aria-label="Queued follow-ups" className="mx-auto mb-2 w-full max-w-2xl rounded-2xl border border-border bg-card px-3 py-1.5">
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <ListEndIcon aria-hidden className="size-4 shrink-0" />
-                  <span role="status">{turn?.state === "error" ? "Queue paused" : "Queued"} · {followUps.length}</span>
-                  {turn?.state === "error" && (
+                  <span role="status">{working ? "Queued" : "Queue paused"} · {followUps.length}</span>
+                  {!working && turn?.error !== "signed_out" && history !== "signed_out" && (
                     <Button type="button" className="ml-auto" size="sm" variant="outline" onClick={() => chats.sendNext(bot.key)}>Send next</Button>
                   )}
                 </div>
@@ -632,8 +616,7 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
               key={bot.key}
               bot={bot}
               chats={chats}
-              active={active}
-              queueing={working || followUps.length > 0}
+              queueing={working || followUps.length > 0 || turn?.error === "signed_out"}
               onSend={(text) => void chats.send(bot.key, text)}
               onOpenApps={mainSettings ? () => setPanelOpen(true) : undefined}
               prefill={prefill}

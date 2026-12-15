@@ -48,15 +48,15 @@ const ACTIVITY: BotActivity[] = [
   { id: "d".repeat(32), verb: "changed_files", count: 2, at: "2026-11-18T09:05:30.000Z" },
 ];
 
-type Reply = "stream" | "wait" | "step" | "fail" | "none";
+type Reply = "stream" | "wait" | "step" | "fail" | "expired" | "none";
 
 function fakeChats(reply: Reply, timed = false): BotChats {
   return createBotChats(() => ({
     list: async () => (timed ? TIMED : EARLIER),
     listConversation: async () => ({ messages: timed ? TIMED : EARLIER, activity: timed ? ACTIVITY : [] }),
     send: (_text: string, onEvent: (event: MainEvent) => void) => {
-      if (reply === "fail") {
-        onEvent({ type: "error", code: "model_unavailable" });
+      if (reply === "fail" || reply === "expired") {
+        onEvent({ type: "error", code: reply === "expired" ? "signed_out" : "model_unavailable" });
         return Promise.resolve();
       }
       onEvent({ type: "status", state: "working" });
@@ -171,6 +171,7 @@ export const botViewScreens: HarnessScreen[] = [
   { ...BASE, id: "bot-view-waiting-research", readyWhen: "[data-bot-working-row]", render: () => <Screen reply="wait" bot={RESEARCH} send="Find three sources on tidal power." /> },
   { ...BASE, id: "bot-view-step", readyWhen: "[data-bot-working-row]", render: () => <Screen reply="step" bot={MAIN_PICKED} send="When is high tide at Whitby on Saturday?" /> },
   { ...BASE, id: "bot-view-failed", readyWhen: '[role="alert"]', render: () => <Screen reply="fail" send="Send it." /> },
+  { ...BASE, id: "bot-view-expired", readyWhen: '[role="alert"]', render: () => <Screen reply="expired" send="What needs my attention today?" /> },
   {
     ...BASE,
     id: "bot-view-expiry",
