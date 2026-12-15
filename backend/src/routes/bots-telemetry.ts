@@ -218,6 +218,8 @@ export interface SanitizedSupervisorTelemetry {
   };
   latencies: {
     coldStartMs: SanitizedLatencySummary;
+    firstTextColdMs?: SanitizedLatencySummary;
+    firstTextWarmMs?: SanitizedLatencySummary;
     turnMs: SanitizedLatencySummary;
     stateCopyMs: SanitizedLatencySummary;
   };
@@ -504,6 +506,11 @@ export function sanitizeSupervisorTelemetry(raw: unknown): SanitizedSupervisorTe
   }
 
   const coldStartMs = parseLatency(raw.latencies.coldStartMs);
+  // Older supervisors omit both fields. Keep the existing numeric allowlist
+  // for every sample summary when upgrading either service independently.
+  const firstTextColdMs = raw.latencies.firstTextColdMs === undefined ? undefined : parseLatency(raw.latencies.firstTextColdMs);
+  const firstTextWarmMs = raw.latencies.firstTextWarmMs === undefined ? undefined : parseLatency(raw.latencies.firstTextWarmMs);
+  if (firstTextColdMs === null || firstTextWarmMs === null) return null;
   const turnMs = parseLatency(raw.latencies.turnMs);
   const stateCopyMs = parseLatency(raw.latencies.stateCopyMs);
   if (!coldStartMs || !turnMs || !stateCopyMs) return null;
@@ -583,6 +590,8 @@ export function sanitizeSupervisorTelemetry(raw: unknown): SanitizedSupervisorTe
     },
     latencies: {
       coldStartMs,
+      ...(firstTextColdMs && { firstTextColdMs }),
+      ...(firstTextWarmMs && { firstTextWarmMs }),
       turnMs,
       stateCopyMs,
     },
