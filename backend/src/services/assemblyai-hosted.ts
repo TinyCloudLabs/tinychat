@@ -42,7 +42,7 @@ const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
 // ── Config ───────────────────────────────────────────────────────────
 
 export type AssemblyAiHostedConfig =
-  | { hosted: false; reason: "api_key_unset" | "handle_key_unset" | "both_unset" }
+  | { hosted: false; reason: "api_key_unset" | "handle_key_unset" | "both_unset" | "private_only_policy" }
   | {
       hosted: true;
       apiKey: string;
@@ -85,9 +85,37 @@ export function assemblyAiHostedConfigFromEnv(env: Record<string, string | undef
   if (!apiKey || !handleKey) {
     return { hosted: false, reason: !apiKey && !handleKey ? "both_unset" : !apiKey ? "api_key_unset" : "handle_key_unset" };
   }
+  // Operator kill-switch (TC-1441): a strict private-only deployment sends no audio to AssemblyAI even with keys set.
+  if (!nonPrivateTranscriptionAllowed(env)) return { hosted: false, reason: "private_only_policy" };
   const spoolDir = env.ASSEMBLYAI_HOSTED_SPOOL_DIR?.trim();
   if (!spoolDir || !isAbsolute(spoolDir)) fail("ASSEMBLYAI_HOSTED_SPOOL_DIR must be explicitly set to an absolute persistent path; refusing hosted routes");
   return { hosted: true, apiKey, handleKey, dailyBytes, spoolDir };
+}
+
+/**
+ * `ALLOW_NON_PRIVATE_TRANSCRIPTION`: unset or `"true"` keeps hosted AssemblyAI on whenever its keys are set (today's
+ * behaviour); `"false"` turns it off at the CVM boundary. Any other value refuses boot rather than guess.
+ */
+export function nonPrivateTranscriptionAllowed(env: Record<string, string | undefined>): boolean {
+  const raw = env.ALLOW_NON_PRIVATE_TRANSCRIPTION?.trim().toLowerCase() ?? "";
+  if (raw === "" || raw === "true") return true;
+  if (raw === "false") return false;
+  fail('ALLOW_NON_PRIVATE_TRANSCRIPTION must be "true" or "false"');
+}
+
+/** Header a client sends only after the user explicitly chose non-private AssemblyAI transcription (TC-1441). */
+export const NON_PRIVATE_OPT_IN_HEADER = "X-TinyCloud-NonPrivate-OptIn";
+export const NON_PRIVATE_OPT_IN_VALUE = "assemblyai-explicit-v1";
+
+/**
+ * `REQUIRE_NON_PRIVATE_OPT_IN_HEADER`: step 2 of the staged rollout. Unset/`"false"` (step 1) logs a request without
+ * the opt-in header and serves it, so shipped apps and in-flight uploads keep working; `"true"` refuses it with 403.
+ */
+export function nonPrivateOptInRequired(env: Record<string, string | undefined>): boolean {
+  const raw = env.REQUIRE_NON_PRIVATE_OPT_IN_HEADER?.trim().toLowerCase() ?? "";
+  if (raw === "" || raw === "false") return false;
+  if (raw === "true") return true;
+  fail('REQUIRE_NON_PRIVATE_OPT_IN_HEADER must be "true" or "false"');
 }
 
 // ── Handles ──────────────────────────────────────────────────────────

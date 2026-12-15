@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 6-11 (API 24-30) Auto Backup rules (TC-1441 / TC-4554, Option 5A):
+  Exclude all app backup domains from Google cloud backup (WebView storage, voice-notes,
+  STT models, location queue, databases, shared preferences including openkey_secure_store.xml,
+  and external files).
+-->
 <full-backup-content>
-    <!-- The OpenKey session is encrypted with a device-bound Keystore key. -->
-    <exclude domain="sharedpref" path="openkey_secure_store.xml" />
-    <!-- WebView storage (IndexedDB caches, localStorage) stays device-local (TC-4554). -->
-    <exclude domain="root" path="app_webview/" />
-    <!-- Raw voice-note recordings and on-device STT models stay device-local (TC-4554). -->
-    <exclude domain="file" path="voice-notes/" />
-    <exclude domain="file" path="models/" />
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
 </full-backup-content>

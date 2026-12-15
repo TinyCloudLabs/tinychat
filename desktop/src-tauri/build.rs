@@ -80,6 +80,8 @@ fn main() {
             "in_app_webview_set_visible",
             "desktop_menu_sync_state",
             "desktop_menu_take_pending_action",
+            "trustbot_local_models_probe",
+            "trustbot_provider_probe",
             "append_audio_chunk",
             "ptx_audio_metadata",
             "ptx_upload_audio",

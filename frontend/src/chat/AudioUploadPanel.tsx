@@ -41,7 +41,7 @@ import {
 } from "@/lib/audioUpload";
 import type { PrivateCloudCapabilities } from "@/lib/privateCloud";
 import { PATHS } from "@/shell/routes";
-import { POWERFUL_NOT_PRIVATE_LINE, TRANSCRIBER_NAME } from "@/capture/recorder/final/finalCopy";
+import { POWERFUL_NOT_PRIVATE_LINE, POWERFUL_SWITCH_CONTRAST, TRANSCRIBER_NAME } from "@/capture/recorder/final/finalCopy";
 import { usePowerfulUploadConsent } from "./PowerfulUploadConsent";
 import { privateConsentBody, privateConsentDevice } from "@/capture/recorder/final/finalCopy";
 import { useRecorder } from "@/capture/recorder/RecorderProvider";
@@ -93,7 +93,7 @@ export function fileProblem(
   const who = engine === "private-cloud" ? "Private transcription" : "Powerful";
   if (privateCloudContentType(file) === null) {
     return engine === "private-cloud"
-      ? "Private transcription takes MP3, WAV, OGG, M4A/MP4, WebM or FLAC audio. Choose Powerful, or convert the file."
+      ? `Private transcription takes MP3, WAV, OGG, M4A/MP4, WebM or FLAC audio. Convert the file, or ${POWERFUL_SWITCH_CONTRAST}.`
       : "Powerful takes MP3, WAV, OGG, M4A/MP4, WebM or FLAC audio. Convert the file and try again.";
   }
   if (file.size > maxBytes) return `${who} takes files up to ${formatBytes(maxBytes)} (and 2 hours).`;
@@ -536,7 +536,7 @@ export const AudioUploadPanel: FC<AudioUploadPanelProps> = ({ tcw, backendUrl, s
 
   const privateStatus: EngineStatus =
     origin === null
-      ? { state: "unavailable", reason: "Private transcription isn't set up in this version of TinyCloud One yet. Use Powerful instead." }
+      ? { state: "unavailable", reason: `Private transcription isn't set up in this version of TinyCloud One yet. You can ${POWERFUL_SWITCH_CONTRAST}.` }
       : caps.state === "checking"
         ? { state: "checking" }
         : caps.state === "failed"

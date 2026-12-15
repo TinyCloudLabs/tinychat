@@ -8,17 +8,18 @@ import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
- * TC-4554: Verify Android Auto Backup (API 24-30) and Data Extraction Rules (API 31+)
- * exclude WebView storage (`app_webview/`), recordings (`voice-notes/`), on-device STT models
- * (`models/`), and OpenKey secure prefs (`openkey_secure_store.xml`), and that
- * `AndroidManifest.xml` wires both rule files.
+ * TC-4554 / TC-1441 (Option 5A): Verify Android Auto Backup (API 24-30) and Data Extraction Rules
+ * (API 31+) keep all app backup domains (`root`, `file`, `database`, `sharedpref`, `external`)
+ * out of Google cloud backup while allowing local phone-to-phone `<device-transfer>` of
+ * `voice-notes/` only, and that `AndroidManifest.xml` wires both rule files.
  */
 class BackupRulesTest {
-    private val expectedExcludes = setOf(
-        "sharedpref" to "openkey_secure_store.xml",
-        "root" to "app_webview/",
-        "file" to "voice-notes/",
-        "file" to "models/",
+    private val allExcludedDomains = setOf(
+        "root" to ".",
+        "file" to ".",
+        "database" to ".",
+        "sharedpref" to ".",
+        "external" to ".",
     )
 
     private fun mainDir(): File {
@@ -37,9 +38,9 @@ class BackupRulesTest {
             .parse(file)
             .documentElement
 
-    private fun excludesUnder(parent: Element): Set<Pair<String, String>> {
+    private fun rulesUnder(parent: Element, tag: String): Set<Pair<String, String>> {
         val out = mutableSetOf<Pair<String, String>>()
-        val nodes = parent.getElementsByTagName("exclude")
+        val nodes = parent.getElementsByTagName(tag)
         for (i in 0 until nodes.length) {
             val el = nodes.item(i) as Element
             out.add(el.getAttribute("domain") to el.getAttribute("path"))
@@ -47,48 +48,59 @@ class BackupRulesTest {
         return out
     }
 
+    private fun includesUnder(parent: Element): Set<Pair<String, String>> = rulesUnder(parent, "include")
+
+    private fun excludesUnder(parent: Element): Set<Pair<String, String>> = rulesUnder(parent, "exclude")
+
     @Test
     fun manifestReferencesBothBackupRuleFiles() {
         val manifest = parseXml(File(mainDir(), "AndroidManifest.xml"))
         val app = manifest.getElementsByTagName("application").item(0) as Element
-        assertEquals(
-            "@xml/backup_rules",
-            app.getAttributeNS("http://schemas.android.com/apk/res/android", "fullBackupContent"),
-        )
-        assertEquals(
-            "@xml/data_extraction_rules",
-            app.getAttributeNS("http://schemas.android.com/apk/res/android", "dataExtractionRules"),
-        )
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        assertEquals("true", app.getAttributeNS(androidNs, "allowBackup"))
+        assertEquals("@xml/backup_rules", app.getAttributeNS(androidNs, "fullBackupContent"))
+        assertEquals("@xml/data_extraction_rules", app.getAttributeNS(androidNs, "dataExtractionRules"))
     }
 
     @Test
     fun backupRulesExcludeSensitiveDirectories() {
         val doc = parseXml(File(mainDir(), "res/xml/backup_rules.xml"))
         assertEquals("full-backup-content", doc.tagName)
+        assertTrue(
+            "backup_rules.xml must not include paths",
+            includesUnder(doc).isEmpty(),
+        )
         val excludes = excludesUnder(doc)
         assertTrue(
-            "backup_rules.xml missing excludes: ${expectedExcludes - excludes}",
-            excludes.containsAll(expectedExcludes),
+            "backup_rules.xml missing excludes: ${allExcludedDomains - excludes}",
+            excludes.containsAll(allExcludedDomains),
         )
     }
 
     @Test
-    fun dataExtractionRulesExcludeSensitiveDirectoriesFromCloudAndTransfer() {
+    fun dataExtractionRulesBlockCloudBackupAndAllowOnlyVoiceNotesOnDeviceTransfer() {
         val doc = parseXml(File(mainDir(), "res/xml/data_extraction_rules.xml"))
         assertEquals("data-extraction-rules", doc.tagName)
 
         val cloudBackup = doc.getElementsByTagName("cloud-backup").item(0) as Element
+        assertTrue(
+            "cloud-backup must not include paths",
+            includesUnder(cloudBackup).isEmpty(),
+        )
         val cloudExcludes = excludesUnder(cloudBackup)
         assertTrue(
-            "cloud-backup missing excludes: ${expectedExcludes - cloudExcludes}",
-            cloudExcludes.containsAll(expectedExcludes),
+            "cloud-backup missing excludes: ${allExcludedDomains - cloudExcludes}",
+            cloudExcludes.containsAll(allExcludedDomains),
         )
 
         val deviceTransfer = doc.getElementsByTagName("device-transfer").item(0) as Element
-        val transferExcludes = excludesUnder(deviceTransfer)
+        assertEquals(
+            setOf("file" to "voice-notes/"),
+            includesUnder(deviceTransfer),
+        )
         assertTrue(
-            "device-transfer missing excludes: ${expectedExcludes - transferExcludes}",
-            transferExcludes.containsAll(expectedExcludes),
+            "device-transfer must not mix excludes with strict voice-notes allowlist",
+            excludesUnder(deviceTransfer).isEmpty(),
         )
     }
 }

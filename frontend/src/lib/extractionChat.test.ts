@@ -13,7 +13,7 @@ function captureBodies() {
   const bodies: Record<string, unknown>[] = [];
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-    return new Response("data: [DONE]\n\n", {
+    return new Response("event: tinycloud.receipt-verification\ndata: {\"status\":\"verified\"}\n\ndata: [DONE]\n\n", {
       status: 200,
       headers: { "content-type": "text/event-stream" },
     });

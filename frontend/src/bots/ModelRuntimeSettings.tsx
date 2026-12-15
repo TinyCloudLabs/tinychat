@@ -29,6 +29,8 @@ export interface ModelRuntimeApi {
   test(provider: TrustbotProvider, apiKey: string | undefined): Promise<ConnectionResult>;
   /** A runner on this device can use a local model or the owner's own key; without one only TinyCloud's is offered. */
   localRunner: boolean;
+  /** The models a server on this device offers. */
+  listLocalModels?(baseUrl: string): Promise<string[]>;
 }
 
 type Choice = "tinycloud-hosted" | "local" | "byo-cloud";
@@ -66,6 +68,7 @@ export function ModelRuntimeSettings({ api }: { api: ModelRuntimeApi }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [localModels, setLocalModels] = useState<string[]>([]);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -94,6 +97,18 @@ export function ModelRuntimeSettings({ api }: { api: ModelRuntimeApi }) {
     );
     return () => { current = false; };
   }, [api]);
+
+  // The models the chosen local server offers, suggested as the owner types. A server that is off suggests none.
+  const localBase = choice === "local" ? loopbackUrl(baseUrl) : null;
+  useEffect(() => {
+    setLocalModels([]);
+    if (!localBase || !api.listLocalModels) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void api.listLocalModels!(localBase).then((models) => { if (current) setLocalModels(models); }, () => {});
+    }, 300);
+    return () => { current = false; clearTimeout(timer); };
+  }, [api, localBase]);
 
   if (!config) {
     return (
@@ -316,11 +331,15 @@ export function ModelRuntimeSettings({ api }: { api: ModelRuntimeApi }) {
               value={model}
               disabled={busy}
               placeholder={COPY.modelPlaceholder}
+              list={localModels.length > 0 ? `${id}-models` : undefined}
               spellCheck={false}
               autoCapitalize="none"
               onChange={(event) => setModel(event.target.value)}
               className={inputClass}
             />
+            {localModels.length > 0 ? (
+              <datalist id={`${id}-models`}>{localModels.map((name) => <option key={name} value={name} />)}</datalist>
+            ) : null}
           </label>
           <div>
             <Button type="submit" disabled={busy}>{busy ? COPY.testing : COPY.testAndUse}</Button>

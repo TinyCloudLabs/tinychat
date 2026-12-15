@@ -29,6 +29,7 @@ export function whisperJobMeta(job: DesktopWhisperJob): string | null {
     case "queued": return job.audio === "preparing" ? PHONE_COPY.finishing : "Waiting to transcribe on this Mac";
     case "transcribing": return WHISPER_JOB_COPY.transcribing(job.progress);
     case "failed": return WHISPER_JOB_COPY.recentFailed;
+    case "waiting_for_model": return LOCAL_COPY.waitingForModel(null);
     case "done": return null;
   }
 }

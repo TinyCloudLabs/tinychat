@@ -140,6 +140,8 @@ export interface AgentChatConfig {
   mcpOwnerDidFor?: (address: string) => string;
   /** Set per turn: the owner the MCP tools act for. */
   mcpOwner?: string;
+  /** Set per turn from the request: the user turned web search on. Off, web_search is neither offered nor run (TC-1441). */
+  webSearchEnabled?: boolean;
 }
 
 export interface AgentTurnContext {
@@ -194,6 +196,13 @@ export const WEB_SEARCH_TOOL = {
     },
   },
 } as const;
+
+/** Tool names match in any case (McpMeetingTools.handles). */
+const isWebSearch = (name: string): boolean => name.toLowerCase() === WEB_SEARCH_TOOL.function.name;
+
+/** What the model is told while web search is off. */
+const WEB_SEARCH_OFF_GUIDANCE =
+  "Web search is off for this chat. If an answer needs current public information, say so and that the user can turn on web search.";
 
 interface AccumulatedToolCall {
   id: string;
@@ -458,7 +467,7 @@ export interface ToolDispatchOutcome {
 
 /**
  * Dispatch one tool call through the MCP tool wrapper (meeting tools + in-process web_search).
- * web_search needs no delegation; meeting tools use the authenticated session's owner DID.
+ * web_search runs only when the user turned it on and needs no delegation; meeting tools use the authenticated session's owner DID.
  */
 async function dispatchTool(
   config: AgentChatConfig,
@@ -470,6 +479,7 @@ async function dispatchTool(
   signal?: AbortSignal,
   allowedTools?: readonly string[],
 ): Promise<ToolDispatchOutcome> {
+  if (isWebSearch(call.name) && config.webSearchEnabled !== true) return toolNotFound(call.name);
   if (config.privateAccessActive === false && call.name !== "web_search") return toolNotFound(call.name);
   if (allowedTools && !allowedTools.includes(call.name)) return toolNotFound(call.name);
   let args: Record<string, unknown>;
@@ -689,7 +699,7 @@ async function bufferedMeetingModelCall(params: OrchestrateParams, request: Meet
   const outputCap = control?.kind === "parameter" && control.effort !== "none" ? INTERPRETATION_REASONING_MAX_TOKENS : request.maxOutputTokens;
   // These models got a 400 (qwen) or stalled to the deadline (kimi-k3, glm-5.2) on the request with a named `tool_choice` (TC-4630): they get "auto", and the plan validator with its correction round checks the call.
   const toolChoice = AUTO_TOOL_CHOICE_MODELS.has(params.model) ? "auto" : { type: "function", function: { name: "prepare_meeting_turn" } };
-  const base = { model: params.model, provider: { aci_verified: true }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: toolChoice, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
+  const base = { model: params.model, provider: { aci_verified: true, allow_fallbacks: false }, messages: control?.kind === "qwen_no_think" ? withQwenNoThink(request.messages) : request.messages, ...(request.tool ? { tools: [request.tool], tool_choice: toolChoice, ...toolReasoning } : { reasoning_effort: "low" }), stream: true, stream_options: { include_usage: true } };
   const limit = params.budget ? params.budget.limitFor(JSON.stringify(base).length, outputCap) : { maxTokens: outputCap, capped: false };
   if (!limit) throw new StreamFailure("budget_exhausted");
   const redpillFetch = params.config.redpillFetch ?? redPillAciFetch(params.config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
@@ -742,6 +752,10 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
   const fetchImpl = config.fetchImpl ?? fetch;
   const redpillFetch = config.redpillFetch ?? redPillAciFetch(config.redpillBaseUrl, RECEIPT_AUDIT_TIMEOUT_MS);
   const maxRounds = generalOnly ? Math.min(config.maxRounds ?? 3, 3) : config.maxRounds ?? 3;
+  const webSearch = config.webSearchEnabled === true;
+  // A public-only turn offers no meeting tools; web_search is offered only when the user turned it on.
+  const offered = (name: string) => isWebSearch(name) ? webSearch : !generalOnly;
+  const tools = [...(webSearch ? [WEB_SEARCH_TOOL] : []), ...(generalOnly ? [] : TINYCLOUD_MEETING_TOOLS)];
   // Missing access outranks model admission: changing the model cannot fix it.
   const accessIssue = config.privateAccessActive === false ? config.privateAccessIssue ?? "delegation_required" : undefined;
   const meetingUnavailable = generalOnly && !accessIssue && config.meetingContentModelAllowed?.(model) === false;
@@ -751,10 +765,10 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
   let convo: ChatMsg[] = [
     {
       role: "system",
-      content: generalOnly ? "You are a helpful assistant. Use web_search for public web questions when needed. Answer ordinary conversation directly."
+      content: generalOnly ? `You are a helpful assistant. ${webSearch ? "Use web_search for public web questions when needed." : WEB_SEARCH_OFF_GUIDANCE} Answer ordinary conversation directly.`
         + (accessIssue ? ` ${privateAccessGuidance(accessIssue)}` : "")
         + (meetingUnavailable ? " Private meeting retrieval is unavailable for this model. For private meeting questions, explain that limitation and ask the user to choose a supported model. Do not infer private meeting facts or use public web search to find private meeting information." : "")
-        : buildMeetingAgentGuidance(params.turnContext, dateScope),
+        : buildMeetingAgentGuidance(params.turnContext, dateScope) + (webSearch ? "" : ` ${WEB_SEARCH_OFF_GUIDANCE}`),
     },
     ...params.messages,
   ];
@@ -822,8 +836,8 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
         cleanSynthesis
           ? {
               model,
-              provider: { aci_verified: true },
-              messages: generalOnly ? [
+              provider: { aci_verified: true, allow_fallbacks: false },
+              messages: generalOnly && !webSearch ? convo.filter(message => message.role !== "tool" && !message.tool_calls) : generalOnly ? [
                 { role: "system", content: "Answer the user's question using the supplied public-web results. Cite source links for factual claims supported by those results." },
                 { role: "user", content: `Question: ${lastUserQuestion}\n\nPublic-web results:\n${toolResults.map(message => message.content).join("\n\n")}` },
               ] : buildCleanSynthesisMessages(
@@ -838,10 +852,10 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
             }
           : {
               model,
-              provider: { aci_verified: true },
+              provider: { aci_verified: true, allow_fallbacks: false },
               messages: convo,
-              tools: generalOnly ? [WEB_SEARCH_TOOL] : [WEB_SEARCH_TOOL, ...TINYCLOUD_MEETING_TOOLS],
-              tool_choice: forceAnswer ? "none" : "auto",
+              // Providers refuse an empty tools[], and tool_choice without tools.
+              ...(tools.length > 0 ? { tools, tool_choice: forceAnswer ? "none" : "auto" } : {}),
               ...(isSynthesisRound ? { reasoning_effort: "low" } : {}),
               stream: true,
               stream_options: { include_usage: true },
@@ -1032,8 +1046,8 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
       });
       for (const call of calls) {
         throwIfAborted(params.signal);
-        // A public-only turn offers only web_search: any other call is answered here, never dispatched or shown as activity (TC-3463).
-        if (generalOnly && call.name !== "web_search") {
+        // A call to a tool this turn did not offer is answered here, never dispatched or shown as activity (TC-3463).
+        if (!offered(call.name)) {
           convo.push({ role: "tool", tool_call_id: call.id, content: toolNotFound(call.name).text });
           continue;
         }
@@ -1041,7 +1055,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
         await write(toolActivityFrame(call.name, "running"));
         let outcome: ToolDispatchOutcome;
         try {
-          outcome = await dispatchTool(config, fetchImpl, call, params.entityId, params.roomId, params.turnContext, params.signal, generalOnly ? ["web_search"] : undefined);
+          outcome = await dispatchTool(config, fetchImpl, call, params.entityId, params.roomId, params.turnContext, params.signal, generalOnly ? [WEB_SEARCH_TOOL.function.name] : undefined);
         } catch (error) {
           throwIfAborted(params.signal);
           if (error instanceof StreamFailure && error.code === "result_size_limit") {
@@ -1060,7 +1074,7 @@ async function orchestrateExistingLoop(params: OrchestrateParams, generalOnly = 
         }
         convo.push({ role: "tool", tool_call_id: call.id, content: outcome.text });
       }
-      notFoundOnly = generalOnly && calls.every(call => call.name !== "web_search");
+      notFoundOnly = calls.every(call => !offered(call.name));
       continue; // loop for the model's answer using the tool results
     }
 
@@ -1456,7 +1470,8 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     let owner: AgentStreamOwner | undefined;
     const releaseAccess = access?.onInvalidate(() => owner?.disconnect());
     try {
-    const { model, messages, roomId, clientContext } = (req.body ?? {}) as {
+    const { model, messages, roomId, clientContext, webSearch } = (req.body ?? {}) as {
+      webSearch?: unknown;
       model?: unknown;
       messages?: unknown;
       roomId?: unknown;
@@ -1472,6 +1487,10 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     }
     if (roomId !== undefined && typeof roomId !== "string") {
       res.status(400).json({ error: "invalid_body", message: "roomId must be a string" });
+      return;
+    }
+    if (webSearch !== undefined && typeof webSearch !== "boolean") {
+      res.status(400).json({ error: "invalid_body", message: "webSearch must be a boolean" });
       return;
     }
     const turnContext: AgentTurnContext | undefined = clientContextFrom(clientContext);
@@ -1655,7 +1674,7 @@ export function createAgentChatHandler(config: AgentChatConfig, accessControl = 
     if (access && !access.isCurrent()) { owner.disconnect(); return; }
     const accessIssue = privateAccessIssue(privateStatus);
     const privateAccessActive = accessIssue === undefined;
-    const turnConfig: AgentChatConfig = { ...config, privateAccessActive,
+    const turnConfig: AgentChatConfig = { ...config, privateAccessActive, webSearchEnabled: webSearch === true,
       mcpOwner: config.mcpOwnerDidFor!(address),
       ...(accessIssue ? { privateAccessIssue: accessIssue } : {}),
       privateAccessRevision: privateAccessActive && typeof privateStatus?.revision === "string" ? privateStatus.revision : undefined };
