@@ -99,6 +99,7 @@ test("deleting a bot stops its sandbox and removes its state and journal files",
       join(bot.layout.stateSnapshot, "marker"), join(`${bot.layout.stateSnapshot}.new`, "marker"),
       join(`${bot.layout.stateSnapshot}.old`, "marker"), join(bot.layout.stateMount, "marker"),
       join(bot.layout.bundleDir, "config.json"), join(bot.layout.dataDir, "history.json.new"),
+      join(bot.layout.dataDir, "history.draft.json"), join(bot.layout.dataDir, "history.draft.json.new"),
     ];
     for (const path of planted) {
       mkdirSync(dirname(path), { recursive: true });
