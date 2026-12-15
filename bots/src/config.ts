@@ -3,6 +3,7 @@
 // The supervisor holds its control key and the gateway holds the backend admission secret.
 
 import { dirname, join } from "node:path";
+import type { HistoryOptions } from "./history";
 import { createProvider, DEFAULT_PROVIDER, isProviderKind, PROVIDER_KINDS, providerNeedsKey, type ProviderKind } from "./providers/index";
 
 type Env = Record<string, string | undefined>;
@@ -109,7 +110,7 @@ export interface SupervisorConfig {
   maxTurnBytes: number;
   /** A bot's working state is deleted once it has gone unused for this many days. */
   retentionDays: number;
-  history?: { signerDid: string; host: string; policy: "notice-then-expiry-30-days" };
+  history?: HistoryOptions;
 }
 
 export function supervisorConfig(env: Env): SupervisorConfig {
@@ -167,6 +168,7 @@ export function supervisorConfig(env: Env): SupervisorConfig {
     maxTurnBytes: int(env, "BOTS_MAX_TURN_BYTES", 256 * 1024, 1024),
     retentionDays: int(env, "BOTS_RETENTION_DAYS", 30),
     history: env.BOTS_HISTORY_ENABLED === "true" ? {
+      checkpointDrafts: env.BOTS_HISTORY_DRAFT_CHECKPOINTS === "true",
       signerDid: required(env, "BOTS_HISTORY_SIGNER_DID"),
       host: required(env, "BOTS_HISTORY_NODE_ORIGIN"),
       policy: (() => { if ((env.BOTS_UNARCHIVED_HISTORY_POLICY ?? "notice-then-expiry-30-days") !== "notice-then-expiry-30-days") throw new Error("BOTS_UNARCHIVED_HISTORY_POLICY must be notice-then-expiry-30-days"); return "notice-then-expiry-30-days" as const; })(),

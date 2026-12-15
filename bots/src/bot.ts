@@ -542,6 +542,8 @@ export class Bot {
         const journal = this.#journal();
         const granted = this.#hasGrant();
         if (granted && !(journal.permission ?? this.#grantSeen)?.revoked) {
+          // A failed terminal save must be retried before accepting another prompt.
+          journal.recoverDraft();
           journal.begin(owner ?? "", this.#options.maxTurnBytes * 16 + 128 * 1024);
           if (!journal.everGranted && this.#grantSeen) {
             journal.permissionActive(this.#grantSeen.validUntil, Date.now(), this.#grantSeen.grant);
