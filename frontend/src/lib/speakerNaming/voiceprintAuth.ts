@@ -1,8 +1,8 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { appPlatform } from "../platform";
 
-// Match grants are OAuth-client bound. Mac and phone share a public PKCE client;
-// the browser uses its own client with HTTPS callbacks.
+// Even when a peer approves both clients, each device signs in independently.
+// Mac and phone share a public PKCE client; web has its own HTTPS callbacks.
 const platform = appPlatform();
 const CLIENT_ID = platform === "web" ? "ok_ccf666bc53fea5f391fc2fac38f60d60" : "ok_8612b49215b1b22710ddb40f4a6d1828";
 const API = "https://api.openkey.so";
