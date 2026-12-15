@@ -33,6 +33,8 @@ export const BOT_COLOURS = {
 } as const;
 
 export type ColourId = keyof typeof BOT_COLOURS;
+/** Classic White, matching the first TrustBot stored by the backend registry. */
+export const DEFAULT_BOT_COLOUR = "slate" satisfies ColourId;
 export const BOT_COLOUR_IDS = Object.keys(BOT_COLOURS) as ColourId[];
 
 export function BotShape({ shape, size }: { shape: ShapeId; size: number }) {

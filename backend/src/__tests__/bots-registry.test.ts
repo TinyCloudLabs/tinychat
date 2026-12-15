@@ -52,7 +52,7 @@ describe("the bots registry", () => {
   test("the first read for an owner stores a record that holds only Main", async () => {
     const kv = store();
     const row = await new BotsRegistry(kv, { now: () => T0 }).read(ADDRESS);
-    const main = { key: "main", name: "TrustBot", shape: "pebble", colour: "blue", environment: "private", state: "active", createdAt: T0.toISOString() };
+    const main = { key: "main", name: "TrustBot", shape: "pebble", colour: "slate", environment: "private", state: "active", createdAt: T0.toISOString() };
     expect(row.bots).toEqual([main]);
     expect(row.deleted).toEqual([]);
     expect(stored(kv)).toEqual({ v: 1, seq: 1, bots: [main], deleted: [] });
@@ -64,6 +64,15 @@ describe("the bots registry", () => {
     const again = await new BotsRegistry(kv, { now: () => new Date("2026-11-20T00:00:00.000Z") }).read(ADDRESS);
     expect(again).toEqual(first);
     expect(kv.rows.get(KEY)!.version).toBe(1);
+  });
+
+  test("reading an existing cobalt TrustBot preserves its color and does not rewrite the roster", async () => {
+    const kv = store();
+    const main = { key: "main", name: "TrustBot", shape: "pebble", colour: "blue", environment: "private", state: "active", createdAt: T0.toISOString() };
+    const value = JSON.stringify({ v: 1, seq: 1, bots: [main], deleted: [] });
+    kv.rows.set(KEY, { value, version: 1 });
+    expect((await new BotsRegistry(kv).read(ADDRESS)).bots).toEqual([main]);
+    expect(kv.rows.get(KEY)).toEqual({ value, version: 1 });
   });
 
   test("a stored record that does not read back exactly is refused and left as it is", async () => {

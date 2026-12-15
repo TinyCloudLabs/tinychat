@@ -138,7 +138,7 @@ test("the mark shows the cloud tint and accessory the owner picked", async () =>
   expect(cloud.getAttribute("data-cloud-tint")).toBe("cobalt");
 });
 
-test("another shape and colour draw with their mapped cloud accessory and tint, and the main bot keeps default cobalt none", async () => {
+test("a custom bot and an existing cobalt TrustBot keep their saved colors while working", async () => {
   const research = await render(<BotWorkingMark bot={{ name: "Research", shape: "sprout", colour: "green" }} size={28} />);
   expect(research.querySelector<HTMLElement>("[data-bot-working]")!.style.getPropertyValue("--tc-working-hue")).toBe(String(BOT_COLOURS.green));
   const researchCloud = research.querySelector<HTMLElement>("[data-private-cloud-character]")!;
@@ -148,10 +148,15 @@ test("another shape and colour draw with their mapped cloud accessory and tint, 
   restore!();
 
   const first = await render(<BotWorkingMark bot={{ key: "main", name: MAIN_BOT.name, shape: "pebble", colour: "blue" }} size={28} />);
-  expect(first.querySelector<HTMLElement>("[data-bot-working]")!.style.getPropertyValue("--tc-working-hue")).toBe(String(MAIN_BOT.hue));
+  expect(first.querySelector<HTMLElement>("[data-bot-working]")!.style.getPropertyValue("--tc-working-hue")).toBe(String(BOT_COLOURS.blue));
   const firstCloud = first.querySelector<HTMLElement>("[data-private-cloud-character]")!;
   expect(firstCloud.getAttribute("data-cloud-accessory")).toBe("none");
   expect(firstCloud.getAttribute("data-cloud-tint")).toBe("cobalt");
+});
+
+test("the default working TrustBot uses Classic White", async () => {
+  const host = await render(<BotWorkingMark bot={MAIN_BOT} />);
+  expect(host.querySelector("[data-cloud-tint]")?.getAttribute("data-cloud-tint")).toBe("white");
 });
 
 test("the shared avatar and shapes hold nothing of the indicator", async () => {

@@ -53,7 +53,7 @@ async function setup(upstream: Upstream = () => Response.json({}), extra: Partia
   return { seen, kv, registry, base, headersFor, close: () => new Promise<void>(resolve => server.close(() => resolve())) };
 }
 
-const main = { key: "main", name: "TrustBot", shape: "pebble", colour: "blue", environment: "private", state: "active", createdAt: T0.toISOString() };
+const main = { key: "main", name: "TrustBot", shape: "pebble", colour: "slate", environment: "private", state: "active", createdAt: T0.toISOString() };
 
 describe("an owner's bots", () => {
   test("a new account's list holds Main, the flat limit of 3 and room to create", async () => {

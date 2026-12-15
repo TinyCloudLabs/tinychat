@@ -4,7 +4,7 @@ import { SparklesIcon, StarIcon, type LucideIcon } from "lucide-react";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import { cn } from "@/lib/utils";
 import { colourToCloudTint, shapeToCloudAccessory } from "./botCloudAppearance";
-import { BOT_COLOURS, type ColourId, type ShapeId } from "./botShapes";
+import { BOT_COLOURS, DEFAULT_BOT_COLOUR, type ColourId, type ShapeId } from "./botShapes";
 import { BOTS_STRINGS } from "./botsStrings";
 
 export type AvatarMotion = "auto" | "hover" | "off";
@@ -20,10 +20,10 @@ export interface BotFace {
 
 export const MAIN_BOT: BotFace = {
   name: BOTS_STRINGS.mainName,
-  hue: 250,
+  hue: BOT_COLOURS[DEFAULT_BOT_COLOUR],
   icon: SparklesIcon,
   shape: "pebble",
-  colour: "blue",
+  colour: DEFAULT_BOT_COLOUR,
 };
 
 export interface ShapedBotFace {
@@ -49,7 +49,7 @@ interface BotAvatarProps {
 
 export function resolveBotShapeColour(bot: BotAvatarProps["bot"]): { shape: ShapeId; colour: ColourId } {
   if ("icon" in bot) {
-    return { shape: bot.shape ?? "pebble", colour: bot.colour ?? "blue" };
+    return { shape: bot.shape ?? "pebble", colour: bot.colour ?? DEFAULT_BOT_COLOUR };
   }
   return { shape: bot.shape, colour: bot.colour };
 }
@@ -64,12 +64,10 @@ export function BotAvatar({
   interactive = false,
   className,
 }: BotAvatarProps) {
-  const face = !("icon" in bot) && bot.key === "main" && bot.name === MAIN_BOT.name && bot.shape === "pebble" && bot.colour === "blue"
-    ? MAIN_BOT : bot;
-  const { shape, colour } = resolveBotShapeColour(face);
+  const { shape, colour } = resolveBotShapeColour(bot);
   const tint = colourToCloudTint(colour);
   const accessory = shapeToCloudAccessory(shape);
-  const hue = "icon" in face ? face.hue : BOT_COLOURS[colour];
+  const hue = "icon" in bot ? bot.hue : BOT_COLOURS[colour];
   const badgeSize = Math.max(12, Math.round(size * 0.25));
   const starSize = Math.max(7, Math.round(badgeSize * 0.56));
 

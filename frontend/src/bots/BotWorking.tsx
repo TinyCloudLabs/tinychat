@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import { cn } from "@/lib/utils";
-import { MAIN_BOT, resolveBotShapeColour, type BotFace, type ShapedBotFace } from "./BotAvatar";
+import { resolveBotShapeColour, type BotFace, type ShapedBotFace } from "./BotAvatar";
 import { colourToCloudTint, shapeToCloudAccessory } from "./botCloudAppearance";
 import { BOT_COLOURS } from "./botShapes";
 import "./botWorking.css";
@@ -35,10 +35,8 @@ interface BotWorkingMarkProps {
 /** The icon with the working indicator. Decorative: the step text beside it or the bot's name says the rest. */
 export function BotWorkingMark({ bot, size = 28, className }: BotWorkingMarkProps) {
   const motion = useWorkingMotion();
-  const face = !("icon" in bot) && bot.key === "main" && bot.name === MAIN_BOT.name && bot.shape === "pebble" && bot.colour === "blue"
-    ? MAIN_BOT : bot;
-  const { shape, colour } = resolveBotShapeColour(face);
-  const hue = "icon" in face ? face.hue : BOT_COLOURS[colour];
+  const { shape, colour } = resolveBotShapeColour(bot);
+  const hue = "icon" in bot ? bot.hue : BOT_COLOURS[colour];
   const tint = colourToCloudTint(colour);
   const accessory = shapeToCloudAccessory(shape);
   return (
