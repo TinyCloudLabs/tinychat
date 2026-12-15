@@ -108,26 +108,20 @@ pub fn resume_segment(
 }
 
 pub async fn pause_segment(app: &tauri::AppHandle) {
-    let event = {
-        let store = app.state::<LiveTranscriptStore>();
-        store.state.lock().pause_segment()
-    };
+    let store = app.state::<LiveTranscriptStore>();
+    let event = store.state.lock().pause_segment();
     emit_event(app, event);
 }
 
 pub async fn finish_recording(app: &tauri::AppHandle) {
-    let event = {
-        let store = app.state::<LiveTranscriptStore>();
-        store.state.lock().finish_recording()
-    };
+    let store = app.state::<LiveTranscriptStore>();
+    let event = store.state.lock().finish_recording();
     emit_event(app, event);
 }
 
 pub async fn clear(app: &tauri::AppHandle) {
-    let event = {
-        let store = app.state::<LiveTranscriptStore>();
-        store.state.lock().clear()
-    };
+    let store = app.state::<LiveTranscriptStore>();
+    let event = store.state.lock().clear();
     emit_event(app, event);
 }
 
