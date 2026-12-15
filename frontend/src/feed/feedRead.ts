@@ -130,12 +130,16 @@ ORDER BY 1, 2`;
 
 /** SQLite's BINARY order (UTF-8 bytes), which is code point order, not UTF-16 unit order. */
 function binaryCompare(a: string, b: string): number {
-  const left = [...a], right = [...b];
-  for (let index = 0; index < Math.min(left.length, right.length); index++) {
-    const difference = left[index]!.codePointAt(0)! - right[index]!.codePointAt(0)!;
+  if (a === b) return 0;
+  // Compare only the shared prefix and first differing code point. Spreading
+  // both strings into arrays here allocates twice per sort comparison.
+  for (let index = 0; index < a.length && index < b.length;) {
+    const left = a.codePointAt(index)!;
+    const difference = left - b.codePointAt(index)!;
     if (difference) return difference;
+    index += left > 0xffff ? 2 : 1;
   }
-  return left.length - right.length;
+  return a.length - b.length;
 }
 
 interface HistoryRows {
@@ -234,8 +238,8 @@ export function readAgent(output: FeedReadDatabase, responses: FeedReadDatabase)
 
 /** Keeps append cursors and validated rows for the life of the signed-in feed. */
 export class AgentHistoryReader {
-  private outputRows?: HistoryRows;
-  private responseRows?: HistoryRows;
+  private outputRows?: HistoryRows & { index: ReturnType<typeof indexOutput> };
+  private responseRows?: HistoryRows & { index: ReturnType<typeof indexResponses> };
   private projection?: AgentRead;
   private pending?: { recentOnly: boolean; run: Promise<AgentRead> };
 
@@ -260,12 +264,16 @@ export class AgentHistoryReader {
     ]);
     const tally = [...outputRead.tally.slice(7, 7 + OUTPUT_TALLY.length), ...responsesRead.tally.slice(2, 2 + RESPONSES_TALLY.length)];
     const complete = [...outputRead.before, ...responsesRead.before].every((cursor) => cursor === null);
+    // pagedRows retains the array only when that database has no new rows.
+    // Build both indexes before advancing either cursor so a failed read can retry.
+    const output = this.outputRows?.rows === outputRead.rows ? this.outputRows.index : indexOutput(outputRead);
+    const responses = this.responseRows?.rows === responsesRead.rows ? this.responseRows.index : indexResponses(responsesRead);
     const previous = this.projection;
-    const projection = previous && this.outputRows?.rows === outputRead.rows && this.responseRows?.rows === responsesRead.rows
+    const projection = previous && this.outputRows?.index === output && this.responseRows?.index === responses
       ? (complete === previous.complete && JSON.stringify(tally) === JSON.stringify(previous.tally) ? previous : { ...previous, complete, tally })
-      : projectAgent(outputRead, responsesRead, tally, complete);
-    this.outputRows = outputRead;
-    this.responseRows = responsesRead;
+      : projectAgent(output, responses, tally, complete);
+    this.outputRows = { ...outputRead, index: output };
+    this.responseRows = { ...responsesRead, index: responses };
     return this.projection = projection;
   }
 }
@@ -273,7 +281,7 @@ export class AgentHistoryReader {
 const parsedCards = new WeakMap<unknown[], FeedCard>();
 const parsedResponses = new WeakMap<unknown[], FeedResponse>();
 
-function projectAgent(outputRead: HistoryRows, responsesRead: HistoryRows, tally: unknown[], complete: boolean): AgentRead {
+function indexOutput(outputRead: HistoryRows) {
   const history: FeedCard[] = [];
   const newest = new Map<string, { sequence: number; card: FeedCard }>();
   const handlingRows = new Map<string, unknown[]>();
@@ -305,6 +313,10 @@ function projectAgent(outputRead: HistoryRows, responsesRead: HistoryRows, tally
   const cards = [...newest.values()].sort((a, b) => b.sequence - a.sequence).map(({ card }) => card);
 
   const cardsByIdentity = new Map(history.map((card) => [cardKey(card), card]));
+  return { cards, history, cardsByIdentity, handlingRows };
+}
+
+function indexResponses(responsesRead: HistoryRows) {
   const responses: FeedResponse[] = [];
   const latestAnswers = new Map<string, FeedResponse>();
   const payloads = new Map<string, { key: string; type: unknown; version: unknown; json: unknown }>();
@@ -328,6 +340,15 @@ function projectAgent(outputRead: HistoryRows, responsesRead: HistoryRows, tally
     throw new Error("Could not list feed responses");
   }
 
+  return { responses, latestAnswers, payloads };
+}
+
+function projectAgent(
+  { cards, history, cardsByIdentity, handlingRows }: ReturnType<typeof indexOutput>,
+  { responses, latestAnswers, payloads }: ReturnType<typeof indexResponses>,
+  tally: unknown[],
+  complete: boolean,
+): AgentRead {
   const handling = (identity: FeedResponseIdentity): FeedResponseHandling | undefined => {
     const rows = handlingRows.get(identityKey(identity));
     if (!rows) return undefined;

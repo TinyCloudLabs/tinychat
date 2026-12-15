@@ -153,3 +153,53 @@ test("freshness tallies preserve the exact count and highest rowid, including ga
   expect(await readTally(output, OUTPUT_TALLY)).toEqual(["1:2", "0:0"]);
   expect((await readAgent(output, responses)).tally).toEqual(["1:2", "0:0", "0:0", "0:0"]);
 });
+
+test("a reply reuses card history and a handling update keeps responses without changing earlier reads", async () => {
+  const { output, responses } = await seeded();
+  const reader = new AgentHistoryReader(output, responses);
+  const initial = await reader.read();
+  const identity = { cardId: "b-card", revision: 2, issuanceId: "b-card-issuance" };
+  const answer = value(await appendFeedResponse(output, responses, {
+    ...identity, responseId: "new-answer", kind: "answer", choiceId: "yes", createdAt: "2026-10-29T05:00:00Z",
+  }));
+  const replied = await reader.read();
+  expect(replied.cards).toBe(initial.cards);
+  expect(replied.history).toBe(initial.history);
+  expect(replied.cardState(identity)).toEqual(value(await getFeedCardState(output, responses, identity)));
+  expect(initial.cardState(identity)?.response).toBeNull();
+
+  value(await recordFeedHandling(output, {
+    ...identity, responseId: answer.responseId, handlingId: "new-ack", phase: "acknowledged", createdAt: "2026-10-29T06:00:00Z",
+  }));
+  const handled = await reader.read();
+  expect(handled.responses).toBe(replied.responses);
+  expect(handled.cardState(identity)).toEqual(value(await getFeedCardState(output, responses, identity)));
+  expect(handled.handling(answer)?.acknowledgement?.handlingId).toBe("new-ack");
+  expect(replied.handling(answer)).toBeUndefined();
+  expect(await reader.read()).toBe(handled);
+});
+
+test("card and issuance order matches SQLite across shared prefixes and supplementary characters", async () => {
+  const { output, responses } = await seeded();
+  for (const id of ["🌱z", "🌱", "🌱a", "\uE000", "🌲", "a"]) {
+    value(await publishFeedCard(output, card(id, 1, id)));
+    value(await publishFeedCard(output, { ...card("same", 1, id), issuanceId: id }));
+  }
+  expect((await readAgent(output, responses)).history).toEqual(value(await listFeedCardHistory(output)).cards);
+});
+
+test("failed response validation leaves both cursors ready to retry", async () => {
+  const { output, responses } = await seeded();
+  const reader = new AgentHistoryReader(output, responses);
+  const initial = await reader.read();
+  const added = card("retry", 1, "Retry");
+  value(await publishFeedCard(output, added));
+  value(await responses.execute("INSERT INTO feed_responses (response_id, card_id, revision, issuance_id, response_json) VALUES (?, ?, ?, ?, ?)",
+    ["bad", added.cardId, added.revision, added.issuanceId, "{}"]));
+  await expect(reader.read()).rejects.toThrow("Could not list feed responses");
+  expect(initial.cardState(added)).toBeUndefined();
+  value(await responses.execute("DELETE FROM feed_responses WHERE response_id = ?", ["bad"]));
+  const recovered = await reader.read();
+  expect(recovered.cardState(added)?.card).toEqual(added);
+  expect(recovered.responses).toBe(initial.responses);
+});
