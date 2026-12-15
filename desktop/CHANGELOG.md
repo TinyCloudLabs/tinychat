@@ -1,5 +1,11 @@
 # exo-desktop
 
+## 0.30.0-beta.20
+
+### Patch Changes
+
+- fe35de9: On enabled builds, peers can approve match-only speaker recognition across TinyCloud One on web, macOS, iOS and Android. Connect the same OpenKey account on each device. Existing single-client invitations and approvals stay separate unless the peer explicitly revokes access. Peers with an eligible enrollment can review a new all-device request without recording again.
+
 ## 0.30.0-beta.19
 
 No changes in this release.
