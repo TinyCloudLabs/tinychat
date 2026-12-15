@@ -7,7 +7,8 @@ test("the draft writer is opt-in and cannot enable history on its own", () => {
   const history = { BOTS_HISTORY_ENABLED: "true", BOTS_HISTORY_SIGNER_DID: "did:test", BOTS_HISTORY_NODE_ORIGIN: "https://node.test" };
   const enable = { BOTS_HISTORY_DRAFT_CHECKPOINTS: "true" };
   expect(supervisorConfig(env(enable)).history).toBeUndefined();
-  expect(supervisorConfig(env(history)).history?.checkpointDrafts).toBe(false);
+  expect(supervisorConfig(env(history)).history?.checkpointDrafts).toBeUndefined();
+  expect(supervisorConfig(env({ ...history, BOTS_HISTORY_DRAFT_CHECKPOINTS: "false" })).history).toEqual(supervisorConfig(env(history)).history);
   expect(supervisorConfig(env({ ...history, ...enable })).history?.checkpointDrafts).toBe(true);
 });
 

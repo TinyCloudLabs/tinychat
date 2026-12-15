@@ -168,7 +168,7 @@ export function supervisorConfig(env: Env): SupervisorConfig {
     maxTurnBytes: int(env, "BOTS_MAX_TURN_BYTES", 256 * 1024, 1024),
     retentionDays: int(env, "BOTS_RETENTION_DAYS", 30),
     history: env.BOTS_HISTORY_ENABLED === "true" ? {
-      checkpointDrafts: env.BOTS_HISTORY_DRAFT_CHECKPOINTS === "true",
+      ...(env.BOTS_HISTORY_DRAFT_CHECKPOINTS === "true" ? { checkpointDrafts: true } : {}),
       signerDid: required(env, "BOTS_HISTORY_SIGNER_DID"),
       host: required(env, "BOTS_HISTORY_NODE_ORIGIN"),
       policy: (() => { if ((env.BOTS_UNARCHIVED_HISTORY_POLICY ?? "notice-then-expiry-30-days") !== "notice-then-expiry-30-days") throw new Error("BOTS_UNARCHIVED_HISTORY_POLICY must be notice-then-expiry-30-days"); return "notice-then-expiry-30-days" as const; })(),
