@@ -148,6 +148,15 @@ export function isOnDeviceReady(status: OnDeviceSttStatus): boolean {
 
 export let OnDeviceStt = registerPlugin<OnDeviceSttPlugin>("OnDeviceStt");
 
+/** Replaces the active OnDeviceStt implementation for the current shell and returns a scoped restore function. */
+export function installOnDeviceStt(plugin: OnDeviceSttPlugin): () => void {
+  const previous = OnDeviceStt;
+  OnDeviceStt = plugin;
+  return () => {
+    if (OnDeviceStt === plugin) OnDeviceStt = previous;
+  };
+}
+
 export function __setOnDeviceSttForTests(plugin: OnDeviceSttPlugin): void {
   OnDeviceStt = plugin;
 }

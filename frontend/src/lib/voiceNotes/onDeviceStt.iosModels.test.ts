@@ -23,8 +23,8 @@ async function iphone(options: Parameters<ReturnType<typeof createFakeOnDeviceSt
 
 describe("the iPhone status", () => {
   test("lists only what its memory runs, in native's order", async () => {
-    expect(iosLocalModels((await iphone({ ramBytes: 4_000_000_000 })).status).map((m) => m.id)).toEqual(["apple-speech"]);
-    expect(iosLocalModels((await iphone({ ramBytes: 5_600_000_000 })).status).map((m) => m.id)).toEqual(["apple-speech", PARAKEET]);
+    expect(iosLocalModels((await iphone({ ramBytes: 4_000_000_000 })).status).map((m) => m.id)).toEqual(["apple-speech", COHERE]);
+    expect(iosLocalModels((await iphone({ ramBytes: 5_600_000_000 })).status).map((m) => m.id)).toEqual(["apple-speech", PARAKEET, COHERE]);
     expect(iosLocalModels((await iphone({ ramBytes: 7_600_000_000 })).status).map((m) => m.id)).toEqual(["apple-speech", PARAKEET, COHERE]);
   });
 
@@ -43,11 +43,11 @@ describe("the iPhone status", () => {
     const { status } = await iphone({ ramBytes: 8_000_000_000, selected: COHERE });
     expect(isOnDeviceReady(status)).toBe(false);
     expect(primaryOnDeviceModel(status)?.id).toBe(COHERE);
-    expect(onDeviceDownloadTotalBytes(status)).toBe(566_580_888);
-    expect(onDeviceModelLine(status)).toEqual({ text: "Not downloaded (567 MB)", percent: null });
+    expect(onDeviceDownloadTotalBytes(status)).toBe(445_565_308);
+    expect(onDeviceModelLine(status)).toEqual({ text: "Not downloaded (446 MB)", percent: null });
     const guide = localModelGuide(status, { start: () => {}, error: null });
-    expect(guide.reason).toBe("Cohere Transcribe 2.0 Nano isn't downloaded (567 MB)");
-    expect(waitingForModelSentence(status, guide)).toBe("Transcribe on this browser — needs a 567 MB download");
+    expect(guide.reason).toBe("Cohere Transcribe 2.0 Nano isn't downloaded (446 MB)");
+    expect(waitingForModelSentence(status, guide)).toBe("Transcribe on this browser — needs a 446 MB download");
   });
 
   test("Apple Speech chosen reads its readiness from the OS's speech assets", async () => {

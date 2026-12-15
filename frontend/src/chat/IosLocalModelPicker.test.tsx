@@ -97,35 +97,35 @@ afterEach(async () => {
 });
 
 describe("the iPhone lists only the local models its memory runs", () => {
-  test("an iPhone under 5.5 GB keeps the compact Apple Speech line, with no choice to make", async () => {
+  test("a 4 GB iPhone offers Apple Speech and Cohere Nano, and never Parakeet", async () => {
     iphone({ ramBytes: GB4 });
     await render();
-    expect(picker()).toBeNull();
-    expect(host.querySelector('[role="radiogroup"][aria-label="Default transcriber"]')).not.toBeNull();
-    expect(host.querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
-    expect(host.querySelector('input[type="radio"]')).toBeNull();
-    expect(host.querySelector('[data-testid="voice-notes-on-device-model"]')?.textContent).toBe("Apple Speech: Ready");
+    expect(picker()?.querySelector("h3")?.textContent).toBe("Local model on this iPhone");
+    expect(rows().map((node) => node.getAttribute("data-testid"))).toEqual(["ios-local-model-apple-speech", `ios-local-model-${COHERE}`]);
+    expect(row(COHERE)?.textContent).toContain("Cohere Transcribe 2.0 Nano");
+    expect(row(COHERE)?.textContent).toContain("446 MB");
     expect(host.textContent).not.toContain("Parakeet");
-    expect(host.textContent).not.toContain("Cohere");
   });
 
-  test("a 6 GB iPhone offers Apple Speech then Parakeet, and never Cohere", async () => {
+  test("a 6 GB iPhone offers Apple Speech, Parakeet, and Cohere Nano", async () => {
     iphone({ ramBytes: GB6 });
     await render();
     expect(picker()?.querySelector("h3")?.textContent).toBe("Local model on this iPhone");
-    expect(rows().map((node) => node.getAttribute("data-testid"))).toEqual(["ios-local-model-apple-speech", `ios-local-model-${PARAKEET}`]);
+    expect(rows().map((node) => node.getAttribute("data-testid"))).toEqual(
+      ["ios-local-model-apple-speech", `ios-local-model-${PARAKEET}`, `ios-local-model-${COHERE}`]);
     expect(row(PARAKEET)?.textContent).toContain("Parakeet TDT 0.6B v3");
     expect(row(PARAKEET)?.textContent).toContain("632 MB");
-    expect(host.textContent).not.toContain("Cohere");
+    expect(row(COHERE)?.textContent).toContain("446 MB");
   });
 
-  test("an 8 GB iPhone offers all three in order, with Cohere's sizes and when it runs", async () => {
+  test("an 8 GB iPhone offers all three in order, with Cohere's 446 MB size and background support", async () => {
     iphone({ ramBytes: GB8 });
     await render();
     expect(rows().map((node) => node.getAttribute("data-testid"))).toEqual(
       ["ios-local-model-apple-speech", `ios-local-model-${PARAKEET}`, `ios-local-model-${COHERE}`]);
     expect(row(COHERE)?.textContent).toContain("Cohere Transcribe 2.0 Nano");
-    expect(row(COHERE)?.textContent).toContain("567 MB · Runs while app is open");
+    expect(row(COHERE)?.textContent).toContain("446 MB");
+    expect(row(COHERE)?.textContent).not.toContain("Runs while app is open");
     expect(row("apple-speech")?.textContent).toContain("Built into iOS");
     expect(radio("apple-speech")?.checked).toBe(true);
     // A model is chosen once it is on the iPhone; until then its row offers Download.
@@ -169,7 +169,7 @@ describe("downloading, choosing and removing an iPhone model", () => {
     await settle();
     expect(calls.selectModel).toEqual([COHERE]);
     expect(radio(COHERE)?.checked).toBe(true);
-    expect(row(COHERE)?.textContent).toContain("Runs while app is open");
+    expect(row(COHERE)?.textContent).not.toContain("Runs while app is open");
   });
 
   test("a failed download says why on its row and offers Try again", async () => {

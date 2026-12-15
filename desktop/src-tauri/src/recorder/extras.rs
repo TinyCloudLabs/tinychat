@@ -427,7 +427,11 @@ fn effective_selected(stored: Option<&str>, rows: &[ModelRow]) -> Option<String>
     match stored {
         None => rows
             .iter()
-            .find(|row| row.id == APPLE_SPEECH_MODEL_ID && row.downloaded)
+            .find(|row| row.id == COHERE_NANO_MODEL_ID)
+            .or_else(|| {
+                rows.iter()
+                    .find(|row| row.id == APPLE_SPEECH_MODEL_ID && row.downloaded)
+            })
             .map(|row| row.id.clone()),
         Some(gated) if is_gated_model(gated) => {
             if rows.iter().any(|row| row.id == gated) {
@@ -447,10 +451,10 @@ pub async fn recorder_models_list(app: tauri::AppHandle) -> Result<Vec<ModelRow>
     super::ensure(&app);
     let stored = preferences(&app).await?.selected_model;
     let mut rows = Vec::new();
-    if let Some(row) = apple_speech_row(&app).await {
+    if let Some(row) = cohere_row(&app, &crate::cohere_models::NANO) {
         rows.push(row);
     }
-    if let Some(row) = cohere_row(&app, &crate::cohere_models::NANO) {
+    if let Some(row) = apple_speech_row(&app).await {
         rows.push(row);
     }
     if let Some(row) = parakeet_row(&app).await {
@@ -671,10 +675,16 @@ pub async fn recorder_models_get(app: tauri::AppHandle) -> Result<Option<String>
 pub(crate) async fn selected_model_id(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     let stored = preferences(app).await?.selected_model;
     match stored.as_deref() {
-        None => Ok(apple_speech_row(app)
-            .await
-            .filter(|row| row.downloaded)
-            .map(|row| row.id)),
+        None => {
+            if crate::local::cohere_eligible(app, &crate::cohere_models::NANO) {
+                Ok(Some(COHERE_NANO_MODEL_ID.to_string()))
+            } else {
+                Ok(apple_speech_row(app)
+                    .await
+                    .filter(|row| row.downloaded)
+                    .map(|row| row.id))
+            }
+        }
         Some(APPLE_SPEECH_MODEL_ID) => {
             if apple_speech_row(app).await.is_some() {
                 Ok(Some(APPLE_SPEECH_MODEL_ID.to_string()))
@@ -1018,6 +1028,15 @@ async fn download_cohere_until_done(
                     error: None,
                 },
             );
+            if spec.id == COHERE_NANO_MODEL_ID {
+                let selected = preferences(&app)
+                    .await
+                    .ok()
+                    .and_then(|prefs| prefs.selected_model);
+                if selected.is_none() || selected.as_deref() == Some(COHERE_NANO_MODEL_ID) {
+                    let _ = app.emit(MODEL_SELECTION_EVENT, COHERE_NANO_MODEL_ID);
+                }
+            }
             Ok(())
         }
         Err(error) => {
@@ -1424,7 +1443,17 @@ mod tests {
     }
 
     #[test]
-    fn effective_selected_auto_selects_installed_apple_speech_when_none_stored() {
+    fn effective_selected_prefers_cohere_nano_then_apple_speech_when_none_stored() {
+        let with_cohere = vec![
+            test_row("cohere-transcribe-2.0-nano", false),
+            test_row("apple-speech", true),
+            test_row("QuantizedTinyEn", true),
+        ];
+        assert_eq!(
+            effective_selected(None, &with_cohere).as_deref(),
+            Some("cohere-transcribe-2.0-nano")
+        );
+
         let installed = vec![
             test_row("apple-speech", true),
             test_row("QuantizedTinyEn", true),

@@ -26,10 +26,27 @@ public struct OnDeviceModelSpec: Equatable, Sendable {
     public let totalBytes: Int64
     /// The phone's physical memory this model needs; 0 for any phone.
     public let minimumRamBytes: UInt64
-    /// `owner/name` on Hugging Face; empty for a built-in model.
+    /// `owner/name` on Hugging Face (or source repo ID); empty for a built-in model.
     public let repo: String
     public let revision: String
+    /// Optional CDN/worker base URL when artifacts are hosted outside Hugging Face.
+    public let baseURL: String?
     public let manifest: [ModelFile]
+
+    public init(id: String, label: String, builtIn: Bool, foregroundOnly: Bool,
+                totalBytes: Int64, minimumRamBytes: UInt64,
+                repo: String, revision: String, baseURL: String? = nil, manifest: [ModelFile]) {
+        self.id = id
+        self.label = label
+        self.builtIn = builtIn
+        self.foregroundOnly = foregroundOnly
+        self.totalBytes = totalBytes
+        self.minimumRamBytes = minimumRamBytes
+        self.repo = repo
+        self.revision = revision
+        self.baseURL = baseURL
+        self.manifest = manifest
+    }
 
     public func eligible(ramBytes: UInt64) -> Bool { ramBytes >= minimumRamBytes }
 
@@ -38,6 +55,9 @@ public struct OnDeviceModelSpec: Equatable, Sendable {
         let encoded = file.path.split(separator: "/")
             .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
             .joined(separator: "/")
+        if let baseURL {
+            return URL(string: "\(baseURL)/\(encoded)")!
+        }
         return URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(encoded)")!
     }
 }
@@ -80,21 +100,18 @@ public enum OnDeviceModelCatalog {
             ModelFile("parakeet_vocab.json", 151_122, "7ec60e05f1b24480736ec0eed40900f4626bce1fa9a60fd700ec7e2a59198735"),
         ])
 
-    /// 8-bit MLX on the GPU; for phones with 8 GB or more, and only while the app is open.
+    /// int8 CPU engine (`CTstt`, mmap'd weights); runs in background and on 4–8+ GB iPhones.
     public static let cohereNano = OnDeviceModelSpec(
-        id: cohereNanoId, label: "Cohere Transcribe 2.0 Nano", builtIn: false, foregroundOnly: true,
-        totalBytes: 566_580_888, minimumRamBytes: 7_500_000_000,
-        repo: "mlx-community/cohere-transcribe-2.0-nano-8bit", revision: "a672c2ff33b580749bd81473b4526a1a0b021e9f",
+        id: cohereNanoId, label: "Cohere Transcribe 2.0 Nano", builtIn: false, foregroundOnly: false,
+        totalBytes: 445_565_308, minimumRamBytes: 0,
+        repo: "CohereLabs/cohere-transcribe-2.0-nano", revision: "d99838e261282b5198596c33d7a106ca66230ff0",
+        baseURL: "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1",
         manifest: [
-            ModelFile("config.json", 2422, "1d19bb6e8606415cc7471971fc8dd9fb06793167c2205a926584f1e98a73bc59"),
-            ModelFile("processor_config.json", 1187, "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773"),
-            ModelFile("tokenizer.json", 1_816_684, "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5"),
-            ModelFile("tokenizer_config.json", 4238, "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3"),
-            ModelFile("model.safetensors", 564_756_357, "f2f6c7d47702ff49b4b17d94f1876d92e136d6abfd74cc2364ddf0769764790f"),
+            ModelFile("cohere_nano.q8.tstt", 445_565_308, "f0a4de440b240bf4703122749826814f3f21194d1568dac0f14887fcc48762fe"),
         ])
 
     /// Every model, in picker order.
-    public static let all: [OnDeviceModelSpec] = [appleSpeech, parakeet, cohereNano]
+    public static let all: [OnDeviceModelSpec] = [cohereNano, appleSpeech, parakeet]
 
     public static func spec(_ id: String) -> OnDeviceModelSpec? { all.first { $0.id == id } }
 

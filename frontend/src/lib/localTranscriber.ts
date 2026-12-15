@@ -25,7 +25,7 @@ export const PARAKEET_MODEL_ID = "soniqo-parakeet-batch";
 /** Built-in macOS 26+ on-device SpeechAnalyzer engine: zero download from TinyCloud or HF. */
 export const APPLE_SPEECH_MODEL_ID = "apple-speech";
 
-/** Cohere Transcribe 2.0 Nano, run on this Mac by the desktop app's MLX helper. */
+/** Cohere Transcribe 2.0 Nano, run on this Mac via the in-process `tstt` C engine. */
 export const COHERE_NANO_MODEL_ID = "cohere-transcribe-2.0-nano";
 
 /** Cohere Transcribe 2.0, run on this Mac by the desktop app's MLX helper. */
@@ -42,7 +42,7 @@ export const LOCAL_APPLE_SPEECH_MODEL = { id: APPLE_SPEECH_MODEL_ID, label: "App
 export const LOCAL_PARAKEET_MODEL = { id: PARAKEET_MODEL_ID, label: "Parakeet TDT 0.6B v3", sizeBytes: 674_356_069 } as const;
 
 /** The Cohere Transcribe 2.0 Nano row as the app lists it (desktop/src-tauri/src/recorder/extras.rs). */
-export const LOCAL_COHERE_NANO_MODEL = { id: COHERE_NANO_MODEL_ID, label: "Cohere Transcribe 2.0 Nano", sizeBytes: 566_580_888 } as const;
+export const LOCAL_COHERE_NANO_MODEL = { id: COHERE_NANO_MODEL_ID, label: "Cohere Transcribe 2.0 Nano", sizeBytes: 445_565_308 } as const;
 
 /** The Cohere Transcribe 2.0 row as the app lists it (desktop/src-tauri/src/recorder/extras.rs). */
 export const LOCAL_COHERE_2B_MODEL = { id: COHERE_2B_MODEL_ID, label: "Cohere Transcribe 2.0", sizeBytes: 2_097_564_221 } as const;

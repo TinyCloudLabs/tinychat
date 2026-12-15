@@ -640,8 +640,9 @@ describe("Local without its on-device model", () => {
     expect(stop.action).toBeUndefined();
   });
 
-  test("the Mac and the web never get a model download control", () => {
-    expect(localStop(ABSENT, { start: noop, error: null }, "web").action).toBeUndefined();
+  test("the Mac and unsupported browsers never get a model download control; web with local model does", () => {
+    expect(localStop(null, { start: noop, error: null }, "web").action).toBeUndefined();
+    expect(localStop(ABSENT, { start: noop, error: null }, "web").action?.label).toBe(FINAL_COPY.modelUnavailable);
   });
 });
 

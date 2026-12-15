@@ -127,19 +127,32 @@ describe("transcription modes availability", () => {
       model(state),
       false,
     ).available;
-    expect(available).toBe(shell === "phone");
+    expect(available).toBe(shell === "phone" || shell === "web");
   });
 
   test("phone Local is not offered only while the phone's model status is unknown", () => {
     expect(modeAvailability("local", "phone", null).available).toBe(false);
   });
 
+  test("web without a local model never offers Local regardless of model absence, and web with a local model enables Local in this browser", () => {
+    expect(modeAvailability("local", "web", null)).toEqual({
+      available: false,
+      reason: "needs the app",
+    });
+    const webCohere = model("absent");
+    expect(modeAvailability("local", "web", webCohere)).toEqual({
+      available: true,
+    });
+    const stops = scaleStops("web", webCohere);
+    expect(stops.find((s) => s.id === "local")?.subLabel.web).toBe("in this browser");
+    expect(stops.find((s) => s.id === "local")?.captions.web).toBe(FINAL_COPY.modes.localWebAvailableCaption);
+  });
+
   test.each(modelStates)(
-    "web never offers Local regardless of model state %s",
+    "web with a local model status (%s) offers Local",
     (state) => {
       expect(modeAvailability("local", "web", model(state))).toEqual({
-        available: false,
-        reason: "needs the app",
+        available: true,
       });
     },
   );

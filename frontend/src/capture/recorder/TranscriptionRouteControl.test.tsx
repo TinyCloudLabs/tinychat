@@ -115,7 +115,7 @@ describe("TranscriptionRouteControl", () => {
     await fake.plugin.selectModel({ id: "cohere-transcribe-2.0-nano" });
     await onDeviceSttStore.refresh();
     const missing = line();
-    expect(missing).toContain("with Cohere Transcribe 2.0 Nano once it&#x27;s downloaded. Not downloaded (567 MB)");
+    expect(missing).toContain("with Cohere Transcribe 2.0 Nano once it&#x27;s downloaded. Not downloaded (446 MB)");
     expect(missing).toContain(">Download</button>");
     __resetOnDeviceSttStoreForTests();
   });

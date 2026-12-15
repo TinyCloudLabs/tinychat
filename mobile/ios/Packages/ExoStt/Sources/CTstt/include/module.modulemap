@@ -1,0 +1,4 @@
+module CTstt {
+    header "tstt.h"
+    export *
+}

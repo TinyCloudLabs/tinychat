@@ -6,25 +6,26 @@ final class OnDeviceModelCatalogTests: XCTestCase {
     private let sixGB: UInt64 = 5_600_000_000
     private let eightGB: UInt64 = 7_600_000_000
 
-    func testAFourGigabytePhoneOffersOnlyAppleSpeech() {
-        XCTAssertEqual(OnDeviceModelCatalog.eligible(ramBytes: fourGB).map(\.id), ["apple-speech"])
+    func testAFourGigabytePhoneOffersCohereAndAppleSpeech() {
+        XCTAssertEqual(OnDeviceModelCatalog.eligible(ramBytes: fourGB).map(\.id),
+                       ["cohere-transcribe-2.0-nano", "apple-speech"])
     }
 
     func testASixGigabytePhoneAddsParakeet() {
         XCTAssertEqual(OnDeviceModelCatalog.eligible(ramBytes: sixGB).map(\.id),
-                       ["apple-speech", "parakeet-tdt-0.6b-v3-coreml"])
+                       ["cohere-transcribe-2.0-nano", "apple-speech", "parakeet-tdt-0.6b-v3-coreml"])
     }
 
     func testAnEightGigabytePhoneOffersAllThreeInPickerOrder() {
         XCTAssertEqual(OnDeviceModelCatalog.eligible(ramBytes: eightGB).map(\.id),
-                       ["apple-speech", "parakeet-tdt-0.6b-v3-coreml", "cohere-transcribe-2.0-nano"])
+                       ["cohere-transcribe-2.0-nano", "apple-speech", "parakeet-tdt-0.6b-v3-coreml"])
     }
 
     func testTheThresholdsAreInclusive() {
         XCTAssertTrue(OnDeviceModelCatalog.parakeet.eligible(ramBytes: 5_500_000_000))
         XCTAssertFalse(OnDeviceModelCatalog.parakeet.eligible(ramBytes: 5_499_999_999))
-        XCTAssertTrue(OnDeviceModelCatalog.cohereNano.eligible(ramBytes: 7_500_000_000))
-        XCTAssertFalse(OnDeviceModelCatalog.cohereNano.eligible(ramBytes: 7_499_999_999))
+        XCTAssertTrue(OnDeviceModelCatalog.cohereNano.eligible(ramBytes: fourGB))
+        XCTAssertTrue(OnDeviceModelCatalog.cohereNano.eligible(ramBytes: 0))
     }
 
     func testTheTwoBillionParameterCohereIsNeverOffered() {
@@ -49,9 +50,9 @@ final class OnDeviceModelCatalogTests: XCTestCase {
 
         let cohere = OnDeviceModelCatalog.cohereNano
         XCTAssertFalse(cohere.builtIn)
-        XCTAssertTrue(cohere.foregroundOnly)
-        XCTAssertEqual(cohere.totalBytes, 566_580_888)
-        XCTAssertEqual(cohere.manifest.count, 5)
+        XCTAssertFalse(cohere.foregroundOnly)
+        XCTAssertEqual(cohere.totalBytes, 445_565_308)
+        XCTAssertEqual(cohere.manifest.count, 1)
     }
 
     func testEveryManifestAddsUpToItsTotalAndPinsAFullHash() {
@@ -71,8 +72,8 @@ final class OnDeviceModelCatalogTests: XCTestCase {
         XCTAssertEqual(parakeet.url(for: parakeet.manifest[0]).absoluteString,
                        "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/resolve/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe/Decoder.mlmodelc/analytics/coremldata.bin")
         let cohere = OnDeviceModelCatalog.cohereNano
-        XCTAssertEqual(cohere.url(for: cohere.manifest[4]).absoluteString,
-                       "https://huggingface.co/mlx-community/cohere-transcribe-2.0-nano-8bit/resolve/a672c2ff33b580749bd81473b4526a1a0b021e9f/model.safetensors")
+        XCTAssertEqual(cohere.url(for: cohere.manifest[0]).absoluteString,
+                       "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1/cohere_nano.q8.tstt")
         for spec in OnDeviceModelCatalog.all {
             for file in spec.manifest { XCTAssertTrue(DownloadRedirectPolicy.allows(spec.url(for: file), redirectCount: 0)) }
         }

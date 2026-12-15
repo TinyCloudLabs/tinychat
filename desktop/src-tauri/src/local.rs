@@ -391,6 +391,8 @@ pub struct ActiveJob {
     kill: tokio::sync::Notify,
     /// Set by the first terminal event (completed, failed or stopped): a job reports one.
     terminal: AtomicBool,
+    /// Set on cancellation for in-process `tstt-engine` jobs.
+    cancel: AtomicBool,
     /// The helper's pid while it runs; 0 before it starts and after it exits.
     pid: AtomicU32,
 }
@@ -405,8 +407,9 @@ impl ActiveJob {
         self.terminal.load(Ordering::SeqCst)
     }
 
-    /// SIGTERM to a running helper (SIGKILL follows from the stopper) and wakes the stopper.
+    /// Cancels in-process `tstt-engine` decoding or sends SIGTERM to a running helper.
     fn terminate(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
         signal_pid(self.pid.load(Ordering::SeqCst), SIGTERM);
         self.kill.notify_one();
     }
@@ -539,7 +542,7 @@ pub(crate) fn cohere_models_root<R: tauri::Runtime>(
 }
 
 struct CohereReady {
-    helper: HelperPaths,
+    helper: Option<HelperPaths>,
     root: PathBuf,
     model_dir: PathBuf,
 }
@@ -548,11 +551,15 @@ fn cohere_ready(app: &AppHandle, spec: &ModelSpec) -> Result<CohereReady, LocalE
     let unavailable = || {
         LocalError::new(
             "model_unavailable",
-            format!("{} is unavailable on this Mac", spec.label),
+            format!("{} is unavailable on this device", spec.label),
         )
     };
-    let helper = cohere_helper(app).ok_or_else(unavailable)?;
-    if !cohere_models::eligible(spec, cohere_models::current_host(), true) {
+    let helper = if spec.is_tstt {
+        None
+    } else {
+        Some(cohere_helper(app).ok_or_else(unavailable)?)
+    };
+    if !cohere_models::eligible(spec, cohere_models::current_host(), helper.is_some()) {
         return Err(unavailable());
     }
     let root = cohere_models_root(app).map_err(|e| LocalError::new("model_unavailable", e))?;
@@ -611,7 +618,11 @@ async fn run_cohere_job(
 ) {
     tracing::info!(target: "exo_dev::whisper", kind = "pipeline", source_id = %session_id,
         operation = "cohere", model = spec.id, phase = "start");
-    let outcome = run_cohere_helper(&app, &job, &session_id, &audio, spec, &ready).await;
+    let outcome = if spec.is_tstt {
+        run_tstt_in_process(&app, &job, &session_id, &audio, spec, &ready).await
+    } else {
+        run_cohere_helper(&app, &job, &session_id, &audio, spec, &ready).await
+    };
     let phase = match &outcome {
         CohereOutcome::Completed(_) => "completed",
         CohereOutcome::Failed { .. } => "failed",
@@ -664,6 +675,87 @@ fn cohere_args(model_dir: &Path, audio: &Path, spec: &ModelSpec) -> Vec<std::ffi
     ]
 }
 
+async fn run_tstt_in_process(
+    app: &AppHandle,
+    job: &Arc<ActiveJob>,
+    session_id: &str,
+    audio: &Path,
+    spec: &'static ModelSpec,
+    ready: &CohereReady,
+) -> CohereOutcome {
+    let model_dir = ready.model_dir.clone();
+    let audio_path = audio.to_path_buf();
+    let language = RequestSpec::production(spec.id)
+        .languages
+        .into_iter()
+        .next();
+    let app_for_blocking = app.clone();
+    let job_for_blocking = job.clone();
+    let session_for_blocking = session_id.to_string();
+
+    if job.finished() {
+        return CohereOutcome::Stopped;
+    }
+    let _ = app.emit(TRANSCRIPTION_EVENT, started_event(session_id));
+
+    let res = tokio::task::spawn_blocking(move || {
+        cohere_models::verify_model_integrity(&model_dir, spec)
+            .map_err(|e| format!("model_unavailable: {e}. Download the model again."))?;
+        let canonical_dir =
+            std::fs::canonicalize(&model_dir).map_err(|e| format!("model_unavailable: {e}"))?;
+        let model_file_name = spec
+            .files
+            .first()
+            .map(|f| f.name)
+            .ok_or_else(|| "model_unavailable: missing model file".to_string())?;
+        let model_file = canonical_dir.join(model_file_name);
+        let canonical_audio = std::fs::canonicalize(&audio_path)
+            .ok()
+            .filter(|p| std::fs::metadata(p).is_ok_and(|meta| meta.is_file()))
+            .ok_or_else(|| "recording_unavailable: the staged recording is missing".to_string())?;
+        if job_for_blocking.finished() {
+            return Err("cancelled".to_string());
+        }
+
+        let mut last_fraction = -1.0f64;
+        tstt_engine::transcribe_file(
+            &model_file,
+            &canonical_audio,
+            spec.id,
+            language.as_deref(),
+            &job_for_blocking.cancel,
+            |fraction| {
+                if (fraction - last_fraction).abs() >= 0.01 || fraction >= 1.0 {
+                    last_fraction = fraction;
+                    if !job_for_blocking.finished() {
+                        let _ = app_for_blocking
+                            .emit(TRANSCRIPTION_EVENT, progress_event(&session_for_blocking, fraction));
+                    }
+                }
+            },
+        )
+        .map_err(|e| match e {
+            tstt_engine::TsttError::Cancelled => "cancelled".to_string(),
+            tstt_engine::TsttError::ModelLoad(msg) => format!("model_unavailable: {msg}"),
+            other => other.to_string(),
+        })
+    })
+    .await;
+
+    if job.finished() || job.cancel.load(Ordering::Relaxed) {
+        return CohereOutcome::Stopped;
+    }
+    match res {
+        Ok(Ok(response)) => match normalize_response(response) {
+            Ok(normalized) => CohereOutcome::Completed(normalized),
+            Err(error) => cohere_failure(format!("Cohere Transcribe gave an unexpected result: {error}")),
+        },
+        Ok(Err(err)) if err == "cancelled" => CohereOutcome::Stopped,
+        Ok(Err(err)) => cohere_failure(err),
+        Err(err) => cohere_failure(format!("Cohere Transcribe task failed: {err}")),
+    }
+}
+
 async fn run_cohere_helper(
     app: &AppHandle,
     job: &Arc<ActiveJob>,
@@ -674,6 +766,9 @@ async fn run_cohere_helper(
 ) -> CohereOutcome {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 
+    let Some(helper) = &ready.helper else {
+        return cohere_failure("model_unavailable: Cohere helper binary missing");
+    };
     // Every spawn re-reads all five files: their exact sizes and SHA-256 digests.
     let model_dir = ready.model_dir.clone();
     let verified = tokio::task::spawn_blocking(move || {
@@ -698,13 +793,12 @@ async fn run_cohere_helper(
         return CohereOutcome::Stopped;
     }
     // MLX's last fallback for its shaders is default.metallib in the working directory.
-    let working_dir = ready
-        .helper
+    let working_dir = helper
         .metallib
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| ready.root.clone());
-    let mut command = tokio::process::Command::new(&ready.helper.binary);
+    let mut command = tokio::process::Command::new(&helper.binary);
     command
         .args(cohere_args(&model_dir, &audio, spec))
         .env_clear()
