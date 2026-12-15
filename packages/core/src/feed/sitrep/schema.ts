@@ -312,8 +312,11 @@ export const GRANT_LIFETIME_RE = /^[1-9]\d*[hd]$/;
 export const GRANT_LIFETIME_MAX_HOURS = 2160;
 /** A grantLifetime in hours ("7d" = 168). NaN for text that is not a lifetime. */
 export const grantLifetimeHours = (value: string): number => (GRANT_LIFETIME_RE.test(value) ? Number.parseInt(value, 10) * (value.endsWith("d") ? 24 : 1) : Number.NaN);
-export const APPROVAL_TYPES = ["openkey", "delegation", "claude", "secret", "go"] as const;
+export const APPROVAL_TYPES = ["openkey", "claude", "secret", "go"] as const;
 export type ApprovalType = (typeof APPROVAL_TYPES)[number];
+/** Maximum validity window (24 hours) for an OpenKey one-tap request link. */
+export const ONE_TAP_MAX_LIFE_MS = 24 * 60 * 60 * 1000;
+const OWNER_DID_RE = /^did:(?:pkh:eip155:[1-9]\d*:0x[a-fA-F0-9]{40}|key:z[1-9A-HJ-NP-Za-km-z]+|jwk:[A-Za-z0-9_-]+)$/;
 /** What a "go" approval releases: Sam's go on a release, a deploy window, a spend or a publication. */
 export const GO_KINDS = ["release", "deploy", "spend", "publish"] as const;
 export type GoKind = (typeof GO_KINDS)[number];
@@ -349,8 +352,12 @@ export const ApprovalSchema = z
     approvalType: z.enum(APPROVAL_TYPES),
     /** Go approvals: what Sam's go releases. */
     approvalKind: z.enum(GO_KINDS).optional(),
-    /** The consent page: openkey.so/delegate|device|oauth/consent, claude.com/cai/oauth/authorize (claude), or secrets.tinycloud.xyz/request for secrets. Absent on go approvals. */
+    /** The consent page: openkey.so/delegate|device|oauth/consent, canonical openkey.so/a/..., claude.com/cai/oauth/authorize (claude), or secrets.tinycloud.xyz/request for secrets. Absent on go approvals. */
     url: z.string().max(16000).optional(),
+    /** OpenKey one-tap approvals: whether the waiting request is pinned to a specific owner DID. */
+    ownerPinned: z.boolean().optional(),
+    /** OpenKey approvals: verifiable DID of the pinned owner. */
+    ownerDid: z.string().trim().max(256).regex(OWNER_DID_RE, "a verifiable owner DID (did:pkh:eip155:…, did:key:… or did:jwk:…)").optional(),
     /** When this link was (re)issued; a code pasted before it no longer counts. */
     issuedAt: Iso,
     expiresAt: Iso.optional(),
@@ -416,6 +423,13 @@ export const ApprovalSchema = z
       ctx.addIssue({ code: "custom", path: ["approvalKind"], message: "approvalKind (--kind) is only for go approvals" });
     }
     const urlKind = approval.url === undefined ? null : approvalUrlKind(approval.url);
+    if (approval.approvalType !== "openkey" && (approval.ownerPinned !== undefined || approval.ownerDid !== undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [approval.ownerPinned !== undefined ? "ownerPinned" : "ownerDid"],
+        message: "ownerPinned and ownerDid only go with an openkey approval",
+      });
+    }
     if (approval.approvalType === "secret") {
       if (urlKind !== "secrets") ctx.addIssue({ code: "custom", path: ["url"], message: "a secret approval links the Secret Manager request page (https://secrets.tinycloud.xyz/request?…) from `tc secrets request`" });
       if (!approval.name) ctx.addIssue({ code: "custom", path: ["name"], message: "a secret approval names the secret" });
@@ -425,8 +439,30 @@ export const ApprovalSchema = z
       if (urlKind !== "claude") ctx.addIssue({ code: "custom", path: ["url"], message: "a claude sign-in links the consent page `claude setup-token` prints: https://claude.com/cai/oauth/authorize?…" });
       if (!approval.target) ctx.addIssue({ code: "custom", path: ["target"], message: "a claude sign-in names whose seat or account it is for: --target \"…\"" });
       if (!approval.codeExpected) ctx.addIssue({ code: "custom", path: ["codeExpected"], message: "a claude sign-in takes the code Sam pastes back from the consent page" });
-    } else if (approval.approvalType !== "go" && urlKind !== "openkey") {
-      ctx.addIssue({ code: "custom", path: ["url"], message: "an openkey or delegation approval links an OpenKey consent page: https://openkey.so/delegate?…, /device?… or /oauth/consent?…" });
+    } else if (approval.approvalType === "openkey") {
+      if (urlKind !== "openkey" && urlKind !== "openkey-one-tap") {
+        ctx.addIssue({ code: "custom", path: ["url"], message: "an openkey approval links an OpenKey consent or request page: https://openkey.so/delegate?…, /device?…, /oauth/consent?… or /a/…" });
+      }
+      if (urlKind === "openkey-one-tap") {
+        if (approval.codeExpected) {
+          ctx.addIssue({ code: "custom", path: ["codeExpected"], message: "a one-tap OpenKey approval completes in OpenKey with no approval code" });
+        }
+        if (!approval.expiresAt) {
+          ctx.addIssue({ code: "custom", path: ["expiresAt"], message: "a one-tap OpenKey approval requires expiresAt" });
+        } else {
+          const issuedMs = Date.parse(approval.issuedAt);
+          const expiresMs = Date.parse(approval.expiresAt);
+          if (!Number.isFinite(issuedMs) || !Number.isFinite(expiresMs) || expiresMs < issuedMs || expiresMs - issuedMs > ONE_TAP_MAX_LIFE_MS) {
+            ctx.addIssue({ code: "custom", path: ["expiresAt"], message: "a one-tap OpenKey approval expires at most 24 hours after issuedAt" });
+          }
+        }
+        if (approval.ownerPinned !== true) {
+          ctx.addIssue({ code: "custom", path: ["ownerPinned"], message: "a one-tap OpenKey approval requires ownerPinned: true" });
+        }
+        if (!approval.ownerDid) {
+          ctx.addIssue({ code: "custom", path: ["ownerDid"], message: "a one-tap OpenKey approval requires ownerDid" });
+        }
+      }
     }
     if (approval.partOf === approval.id) ctx.addIssue({ code: "custom", path: ["partOf"], message: "an approval cannot be part of itself" });
     if (approval.forAsk) {
@@ -666,8 +702,8 @@ export const threadClosed = (record: BoardRecord): boolean =>
 
 // ── Sam's records ────────────────────────────────────────────────────
 
-/** answer/drop/accept-default answer an ask; code pastes an approval's code; done says Sam did his part of an approval. */
-export const ANSWER_ACTIONS = ["answer", "drop", "accept-default", "code", "done"] as const;
+/** answer/drop/accept-default answer an ask; code pastes an approval's code; done confirms an approval; decline/reissue respond to an approval. */
+export const ANSWER_ACTIONS = ["answer", "drop", "accept-default", "code", "done", "decline", "reissue"] as const;
 export type AnswerAction = (typeof ANSWER_ACTIONS)[number];
 
 const TEXT_MAX = 4000;
@@ -695,7 +731,9 @@ export const AnswerSchema = z
     if (answer.action === "accept-default" && !answer.choice) {
       ctx.addIssue({ code: "custom", path: ["choice"], message: "accepting the recommendation names the option" });
     }
-    if (answer.action === "code" && !/^\S{4,}$/.test(answer.text)) {
+    if (answer.action === "code" && /^https?:\/\//i.test(answer.text)) {
+      ctx.addIssue({ code: "custom", path: ["text"], message: "paste the one-time code, not a link" });
+    } else if (answer.action === "code" && !/^\S{4,}$/.test(answer.text)) {
       ctx.addIssue({ code: "custom", path: ["text"], message: "a code is at least 4 characters, without spaces" });
     }
     if (answer.action !== "code" && answer.text.length > TEXT_MAX) {

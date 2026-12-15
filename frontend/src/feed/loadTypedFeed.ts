@@ -1,6 +1,7 @@
 import type { FeedCardState, FeedResponse, FeedResponseHandling, FeedResponsePayload } from "@tinycloud/sdk-services/feed";
 import { cardGroup, emptySitrepOwnerData, ownerThreadResponseKey, parseSitrepCardPayload, mergeSitrepStates, validateState, type GroupPriority, type SitrepOwnerData } from "@tinyboilerplate/core/feed/sitrep";
 import { addCanonicalOwnerEvent, combineOwnerData } from "./sitrepOwnerStore";
+import { isCourierPublisher } from "./feedData";
 import { homeGroupScope, ownerCardKey } from "./feedIdentity";
 import type { AgentRead } from "./feedRead";
 import type { HomeFeedEntry } from "./feedStoreTypes";
@@ -32,7 +33,7 @@ function handlingOf(read: Pick<AgentRead, "handling">, state: FeedCardState, res
  * the agent did with each response ("Received") and a post's answers; a typed card its full owner history.
  */
 export function enrichTypedEntry(entry: HomeFeedEntry, read: Pick<AgentRead, "payload" | "handling">, history: readonly FeedResponse[], privateOwners: Record<string, SitrepOwnerData>, archives: OwnerArchiveProjection, groupPriorities: ReadonlyMap<string, GroupPriority>): HomeFeedEntry {
-  const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+  const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
   if (!typed || typed.record.kind !== entry.state.card.kind) {
     const responsePayloads: Record<string, FeedResponsePayload> = {};
     for (const response of history) {

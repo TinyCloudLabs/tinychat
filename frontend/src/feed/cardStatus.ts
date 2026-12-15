@@ -41,6 +41,10 @@ export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undef
     if (!projectedKind && payloadExpired && (typed.attention === "needs-action" || typed.attention === "information")) return "Expired";
     switch (typed.attention) {
       case "closed": {
+        if (typed.record?.kind === "approval") {
+          if (typed.record.status === "done") return "Approved";
+          if (typed.record.status === "cancelled") return typed.answer?.action === "decline" ? "Declined" : "Cancelled";
+        }
         // The board's own outcome, not only this revision's answer: closing an ask publishes a new revision, and Sam's
         // answer stays with the revision he answered.
         const outcome = typed.record?.kind === "ask" ? typed.record.status : undefined;
@@ -49,7 +53,7 @@ export function cardStatus(entry: HomeFeedEntry, typed: SitrepProjection | undef
       case "snoozed": return "Snoozed";
       case "not-needed": return "Not needed";
       case "needs-action": return snoozed ? "Snoozed" : "Needs you";
-      case "handled": return outcomeWord(entry) ?? `Waiting on ${agent}`;
+      case "handled": return typed.answer?.action === "decline" ? "Declined" : outcomeWord(entry) ?? `Waiting on ${agent}`;
       default: return "Information";
     }
   }

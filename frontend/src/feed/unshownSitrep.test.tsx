@@ -95,6 +95,13 @@ const VARIANTS: readonly Variant[] = [
     names: ["QUINCE_SIGNING_KEY"], nameWhy: [{ name: "QUINCE_SIGNING_KEY", why: "Rotates the quince signing material every Sunday." }],
     warning: "Approving lets roci overwrite the live quince key.",
   } },
+  { name: "approval, openkey one-tap", record: {
+    ...common("approval", "approval-openkey-onetap", "Approve scoped vault read"), context: CONTEXT, status: "open",
+    approvalType: "openkey", url: `https://openkey.so/a/${"a".repeat(26)}#v=4&k=${"A".repeat(43)}&c=bafkrei${"a".repeat(52)}`,
+    codeExpected: false, issuedAt: at(-10), expiresAt: at(60), grantLifetime: "12h",
+    ownerPinned: true, ownerDid: "did:pkh:eip155:1:0x1111111111111111111111111111111111111111",
+    profile: "synthetic-profile", scope: "software-factory", permissions: "Read scoped vault item",
+  } },
   { name: "incident", record: {
     ...common("incident", "incident-zephyr", "Marigold reads are slow"), status: "mitigated", severity: "sev1",
     impact: "Invoice pages take nine seconds to open.", startedAt: at(-517), resolvedAt: at(-73),
@@ -142,10 +149,10 @@ const VARIANTS: readonly Variant[] = [
 
 /**
  * Shown leaves drawn as something else, never as their own text: option ids as their labels, scopeGrant as "Whole-scope
- * grant", and bookkeeping (the fold into an ask, the constant "sam" on a cleared blocker).
+ * grant", grantLifetime as "Access lasts …" words, and bookkeeping (the fold into an ask, the constant "sam" on a cleared blocker).
  */
 function drawnOtherwise(path: string): boolean {
-  return path === "kind" || path === "recommend" || path === "default" || path === "scopeGrant" || /^(?:options|steps)\[\d+\]\.id$/.test(path) || path.startsWith("forAsk.") || /^clearedRefs\[\d+\]\.by$/.test(path);
+  return path === "kind" || path === "recommend" || path === "default" || path === "scopeGrant" || path === "grantLifetime" || /^(?:options|steps)\[\d+\]\.id$/.test(path) || path.startsWith("forAsk.") || /^clearedRefs\[\d+\]\.by$/.test(path);
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;

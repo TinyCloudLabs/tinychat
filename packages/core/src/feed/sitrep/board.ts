@@ -190,6 +190,14 @@ export function snoozePresets(now: number): SnoozePreset[] {
   ];
 }
 
+/** Filters snooze presets strictly before `expiresAt` when set. */
+export function availableSnoozePresets(now: number, expiresAt?: string): SnoozePreset[] {
+  const presets = snoozePresets(now);
+  const limit = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+  if (!Number.isFinite(limit)) return presets;
+  return presets.filter((preset) => Date.parse(preset.until) < limit);
+}
+
 export function stateFor(states: readonly SamState[], kind: Kind, id: string): SamState | undefined {
   return states.find((state) => state.kind === kind && state.id === id);
 }
@@ -226,22 +234,23 @@ export interface ApprovalView {
   grant?: ApprovalView;
 }
 
-function approvalView(approval: Approval, answers: readonly Answer[], now: number, grant?: ApprovalView): ApprovalView {
+export function approvalView(approval: Approval, answers: readonly Answer[], now: number, grant?: ApprovalView): ApprovalView {
   let answer: Answer | undefined;
   for (const candidate of answers) {
-    if (candidate.askId !== approval.id || (candidate.action !== "code" && candidate.action !== "done") || Date.parse(candidate.at) < Date.parse(approval.issuedAt)) continue;
+    if (candidate.askId !== approval.id || !["code", "done", "decline", "reissue"].includes(candidate.action) || Date.parse(candidate.at) < Date.parse(approval.issuedAt)) continue;
     // A go counts only for the issuance Sam saw, and only before its window closed (the watcher refuses both too).
     if (candidate.issuedAt && candidate.issuedAt !== approval.issuedAt) continue;
     if (approval.approvalType === "go" && approval.expiresAt && Date.parse(candidate.at) >= Date.parse(approval.expiresAt)) continue;
     if (!answer || Date.parse(candidate.at) > Date.parse(answer.at)) answer = candidate;
   }
   const own = approval.status === "answered" || Boolean(answer);
+  const reissuedOrDeclined = answer?.action === "reissue" || answer?.action === "decline";
   return {
     approval,
     answer,
     grant,
     handled: own && (!grant || grant.handled),
-    expired: approval.status === "expired" || (!own && Boolean(approval.expiresAt) && Date.parse(approval.expiresAt!) <= now),
+    expired: !reissuedOrDeclined && (approval.status === "expired" || (!own && Boolean(approval.expiresAt) && Date.parse(approval.expiresAt!) <= now)),
   };
 }
 

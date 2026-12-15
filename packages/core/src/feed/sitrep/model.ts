@@ -1,11 +1,11 @@
-import { askParts, currentAnswer, isSnoozedCard, openApprovals, partPending, partSteps, stateFor, waitingReport, type ApprovalView, type AskPartView } from "./board";
+import { approvalView, askParts, currentAnswer, isSnoozedCard, openApprovals, partPending, partSteps, stateFor, waitingReport, type ApprovalView, type AskPartView } from "./board";
 import { expiryOf } from "./expiry";
 import { isClosed, isKind, threadClosed, validateAnswer, validateClaimDecision, validateRecord, validateState, type Answer, type BoardRecord, type ClaimDecision, type Kind, type SamState } from "./schema";
 import { goStale } from "./transitions";
 import { decodeOwnerThreadMessage, type OwnerThreadMessage } from "./thread-payload";
 import type { SitrepCardPayload, SitrepOwnerData, SitrepMessageDelivery } from "./model-types";
 import type { PreparedCard } from "./import-bundle";
-import { findRecordSecrets } from "./guard";
+import { approvalUrlKind, findRecordSecrets } from "./guard";
 
 export const SITREP_PAYLOAD_TYPES = ["sitrep.answer", "sitrep.state", "sitrep.claim", "sitrep.thread"] as const;
 export type SitrepPayloadType = typeof SITREP_PAYLOAD_TYPES[number];
@@ -65,17 +65,37 @@ export function nextClaimDecisionAt(owner: SitrepOwnerData, id: string, now: num
 // result is shared by every caller: do not mutate it.
 const parsedPayloads = new WeakMap<object, SitrepCardPayload | null>();
 
+export interface ParseSitrepOptions {
+  /** True when the card arrived over the verified Courier connection. */
+  courier?: boolean;
+}
+
 /**
  * An invalid typed record is unsupported, not an actionable generic ask. So is one the board's secret guard would have
- * refused to write (a one-tap approval link, a key, a credential in any field): a card from a connected agent never
- * went through that guard, and Home must not render it as links or an approval.
+ * refused to write (a key, a credential in any field, or an unpinned/misplaced approval link): a card from a connected
+ * agent never went through that guard, and Home must not render it as links or an approval. Courier-relayed cards never
+ * carry an actionable one-tap OpenKey link.
  */
-export function parseSitrepCardPayload(value: unknown): SitrepCardPayload | null {
-  if (!value || typeof value !== "object") return parseSitrepCardPayloadUncached(value);
-  if (parsedPayloads.has(value)) return parsedPayloads.get(value)!;
-  const result = parseSitrepCardPayloadUncached(value);
-  parsedPayloads.set(value, result);
-  return result;
+export function parseSitrepCardPayload(value: unknown, options?: ParseSitrepOptions): SitrepCardPayload | null {
+  const parsed = !value || typeof value !== "object"
+    ? parseSitrepCardPayloadUncached(value)
+    : parsedPayloads.has(value)
+      ? parsedPayloads.get(value)!
+      : (() => {
+          const result = parseSitrepCardPayloadUncached(value);
+          parsedPayloads.set(value, result);
+          return result;
+        })();
+  if (!parsed) return null;
+  if (
+    options?.courier &&
+    parsed.record.kind === "approval" &&
+    typeof parsed.record.url === "string" &&
+    approvalUrlKind(parsed.record.url) === "openkey-one-tap"
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 function parseSitrepCardPayloadUncached(value: unknown): SitrepCardPayload | null {
@@ -136,10 +156,15 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
         if (part.notNeeded) { base.attention = "not-needed"; return base; }
       }
     }
+    if (!base.approval && record.status === "expired") {
+      base.approval = approvalView(record, lookup("approval", record.id), now);
+    }
     base.answer = base.approval?.answer;
   }
   // An expired ask Sam answered late, or an expired task he marked done late, waits on its agent like any other answer.
-  const answeredLate = record.status === "expired" && ((record.kind === "ask" && !!base.answer) || (record.kind === "task" && !!(state?.doneAt || state?.dismissedAt)));
+  // An open or expired approval that Sam declined or asked to reissue is also treated as handled, never stuck as expired.
+  const answeredLate = (record.status === "expired" && ((record.kind === "ask" && !!base.answer) || (record.kind === "task" && !!(state?.doneAt || state?.dismissedAt))))
+    || (record.kind === "approval" && (record.status === "open" || record.status === "expired") && (base.answer?.action === "decline" || base.answer?.action === "reissue"));
   if ((record.status === "expired" && !answeredLate) || base.approval?.expired) { base.attention = "expired"; return base; }
   if (isClosed(record) && !answeredLate) { base.attention = "closed"; return base; }
   if (isSnoozedCard("urgencyRaisedAt" in record ? record : undefined, state, now)) { base.attention = "snoozed"; return base; }
@@ -178,12 +203,24 @@ export function validateSitrepAction(record: BoardRecord, type: string, data: un
       if (answer.choice && !record.options.some((option) => option.id === answer.choice)) return invalid("Unknown question option");
     } else {
       if (answer.issuedAt !== record.issuedAt) return invalid("The approval was re-issued; open its current issuance");
-      if (answer.action !== "code" && answer.action !== "done") return invalid("This approval requires a code or confirmation");
+      if (!["code", "done", "decline", "reissue"].includes(answer.action)) return invalid("This approval requires a code, confirmation, decline, or fresh link request");
       if (record.approvalType === "go") {
         if (answer.action !== "done") return invalid("A go approval requires explicit confirmation");
         const stale = goStale(answer, record, now);
         if (stale) return invalid("Approval is stale or outside its current execution window");
-      } else if (record.status !== "open" || (record.expiresAt && Date.parse(record.expiresAt) <= Date.parse(now))) return invalid("This approval is closed or expired");
+      } else {
+        const expired = record.status === "expired" || Boolean(record.expiresAt && Date.parse(record.expiresAt) <= Date.parse(now));
+        if (answer.action === "reissue") {
+          if (record.approvalType !== "openkey") return invalid("Only OpenKey approvals can request a fresh link");
+          if ((record.status !== "open" && record.status !== "expired") || !expired) return invalid("This approval link has not expired");
+        } else if (answer.action === "decline") {
+          if (record.status !== "open" && record.status !== "expired") return invalid("This approval is closed");
+        } else {
+          if (record.status !== "open" || expired) return invalid("This approval is closed or expired");
+          if (answer.action === "code" && !record.codeExpected) return invalid("This approval does not take a code");
+          if (answer.action === "done" && record.codeExpected) return invalid("This approval requires a code");
+        }
+      }
     }
     return { type, value: answer };
   }
@@ -211,7 +248,7 @@ export function validateSitrepAction(record: BoardRecord, type: string, data: un
 
 export function safeSitrepActionSummary(action: SitrepAction): string {
   switch (action.type) {
-    case "sitrep.answer": return action.value.action === "code" ? "Approval code saved privately" : action.value.action === "done" ? "Approval confirmed for this issuance" : action.value.action === "drop" ? "Question dropped" : action.value.text || (action.value.choice ? `Selected ${action.value.choice}` : "Question answered");
+    case "sitrep.answer": return action.value.action === "code" ? "Approval code saved privately" : action.value.action === "done" ? "Approval confirmed for this issuance" : action.value.action === "decline" ? "Approval declined for this issuance" : action.value.action === "reissue" ? "Fresh approval link requested" : action.value.action === "drop" ? "Question dropped" : action.value.text || (action.value.choice ? `Selected ${action.value.choice}` : "Question answered");
     case "sitrep.state": return action.value.notes?.length ? "Note to owner saved" : action.value.clears?.length ? "Blocker clear requested" : action.value.lift ? "Hold lift requested" : action.value.snoozedUntil ? "Card snoozed" : action.value.doneAt ? "Task marked done" : "Owner state updated";
     case "sitrep.claim": return `Claim decision: ${action.value.choice}`;
     case "sitrep.thread": return action.value.resendOf ? "Card message resent explicitly" : "Card message saved";

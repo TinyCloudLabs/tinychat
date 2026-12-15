@@ -257,18 +257,28 @@ test("a reasked question remains actionable when the last imported response belo
   expect(answeredPanel(article)).toBeNull();
 });
 
-test("typed code entry never trims invalid whitespace or copies a valid code into the safe response header", async () => {
+test("typed code entry is always visible as plain text, auto-trims surrounding spaces, rejects links/internal spaces, and keeps the code out of the response header", async () => {
   const record = { ...syntheticRecord("approval"), approvalType: "openkey", approvalKind: undefined, url: "https://openkey.so/delegate?fixture=synthetic", codeExpected: true };
   delete record.approvalKind;
   const fixture = typedFixture(record);
   const view = await mount(fixture.source);
-  await act(async () => button(view.host, "Got a code? Paste it").click());
+  expect(hasButton(view.host, "Got a code? Paste it")).toBe(false);
+  expect(view.host.textContent).not.toContain("can read it");
+  const input = view.host.querySelector<HTMLInputElement>('[aria-label="Approval code"]');
+  expect(input?.type).toBe("text");
+
+  await enter(view.host, "Approval code", "https://openkey.so/delegate");
+  expect(button(view.host, "Send code").disabled).toBe(true);
+  expect(view.host.textContent).toContain("That looks like a link, not the code.");
+
+  await enter(view.host, "Approval code", "AB CD");
+  expect(button(view.host, "Send code").disabled).toBe(true);
+  expect(view.host.textContent).toContain("Paste the one-time code with no spaces.");
+
   await enter(view.host, "Approval code", " SYNTHETIC-CODE ");
-  expect(button(view.host, "Save code").disabled).toBe(true);
-  expect(view.host.querySelector<HTMLInputElement>('[aria-label="Approval code"]')?.value).toBe(" SYNTHETIC-CODE ");
-  await enter(view.host, "Approval code", "SYNTHETIC-CODE");
+  expect(button(view.host, "Send code").disabled).toBe(false);
   const timer = installFakeClock(); clock = timer;
-  await act(async () => button(view.host, "Save code").click());
+  await act(async () => button(view.host, "Send code").click());
   expect(undoPill(view.host) !== null).toBe(true);
   expect(fixture.saved).toEqual([]);
   await timer.advance(5000);
@@ -709,8 +719,7 @@ test("an engaged folded approval keeps its exact code draft and old identity whe
   const parentCard = card(view.host, parent.entry.state.card.title);
   const step = parentCard.querySelector<HTMLElement>('[aria-label="Folded approval step"]');
   if (!step) throw new Error("Folded approval step is missing");
-  // The owner engages the folded step: reveal its code field, focus and tap in it, then type.
-  await act(async () => button(step, "Got a code? Paste it").click());
+  // The owner engages the folded step: focus and tap in the always-visible code field, then type.
   const originalInput = step.querySelector<HTMLInputElement>('[aria-label="Approval code"]');
   if (!originalInput) throw new Error("Folded approval input is missing");
   await act(async () => { originalInput.focus(); originalInput.click(); });
