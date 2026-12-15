@@ -4,12 +4,11 @@ import { CONNECTORS_KV_PREFIX } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { cleanSpeakerName } from "@/capture/library/speakerNames";
 import { isPersonName } from "../meetingTitle";
-import { appPlatform } from "../platform";
 import { scheduledSpace } from "../spaceQueue";
-import { voiceprintFamilyEnabled } from "./voiceprintFeature";
+import { voiceprintClient, voiceprintFamilyEnabled } from "./voiceprintFeature";
 import type { VoiceprintDelegationCandidate } from "./voiceprintMatchClient";
 
-const root = `${CONNECTORS_KV_PREFIX}/biometrics${appPlatform() === "web" ? "" : "/native"}`;
+const root = `${CONNECTORS_KV_PREFIX}/biometrics${voiceprintClient.path}`;
 const VOICEPRINT_DELEGATION_PREFIX = `${root}/delegations/v1/`;
 const VOICEPRINT_PENDING_INVITE_PREFIX = `${root}/pending-invites/v1/`;
 const FAMILY_SCOPE = "tinycloud-one/v1";

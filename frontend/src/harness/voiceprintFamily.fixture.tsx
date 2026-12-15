@@ -3,10 +3,14 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { VoiceprintInviteButton } from "../capture/library/VoiceprintInviteButton";
 import { voiceprintDelegationKey } from "../lib/speakerNaming/voiceprintDelegationStore";
 
-// A fresh tab with a local web contact, but no OAuth session or pending links.
+// A local web contact and a different contact from the old preview-capable
+// registration. Only the former belongs to the production web connection.
 const ownerDid = `did:pkh:eip155:1:0x${"b".repeat(40)}`;
 const values = new Map([[voiceprintDelegationKey("legacy"), JSON.stringify({
   ownerDid, displayName: "Alice Chen", delegateId: "legacy", expiresAt: "2099-01-01T00:00:00Z",
+})], ["xyz.tinycloud.tinychat/connectors/biometrics/delegations/v1/preview", JSON.stringify({
+  ownerDid: `did:pkh:eip155:1:0x${"d".repeat(40)}`, displayName: "Preview Contact",
+  delegateId: "preview", expiresAt: "2099-01-01T00:00:00Z",
 })]]);
 const tcw = {
   did: `did:pkh:eip155:1:0x${"a".repeat(40)}`,

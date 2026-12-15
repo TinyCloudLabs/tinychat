@@ -95,7 +95,13 @@ describe("family voiceprint invitations and discovery", () => {
     const native = spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
     const platform = spyOn(Capacitor, "getPlatform");
     const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const channel = process.env.VITE_EXO_CHANNEL;
     try {
+      delete process.env.VITE_BIOMETRICS_VOICEPRINT_FAMILY;
+      process.env.VITE_EXO_CHANNEL = "beta";
+      native.mockReturnValue(false);
+      expect(voiceprintFamilyEnabled()).toBe(false);
+      native.mockReturnValue(true);
       for (const [os, origin] of [["ios", "capacitor://localhost"], ["android", "https://localhost"]]) {
         platform.mockReturnValue(os);
         Object.defineProperty(globalThis, "location", { value: new URL(origin) });
@@ -107,7 +113,16 @@ describe("family voiceprint invitations and discovery", () => {
       Object.defineProperty(globalThis, "window", { value: { __TAURI_INTERNALS__: {} }, configurable: true });
       Object.defineProperty(globalThis, "location", { value: new URL("tauri://localhost") });
       expect(voiceprintFamilyEnabled()).toBe(true);
+      process.env.VITE_EXO_CHANNEL = "stable";
+      expect(voiceprintFamilyEnabled()).toBe(false);
+      process.env.VITE_BIOMETRICS_VOICEPRINT_FAMILY = "true";
+      expect(voiceprintFamilyEnabled()).toBe(true);
+      process.env.VITE_EXO_CHANNEL = "beta";
+      process.env.VITE_BIOMETRICS_VOICEPRINT_FAMILY = "false";
+      expect(voiceprintFamilyEnabled()).toBe(false);
     } finally {
+      if (channel === undefined) delete process.env.VITE_EXO_CHANNEL;
+      else process.env.VITE_EXO_CHANNEL = channel;
       native.mockRestore();
       platform.mockRestore();
       if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
