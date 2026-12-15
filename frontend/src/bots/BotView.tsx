@@ -2,7 +2,7 @@
 // top, the messages (yours on the right, the bot's on the left, as Markdown that never becomes HTML), and Main's
 // composer at the foot (8,000 characters, Enter sends, the draft kept per bot). Kept from Main's chat: the line for
 // private bots, the history expiry notice with Reconnect, and the retry rows.
-import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { ChevronLeftIcon, PanelRightIcon, PlusIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,7 @@ import { SecretCards } from "./SecretCard";
 import type { ReadArea } from "./trustbotReadAreas";
 import type { ReadSettings } from "./trustbotReadGrant";
 import type { Asks } from "./useAsks";
-import { useBotActivity, useBotChat, type ActivityItem, type BotChats } from "./useBotChat";
+import { useBotActivity, useBotChat, type ActivityItem, type BotChats, type BotTurn } from "./useBotChat";
 import { isWorking, type ChatLine } from "./useMainChat";
 import type { WebAccessApi } from "./WebAccess";
 import type { ModelRuntimeApi } from "./ModelRuntimeSettings";
@@ -101,6 +101,74 @@ function Line({ role, text, face }: Pick<ChatLine, "role" | "text"> & { face?: V
     <div className="flex items-start gap-3">
       {face ? <BotAvatar bot={face} size={34} motion="off" decorative className="mt-0.5 hidden sm:inline-flex" /> : null}
       <div className="min-w-0 max-w-[40rem] flex-1" data-bot-reply=""><BriefMarkdown markdown={text} /></div>
+    </div>
+  );
+}
+
+// The store keeps lines and activity stable during text deltas. Only the live turn
+// needs to render then, even when the conversation has hundreds of past replies.
+const CompletedMessages = memo(function CompletedMessages({ lines, activity, name, face }: {
+  lines: readonly ChatLine[];
+  activity: readonly ActivityItem[];
+  name: string;
+  face: ViewBot["face"];
+}) {
+  const after = new Map<string | null, ActivityItem[]>();
+  for (const item of activity) {
+    if (item.inTurn) continue;
+    const group = after.get(item.after);
+    if (group) group.push(item);
+    else after.set(item.after, [item]);
+  }
+  const activityAfter = (id: string | null) => after.get(id)?.map((item) => <ActivityLine key={item.id} item={item} />);
+  return (
+    <>
+      {activityAfter(null)}
+      {lines.map((line) => (
+        <Fragment key={line.id}>
+          {line.unreadableHistory
+            ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(name)}</p>
+            : line.app
+              ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
+              : <Line role={line.role} text={line.text} face={line.role === "bot" ? face : undefined} />}
+          {activityAfter(line.id)}
+        </Fragment>
+      ))}
+    </>
+  );
+});
+
+// Only this row ticks during a wait. The label follows actual handoff and
+// service events, never a timer guessing what the agent is doing.
+function TurnProgress({ bot, turn, awaitingOwner }: { bot: ViewBot; turn: BotTurn; awaitingOwner: boolean }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((now - turn.startedAt) / 1000);
+  const phase = turn.phase;
+  const label = awaitingOwner || turn.step || phase === "working"
+    ? workingStepText(turn.step, awaitingOwner)
+    : phase === "access" ? "Checking access…"
+    : phase === "history" ? "Opening your chat…"
+    : phase === "starting" ? `Waking ${bot.name}…`
+    : "Sending…";
+  const idle = !awaitingOwner && !turn.reply && (!turn.step || turn.step.step === "thinking");
+  const hosted = bot.private && (bot.runtime ?? HOSTED_RUNTIME).regime === "tee";
+  const detail = seconds < 4 || !idle ? null
+    : phase === "starting" ? "Starting your agent and reopening the session can take a moment."
+    : phase === "working" && hosted ? "TinyCloud verifies the model’s response before showing it."
+    : phase === "history" ? "Loading recent messages and checking for earlier ones."
+    : phase === "access" ? "Checking this session’s permission to use chat history."
+    : null;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <BotWorkingStatus bot={bot.face} step={label} />
+        {seconds >= 3 && <span aria-hidden className="shrink-0 text-meta tabular-nums text-muted-foreground">{seconds}s</span>}
+      </div>
+      {detail && <p className="pl-10 text-sm text-muted-foreground">{detail}</p>}
     </div>
   );
 }
@@ -438,7 +506,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                   <div className="-rotate-6">
                     <BotAvatar bot={bot.face} size={88} motion="auto" decorative />
                   </div>
-                  <p className="text-callout text-muted-foreground">Putting it together…</p>
+                  <p className="text-callout text-muted-foreground">Loading your conversation…</p>
                 </div>
               ) : heroEmpty ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
@@ -460,17 +528,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
               {history === "failed" && !working ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
               {history === "declined" && !working ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
               {earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
-              {activity.filter((item) => !item.inTurn && item.after === null).map((item) => <ActivityLine key={item.id} item={item} />)}
-              {lines.map((line) => (
-                <Fragment key={line.id}>
-                  {line.unreadableHistory
-                    ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(bot.name)}</p>
-                    : line.app
-                      ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
-                      : <Line role={line.role} text={line.text} face={line.role === "bot" ? bot.face : undefined} />}
-                  {activity.filter((item) => !item.inTurn && item.after === line.id).map((item) => <ActivityLine key={item.id} item={item} />)}
-                </Fragment>
-              ))}
+              <CompletedMessages lines={lines} activity={activity} name={bot.name} face={bot.face} />
               {last && offers.length > 0 ? offers.map((offer) => {
                 const key = accessOfferKey(offer);
                 return (
@@ -513,7 +571,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                       : <Line role="user" text={turn.text} />}
                   {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
                   {turn.reply ? <Line role="bot" text={turn.reply} face={bot.face} /> : null}
-                  {working ? <BotWorkingStatus bot={bot.face} step={workingStepText(turn.step, awaitingOwner)} /> : null}
+                  {working ? <TurnProgress key={turn.startedAt} bot={bot} turn={turn} awaitingOwner={awaitingOwner} /> : null}
                   {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} /> : null}
                 </>
               ) : null}

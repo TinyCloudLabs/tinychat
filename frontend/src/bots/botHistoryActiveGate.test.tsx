@@ -169,6 +169,49 @@ describe("bot-history active gate", () => {
     expect(host.textContent).toContain("Archived greeting");
   });
 
+  test("a message can finish after the snapshot while older records are still decrypting", async () => {
+    restoreDom = installDom();
+    const { chatApi, history } = makeSpies();
+    const archive = Promise.withResolvers<Awaited<ReturnType<BotHistoryAccess["read"]>>>();
+    let listed!: () => void;
+    let chats!: BotChats;
+    const sent: string[] = [];
+    history.read = async (_key, _signal, onListed) => { listed = onListed!; return archive.promise; };
+    const recent = { id: "recent", role: "bot" as const, text: "Recent", at: "" };
+    chatApi.listConversation = async () => ({ messages: [recent], activity: [] });
+    chatApi.send = async (_key, text, emit) => {
+      sent.push(text);
+      emit({ type: "activity", activity: { id: "work", verb: "ran_commands", count: 1, at: "" } });
+      emit({ type: "delta", text: "New answer" });
+      emit({ type: "done", messageId: "new" });
+    };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.add(root);
+    await act(async () => root.render(
+      <BotsChat controller={READY} selected="main" faceOf={() => MAIN_BOT} history={history} active chatApi={chatApi}
+        onChats={(value) => { if (value) chats = value; }} />,
+    ));
+    await flush();
+    await act(async () => { void chats.send("main", "Start"); });
+    await flush();
+    expect(sent).toEqual([]);
+    expect(host.textContent).toContain("Start");
+    expect(host.textContent).toContain("Opening your chat…");
+    await act(async () => listed());
+    await flush();
+    expect(sent).toEqual(["Start"]);
+    expect(chats.get("main").history).toBe("loading");
+    expect(chats.get("main").lines.map((l) => l.text)).toEqual(["Recent", "Start", "New answer"]);
+    await act(async () => {
+      archive.resolve([{ ...recent, id: "old", text: "Older" }, recent]);
+      await chats.ensureHistory("main");
+    });
+    const { lines } = chats.get("main");
+    expect(lines.map((l) => l.text)).toEqual(["Older", "Recent", "Start", "New answer"]);
+    expect(chats.activity("main")).toMatchObject([{ id: "work", after: lines[2]!.id, inTurn: false }]);
+  });
+
   test("first open waits for TrustBot's history grant before requesting its conversation", async () => {
     restoreDom = installDom();
     const { chatApi, history, grant, listConversation } = makeSpies();

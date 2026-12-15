@@ -33,9 +33,9 @@ export function historyAccessFor(tcw: TinyCloudWeb, authorize = authorizeBotHist
       if (key === "main") return ensureBotHistoryGrant(tcw);
       await ensureSiblingHistoryGrant(tcw, key).catch(() => {});
     },
-    async read(key, signal) {
-      if (key === "main") return readBotHistory(tcw, signal, { reseal: true });
-      return readHistoryForBot(tcw, key, signal, { reseal: true }).catch(() => []);
+    async read(key, signal, onListed) {
+      if (key === "main") return readBotHistory(tcw, signal, { reseal: true, onListed });
+      return readHistoryForBot(tcw, key, signal, { reseal: true, onListed }).catch(() => []);
     },
   };
 }

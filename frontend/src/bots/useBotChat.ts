@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isDeclinedReply } from "./askText";
+import type { BotConversation } from "./botChatApi";
 import { BotsError, BotsNoReply, type AccessOffer, type BotActivity, type BotMessage, type BotStep, type MainEvent, type SendOptions } from "./botsApi";
 import { isHistoryDeclined } from "./historyAuthorization";
 import type { ReadArea } from "./trustbotReadAreas";
@@ -33,8 +34,8 @@ const appMark = (reply: AppReply | undefined, continuation?: true) => reply
 /** How the view reaches one bot. */
 export interface BotChatSource {
   list(signal?: AbortSignal): Promise<BotMessage[]>;
-  /** The same read as `list`, with the activity records. When present it is used in place of `list`. */
-  listConversation?(signal?: AbortSignal): Promise<{ messages: BotMessage[]; activity: BotActivity[] }>;
+  /** May release the recent conversation once both its messages and all archive keys are fixed. */
+  listConversation?(signal?: AbortSignal, onSnapshot?: (recent: BotConversation) => void): Promise<BotConversation>;
   send(text: string, onEvent: (event: MainEvent) => void, signal?: AbortSignal, options?: SendOptions): Promise<void>;
   /** Runs before each send, ahead of the earlier messages (the history permission, for instance). */
   prepare?(): Promise<void>;
@@ -42,7 +43,13 @@ export interface BotChatSource {
   onNoReply?(): void;
 }
 
+export interface BotTurn extends MainTurn {
+  startedAt: number;
+  phase: "access" | "history" | "sending" | "starting" | "working";
+}
+
 export interface BotChatState extends MainChatState {
+  turn: BotTurn | null;
   /** A reply arrived while another bot was on screen. */
   unseen: boolean;
 }
@@ -88,6 +95,8 @@ export interface BotChats {
 interface Entry {
   state: BotChatState;
   history: Promise<void> | null;
+  /** Resolves when this history read cannot include the next user message. */
+  snapshot?: Promise<void>;
   turn: AbortController | null;
   draft: string;
   activity: ActivityItem[];
@@ -153,7 +162,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     target.state = next;
     for (const listener of listeners) listener();
   };
-  const setTurn = (key: string, change: (turn: MainTurn) => MainTurn) =>
+  const setTurn = (key: string, change: (turn: BotTurn) => BotTurn) =>
     update(key, (state) => (state.turn ? { ...state, turn: change(state.turn) } : state));
   const setActivity = (key: string, next: ActivityItem[]) => {
     if (lifetime.signal.aborted) return;
@@ -171,15 +180,14 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     if (target.history && target.state.history === "loading") return target.history;
     const signal = lifetime.signal;
     const generation = target.cleared;
+    let release!: () => void;
+    target.snapshot = new Promise<void>((resolve) => { release = resolve; });
     const run = (async () => {
       update(key, (state) => ({ ...state, history: "loading" }));
       try {
         const source = sourceFor(key);
-        const { messages, activity } = source.listConversation
-          ? await source.listConversation(signal)
-          : { messages: await source.list(signal), activity: [] };
-        update(key, (state) => {
-          if (generation !== target.cleared) return state;
+        const install = ({ messages, activity }: BotConversation, history: "loading" | "loaded") => {
+          if (signal.aborted || generation !== target.cleared) return;
           const listed = messages.map(({ id, role, text, origin, decision, secret, unreadableHistory }): ChatLine => ({
             id, role, text,
             ...(unreadableHistory ? { unreadableHistory } : {}),
@@ -187,6 +195,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
           }));
           const ids = new Set(listed.map((line) => line.id));
           const pending: ChatLine[] = [];
+          const state = target.state;
           for (let i = 0; i < state.lines.length; i++) {
             const line = state.lines[i]!;
             if (!line.id.startsWith("local-")) continue;
@@ -195,9 +204,21 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
             pending.push(line);
             if (reply) pending.push(reply);
           }
-          return { ...state, history: "loaded", lines: [...listed, ...pending] };
-        });
-        if (generation === target.cleared) setActivity(key, anchorActivity(messages, activity));
+          // A live tool event may already belong to a completed local turn by the time the archive opens.
+          const anchored = anchorActivity(messages, activity);
+          const seen = new Set(anchored.map((item) => item.id));
+          const live = target.activity.filter((item) =>
+            (item.inTurn || (item.after && pending.some((line) => line.id === item.after))) && !seen.has(item.id));
+          target.activity = [...anchored, ...live];
+          update(key, (current) => ({ ...current, history, lines: [...listed, ...pending] }));
+        };
+        const result = source.listConversation
+          ? await source.listConversation(signal, (recent) => {
+              if (recent.messages.length || recent.activity.length) install(recent, "loading");
+              release();
+            })
+          : { messages: await source.list(signal), activity: [] };
+        install(result, "loaded");
       } catch (cause) {
         if (signal.aborted) return;
         // The failure row says only that it failed; the console keeps why, for support.
@@ -206,6 +227,8 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
           cause: cause instanceof Error && cause.cause !== undefined ? errorFields(cause.cause) : undefined,
         });
         update(key, (state) => (generation !== target.cleared ? state : { ...state, history: isHistoryDeclined(cause) ? "declined" : "failed" }));
+      } finally {
+        release();
       }
     })();
     target.history = run;
@@ -226,23 +249,28 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     update(key, (state) => ({
       ...state,
       lines: failed ? [...state.lines, failed] : state.lines,
-      turn: { text, reply: "", state: "starting", ...(appReply ? { appReply } : {}), ...(continuation ? { continuation: true } : {}) },
+      turn: { text, reply: "", state: "starting", startedAt: Date.now(), phase: "access", ...(appReply ? { appReply } : {}), ...(continuation ? { continuation: true } : {}) },
     }));
     if (failed) settleActivity(key, failed.id);
     const source = sourceFor(key);
     try {
-      // The earlier messages load first, so the new one is never listed twice.
       await source.prepare?.();
-      await ensureHistory(key);
       if (controller.signal.aborted) return;
+      // Wait for the snapshot, not decryption of every archived record. Sources
+      // that cannot signal an earlier snapshot release only when the list settles.
+      void ensureHistory(key);
+      if (target.state.history === "loading") setTurn(key, (turn) => ({ ...turn, phase: "history" }));
+      await target.snapshot;
+      if (controller.signal.aborted) return;
+      setTurn(key, (turn) => ({ ...turn, phase: "sending" }));
       let reply = "";
       const areas: ReadArea[] = [];
       const sendOptions = appReply ? { appReply: { requestId: appReply.requestId } } : continuation ? { continuation: true as const } : undefined;
       await source.send(text, (event) => {
-        if (event.type === "status") setTurn(key, (turn) => ({ ...turn, state: event.state }));
+        if (event.type === "status") setTurn(key, (turn) => ({ ...turn, state: event.state, phase: event.state }));
         else if (event.type === "delta") {
           reply += event.text;
-          setTurn(key, (turn) => ({ ...turn, state: "working", reply, step: { step: "writing" } }));
+          setTurn(key, (turn) => ({ ...turn, state: "working", phase: "working", reply, step: { step: "writing" } }));
         } else if (event.type === "step") {
           const area = STEP_AREAS[event.step];
           if (area && !areas.includes(area)) areas.push(area);
@@ -301,6 +329,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
       const target = entry(key);
       target.cleared += 1;
       target.history = Promise.resolve();
+      target.snapshot = undefined;
       update(key, (state) => ({ ...state, lines: [], history: "loaded" }));
       setActivity(key, NO_ACTIVITY);
     },

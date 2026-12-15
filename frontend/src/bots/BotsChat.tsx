@@ -61,7 +61,7 @@ export interface BotHistoryAccess {
   grant(key: string): Promise<void>;
   /** Whether this bot's history is saved at all; omitted means every bot's is. A bot that saves none is never authorised, granted, read or asked for a notice. */
   saves?(key: string): boolean;
-  read(key: string, signal?: AbortSignal): Promise<BotMessage[]>;
+  read(key: string, signal?: AbortSignal, onListed?: () => void): Promise<BotMessage[]>;
   /** Asks the owner for the network-wide decrypt that opens earlier (v1) history; true when approved. Only the "Move earlier history" action calls it. Omitted: earlier history cannot be moved from here. */
   requestEarlierHistory?(): Promise<boolean>;
 }
@@ -172,7 +172,7 @@ export function BotsChat<Bot extends ControllerBot>({
       await history.grant(key);
       return true;
     };
-    const listConversation = async (signal?: AbortSignal) => {
+    const listConversation: NonNullable<BotChatSource["listConversation"]> = async (signal, onSnapshot) => {
       // The service can read its journal without waking the sandbox once the history grant arrives.
       const canReadArchive = await authorize();
       signal?.throwIfAborted();
@@ -180,7 +180,7 @@ export function BotsChat<Bot extends ControllerBot>({
         ? await chatApi.listConversation(key, signal)
         : { messages: await chatApi.listMessages(key, signal), activity: [] };
       if (!canReadArchive) return local;
-      const archived = await history!.read(key, signal);
+      const archived = await history!.read(key, signal, () => onSnapshot?.(local));
       return { ...local, messages: [...new Map([...archived, ...local.messages].map((message) => [message.id, message])).values()] };
     };
     return {
