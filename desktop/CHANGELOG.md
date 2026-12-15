@@ -1,5 +1,11 @@
 # exo-desktop
 
+## 0.30.0-beta.21
+
+### Patch Changes
+
+- 2722db0: Native betas check OpenKey for all-device voiceprint approval availability. Targeted production web builds now use a separate sign-in and invite queue from preview and development builds. Existing approvals keep their original scope.
+
 ## 0.30.0-beta.20
 
 ### Patch Changes
