@@ -85,11 +85,19 @@ const MAIN_PICKED: ViewBot = { key: "main", name: MAIN_BOT.name, private: true, 
 /** Edit and Delete bot do nothing here: the harness has no roster. */
 const MANAGE: BotManagement = { shape: "sprout", colour: "green", takenNames: ["Main"], update: async () => {}, remove: async () => {} };
 
-function Screen({ reply, send, notice, timed, panel, manage, bot = manage ? RESEARCH : MAIN }: { reply: Reply; send?: string; notice?: HistoryNotice; timed?: boolean; panel?: boolean; manage?: boolean; bot?: ViewBot }) {
+function Screen({ reply, send, followUp, notice, timed, panel, manage, bot = manage ? RESEARCH : MAIN }: { reply: Reply; send?: string; followUp?: string; notice?: HistoryNotice; timed?: boolean; panel?: boolean; manage?: boolean; bot?: ViewBot }) {
   const [chats] = useState(() => fakeChats(reply, timed));
   useEffect(() => {
-    if (send) void chats.ensureHistory(bot.key).then(() => chats.send(bot.key, send));
-  }, [chats, send, bot.key]);
+    if (!send) return;
+    // StrictMode runs the effect twice. Only the active instance should seed the conversation.
+    let active = true;
+    void chats.ensureHistory(bot.key).then(() => {
+      if (!active) return;
+      void chats.send(bot.key, send);
+      if (followUp) void chats.send(bot.key, followUp);
+    });
+    return () => { active = false; };
+  }, [chats, send, followUp, bot.key]);
   return (
     <Frame>
       <BotView bot={bot} chats={chats} notice={notice} acknowledgeNotice={async (value) => value} onReconnect={() => {}} openPanelSignal={panel ? 1 : 0} manage={manage ? MANAGE : undefined} />
@@ -156,6 +164,8 @@ const EXPIRED = Date.UTC(2026, 10, 12);
 export const botViewScreens: HarnessScreen[] = [
   { ...BASE, id: "bot-view-main", readyWhen: "[data-bot-reply]", render: () => <Screen reply="none" /> },
   { ...BASE, id: "bot-view-working", readyWhen: "[data-bot-working]", render: () => <Screen reply="stream" send="Send it, and move Thursday's review to 3pm." /> },
+  { ...BASE, id: "bot-view-queued", readyWhen: '[aria-label="Remove queued message 1"]', render: () => <Screen reply="stream" send="Send it." followUp="Keep Friday free." /> },
+  { ...BASE, id: "bot-view-queue-paused", readyWhen: '[role="alert"]', render: () => <Screen reply="fail" send="Send it." followUp="Keep Friday free." /> },
   // The waiting row before any reply text, with a shape the main bot's owner picked and with another bot's; then the row under a first short line.
   { ...BASE, id: "bot-view-waiting-picked", readyWhen: "[data-bot-working-row]", render: () => <Screen reply="wait" bot={MAIN_PICKED} send="Send it, and move Thursday's review to 3pm." /> },
   { ...BASE, id: "bot-view-waiting-research", readyWhen: "[data-bot-working-row]", render: () => <Screen reply="wait" bot={RESEARCH} send="Find three sources on tidal power." /> },

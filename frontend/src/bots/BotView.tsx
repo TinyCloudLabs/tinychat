@@ -619,7 +619,7 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
                         type="button"
                         aria-label={`Remove queued message ${index + 1}`}
                         onClick={() => chats.cancelFollowUp(bot.key, item.id)}
-                        className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring fine:size-8"
+                        className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring fine:size-8"
                       >
                         <XIcon aria-hidden className="size-4" />
                       </button>
