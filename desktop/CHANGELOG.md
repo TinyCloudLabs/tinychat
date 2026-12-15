@@ -1,5 +1,13 @@
 # exo-desktop
 
+## 0.30.0-beta.17
+
+### Minor Changes
+
+- f3d89d9: Add desktop model-probing commands (`trustbot_local_models_probe`, `trustbot_provider_probe`), encrypted TrustBot runtime settings persistence (`trustbot/v1/config.json`), and local model autocomplete for Ollama, MLX, llama.cpp, LM Studio, and BYO provider accounts.
+
+  Details: TC-4558
+
 ## 0.30.0-beta.16
 
 No changes in this release.

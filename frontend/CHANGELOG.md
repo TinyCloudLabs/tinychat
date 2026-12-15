@@ -16,6 +16,24 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0-beta.17
+
+### Minor Changes
+
+- f3d89d9: Web search in chat is off until you turn it on with the globe button next to the model. `/api/agent/chat` offers web search only to a request with `webSearch: true`. A reply's "Enclave verified" mark stays after a reload.
+
+  Details: TC-1441
+
+- f3d89d9: Add desktop model-probing commands (`trustbot_local_models_probe`, `trustbot_provider_probe`), encrypted TrustBot runtime settings persistence (`trustbot/v1/config.json`), and local model autocomplete for Ollama, MLX, llama.cpp, LM Studio, and BYO provider accounts.
+
+  Details: TC-4558
+
+### Patch Changes
+
+- f3d89d9: Private by default. TrustBot's calls to TinyCloud's hosted model are attested with history on or off. `/api/chat` and `/api/agent/chat` send `allow_fallbacks: false`. Summaries, speaker naming, memory and compaction use receipt-verified replies. Hosted AssemblyAI takes an `X-TinyCloud-NonPrivate-OptIn` header (logged when missing, required with `REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true`) and can be turned off with `ALLOW_NON_PRIVATE_TRANSCRIPTION=false`. Where Private transcription suggests Powerful, it says what Powerful does with the audio. A first recording on a Mac with no local model waits for the model, then transcribes on the Mac. Android keeps app data out of Google cloud backup while allowing local phone-to-phone transfer of voice recordings on Android 12+.
+
+  Details: TC-1441
+
 ## 0.30.0-beta.16
 
 ### Minor Changes
