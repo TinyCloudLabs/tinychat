@@ -61,6 +61,7 @@ test("first foreground use with existing network requests only the owner's exact
   await authorizeBotHistory(f.client, f.connect, async () => ({ enabled: true }), options);
   expect(f.connects()).toBe(1);
   expect(f.networkChecks()).toBe(1);
+  expect(f.creates()).toBe(0);
   expect(f.requests).toEqual([{ permissions: botHistoryOwnerPermissions(address), options: { expiryMs: expect.any(Number) } }]);
   const lifetime = f.requests[0]!.options.expiryMs;
   expect(lifetime).toBeGreaterThan(0); expect(lifetime).toBeLessThanOrEqual(3_600_000);

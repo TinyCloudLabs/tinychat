@@ -18,7 +18,7 @@ import {
 import { sessionAuthorityEnd } from "./botGrantLifetime";
 import { botsApi } from "./botsApi";
 
-export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 30 days).";
+export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up private chat and unlock saved bot conversations for this session (up to 30 days).";
 
 /**
  * TC-4601 split-secrets policy: the Bot History key's decrypt is never part of a sign-in. It is asked for on use, by
@@ -128,7 +128,8 @@ export async function authorizeBotHistory(
       ];
   await requirePermissions(required);
   assertSession();
-  await tcw.ensureEncryptionNetwork();
+  // The lookup above already established whether this session's default network exists.
+  if (!existingNetwork) await tcw.ensureEncryptionNetwork();
   assertSession();
   const descriptor = await tcw.keys.ensureKey(BOT_HISTORY_KEY_PATH, { networkId });
   assertSession();

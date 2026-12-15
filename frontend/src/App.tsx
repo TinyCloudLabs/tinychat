@@ -1378,8 +1378,7 @@ export function App() {
         ...registryPublishConfig(),
         tinycloudHosts: TINYCLOUD_HOSTS,
         uiPlatform: sdkUiPlatform(),
-        // Web and desktop sign in with one consolidated approval covering Connectors' exact keys, Bot History's single
-        // named key, encryption network creation, and Canvas SQL (no whole-network decrypt).
+        // Sign-in excludes secret decryption. Chat requests its own history key on first use.
         manifest: platform === "web"
           ? webSignInManifest(manifest, readHomeFeatures(browserRevisionStore(), connectedAddress), connectedAddress)
           : baseSignInManifest(manifest, connectedAddress),
