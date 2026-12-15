@@ -46,12 +46,13 @@ test("One settings: connect, request explicit re-consent, discover without a pen
         const headers = { "access-control-allow-origin": app, "access-control-allow-headers": "authorization,content-type" };
         if (req.method() === "OPTIONS") return route.fulfill({ headers, status: 204 });
         if (pathname === "/api/auth/oauth2/authorize") {
-          authorized = searchParams.get("client_id") === "ok_ccf666bc53fea5f391fc2fac38f60d60" &&
+          authorized = searchParams.get("client_id") === "ok_b7f45f3f3a0cb66ebc361bd4badfe15d" &&
             searchParams.get("redirect_uri") === `${app}/voiceprint-connect/` && searchParams.get("code_challenge_method") === "S256";
           const callback = `${app}/voiceprint-connect/?code=fixture&state=${encodeURIComponent(searchParams.get("state")!)}`;
           return route.fulfill({ contentType: "text/html", body: `<meta http-equiv="refresh" content="0;url=${callback}">` });
         }
         if (pathname === "/api/auth/oauth2/token" && authorized) {
+          expect(new URLSearchParams(req.postData()!).get("client_id")).toBe("ok_b7f45f3f3a0cb66ebc361bd4badfe15d");
           return route.fulfill({ headers, json: { access_token: "fixture", expires_in: 3600 } });
         }
         if (req.headers().authorization === "Bearer fixture") {
@@ -77,6 +78,7 @@ test("One settings: connect, request explicit re-consent, discover without a pen
     const refresh = page.getByRole("button", { name: "Refresh voiceprint permissions" });
     await page.getByRole("button", { name: "Connect OpenKey" }).click();
     await toggle.waitFor();
+    expect(await page.getByText("Preview Contact", { exact: true }).count()).toBe(0);
     expect(await toggle.isChecked()).toBe(false);
     expect(await page.getByText(/Declining changes nothing/).isVisible()).toBe(true);
     await page.getByRole("button", { name: "Ask again for all devices" }).click();
