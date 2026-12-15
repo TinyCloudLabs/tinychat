@@ -52,6 +52,8 @@ export interface BotChatState extends MainChatState {
   turn: BotTurn | null;
   /** A reply arrived while another bot was on screen. */
   unseen: boolean;
+  /** Unsent messages live only in this account's mounted chat, never in the archive. */
+  followUps: readonly { id: number; text: string }[];
 }
 
 /** An activity line, and where it sits among the messages. */
@@ -70,6 +72,8 @@ export interface BotChats {
   /** Loads the earlier messages again, unless a turn is in flight (its reply is not in them yet). */
   loadHistory(key: string): Promise<void>;
   send(key: string, text: string): Promise<void>;
+  cancelFollowUp(key: string, id: number): void;
+  sendNext(key: string): void;
   /** Tells a bot what the owner decided on a request/proposal card; queued behind an in-flight turn. */
   sendAppReply(key: string, reply: AppReply): void;
   /** Clears a bot's conversation in view after "Start a new chat". */
@@ -100,11 +104,23 @@ interface Entry {
   turn: AbortController | null;
   draft: string;
   activity: ActivityItem[];
-  queued: (() => void)[];
+  appReplies: AppReply[];
   cleared: number;
 }
 
-const EMPTY: BotChatState = { lines: [], history: "idle", turn: null, unseen: false };
+interface TurnOptions {
+  retry?: boolean;
+  appReply?: AppReply;
+  continuation?: true;
+  followUp?: boolean;
+}
+
+// The server sends done before it finishes housekeeping. Only a first-event busy
+// is an explicit refusal before it accepted the prompt. Never replay a partial
+// stream or an ambiguous network failure.
+const BUSY_DELAYS_MS = [150, 450, 900];
+
+const EMPTY: BotChatState = { lines: [], history: "idle", turn: null, unseen: false, followUps: [] };
 const NO_ACTIVITY: ActivityItem[] = [];
 
 /** What the console keeps of a failure: never the object itself, which may carry a session or delegation. */
@@ -149,7 +165,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
   const entry = (key: string): Entry => {
     let found = entries.get(key);
     if (!found) {
-      found = { state: EMPTY, history: null, turn: null, draft: "", activity: NO_ACTIVITY, queued: [], cleared: 0 };
+      found = { state: EMPTY, history: null, turn: null, draft: "", activity: NO_ACTIVITY, appReplies: [], cleared: 0 };
       entries.set(key, found);
     }
     return found;
@@ -236,18 +252,25 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
   };
   const ensureHistory = (key: string) => entry(key).history ?? loadHistory(key);
 
-  const run = async (key: string, text: string, keepFailed: boolean, appReply?: AppReply, continuation?: true) => {
+  const sendNext = (key: string) => {
+    const target = entry(key);
+    const next = target.state.followUps[0];
+    if (next && !target.turn) void run(key, next.text, { followUp: true });
+  };
+
+  const run = async (key: string, text: string, { retry, appReply, continuation, followUp }: TurnOptions = {}) => {
     const target = entry(key);
     if (target.turn || lifetime.signal.aborted) return;
     const controller = new AbortController();
     target.turn = controller;
     const stop = () => controller.abort();
     lifetime.signal.addEventListener("abort", stop, { once: true });
-    const failed = keepFailed && target.state.turn?.state === "error"
+    const failed = !retry && target.state.turn?.state === "error"
       ? { id: `local-${++localId}`, role: "user" as const, text: target.state.turn.text, ...appMark(target.state.turn.appReply, target.state.turn.continuation) }
       : null;
     update(key, (state) => ({
       ...state,
+      followUps: followUp ? state.followUps.slice(1) : state.followUps,
       lines: failed ? [...state.lines, failed] : state.lines,
       turn: { text, reply: "", state: "starting", startedAt: Date.now(), phase: "access", ...(appReply ? { appReply } : {}), ...(continuation ? { continuation: true } : {}) },
     }));
@@ -266,7 +289,8 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
       let reply = "";
       const areas: ReadArea[] = [];
       const sendOptions = appReply ? { appReply: { requestId: appReply.requestId } } : continuation ? { continuation: true as const } : undefined;
-      await source.send(text, (event) => {
+      const onEvent = (event: MainEvent) => {
+        if (controller.signal.aborted || target.turn !== controller) return;
         if (event.type === "status") setTurn(key, (turn) => ({ ...turn, state: event.state, phase: event.state }));
         else if (event.type === "delta") {
           reply += event.text;
@@ -295,7 +319,20 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
           }));
           settleActivity(key, userId);
         } else setTurn(key, (turn) => ({ ...turn, state: "error", error: event.code }));
-      }, controller.signal, sendOptions);
+      };
+      for (let attempt = 0; ; attempt++) {
+        const delay = followUp ? BUSY_DELAYS_MS[attempt] : undefined;
+        let received = false;
+        let refused = false;
+        await source.send(text, (event) => {
+          if (!received && delay !== undefined && event.type === "error" && event.code === "busy") refused = true;
+          else onEvent(event);
+          received = true;
+        }, controller.signal, sendOptions);
+        if (!refused) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        if (controller.signal.aborted) return;
+      }
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (cause instanceof BotsNoReply) {
@@ -307,7 +344,12 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     } finally {
       lifetime.signal.removeEventListener("abort", stop);
       if (target.turn === controller) target.turn = null;
-      if (!controller.signal.aborted) target.queued.shift()?.();
+      if (!controller.signal.aborted) {
+        // A decision may unblock the bot. Keep its existing priority and request ID.
+        const decision = target.appReplies.shift();
+        if (decision) void run(key, "", { appReply: decision });
+        else if (!target.state.turn) sendNext(key);
+      }
     }
   };
 
@@ -319,18 +361,29 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     },
     ensureHistory,
     loadHistory: (key) => (entry(key).turn ? ensureHistory(key) : loadHistory(key)),
-    send: (key, text) => run(key, text, true),
+    async send(key, text) {
+      const target = entry(key);
+      if (!target.turn && !target.state.followUps.length) return run(key, text);
+      update(key, (state) => ({ ...state, followUps: [...state.followUps, { id: ++localId, text }] }));
+    },
+    cancelFollowUp(key, id) {
+      update(key, (state) => ({ ...state, followUps: state.followUps.filter((item) => item.id !== id) }));
+    },
+    sendNext,
     sendAppReply(key, reply) {
       const target = entry(key);
-      if (target.turn) target.queued.push(() => void run(key, "", true, reply));
-      else void run(key, "", true, reply);
+      if (target.turn) target.appReplies.push(reply);
+      else void run(key, "", { appReply: reply });
     },
     clear(key) {
       const target = entry(key);
       target.cleared += 1;
+      target.turn?.abort();
+      target.turn = null;
+      target.appReplies = [];
       target.history = Promise.resolve();
       target.snapshot = undefined;
-      update(key, (state) => ({ ...state, lines: [], history: "loaded" }));
+      update(key, (state) => ({ ...state, lines: [], turn: null, history: "loaded", followUps: [] }));
       setActivity(key, NO_ACTIVITY);
     },
     notNow(key, lineId, area) {
@@ -349,12 +402,12 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
       const line = lines.at(-1);
       if (lifetime.signal.aborted || target.turn || turn || line?.id !== lineId || line.role !== "bot" || (!line.areas?.length && !line.offers?.length)) return;
       update(key, (state) => ({ ...state, lines: state.lines.map((other) => (other.id === lineId ? withoutOffers(withoutAreas(other)) : other)) }));
-      void run(key, "", true, undefined, true);
+      void run(key, "", { continuation: true });
     },
     activity: (key) => entries.get(key)?.activity ?? NO_ACTIVITY,
     retry(key) {
       const turn = entries.get(key)?.state.turn;
-      if (turn?.state === "error") void run(key, turn.text, false, turn.appReply, turn.continuation);
+      if (turn?.state === "error") void run(key, turn.text, { retry: true, appReply: turn.appReply, continuation: turn.continuation });
     },
     view(key) {
       viewing = key;
@@ -366,7 +419,7 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
     },
     dispose() {
       lifetime.abort();
-      for (const item of entries.values()) item.queued = [];
+      entries.clear();
       listeners.clear();
     },
   };

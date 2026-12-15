@@ -65,7 +65,7 @@ test("a reply that arrives while its bot is on screen is not unseen", async () =
   expect(chats.get("main").unseen).toBe(false);
 });
 
-test("one turn at a time per bot, and Try again sends the failed message once more", async () => {
+test("follow-ups pause behind a failed turn and resume only after the retry succeeds", async () => {
   const bot = fakeBot();
   const chats = createBotChats(() => bot.source);
   void chats.send("main", "First");
@@ -82,6 +82,102 @@ test("one turn at a time per bot, and Try again sends the failed message once mo
   expect(bot.turns.map((turn) => turn.text)).toEqual(["First", "First"]);
   // A retry does not leave the failed copy behind as a line of its own.
   expect(chats.get("main").lines).toEqual([]);
+  expect(chats.get("main").followUps.map((item) => item.text)).toEqual(["Second, while the first runs"]);
+  bot.turns[1]!.emit({ type: "done", messageId: "retry" });
+  bot.turns[1]!.finish();
+  await flush();
+  expect(bot.turns.map((turn) => turn.text)).toEqual(["First", "First", "Second, while the first runs"]);
+  expect(chats.get("main").followUps).toHaveLength(0);
+});
+
+test("follow-ups run one at a time after the stream closes, with a fresh permission check per prompt", async () => {
+  const bot = fakeBot();
+  let prepares = 0;
+  const chats = createBotChats(() => ({ ...bot.source, prepare: async () => { prepares++; } }));
+  void chats.send("main", "First");
+  void chats.send("main", "Second");
+  void chats.send("main", "Third");
+  await flush();
+  expect(prepares).toBe(1);
+  for (const [index, text] of ["First", "Second", "Third"].entries()) {
+    const active = bot.turns[index]!;
+    expect(active.text).toBe(text);
+    active.emit({ type: "delta", text: "ok" });
+    active.emit({ type: "done", messageId: "reply-" + index });
+    await flush();
+    expect(bot.turns).toHaveLength(index + 1);
+    active.finish();
+    await flush();
+  }
+  expect(prepares).toBe(3);
+  expect(chats.get("main").lines.map((line) => line.text)).toEqual(["First", "ok", "Second", "ok", "Third", "ok"]);
+});
+
+test("an app decision keeps its request ID and takes priority over queued user text", async () => {
+  const bot = fakeBot();
+  const options: unknown[] = [];
+  const chats = createBotChats(() => ({
+    ...bot.source,
+    send: (text, emit, signal, opts) => {
+      options.push(opts);
+      return bot.source.send(text, emit, signal, opts);
+    },
+  }));
+  void chats.send("main", "First");
+  void chats.send("main", "Follow-up");
+  chats.sendAppReply("main", { requestId: "request-1", decision: "answered" });
+  await flush();
+  for (const i of [0, 1]) {
+    bot.turns[i]!.emit({ type: "done", messageId: String(i) });
+    bot.turns[i]!.finish();
+    await flush();
+  }
+  expect(bot.turns.map((turn) => turn.text)).toEqual(["First", "", "Follow-up"]);
+  expect(options).toEqual([undefined, { appReply: { requestId: "request-1" } }, undefined]);
+});
+
+test("a new chat or sign-out drops unsent follow-ups and ignores the old stream", async () => {
+  for (const reset of ["clear", "dispose"]) {
+    const bot = fakeBot();
+    const chats = createBotChats(() => bot.source);
+    void chats.send("main", "First");
+    void chats.send("main", "Private");
+    await flush();
+    if (reset === "clear") chats.clear("main");
+    else chats.dispose();
+    bot.turns[0]!.emit({ type: "done", messageId: "late" });
+    bot.turns[0]!.finish();
+    await flush();
+    expect(bot.turns).toHaveLength(1);
+    expect(chats.get("main").followUps).toHaveLength(0);
+    expect(chats.get("main").lines).toHaveLength(0);
+  }
+});
+
+test("only an explicit busy refusal before any output can retry a follow-up automatically", async () => {
+  const bot = fakeBot();
+  const chats = createBotChats(() => bot.source);
+  void chats.send("main", "First");
+  void chats.send("main", "Second");
+  void chats.send("main", "Third");
+  await flush();
+  bot.turns[0]!.emit({ type: "done", messageId: "first" });
+  bot.turns[0]!.finish();
+  await flush();
+  bot.turns[1]!.emit({ type: "error", code: "busy" });
+  bot.turns[1]!.finish();
+  await flush();
+  await Bun.sleep(200);
+  expect(bot.turns.map((turn) => turn.text)).toEqual(["First", "Second", "Second"]);
+  bot.turns[2]!.emit({ type: "delta", text: "partial" });
+  bot.turns[2]!.emit({ type: "error", code: "busy" });
+  bot.turns[2]!.finish();
+  await flush();
+  expect(chats.get("main").turn).toMatchObject({ state: "error", text: "Second", reply: "partial" });
+  expect(chats.get("main").followUps.map((item) => item.text)).toEqual(["Third"]);
+  chats.sendNext("main");
+  await flush();
+  expect(bot.turns.map((turn) => turn.text)).toEqual(["First", "Second", "Second", "Third"]);
 });
 
 test("a new message after a failure keeps the failed one in the conversation", async () => {

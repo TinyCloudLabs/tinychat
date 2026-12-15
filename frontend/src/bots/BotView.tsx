@@ -3,7 +3,7 @@
 // composer at the foot (8,000 characters, Enter sends, the draft kept per bot). Kept from Main's chat: the line for
 // private bots, the history expiry notice with Reconnect, and the retry rows.
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
-import { ChevronLeftIcon, PanelRightIcon, PlusIcon } from "lucide-react";
+import { ChevronLeftIcon, ListEndIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
@@ -212,7 +212,7 @@ function Composer({
   bot,
   chats,
   active,
-  blocked,
+  queueing,
   onSend,
   onOpenApps,
   prefill,
@@ -221,7 +221,7 @@ function Composer({
   bot: ViewBot;
   chats: BotChats;
   active: boolean;
-  blocked: boolean;
+  queueing: boolean;
   onSend: (text: string) => void;
   onOpenApps?: () => void;
   prefill?: { text: string; seq: number } | null;
@@ -242,7 +242,7 @@ function Composer({
   }, [prefill, setDraft, inputRef]);
   // Typed words live only in this page: a held tinycloud.chat page does not move under them (originMove.ts).
   useOriginMoveDeferral(draft.trim() !== "");
-  const ready = !blocked && draft.trim().length > 0;
+  const ready = draft.trim().length > 0;
   const send = () => {
     if (!ready) return;
     onSend(draft.trim());
@@ -277,13 +277,13 @@ function Composer({
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => sendOnEnter(event, send)}
-          placeholder={BOT_VIEW_STRINGS.messageBot(bot.name)}
+          placeholder={queueing ? "Add a follow-up…" : BOT_VIEW_STRINGS.messageBot(bot.name)}
           maxLength={MAX_MESSAGE_LENGTH}
           rows={1}
           className="block max-h-40 min-h-11 w-full resize-none bg-transparent py-2.5 text-body text-foreground [field-sizing:content] placeholder:text-muted-foreground focus:outline-none"
         />
       </label>
-      <SendButton label={BOT_VIEW_STRINGS.sendToBot(bot.name)} disabled={!ready} />
+      <SendButton label={queueing ? `Queue follow-up for ${bot.name}` : BOT_VIEW_STRINGS.sendToBot(bot.name)} disabled={!ready} />
     </form>
   );
 }
@@ -312,7 +312,8 @@ export interface BotViewProps {
 }
 
 export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
-  const { lines, history, turn } = useBotChat(chats, bot.key);
+  const { lines, history, turn, followUps } = useBotChat(chats, bot.key);
+  useOriginMoveDeferral(followUps.length > 0);
   const activity = useBotActivity(chats, bot.key);
   const working = isWorking(turn);
   const errors = BOT_VIEW_STRINGS.errors;
@@ -595,12 +596,38 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
             </div>
           ) : null}
           <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)] [html[data-keyboard=open]_&]:pb-2">
+            {followUps.length > 0 && (
+              <section aria-label="Queued follow-ups" className="mx-auto mb-2 w-full max-w-2xl rounded-2xl border border-border bg-card px-3 py-1.5">
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <ListEndIcon aria-hidden className="size-4 shrink-0" />
+                  <span role="status">{turn?.state === "error" ? "Queue paused" : "Queued"} · {followUps.length}</span>
+                  {turn?.state === "error" && (
+                    <Button type="button" className="ml-auto" size="sm" variant="outline" onClick={() => chats.sendNext(bot.key)}>Send next</Button>
+                  )}
+                </div>
+                <ol className="max-h-28 overflow-y-auto overscroll-contain">
+                  {followUps.map((item, index) => (
+                    <li key={item.id} className="flex items-center gap-2 text-sm">
+                      <span className="min-w-0 flex-1 truncate" title={item.text}>{item.text}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove queued message ${index + 1}`}
+                        onClick={() => chats.cancelFollowUp(bot.key, item.id)}
+                        className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring fine:size-8"
+                      >
+                        <XIcon aria-hidden className="size-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
             <Composer
               key={bot.key}
               bot={bot}
               chats={chats}
               active={active}
-              blocked={working}
+              queueing={working || followUps.length > 0}
               onSend={(text) => void chats.send(bot.key, text)}
               onOpenApps={mainSettings ? () => setPanelOpen(true) : undefined}
               prefill={prefill}
