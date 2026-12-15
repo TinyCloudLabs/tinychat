@@ -1,7 +1,7 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { AudioDecoder } from "@/lib/voiceNotes/voiceNoteAudio";
 import type { VoiceprintMatcher } from "./voiceprintCascade";
-import { loadActiveVoiceprintDelegations } from "./voiceprintDelegationStore";
+import { discoverVoiceprintPeers } from "./voiceprintDelegationStore";
 import { createOpenKeyVoiceprintMatcher, type VoiceprintMatchClientOptions } from "./voiceprintMatchClient";
 import { createSpaceVoiceprintTrackLoader } from "./voiceprintTrackLoader";
 
@@ -28,7 +28,13 @@ export function createLiveVoiceprintMatcher(options: LiveVoiceprintMatcherOption
   return createOpenKeyVoiceprintMatcher({
     openkeyApiUrl,
     getAuthToken: options.getAuthToken ?? (async () => (await import("./voiceprintAuth")).getVoiceprintToken(tcw, openkeyApiUrl)),
-    loadDelegations: (signal) => loadActiveVoiceprintDelegations(tcw, { signal, nowMs: options.now?.() }),
+    loadDelegations: async (signal, token) => {
+      const { peers } = await discoverVoiceprintPeers({
+        tcw, openkeyApiUrl, signal, nowMs: options.now?.(),
+        fetchImpl: options.fetchImpl, getAuthToken: async () => token,
+      });
+      return peers;
+    },
     loadTracks: createSpaceVoiceprintTrackLoader(tcw, { decode: options.decode }),
     embed: options.embed ?? (async (pcm, signal) => (await import("./titanetEmbed")).embedSpeaker(pcm, signal)),
     fetchImpl: options.fetchImpl,
