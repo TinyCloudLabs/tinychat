@@ -291,6 +291,7 @@ function Composer({
 export interface BotViewProps {
   bot: ViewBot;
   chats: BotChats;
+  unlocking?: boolean;
   /** Whether the Chat slot is visible on screen; defaults to true for standalone renders. */
   active?: boolean;
   /** This bot's history expiry notice, when its permission to save history has expired. */
@@ -311,7 +312,7 @@ export interface BotViewProps {
   main?: MainBotControls;
 }
 
-export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
+export function BotView({ bot, chats, active = true, unlocking = false, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
   const { lines, history, turn, followUps } = useBotChat(chats, bot.key);
   useOriginMoveDeferral(followUps.length > 0);
   const activity = useBotActivity(chats, bot.key);
@@ -502,7 +503,12 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                   {RUNTIME_STRINGS.header(bot.runtime ?? HOSTED_RUNTIME)}
                 </p>
               ) : null}
-              {waking ? (
+              {unlocking ? (
+                <div role="status" className="mx-auto max-w-md py-6 text-center">
+                  <p className="text-body font-medium">Set up private chat</p>
+                  <p className="mt-1 text-callout text-muted-foreground">You’re signed in. Confirm in OpenKey to unlock saved conversations for this session, for up to 30 days.</p>
+                </div>
+              ) : waking ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
                   <div className="-rotate-6">
                     <BotAvatar bot={bot.face} size={88} motion="auto" decorative />
@@ -527,7 +533,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                 />
               ) : null}
               {history === "failed" && !working ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
-              {history === "declined" && !working ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
+              {history === "declined" && !turn && !unlocking ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
               {earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
               <CompletedMessages lines={lines} activity={activity} name={bot.name} face={bot.face} />
               {last && offers.length > 0 ? offers.map((offer) => {
@@ -572,7 +578,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                       : <Line role="user" text={turn.text} />}
                   {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
                   {turn.reply ? <Line role="bot" text={turn.reply} face={bot.face} /> : null}
-                  {working ? <TurnProgress key={turn.startedAt} bot={bot} turn={turn} awaitingOwner={awaitingOwner} /> : null}
+                  {working && !unlocking ? <TurnProgress key={turn.startedAt} bot={bot} turn={turn} awaitingOwner={awaitingOwner} /> : null}
                   {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} /> : null}
                 </>
               ) : null}

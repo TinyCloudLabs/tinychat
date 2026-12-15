@@ -46,6 +46,8 @@ let declined: string | undefined;
 export const clearHistoryDecline = (): void => { declined = undefined; };
 
 export interface AuthorizeBotHistoryOptions {
+  /** Only while waiting for the owner's decision, never on a background renewal. */
+  onApproval?: (waiting: boolean) => void;
   /** Override descriptor POST in tests. */
   postDescriptor?: (envelope: SignedBotHistoryKeyEnvelope) => Promise<void>;
   /** How long the key's grant lasts; one hour when not given, never past BOT_HISTORY_KEY_MAX_MS or the session. */
@@ -99,9 +101,14 @@ export async function authorizeBotHistory(
     const missing = permissions.filter((entry) => !tcw.hasPermissions([entry]));
     if (missing.length === 0) return;
     if (declined === `${owner}:${session.sessionKey}`) throw new Error(HISTORY_DECLINED);
-    if (!(await request(missing))) {
-      declined = `${owner}:${session.sessionKey}`;
-      throw new Error(HISTORY_DECLINED);
+    options.onApproval?.(true);
+    try {
+      if (!(await request(missing))) {
+        declined = `${owner}:${session.sessionKey}`;
+        throw new Error(HISTORY_DECLINED);
+      }
+    } finally {
+      options.onApproval?.(false);
     }
     if (!missing.every((entry) => tcw.hasPermissions([entry]))) throw new Error("history_authority_missing");
   };

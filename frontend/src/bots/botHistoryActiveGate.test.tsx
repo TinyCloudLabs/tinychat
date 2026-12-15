@@ -112,7 +112,11 @@ describe("bot-history active gate", () => {
     restoreDom = installDom();
     const { chatApi, listConversation, history, authorize, read } = makeSpies();
     const deferred = Promise.withResolvers<void>();
-    authorize.mockImplementation(() => deferred.promise);
+    authorize.mockImplementation(async (onApproval?: (waiting: boolean) => void) => {
+      onApproval?.(true);
+      await deferred.promise;
+      onApproval?.(false);
+    });
 
     let capturedChats: BotChats | null = null;
     const viewCalls: (string | null)[] = [];
@@ -159,6 +163,7 @@ describe("bot-history active gate", () => {
     expect(listConversation).not.toHaveBeenCalled();
     expect(authorize).toHaveBeenCalledTimes(1);
     expect(viewCalls.at(-1)).toBe("main");
+    expect(host.textContent).toContain("You’re signed in. Confirm in OpenKey");
 
     // Resolve authorize and confirm no duplicate read or authorize occurred.
     deferred.resolve();
@@ -167,6 +172,7 @@ describe("bot-history active gate", () => {
     expect(listConversation).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain("Archived greeting");
+    expect(host.textContent).not.toContain("Confirm in OpenKey");
   });
 
   test("a message can finish after the snapshot while older records are still decrypting", async () => {

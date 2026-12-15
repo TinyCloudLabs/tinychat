@@ -104,7 +104,11 @@ test("when the key permission is already held and the network is missing, only n
 });
 test("declining owner approval never initializes the network or changes backend authority", async () => {
   const f = fixture({ approved: false, network: null });
-  await expect(authorizeBotHistory(f.client, f.connect, async () => ({ enabled: true }), options)).rejects.toThrow("history_approval_declined");
+  const approval: boolean[] = [];
+  await expect(authorizeBotHistory(f.client, f.connect, async () => ({ enabled: true }), {
+    ...options, onApproval: (waiting) => approval.push(waiting),
+  })).rejects.toThrow("history_approval_declined");
+  expect(approval).toEqual([true, false]);
   expect(f.creates()).toBe(0);
   expect(f.requests).toHaveLength(1);
   expect(f.requests[0]!.permissions).toHaveLength(2);

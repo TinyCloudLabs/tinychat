@@ -223,8 +223,9 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
           // A live tool event may already belong to a completed local turn by the time the archive opens.
           const anchored = anchorActivity(messages, activity);
           const seen = new Set(anchored.map((item) => item.id));
+          const pendingIds = new Set(pending.map((line) => line.id));
           const live = target.activity.filter((item) =>
-            (item.inTurn || (item.after && pending.some((line) => line.id === item.after))) && !seen.has(item.id));
+            (item.inTurn || (item.after && pendingIds.has(item.after))) && !seen.has(item.id));
           target.activity = [...anchored, ...live];
           update(key, (current) => ({ ...current, history, lines: [...listed, ...pending] }));
         };
@@ -281,7 +282,8 @@ export function createBotChats(sourceFor: (key: string) => BotChatSource): BotCh
       if (controller.signal.aborted) return;
       // Wait for the snapshot, not decryption of every archived record. Sources
       // that cannot signal an earlier snapshot release only when the list settles.
-      void ensureHistory(key);
+      if (target.state.history === "declined") void loadHistory(key);
+      else void ensureHistory(key);
       if (target.state.history === "loading") setTurn(key, (turn) => ({ ...turn, phase: "history" }));
       await target.snapshot;
       if (controller.signal.aborted) return;

@@ -56,7 +56,7 @@ export interface BotHistoryAccess {
   /** False where the backend's history routes are off. */
   enabled(): Promise<boolean>;
   /** Foreground only: may ask the owner to approve, as Main's chat does on first use. */
-  authorize(): Promise<void>;
+  authorize(onApproval?: (waiting: boolean) => void): Promise<void>;
   /** Hands the backend this bot's permission to save into its own directory; never asks the owner. */
   grant(key: string): Promise<void>;
   /** Whether this bot's history is saved at all; omitted means every bot's is. A bot that saves none is never authorised, granted, read or asked for a notice. */
@@ -165,10 +165,11 @@ export function BotsChat<Bot extends ControllerBot>({
     };
   }, [runtimeApi]);
   const refreshRequests = useRef<() => void>(() => {});
+  const [unlocking, setUnlocking] = useState<string | null>(null);
   const sourceFor = useCallback((key: string): BotChatSource => {
     const authorize = async () => {
       if (!history || history.saves?.(key) === false || !(await history.enabled())) return false;
-      await history.authorize();
+      await history.authorize((waiting) => setUnlocking(waiting ? key : null));
       await history.grant(key);
       return true;
     };
@@ -389,6 +390,7 @@ export function BotsChat<Bot extends ControllerBot>({
       {account && mainApi ? <MainBridgeSync account={account} chats={chats} asks={asks} onTurnFinished={asks.refresh} /> : null}
       <BotView
         bot={view}
+        unlocking={unlocking === shown.key}
         chats={chats}
         active={active}
         notice={notice?.key === shown.key ? notice.notice : null}

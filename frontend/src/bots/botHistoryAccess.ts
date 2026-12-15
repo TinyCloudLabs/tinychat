@@ -16,12 +16,12 @@ export function historyAccessFor(tcw: TinyCloudWeb, authorize = authorizeBotHist
   let pending: { current: () => boolean; request: Promise<void> } | undefined;
   return {
     enabled: botHistoryEnabled,
-    authorize() {
+    authorize(onApproval) {
       if (pending?.current()) return pending.request;
       const session = tcw.session();
       const token = readBackendSession()?.token;
       const current = () => !!session && isCurrentHistorySession(tcw, session) && token === readBackendSession()?.token;
-      const request = authorize(tcw, undefined, undefined, { expiryMs: BOT_HISTORY_KEY_MAX_MS })
+      const request = authorize(tcw, undefined, undefined, { expiryMs: BOT_HISTORY_KEY_MAX_MS, ...(onApproval ? { onApproval } : {}) })
         .then(() => { if (!current()) throw new Error("history_session_changed"); })
         .finally(() => { if (pending?.request === request) pending = undefined; });
       pending = { current, request };

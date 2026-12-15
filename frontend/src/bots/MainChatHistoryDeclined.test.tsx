@@ -30,7 +30,7 @@ afterEach(() => {
   clearHistoryDecline();
 });
 
-const LINE = "Your chat with TrustBot needs your OK to encrypt it. Nothing is sent until you allow it.";
+const LINE = "You’re signed in. Unlock private chat in OpenKey before sending a message to TrustBot.";
 
 async function show(state: MainChatState, calls: string[]) {
   restore = installDom();
