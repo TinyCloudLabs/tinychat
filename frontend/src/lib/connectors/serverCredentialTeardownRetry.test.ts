@@ -27,18 +27,26 @@ const express = backendRequire("express") as typeof createExpressApp;
 const SOURCE = "fireflies";
 const ADDRESS = "0x7d033300000000000000000000000000000073f2";
 const CREDENTIAL_MASTER = "Zk9pQ2xUb0FzRHZFcldxTnBZeEhtQjNnU2o1dDBjMD0=";
-const ORIGINAL_ENV = { ...process.env };
+const fixtureEnv = { [CREDENTIAL_MASTER_ENV]: CREDENTIAL_MASTER, CONNECTOR_KEY_STORE_TEST_PLAINTEXT: "1" };
+const previousEnv = new Map<string, string | undefined>();
 
 const sessionStore = { getToken: () => "session-token", isExpired: () => false } as unknown as SessionStore;
 
 beforeEach(() => {
   _resetCredentialMasterCache();
-  process.env[CREDENTIAL_MASTER_ENV] = CREDENTIAL_MASTER;
-  process.env.CONNECTOR_KEY_STORE_TEST_PLAINTEXT = "1";
+  for (const [key, value] of Object.entries(fixtureEnv)) {
+    previousEnv.set(key, process.env[key]);
+    process.env[key] = value;
+  }
 });
 
 afterEach(() => {
-  process.env = { ...ORIGINAL_ENV };
+  // Bun's import.meta.env keeps the original object even if process.env is reassigned.
+  for (const [key, value] of previousEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  previousEnv.clear();
   _resetCredentialMasterCache();
 });
 
