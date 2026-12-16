@@ -17,6 +17,7 @@ import { botsNavStore, type BotsNavState } from "./botsNav";
 import { CREATE_BOT_STRINGS, MAIN_BOT_NAME } from "./botsStrings";
 import { CreateBotDialog } from "./CreateBotDialog";
 import { historyAccessFor } from "./botHistoryAccess";
+import type { ChatReconnect } from "./chatReconnect";
 import { trustbotRuntimeApiFor } from "./trustbotRuntimeApi";
 import type { BotChats } from "./useBotChat";
 import { useBots } from "./useBots";
@@ -26,7 +27,7 @@ const faceOf = ({ key, name, shape, colour }: RosterBot | ControllerBot) => (sha
 export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi, chatApi = defaultChatApi, rosterApi = defaultRosterApi, tcw, history, runnerActive = false }: {
   account: string;
   active: boolean;
-  onReconnect?: () => void;
+  onReconnect?: ChatReconnect;
   api?: BotsApi;
   chatApi?: BotChatApi;
   rosterApi?: BotRosterApi;

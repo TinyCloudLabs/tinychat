@@ -134,6 +134,7 @@ export async function postBotHistoryKeyDescriptor(envelope: SignedBotHistoryKeyE
     body: JSON.stringify(envelope),
     signal: AbortSignal.timeout(10_000),
   });
+  if (response.status === 401) throw new Error("history_signed_out");
   if (!response.ok) throw new Error("history_key_descriptor_unavailable");
 }
 

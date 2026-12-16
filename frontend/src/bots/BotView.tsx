@@ -2,8 +2,8 @@
 // top, the messages (yours on the right, the bot's on the left, as Markdown that never becomes HTML), and Main's
 // composer at the foot (8,000 characters, Enter sends, the draft kept per bot). Kept from Main's chat: the line for
 // private bots, the history expiry notice with Reconnect, and the retry rows.
-import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
-import { ChevronLeftIcon, PanelRightIcon, PlusIcon } from "lucide-react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { ChevronLeftIcon, ListEndIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
@@ -17,7 +17,7 @@ import { BotAvatar } from "./BotAvatar";
 import { BotWorkingStatus } from "./BotWorking";
 import { BOT_VIEW_STRINGS, BOTS_STRINGS, HISTORY_RECONNECT_LABEL, HOSTED_RUNTIME, RUNTIME_STRINGS, type BotRuntime } from "./botsStrings";
 import { CourierSetup } from "./courier/CourierSetup";
-import { clearHistoryDecline } from "./historyAuthorization";
+import { ChatFailureRow as Failure } from "./ChatFailureRow";
 import { LazyEarlierHistoryAction } from "./LazyEarlierHistoryAction";
 import type { EarlierHistoryMove } from "./earlierHistory";
 import { historyNoticeDeadline, type HistoryNotice } from "./historyNotice";
@@ -31,7 +31,7 @@ import { SecretCards } from "./SecretCard";
 import type { ReadArea } from "./trustbotReadAreas";
 import type { ReadSettings } from "./trustbotReadGrant";
 import type { Asks } from "./useAsks";
-import { useBotActivity, useBotChat, type ActivityItem, type BotChats } from "./useBotChat";
+import { useBotActivity, useBotChat, type ActivityItem, type BotChats, type BotTurn } from "./useBotChat";
 import { isWorking, type ChatLine } from "./useMainChat";
 import type { WebAccessApi } from "./WebAccess";
 import type { ModelRuntimeApi } from "./ModelRuntimeSettings";
@@ -105,13 +105,70 @@ function Line({ role, text, face }: Pick<ChatLine, "role" | "text"> & { face?: V
   );
 }
 
-function Failure({ text, onRetry, declined = false }: { text: string; onRetry: () => void; declined?: boolean }) {
+// The store keeps lines and activity stable during text deltas. Only the live turn
+// needs to render then, even when the conversation has hundreds of past replies.
+const CompletedMessages = memo(function CompletedMessages({ lines, activity, name, face }: {
+  lines: readonly ChatLine[];
+  activity: readonly ActivityItem[];
+  name: string;
+  face: ViewBot["face"];
+}) {
+  const after = new Map<string | null, ActivityItem[]>();
+  for (const item of activity) {
+    if (item.inTurn) continue;
+    const group = after.get(item.after);
+    if (group) group.push(item);
+    else after.set(item.after, [item]);
+  }
+  const activityAfter = (id: string | null) => after.get(id)?.map((item) => <ActivityLine key={item.id} item={item} />);
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-callout text-muted-foreground">
-      <p>{text}</p>
-      <Button type="button" variant="outline" size="sm" onClick={declined ? () => { clearHistoryDecline(); onRetry(); } : onRetry}>
-        {declined ? BOTS_STRINGS.reviewRequest : BOTS_STRINGS.tryAgain}
-      </Button>
+    <>
+      {activityAfter(null)}
+      {lines.map((line) => (
+        <Fragment key={line.id}>
+          {line.unreadableHistory
+            ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(name)}</p>
+            : line.app
+              ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
+              : <Line role={line.role} text={line.text} face={line.role === "bot" ? face : undefined} />}
+          {activityAfter(line.id)}
+        </Fragment>
+      ))}
+    </>
+  );
+});
+
+// Only this row ticks during a wait. The label follows actual handoff and
+// service events, never a timer guessing what the agent is doing.
+function TurnProgress({ bot, turn, awaitingOwner }: { bot: ViewBot; turn: BotTurn; awaitingOwner: boolean }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((now - turn.startedAt) / 1000);
+  const phase = turn.phase;
+  const label = awaitingOwner || turn.step || phase === "working"
+    ? workingStepText(turn.step, awaitingOwner)
+    : phase === "access" ? "Checking access…"
+    : phase === "history" ? "Opening your chat…"
+    : phase === "starting" ? `Waking ${bot.name}…`
+    : "Sending…";
+  const idle = !awaitingOwner && !turn.reply && (!turn.step || turn.step.step === "thinking");
+  const hosted = bot.private && (bot.runtime ?? HOSTED_RUNTIME).regime === "tee";
+  const detail = seconds < 4 || !idle ? null
+    : phase === "starting" ? "Starting your agent and reopening the session can take a moment."
+    : phase === "working" && hosted ? "TinyCloud verifies the model’s response before showing it."
+    : phase === "history" ? "Loading recent messages and checking for earlier ones."
+    : phase === "access" ? "Checking this session’s permission to use chat history."
+    : null;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <BotWorkingStatus bot={bot.face} step={label} />
+        {seconds >= 3 && <span aria-hidden className="shrink-0 text-meta tabular-nums text-muted-foreground">{seconds}s</span>}
+      </div>
+      {detail && <p className="pl-10 text-sm text-muted-foreground">{detail}</p>}
     </div>
   );
 }
@@ -143,8 +200,7 @@ function ExpiryNotice({ bot, notice, acknowledge, onReconnect }: {
 function Composer({
   bot,
   chats,
-  active,
-  blocked,
+  queueing,
   onSend,
   onOpenApps,
   prefill,
@@ -152,19 +208,14 @@ function Composer({
 }: {
   bot: ViewBot;
   chats: BotChats;
-  active: boolean;
-  blocked: boolean;
+  queueing: boolean;
   onSend: (text: string) => void;
   onOpenApps?: () => void;
   prefill?: { text: string; seq: number } | null;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
-  const [draft, setDraftState] = useState(() => chats.draft(bot.key));
-  useEffect(() => {
-    if (active) setDraftState(chats.draft(bot.key));
-  }, [active, chats, bot.key]);
+  const draft = useSyncExternalStore(chats.subscribe, () => chats.draft(bot.key));
   const setDraft = useCallback((text: string) => {
-    setDraftState(text);
     chats.setDraft(bot.key, text);
   }, [chats, bot.key]);
   useEffect(() => {
@@ -174,7 +225,7 @@ function Composer({
   }, [prefill, setDraft, inputRef]);
   // Typed words live only in this page: a held tinycloud.chat page does not move under them (originMove.ts).
   useOriginMoveDeferral(draft.trim() !== "");
-  const ready = !blocked && draft.trim().length > 0;
+  const ready = draft.trim().length > 0;
   const send = () => {
     if (!ready) return;
     onSend(draft.trim());
@@ -209,13 +260,13 @@ function Composer({
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => sendOnEnter(event, send)}
-          placeholder={BOT_VIEW_STRINGS.messageBot(bot.name)}
+          placeholder={queueing ? "Add a follow-up…" : BOT_VIEW_STRINGS.messageBot(bot.name)}
           maxLength={MAX_MESSAGE_LENGTH}
           rows={1}
           className="block max-h-40 min-h-11 w-full resize-none bg-transparent py-2.5 text-body text-foreground [field-sizing:content] placeholder:text-muted-foreground focus:outline-none"
         />
       </label>
-      <SendButton label={BOT_VIEW_STRINGS.sendToBot(bot.name)} disabled={!ready} />
+      <SendButton label={queueing ? `Queue follow-up for ${bot.name}` : BOT_VIEW_STRINGS.sendToBot(bot.name)} disabled={!ready} />
     </form>
   );
 }
@@ -223,6 +274,7 @@ function Composer({
 export interface BotViewProps {
   bot: ViewBot;
   chats: BotChats;
+  unlocking?: boolean;
   /** Whether the Chat slot is visible on screen; defaults to true for standalone renders. */
   active?: boolean;
   /** This bot's history expiry notice, when its permission to save history has expired. */
@@ -243,8 +295,9 @@ export interface BotViewProps {
   main?: MainBotControls;
 }
 
-export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
-  const { lines, history, turn } = useBotChat(chats, bot.key);
+export function BotView({ bot, chats, active = true, unlocking = false, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
+  const { lines, history, turn, followUps } = useBotChat(chats, bot.key);
+  useOriginMoveDeferral(followUps.length > 0);
   const activity = useBotActivity(chats, bot.key);
   const working = isWorking(turn);
   const errors = BOT_VIEW_STRINGS.errors;
@@ -347,7 +400,7 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
       mainSettings={mainSettings}
     />
   ) : null;
-  const emptyThread = lines.length === 0 && !turn && history !== "failed" && history !== "declined" && !notice;
+  const emptyThread = lines.length === 0 && !turn && history !== "failed" && history !== "signed_out" && history !== "declined" && !notice;
   const waking = emptyThread && history === "loading";
   const heroEmpty = emptyThread && !waking;
 
@@ -433,12 +486,17 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                   {RUNTIME_STRINGS.header(bot.runtime ?? HOSTED_RUNTIME)}
                 </p>
               ) : null}
-              {waking ? (
+              {unlocking ? (
+                <div role="status" className="mx-auto max-w-md py-6 text-center">
+                  <p className="text-body font-medium">Set up private chat</p>
+                  <p className="mt-1 text-callout text-muted-foreground">You’re signed in. Confirm in OpenKey to unlock saved conversations for this session, for up to 30 days.</p>
+                </div>
+              ) : waking ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
                   <div className="-rotate-6">
                     <BotAvatar bot={bot.face} size={88} motion="auto" decorative />
                   </div>
-                  <p className="text-callout text-muted-foreground">Putting it together…</p>
+                  <p className="text-callout text-muted-foreground">Loading your conversation…</p>
                 </div>
               ) : heroEmpty ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
@@ -457,20 +515,11 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                   onReconnect={onReconnect}
                 />
               ) : null}
-              {history === "failed" && !working ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
-              {history === "declined" && !working ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
+              {history === "signed_out" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historySignedOut} signedOut onReconnect={onReconnect} /> : null}
+              {history === "failed" && !working && turn?.error !== "signed_out" ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
+              {history === "declined" && !turn && !unlocking ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
               {earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
-              {activity.filter((item) => !item.inTurn && item.after === null).map((item) => <ActivityLine key={item.id} item={item} />)}
-              {lines.map((line) => (
-                <Fragment key={line.id}>
-                  {line.unreadableHistory
-                    ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(bot.name)}</p>
-                    : line.app
-                      ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
-                      : <Line role={line.role} text={line.text} face={line.role === "bot" ? bot.face : undefined} />}
-                  {activity.filter((item) => !item.inTurn && item.after === line.id).map((item) => <ActivityLine key={item.id} item={item} />)}
-                </Fragment>
-              ))}
+              <CompletedMessages lines={lines} activity={activity} name={bot.name} face={bot.face} />
               {last && offers.length > 0 ? offers.map((offer) => {
                 const key = accessOfferKey(offer);
                 return (
@@ -513,8 +562,8 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
                       : <Line role="user" text={turn.text} />}
                   {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
                   {turn.reply ? <Line role="bot" text={turn.reply} face={bot.face} /> : null}
-                  {working ? <BotWorkingStatus bot={bot.face} step={workingStepText(turn.step, awaitingOwner)} /> : null}
-                  {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} /> : null}
+                  {working && !unlocking ? <TurnProgress key={turn.startedAt} bot={bot} turn={turn} awaitingOwner={awaitingOwner} /> : null}
+                  {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} signedOut={turn.error === "signed_out"} onReconnect={onReconnect} /> : null}
                 </>
               ) : null}
               {main?.active && main.asks ? <AskCards asks={main.asks} outcomes /> : null}
@@ -537,12 +586,37 @@ export function BotView({ bot, chats, active = true, notice, acknowledgeNotice, 
             </div>
           ) : null}
           <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 [html[data-pill]_&]:pb-[var(--tc-bottom-chrome)] [html[data-keyboard=open]_&]:pb-2">
+            {followUps.length > 0 && (
+              <section aria-label="Queued follow-ups" className="mx-auto mb-2 w-full max-w-2xl rounded-2xl border border-border bg-card px-3 py-1.5">
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <ListEndIcon aria-hidden className="size-4 shrink-0" />
+                  <span role="status">{working ? "Queued" : "Queue paused"} · {followUps.length}</span>
+                  {!working && turn?.error !== "signed_out" && history !== "signed_out" && (
+                    <Button type="button" className="ml-auto" size="sm" variant="outline" onClick={() => chats.sendNext(bot.key)}>Send next</Button>
+                  )}
+                </div>
+                <ol className="max-h-28 overflow-y-auto overscroll-contain">
+                  {followUps.map((item, index) => (
+                    <li key={item.id} className="flex items-center gap-2 text-sm">
+                      <span className="min-w-0 flex-1 truncate" title={item.text}>{item.text}</span>
+                      <button
+                        type="button"
+                        aria-label={`Remove queued message ${index + 1}`}
+                        onClick={() => chats.cancelFollowUp(bot.key, item.id)}
+                        className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-surface-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring fine:size-8"
+                      >
+                        <XIcon aria-hidden className="size-4" />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            )}
             <Composer
               key={bot.key}
               bot={bot}
               chats={chats}
-              active={active}
-              blocked={working}
+              queueing={working || followUps.length > 0 || turn?.error === "signed_out"}
               onSend={(text) => void chats.send(bot.key, text)}
               onOpenApps={mainSettings ? () => setPanelOpen(true) : undefined}
               prefill={prefill}

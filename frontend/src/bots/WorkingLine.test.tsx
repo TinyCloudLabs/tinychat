@@ -80,6 +80,9 @@ test("on a bot's page the line stays under the reply text for the whole turn and
   expect(row(host)).toBeNull();
 
   await send(host, "When is high tide?");
+  expect(line(host)).toBe("Sending…");
+  await act(async () => emit({ type: "status", state: "starting" }));
+  expect(line(host)).toBe("Waking TrustBot…");
   await act(async () => emit({ type: "status", state: "working" }));
   expect(line(host)).toBe("Working on it…");
   expect(host.querySelector("h1 [data-bot-working]")).toBeNull();

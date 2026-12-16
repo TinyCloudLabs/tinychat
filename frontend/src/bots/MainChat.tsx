@@ -19,7 +19,7 @@ import { InlineAccessOffer } from "./InlineAccessOffer";
 import { FeedChatsAccess, FilesAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { NewChat, type NewChatApi } from "./NewChat";
 import { AppLine, AskCards, AsksToggle } from "./AskCards";
-import { clearHistoryDecline } from "./historyAuthorization";
+import { ChatFailureRow as Failure } from "./ChatFailureRow";
 import { LazyEarlierHistoryAction } from "./LazyEarlierHistoryAction";
 import type { EarlierHistoryMove } from "./earlierHistory";
 import { SecretCards } from "./SecretCard";
@@ -50,17 +50,6 @@ function ExpiryNotice({ notice, onReconnect }: { notice: HistoryNotice; onReconn
     <Line role="bot" text={text} />
     <Button type="button" variant="outline" onClick={onReconnect}>{HISTORY_RECONNECT_LABEL}</Button>
   </div>;
-}
-
-function Failure({ text, onRetry, declined = false }: { text: string; onRetry: () => void; declined?: boolean }) {
-  return (
-    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-callout text-muted-foreground">
-      <p>{text}</p>
-      <Button type="button" variant="outline" size="sm" onClick={declined ? () => { clearHistoryDecline(); onRetry(); } : onRetry}>
-        {declined ? BOTS_STRINGS.reviewRequest : BOTS_STRINGS.tryAgain}
-      </Button>
-    </div>
-  );
 }
 
 function Composer({ composer, inputRef }: { composer: ReturnType<typeof useDraft>; inputRef: RefObject<HTMLTextAreaElement | null> }) {
@@ -302,7 +291,8 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
             <Button type="button" variant="outline" size="sm" onClick={handleShowHistory}>Show older messages</Button>
           </div> : null}
           {history === "loading" ? <p role="status" className="text-callout text-muted-foreground">{BOTS_STRINGS.historyLoading}</p> : null}
-          {history === "failed" && !working ? <Failure text={BOTS_STRINGS.historyFailed} onRetry={onShowHistory ? handleShowHistory : onRetryHistory} /> : null}
+          {history === "signed_out" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historySignedOut} signedOut onReconnect={onReconnect} /> : null}
+          {history === "failed" && !working && turn?.error !== "signed_out" ? <Failure text={BOTS_STRINGS.historyFailed} onRetry={onShowHistory ? handleShowHistory : onRetryHistory} /> : null}
           {history === "declined" && !onShowHistory && !working ? <Failure text={botsErrorText("history_declined", MAIN_BOT.name)} onRetry={onRetryHistory} declined /> : null}
           {open && earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
           {lines.map((line) => (
@@ -351,7 +341,7 @@ export function MainChat({ open, onOpenChange, state, draft: controlledDraft, on
                   : <Line role="user" text={turn.text} />}
               {turn.reply ? <Line role="bot" text={turn.reply} /> : null}
               {working ? <BotWorkingStatus bot={face} step={workingStepText(turn.step, awaitingOwner)} /> : null}
-              {turn.state === "error" ? <Failure text={botsErrorText(turn.error ?? "failed", MAIN_BOT.name)} onRetry={onRetry} declined={turn.error === "history_declined"} /> : null}
+              {turn.state === "error" ? <Failure text={botsErrorText(turn.error ?? "failed", MAIN_BOT.name)} onRetry={onRetry} declined={turn.error === "history_declined"} signedOut={turn.error === "signed_out"} onReconnect={onReconnect} /> : null}
             </>
           ) : null}
           {open && asks ? <AskCards asks={asks} outcomes /> : null}

@@ -18,6 +18,8 @@ export const BOTS_STRINGS = {
   mainSettings: `${MAIN_BOT_NAME} settings`,
   backToChat: "Back to chat",
   tryAgain: "Try again",
+  signIn: "Sign in",
+  historySignedOut: "Your session expired. Sign in again to see earlier messages.",
   historyLoading: "Loading older messages…",
   historyFailed: `Couldn't load your older messages with ${MAIN_BOT_NAME}.`,
   // Monica, TC-3823, 2026-11-23.
@@ -34,7 +36,7 @@ export const BOTS_STRINGS = {
     invalid: `That message is too long for ${MAIN_BOT_NAME}. Shorten it to 8,000 characters or fewer.`,
     signed_out: `Your session expired. Sign in again to talk to ${MAIN_BOT_NAME}.`,
     failed: `${MAIN_BOT_NAME}'s reply didn't come through.`,
-    history_declined: "Your chat with {name} needs your OK to encrypt it. Nothing is sent until you allow it.",
+    history_declined: "You’re signed in. Unlock private chat in OpenKey before sending a message to {name}.",
     // The service refuses an address while its erase runs (503 account_erasing); the owner's new account waits for it.
     account_erasing: "Your previous account is still being erased. This can take up to an hour.",
   },

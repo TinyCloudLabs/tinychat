@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import "./privateCloudCharacter.css";
@@ -97,7 +97,7 @@ const REACTION_CYCLE: Exclude<ReactionState, null>[] = ["happyHop", "wink", "shi
 const CLOUD_SILHOUETTE_PATH =
   "M 34 79 C 19 79 11 69 12 56 C 12 45 20 37 31 36 C 34 22 47 13 61 15 C 72 16 80 22 84 31 C 96 30 107 39 108 52 C 109 66 99 79 84 79 Z";
 
-export function PrivateCloudCharacter({
+export const PrivateCloudCharacter = memo(function PrivateCloudCharacter({
   mood = "greeting",
   size = "md",
   pixelSize,
@@ -897,4 +897,4 @@ export function PrivateCloudCharacter({
       </svg>
     </motion.div>
   );
-}
+});
