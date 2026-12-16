@@ -45,6 +45,7 @@ function fixture(options: { network: boolean; approve?: (permissions: Permission
   const kvCalls: string[] = [];
   const client = {
     session: () => ({ ...session }),
+    permissionsReady: async () => {},
     hasPermissions: (permissions: PermissionEntry[]) => permissions.every(entry => granted.includes(entryLabel(entry))),
     requestPermissions: async (permissions: PermissionEntry[]) => {
       requests.push(permissions);

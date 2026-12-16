@@ -23,7 +23,8 @@ function fixture() {
     state: "active",
   };
   const client = {
-    session: () => ({ ...session }), hasPermissions: () => allowed, setRuntimePermissionSigner: () => {},
+    session: () => ({ ...session }), permissionsReady: async () => {},
+    hasPermissions: () => allowed, setRuntimePermissionSigner: () => {},
     requestPermissions: async () => { requests++; allowed = approve; return { approved: approve }; },
     ensureEncryptionNetwork: async () => {},
     getEncryptionNetwork: async () => ({}),
