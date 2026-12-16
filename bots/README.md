@@ -684,8 +684,20 @@ It builds `bots/` (`linux/amd64`) as `ghcr.io/tinycloudlabs/tinychat-bots:<sha>`
 over `BOTS_IMAGE_DIGEST` and `INGRESS_IMAGE_DIGEST` in a copy of `docker-compose.phala.yml`, and deploys that copy
 with the complete encrypted env set below. It checks the CVM runs the backend's pinned dstack OS image before and
 after, syncs `allowed_envs`, and probes `/healthz` for `ok` through the CVM's TLS-passthrough host. The job summary lists the
-commit, both digests, the rendered compose's sha256 and the env names. To roll back, run it with an earlier SHA;
-the `bot-data` and `bot-budget` volumes are kept.
+commit, both digests, the rendered compose's sha256 and the env names. The `bot-data` and `bot-budget` volumes survive
+deploys and rollbacks. Choose a revision that can read the working state already on the volume.
+
+### Rolling out streaming history checkpoints
+
+1. Deploy a revision with both journal readers while `BOTS_HISTORY_DRAFT_CHECKPOINTS` is unset. Verify the deployment
+   and health check. Keep this SHA as a rollback target. Existing grants and archive receipts still apply.
+2. Set `BOTS_HISTORY_DRAFT_CHECKPOINTS=true` in the `production-bots` environment and deploy the same SHA.
+   The supervisor now saves each unfinished reply in `history.draft.json` beside its journal, outside sandbox mounts.
+   A local version-2 marker ties the checkpoint to one bot, generation and turn. Completion or restart folds the
+   reply into the usual version-1 journal before removing the checkpoint. The archive format is unchanged.
+3. To stop separate writes, set the variable to `false` and redeploy the compatible SHA. Leave the variable set.
+   Recovery happens when a bot's journal is opened, so an idle bot may still have a version-2 marker after rollback.
+   Never remove a draft file to clear a recovery error. Earlier builds cannot recover these replies.
 
 The bots service is live when this check passes. Run it the same way outside the workflow:
 
@@ -718,6 +730,7 @@ Its configuration lives in the `production-bots` GitHub environment:
 | `BOTS_PHALA_CVM_ID` | variable | the bots CVM; required, never the backend's `PHALA_CVM_ID` |
 | `BOTS_INGRESS_DOMAIN` | variable | the bots TLS hostname; required |
 | `BOTS_TEST_ACCOUNTS` | variable | the same list as the backend's; empty admits nobody |
+| `BOTS_HISTORY_DRAFT_CHECKPOINTS` | variable | optional, defaults to false. Applies to new drafts only when history is enabled |
 | limit overrides from [Configuration](#configuration) | variables | optional, e.g. `BOTS_MODEL`, `BOTS_TOTAL_MEMORY_MB`, `BOTS_GLOBAL_DAILY_TOKENS`; empty keeps the compose default |
 | `PHALA_CLOUD_API_KEY` | secret | deploy tooling only; never a CVM env |
 | `BOTS_SERVICE_SECRET` | secret | the supervisor's secret, the same value as the backend's |

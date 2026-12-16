@@ -1,5 +1,37 @@
 # @tinychat/backend
 
+## 0.18.0-beta.6
+
+### Patch Changes
+
+- 2c8c75f: Offer sign-in when a chat session expires and keep unsent text for the returning owner. Avoid a repeated history check on first send. Report aggregate time to first reply text separately for sleeping and awake bots.
+
+## 0.18.0-beta.5
+
+### Patch Changes
+
+- 8fa4f2f: Update Debian's shadow packages and exclude the frontend build toolchain from the backend image. Check image changes with the deployment scanner on pull requests.
+
+## 0.18.0-beta.4
+
+### Patch Changes
+
+- fc59252: Use Classic White for new TrustBots and as the starting color when creating an agent. Existing agents keep their saved colors.
+
+## 0.18.0-beta.3
+
+### Minor Changes
+
+- f3d89d9: Web search in chat is off until you turn it on with the globe button next to the model. `/api/agent/chat` offers web search only to a request with `webSearch: true`. A reply's "Enclave verified" mark stays after a reload.
+
+  Details: TC-1441
+
+### Patch Changes
+
+- f3d89d9: Private by default. TrustBot's calls to TinyCloud's hosted model are attested with history on or off. `/api/chat` and `/api/agent/chat` send `allow_fallbacks: false`. Summaries, speaker naming, memory and compaction use receipt-verified replies. Hosted AssemblyAI takes an `X-TinyCloud-NonPrivate-OptIn` header (logged when missing, required with `REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true`) and can be turned off with `ALLOW_NON_PRIVATE_TRANSCRIPTION=false`. Where Private transcription suggests Powerful, it says what Powerful does with the audio. A first recording on a Mac with no local model waits for the model, then transcribes on the Mac. Android keeps app data out of Google cloud backup while allowing local phone-to-phone transfer of voice recordings on Android 12+.
+
+  Details: TC-1441
+
 ## 0.18.0-beta.2
 
 ### Patch Changes

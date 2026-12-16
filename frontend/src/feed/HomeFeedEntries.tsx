@@ -11,7 +11,7 @@ import { readLocalSeedFile } from "./adaptive/FeedWelcomeStory";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView, type CardSurface } from "./FeedView";
-import { CARD_TYPES, courierMessage, parseCardType, safeUrl, type FeedCard } from "./feedData";
+import { CARD_TYPES, courierMessage, isCourierPublisher, parseCardType, safeUrl, type FeedCard } from "./feedData";
 import type { HeldAnswerOutcome, HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 import type { FeedCardLink } from "./feedCardLink";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
@@ -122,7 +122,7 @@ function SeenAfterUndo({ onSeen, children }: { onSeen: () => void; children: Rea
 export { newestByLineage };
 /** A typed card's revision whose board record is closed: the record's last word. */
 function closesRecord(entry: HomeFeedEntry): boolean {
-  const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record;
+  const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record;
   return !!record && record.kind === entry.state.card.kind && isClosed(record);
 }
 function snoozedNow(entry: HomeFeedEntry, now: number): boolean {
@@ -175,9 +175,14 @@ function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadlin
   // A typed ask or task expires when its projection says (explicit expiresAt, else its urgency default, pushed back by
   // a deadline, decideBy or snooze); none when it never expires ("never", every step ticked), whatever the payload says.
   const projected = context?.projection.expiryAt;
+  const recordExpiresAt = isoField(record?.expiresAt);
+  const payloadExpiresAt = isoField(payload.expiresAt);
+  const clampedApprovalExpiry = recordExpiresAt && payloadExpiresAt
+    ? (Date.parse(recordExpiresAt) <= Date.parse(payloadExpiresAt) ? recordExpiresAt : payloadExpiresAt)
+    : recordExpiresAt ?? payloadExpiresAt;
   const expiresAt = context && (context.record.kind === "ask" || context.record.kind === "task")
     ? projected != null && Number.isFinite(projected) ? new Date(projected).toISOString() : undefined
-    : context ? isoField(record?.expiresAt) ?? isoField(payload.expiresAt) : isoField(payload.expiresAt);
+    : context ? (context.record.kind === "approval" ? clampedApprovalExpiry : recordExpiresAt ?? payloadExpiresAt) : payloadExpiresAt;
   return { ...(deadline ? { deadline } : {}), ...(expiresAt ? { expiresAt } : {}), ...(priority !== undefined ? { priority } : {}) };
 }
 /** An agent's link, as it was posted: one that looks like a secret or an approval link (an OpenKey one-tap link, a code in its query) is not shown, as the board would not have written it. */
@@ -1064,10 +1069,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
    * ask is dropped by its answer: "Drop this card" sends the agent a drop, and the card leaves with it.
    */
   const closureOf = useMemo(() => {
-    const closures = new WeakMap<HomeFeedEntry, ReturnType<typeof ownerClosure>>();
+    const closures = new WeakMap<HomeFeedEntry, ReturnType<typeof ownerClosure> | "Declined">();
     return (entry: HomeFeedEntry) => {
+      const action = contextFor(entry)?.projection.answer?.action;
       if (!closures.has(entry)) closures.set(entry, ownerClosure(replyChain(entry).flatMap((candidate) => candidate.responses ?? []))
-        ?? (contextFor(entry)?.projection.answer?.action === "drop" ? "Dropped" : undefined));
+        ?? (action === "drop" ? "Dropped" : action === "decline" ? "Declined" : undefined));
       return closures.get(entry);
     };
   }, [contextFor, replyChain]);
@@ -1931,7 +1937,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }
   /** The card's post: its record's, else the summary a plain card carries. Absent when the agent wrote none. It stands in for the title, so it is shown as one (shownTitle). */
   function postOf(entry: HomeFeedEntry): string | undefined {
-    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record;
+    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record;
     const summary = entry.state.card.payload?.summary;
     const post = record?.post?.trim() || (typeof summary === "string" && summary.trim() ? summary : undefined);
     return post ? shownTitle(post) : undefined;
@@ -1948,7 +1954,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     }
     const post = postOf(entry);
     if (post) return post;
-    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record;
+    const record = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record;
     const lead = record && cardLead(record);
     return lead ? shownTitle(lead) : entry.state.card.title;
   }
@@ -2553,7 +2559,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
         {heading && (
           <div className="mb-3 flex items-center justify-between gap-2 px-1">
-            <h2 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--af-ink-meta)]">
+            <h2 className="flex items-center gap-1.5 text-[11px] xl:text-[13px] font-semibold uppercase tracking-[0.08em] text-[var(--af-ink-meta)]">
               <span>{heading}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{countOf(list)}</span>
@@ -2595,7 +2601,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     </section>;
   };
   return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
-    <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[760px] lg:px-8 lg:pt-10">
+    <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[848px] lg:px-8 lg:pt-10 xl:max-w-[920px]">
     <MorphConfig>
     <VisitReads.Provider value={reads}>
       {/* One header for every state, phone and desktop (briefs/feed-lab/design/toprow). "Feed" with the Agents pill on
@@ -2666,15 +2672,17 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             ? <>{needsCount ? <b className="font-semibold text-foreground">{needsCount} {needsCount === 1 ? "needs" : "need"} you.</b> : adaptiveOn ? <span>{heldNeedsCount ? "Nothing needs you now." : "Nothing needs you."}</span> : <b className="font-semibold text-foreground">Nothing needs you.</b>}{heldNeedsCount > 0 && <span data-held-needs=""> {heldNeedsCount} {heldNeedsCount === 1 ? "decision" : "decisions"} held for later.</span>}{today > 0 && ` ${today} ${today === 1 ? "update" : "updates"} today.`}</>
             : "Updates and decisions from your agents."}</p>
         </header>
-        {/* Sort and Filter open popovers over the cards, so the list never moves under them. */}
-        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className={`relative mt-3.5 flex min-w-0 items-center ${adaptiveOn ? "flex-wrap gap-2 min-[560px]:flex-nowrap min-[560px]:gap-1.5" : "gap-1.5"}`} onKeyDown={(event) => {
+        {/* Sort and Filter open popovers over the cards, so the list never moves under them. When the map
+            can't fit its labels and counts beside them (a 320 px phone), the map takes the row and they move under it,
+            still on the right where their popovers open. */}
+        {!bare && agentPage === null && <div ref={toolbarRef} data-float-keep data-float-pin className={`relative mt-3.5 flex min-w-0 items-center ${adaptiveOn ? "flex-wrap gap-2 min-[560px]:flex-nowrap min-[560px]:gap-1.5" : "flex-wrap gap-1.5"}`} onKeyDown={(event) => {
           if (event.key !== "Escape" || !panel) return;
           event.preventDefault();
           const activePanel = panel;
           setPanel(null);
           (activePanel === "sort" ? sortButton.current : filterButton.current)?.focus();
         }}>
-          <FeedMap className={adaptiveOn ? "min-w-0 basis-full min-[560px]:basis-0 min-[560px]:flex-1" : "min-w-0 flex-1"} value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
+          <FeedMap className={adaptiveOn ? "min-w-0 basis-full min-[560px]:basis-0 min-[560px]:flex-1" : "min-w-min flex-1 basis-0"} value={section} needs={needsCount} updates={countOf(updateRows)} onSelect={goToSection}
             present={{ needs: !snoozedOnly && !expiredOnly && (needsCount > 0 || !adaptiveOn), updates: !snoozedOnly && !expiredOnly && !!updateRows.length, history: !snoozedOnly && !expiredOnly && !decide && !!historyRows.length }} />
           {adaptiveOn && (
             <div
@@ -2698,25 +2706,27 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                     role="radio"
                     aria-checked={selected}
                     onClick={() => setViewMode(mode)}
-                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] font-medium transition-colors ${focusRing} ${
+                    className={`inline-flex h-full cursor-pointer items-center gap-1 rounded-full px-2 lg:px-2.5 text-[12px] xl:text-sm font-medium transition-colors ${focusRing} ${
                       selected
                         ? "bg-[var(--af-bg-seg-active)] text-[var(--af-ink-primary)] shadow-[var(--af-seg-active-shadow)]"
                         : "text-[var(--af-ink-secondary)] hover:text-[var(--af-ink-primary)]"
                     }`}
                   >
                     <Icon aria-hidden className="size-3.5 shrink-0" />
-                    <span className="hidden sm:inline">{label}</span>
+                    <span className="sr-only lg:not-sr-only">{label}</span>
                   </button>
                 );
               })}
             </div>
           )}
+          <div className={adaptiveOn ? "contents" : "ml-auto flex shrink-0 items-center gap-1.5"}>
           <button ref={sortButton} type="button" aria-expanded={panel === "sort"} aria-controls="home-feed-sort" aria-haspopup="menu" aria-label={`Sort: ${sortLabel}`} onClick={() => setPanel(panel === "sort" ? null : "sort")}
             className={adaptiveOn
-              ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
+              ? `relative flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-[13px] xl:text-[15px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9 ${sortBy !== DEFAULT_FEED_SORT && sortBy !== "adaptive" ? "border-[var(--af-border-subtle)] bg-[var(--af-bg-surface)] font-medium text-[var(--af-ink-primary)]" : "border-transparent bg-transparent font-normal text-[var(--af-ink-secondary)] hover:bg-[var(--af-bg-surface)] hover:text-[var(--af-ink-primary)]"}`
               : `relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${sortBy !== DEFAULT_FEED_SORT ? "border-foreground bg-foreground/[.06]" : "border-border"}`}>
             <ArrowUpDownIcon aria-hidden className="size-4 shrink-0" />
-            <span className={adaptiveOn ? "inline" : "hidden min-[600px]:inline"}>{sortLabel}</span>
+            {/* The map moves alongside Sort at 560px. Give counts room until both labels fit again. */}
+            <span className={adaptiveOn ? "hidden min-[424px]:inline min-[560px]:hidden min-[672px]:inline" : "hidden min-[600px]:inline"}>{sortLabel}</span>
           </button>
           <button ref={filterButton} type="button" aria-expanded={panel === "filter"} aria-controls="home-feed-filters" aria-label={filtersOn ? `Filter, ${filtersOn} on` : undefined} onClick={() => setPanel(panel === "filter" ? null : "filter")}
             className={adaptiveOn
@@ -2725,11 +2735,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             <SlidersHorizontalIcon aria-hidden className={adaptiveOn ? "size-[18px]" : "size-5"} /><span className="sr-only">Filter</span>
             {!!filtersOn && <span aria-hidden className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-foreground px-1 text-[11px] font-bold text-background ring-2 ring-background">{filtersOn}</span>}
           </button>
+          </div>
           {adaptiveOn && (
             <button
               type="button"
               onClick={() => { setPanel(null); setTuneOpen(true); }}
-              className="af-pill-btn af-pill-btn--tune ml-auto min-h-10 shrink-0 px-3.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-[560px]:ml-0 fine:h-9 fine:min-h-9"
+              className="af-pill-btn--tune ml-auto inline-flex min-h-10 shrink-0 items-center justify-center rounded-full px-2.5 lg:px-3.5 text-[13px] xl:text-[15px] leading-[18px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-[560px]:ml-0 fine:h-9 fine:min-h-9"
             >
               Tune feed
             </button>
@@ -2757,6 +2768,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {adaptiveOn && !feedPreview && agentPage === null && snapshot && (welcomeManualOpen || (!welcomeSeen && (bare || Boolean(adaptive?.accountKey)))) && (
         <LazyFeedWelcomeStory
           cardCount={rawMatching.length}
+          startCompact={desktop && listed.length > 0 && !welcomeManualOpen}
           connectorSummaries={adaptive?.connectorSummaries}
           uploadedFiles={adaptive?.uploadedFiles}
           onUploadVaultFile={adaptive?.onUploadVaultFile}

@@ -30,10 +30,10 @@ const PATTERNS: ReadonlyArray<[reason: string, pattern: RegExp]> = [
   ["a URL with a password in it (scheme://user:password@host)", /:\/\/[^/\s:@]+:[^/\s@]+@/],
   // Approval, OAuth and share links carry authority in the URL itself.
   ["a URL carrying a code or token", /[?&#](?:code|token|access_token|id_token|refresh_token|client_secret|api_key|apikey|key|password|user_code|sig|signature|x-amz-signature)=/i],
-  ["a Share link (its fragment is the read authority)", /#(?:tc1=|v=\d+&p=)/],
   ["an OpenKey device approval link", /\bopenkey\.so\/device\b/i],
   // OpenKey's one-tap approval link carries its bearer key in the fragment, which none of the patterns above see. No card field may hold one.
   ["an OpenKey one-tap approval link", /\bopenkey\.so\/a\/[A-Za-z0-9]/i],
+  ["a Share link (its fragment is the read authority)", /#(?:tc1=|v=\d+&p=|v=\d+&(?:[^#\s&]+&)*k=|k=[^#\s&]+&(?:[^#\s&]+&)*v=\d+)/],
   ["an OAuth/approval URL", /\bhttps?:\/\/[^\s]*\/(?:oauth2?|authorize|login\/device|device\/approve|consent)\b/i],
 ];
 
@@ -119,6 +119,77 @@ export function consentUrlIn(text: string): boolean {
 }
 
 const OPENKEY_CONSENT_PATHS: Record<string, true> = { "/delegate": true, "/device": true, "/oauth/consent": true };
+const OPENKEY_ONE_TAP_RE = /^https:\/\/openkey\.so\/a\/([a-z2-7]{26})#v=4&k=([A-Za-z0-9_-]{43})&c=(bafkrei[a-z2-7]{52})$/;
+
+const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const BASE64URL_VAL = new Int8Array(128).fill(-1);
+for (let i = 0; i < BASE64URL_ALPHABET.length; i++) BASE64URL_VAL[BASE64URL_ALPHABET.charCodeAt(i)] = i;
+
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const BASE32_VAL = new Int8Array(128).fill(-1);
+for (let i = 0; i < BASE32_ALPHABET.length; i++) BASE32_VAL[BASE32_ALPHABET.charCodeAt(i)] = i;
+
+/** Strict 32-byte canonical unpadded base64url check (43 chars with zero trailing bits). */
+function isCanonicalBase64Url32(key: string): boolean {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return false;
+  const last = BASE64URL_VAL[key.charCodeAt(42)] ?? -1;
+  return last >= 0 && (last & 0x03) === 0;
+}
+
+/** Strict canonical lowercase CIDv1/raw/sha2-256 check matching share-envelope's isCanonicalRawCid. */
+function isCanonicalRawCid(cid: string): boolean {
+  if (!/^bafkrei[a-z2-7]{52}$/.test(cid)) return false;
+  const body = cid.slice(1);
+  if (body.length !== 58) return false;
+  const last = BASE32_VAL[body.charCodeAt(57)] ?? -1;
+  if (last < 0 || (last & 0x03) !== 0) return false;
+  const bytes = new Uint8Array(36);
+  let bits = 0;
+  let value = 0;
+  let out = 0;
+  for (let i = 0; i < body.length; i++) {
+    const v = BASE32_VAL[body.charCodeAt(i)] ?? -1;
+    if (v < 0) return false;
+    value = (value << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[out++] = (value >>> bits) & 0xff;
+    }
+  }
+  if (out !== 36 || bits !== 2 || (value & 0x03) !== 0) return false;
+  if (bytes[0] !== 0x01 || bytes[1] !== 0x55 || bytes[2] !== 0x12 || bytes[3] !== 0x20) return false;
+  let reencoded = "b";
+  bits = 0;
+  value = 0;
+  for (let i = 0; i < 36; i++) {
+    value = (value << 8) | bytes[i]!;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      reencoded += BASE32_ALPHABET[(value >>> bits) & 0x1f]!;
+    }
+  }
+  if (bits > 0) reencoded += BASE32_ALPHABET[(value << (5 - bits)) & 0x1f]!;
+  return reencoded === cid;
+}
+
+/** Strict canonical OpenKey one-tap request link validator. */
+export function isValidOpenKeyOneTapUrl(raw: string): boolean {
+  if (/\s/.test(raw)) return false;
+  const match = OPENKEY_ONE_TAP_RE.exec(raw);
+  if (!match) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.href !== raw) return false;
+  const key = match[2]!;
+  const cid = match[3]!;
+  return isCanonicalBase64Url32(key) && isCanonicalRawCid(cid);
+}
 
 // The manual-redirect authorize URL that `claude setup-token` prints (Claude Code 2.1.299:
 // startOAuthFlow with loginWithClaudeAi and inferenceOnly). Claude's public OAuth client, scope
@@ -145,13 +216,14 @@ function isClaudeSignIn(url: URL): boolean {
 }
 
 /**
- * Which allowlisted consent page this is: an OpenKey consent page (openkey.so/delegate, /device,
- * /oauth/consent), the TinyCloud Secret Manager request page (secrets.tinycloud.xyz/request), or the
- * claude.com sign-in page that `claude setup-token` prints. Exact https origin and path; no
- * credentials, port or fragment. Anything else is null.
+ * Which allowlisted approval/consent page this is: an OpenKey consent page (openkey.so/delegate, /device,
+ * /oauth/consent), a canonical OpenKey one-tap request link (openkey.so/a/<id>#v=4&k=...&c=...), the
+ * TinyCloud Secret Manager request page (secrets.tinycloud.xyz/request), or the claude.com sign-in page
+ * that `claude setup-token` prints. Anything else is null.
  */
-export function approvalUrlKind(raw: string): "openkey" | "secrets" | "claude" | null {
+export function approvalUrlKind(raw: string): "openkey" | "openkey-one-tap" | "secrets" | "claude" | null {
   if (/\s/.test(raw)) return null;
+  if (isValidOpenKeyOneTapUrl(raw)) return "openkey-one-tap";
   let url: URL;
   try {
     url = new URL(raw);
@@ -165,10 +237,17 @@ export function approvalUrlKind(raw: string): "openkey" | "secrets" | "claude" |
   return null;
 }
 
-/** findSecrets for a record (or patch) of `kind`: an approval's own `url` may be an allowlisted consent page. */
+/** findSecrets for a record (or patch) of `kind`: an approval's own `url` may be an allowlisted consent or OpenKey request page. */
 export function findRecordSecrets(kind: string, value: Record<string, unknown>): SecretFinding[] {
   if (kind === "approval" && typeof value.url === "string") {
     const consent = approvalUrlKind(value.url);
+    if (consent === "openkey-one-tap") {
+      if (value.approvalType === "openkey" && value.codeExpected !== true) {
+        const { url: _oneTap, ...rest } = value;
+        return findSecrets(rest);
+      }
+      return findSecrets(value);
+    }
     if (consent) {
       const { url: _consentPage, ...rest } = value;
       return [...findSecrets(rest), ...(consent === "claude" ? claudeParamSecrets(value.url) : [])];

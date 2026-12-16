@@ -1,5 +1,65 @@
 # exo-desktop
 
+## 0.30.0-beta.22
+
+No changes in this release.
+
+## 0.30.0-beta.21
+
+### Patch Changes
+
+- 2722db0: Native betas check OpenKey for all-device voiceprint approval availability. Targeted production web builds now use a separate sign-in and invite queue from preview and development builds. Existing approvals keep their original scope.
+
+## 0.30.0-beta.20
+
+### Patch Changes
+
+- fe35de9: On enabled builds, peers can approve match-only speaker recognition across TinyCloud One on web, macOS, iOS and Android. Connect the same OpenKey account on each device. Existing single-client invitations and approvals stay separate unless the peer explicitly revokes access. Peers with an eligible enrollment can review a new all-device request without recording again.
+
+## 0.30.0-beta.19
+
+No changes in this release.
+
+## 0.30.0-beta.18
+
+No changes in this release.
+
+## 0.30.0-beta.17
+
+### Minor Changes
+
+- f3d89d9: Add desktop model-probing commands (`trustbot_local_models_probe`, `trustbot_provider_probe`), encrypted TrustBot runtime settings persistence (`trustbot/v1/config.json`), and local model autocomplete for Ollama, MLX, llama.cpp, LM Studio, and BYO provider accounts.
+
+  Details: TC-4558
+
+## 0.30.0-beta.16
+
+No changes in this release.
+
+## 0.30.0-beta.15
+
+### Minor Changes
+
+- 78163c1: Add Cohere Transcribe 2.0 Nano powered by the lightweight `tstt` C99 engine across web, desktop, and iOS, and make it the default local transcriber across supported platforms (with Private Cloud fallback on mobile browsers).
+
+## 0.30.0-beta.14
+
+No changes in this release.
+
+## 0.30.0-beta.13
+
+No changes in this release.
+
+## 0.30.0-beta.12
+
+### Minor Changes
+
+- 6c9771e: The desktop floating recording bar is now a small pill you can drag anywhere, with red waveform bars that move while you speak. Desktop recordings show a live transcript as you talk, made on your computer with Apple Speech or a local Whisper model, and recording notes gain a `My notes` / `Transcript` switch and a compact audio menu.
+
+## 0.30.0-beta.11
+
+No changes in this release.
+
 ## 0.30.0-beta.10
 
 ### Patch Changes

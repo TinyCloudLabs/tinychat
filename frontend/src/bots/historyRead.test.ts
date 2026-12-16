@@ -58,6 +58,26 @@ async function storedThread(count: number, options: { corrupt?: number } = {}) {
 }
 
 describe("readBotHistory", () => {
+  test("the snapshot includes every page before decryption starts, and aborting drops it", async () => {
+    const prefix = await historyPrefix();
+    const log: string[] = [];
+    const controller = new AbortController();
+    const tcw = {
+      session: () => ({ address: ADDRESS, chainId: 1 }),
+      kvForSpace: () => ({
+        list: async ({ cursor }: { cursor?: string }) => {
+          log.push(cursor ?? "first");
+          return { ok: true, data: { keys: [prefix + (cursor ?? "first")], truncated: !cursor, nextCursor: cursor ? undefined : "last" } };
+        },
+        get: async () => { log.push("get"); throw new Error("unexpected"); },
+      }),
+    } as unknown as TinyCloudWeb;
+    await expect(readBotHistory(tcw, controller.signal, {
+      onListed: () => { log.push("ready"); controller.abort(new Error("closed")); },
+    })).rejects.toThrow("closed");
+    expect(log).toEqual(["first", "last", "ready"]);
+  });
+
   test(`decrypts up to ${HISTORY_READ_CONCURRENCY} records at once and returns the whole thread in order`, async () => {
     const thread = await storedThread(10);
     const read = readBotHistory(thread.tcw);

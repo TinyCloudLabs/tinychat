@@ -2,7 +2,8 @@
 
 use call_prompt::session::Phase;
 use call_prompt::tile::{
-    dock, Area, Setting, TileState, EDGE_MARGIN, EVENT, HEIGHT, PAGE, WIDTH, WINDOW_LABEL,
+    dock, reposition_on_resize, Area, Setting, TileLevel, TileState, EDGE_MARGIN, EVENT, HEIGHT,
+    LEVEL_EVENT, PAGE, WIDTH, WINDOW_LABEL,
 };
 use serde_json::json;
 
@@ -11,6 +12,7 @@ fn the_names_are_the_ones_agreed_with_the_frontend() {
     assert_eq!(WINDOW_LABEL, "call-prompt");
     assert_eq!(PAGE, "call-prompt.html");
     assert_eq!(EVENT, "exo://call-prompt");
+    assert_eq!(LEVEL_EVENT, "exo://call-prompt-level");
 }
 
 #[test]
@@ -113,5 +115,55 @@ fn the_bar_docks_at_the_same_place() {
     let (x, y) = dock_sized(area, BAR_WIDTH, BAR_HEIGHT);
     assert_eq!(x + BAR_WIDTH, 1512.0 - EDGE_MARGIN, "the same right edge");
     assert_eq!(y + BAR_HEIGHT / 2.0, 33.0 + 949.0 / 2.0, "the same middle");
-    assert_eq!((BAR_WIDTH, BAR_HEIGHT), (180.0, 52.0));
+    assert_eq!((BAR_WIDTH, BAR_HEIGHT), (120.0, 38.0));
+}
+
+#[test]
+fn tile_level_serializes_as_camel_case() {
+    let payload = serde_json::to_value(TileLevel {
+        level: 0.42,
+        mic: 0.42,
+        system: 0.1,
+        speaking: true,
+    })
+    .unwrap();
+    assert_eq!(
+        payload,
+        json!({
+            "level": 0.42f32,
+            "mic": 0.42f32,
+            "system": 0.1f32,
+            "speaking": true,
+        })
+    );
+}
+
+#[test]
+fn reposition_on_resize_keeps_user_drag_anchored_and_clamped() {
+    use call_prompt::tile::{BAR_HEIGHT, BAR_WIDTH};
+    let area = Area {
+        x: 0.0,
+        y: 33.0,
+        width: 1512.0,
+        height: 949.0,
+    };
+    // User dragged offer to (900, 120); compacting anchors right edge & center Y.
+    let (bx, by) = reposition_on_resize(area, (900.0, 120.0), (WIDTH, HEIGHT), (BAR_WIDTH, BAR_HEIGHT));
+    assert_eq!(bx + BAR_WIDTH, 900.0 + WIDTH);
+    assert_eq!(by + BAR_HEIGHT / 2.0, 120.0 + HEIGHT / 2.0);
+    // Expanding back restores (900, 120).
+    let (ex, ey) = reposition_on_resize(area, (bx, by), (BAR_WIDTH, BAR_HEIGHT), (WIDTH, HEIGHT));
+    assert_eq!((ex, ey), (900.0, 120.0));
+    // Dragged to top-left corner while compact: expanding clamps cleanly inside work area.
+    let (cx, cy) = reposition_on_resize(area, (0.0, 33.0), (BAR_WIDTH, BAR_HEIGHT), (WIDTH, HEIGHT));
+    assert_eq!((cx, cy), (0.0, 33.0));
+    // Dragged to far bottom-right while compact: expanding clamps inside work area.
+    let (rx, ry) = reposition_on_resize(
+        area,
+        (area.width - BAR_WIDTH, area.y + area.height - BAR_HEIGHT),
+        (BAR_WIDTH, BAR_HEIGHT),
+        (WIDTH, HEIGHT),
+    );
+    assert_eq!(rx, area.width - WIDTH);
+    assert_eq!(ry, area.y + area.height - HEIGHT);
 }

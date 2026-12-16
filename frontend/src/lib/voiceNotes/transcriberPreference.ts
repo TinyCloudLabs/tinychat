@@ -36,7 +36,7 @@ export function readTranscriberPreference(): CaptureOptions {
 /** Signed-out Mac capture without Whisper records audio only. A signed-in saved choice stays selected. */
 export function effectiveTranscriber(pref: TranscriberId, signedIn: boolean): TranscriberId {
   const transcriber = signedIn ? pref : "on-device";
-  if (signedIn && transcriber === "on-device" && captureEngineKind() === "web") return "private-cloud";
+  if (signedIn && transcriber === "on-device" && captureEngineKind() === "web" && !onDeviceTranscriptionAvailable()) return "private-cloud";
   if (!signedIn && transcriber === "on-device" && captureEngineAvailable()
     && captureEngineKind() === "tauri" && !onDeviceTranscriptionAvailable()) return "off";
   return transcriber;

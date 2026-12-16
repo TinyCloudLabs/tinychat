@@ -80,6 +80,8 @@ fn main() {
             "in_app_webview_set_visible",
             "desktop_menu_sync_state",
             "desktop_menu_take_pending_action",
+            "trustbot_local_models_probe",
+            "trustbot_provider_probe",
             "append_audio_chunk",
             "ptx_audio_metadata",
             "ptx_upload_audio",
@@ -115,6 +117,7 @@ fn main() {
             "recorder_failed_list",
             "recorder_failed_retry",
             "recorder_failed_delete",
+            "recorder_live_transcript",
             "recorder_models_list",
             "recorder_models_get",
             "recorder_models_select",
@@ -136,6 +139,7 @@ fn main() {
             "call_prompt_start",
             "call_prompt_dismiss",
             "call_prompt_stop",
+            "call_prompt_open",
         ]),
     ))
     .expect("failed to run tauri-build");

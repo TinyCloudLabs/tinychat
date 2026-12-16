@@ -1,4 +1,5 @@
 import { emptySitrepOwnerData, mergeSitrepStates, ownerAnswerLookup, parseSitrepCardPayload, projectSitrepCard, waitingReport, type BoardRecord, type SitrepOwnerData, type SitrepProjection, type WaitingItem } from "@tinyboilerplate/core/feed/sitrep";
+import { isCourierPublisher } from "./feedData";
 import { combineOwnerData } from "./sitrepOwnerStore";
 import { homeFeedKey } from "./feedIdentity";
 import type { HomeFeedEntry } from "./feedStoreTypes";
@@ -13,7 +14,7 @@ export interface TypedCardContext { record: BoardRecord; records: BoardRecord[];
 export function typedContexts(entries: readonly HomeFeedEntry[], fallback: SitrepOwnerData | undefined, now: number, only?: HomeFeedEntry): (entry: HomeFeedEntry) => TypedCardContext | undefined {
   const parsed = new Map<string, { entry: HomeFeedEntry; record: BoardRecord }>();
   for (const entry of entries) {
-    const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+    const payload = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
     if (payload && payload.record.kind === entry.state.card.kind) parsed.set(homeFeedKey(entry), { entry, record: payload.record });
   }
   const all = [...parsed.values()];

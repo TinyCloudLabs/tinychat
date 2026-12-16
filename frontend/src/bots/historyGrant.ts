@@ -50,6 +50,7 @@ async function renewMainGrant(tcw: TinyCloudWeb, token: string, address: string)
   const headers = { authorization: `Bearer ${token}`, [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE };
   const status = await fetch(`${base}/api/bots/history/status`, { headers, cache: "no-store", signal: AbortSignal.timeout(10_000) });
   if (status.status === 404) return; // history slice is dark
+  if (status.status === 401) throw new Error("history_signed_out");
   if (!status.ok) throw new Error("history_unavailable");
   const { backendDid } = await status.json() as { backendDid: string };
   if (!/^did:pkh:eip155:1:0x[a-fA-F0-9]{40}$/.test(backendDid)) throw new Error("history_signer_invalid");
@@ -67,6 +68,7 @@ async function renewMainGrant(tcw: TinyCloudWeb, token: string, address: string)
   if (currentSession().getToken() !== token || currentSession().getAddress()?.toLowerCase() !== address) throw new Error("history_session_changed");
   const accepted = await fetch(`${base}/api/bots/history/grant`, { method: "POST", headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify({ serialized: await serializePortableDelegation(portable), siwe: session.siwe, signature: session.signature }), signal: AbortSignal.timeout(10_000) });
+  if (accepted.status === 401) throw new Error("history_signed_out");
   if (!accepted.ok) throw new Error("history_grant_unavailable");
   return Date.now() + Math.min(lifetime / 2, 3_600_000);
 }
@@ -105,6 +107,7 @@ export async function ensureSiblingHistoryGrant(tcw: TinyCloudWeb, botKey: strin
   if ((cached.get(botKey) ?? 0) > Date.now()) return;
   const headers = { authorization: `Bearer ${token}`, [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE };
   const status = await fetch(`${base}/api/bots/history/status`, { headers, cache: "no-store", signal: AbortSignal.timeout(10_000) });
+  if (status.status === 401) throw new Error("history_signed_out");
   if (!status.ok) throw new Error("history_unavailable");
   const { backendDid } = await status.json() as { backendDid: string };
   const { envelope, lifetime } = await mintSiblingHistoryGrant(tcw, backendDid, address, botKey);
@@ -114,6 +117,7 @@ export async function ensureSiblingHistoryGrant(tcw: TinyCloudWeb, botKey: strin
     method: "POST", headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify(envelope), signal: AbortSignal.timeout(10_000),
   });
+  if (accepted.status === 401) throw new Error("history_signed_out");
   if (!accepted.ok) throw new Error("history_grant_unavailable");
   cached.set(botKey, Date.now() + Math.min(lifetime / 2, 3_600_000));
 }
@@ -123,6 +127,7 @@ export async function botHistoryEnabled(): Promise<boolean> {
   if (!token) return false;
   const status = await fetch(`${base}/api/bots/history/status`, { headers: { authorization: `Bearer ${token}`, [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE }, cache: "no-store", signal: AbortSignal.timeout(10_000) });
   if (status.status === 404) return false;
+  if (status.status === 401) throw new Error("history_signed_out");
   if (!status.ok) throw new Error("history_status_unavailable");
   return true;
 }

@@ -1,21 +1,32 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { hapticLight } from "@/lib/haptics";
-import { useRecordedElapsed } from "../../useRecordedElapsed";
-import { useRecorder, type RecorderValue } from "../../RecorderProvider";
 import { useResolvedTheme } from "@/lib/theme";
+import { useRecorder, type RecorderValue } from "../../RecorderProvider";
+import { useRecordedElapsed } from "../../useRecordedElapsed";
 import { LevelBars } from "../halo";
 import { NoteRenderer, NoteWriter } from "../notes";
+import { recordingKey } from "../notes/recordingKey";
 import { NOTES_COPY } from "../notesCopy";
 import type { NotesView } from "../notesViewPreference";
 import { selectRecorderView } from "../recorderView";
 import type { RecorderLayout } from "../shellCapabilities";
 import { CheckIcon, ChevronDownIcon, PauseIcon, PlayIcon } from "../softIcons";
+import { useAudioInputs } from "../useAudioInputs";
 import { recorderState } from "../useFinalRecorderControls";
+import { LiveTranscriptPane } from "./LiveTranscriptPane";
+import { NoteViewSeedContext } from "./noteViewSeed";
+import { GET_WHISPER_NO_SETTINGS, openCaptureSettings } from "./openCaptureSettings";
+import { RecordingPillMenu } from "./RecordingPillMenu";
+import { useLiveTranscript } from "./useLiveTranscript";
 import "../soft.css";
 import "../phone.css";
 import "../phoneNotes.css";
 import "./desktop.css";
 import "./noteView.css";
+
+type NoteTab = "notes" | "transcript";
+
+const tabMemory = new Map<string, NoteTab>();
 
 export interface NoteViewProps {
   layout: Exclude<RecorderLayout, "phone">;
@@ -39,7 +50,7 @@ export interface NoteViewProps {
   onDone: () => void;
 }
 
-/** The note beside the recording, in the main region: the same recorder, smaller, under the note. */
+/** The note beside the recording, in the main region: live notes, real-time transcript, and compact audio controls. */
 export function NoteView({
   layout,
   md,
@@ -55,6 +66,8 @@ export function NoteView({
 }: NoteViewProps) {
   const recorder = useRecorder();
   const theme = useResolvedTheme() === "dark" ? "night" : "day";
+  const seed = useContext(NoteViewSeedContext);
+  const recordingId = recordingKey(recorder);
   const elapsedMs = useRecordedElapsed(recorder.elapsedMs, recorder);
   const state = selectRecorderView(recorderState(recorder), {
     nowMs: Date.now(),
@@ -63,14 +76,69 @@ export function NoteView({
     silencedSinceMs: null,
     device: "mac",
   });
+
+  const [tab, setTab] = useState<NoteTab>(() =>
+    seed.defaultTab ?? (recordingId ? tabMemory.get(recordingId) ?? "notes" : "notes"),
+  );
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (seed.defaultTab) {
+      setTab(seed.defaultTab);
+      return;
+    }
+    if (!recordingId) return;
+    setTab(tabMemory.get(recordingId) ?? "notes");
+  }, [recordingId, seed.defaultTab]);
+
+  const selectTab = (next: NoteTab) => {
+    if (recordingId) tabMemory.set(recordingId, next);
+    setTab(next);
+  };
+
+  const audioInputs = useAudioInputs(seed.inputs === undefined ? undefined : seed.inputs);
+  const liveTranscript = useLiveTranscript({
+    recordingId,
+    active: recorder.phase === "recording",
+    seed: seed.liveTranscript,
+  });
+
   const root = useRef<HTMLDivElement>(null);
   const ready = noteStatus === "ready";
-  // The Write view focuses its field itself; Preview has nothing to focus but the view.
+  // The Write view focuses its field itself; Preview and Transcript have no field to focus on open.
   useEffect(() => {
-    if (view === "preview") root.current?.focus({ preventScroll: true });
-  }, [view]);
+    if (tab === "notes" && view === "preview") {
+      root.current?.focus({ preventScroll: true });
+    }
+  }, [tab, view]);
+
   const resume = state.controls.resume;
   const paused = state.ring === "paused";
+  const canTogglePause = Boolean(resume || state.controls.pause);
+
+  const togglePause = () => {
+    if (!canTogglePause) return;
+    hapticLight();
+    if (resume) recorder.resume();
+    else recorder.pause();
+  };
+
+  const handleOpenSettings = () => {
+    if (openCaptureSettings()) {
+      setSettingsNotice(null);
+      onMinimise();
+      return;
+    }
+    setSettingsNotice(GET_WHISPER_NO_SETTINGS);
+  };
+
+  const liveStatusText =
+    liveTranscript.status === "live"
+      ? `Live${liveTranscript.provider ? ` · ${liveTranscript.provider}` : ""}`
+      : liveTranscript.status === "starting"
+        ? `Starting live${liveTranscript.provider ? ` · ${liveTranscript.provider}` : ""}…`
+        : null;
+  const statusLine = paused ? state.statusLine : liveStatusText ?? state.statusLine;
 
   return (
     <div
@@ -92,7 +160,32 @@ export function NoteView({
           >
             <ChevronDownIcon size={19} />
           </button>
-          <h2 className="soft-title nv-title">{NOTES_COPY.notesTitle}</h2>
+
+          <div className="nv-sections" role="tablist" aria-label="Note sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "notes"}
+              onClick={() => selectTab("notes")}
+            >
+              My notes
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "transcript"}
+              onClick={() => selectTab("transcript")}
+            >
+              {liveTranscript.status === "live" && !paused && (
+                <span className="nv-tab-live" aria-hidden="true" />
+              )}
+              <span>Transcript</span>
+              {liveTranscript.segments.length > 0 && (
+                <span className="nv-tab-count">{liveTranscript.segments.length}</span>
+              )}
+            </button>
+          </div>
+
           <span
             className="pr-nsaved"
             data-shown={!ready || (!pending && !saveFailed)}
@@ -100,19 +193,44 @@ export function NoteView({
           >
             {ready ? NOTES_COPY.saved : NOTES_COPY.noteLoading}
           </span>
-          <div className="pr-ntabs" role="group" aria-label={NOTES_COPY.viewTabs}>
-            {(["write", "preview"] as const).map((id) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={view === id}
-                onClick={() => id !== view && onViewChange(id)}
-              >
-                {id === "write" ? NOTES_COPY.write : NOTES_COPY.preview}
-              </button>
-            ))}
-          </div>
+
+          {tab === "notes" && (
+            <div className="pr-ntabs" role="group" aria-label={NOTES_COPY.viewTabs}>
+              {(["write", "preview"] as const).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={view === id}
+                  onClick={() => id !== view && onViewChange(id)}
+                >
+                  {id === "write" ? NOTES_COPY.write : NOTES_COPY.preview}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <RecordingPillMenu
+            theme={theme}
+            paused={paused}
+            canStop={Boolean(state.controls.stop)}
+            canTogglePause={canTogglePause}
+            timerText={state.timer.text}
+            tab={tab}
+            onToggleTab={() => selectTab(tab === "notes" ? "transcript" : "notes")}
+            onTogglePause={togglePause}
+            onDone={onDone}
+            onOpenSettings={handleOpenSettings}
+            inputs={audioInputs.inputs}
+            selectedInputId={audioInputs.selectedId}
+            currentInputName={audioInputs.current?.name ?? recorder.mic.input?.name ?? null}
+            onSelectInput={(id) => {
+              void audioInputs.select(id);
+            }}
+            subscribeLevel={recorder.subscribeLevel}
+            defaultOpen={seed.defaultAudioMenuOpen}
+          />
         </div>
+
         {(noteStatus === "error" || saveFailed) && (
           <p className="pr-nerr nv-err" role="alert">
             {noteStatus === "error"
@@ -130,8 +248,20 @@ export function NoteView({
             {recorder.error}
           </p>
         )}
+        {settingsNotice && (
+          <p className="pr-nerr nv-err" role="status">
+            {settingsNotice}
+          </p>
+        )}
+
         <div className="nv-body">
-          {view === "write" ? (
+          {tab === "transcript" ? (
+            <LiveTranscriptPane
+              snapshot={liveTranscript}
+              paused={paused}
+              onOpenSettings={handleOpenSettings}
+            />
+          ) : view === "write" ? (
             ready ? (
               // Mounted only once the note is ready, with the text it loaded: a field that mounted before then
               // would hold the empty note and save it over the loaded one on the next keystroke.
@@ -145,21 +275,18 @@ export function NoteView({
             </div>
           )}
         </div>
+
         <div className="nv-bar">
           <button
             type="button"
             className="nv-rec"
-            disabled={!(resume || state.controls.pause)}
+            disabled={!canTogglePause}
             aria-label={
               paused
                 ? NOTES_COPY.resumeRecording(state.timer.text)
                 : NOTES_COPY.pauseRecording(state.timer.text)
             }
-            onClick={() => {
-              hapticLight();
-              if (resume) recorder.resume();
-              else recorder.pause();
-            }}
+            onClick={togglePause}
           >
             <LevelBars
               subscribe={recorder.subscribeLevel}
@@ -173,20 +300,22 @@ export function NoteView({
             {paused ? <PlayIcon /> : <PauseIcon />}
           </button>
           <span className="nv-status" data-testid="desktop-note-status">
-            {state.statusLine}
+            {statusLine}
           </span>
-          <button
-            type="button"
-            className="pr-b main nv-done"
-            disabled={!state.controls.stop}
-            onClick={onDone}
-          >
-            <CheckIcon />
-            Done
-          </button>
-          <button type="button" className="nv-expand" onClick={onExpand}>
-            Expand
-          </button>
+          <div className="nv-bar-actions">
+            <button
+              type="button"
+              className="pr-b main nv-done"
+              disabled={!state.controls.stop}
+              onClick={onDone}
+            >
+              <CheckIcon />
+              Done
+            </button>
+            <button type="button" className="nv-expand" onClick={onExpand}>
+              Expand
+            </button>
+          </div>
         </div>
       </div>
     </div>

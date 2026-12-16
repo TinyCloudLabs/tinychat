@@ -83,6 +83,10 @@ pub fn resolve_transcription_mode(
         return TranscriptionMode::Batch;
     }
 
+    if is_local_whisper_live_request(base_url, model) {
+        return TranscriptionMode::Live;
+    }
+
     let adapter_kind = AdapterKind::from_url_and_languages(base_url, languages, Some(model));
 
     if adapter_kind == AdapterKind::OpenAI && model != Provider::OpenAI.default_live_model() {
@@ -98,6 +102,14 @@ pub fn resolve_transcription_mode(
     } else {
         TranscriptionMode::Batch
     }
+}
+
+pub(crate) fn is_local_whisper_live_request(base_url: &str, model: &str) -> bool {
+    !model.is_empty()
+        && anlg_transcribe_soniqo::is_loopback_http_base_url(base_url)
+        && !owhisper_client::is_anarlog_proxy(base_url)
+        && anlg_transcribe_soniqo::local_model_from_request(base_url, model).is_none()
+        && anlg_transcribe_speechanalyzer::local_model_from_request(base_url, model).is_none()
 }
 
 impl SessionParams {
@@ -336,5 +348,43 @@ mod tests {
         let params: SessionParams = serde_json::from_value(value).unwrap();
 
         assert_eq!(params.transcription_mode, TranscriptionMode::Live);
+    }
+
+    #[test]
+    fn effective_mode_uses_live_for_loopback_whisper_server() {
+        let params = session_params(
+            "http://127.0.0.1:50060/v1",
+            "QuantizedSmall",
+            TranscriptionMode::Live,
+        );
+
+        assert_eq!(
+            params.effective_transcription_mode(),
+            TranscriptionMode::Live
+        );
+    }
+
+    #[test]
+    fn effective_mode_keeps_batch_when_loopback_whisper_requests_batch() {
+        let params = session_params(
+            "http://127.0.0.1:50060/v1",
+            "QuantizedSmall",
+            TranscriptionMode::Batch,
+        );
+
+        assert_eq!(
+            params.effective_transcription_mode(),
+            TranscriptionMode::Batch
+        );
+    }
+
+    #[test]
+    fn effective_mode_keeps_batch_when_loopback_whisper_has_empty_model() {
+        let params = session_params("http://127.0.0.1:50060/v1", "", TranscriptionMode::Live);
+
+        assert_eq!(
+            params.effective_transcription_mode(),
+            TranscriptionMode::Batch
+        );
     }
 }

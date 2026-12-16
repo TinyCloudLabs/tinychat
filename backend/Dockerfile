@@ -13,9 +13,9 @@ ENV BUILD_REVISION=${BUILD_REVISION}
 # (packages/client/scripts/fix-web-wasm-init.mjs and
 # packages/server/scripts/fix-wasm-esm.mjs). The oven/bun image does not ship
 # Node, so install it before `bun install` or the install step fails.
-# libzstd1, openssl and libc packages are listed so the build takes Debian's fixed packages (CVE-2026-124851, CVE-2026-107494, CVE-2026-124709, CVE-2026-136270).
+# Explicitly update the base image's compression, TLS, libc and shadow packages.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends nodejs ca-certificates libzstd1 openssl libssl3t64 openssl-provider-legacy libc6 libc-bin \
+  && apt-get install -y --no-install-recommends nodejs ca-certificates libzstd1 openssl libssl3t64 openssl-provider-legacy libc6 libc-bin login.defs passwd \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json bun.lock tsconfig.base.json turbo.json ./
@@ -27,7 +27,9 @@ COPY frontend/package.json ./frontend/package.json
 COPY test/package.json ./test/package.json
 COPY desktop/package.json ./desktop/package.json
 
-RUN bun install --frozen-lockfile
+# Keep the root postinstall and TypeScript build tools, not frontend Vite/esbuild.
+RUN bun install --frozen-lockfile --filter xyz-tinycloud-tinychat \
+  --filter @tinyboilerplate/core --filter @tinyboilerplate/server --filter @tinychat/backend
 RUN cd packages/core && bun run build
 RUN cd packages/server && bun run build
 RUN cd backend && bun run build

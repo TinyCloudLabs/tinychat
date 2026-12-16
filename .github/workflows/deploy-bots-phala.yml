@@ -95,8 +95,16 @@ jobs:
           persist-credentials: false
 
       - name: Require the deploy commit on main
+        env:
+          DRAFT_CHECKPOINTS: ${{ vars.BOTS_HISTORY_DRAFT_CHECKPOINTS }}
         run: |
           test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+          # Once the rollout variable has been set, even a writer rollback (false)
+          # must recover open checkpoints already on the persistent volume.
+          if [[ -n "$DRAFT_CHECKPOINTS" ]] && ! grep -q 'BOTS_HISTORY_DRAFT_CHECKPOINTS:' bots/docker-compose.phala.yml; then
+            echo "::error::This revision predates draft recovery. Roll back with a compatible revision and BOTS_HISTORY_DRAFT_CHECKPOINTS=false."
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$DEPLOY_SHA" refs/remotes/origin/main; then
             echo "::error::$DEPLOY_SHA is not on main; deploy a commit that main contains"
             exit 1
@@ -485,6 +493,7 @@ jobs:
           BOTS_BODY_TIMEOUT_MS: ${{ vars.BOTS_BODY_TIMEOUT_MS }}
           # Owner-history variables; off until explicitly enabled in production-bots.
           BOTS_HISTORY_ENABLED: ${{ vars.BOTS_HISTORY_ENABLED || 'false' }}
+          BOTS_HISTORY_DRAFT_CHECKPOINTS: ${{ vars.BOTS_HISTORY_DRAFT_CHECKPOINTS || 'false' }}
           BOTS_HISTORY_SIGNER_DID: ${{ vars.BOTS_HISTORY_SIGNER_DID }}
           BOTS_HISTORY_NODE_ORIGIN: ${{ vars.BOTS_HISTORY_NODE_ORIGIN }}
           BOTS_UNARCHIVED_HISTORY_POLICY: ${{ vars.BOTS_UNARCHIVED_HISTORY_POLICY }}
@@ -516,7 +525,7 @@ jobs:
             BOTS_SANDBOX_OVERLAY_MB BOTS_SANDBOX_TMP_MB BOTS_STATE_MB BOTS_TOTAL_MEMORY_MB BOTS_TOTAL_PIDS BOTS_MAX_RUNNING
             BOTS_STATE_COPY_TIMEOUT_MS BOTS_TURN_TIMEOUT_MS BOTS_MAX_TURN_BYTES BOTS_MODELS BOTS_MAX_TOKENS BOTS_BOT_DAILY_TOKENS
             BOTS_GLOBAL_DAILY_TOKENS BOTS_TURN_SOFT_LIMIT BOTS_BODY_TIMEOUT_MS BACKEND_ORIGIN BOTS_BACKEND_CALL_SECRET BOTS_ADMISSION_CONTROL_KEY TAVILY_API_KEY
-            BOTS_HISTORY_ENABLED BOTS_HISTORY_SIGNER_DID BOTS_HISTORY_NODE_ORIGIN BOTS_UNARCHIVED_HISTORY_POLICY)
+            BOTS_HISTORY_ENABLED BOTS_HISTORY_DRAFT_CHECKPOINTS BOTS_HISTORY_SIGNER_DID BOTS_HISTORY_NODE_ORIGIN BOTS_UNARCHIVED_HISTORY_POLICY)
           # These values are written one per line into the env file, so a line break in any of them would add settings.
           for item in "${required[@]}" "${optional[@]}"; do
             case "${!item-}" in

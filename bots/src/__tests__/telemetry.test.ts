@@ -243,6 +243,7 @@ describe("BotManager.telemetrySnapshot", () => {
       mkdirSync(join(dataRoot, BOT_C));
 
       let failNextLaunch = false;
+      let emitReply = true;
       const sandboxes: Array<{ resolveExit: () => void }> = [];
       const launcher: SandboxLauncher = {
         hasState: () => false,
@@ -260,6 +261,9 @@ describe("BotManager.telemetrySnapshot", () => {
             async request(cmd) {
               if (cmd.type === "prompt") {
                 queueMicrotask(() => {
+                  if (emitReply) for (const delta of [" ", "hello", " again"]) {
+                    for (const fn of listeners) fn({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type: "text_delta", delta } });
+                  }
                   for (const fn of listeners) fn({ type: "prompt_result", id: cmd.id, status: "completed", sessionSettled: true });
                 });
               }
@@ -314,6 +318,16 @@ describe("BotManager.telemetrySnapshot", () => {
       expect(snapWhileRunning.counters.errors.at_capacity).toBe(1);
       expect(snapWhileRunning.latencies.coldStartMs.count).toBe(1);
       expect(snapWhileRunning.latencies.turnMs.count).toBe(1);
+      expect(snapWhileRunning.latencies.firstTextColdMs.count).toBe(1);
+      expect(snapWhileRunning.latencies.firstTextWarmMs.count).toBe(0);
+      const sink = { status() {}, delta() {}, done() {}, error(code: string) { errors1.push(code); } };
+      await manager.forOwner(owner1).send("next", sink);
+      await manager.forOwner(owner1).send("automated", sink, undefined, undefined, "bot");
+      emitReply = false;
+      await manager.forOwner(owner1).send("no text", sink);
+      expect(manager.telemetrySnapshot().latencies.firstTextColdMs.count).toBe(1);
+      expect(manager.telemetrySnapshot().latencies.firstTextWarmMs.count).toBe(1);
+      expect(errors1).toEqual([]);
 
       // Stop all sandboxes so slot frees up, then trigger start_failed.
       await manager.stopAll();
@@ -411,6 +425,8 @@ describe("server GET /v1/internal/telemetry", () => {
     },
     latencies: {
       coldStartMs: { count: 0, lastMs: null, p50Ms: null, p95Ms: null, maxMs: null },
+      firstTextColdMs: { count: 0, lastMs: null, p50Ms: null, p95Ms: null, maxMs: null },
+      firstTextWarmMs: { count: 0, lastMs: null, p50Ms: null, p95Ms: null, maxMs: null },
       turnMs: { count: 0, lastMs: null, p50Ms: null, p95Ms: null, maxMs: null },
       stateCopyMs: { count: 0, lastMs: null, p50Ms: null, p95Ms: null, maxMs: null },
     },

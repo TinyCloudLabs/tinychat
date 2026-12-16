@@ -5,13 +5,13 @@ import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import { useSizeClass } from "@/lib/sizeClass";
 import { BotAvatar } from "./BotAvatar";
+import { CloudTintPicker } from "./CloudTintPicker";
 import {
   CLOUD_ACCESSORY_OPTIONS,
-  CLOUD_TINT_OPTIONS,
   colourToCloudTint,
   shapeToCloudAccessory,
 } from "./botCloudAppearance";
-import { type ColourId, type ShapeId } from "./botShapes";
+import { DEFAULT_BOT_COLOUR, type ColourId, type ShapeId } from "./botShapes";
 import { BotRosterError, isBotName, type BotRoster, type CreateBotInput, type RosterBot } from "./botRosterApi";
 import { CREATE_BOT_STRINGS as copy, MAIN_BOT_NAME, MAIN_BOT_OLD_NAME } from "./botsStrings";
 import { BotHistoryApprovalNeeded } from "./historyGrant";
@@ -33,7 +33,7 @@ function CreateBotForm({ onOpenChange, roster, onCreate, onCreated }: Omit<Creat
   const { size } = useSizeClass();
   const [name, setName] = useState("");
   const [shape, setShape] = useState<ShapeId>("pebble");
-  const [colour, setColour] = useState<ColourId>("blue");
+  const [colour, setColour] = useState<ColourId>(DEFAULT_BOT_COLOUR);
   const [creating, setCreating] = useState(false);
   const [serverError, setServerError] = useState("");
   const submitting = useRef(false);
@@ -136,32 +136,7 @@ function CreateBotForm({ onOpenChange, roster, onCreate, onCreated }: Omit<Creat
               ))}
             </div>
           </fieldset>
-          <fieldset disabled={creating} className="min-w-0">
-            <legend className="mb-2 text-meta font-medium text-muted-foreground">Color</legend>
-            <div className="grid grid-cols-5 gap-2">
-              {CLOUD_TINT_OPTIONS.map((opt) => (
-                <label
-                  key={opt.colour}
-                  className="relative flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-background/60 px-2 py-1.5 transition-colors hover:bg-surface-2 has-[:checked]:border-foreground/70 has-[:checked]:bg-surface-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
-                >
-                  <input
-                    type="radio"
-                    name={`${formId}-colour`}
-                    className="sr-only"
-                    checked={colourToCloudTint(colour) === opt.tint}
-                    aria-label={opt.label}
-                    onChange={() => setColour(opt.colour)}
-                  />
-                  <span
-                    aria-hidden
-                    className="size-4 shrink-0 rounded-full border border-black/15"
-                    style={{ backgroundColor: opt.swatch }}
-                  />
-                  <span className="text-xs font-medium">{opt.label}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
+          <CloudTintPicker name={`${formId}-colour`} colour={colour} onChange={setColour} disabled={creating} />
         </form>
       </ResponsiveSheetBody>
     </ResponsiveSheet>

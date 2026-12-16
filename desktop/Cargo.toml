@@ -5,6 +5,7 @@ members = [
     "vendor/anarlog-transcribe-whisper-local",
     "vendor/anarlog-audio-chunking",
     "local-transcription",
+    "tstt-engine",
     "eval/transcript-quality/runner",
     "eval/transcript-quality/fixture-build",
     "recorder-state",

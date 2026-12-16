@@ -175,7 +175,7 @@ export class BotsRegistry {
     const key = registryKey(address);
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       const found = readVersionedKv(await this.#kv.get(key, { source: "network", maxResponseBytes: MAX_RECORD_RESPONSE_BYTES }), key);
-      const main: Bot = { key: MAIN_BOT_KEY, name: MAIN_BOT_NAME, shape: "pebble", colour: "blue", environment: "private", state: "active", createdAt: this.#now().toISOString() };
+      const main: Bot = { key: MAIN_BOT_KEY, name: MAIN_BOT_NAME, shape: "pebble", colour: "slate", environment: "private", state: "active", createdAt: this.#now().toISOString() };
       const current: OwnerBots = found === undefined ? { v: 1, seq: 0, bots: [main], deleted: [] } : parseOwnerBots(found.value);
       const { result, next } = step(current);
       if (next === undefined && found !== undefined) return { result, row: current };

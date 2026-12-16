@@ -1,13 +1,13 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
-import { cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadClosed, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
+import { availableSnoozePresets, cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadClosed, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
 import { AnsweredPanel, ANSWER_FAILED_COPY, AnswerFailedLine, displayOptions, ErrorLine, fieldClass as inputClass, NOT_SENT_COPY, PendingAnswer, UNDO_SECONDS, usePendingSend, fineClass, focusRing, kindWord, optionText, pillClass as buttonClass, quietClass } from "./cardKit";
 import { retryAfterHide } from "./retryAfterHide";
 import { CardWaitContext, useAnnounceWait } from "./cardWait";
 import { AnswerOptions, OWN_OPTION, OwnAnswerBox, type AnswerOption } from "./AnswerOptions";
 import { actionClass, CardDetails, footActionClass, type CardClose } from "./CardActions";
-import { safeUrl } from "./feedData";
+import { isCourierPublisher, safeUrl } from "./feedData";
 import { homeFeedKey } from "./feedIdentity";
 import type { HomeFeedEntry, HomeFeedOwnerEvent, HomeFeedSource } from "./feedStoreTypes";
 import { HomeCardThread } from "./HomeCardThread";
@@ -44,7 +44,7 @@ function utcStamp(at: string) {
 }
 // An approval's kind in an owner's words (Monica, 11-13); a value with no plain word is left out, never shown raw.
 const GO_WORDS: Record<string, string> = { release: "Go-ahead to release", deploy: "Go-ahead to deploy", spend: "Go-ahead to spend", publish: "Go-ahead to publish" };
-const APPROVAL_WORDS: Record<string, string> = { go: "Go-ahead", openkey: "Approval in OpenKey", delegation: "Delegated access", claude: "Access for Claude", secret: "Access to a secret" };
+const APPROVAL_WORDS: Record<string, string> = { go: "Go-ahead", openkey: "Approval in OpenKey", claude: "Access for Claude", secret: "Access to a secret" };
 function approvalWords(type: string, kind?: string): string | undefined {
   return type === "go" && kind && GO_WORDS[kind] ? GO_WORDS[kind] : APPROVAL_WORDS[type];
 }
@@ -57,7 +57,7 @@ function lifetimeWords(value: string): string {
 function id() { return crypto.randomUUID().replace(/-/g, ""); }
 /** The countdown label of an ask's "Drop this card": the feed's pill says "Dropped", and a refusal names the button. */
 export const DROP_LABEL = "Drop this card";
-/** An approval's one action ("Give the go", "Save code", "I've done this step"): a normal-size dark button, as in the lab. */
+/** An approval's action button: a normal-size dark button, as in the lab. */
 const approveClass = "inline-flex min-h-11 items-center rounded-full bg-foreground px-5 text-sm font-semibold text-background disabled:opacity-50";
 const STEP_WORDS: Record<StepState, string> = { pending: "Waiting for you", done: "Done", "not needed": "Not needed", expired: "Ended", closed: "Closed" };
 /** "A", "A and B", "A, B and C". */
@@ -134,7 +134,7 @@ function OpenFoldedApproval({ approval, source, sourceId, onNavigate }: { approv
     try {
       const snapshot = await source.load();
       const matches = snapshot.entries.filter((candidate) => {
-        const typed = parseSitrepCardPayload(candidate.state.card.payload?.sitrep);
+        const typed = parseSitrepCardPayload(candidate.state.card.payload?.sitrep, { courier: isCourierPublisher(candidate.source) });
         return candidate.source.sourceId === sourceId && typed?.record.kind === "approval" && typed.record.id === approval.id;
       });
       if (matches.length !== 1 || matches[0]!.currentIssuance === false) throw new Error("Current approval is not available");
@@ -166,11 +166,13 @@ function TypedAnswerStatus({ entry, owner, answer, record, focusOnMount = false 
   const agent = entry.source.label;
   const choice = answer.choice && record.kind === "ask" ? record.options.find((option) => option.id === answer.choice) : undefined;
   const label = choice && optionText(choice.label);
-  const lead = answer.action === "code" ? `Code saved privately for ${agent}. It isn't shown again.`
+  const lead = answer.action === "code" ? "Approval code sent."
     : answer.action === "drop" ? "You skipped this question."
-      : answer.action === "done" ? record.kind === "approval" && record.approvalType === "go" ? "You gave the go." : "You marked this step done."
-        : label ? <>You chose <b className="font-semibold">{label}</b>.</>
-          : answer.choice ? "You chose an option that is no longer listed." : "You answered.";
+      : answer.action === "decline" ? "You declined this request."
+        : answer.action === "reissue" ? `Fresh link requested · ${stamp(answer.at)}. Waiting on ${agent}.`
+          : answer.action === "done" ? record.kind === "approval" && record.approvalType === "go" ? "You gave the go." : record.kind === "approval" && record.approvalType === "openkey" ? "You confirmed approval in OpenKey." : "You marked this step done."
+            : label ? <>You chose <b className="font-semibold">{label}</b>.</>
+              : answer.choice ? "You chose an option that is no longer listed." : "You answered.";
   return <AnsweredPanel focusOnMount={focusOnMount}>
     <p>{lead}{acknowledgement && ` ${agent} got it.`}{outcome && (outcome.phase === "succeeded" ? ` ${agent} finished it.` : ` ${agent} couldn't finish it.`)}</p>
     {answer.action !== "code" && answer.text && <p className="whitespace-pre-wrap">{answer.text}</p>}
@@ -402,7 +404,7 @@ export function SitrepCard(props: Props) {
   const history: HistoryItem[] = [
     { key: "posted", at: entry.state.card.createdAt, title: "Posted" },
     ...answers.map((answer, index) => ({ key: `answer:${answer.at}:${index}`, at: answer.at,
-      title: answer.action === "code" ? "Code saved privately" : answer.action === "drop" ? "Skipped" : answer.action === "done" ? "Done" : `Chose ${optionLabel(answer.choice) ?? (answer.choice ? "an option no longer listed" : "a written answer")}`,
+      title: answer.action === "code" ? "Approval code sent" : answer.action === "decline" ? "Declined" : answer.action === "reissue" ? "Fresh link requested" : answer.action === "drop" ? "Skipped" : answer.action === "done" ? "Done" : `Chose ${optionLabel(answer.choice) ?? (answer.choice ? "an option no longer listed" : "a written answer")}`,
       ...(answer.action !== "code" && answer.text ? { detail: answer.text } : {}) })),
     ...(state?.snoozes ?? []).map((snooze) => ({ key: `snooze:${snooze.at}:${snooze.until}`, at: snooze.at, title: `Snoozed until ${stamp(snooze.until)}` })),
   ].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)).map((item, index, all) => ({ ...item, tone: index === all.length - 1 ? "current" as const : "done" as const }));
@@ -434,6 +436,7 @@ export function SitrepCard(props: Props) {
     </PendingAnswer>);
   const waiting = !!countdown.pending;
   const failed = failedAnswer !== null;
+  const snoozeOptions = (record.kind === "approval" ? availableSnoozePresets(now, record.expiresAt) : snoozePresets(now)).slice(0, 3);
   return <div className="text-[15px]" aria-label={`${kindWord(record.kind)} details`}>
     {/* The brief (design mock, 11-17): what it is, then why now and what happens if you don't answer as two labelled
         cells, then the facts behind it folded, then the links as chips. */}
@@ -475,7 +478,7 @@ export function SitrepCard(props: Props) {
         {followup && <button type="button" className={quietClass} disabled={busy} onClick={() => { setFollowup(false); setText(""); setOwnOpen(false); setChosen(undefined); }}>Keep my answer</button>}
       </div>}
       {projection.parts.map((part) => <section key={part.view.approval.id} className="mt-3.5 space-y-3" aria-label="Folded approval step">{partSteps(part).map((step) => {
-        const matches = entries.filter((candidate) => { const typed = parseSitrepCardPayload(candidate.state.card.payload?.sitrep); return typed?.record.kind === "approval" && typed.record.id === step.approval.id; });
+        const matches = entries.filter((candidate) => { const typed = parseSitrepCardPayload(candidate.state.card.payload?.sitrep, { courier: isCourierPublisher(candidate.source) }); return typed?.record.kind === "approval" && typed.record.id === step.approval.id; });
         const target = matches.length === 1 ? matches[0] : undefined;
         return <div key={step.approval.id} className="space-y-1"><p className="font-semibold">{step.approval.title}</p><p className={fineClass}>{STEP_WORDS[stepState(part, step)]}{part.notNeeded && ` · ${part.notNeeded}`}</p>
           {target ? <ApprovalActions entry={target} approval={step.approval} source={source} owner={owner} now={now} stale={stale} expired={isExpired} onSaved={onSaved} onOwnerSaved={onOwnerSaved} onNavigate={props.onNavigate} showStatus inactive={stepState(part, step) !== "pending"} /> : !isExpired && stepState(part, step) === "pending" && <OpenFoldedApproval approval={step.approval} source={source} sourceId={entry.source.sourceId} onNavigate={props.onNavigate} />}
@@ -571,13 +574,16 @@ export function SitrepCard(props: Props) {
       <CardDetails card={entry.state.card} typed={{ record }} agent={agent} publisher={entry.source} close={locked || isExpired ? undefined : record.kind === "ask" && props.close?.kind === "drop" ? { kind: "drop", onTap: () => afterUndo(DROP_LABEL, () => askAnswer("drop", undefined, true), true) } : props.close}
         actions={locked || isExpired ? undefined : (props.extra ?? (update
           ? !snoozed && props.close?.kind === "acknowledge" && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>{SHOW_ME_LATER}</button>
-          : projection.needsAction && !snoozed && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>Ask me later</button>))}
+          : projection.needsAction && !snoozed && snoozeOptions.length > 0 && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>Ask me later</button>))}
         secondary={!locked && update && commentTo ? <button type="button" className={footActionClass} aria-expanded={commenting} onClick={() => setCommenting(!commenting)}>Comment</button> : undefined}>
         <dl>{([
           ...(sourceLine ? [["Source", sourceLine] as [string, ReactNode]] : []),
           ["Agent", record.from !== agent ? `${record.from} (through ${agent})` : agent],
           ["Agent ID", <code className="block truncate select-all text-xs">{entry.source.agentDid}</code>],
           ["Type", `${kindWord(record.kind)} · ${record.status}${pinned ? ` · Priority (${pinned.reason})` : ""}`],
+          ...(record.kind === "approval" && record.profile ? [["Profile", record.profile] as [string, ReactNode]] : []),
+          ...(record.kind === "approval" && record.scope ? [["Scope", `${record.scope}${record.scopeGrant ? " · Whole-scope grant" : ""}`] as [string, ReactNode]] : []),
+          ...(record.kind === "approval" && record.ownerDid ? [["Owner", <code className="block truncate select-all text-xs">{record.ownerDid}</code>] as [string, ReactNode]] : []),
           ...(typeof entry.state.card.payload?.project === "string" && entry.state.card.payload.project ? [["Project", entry.state.card.payload.project] as [string, ReactNode]] : []),
           ["Reference", <code className="block truncate select-all text-xs">{record.id}</code>],
         ] as [string, ReactNode][]).map(([term, value]) => <div key={term} className="flex items-baseline justify-between gap-4 border-t border-border py-2 first:border-t-0 first:pt-0"><dt className="shrink-0 text-muted-foreground">{term}</dt><dd className="min-w-0 text-right">{value}</dd></div>)}</dl>
@@ -592,15 +598,15 @@ export function SitrepCard(props: Props) {
         {(error || notice) && <p role={error ? "alert" : "status"}>{error ?? notice}</p>}
       </CardDetails>
     </div>}
-    {!locked && !isExpired && later && <section aria-label={update ? SHOW_ME_LATER : "Ask me later"} className="mt-2 space-y-2 pb-2">
+    {!locked && !isExpired && later && snoozeOptions.length > 0 && <section aria-label={update ? SHOW_ME_LATER : "Ask me later"} className="mt-2 space-y-2 pb-2">
       <p className="text-[13px] font-semibold">{update ? SHOW_ME_AGAIN : "Ask me again"}</p>
-      <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" className={buttonClass} disabled={busy} onClick={() => void perform(async () => { await source.snooze(entry, preset.until); setLater(false); onOwnerSaved(); onSnoozed?.(preset.until); })}>{preset.label}</button>)}</div>
+      <div className="flex flex-wrap gap-2">{snoozeOptions.map((preset) => <button key={preset.id} type="button" className={buttonClass} disabled={busy} onClick={() => void perform(async () => { await source.snooze(entry, preset.until); setLater(false); onOwnerSaved(); onSnoozed?.(preset.until); })}>{preset.label}</button>)}</div>
     </section>}
     {failedAnswer !== null ? <AnswerFailedLine held={!!answerId.current && !!source.holdsAnswer?.(entry, answerId.current)} /> : error && <ErrorLine>{error}</ErrorLine>}{notice && <p role="status" className={`mt-2 ${fineClass}`}>{notice}</p>}
   </div>;
 }
 
-/** Why a go, a code or a done step was not written when its undo window ended. */
+/** Why a go, a code, a confirmation, or an approval action was not written when its undo window ended. */
 const APPROVAL_EXPIRED = "This approval expired before it was sent. Nothing was sent.";
 const APPROVAL_CLOSED = "This approval closed before it was sent. Nothing was sent.";
 
@@ -608,28 +614,46 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   const [binding, setBinding] = useState(() => ({ entry: incomingEntry, approval: incomingApproval }));
   const { entry, approval } = binding;
   const [code, setCode] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
-  const [codeOpen, setCodeOpen] = useState(false);
-  // The go, a code or a done step waits out the undo window like any answer. A card replaced meanwhile writes nothing.
+  const [pendingAction, setPendingAction] = useState<"code" | "done" | "decline" | "reissue" | null>(null);
+  // The go, a code or an approval step waits out the undo window like any answer. A card replaced meanwhile writes nothing.
   const [notSent, setNotSent] = useState<string>();
+  const isOpenKey = approval.approvalType === "openkey";
   // Read on render (against `now`) and again when the undo window ends: the approval can expire while it waits.
-  const expiredAt = (at: number) => expiredProp || approval.status === "expired" || Boolean(approval.expiresAt && Date.parse(approval.expiresAt) <= at);
+  const recordExpiredAt = (at: number) => approval.status === "expired" || Boolean(approval.expiresAt && Date.parse(approval.expiresAt) <= at);
+  const expiredAt = (at: number) => expiredProp || recordExpiredAt(at);
   const expired = expiredAt(now);
-  const countdown = usePendingSend({ stale: stale || expired, onRefused: () => setNotSent(expiredAt(Date.now()) ? APPROVAL_EXPIRED : APPROVAL_CLOSED) });
+  const recordExpired = recordExpiredAt(now);
+  const key = homeFeedKey(entry); const incomingKey = homeFeedKey(incomingEntry);
+  const superseded = key !== incomingKey || entry.currentIssuance === false;
+  const expiryBlocksPending = pendingAction === "code" || pendingAction === "done" || pendingAction === null;
+  const countdown = usePendingSend({
+    stale: stale || superseded || (expiryBlocksPending && expired),
+    onRefused: () => {
+      const blocksExpiry = expiryBlocksPending;
+      setPendingAction(null);
+      setNotSent(
+        blocksExpiry && expiredAt(Date.now())
+          ? APPROVAL_EXPIRED
+          : isOpenKey && (superseded || stale)
+            ? `${entry.source.label} sent a newer approval link before this was sent. Nothing was sent.`
+            : APPROVAL_CLOSED,
+      );
+    },
+  });
   const waiting = !!countdown.pending;
   // The card stays out of sight while the go waits and while it is written (the feed's pill shows both).
   const wait = useContext(CardWaitContext);
   const [sending, setSending] = useState(false);
-  useAnnounceWait(countdown.pending, () => countdown.undo(), sending, countdown.flush);
+  useAnnounceWait(countdown.pending, () => { setPendingAction(null); countdown.undo(); }, sending, countdown.flush);
   // The response whose write failed: whether it is still held is read when the line renders.
   const [failedId, setFailedId] = useState<string>();
   const pending = useRef<{ key: string; header: NewFeedResponse; payload: FeedResponsePayload } | undefined>(undefined);
   const engagedOnce = useRef(entry.state.response !== null);
-  const key = homeFeedKey(entry); const incomingKey = homeFeedKey(incomingEntry);
   const engaged = engagedOnce.current || busy || waiting || pending.current !== undefined;
-  const superseded = key !== incomingKey || entry.currentIssuance === false;
   const own = entry.owner ?? contextOwner;
   const answer = projectSitrepCard(approval, [approval], own, now).answer;
   const disabled = busy || waiting || stale || inactive || superseded || expired || approval.status !== "open";
+  const actionWindowDisabled = busy || waiting || stale || inactive || superseded || (approval.status !== "open" && approval.status !== "expired");
   const visibleForm = entry.state.card.needsResponse && ((!inactive && !answer && !expired) || busy || waiting || (!expired && code.length > 0));
 
   useEffect(() => {
@@ -647,7 +671,7 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
         try {
           const snapshot = await source.load(entry);
           const restored = snapshot.focusedEntry;
-          const typed = restored && parseSitrepCardPayload(restored.state.card.payload?.sitrep);
+          const typed = restored && parseSitrepCardPayload(restored.state.card.payload?.sitrep, { courier: isCourierPublisher(restored.source) });
           if (!restored || homeFeedKey(restored) !== key || typed?.record.kind !== "approval" || JSON.stringify(typed.record) !== JSON.stringify(approval)) throw new Error("Original approval identity could not be refreshed");
           if (alive) setBinding((current) => homeFeedKey(current.entry) === key ? { ...current, entry: restored } : current);
         } catch { if (alive) setError("This request couldn't be refreshed. What you typed stays with it."); }
@@ -669,27 +693,51 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
     } catch { setError("The new request couldn't be opened. Try again."); }
     finally { setBusy(false); }
   }
-  const validCode = /^\S{4,}$/.test(code) && code.length <= 12000;
-  function holdApproval(label: string) {
-    if (disabled || (approval.codeExpected && !validCode)) return;
+  const trimmedCode = code.trim();
+  const codeLooksLikeUrl = /^https?:\/\//i.test(trimmedCode);
+  const codeInvalidChars = trimmedCode.length > 0 && !codeLooksLikeUrl && (/\s/.test(trimmedCode) || trimmedCode.length < 4);
+  const codeTooLong = trimmedCode.length > 12000;
+  const codeValidationError = codeLooksLikeUrl
+    ? "That looks like a link, not the code. Copy the one-time code shown after you approve in OpenKey."
+    : codeInvalidChars
+      ? "Paste the one-time code with no spaces."
+      : codeTooLong
+        ? "That code is too long."
+        : undefined;
+  const validCode = trimmedCode.length >= 4 && trimmedCode.length <= 12000 && !/\s/.test(trimmedCode) && !codeLooksLikeUrl;
+
+  function holdApproval(label: string, kind: "code" | "done" | "decline" | "reissue") {
+    if (kind === "code" && (disabled || !validCode)) return;
+    if (kind === "done" && (disabled || approval.codeExpected)) return;
+    if (kind === "decline" && actionWindowDisabled) return;
+    if (kind === "reissue" && (actionWindowDisabled || !isOpenKey || !recordExpired || Boolean(answer))) return;
     engagedOnce.current = true;
     setError(undefined); setFailedId(undefined); setNotSent(undefined);
+    setPendingAction(kind);
     const issuedAt = approval.issuedAt;
     // The latest render's `submit` runs when the window ends, so it sees what changed while it waited.
-    countdown.start(label, () => { setSending(true); void submitLatest.current(issuedAt).then((written) => { setSending(false); if (written) wait?.sent(); }); });
+    countdown.start(label, () => { setSending(true); void submitLatest.current(issuedAt, kind).then((written) => { setSending(false); if (written) wait?.sent(); }); });
   }
-  async function submit(issuedAt: string) {
+  async function submit(issuedAt: string, kind: "code" | "done" | "decline" | "reissue") {
     // The undo window has ended. A request that expired, closed or was re-issued meanwhile is not written; the card says so.
-    if (expiredAt(Date.now())) { setNotSent(APPROVAL_EXPIRED); return; }
-    if (stale || inactive || superseded || approval.status !== "open" || approval.issuedAt !== issuedAt) { setNotSent(APPROVAL_CLOSED); return; }
-    if (busy || (approval.codeExpected && !validCode)) return;
+    const needsLiveLink = kind === "code" || kind === "done";
+    if (needsLiveLink && expiredAt(Date.now())) { setPendingAction(null); setNotSent(APPROVAL_EXPIRED); return; }
+    if (kind === "reissue" && !recordExpiredAt(Date.now())) { setPendingAction(null); setNotSent("This approval link has not expired."); return; }
+    const statusOk = needsLiveLink ? approval.status === "open" : (approval.status === "open" || approval.status === "expired");
+    if (stale || inactive || superseded || !statusOk || approval.issuedAt !== issuedAt) {
+      setPendingAction(null);
+      setNotSent(isOpenKey && (superseded || stale) ? `${entry.source.label} sent a newer approval link before this was sent. Nothing was sent.` : APPROVAL_CLOSED);
+      return;
+    }
+    if (busy || (kind === "code" && !validCode)) return;
     engagedOnce.current = true;
     setBusy(true); setError(undefined);
-    const key = `${approval.issuedAt}:${approval.codeExpected ? code : "done"}`;
+    const codeText = kind === "code" ? trimmedCode : "";
+    const key = `${approval.issuedAt}:${kind}:${codeText}`;
     let draft = pending.current?.key === key ? pending.current : undefined;
     try {
       if (!draft) {
-        const value: Answer = { askId: approval.id, action: approval.codeExpected ? "code" : "done", text: approval.codeExpected ? code : "", at: new Date().toISOString(), issuedAt: approval.issuedAt };
+        const value: Answer = { askId: approval.id, action: kind, text: codeText, at: new Date().toISOString(), issuedAt: approval.issuedAt };
         const action = validateSitrepAction(approval, "sitrep.answer", value, value.at);
         const card = entry.state.card; const saved = entry.state.response;
         draft = { key, header: { cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, responseId: crypto.randomUUID(), kind: saved ? "followup" : "answer", ...(saved ? { supersedesResponseId: saved.responseId } : {}), text: safeSitrepActionSummary(action), createdAt: value.at }, payload: { type: "sitrep.answer", version: 1, data: jsonValue(value) } };
@@ -697,34 +745,48 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
       }
       const { header, payload } = draft;
       const result = await retryAfterHide(() => source.saveResponse(entry, header, payload, { hold: true }), () => !!source.holdsAnswer?.(entry, header.responseId));
-      pending.current = undefined; setCode(""); onSaved(entry, result); onOwnerSaved();
+      pending.current = undefined; if (kind === "code") setCode(""); onSaved(entry, result); onOwnerSaved();
       return true;
-    } catch { if (draft) setFailedId(draft.header.responseId); else setError("Your approval wasn't saved. Try again."); }
-    finally { setBusy(false); }
+    } catch { if (draft) setFailedId(draft.header.responseId); else setError("Couldn't send that. Try again."); }
+    finally { setBusy(false); setPendingAction(null); }
   }
   const submitLatest = useRef(submit);
   submitLatest.current = submit;
   const link = approval.url && safeUrl(approval.url) ? new URL(approval.url) : undefined;
-  // The code box waits behind "Got a code? Paste it": reviewing comes first.
-  const codeShown = visibleForm && approval.codeExpected && (codeOpen || code.length > 0 || busy);
+  // Hide OpenKey approval links completely whenever expired, superseded, inactive, answered, or closed (Principle #22).
+  const linkVisible = Boolean(link) && (!isOpenKey || (!expired && !superseded && !inactive && !answer && approval.status === "open"));
+  const codeShown = visibleForm && approval.codeExpected;
   const action = visibleForm && !approval.codeExpected;
-  // The lab's layout: what kind of request and when, what it allows, its steps and link, then its one action.
+  const canReissue = isOpenKey && entry.state.card.needsResponse && recordExpired && !superseded && !inactive && !answer && (approval.status === "open" || approval.status === "expired");
+  const expiredOpenKeyActions = isOpenKey && entry.state.card.needsResponse && expired && !superseded && !inactive && !answer && (approval.status === "open" || approval.status === "expired");
+  const reissuedOpenKeyActions = isOpenKey && entry.state.card.needsResponse && answer?.action === "reissue" && !superseded && !inactive && (approval.status === "open" || approval.status === "expired");
+  const showDecline = isOpenKey && entry.state.card.needsResponse && !inactive && !superseded && (approval.status === "open" || approval.status === "expired") && (!answer || answer.action === "reissue") && (action || codeShown || expiredOpenKeyActions || reissuedOpenKeyActions);
+  const doneLabel = approval.approvalType === "go" ? "Give the go" : isOpenKey ? "I approved in OpenKey" : "I've done this step";
+  const doneCountdownLabel = approval.approvalType === "go" ? "your go-ahead" : isOpenKey ? "your OpenKey confirmation" : "“done”";
+  const sourceDiffers = approval.from.trim() !== entry.source.label.trim();
+  // Plain-English grants first, then the OpenKey trigger and always-visible code box beside it, then actions.
   return <div className="mt-3.5 space-y-3 text-sm" onFocusCapture={() => { engagedOnce.current = true; }}>
     {superseded && <div role="status" className="space-y-2 rounded-xl bg-muted px-3 py-2.5"><p>This request was replaced. Use the new one below; a code for this one won't work there.</p><button type="button" className={`${buttonClass} bg-background`} disabled={busy} onClick={() => void openCurrent()}>Open the new request</button></div>}
     {showStatus && <TypedAnswerStatus entry={entry} owner={own} answer={answer} record={approval} />}
-    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && !approval.expiresAt && "Expired", `Issued ${stamp(approval.issuedAt)}`, approval.expiresAt && `${expired ? "Expired" : "Expires"} ${stamp(approval.expiresAt)}`, approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`, approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
-    {approval.permissions && <p><strong className="font-semibold">Permissions: </strong>{approval.permissions}</p>}{approval.profile && <p>Profile: {approval.profile}</p>}{approval.target && <p>Target: {approval.target}</p>}{approval.scope && <p>Scope: {approval.scope}{approval.scopeGrant && " · Whole-scope grant"}</p>}
+    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && !approval.expiresAt && "Expired", `Issued ${stamp(approval.issuedAt)}`, approval.expiresAt && `${recordExpired ? "Expired" : "Expires"} ${stamp(approval.expiresAt)}`, approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`, approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
+    <p className={fineClass}>Requested by <span className="font-medium text-foreground">{approval.from}</span>{sourceDiffers && <> · Verified source: <span className="font-medium text-foreground">{entry.source.label}</span></>}</p>
+    {approval.permissions && <p><strong className="font-semibold">Permissions: </strong>{approval.permissions}</p>}{approval.target && <p>Target: {approval.target}</p>}
     {approval.names && <p>Names: {approval.names.join(", ")}</p>}{approval.copiedNames && <p>Already copied: {approval.copiedNames.join(", ")}</p>}{approval.keepNames && <p>Also retained: {approval.keepNames.join(", ")}</p>}{approval.warning && <p className="font-medium text-destructive">{approval.warning}</p>}{approval.nameWhy?.map((entry) => <p key={entry.name}>{entry.name}: {entry.why}</p>)}
     {approval.steps && <Fold title="Steps" count={`${approval.steps.length} ${approval.steps.length === 1 ? "step" : "steps"}`} open><ol className="list-decimal space-y-1 pl-5">{approval.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></Fold>}
+    {canReissue && <p className="text-muted-foreground">{approval.expiresAt ? `This approval link expired · ${stamp(approval.expiresAt)}.` : "This approval link expired."}</p>}
     {/* An approval signs with a passkey on its own page: the phone app's browser can, a frame on the web cannot. */}
-    {link && <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; }} className="inline-flex min-h-10 items-center gap-1.5 underline underline-offset-2">{/openkey/i.test(link.hostname) ? "Review in OpenKey" : `Review on ${link.hostname}`}<ExternalLinkIcon aria-hidden className="size-4" /></FeedLink>}
-    {visibleForm && approval.codeExpected && !codeShown && <button type="button" className={quietClass} disabled={disabled} onClick={() => { engagedOnce.current = true; setCodeOpen(true); }}>Got a code? Paste it</button>}
-    {codeShown && <label className="block font-medium">Approval code<input aria-label="Approval code" type="password" autoComplete="off" autoFocus={codeOpen && !code} value={code} disabled={disabled} onInput={(event) => { engagedOnce.current = true; setCode(event.currentTarget.value); pending.current = undefined; }} className={inputClass} /><span className={`mt-1 block font-normal ${fineClass}`}>Type the exact code, without spaces. Only {entry.source.label} can read it.</span></label>}
-    {!waiting && (action || codeShown) && <div className="flex flex-wrap items-center gap-2">
-      {action && <button type="button" disabled={disabled} className={approveClass} onClick={() => holdApproval(approval.approvalType === "go" ? "your go-ahead" : "“done”")}>{busy ? "Saving…" : approval.approvalType === "go" ? "Give the go" : "I've done this step"}</button>}
-      {codeShown && <button type="button" disabled={disabled || !validCode} className={approveClass} onClick={() => holdApproval("your code")}>{busy ? "Saving…" : "Save code"}</button>}
+    {linkVisible && <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; }} className="inline-flex min-h-10 items-center gap-1.5 underline underline-offset-2">{isOpenKey || /openkey/i.test(link!.hostname) ? "Open in OpenKey" : `Review on ${link!.hostname}`}<ExternalLinkIcon aria-hidden className="size-4" /></FeedLink>}
+    {codeShown && <div className="space-y-1.5">
+      <label className="block font-medium">Approval code<input aria-label="Approval code" type="text" inputMode="text" spellCheck={false} autoCapitalize="none" autoCorrect="off" autoComplete="off" placeholder={isOpenKey ? "Paste code from OpenKey" : "Paste approval code"} value={code} disabled={disabled} onInput={(event) => { engagedOnce.current = true; setCode(event.currentTarget.value); pending.current = undefined; }} onPaste={(event) => { const pasted = event.clipboardData?.getData("text"); if (typeof pasted === "string") { event.preventDefault(); engagedOnce.current = true; setCode(pasted.trim()); pending.current = undefined; } }} className={inputClass} /><span className={`mt-1 block font-normal ${fineClass}`}>{isOpenKey ? "Approve in OpenKey, then paste the one-time code above." : "Paste the one-time code with no spaces."}</span></label>
+      {codeValidationError && <p role="alert" className="text-sm font-medium text-destructive">{codeValidationError}</p>}
     </div>}
-    {countdown.pending && <PendingAnswer label={countdown.pending.label} seconds={countdown.pending.seconds} onUndo={countdown.undo}><p>Sending {countdown.pending.label}…</p></PendingAnswer>}
+    {!waiting && (action || codeShown || canReissue || showDecline) && <div className="flex flex-wrap items-center gap-2">
+      {action && <button type="button" disabled={disabled} className={approveClass} onClick={() => holdApproval(doneCountdownLabel, "done")}>{busy ? "Saving…" : doneLabel}</button>}
+      {codeShown && <button type="button" disabled={disabled || !validCode} className={approveClass} onClick={() => holdApproval("your code", "code")}>{busy ? "Saving…" : "Send code"}</button>}
+      {canReissue && <button type="button" disabled={actionWindowDisabled} className={approveClass} onClick={() => holdApproval("your fresh link request", "reissue")}>{busy ? "Saving…" : "Request fresh link"}</button>}
+      {showDecline && <button type="button" disabled={actionWindowDisabled} className={quietClass} onClick={() => holdApproval("your decline", "decline")}>Decline</button>}
+    </div>}
+    {countdown.pending && <PendingAnswer label={countdown.pending.label} seconds={countdown.pending.seconds} onUndo={() => { setPendingAction(null); countdown.undo(); }}><p>Sending {countdown.pending.label}…</p></PendingAnswer>}
     {notSent && <p role="status">{notSent}</p>}
     {failedId ? <AnswerFailedLine held={!!source.holdsAnswer?.(entry, failedId)} /> : error && <ErrorLine>{error}</ErrorLine>}
   </div>;

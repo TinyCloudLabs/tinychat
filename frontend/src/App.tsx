@@ -1316,7 +1316,7 @@ export function App() {
     };
   }, [state]);
 
-  const signIn = useCallback(async (hints?: NativeSignInHints) => {
+  const signIn = useCallback(async (hints?: NativeSignInHints, afterSignIn?: (client: TinyCloudWeb) => void) => {
     if (isNativeOpenKeySignIn() && nativeSignOutPending() !== false) {
       setError(NATIVE_SIGN_OUT_WARNING);
       setState("recoverableError");
@@ -1349,6 +1349,7 @@ export function App() {
         const accountDid = nativeTcw.did ?? `did:pkh:eip155:1:${native.verified.address}`;
         beginStorageAccountSession(readyTcw, accountDid, readyTcw.spaceId ?? null);
         associateStorageAccountClient(nativeTcw, storageScopeFor(readyTcw)!);
+        afterSignIn?.(readyTcw);
         setTcw(readyTcw);
         setDid(accountDid);
         setSpaceId(readyTcw.spaceId ?? null);
@@ -1378,8 +1379,7 @@ export function App() {
         ...registryPublishConfig(),
         tinycloudHosts: TINYCLOUD_HOSTS,
         uiPlatform: sdkUiPlatform(),
-        // Web and desktop sign in with one consolidated approval covering Connectors' exact keys, Bot History's single
-        // named key, encryption network creation, and Canvas SQL (no whole-network decrypt).
+        // Sign-in excludes secret decryption. Chat requests its own history key on first use.
         manifest: platform === "web"
           ? webSignInManifest(manifest, readHomeFeatures(browserRevisionStore(), connectedAddress), connectedAddress)
           : baseSignInManifest(manifest, connectedAddress),
@@ -1443,6 +1443,7 @@ export function App() {
       const signedInTcw = LOCAL_VALIDATION ? useLocalCanvasStorage(useLocalThreadStorage(signedTcw)) : signedTcw;
       beginStorageAccountSession(signedInTcw, signedTcw.did ?? null, signedTcw.spaceId ?? null);
       associateStorageAccountClient(signedTcw, storageScopeFor(signedInTcw)!);
+      afterSignIn?.(signedInTcw);
       setTcw(signedInTcw);
       setDid(signedTcw.did ?? null);
       setSpaceId(signedTcw.spaceId ?? null);
@@ -1898,7 +1899,7 @@ export function App() {
               accountDid={did}
               chat={
                 showChatSlot ? (
-                  <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={authAction} onClassicActiveChange={setClassicChatActive} classic={
+                  <ChatSlot account={LOCAL_VALIDATION ? null : did} tcw={tcw} active={screen.destination === "chat"} onReconnect={(resume) => void signIn(undefined, resume)} onClassicActiveChange={setClassicChatActive} classic={
                   <ChatWorkspace
                     key={importRefreshKey}
                     tcw={tcw}

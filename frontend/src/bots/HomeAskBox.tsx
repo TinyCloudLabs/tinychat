@@ -256,7 +256,8 @@ function MainAskHandoff({
     void navigate(botPath("main"));
   }, [account, bridge, navigate, target]);
   const asks = bridge?.asks;
-  const busy = target.selectedOption.kind === "feed" ? target.sendingFeed : (bridge?.working ?? false);
+  // Mounted bot chats can queue follow-ups. External Feed agents still require a single send.
+  const busy = target.selectedOption.kind === "feed" && target.sendingFeed;
   return (
     <>
       <AskBox

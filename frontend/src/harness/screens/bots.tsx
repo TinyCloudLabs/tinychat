@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { AskBox } from "@/bots/AskBox";
 import { CreateBotDialog } from "@/bots/CreateBotDialog";
+import { DEFAULT_BOT_COLOUR } from "@/bots/botShapes";
 import { BOTS_STRINGS } from "@/bots/botsStrings";
 import type { BotRoster, BotRosterApi, RosterBot } from "@/bots/botRosterApi";
 import { useBots } from "@/bots/useBots";
@@ -246,7 +247,7 @@ function CreateBotPreview({ cap = null }: { cap?: "flat3" | "table" | null }) {
   const [created, setCreated] = useState<RosterBot | null>(null);
   const [api] = useState<BotRosterApi>(() => {
     const createdAt = new Date(FROZEN_NOW).toISOString();
-    const main = { key: "main", name: BOTS_STRINGS.mainName, shape: "pebble", colour: "blue", environment: "private", state: "active", createdAt } as const;
+    const main = { key: "main", name: BOTS_STRINGS.mainName, shape: "pebble", colour: DEFAULT_BOT_COLOUR, environment: "private", state: "active", createdAt } as const;
     const bots: RosterBot[] = cap === "flat3" ? [
       main,
       { ...main, key: "b".repeat(32), name: "Research", shape: "sprout", colour: "teal" },

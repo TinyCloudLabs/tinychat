@@ -95,8 +95,9 @@ jobs:
     needs: ios-paths
     if: needs.ios-paths.outputs.native == 'true'
     # Simulator smoke coverage for iOS 26, the app's minimum supported version.
+    # Needs >60m headroom when ExoCapture/ExoStt/App build slow on a busy runner and the optional 10m HealthKit spike runs.
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:

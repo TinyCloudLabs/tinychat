@@ -13,8 +13,16 @@ export const PRIVATE_CONSENT_TITLE = "Use Private transcription?";
 export const PRIVATE_CONSENT_ACTION = "Use Private transcription";
 export const POWERFUL_CONSENT_TITLE = "Use Powerful transcription?";
 export const POWERFUL_CONSENT_ACTION = "Use Powerful transcription";
-/** The Powerful provider's name. The ONE place it is written: it appears only in the consent small print and About; change a provider here. */
+/**
+ * The Powerful provider's name. The ONE place it is written: it appears only in the consent small print, About and
+ * the privacy-contrast clause below (where a Private failure offers Powerful); change a provider here.
+ */
 export const POWERFUL_PROVIDER_NAME = "AssemblyAI";
+/**
+ * Where a Private (or file) problem mentions Powerful as a way forward, it says plainly what that costs (TC-1441):
+ * never a bare "use Powerful" nudge. The user still has to switch engines and confirm Powerful's consent.
+ */
+export const POWERFUL_SWITCH_CONTRAST = `explicitly switch to Powerful (not private: it sends your audio to ${POWERFUL_PROVIDER_NAME}, which processes it outside TinyCloud's private enclave)`;
 /** The one "not private" line every Powerful explanation uses: recorder mode scale, upload route text, Settings. */
 export const POWERFUL_NOT_PRIVATE_LINE = "Not private: Powerful sends your audio through TinyCloud One's server to an outside transcription service. TinyCloud One deletes the service's copy once the transcript is saved.";
 function powerfulConsentBody(audio: string): string {
@@ -106,6 +114,7 @@ export const FINAL_COPY = {
   stopsIn: (text: string) => `Stops in ${text}`,
   recordingStopsAt: (clock: string) => `Recording stops at ${clock}`,
   needsApp: "needs the app",
+  inThisBrowser: "in this browser",
   get onThisPhone() { return `on ${captureDeviceName()}`; },
   onThisMac: "on this Mac",
   sealedEnclave: "sealed enclave",
@@ -146,6 +155,9 @@ export const FINAL_COPY = {
       `${label} transcribes on this Mac after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.`,
     localWebExplanation:
       "Runs on your phone or Mac in the TinyCloud One app. Not available in the browser.",
+    localWebAvailableCaption: "Nothing leaves this browser; runs after you stop.",
+    localWebAvailableExplanation: (label: string) =>
+      `${label} transcribes in this browser after you stop, and nothing leaves it.`,
     privateCaption: "Fast, accurate, and sealed from TinyCloud One.",
     privateExplanation:
       "Sent to a sealed hardware enclave, transcribed, then deleted. TinyCloud One never sees it.",

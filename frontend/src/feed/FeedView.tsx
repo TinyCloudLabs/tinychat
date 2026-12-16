@@ -279,7 +279,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           mark, its name, its platform's mark, the time, and at the right the status and "Show less". */}
       <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3${stickyHeader ? " sticky top-0 z-10 -mx-4 bg-card/95 px-4 pb-2 pt-4 backdrop-blur cq:-mx-5 cq:px-5" : ""}`}>
         {agent ? <AgentMark agentKey={agent.key} name={card.author.name} small /> : avatar && <img src={avatar} alt="" className="size-7 shrink-0 rounded-full bg-muted object-cover" />}
-        <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} gap-1.5 text-meta text-muted-foreground`}>
+        <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} gap-1.5 text-meta lg:cq:text-sm text-muted-foreground`}>
           {card.courier
             /* A Courier message (another team's): the Courier mark and its sender as the name, then, smaller, the agent
                that relayed it ("via …") and the time; the line wraps, a long sender too, before anything is cut. */
@@ -295,17 +295,17 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
                 <span className="shrink-0 before:mr-1 before:content-['·']"><ShortTime at={card.at} day className="tabular-nums" /></span>
               </span>
             </span>
-            : <>
-          <span data-agent-line className="flex min-w-0 max-w-[60%] shrink-0 items-center gap-1.5">
-            {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
-            {onAuthor
-              ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className={`-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left text-foreground fine:my-0 fine:min-h-6 fine:min-w-0 ${adaptiveSurface ? "font-medium" : "font-semibold"}`}><span className={`truncate decoration-border underline-offset-2 ${adaptiveSurface ? "hover:underline" : "underline"}`}>{card.author.name}</span></button>
-              : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
-            {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
-          </span>
-          {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
-          <p className="flex shrink-0 items-center gap-1.5 before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
-            </>}
+            : <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                <span data-agent-line className="flex min-w-0 max-w-full shrink-0 items-center gap-1.5">
+                  {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
+                  {onAuthor
+                    ? <button type="button" aria-expanded={agent ? about : undefined} onClick={agent ? () => setAbout(!about) : onAuthor} className={`-my-2.5 flex min-h-11 min-w-11 max-w-full shrink-0 items-center text-left text-foreground fine:my-0 fine:min-h-6 fine:min-w-0 ${adaptiveSurface ? "font-medium" : "font-semibold"}`}><span className={`truncate decoration-border underline-offset-2 ${adaptiveSurface ? "hover:underline" : "underline"}`}>{card.author.name}</span></button>
+                    : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
+                  {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
+                </span>
+                {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
+                <p className="flex shrink-0 items-center gap-1.5 cq:before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
+              </div>}
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {sample && <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{FEED_STRINGS.provenance}</span>}
             {/* The same status mark as the compact card, so a card keeps its status look when it opens. */}
@@ -316,15 +316,15 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
         </div>
       </div>
       {agent && about && <div className="mt-3"><AgentDetails name={card.author.name} via={card.author.via} profile={agent.profile} onOpen={onAuthor} /></div>}
-      {post && <p data-card-post className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty] cq:text-base cq:leading-6">{post}</p>}
+      {post && <p data-card-post className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty] cq:text-base cq:leading-6 lg:cq:text-[17px] lg:cq:leading-7">{post}</p>}
       {afterPost}
       {/* The card's task type, at the top right of its content, beside the title's first line (as on the row). */}
       {card.type
         ? card.title && card.render !== "article"
-          ? <div className="mt-4 flex min-w-0 items-start gap-3"><h2 className="min-w-0 flex-1 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px]">{card.title}</h2><span className="mt-1 shrink-0"><TypeLabel type={card.type} /></span></div>
+          ? <div className="mt-4 flex min-w-0 items-start gap-3"><h2 className="min-w-0 flex-1 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px] lg:cq:text-[24px]">{card.title}</h2><span className="mt-1 shrink-0"><TypeLabel type={card.type} /></span></div>
           : <div className="mt-4 flex justify-end"><TypeLabel type={card.type} /></div>
-        : card.title && card.render !== "article" && <h2 className="mt-4 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px]">{card.title}</h2>}
-      {card.lead.text && <CardBody text={card.lead.text} className="mt-3.5 text-[14.5px] leading-[1.6] text-foreground/90" />}
+        : card.title && card.render !== "article" && <h2 className="mt-4 break-words font-display text-[19px] font-medium leading-[1.28] tracking-[-0.015em] text-foreground sm:text-[21px] lg:cq:text-[24px]">{card.title}</h2>}
+      {card.lead.text && <CardBody text={card.lead.text} className="mt-3.5 text-[14.5px] lg:cq:text-[17px] leading-[1.6] text-foreground/90" />}
       {sample && (card.render === "post" || card.render === "image") && <CardImage image={card.lead.image} alt={card.lead.text} />}
       {card.render === "thread" && card.replies?.map((reply, index) => (
         <div key={index} className="mt-3 min-w-0 border-l-2 border-border pl-4 text-sm">

@@ -44,6 +44,7 @@ services:
       BOTS_COURIER_ENABLED: ${BOTS_COURIER_ENABLED:-false}
       # Owner history stays off; enabling requires the receipt signer and node-origin pins.
       BOTS_HISTORY_ENABLED: ${BOTS_HISTORY_ENABLED:-false}
+      BOTS_HISTORY_DRAFT_CHECKPOINTS: ${BOTS_HISTORY_DRAFT_CHECKPOINTS:-false}
       BOTS_HISTORY_SIGNER_DID: ${BOTS_HISTORY_SIGNER_DID:-}
       BOTS_HISTORY_NODE_ORIGIN: ${BOTS_HISTORY_NODE_ORIGIN:-}
       BOTS_UNARCHIVED_HISTORY_POLICY: ${BOTS_UNARCHIVED_HISTORY_POLICY:-notice-then-expiry-30-days}

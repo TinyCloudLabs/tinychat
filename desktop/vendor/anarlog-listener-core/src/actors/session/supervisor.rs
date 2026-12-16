@@ -445,7 +445,6 @@ async fn retry_listener(myself: ActorRef<SessionMsg>, state: &mut SessionState) 
 
 fn should_stop_on_listener_failure(state: &SessionState) -> bool {
     state.ctx.params.uses_local_soniqo_live_model()
-        || state.ctx.params.uses_local_apple_speech_live_model()
         || matches!(
             AdapterKind::from_url_and_languages(
                 &state.ctx.params.base_url,
@@ -754,6 +753,16 @@ mod tests {
     #[test]
     fn non_soniqo_listener_failure_enters_batch_fallback() {
         let state = test_state(test_ctx());
+
+        assert!(!should_stop_on_listener_failure(&state));
+    }
+
+    #[test]
+    fn local_apple_speech_live_listener_failure_enters_batch_fallback() {
+        let mut ctx = test_ctx();
+        ctx.params.base_url = anlg_transcribe_speechanalyzer::LOCAL_BASE_URL.to_string();
+        ctx.params.model = "apple-speech".to_string();
+        let state = test_state(ctx);
 
         assert!(!should_stop_on_listener_failure(&state));
     }

@@ -25,8 +25,10 @@ export interface HeldAnswer extends FeedCardIdentity {
   responseId: string;
   choiceId?: string;
   text?: string;
-  /** A typed question's action: an option tap or "Fine, go ahead". */
-  action?: "answer" | "accept-default";
+  /** A typed question or approval action. */
+  action?: "answer" | "accept-default" | "code" | "done" | "decline" | "reissue";
+  /** An approval's issuedAt at the time the answer was created. */
+  issuedAt?: string;
   /** Set when the answer is a "Change answer" follow-up. */
   supersedesResponseId?: string;
   /** Version 2: a plain card answer's private `feed.*` payload (a post's answers), sent unchanged. */
@@ -66,6 +68,8 @@ function feedPayload(value: unknown): boolean {
   return typeof payload.type === "string" && payload.type.startsWith("feed.") && Number.isSafeInteger(payload.version) && (payload.version as number) > 0 && payload.data !== undefined;
 }
 
+const ALLOWED_ACTIONS = new Set(["answer", "accept-default", "code", "done", "decline", "reissue"]);
+
 function parse(raw: string | null): HeldAnswer | null {
   try {
     const value = JSON.parse(raw ?? "") as Record<string, unknown>;
@@ -73,11 +77,11 @@ function parse(raw: string | null): HeldAnswer | null {
     const optional = (key: string) => value[key] === undefined || text(key);
     if (!value || typeof value !== "object" || !["sourceId", "cardId", "issuanceId", "responseId", "at"].every(text)
       || !Number.isSafeInteger(value.revision) || (value.revision as number) < 1
-      || !optional("choiceId") || !optional("text") || !optional("supersedesResponseId") || !optional("agent") || !optional("choiceLabel")
-      || (value.action !== undefined && value.action !== "answer" && value.action !== "accept-default")) return null;
+      || !optional("choiceId") || !optional("text") || !optional("supersedesResponseId") || !optional("agent") || !optional("choiceLabel") || !optional("issuedAt")
+      || (value.action !== undefined && (typeof value.action !== "string" || !ALLOWED_ACTIONS.has(value.action)))) return null;
     if (value.version === undefined) return value.payload === undefined && value.ownerAction === undefined ? value as unknown as HeldAnswer : null;
     if (value.version !== 2 || (value.payload !== undefined && !feedPayload(value.payload))) return null;
-    if (value.ownerAction !== undefined && (!validOwnerAction(value.ownerAction) || value.payload !== undefined || value.choiceId !== undefined || value.text !== undefined || value.action !== undefined || value.supersedesResponseId !== undefined)) return null;
+    if (value.ownerAction !== undefined && (!validOwnerAction(value.ownerAction) || value.payload !== undefined || value.choiceId !== undefined || value.text !== undefined || value.action !== undefined || value.issuedAt !== undefined || value.supersedesResponseId !== undefined)) return null;
     return value as unknown as HeldAnswer;
   } catch { return null; }
 }

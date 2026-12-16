@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 
 import "./privateCloudCharacter.css";
@@ -11,7 +11,7 @@ export type CloudMood =
   | "happy"
   | "resting";
 
-export type CloudTint = "cobalt" | "emerald" | "amber" | "sky" | "rose";
+export type CloudTint = "white" | "cobalt" | "emerald" | "amber" | "sky" | "rose";
 
 export type CloudAccessory = "none" | "glasses" | "headphones" | "sprout" | "visor" | "halo";
 
@@ -29,49 +29,58 @@ const TINT_PALETTE: Record<
     accent: string;
   }
 > = {
+  white: {
+    mid: "#FCFDFF",
+    base: "#E6EBF3",
+    rim: "#B5C0D4",
+    rimSoft: "#DBE2EE",
+    spark: "#6366F1",
+    edge: "#38465E",
+    accent: "#64748B",
+  },
   cobalt: {
-    mid: "#F3F4EC",
-    base: "#DDE2F7",
+    mid: "#D1DAFF",
+    base: "#8492FF",
     rim: "#6366F1",
     rimSoft: "#818CF8",
     spark: "#6366F1",
-    edge: "rgba(41, 47, 75, 0.13)",
+    edge: "#3730A3",
     accent: "#6366F1",
   },
   emerald: {
-    mid: "#F2F7F4",
-    base: "#D7F0E5",
+    mid: "#A2F1CD",
+    base: "#24D497",
     rim: "#10B981",
     rimSoft: "#34D399",
     spark: "#10B981",
-    edge: "rgba(6, 78, 59, 0.14)",
+    edge: "#056249",
     accent: "#10B981",
   },
   amber: {
-    mid: "#FAF6EC",
-    base: "#F4E5C2",
+    mid: "#FFDF94",
+    base: "#FFA321",
     rim: "#D97706",
     rimSoft: "#F59E0B",
     spark: "#F59E0B",
-    edge: "rgba(120, 53, 15, 0.14)",
+    edge: "#98440B",
     accent: "#D97706",
   },
   sky: {
-    mid: "#F1F6FA",
-    base: "#D6EAFA",
+    mid: "#A9E5FF",
+    base: "#35B8FF",
     rim: "#0284C7",
     rimSoft: "#38BDF8",
     spark: "#0EA5E9",
-    edge: "rgba(12, 74, 110, 0.14)",
+    edge: "#075985",
     accent: "#0284C7",
   },
   rose: {
-    mid: "#FAF2F4",
-    base: "#F6DCE4",
+    mid: "#FFBDD6",
+    base: "#FF6894",
     rim: "#E11D48",
     rimSoft: "#FB7185",
     spark: "#F43F5E",
-    edge: "rgba(136, 19, 55, 0.14)",
+    edge: "#A71D50",
     accent: "#E11D48",
   },
 };
@@ -88,11 +97,11 @@ const REACTION_CYCLE: Exclude<ReactionState, null>[] = ["happyHop", "wink", "shi
 const CLOUD_SILHOUETTE_PATH =
   "M 34 79 C 19 79 11 69 12 56 C 12 45 20 37 31 36 C 34 22 47 13 61 15 C 72 16 80 22 84 31 C 96 30 107 39 108 52 C 109 66 99 79 84 79 Z";
 
-export function PrivateCloudCharacter({
+export const PrivateCloudCharacter = memo(function PrivateCloudCharacter({
   mood = "greeting",
   size = "md",
   pixelSize,
-  tint = "cobalt",
+  tint = "white",
   accessory = "none",
   interactive = true,
   staticMotion = false,
@@ -328,15 +337,15 @@ export function PrivateCloudCharacter({
           {/* Main volumetric pearlescent body gradient */}
           <linearGradient id={`${scope}-body`} x1="18%" y1="10%" x2="86%" y2="92%">
             <stop offset="0%" stopColor="#FFFFFF" />
-            <stop offset="52%" stopColor={palette.mid} />
+            <stop offset="48%" stopColor={palette.mid} />
             <stop offset="100%" stopColor={palette.base} />
           </linearGradient>
 
           {/* Upper-left pearl specular glow */}
           <radialGradient id={`${scope}-crown`} cx="36%" cy="28%" r="52%">
             <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.96" />
-            <stop offset="65%" stopColor="#FAF9F6" stopOpacity="0.4" />
-            <stop offset="100%" stopColor="#FAF9F6" stopOpacity="0" />
+            <stop offset="65%" stopColor="#FFFFFF" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
           </radialGradient>
 
           {/* Violet-indigo contemplative crown glow for thinking */}
@@ -376,7 +385,7 @@ export function PrivateCloudCharacter({
 
           {/* Inner ambient aura behind eyes */}
           <radialGradient id={`${scope}-core`} cx="50%" cy="54%" r="44%">
-            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.88" />
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.58" />
             <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
           </radialGradient>
 
@@ -473,7 +482,7 @@ export function PrivateCloudCharacter({
             </g>
           )}
 
-          {/* Volumetric cloud body with soft drop shadow & delicate edge */}
+          {/* Volumetric cloud body with soft drop shadow */}
           <g filter={`url(#${scope}-shadow)`}>
             <path d={CLOUD_SILHOUETTE_PATH} fill={`url(#${scope}-body)`} />
 
@@ -534,19 +543,17 @@ export function PrivateCloudCharacter({
                 strokeLinecap="round"
               />
             </g>
-
-            {/* Hairline surface edge so Light Mode pure-white cards keep crisp contrast */}
-            <path
-              d={CLOUD_SILHOUETTE_PATH}
-              fill="none"
-              stroke={
-                effectiveMood === "working"
-                  ? "rgba(79, 70, 229, 0.24)"
-                  : palette.edge
-              }
-              strokeWidth="1"
-            />
           </g>
+
+          {/* Draw the edge outside the shadow filter so it stays sharp even at composer size. */}
+          <path
+            d={CLOUD_SILHOUETTE_PATH}
+            fill="none"
+            stroke={palette.edge}
+            strokeWidth="1"
+            vectorEffect="non-scaling-stroke"
+            className={tint === "white" ? "opacity-70 dark:opacity-10" : "opacity-50 dark:opacity-20"}
+          />
 
           {/* Role accessories above / around the body */}
           {accessory === "sprout" && (
@@ -890,4 +897,4 @@ export function PrivateCloudCharacter({
       </svg>
     </motion.div>
   );
-}
+});

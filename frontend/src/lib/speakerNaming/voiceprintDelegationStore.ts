@@ -1,17 +1,20 @@
-// KV-backed store for OpenKey match-only grant metadata, pending peer invites,
-// and authenticated cross-device OpenKey `/result` claiming.
-//
-// OpenKey binds both results and grants to the requesting OAuth client. Keep native
-// grants together but never replace or probe a browser grant from the native apps.
-// All KV operations run sequentially (TinyCloud drops concurrent requests on one space).
+// Legacy grants and /result claims stay in the creating client's namespace.
+// Family grants are discovered independently with the current OAuth token.
 import { CONNECTORS_KV_PREFIX } from "@tinyboilerplate/core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { appPlatform } from "../platform";
+import { cleanSpeakerName } from "@/capture/library/speakerNames";
+import { isPersonName } from "../meetingTitle";
+import { scheduledSpace } from "../spaceQueue";
+import { voiceprintClient, voiceprintFamilyEnabled } from "./voiceprintFeature";
 import type { VoiceprintDelegationCandidate } from "./voiceprintMatchClient";
 
-const root = `${CONNECTORS_KV_PREFIX}/biometrics${appPlatform() === "web" ? "" : "/native"}`;
+const root = `${CONNECTORS_KV_PREFIX}/biometrics${voiceprintClient.path}`;
 const VOICEPRINT_DELEGATION_PREFIX = `${root}/delegations/v1/`;
 const VOICEPRINT_PENDING_INVITE_PREFIX = `${root}/pending-invites/v1/`;
+const FAMILY_SCOPE = "tinycloud-one/v1";
+const FAMILY_ROOT = `${CONNECTORS_KV_PREFIX}/biometrics/family/${FAMILY_SCOPE}`;
+const FAMILY_GRANTS_KEY = `${FAMILY_ROOT}/grants`;
+const ACCOUNT_DID = /^did:pkh:eip155:1:0x[0-9a-f]{40}$/i;
 const DELEGATE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const LINK_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -26,13 +29,19 @@ export interface StoredVoiceprintDelegation {
   lastUsedAt?: string;
 }
 
-export interface PendingVoiceprintInvite {
-  schema: "tinycloud.tinychat.voiceprint-pending-invite/v1";
+interface VoiceprintInviteDetails {
   linkId: string;
   shareUrl: string;
   recipientHint?: string;
   createdAt: string;
   expiresAt: string;
+}
+
+export type VoiceprintInvite = PendingVoiceprintInvite | (VoiceprintInviteDetails & { familyScope: typeof FAMILY_SCOPE });
+
+export interface PendingVoiceprintInvite extends VoiceprintInviteDetails {
+  schema: "tinycloud.tinychat.voiceprint-pending-invite/v1";
+  familyScope?: never;
 }
 
 export interface ParsedBiometricConsentCallback {
@@ -110,6 +119,7 @@ function parseStoredEntry(raw: unknown): StoredVoiceprintDelegation | null {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
   const r = obj as Record<string, unknown>;
   if (
+    r.familyScope !== undefined || r.family !== undefined ||
     typeof r.delegateId !== "string" || !DELEGATE_ID_RE.test(r.delegateId) ||
     typeof r.displayName !== "string" || r.displayName.trim() === "" ||
     typeof r.ownerDid !== "string" || !r.ownerDid.startsWith("did:") ||
@@ -136,6 +146,7 @@ function parsePendingInvite(raw: unknown): PendingVoiceprintInvite | null {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
   const r = obj as Record<string, unknown>;
   if (
+    r.familyScope !== undefined ||
     typeof r.linkId !== "string" || !LINK_ID_RE.test(r.linkId) ||
     typeof r.shareUrl !== "string" || !r.shareUrl ||
     typeof r.expiresAt !== "string" || !Number.isFinite(Date.parse(r.expiresAt))
@@ -211,7 +222,7 @@ export async function loadActiveVoiceprintDelegations(
   tcw: TinyCloudWeb,
   options: { signal?: AbortSignal; nowMs?: number } = {},
 ): Promise<VoiceprintDelegationCandidate[]> {
-  const space = tcw;
+  const space = scheduledSpace(tcw);
   const nowMs = options.nowMs ?? Date.now();
   const keys = await kvListKeys(space, VOICEPRINT_DELEGATION_PREFIX);
   if (!keys) return [];
@@ -232,8 +243,9 @@ export async function loadActiveVoiceprintDelegations(
   const seenOwners = new Set<string>();
   const candidates: VoiceprintDelegationCandidate[] = [];
   for (const entry of entries) {
-    if (seenOwners.has(entry.ownerDid)) continue;
-    seenOwners.add(entry.ownerDid);
+    const owner = ownerKey(entry.ownerDid);
+    if (seenOwners.has(owner)) continue;
+    seenOwners.add(owner);
     candidates.push({
       delegateId: entry.delegateId,
       displayName: entry.displayName,
@@ -294,9 +306,12 @@ export class OpenKeyAuthRequiredError extends Error {
   }
 }
 
-export function formatVoiceprintShareMessage(shareUrl: string, recipientHint?: string): string {
+export function formatVoiceprintShareMessage(shareUrl: string, recipientHint?: string, familyScope?: typeof FAMILY_SCOPE): string {
   const name = recipientHint?.trim();
   const greeting = name ? `Hi ${name} — can` : "Can";
+  if (familyScope === FAMILY_SCOPE) {
+    return `${greeting} I label your voice in my meeting notes across TinyCloud One on web, macOS, iOS and Android? Review this new match-only request in OpenKey: ${shareUrl} If you already have an eligible voice enrollment, you don’t need to record again. Otherwise start at https://voiceprints.tinycloud.xyz. Declining leaves earlier permissions unchanged. You can revoke access in OpenKey.`;
+  }
   return `${greeting} I label your voice in my meeting notes? If you haven't enrolled yet, start at https://voiceprints.tinycloud.xyz. Then review this match-only request in OpenKey: ${shareUrl} You can revoke access anytime.`;
 }
 
@@ -335,7 +350,113 @@ async function checkConsentAuth(response: Response): Promise<void> {
   }
 }
 
+function ownerKey(did: string): string {
+  return ACCOUNT_DID.test(did) ? did.toLowerCase() : did;
+}
+
+/** A requester nickname belongs to this approval, not to an arbitrary next
+ * invitation. It can label only a CID OpenKey independently returned. */
+export async function saveFamilyVoiceprintLabel(tcw: TinyCloudWeb, delegateId: string, value: string): Promise<string> {
+  const displayName = cleanSpeakerName(value);
+  if (!isPersonName(displayName)) throw new Error("Enter a name for this peer.");
+  if (!voiceprintFamilyEnabled() || !DELEGATE_ID_RE.test(delegateId) ||
+      !(await scheduledSpace(tcw).kv.put(`${FAMILY_ROOT}/labels/peer-${delegateId}`, displayName)).ok) {
+    throw new Error("Could not save this peer’s name.");
+  }
+  return displayName;
+}
+
+function familyCandidates(rows: unknown[], nowMs: number): VoiceprintDelegationCandidate[] {
+  const owners = new Map<string, VoiceprintDelegationCandidate>();
+  const ids = new Map<string, string>();
+  for (const raw of rows) {
+    const row = raw as Record<string, unknown> | null;
+    if (!row || row.purpose !== "voiceprint_peer_match" ||
+        typeof row.delegationCid !== "string" || !DELEGATE_ID_RE.test(row.delegationCid) ||
+        typeof row.ownerDid !== "string" || !ACCOUNT_DID.test(row.ownerDid) ||
+        (row.optionalDisplayName !== null && typeof row.optionalDisplayName !== "string") ||
+        typeof row.expiresAt !== "string" || !Number.isFinite(Date.parse(row.expiresAt))) {
+      throw new Error("OpenKey returned unreadable peer permissions.");
+    }
+    if (Date.parse(row.expiresAt) <= nowMs) continue;
+    const owner = ownerKey(row.ownerDid);
+    const previous = ids.get(row.delegationCid);
+    if (previous && previous !== owner) throw new Error("Conflicting OpenKey peer permissions.");
+    ids.set(row.delegationCid, owner);
+    if (owners.has(owner)) continue;
+    owners.set(owner, {
+      family: true,
+      delegateId: row.delegationCid,
+      displayName: cleanSpeakerName(row.optionalDisplayName ?? ""),
+      ownerDid: row.ownerDid,
+      expiresAt: row.expiresAt,
+    });
+  }
+  return [...owners.values()];
+}
+
+/** Re-read OpenKey before every scan. The shared KV snapshot is never a
+ * source of candidates: another device may have cached an older membership,
+ * lost a write, or missed a revocation. No callback or result is involved. */
+export async function discoverVoiceprintPeers(
+  options: ConsentRequestOptions & { signal?: AbortSignal; nowMs?: number },
+): Promise<{ peers: VoiceprintDelegationCandidate[]; canInvite: boolean }> {
+  const { tcw, signal } = options;
+  const legacy = () => loadActiveVoiceprintDelegations(tcw, options);
+  if (!voiceprintFamilyEnabled() || !ACCOUNT_DID.test(tcw.did)) {
+    return { peers: await legacy(), canInvite: false };
+  }
+  const requester = tcw.did.toLowerCase();
+  const fetcher = options.fetchImpl ?? fetch;
+  const response = await fetcher(`${options.openkeyApiUrl.replace(/\/+$/, "")}/api/biometrics/consent-links/family-grants`, {
+    method: "GET", credentials: "omit", cache: "no-store", redirect: "error", signal,
+    headers: { Authorization: await consentAuthorization(options) },
+  });
+  await checkConsentAuth(response);
+  // Unavailable family or pre-family server: independent exact-client grants only.
+  if (response.status === 403 || response.status === 404) return { peers: await legacy(), canInvite: false };
+  if (!response.ok) throw new Error("Could not check TinyCloud One permissions.");
+  const data = await response.json();
+  if (data?.familyScope !== FAMILY_SCOPE || typeof data.canInvite !== "boolean" || !Array.isArray(data.grants)) {
+    throw new Error("OpenKey returned unreadable peer permissions.");
+  }
+  if (typeof data.requesterDid !== "string" || data.requesterDid.toLowerCase() !== requester ||
+      tcw.did.toLowerCase() !== requester) {
+    throw new OpenKeyAuthRequiredError(401, undefined, "Connect the same OpenKey account you use for TinyCloud One.");
+  }
+  const family = familyCandidates(data.grants, options.nowMs ?? Date.now());
+  signal?.throwIfAborted();
+  const snapshot = JSON.stringify({ familyScope: FAMILY_SCOPE, requesterDid: requester, grants: family });
+  const { kv } = scheduledSpace(tcw);
+  try {
+    const current = await kv.get(FAMILY_GRANTS_KEY);
+    if (!current.ok || current.data?.data !== snapshot) await kv.put(FAMILY_GRANTS_KEY, snapshot);
+  } catch {
+    // Best effort: discovery is repeatable and never consumes a grant.
+  }
+
+  for (const peer of family) {
+    if (isPersonName(peer.displayName)) continue;
+    peer.editableLabel = true;
+    peer.displayName = "";
+    const saved = await kv.get(`${FAMILY_ROOT}/labels/peer-${peer.delegateId}`).catch(() => null);
+    if (saved?.ok && typeof saved.data?.data === "string") {
+      const label = cleanSpeakerName(saved.data.data);
+      if (isPersonName(label)) peer.displayName = label;
+    }
+  }
+  const byOwner = new Map(family.map((peer) => [ownerKey(peer.ownerDid), peer]));
+  for (const peer of await legacy()) {
+    const key = ownerKey(peer.ownerDid);
+    const preferred = byOwner.get(key);
+    if (!preferred) byOwner.set(key, peer);
+    else if (!preferred.displayName && peer.displayName !== "Enrolled Speaker") preferred.displayName = peer.displayName;
+  }
+  return { peers: [...byOwner.values()], canInvite: data.canInvite };
+}
+
 export interface CreatePeerInviteOptions extends ConsentRequestOptions {
+  familyScope?: typeof FAMILY_SCOPE;
   openkeyWebUrl: string;
   requesterName: string;
   requesterLegalEntity?: string;
@@ -344,25 +465,30 @@ export interface CreatePeerInviteOptions extends ConsentRequestOptions {
   meetingId?: string;
 }
 
-/**
- * Creates a hosted OpenKey biometric consent link for a peer (`openkey.so/a/bcl_...`) and tracks it as pending
- * in `tcw.kv` so TinyChat can claim the grant after the peer approves on their own device.
- */
-export async function createPeerVoiceprintInvite(options: CreatePeerInviteOptions): Promise<PendingVoiceprintInvite> {
+/** Only legacy invitations need durable pending records. Older One versions
+ * would otherwise import a family /result as a client-only grant and prune
+ * independent permissions. Family links are for immediate sharing only. */
+export async function createPeerVoiceprintInvite(options: CreatePeerInviteOptions): Promise<VoiceprintInvite> {
   const fetcher = options.fetchImpl ?? fetch.bind(globalThis);
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const webOrigin = options.openkeyWebUrl.trim().replace(/\/+$/, "");
   const requesterDid = options.tcw.did;
   if (!requesterDid) throw new OpenKeyAuthRequiredError(401);
+  if (options.familyScope !== undefined && (options.familyScope !== FAMILY_SCOPE ||
+      !voiceprintFamilyEnabled() || !ACCOUNT_DID.test(requesterDid))) {
+    throw new Error("All-device invitations are not available here.");
+  }
   const authorization = await consentAuthorization(options);
 
   const response = await fetcher(`${apiOrigin}/api/biometrics/consent-links`, {
     method: "POST",
     credentials: "omit",
+    redirect: "error",
     headers: { "Content-Type": "application/json", Authorization: authorization },
     body: JSON.stringify({
       schema: "tinycloud.biometrics.consent-link/request/v1",
       requesterDid,
+      familyScope: options.familyScope,
       requesterName: options.requesterName.trim() || "TinyCloud One",
       requesterLegalEntity: options.requesterLegalEntity?.trim() || "TinyCloud Labs Inc.",
       purpose: "voiceprint_peer_match",
@@ -379,19 +505,20 @@ export async function createPeerVoiceprintInvite(options: CreatePeerInviteOption
   if (!response.ok) {
     throw new Error(`Could not create voiceprint invite (${response.status})`);
   }
-  const created = (await response.json()) as { linkId?: unknown; expiresAt?: unknown };
-  if (typeof created.linkId !== "string" || !LINK_ID_RE.test(created.linkId) ||
+  const created = (await response.json()) as { linkId?: unknown; expiresAt?: unknown; familyScope?: unknown };
+  if (created.familyScope !== options.familyScope || typeof created.linkId !== "string" || !LINK_ID_RE.test(created.linkId) ||
       typeof created.expiresAt !== "string" || !Number.isFinite(Date.parse(created.expiresAt))) {
     throw new Error("OpenKey returned an unreadable consent link");
   }
-  const pending: PendingVoiceprintInvite = {
-    schema: "tinycloud.tinychat.voiceprint-pending-invite/v1",
+  const invite: VoiceprintInviteDetails = {
     linkId: created.linkId,
     shareUrl: `${webOrigin}/a/${created.linkId}`,
     ...(options.recipientHint?.trim() ? { recipientHint: options.recipientHint.trim() } : {}),
     createdAt: new Date().toISOString(),
     expiresAt: created.expiresAt,
   };
+  if (options.familyScope) return { ...invite, familyScope: options.familyScope };
+  const pending: PendingVoiceprintInvite = { ...invite, schema: "tinycloud.tinychat.voiceprint-pending-invite/v1" };
   const saved = await options.tcw.kv.put(voiceprintPendingInviteKey(pending.linkId), JSON.stringify(pending));
   if (!saved.ok) throw new Error("Could not save pending voiceprint invite");
   return pending;

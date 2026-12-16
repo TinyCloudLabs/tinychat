@@ -31,7 +31,7 @@ import { OWNER_IMPORT_SCHEMA, OwnerArchiveCache } from "./sitrepArchiveStore";
 import { enrichTypedEntry } from "./loadTypedFeed";
 import { redactedCard, redactedState } from "./redactedCard";
 import { keptEarlierRevisions } from "./earlierRevisions";
-import { courierMessage } from "./feedData";
+import { courierMessage, isCourierPublisher } from "./feedData";
 import { AgentHistoryReader, MissingFeedRegistrySchema, OUTPUT_TALLY, readRegistry, readTally, REGISTRY_TALLY, RESPONSES_TALLY, type AgentRead, type RegistryRead } from "./feedRead";
 import { ownerCardKey } from "./feedIdentity";
 import { privateFeedDatabase, parseOwnerJSON } from "./privateFeedDatabase";
@@ -116,23 +116,25 @@ class RefusedWrite extends Error {}
  * plain or typed, still takes a late answer; its agent may no longer be waiting for it. Undefined while it takes one.
  */
 function answerClosed(entry: HomeFeedEntry, now: number): string | undefined {
-  if (parseSitrepCardPayload(entry.state.card.payload?.sitrep)) return undefined;
+  if (parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })) return undefined;
   const over = lifecycleOver(entry.state.card, now);
   return over === "resolved" || over === "superseded" ? "This card is closed" : undefined;
 }
 
 /** An option's label as the answered revision published it (a typed question's, or the card's choice). */
-function optionLabel(card: FeedCard, choiceId: string): string | undefined {
-  const typed = parseSitrepCardPayload(card.payload?.sitrep);
+function optionLabel(card: FeedCard, choiceId: string, courier = false): string | undefined {
+  const typed = parseSitrepCardPayload(card.payload?.sitrep, { courier });
   const options = typed?.record.kind === "ask" ? typed.record.options : card.choices ?? [];
   return options.find((option) => option.id === choiceId)?.label;
 }
 
 /** The agent's name as the card shows it: the crew member a typed card names, else the connection's label. */
 function agentName(entry: HomeFeedEntry): string | undefined {
-  const from = parseSitrepCardPayload(entry.state.card.payload?.sitrep)?.record.from?.trim();
+  const from = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) })?.record.from?.trim();
   return from || entry.source.label || undefined;
 }
+
+const HELD_ANSWER_ACTIONS = new Set(["answer", "accept-default", "code", "done", "decline", "reissue"]);
 
 /** The outbox entry for an answer: only what rebuilds it (see answerOutbox.ts). */
 function heldAnswerOf(entry: HomeFeedEntry, response: NewFeedResponse, payload?: FeedResponsePayload): HeldAnswer {
@@ -140,14 +142,17 @@ function heldAnswerOf(entry: HomeFeedEntry, response: NewFeedResponse, payload?:
   const choiceId = data ? data.choice : response.choiceId;
   const text = data ? data.text : response.text;
   const action = data?.action;
+  const issuedAt = data?.issuedAt;
+  const courier = isCourierPublisher(entry.source);
   return {
     sourceId: entry.source.sourceId, cardId: response.cardId, revision: response.revision, issuanceId: response.issuanceId, responseId: response.responseId,
     ...(typeof choiceId === "string" && choiceId ? { choiceId } : {}),
     ...(typeof text === "string" && text ? { text } : {}),
     // What the owner saw, for a "Not sent" notice that has no card left to read it from.
     ...(agentName(entry) ? { agent: agentName(entry) } : {}),
-    ...(typeof choiceId === "string" && choiceId && optionLabel(entry.state.card, choiceId) ? { choiceLabel: optionLabel(entry.state.card, choiceId)! } : {}),
-    ...(action === "answer" || action === "accept-default" ? { action } : {}),
+    ...(typeof choiceId === "string" && choiceId && optionLabel(entry.state.card, choiceId, courier) ? { choiceLabel: optionLabel(entry.state.card, choiceId, courier)! } : {}),
+    ...(typeof action === "string" && HELD_ANSWER_ACTIONS.has(action) ? { action: action as HeldAnswer["action"] } : {}),
+    ...(typeof issuedAt === "string" && issuedAt ? { issuedAt } : {}),
     ...(response.supersedesResponseId ? { supersedesResponseId: response.supersedesResponseId } : {}),
     // A plain card's own payload (a post's answers) is sent unchanged; a typed answer's is rebuilt from its action.
     ...(payload?.type.startsWith("feed.") ? { version: 2 as const, payload } : {}),
@@ -156,18 +161,18 @@ function heldAnswerOf(entry: HomeFeedEntry, response: NewFeedResponse, payload?:
 }
 
 /** The answer exactly as the card built it when the page closed: same header, same payload, same responseId. */
-function rebuildAnswer(held: HeldAnswer, card: FeedCard): { response: NewFeedResponse; payload?: FeedResponsePayload } {
+function rebuildAnswer(held: HeldAnswer, card: FeedCard, courier = false): { response: NewFeedResponse; payload?: FeedResponsePayload } {
   const header = {
     responseId: held.responseId, cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId,
     kind: held.supersedesResponseId ? "followup" as const : "answer" as const,
     ...(held.supersedesResponseId ? { supersedesResponseId: held.supersedesResponseId } : {}),
     createdAt: held.at,
   };
-  const typed = parseSitrepCardPayload(card.payload?.sitrep);
+  const typed = parseSitrepCardPayload(card.payload?.sitrep, { courier });
   if (!typed) return { response: { ...header, ...(held.choiceId ? { choiceId: held.choiceId } : {}), ...(held.text ? { text: held.text } : {}) }, ...(held.payload ? { payload: held.payload } : {}) };
   let action: SitrepAction;
   try {
-    action = validateSitrepAction(typed.record, "sitrep.answer", { askId: typed.record.id, action: held.action ?? "answer", ...(held.choiceId ? { choice: held.choiceId } : {}), text: held.text ?? "", at: held.at }, new Date().toISOString());
+    action = validateSitrepAction(typed.record, "sitrep.answer", { askId: typed.record.id, action: held.action ?? "answer", ...(held.choiceId ? { choice: held.choiceId } : {}), text: held.text ?? "", at: held.at, ...(held.issuedAt ? { issuedAt: held.issuedAt } : {}) }, new Date().toISOString());
   } catch (error) { throw new RefusedWrite(error instanceof Error ? error.message : "Invalid held answer"); }
   return {
     response: { ...header, text: safeSitrepActionSummary(action), ...(held.choiceId && card.choices?.some((option) => option.id === held.choiceId) ? { choiceId: held.choiceId } : {}) },
@@ -454,7 +459,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     if (closedTo) throw new RefusedWrite(closedTo);
     let approval = false;
     if (payload?.type.startsWith("sitrep.")) {
-      const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+      const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
       if (!typed || payload.version !== 1) throw new Error("Unsupported typed Home response");
       const action = validateSitrepAction(typed.record, payload.type, payload.data, new Date().toISOString());
       if (action.type !== "sitrep.answer" && action.type !== "sitrep.claim") throw new Error("Owner updates must not be submitted as question answers");
@@ -509,13 +514,14 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
   function heldAnswerTarget(source: FeedSource, held: HeldAnswer, revisions: readonly FeedCard[], latest: FeedCard | undefined): FeedCardIdentity | "closed" | "replaced" {
     const answered = revisions.find((card) => sameIdentity(card, held));
     if (!latest || !answered || !latest.needsResponse) return "closed";
-    const typed = parseSitrepCardPayload(latest.payload?.sitrep);
+    const typed = parseSitrepCardPayload(latest.payload?.sitrep, { courier: isCourierPublisher(source) });
     // Closed on the board or resolved by its agent: the held answer is dropped. An expired ask or task, or an expired
     // plain card, still takes it; its agent may no longer be waiting for it.
     if (typed && threadClosed(typed.record)) return "closed";
     const over = typed ? undefined : lifecycleOver(latest, Date.now());
     if (over === "resolved" || over === "superseded") return "closed";
-    if (typed?.record.kind === "approval" && typed.record.expiresAt && Date.parse(typed.record.expiresAt) <= Date.now()) return "closed";
+    const allowExpiredApproval = held.action === "decline" || held.action === "reissue";
+    if (typed?.record.kind === "approval" && !allowExpiredApproval && typed.record.expiresAt && Date.parse(typed.record.expiresAt) <= Date.now()) return "closed";
     if (sameIdentity(latest, held)) return latest;
     if (typed || latest.payload?.sitrepThread !== undefined) return "replaced";
     let previous = answered;
@@ -718,7 +724,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           parent = loadCard(event.parent);
           retainedParents.set(parentKey, parent);
         }
-        const typed = parseSitrepCardPayload(parent.state.card.payload?.sitrep);
+        const typed = parseSitrepCardPayload(parent.state.card.payload?.sitrep, { courier: isCourierPublisher(parent.source) });
         const parsed = typed && typed.record.kind === parent.state.card.kind ? parseOfficerThreadEvent(event, typed.record) : null;
         const replyTo = parsed?.message.side === "officer" ? parsed.message.replyTo : undefined;
         if (!parsed || (replyTo && !parent.owner?.threads.some((message) => message.side === "sam" && message.messageId === replyTo))) { entries.push(entry); continue; }
@@ -857,8 +863,9 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           const latest = unwrap(await listFeedCards(output)).find((card) => card.cardId === held.cardId);
           // Shown on the page as the card the answer was refused on: redacted as every card the store hands out is.
           const answeredRevision = revisions.find((card) => sameIdentity(card, held));
-          const answered = answeredRevision && redactedCard(answeredRevision, !!courierMessage(source, answeredRevision.payload));
-          const label = held.choiceId && answered ? optionLabel(answered, held.choiceId) : undefined;
+          const answeredCourier = !!courierMessage(source, answeredRevision?.payload);
+          const answered = answeredRevision && redactedCard(answeredRevision, answeredCourier);
+          const label = held.choiceId && answered ? optionLabel(answered, held.choiceId, isCourierPublisher(source)) : undefined;
           const refusal = (outcome: "closed" | "replaced" | "refused"): HeldAnswerOutcome => ({
             sourceId: held.sourceId, cardId: held.cardId, outcome,
             ...(label ? { choiceLabel: label } : {}),
@@ -890,7 +897,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           // Again right before the write: only a write already started may finish after a clear.
           if (!isHeld(space, held)) continue;
           try {
-            const rebuilt = rebuildAnswer(held, state.card);
+            const rebuilt = rebuildAnswer(held, state.card, isCourierPublisher(source));
             await saveResponse({ source, state, view: { sourceId: source.sourceId, cardId: target.cardId, revision: target.revision, issuanceId: target.issuanceId } }, rebuilt.response, rebuilt.payload);
           } catch (error) {
             // The feed's definitive no: the request no longer takes this answer.
@@ -948,7 +955,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         if (teach) throw new RefusedWrite(`Not saved: ${teach}`);
       }
       if (payload?.type.startsWith("sitrep.")) {
-        const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep);
+        const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
         if (!typed || payload.version !== 1) throw new Error("Unsupported typed card message");
         const action = validateSitrepAction(typed.record, payload.type, payload.data, new Date().toISOString());
         if (action.type === "sitrep.answer" || action.type === "sitrep.claim") throw new Error("Question decisions must use the answer action");

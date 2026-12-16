@@ -400,6 +400,7 @@ export interface BotMetrics {
   recordHistoryFull(): void;
   recordTurnTooLong(): void;
   recordColdStartMs(ms: number): void;
+  recordFirstTextMs(cold: boolean, ms: number): void;
   recordTurnMs(ms: number): void;
 }
 
@@ -513,6 +514,10 @@ export class Bot {
    * local date and time zone, used only on the owner's own turns.
    */
   async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate): Promise<void> {
+    // Include journal preparation and wake time. Count only owner messages
+    // that actually produce visible text, once, after the draft is saved.
+    const cold = !this.#sandbox;
+    let firstTextStart = from === "owner" ? performance.now() : undefined;
     if (this.#busy) {
       this.#metrics?.recordError("busy");
       sink.error("busy");
@@ -542,6 +547,8 @@ export class Bot {
         const journal = this.#journal();
         const granted = this.#hasGrant();
         if (granted && !(journal.permission ?? this.#grantSeen)?.revoked) {
+          // A failed terminal save must be retried before accepting another prompt.
+          journal.recoverDraft();
           journal.begin(owner ?? "", this.#options.maxTurnBytes * 16 + 128 * 1024);
           if (!journal.everGranted && this.#grantSeen) {
             journal.permissionActive(this.#grantSeen.validUntil, Date.now(), this.#grantSeen.grant);
@@ -564,7 +571,14 @@ export class Bot {
     const output = sink;
     sink = {
       status: state => output.status(state),
-      delta: text => { turnJournal?.delta(text); output.delta(text); },
+      delta: text => {
+        turnJournal?.delta(text);
+        if (firstTextStart !== undefined && /\S/.test(text)) {
+          this.#metrics?.recordFirstTextMs(cold, performance.now() - firstTextStart);
+          firstTextStart = undefined;
+        }
+        output.delta(text);
+      },
       activity: record => { turnJournal?.append(record); output.activity?.(record); },
       step: step => output.step?.(step),
       done: (messageId, offers) => { turnJournal?.finishDraft({ type: "done", messageId }); output.done(messageId, offers); },
@@ -1398,6 +1412,8 @@ export class BotManager {
   #historyFull = 0;
   #turnTooLong = 0;
   readonly #coldStartMs = new RollingLatency();
+  readonly #firstTextColdMs = new RollingLatency();
+  readonly #firstTextWarmMs = new RollingLatency();
   readonly #turnMs = new RollingLatency();
   readonly #metrics: BotMetrics;
 
@@ -1415,6 +1431,7 @@ export class BotManager {
       recordHistoryFull: () => { this.#historyFull++; },
       recordTurnTooLong: () => { this.#turnTooLong++; },
       recordColdStartMs: ms => { this.#coldStartMs.record(ms); },
+      recordFirstTextMs: (cold, ms) => { (cold ? this.#firstTextColdMs : this.#firstTextWarmMs).record(ms); },
       recordTurnMs: ms => { this.#turnMs.record(ms); },
     };
   }
@@ -1441,6 +1458,8 @@ export class BotManager {
     };
     latencies: {
       coldStartMs: LatencySummary;
+      firstTextColdMs: LatencySummary;
+      firstTextWarmMs: LatencySummary;
       turnMs: LatencySummary;
     };
   } {
@@ -1482,6 +1501,8 @@ export class BotManager {
       },
       latencies: {
         coldStartMs: this.#coldStartMs.summary(),
+        firstTextColdMs: this.#firstTextColdMs.summary(),
+        firstTextWarmMs: this.#firstTextWarmMs.summary(),
         turnMs: this.#turnMs.summary(),
       },
     };

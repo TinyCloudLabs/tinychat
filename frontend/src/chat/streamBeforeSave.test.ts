@@ -12,7 +12,9 @@ import { OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
 import { createChatModelAdapter } from "./chatModelAdapter";
 import { ModelSelectionCoordinator } from "./modelSelection";
 import { createMeetingMessageRegistry } from "./pendingHandoff";
-import { appendMessage } from "../lib/threadStore";
+import { appendMessage, getThread } from "../lib/threadStore";
+import { setPrefetchFetcher } from "../lib/historyPrefetch";
+import { clearGatewayReceipt, getGatewayReceiptVerified } from "../lib/gatewayReceiptStore";
 
 const initialFetch = globalThis.fetch;
 const initialHTMLElement = globalThis.HTMLElement;
@@ -149,7 +151,14 @@ async function harness(kind: "new" | "existing") {
     void runtime.composer.send();
   };
   const model = () => sqlite.query("SELECT model FROM threads WHERE id = ?").values(threadId)[0]?.[0];
-  return { runtime, selection, streams, rows, last, lastText, holdInsert, send, model, appendErrors, close: () => sqlite.close() };
+  const payloads = () => sqlite.query("SELECT payload FROM messages WHERE thread_id = ? ORDER BY position")
+    .values(threadId).map((row) => JSON.parse(String(row[0])) as { message: { id: string; role: string }; gatewayReceiptVerified?: unknown });
+  /** What a reload of this chat shows, read back from SQL. */
+  const reload = async () => {
+    setPrefetchFetcher((id) => getThread(tcw, id), null);
+    return history.load();
+  };
+  return { payloads, reload, runtime, selection, streams, rows, last, lastText, holdInsert, send, model, appendErrors, close: () => sqlite.close() };
 }
 
 test("a new chat streams before its first message is saved; the reply persists after it with the chosen model", async () => {
@@ -282,3 +291,32 @@ test("waitForAppend has a deadline and honours an abort signal", async () => {
     sqlite.close();
   }
 });
+
+for (const status of ["verified", "failed", null] as const) {
+  test(`a reply whose receipt was ${status ?? "not reported"} ${status === "verified" ? "keeps" : "never gains"} its mark across a reload`, async () => {
+    const h = await harness("existing");
+    try {
+      await until(() => h.selection.getView().canSend);
+      h.send("question");
+      await until(() => h.streams.length === 1);
+      h.streams[0]!.enqueue(delta("Answer"));
+      if (status) h.streams[0]!.enqueue(encoder.encode(`event: tinycloud.receipt-verification\ndata: ${JSON.stringify({ status })}\n\n`));
+      h.streams[0]!.enqueue(encoder.encode("data: [DONE]\n\n"));
+      h.streams[0]!.close();
+      await until(() => h.payloads().length === 3);
+
+      const reply = h.payloads().at(-1)!;
+      expect(reply.message.role).toBe("assistant");
+      expect(reply.gatewayReceiptVerified).toBe(status === "verified" ? true : undefined);
+      // A reload starts with nothing in memory and reads the chat back.
+      clearGatewayReceipt(reply.message.id);
+      expect((await h.reload()).messages).toHaveLength(3);
+      expect(getGatewayReceiptVerified(reply.message.id)).toBe(status === "verified");
+      expect(getGatewayReceiptVerified(h.payloads()[1]!.message.id)).toBe(false);
+      clearGatewayReceipt(reply.message.id);
+    } finally {
+      h.selection.dispose();
+      h.close();
+    }
+  });
+}

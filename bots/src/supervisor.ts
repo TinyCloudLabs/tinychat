@@ -101,6 +101,8 @@ async function collectTelemetry(serverStats: { sseSlowReaderDrops: number; inval
     },
     latencies: {
       coldStartMs: botStats.latencies.coldStartMs,
+      firstTextColdMs: botStats.latencies.firstTextColdMs,
+      firstTextWarmMs: botStats.latencies.firstTextWarmMs,
       turnMs: botStats.latencies.turnMs,
       stateCopyMs: hostStats.stateCopyMs,
     },

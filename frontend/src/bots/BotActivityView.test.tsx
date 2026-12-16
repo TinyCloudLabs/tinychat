@@ -1,9 +1,10 @@
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { initSizeClass } from "@/lib/sizeClass";
 import { installDom } from "@/test/dom";
+import * as markdown from "@/feed/BriefMarkdown";
 import { MAIN_BOT } from "./BotAvatar";
 import type { BotChatApi } from "./botChatApi";
 import type { MainEvent } from "./botsApi";
@@ -110,8 +111,16 @@ test("an activity line arriving during a turn is shown before the reply and stay
   await flush();
   await act(async () => turns[0]!.emit({ type: "activity", activity: { id: ID(9), verb: "ran_commands", count: 2, at: AT(40) } }));
   expect(activityLines(host).at(-1)).toBe("Ran 2 commands");
+  const renderMarkdown = spyOn(markdown, "BriefMarkdown");
+  try {
+    await act(async () => turns[0]!.emit({ type: "delta", text: "Ran " }));
+    await act(async () => turns[0]!.emit({ type: "delta", text: "them." }));
+    expect(renderMarkdown.mock.calls.map(([props]) => props.markdown)).toEqual(["Ran ", "Ran them."]);
+    expect([...host.querySelectorAll("[data-bot-reply]")].map((node) => node.textContent)).toEqual(["Fixed.", "Ran them."]);
+  } finally {
+    renderMarkdown.mockRestore();
+  }
   await act(async () => {
-    turns[0]!.emit({ type: "delta", text: "Ran them." });
     turns[0]!.emit({ type: "done", messageId: "b2" });
     turns[0]!.finish();
   });

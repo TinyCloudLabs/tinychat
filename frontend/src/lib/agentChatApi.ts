@@ -6,7 +6,7 @@
 // an onToolActivity callback — the plain streamChat consumer ignores those frames.
 //
 // Agent-tool note: the agent path needs a registered MCP delegation only for tools
-// that touch the user's own space; web_search needs none. Callers should still run
+// that touch the user's own space; web_search needs none, only the user's own switch (`webSearch`). Callers should still run
 // ensureAgentSession() (lib/agentDelegation.ts) before the first agent turn so
 // per-user-data tools work and the session is live.
 
@@ -120,6 +120,8 @@ export interface StreamAgentChatOptions {
   messages: AgentChatMessage[];
   /** tinychat thread id bound to this turn (session-summary room key). */
   roomId?: string;
+  /** The user turned web search on (chat/webSearchSetting.ts). Left out or false, the turn has no web search. */
+  webSearch?: boolean;
   /** Injectable for tests; normal browser turns derive this from the local clock. */
   clientContext?: AgentClientContext;
   abortSignal?: AbortSignal;
@@ -179,6 +181,7 @@ export async function* streamAgentChat(
     model,
     messages,
     roomId,
+    webSearch,
     abortSignal,
     onToolActivity,
     onDelegationError,
@@ -201,7 +204,7 @@ export async function* streamAgentChat(
         "Content-Type": "application/json",
         [CSRF_HEADER]: CSRF_VALUE,
       },
-      body: JSON.stringify({ ...(model ? { model } : {}), messages, ...(roomId ? { roomId } : {}), clientContext }),
+      body: JSON.stringify({ ...(model ? { model } : {}), messages, ...(roomId ? { roomId } : {}), ...(webSearch ? { webSearch: true } : {}), clientContext }),
       signal: abortSignal,
     });
   } catch {

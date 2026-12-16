@@ -11,10 +11,23 @@ import {
   BOTS_TELEMETRY_SECRET_ENV,
   BOTS_TELEMETRY_SHORT_SECRET_LOG,
   createBotsTelemetryRouter,
+  sanitizeSupervisorTelemetry,
 } from "../routes/bots-telemetry.js";
 
 const VALID_SECRET = "t".repeat(64);
 const SERVICE_SECRET = "s".repeat(64);
+
+test("first text summaries work across supervisor versions and forward only numeric timing fields", () => {
+  const legacy = makeSampleSupervisorPayload();
+  expect(sanitizeSupervisorTelemetry(legacy)?.latencies).toEqual(legacy.latencies);
+  const summary = legacy.latencies.turnMs;
+  const latencies = { ...legacy.latencies, firstTextColdMs: { ...summary, prompt: "private" }, firstTextWarmMs: summary };
+  expect(sanitizeSupervisorTelemetry({ ...legacy, latencies })?.latencies)
+    .toEqual({ ...legacy.latencies, firstTextColdMs: summary, firstTextWarmMs: summary });
+  for (const key of ["firstTextColdMs", "firstTextWarmMs"]) {
+    expect(sanitizeSupervisorTelemetry({ ...legacy, latencies: { ...latencies, [key]: { ...summary, lastMs: "private" } } })).toBeNull();
+  }
+});
 
 function makeSampleSupervisorPayload() {
   return {

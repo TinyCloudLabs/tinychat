@@ -15,7 +15,12 @@ test("a one-tap approval link is refused in a card's text, its links and its tit
   expect(findRecordSecrets("ask", { title: `https://openkey.so/a/${"a".repeat(26)}` }).map((found) => found.path)).toEqual(["title"]);
 });
 
-test("an approval cannot take a one-tap link as its own link, while an OpenKey consent page still is its link", () => {
+test("an approval cannot take a one-tap link without openkey + codeExpected=false, while valid slot-only openkey one-tap and consent pages are allowed", () => {
   expect(findRecordSecrets("approval", { url: LINK }).map((found) => found.path)).toEqual(["url"]);
+  expect(findRecordSecrets("approval", { approvalType: "go", url: LINK }).map((found) => found.path)).toEqual(["url"]);
+  expect(findRecordSecrets("approval", { approvalType: "secret", url: LINK }).map((found) => found.path)).toEqual(["url"]);
+  expect(findRecordSecrets("approval", { approvalType: "openkey", codeExpected: true, url: LINK }).map((found) => found.path)).toEqual(["url"]);
+  expect(findRecordSecrets("approval", { approvalType: "openkey", codeExpected: false, url: LINK })).toEqual([]);
+  expect(findRecordSecrets("approval", { approvalType: "openkey", codeExpected: false, url: LINK, body: `Open ${LINK}` }).map((found) => found.path)).toEqual(["body"]);
   expect(findRecordSecrets("approval", { url: "https://openkey.so/delegate?user_code=ABCD-1234" })).toEqual([]);
 });

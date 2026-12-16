@@ -1,4 +1,7 @@
 import { localDataEpoch } from "../localDataEpoch";
+import { installOnDeviceStt } from "../onDeviceStt";
+import { createWebLocalStt, type WebLocalSttOptions } from "./webLocalStt";
+import { isWebTsttSupported } from "./webTsttSupport";
 import { readableError } from "@/lib/readableError";
 // The browser VoiceNotes engine: the webStore (IndexedDB) and webCapture (getUserMedia +
 // MediaRecorder + level meter) composed into a VoiceNotesPlugin the existing recorder
@@ -31,7 +34,11 @@ export const WEB_CAPABILITIES = {
   offlineRecorder: false,
   nativeFileUpload: false,
 } as const;
-export type WebCapabilities = typeof WEB_CAPABILITIES;
+export type WebCapabilities = { -readonly [K in keyof typeof WEB_CAPABILITIES]: boolean };
+
+export function webCapabilities(localTranscription: boolean): WebCapabilities {
+  return { ...WEB_CAPABILITIES, localTranscription };
+}
 
 /** The three-hour default note limit, the eight-hour safety cap and the shortest limit the recorder accepts (same bounds as the native shells). */
 export const WEB_MAX_DURATION_MS = 3 * 60 * 60 * 1000;
@@ -74,6 +81,8 @@ export interface WebVoiceNotesOptions {
   captureEnv?: () => CaptureEnv;
   now?: () => number;
   newId?: () => string;
+  localTranscription?: boolean;
+  localStt?: Omit<WebLocalSttOptions, "store">;
 }
 
 export interface WebVoiceNotes {
@@ -116,6 +125,9 @@ export function createWebVoiceNotes(options: WebVoiceNotesOptions): WebVoiceNote
   const now = options.now ?? (() => Date.now());
   const newId = options.newId ?? (() => crypto.randomUUID());
   const captureEnv = options.captureEnv ?? (() => ({ ...browserCaptureEnv(), now }));
+  const hasLocalTranscription = options.localTranscription ?? isWebTsttSupported();
+  const localStt = hasLocalTranscription ? createWebLocalStt({ store, ...options.localStt }) : null;
+  const restoreOnDeviceStt = localStt ? installOnDeviceStt(localStt.plugin) : null;
 
   const listeners = new Map<EventName, Set<Listener>>();
   const retained = new Map<EventName, { value: unknown; owner: string | null }[]>();
@@ -299,7 +311,14 @@ export function createWebVoiceNotes(options: WebVoiceNotesOptions): WebVoiceNote
       throw error;
     }
     releaseLive(l);
-    if (outcome.recording) await emit("committed", { id: outcome.recording.id, recording: outcome.recording }, outcome.recording.owner);
+    if (outcome.recording) {
+      await emit("committed", { id: outcome.recording.id, recording: outcome.recording }, outcome.recording.owner);
+      if (localStt && outcome.recording.options?.transcriber === "on-device") {
+        void localStt.plugin.enqueue({ id: outcome.recording.id }).catch((err: unknown) => {
+          console.error("[webVoiceNotes] Could not enqueue note for local transcription", outcome.recording?.id, err);
+        });
+      }
+    }
     await emitMicState();
     if (reason !== "user") {
       await emit("autoStopped", { id: l.id, reason, maxDurationMs: s.maxDurationMs, at: now(), recording: outcome.recording, error: outcome.error }, s.owner);
@@ -738,6 +757,11 @@ export function createWebVoiceNotes(options: WebVoiceNotesOptions): WebVoiceNote
     for (const recording of result.recovered) {
       recoveryIssues.delete(recording.id);
       await emit("recovered", { id: recording.id, recording }, recording.owner);
+      if (localStt && recording.options?.transcriber === "on-device" && recording.stt?.state !== "done") {
+        void localStt.plugin.enqueue({ id: recording.id }).catch((err: unknown) => {
+          console.error("[webVoiceNotes] Could not enqueue recovered note for local transcription", recording.id, err);
+        });
+      }
     }
     for (const failed of result.failed) announceRecoveryFailed(failed);
     return result;
@@ -755,10 +779,14 @@ export function createWebVoiceNotes(options: WebVoiceNotesOptions): WebVoiceNote
 
   return {
     plugin,
-    capabilities: WEB_CAPABILITIES,
+    capabilities: hasLocalTranscription ? webCapabilities(true) : WEB_CAPABILITIES,
     recoverInterrupted,
     recoverAtBoot,
     dispose() {
+      if (localStt) {
+        localStt.dispose();
+        restoreOnDeviceStt?.();
+      }
       deviceChangeCleanup?.();
       const l = live;
       if (l) { l.finishing = true; l.capture.abort(); releaseLive(l); }

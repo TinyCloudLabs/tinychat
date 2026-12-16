@@ -16,6 +16,94 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0-beta.22
+
+### Patch Changes
+
+- 2c8c75f: Start replies while earlier messages decrypt, keep long chats responsive, and show progress while an agent wakes up.
+- 2c8c75f: Queue follow-up messages while a bot replies. Each chat sends them in order, and you can remove one before it sends.
+- 2c8c75f: Offer sign-in when a chat session expires and keep unsent text for the returning owner. Avoid a repeated history check on first send. Report aggregate time to first reply text separately for sleeping and awake bots.
+
+## 0.30.0-beta.21
+
+### Patch Changes
+
+- 2722db0: Native betas check OpenKey for all-device voiceprint approval availability. Targeted production web builds now use a separate sign-in and invite queue from preview and development builds. Existing approvals keep their original scope.
+
+## 0.30.0-beta.20
+
+### Patch Changes
+
+- fe35de9: On enabled builds, peers can approve match-only speaker recognition across TinyCloud One on web, macOS, iOS and Android. Connect the same OpenKey account on each device. Existing single-client invitations and approvals stay separate unless the peer explicitly revokes access. Peers with an eligible enrollment can review a new all-device request without recording again.
+
+## 0.30.0-beta.19
+
+### Patch Changes
+
+- 6801545: Refresh long Feeds faster when a new card or reply arrives by reusing the history that stayed the same.
+
+## 0.30.0-beta.18
+
+### Patch Changes
+
+- fc59252: Use Classic White for new TrustBots and as the starting color when creating an agent. Existing agents keep their saved colors.
+
+## 0.30.0-beta.17
+
+### Minor Changes
+
+- f3d89d9: Web search in chat is off until you turn it on with the globe button next to the model. `/api/agent/chat` offers web search only to a request with `webSearch: true`. A reply's "Enclave verified" mark stays after a reload.
+
+  Details: TC-1441
+
+- f3d89d9: Add desktop model-probing commands (`trustbot_local_models_probe`, `trustbot_provider_probe`), encrypted TrustBot runtime settings persistence (`trustbot/v1/config.json`), and local model autocomplete for Ollama, MLX, llama.cpp, LM Studio, and BYO provider accounts.
+
+  Details: TC-4558
+
+### Patch Changes
+
+- f3d89d9: Private by default. TrustBot's calls to TinyCloud's hosted model are attested with history on or off. `/api/chat` and `/api/agent/chat` send `allow_fallbacks: false`. Summaries, speaker naming, memory and compaction use receipt-verified replies. Hosted AssemblyAI takes an `X-TinyCloud-NonPrivate-OptIn` header (logged when missing, required with `REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true`) and can be turned off with `ALLOW_NON_PRIVATE_TRANSCRIPTION=false`. Where Private transcription suggests Powerful, it says what Powerful does with the audio. A first recording on a Mac with no local model waits for the model, then transcribes on the Mac. Android keeps app data out of Google cloud backup while allowing local phone-to-phone transfer of voice recordings on Android 12+.
+
+  Details: TC-1441
+
+## 0.30.0-beta.16
+
+### Minor Changes
+
+- dcb7d42: Add OpenKey one-tap request links, plain-text approval code entry, expiry-aware snooze controls, and verified source attribution to the typed Feed approval card.
+
+  Details: TC-4689
+
+## 0.30.0-beta.15
+
+### Minor Changes
+
+- 78163c1: Add Cohere Transcribe 2.0 Nano powered by the lightweight `tstt` C99 engine across web, desktop, and iOS, and make it the default local transcriber across supported platforms (with Private Cloud fallback on mobile browsers).
+
+## 0.30.0-beta.14
+
+### Patch Changes
+
+- 7452cf0: On narrow phones the Feed's Needs you, Updates and History buttons keep their counts clear of the next label. When the row is too tight, Sort and Filter move under it.
+
+## 0.30.0-beta.13
+
+### Patch Changes
+
+- 5724bc2: Make desktop Feed cards wider and easier to read. When cards are waiting, start with a compact setup prompt on desktop. Keep setup and view controls usable on smaller screens. Add a Classic White option for cloud agents, deepen the five colors and sharpen outlines on light backgrounds.
+
+## 0.30.0-beta.12
+
+### Minor Changes
+
+- 6c9771e: The desktop floating recording bar is now a small pill you can drag anywhere, with red waveform bars that move while you speak. Desktop recordings show a live transcript as you talk, made on your computer with Apple Speech or a local Whisper model, and recording notes gain a `My notes` / `Transcript` switch and a compact audio menu.
+
+## 0.30.0-beta.11
+
+### Minor Changes
+
+- a45e834: Open Channels in Courier from One and keep the embedded mailbox read-only.
+
 ## 0.30.0-beta.10
 
 ### Minor Changes

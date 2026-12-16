@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trustbot-provider-probe"
+description = "Enables the trustbot_provider_probe command without any pre-configured scope."
+commands.allow = ["trustbot_provider_probe"]
+
+[[permission]]
+identifier = "deny-trustbot-provider-probe"
+description = "Denies the trustbot_provider_probe command without any pre-configured scope."
+commands.deny = ["trustbot_provider_probe"]

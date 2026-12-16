@@ -72,6 +72,36 @@ async function sendMessage(host: HTMLElement, text: string) {
   await flush();
 }
 
+test("Enter and Send queue follow-ups in the right chat and allow removing one before delivery", async () => {
+  const { api, turns } = fakeChatApi();
+  const { host, draw } = await render({
+    api, selected: "main", controller: ready(bot("main", "TrustBot"), bot(RESEARCH, "Research")),
+  });
+  await sendMessage(host, "First");
+  await act(async () => turns[0]!.emit({ type: "delta", text: "Working on it" }));
+  await type(composer(host), "Cancel this");
+  await act(async () => {
+    composer(host).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  expect(composer(host).value).toBe("");
+  await sendMessage(host, "Keep this");
+  expect(turns).toHaveLength(1);
+  expect(host.textContent).toContain("Queued · 2");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove queued message 1"]')!.click());
+  expect(host.textContent).not.toContain("Cancel this");
+  await draw(RESEARCH);
+  expect(host.textContent).not.toContain("Keep this");
+  await sendMessage(host, "Other bot");
+  await act(async () => {
+    turns[0]!.emit({ type: "done", messageId: "first" });
+    turns[0]!.finish();
+  });
+  expect(turns.map((turn) => [turn.key, turn.text])).toEqual([["main", "First"], [RESEARCH, "Other bot"], ["main", "Keep this"]]);
+  await draw("main");
+  expect(host.textContent).not.toContain("Queued ·");
+  expect(host.textContent).toContain("Keep this");
+});
+
 test("Main is shown when the list of bots could not be read, and for a bot the list does not have", async () => {
   const { api } = fakeChatApi();
   const { host, draw } = await render({ controller: { status: "failed", roster: null }, selected: RESEARCH, api });

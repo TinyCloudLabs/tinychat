@@ -47,8 +47,8 @@ describe("CaptureSettings, Cohere Transcribe", () => {
     expect(available().slice(0, 5)).toEqual([APPLE_SPEECH, COHERE_NANO, PARAKEET, COHERE_2B, "QuantizedTiny"]);
     expect(row(COHERE_NANO)?.closest('[role="group"]')?.getAttribute("aria-label")).toBe("Available to download");
     expect(row(COHERE_NANO)?.querySelector(".cs-name")?.textContent).toBe("Cohere Transcribe 2.0 Nano");
-    expect(row(COHERE_NANO)?.querySelector("small")?.textContent).toBe("567 MB");
-    expect(row(COHERE_NANO)?.textContent).toBe("Cohere Transcribe 2.0 Nano567 MBGet");
+    expect(row(COHERE_NANO)?.querySelector("small")?.textContent).toBe("446 MB");
+    expect(row(COHERE_NANO)?.textContent).toBe("Cohere Transcribe 2.0 Nano446 MBGet");
     expect(row(COHERE_2B)?.querySelector(".cs-name")?.textContent).toBe("Cohere Transcribe 2.0");
     expect(row(COHERE_2B)?.querySelector("small")?.textContent).toBe("2.1 GB");
     expect(row(COHERE_2B)?.textContent).toBe("Cohere Transcribe 2.02.1 GBGet");
@@ -69,7 +69,7 @@ describe("CaptureSettings, Cohere Transcribe", () => {
     await settle();
     expect(fake.calls).toContain(`models.select:${COHERE_NANO}`);
     expect(row(COHERE_NANO)?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(row(COHERE_NANO)?.textContent).toBe("Cohere Transcribe 2.0 Nano567 MB");
+    expect(row(COHERE_NANO)?.textContent).toBe("Cohere Transcribe 2.0 Nano446 MB");
   });
 
   test("Get downloads Cohere Transcribe 2.0 with progress, and choosing it selects it", async () => {

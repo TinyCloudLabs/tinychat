@@ -155,6 +155,37 @@ test("sending from Feed's AskBox navigates straight to /chat/bot/main and stream
   expect(host.querySelector('[data-bot-view="main"]')!.textContent).toContain("Here is your summary.");
 });
 
+test("Feed hands a follow-up to the existing TrustBot chat while it is replying", async () => {
+  restore = installDom();
+  await import("./BotsSurface");
+  enqueueMainSend(ACCOUNT, "First");
+  const { api, chatApi, rosterApi, sends } = makeHarness();
+  const tcw = { did: ACCOUNT } as unknown as TinyCloudWeb;
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(
+    <MemoryRouter initialEntries={["/chat/feed"]}>
+      <Shell api={api} chatApi={chatApi} rosterApi={rosterApi} tcw={tcw} />
+    </MemoryRouter>,
+  ));
+  await flush();
+  await flush();
+  expect(sends.map((s) => s.text)).toEqual(["First"]);
+  await act(async () => sends[0]!.emit({ type: "delta", text: "Working" }));
+  await typeInto(host.querySelector<HTMLTextAreaElement>("[data-bots-ask] textarea")!, "Follow-up");
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-bots-ask] button[type="submit"]')!.click());
+  await flush();
+  expect(host.querySelector("[data-path]")!.textContent).toBe("/chat/bot/main");
+  expect(host.querySelector('[aria-label="Queued follow-ups"]')?.textContent).toContain("Follow-up");
+  expect(sends).toHaveLength(1);
+  await act(async () => {
+    sends[0]!.emit({ type: "done", messageId: "first" });
+    sends[0]!.finish();
+  });
+  await flush();
+  expect(sends.map((s) => [s.key, s.text])).toEqual([["main", "First"], ["main", "Follow-up"]]);
+});
+
 test("pending ask card appears on Feed while on Feed, moves cleanly into /chat/bot/main on open, and never duplicates", async () => {
   restore = installDom();
   await import("./BotsSurface");

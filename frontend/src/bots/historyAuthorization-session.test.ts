@@ -45,7 +45,8 @@ test("first-use approval accepts fresh equal snapshots from the installed web-sd
   expect(f.client.session()).not.toBe(f.client.session());
   expect(f.client.session()).toEqual(f.client.session());
   await authorizeBotHistory(f.client, f.connect, enabled, options);
-  expect(f.counts()).toEqual({ approvals: 1, networks: 1, signers: 1 });
+  // The installed SDK already returned an existing network. Repeating its lookup would add a round trip.
+  expect(f.counts()).toEqual({ approvals: 1, networks: 0, signers: 1 });
 });
 
 test("a different connected owner aborts before installing a signer or asking for permission", async () => {

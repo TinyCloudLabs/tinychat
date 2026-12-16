@@ -39,6 +39,7 @@ import type { FirefliesSentence } from "./connectors/firefliesClient";
 import { NO_SPEECH_MESSAGE, type LocalTranscriptSaver, type PreparedLocalTranscript } from "./localTranscriber";
 import { accountStorageKey } from "./voiceNotes/sourcePins";
 import { HOSTED_DELAYED_ROW } from "./voiceNotes/notePipelineCopy";
+import { POWERFUL_SWITCH_CONTRAST } from "@/capture/recorder/final/finalCopy";
 import { admitHomeWork } from "./homeReauthorizing";
 import {
   createCloudJobPoller,
@@ -478,7 +479,7 @@ function failureOf(err: unknown): Failure {
     return {
       message:
         err.code === "active_transcription_exists"
-          ? "Another private cloud transcription for your account hasn't finished yet (it expires within 2 hours). Try again later, or use Powerful."
+          ? `Private Cloud couldn't take this file: another private transcription for your account hasn't finished yet (it expires within 2 hours). Retry later, or ${POWERFUL_SWITCH_CONTRAST}.`
           : privateCloudMessage(err),
       reference: err.correlationId ?? err.transcriptionId,
       final: FINAL_CODES[err.code] === true,

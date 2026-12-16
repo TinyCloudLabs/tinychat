@@ -1,7 +1,8 @@
 // The "Record this call" tile: a small floating panel the desktop app shows when a call starts (window
 // `call-prompt`, frontend/call-prompt.html). Its own entry, in plain TypeScript: it must not load the app's entry
-// chunk. The native side owns every decision (when to offer, when to hide); the tile shows the state it is sent and
-// passes on the clicks. While the recording it started runs, it is a compact bar: a red dot, the time and Stop.
+// chunk. The native side owns every decision (when to offer, when to hide); the tile shows the state it is sent,
+// lets the user drag it anywhere on screen, and passes on clicks. While the recording runs, it shrinks to a
+// compact recording bar pill: the TinyCloud mark, live speech waveform bars, and a rounded-square Stop button.
 
 export type CallPromptPhase = "hidden" | "offered" | "starting" | "recording";
 
@@ -13,8 +14,39 @@ export interface CallPromptBridge {
 
 /** The event that carries each new phase, native to tile. */
 export const CALL_PROMPT_EVENT = "exo://call-prompt";
+/** The event that carries live audio levels while the compact recording bar is shown. */
+export const CALL_PROMPT_LEVEL_EVENT = "exo://call-prompt-level";
 
 const PHASES: readonly CallPromptPhase[] = ["hidden", "offered", "starting", "recording"];
+const WAVE_WEIGHTS = [0.46, 0.84, 1.0, 0.72, 0.92, 0.52] as const;
+const REST_SCALE = 0.24;
+
+export interface CallPromptLevel {
+  level: number;
+  mic: number;
+  system: number;
+  speaking: boolean;
+}
+
+/** Parses an incoming `exo://call-prompt-level` payload; returns null on malformed events. */
+export function readCallPromptLevel(payload: unknown): CallPromptLevel | null {
+  if (payload === null || typeof payload !== "object") return null;
+  const { level, mic, system, speaking } = payload as {
+    level?: unknown;
+    mic?: unknown;
+    system?: unknown;
+    speaking?: unknown;
+  };
+  if (typeof level !== "number" || !Number.isFinite(level) || level < 0) return null;
+  const safeMic = typeof mic === "number" && Number.isFinite(mic) && mic >= 0 ? mic : 0;
+  const safeSystem = typeof system === "number" && Number.isFinite(system) && system >= 0 ? system : 0;
+  return {
+    level,
+    mic: safeMic,
+    system: safeSystem,
+    speaking: typeof speaking === "boolean" ? speaking : level > 0.015,
+  };
+}
 
 /** The state the native side sends: `elapsedMs` and `paused` only in "recording", and only from a native side new
  * enough to keep the tile during the recording. */
@@ -97,6 +129,7 @@ export function mountCallPromptTile(
   };
 
   const tile = element("div", "cp-tile");
+  tile.setAttribute("data-tauri-drag-region", "");
   const mark = element("img", "cp-mark");
   mark.src = MARK_SRC;
   mark.alt = "";
@@ -104,6 +137,7 @@ export function mountCallPromptTile(
   const label = element("p", "cp-label");
   label.textContent = "Record this call";
   const actions = element("div", "cp-actions");
+  actions.setAttribute("data-tauri-drag-region", "");
   const start = element("button", "cp-button cp-start");
   start.type = "button";
   start.textContent = "Start";
@@ -112,20 +146,45 @@ export function mountCallPromptTile(
   dismiss.textContent = "Not now";
   actions.append(start, dismiss);
   const dot = element("span", "cp-dot");
+  dot.setAttribute("data-tauri-drag-region", "");
   dot.setAttribute("role", "img");
   dot.setAttribute("aria-label", "Recording");
   tile.append(mark, label, actions);
 
-  // The recording bar. The time is a timer, not a live region: it is not announced every second.
+  // The compact floating recording bar: TinyCloud mark + live speech waveform + Stop.
+  // Double-clicking the bar surface opens the main TinyCloud One window.
   const bar = element("div", "cp-bar");
-  const barDot = element("span", "cp-rec");
-  barDot.setAttribute("role", "img");
-  const time = element("span", "cp-time");
+  bar.setAttribute("data-tauri-drag-region", "");
+  const dragArea = element("div", "cp-bar-drag");
+  dragArea.setAttribute("data-tauri-drag-region", "");
+  const barMark = element("img", "cp-bar-mark");
+  barMark.src = MARK_SRC;
+  barMark.alt = "";
+  barMark.draggable = false;
+  const wave = element("span", "cp-wave");
+  wave.setAttribute("role", "img");
+  wave.setAttribute("aria-label", "Listening");
+  const waveBars = WAVE_WEIGHTS.map(() => {
+    const line = element("span", "cp-wave-bar");
+    line.style.transform = `scaleY(${REST_SCALE.toFixed(3)})`;
+    wave.append(line);
+    return line;
+  });
+  dragArea.append(barMark, wave);
+  const time = element("span", "cp-time cp-sr-only");
   time.setAttribute("role", "timer");
   const stop = element("button", "cp-button cp-stop");
   stop.type = "button";
-  stop.textContent = "Stop";
-  bar.append(barDot, time, stop);
+  stop.setAttribute("aria-label", "Stop recording");
+  const stopGlyph = element("span", "cp-stop-glyph");
+  stopGlyph.setAttribute("aria-hidden", "true");
+  stop.append(stopGlyph);
+  bar.append(dragArea, time, stop);
+
+  // Clicking a button must not start a window drag.
+  for (const button of [start, dismiss, stop]) {
+    button.addEventListener("mousedown", (event) => event.stopPropagation());
+  }
 
   let phase: CallPromptPhase = "hidden";
   // The last recording state with a time, and when it arrived (on `now`'s clock).
@@ -138,8 +197,47 @@ export function mountCallPromptTile(
   let heard = false;
   // When the phase last became "offered": clicks before the guard has passed are ignored.
   let offeredAt = -Infinity;
+  let smoothedLevel = 0;
   let disposed = false;
   let unlisten: (() => void) | null = null;
+  let unlistenLevel: (() => void) | null = null;
+  let levelListening = false;
+
+  const paintWave = (rawLevel: number, speaking: boolean, paused: boolean) => {
+    bar.dataset.speaking = String(!paused && (speaking || rawLevel > 0.08));
+    wave.setAttribute("aria-label", paused ? "Paused" : bar.dataset.speaking === "true" ? "Speaking" : "Listening");
+    waveBars.forEach((line, index) => {
+      const scale = paused
+        ? REST_SCALE
+        : Math.max(REST_SCALE, Math.min(1, REST_SCALE + rawLevel * WAVE_WEIGHTS[index]! * (1 - REST_SCALE)));
+      line.style.transform = `scaleY(${scale.toFixed(3)})`;
+    });
+  };
+
+  const stopLevelListener = () => {
+    levelListening = false;
+    unlistenLevel?.();
+    unlistenLevel = null;
+  };
+
+  const ensureLevelListener = () => {
+    if (levelListening || disposed) return;
+    levelListening = true;
+    void bridge.listen(CALL_PROMPT_LEVEL_EVENT, (event) => {
+      if (disposed || phase !== "recording" || !elapsed || elapsed.paused) return;
+      const reading = readCallPromptLevel(event.payload);
+      if (!reading) return;
+      const clamped = Math.min(1, Math.max(0, reading.level * 2.4));
+      smoothedLevel = clamped > smoothedLevel ? smoothedLevel * 0.3 + clamped * 0.7 : smoothedLevel * 0.65 + clamped * 0.35;
+      paintWave(smoothedLevel, reading.speaking, false);
+    }).then(
+      (stopSub) => {
+        if (disposed || !levelListening) stopSub();
+        else unlistenLevel = stopSub;
+      },
+      (error: unknown) => console.error("[CallPrompt] Could not listen for bar levels", error),
+    );
+  };
 
   const shownMs = () =>
     elapsed!.paused ? elapsed!.ms : elapsed!.ms + Math.min(Math.max(0, now() - elapsed!.at), CALL_PROMPT_LOCAL_ADVANCE_MS);
@@ -156,18 +254,28 @@ export function mountCallPromptTile(
       stopTicking = null;
     }
     if (phase === "hidden") {
+      stopLevelListener();
+      smoothedLevel = 0;
       root.replaceChildren();
       return;
     }
     if (phase === "recording" && elapsed) {
+      ensureLevelListener();
       bar.dataset.paused = String(elapsed.paused);
-      barDot.setAttribute("aria-label", elapsed.paused ? "Paused" : "Recording");
+      if (elapsed.paused) {
+        smoothedLevel = 0;
+        paintWave(0, false, true);
+      } else if (smoothedLevel === 0) {
+        paintWave(0, false, false);
+      }
       renderTime();
       stop.disabled = pending;
       if (ticking && !stopTicking) stopTicking = every(renderTime, TICK_MS);
       if (bar.parentNode !== root) root.replaceChildren(bar);
       return;
     }
+    stopLevelListener();
+    smoothedLevel = 0;
     if (phase === "recording") actions.replaceWith(dot);
     else dot.replaceWith(actions);
     const disabled = pending || phase !== "offered";
@@ -205,6 +313,12 @@ export function mountCallPromptTile(
     if (pending || phase !== "recording" || !elapsed) return;
     send("call_prompt_stop");
   });
+  dragArea.addEventListener("dblclick", () => {
+    if (disposed || phase !== "recording") return;
+    bridge.invoke("call_prompt_open").catch((error: unknown) => {
+      console.error("[CallPrompt] call_prompt_open failed", error);
+    });
+  });
 
   render();
   // Listen first, then ask: a phase sent between the answer and the listener would otherwise be lost.
@@ -236,6 +350,7 @@ export function mountCallPromptTile(
       stopTicking = null;
       unlisten?.();
       unlisten = null;
+      stopLevelListener();
     },
   };
 }

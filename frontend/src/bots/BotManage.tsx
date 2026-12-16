@@ -8,9 +8,9 @@ import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import { useSizeClass } from "@/lib/sizeClass";
 import { BotAvatar } from "./BotAvatar";
+import { CloudTintPicker } from "./CloudTintPicker";
 import {
   CLOUD_ACCESSORY_OPTIONS,
-  CLOUD_TINT_OPTIONS,
   colourToCloudTint,
   shapeToCloudAccessory,
 } from "./botCloudAppearance";
@@ -134,32 +134,7 @@ export function EditBotDialog({ botKey, name: current, manage, onClose }: { botK
               ))}
             </div>
           </fieldset>
-          <fieldset disabled={saving} className="min-w-0">
-            <legend className="mb-2 text-meta font-medium text-muted-foreground">Color</legend>
-            <div className="grid grid-cols-5 gap-2">
-              {CLOUD_TINT_OPTIONS.map((opt) => (
-                <label
-                  key={opt.colour}
-                  className="relative flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-border/70 bg-background/60 px-2 py-1.5 transition-colors hover:bg-surface-2 has-[:checked]:border-foreground/70 has-[:checked]:bg-surface-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
-                >
-                  <input
-                    type="radio"
-                    name={`${formId}-colour`}
-                    className="sr-only"
-                    checked={colourToCloudTint(colour) === opt.tint}
-                    aria-label={opt.label}
-                    onChange={() => setColour(opt.colour)}
-                  />
-                  <span
-                    aria-hidden
-                    className="size-4 shrink-0 rounded-full border border-black/15"
-                    style={{ backgroundColor: opt.swatch }}
-                  />
-                  <span className="text-xs font-medium">{opt.label}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
+          <CloudTintPicker name={`${formId}-colour`} colour={colour} onChange={setColour} disabled={saving} />
         </form>
       </ResponsiveSheetBody>
     </ResponsiveSheet>

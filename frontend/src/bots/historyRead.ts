@@ -15,7 +15,7 @@ import { isAppDecision, toSecretLine, type BotMessage } from "./botsApi";
 import { BOTS_STRINGS } from "./botsStrings";
 import { bindBotHistoryContext, checkBotHistoryContext, isContextBindingOf } from "./historyContext";
 
-/** Records of one page fetched and decrypted at once. Each decrypt is a round trip to the node (TC-3054). */
+/** Records fetched and decrypted at once. Each decrypt is a round trip to the node (TC-3054). */
 export const HISTORY_READ_CONCURRENCY = 4;
 
 export interface BotHistoryContextReport {
@@ -44,6 +44,8 @@ export interface BotHistoryResealReport {
 }
 
 export interface ReadBotHistoryOptions {
+  /** All page keys are fixed. A new send can no longer appear partway through this read. */
+  onListed?: () => void;
   /**
    * Foreground-only: reseal any v1 records read to the exact named key
    * (write v2, read back with exact-key grant, then retire v1; keep v1 on any failure).
@@ -314,7 +316,9 @@ async function readHistory(
     return null;
   };
 
-  const messages: BotMessage[] = [];
+  // Capture the complete list before fetching bodies. New turns can run during
+  // decryption without a later page picking up half of the new conversation.
+  const keys: string[] = [];
   let cursor: string | undefined;
   do {
     signal?.throwIfAborted();
@@ -322,13 +326,15 @@ async function readHistory(
     if (!listed.ok) throw new Error("history_read_unavailable");
     for (const key of listed.data.keys) {
       if (!key.startsWith(prefix) || (botKey !== undefined && !BOT_HISTORY_RECORD_SUFFIX.test(key.slice(prefix.length)))) throw new Error("history_path_mismatch");
-    }
-    for (const message of await readEach(listed.data.keys, HISTORY_READ_CONCURRENCY, signal, readRecord)) {
-      if (message) messages.push(message);
+      keys.push(key);
     }
     cursor = listed.data.nextCursor;
     if (listed.data.truncated && !cursor) throw new Error("history_pagination_unavailable");
   } while (cursor);
+  signal?.throwIfAborted();
+  options?.onListed?.();
+  const records = await readEach(keys, HISTORY_READ_CONCURRENCY, signal, readRecord);
+  const messages = records.filter((message): message is BotMessage => message !== null);
 
   if (resealEnabled && sawV1) {
     if (resealReport.failed.length > 0) {

@@ -1,0 +1,17 @@
+[package]
+name = "tstt-engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+cc = "1"
+
+[dependencies]
+audioadapter-buffers = "2.0.0"
+rubato = "1.0.1"
+serde_json = "1"
+symphonia = { version = "0.5", features = ["mp3", "aac", "alac", "caf", "isomp4", "ogg", "flac", "pcm", "adpcm", "vorbis", "wav"] }
+
+[dev-dependencies]
+hound = "3.5"

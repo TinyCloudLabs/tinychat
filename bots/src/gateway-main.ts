@@ -25,7 +25,7 @@
 import { chmodSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Server } from "bun";
-import { BotAci } from "./aci";
+import { gatewayAci } from "./aci";
 import { ADMISSION_CONTROL_PATH, createAdmissionRelay, MAX_ADMISSION_BYTES } from "./bot-admission";
 import { fileActionLedgerStore } from "./actions-desk";
 import { parseActionsPush } from "./actions";
@@ -51,7 +51,9 @@ import { courierPeerHash } from "./courier/intake";
 
 const { backendOrigin, backendCallSecret, ...cfg } = gatewayConfig(process.env);
 const admit = createAdmissionRelay(backendOrigin, backendCallSecret);
-const aci = process.env.BOTS_HISTORY_ENABLED === "true" ? new BotAci(cfg.upstream) : undefined;
+// Attested whenever the model is TinyCloud's hosted one, with history on or off (TC-1441); receipts are kept for
+// history only.
+const aci = gatewayAci(cfg.upstream, { kind: cfg.inference?.kind, history: process.env.BOTS_HISTORY_ENABLED === "true" });
 
 /** How often open secret requests are checked with OpenKey; it keeps an approval for 10 minutes. */
 const SECRET_POLL_MS = 5_000;

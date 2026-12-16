@@ -8,6 +8,8 @@ import {
 export interface VoiceprintDelegationCandidate extends VoiceprintDelegationRef {
   ownerDid: string;
   expiresAt: string;
+  family?: true;
+  editableLabel?: boolean;
 }
 
 export interface VoiceprintAudioTrack {
@@ -18,7 +20,7 @@ export interface VoiceprintAudioTrack {
 export interface VoiceprintMatchClientOptions {
   openkeyApiUrl: string;
   getAuthToken: () => Promise<string | null>;
-  loadDelegations: (signal: AbortSignal) => Promise<readonly VoiceprintDelegationCandidate[]>;
+  loadDelegations: (signal: AbortSignal, token: string) => Promise<readonly VoiceprintDelegationCandidate[]>;
   /** Extracts short isolated audio tracks for the eligible speaker labels of `sourceId`. */
   loadTracks: (
     sourceId: string,
@@ -41,7 +43,7 @@ export function createOpenKeyVoiceprintMatcher(options: VoiceprintMatchClientOpt
     if (!eligibleLabels.length || signal.aborted) return [];
     const token = await options.getAuthToken();
     if (!token || signal.aborted) return [];
-    const peers = selectVoiceprintCandidates(await options.loadDelegations(signal), candidateNames);
+    const peers = selectVoiceprintCandidates(await options.loadDelegations(signal, token), candidateNames);
     if (!peers.length || signal.aborted) return [];
 
     const { tracks } = await options.loadTracks(sourceId, eligibleLabels.slice(0, MAX_TRACKS), signal);

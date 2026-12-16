@@ -296,10 +296,10 @@ review like a baseline change, in its own PR.
 Limit: `pull_request` runs the workflow file from the PR, so a PR that edits `.github/workflows/gitleaks.yml` can
 change its own scan. Review workflow edits as code that holds the gate.
 
-### `.trivyignore` (82 vulnerability ids, backend image)
+### `.trivyignore` (backend image)
 
-Recorded against the production image of `@tinychat/backend@0.9.5`. All are fixable and ship today; the baseline only
-stops them from blocking the deploy and makes any new one fail it. 5 CRITICAL: `perl-base` (3), `proxy-addr` (1) and
-the Go standard library inside the esbuild binary (1); 77 HIGH across Debian base packages
-and npm packages. The image also ships development dependencies (vite, happy-dom, esbuild, launch-editor,
-browserslist, postcss), which account for part of the list. Remove an entry when the image no longer has it.
+The original baseline was recorded against `@tinychat/backend@0.9.5`. The Docker install now selects the
+root, core, server and backend workspaces, excluding the frontend's Vite and esbuild toolchain. Backend
+development dependencies still ship. Remove an entry when the image no longer has it. Changes to the
+Dockerfile, Docker context exclusions or baseline run a PR image preflight. The deploy still scans the
+exact image against the trusted policy from main before pushing it.

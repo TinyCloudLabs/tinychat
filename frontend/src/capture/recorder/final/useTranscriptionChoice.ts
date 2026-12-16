@@ -178,9 +178,10 @@ export function useTranscriptionChoice({
   const [retry, setRetry] = useState<ModeId | null>(null);
   const consented = retry === "powerful" ? transcription?.powerfulConsented ?? false : transcription?.consented ?? false;
 
-  const phoneLocalName = shell === "phone" && model?.selectedModel !== undefined ? selectedLocalModelName(model) : null;
+  const localSelectableShell = shell === "phone" || shell === "web";
+  const phoneLocalName = localSelectableShell && model?.selectedModel !== undefined ? selectedLocalModelName(model) : null;
   const localModelStatus: { reason?: string; action?: StopAction } =
-    shell === "phone" && model && !isOnDeviceReady(model)
+    localSelectableShell && model && !isOnDeviceReady(model)
       ? localModelGuide(model, download)
       : {};
 
@@ -198,7 +199,7 @@ export function useTranscriptionChoice({
       }
       if (!signedIn && stop.id !== "local")
         return { stop, available: false, reason: SIGNED_OUT };
-      if (!signedIn && stop.id === "local" && shell === "phone" && model && !availability.available)
+      if (!signedIn && stop.id === "local" && localSelectableShell && model && !availability.available)
         return { stop, available: false, reason: availability.reason };
       if (!signedIn)
         return { stop, available: true, ...(stop.id === "local" ? localModelStatus : {}) };
@@ -215,10 +216,10 @@ export function useTranscriptionChoice({
         return { stop, available: false, reason: "Not available right now",
           ...(transcription ? { action: { label: CHECK_AGAIN, run: transcription.onRecheck } } : {}) };
       }
-      if (stop.id === "local" && shell === "phone" && availability.available)
+      if (stop.id === "local" && localSelectableShell && availability.available)
         return { stop, available: true, ...localModelStatus };
       if (availability.available) return { stop, available: true };
-      if (stop.id === "local" && shell === "phone")
+      if (stop.id === "local" && localSelectableShell)
         return { stop, available: false, ...localModelGuide(model, download) };
       return { stop, available: false, reason: availability.reason };
     },
@@ -343,7 +344,11 @@ export function useTranscriptionChoice({
           local: localDesktopExplanation(whisperReady ? whisper.modelLabel : null),
         }
       : phoneLocalName !== null
-        ? { local: FINAL_COPY.modes.localPhoneNamedExplanation(phoneLocalName) }
+        ? {
+            local: (shell === "web"
+              ? FINAL_COPY.modes.localWebAvailableExplanation
+              : FINAL_COPY.modes.localPhoneNamedExplanation)(phoneLocalName),
+          }
         : undefined,
     stops,
     modelNote,

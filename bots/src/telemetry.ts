@@ -195,6 +195,8 @@ export interface SupervisorTelemetry {
   };
   latencies: {
     coldStartMs: LatencySummary;
+    firstTextColdMs: LatencySummary;
+    firstTextWarmMs: LatencySummary;
     turnMs: LatencySummary;
     stateCopyMs: LatencySummary;
   };

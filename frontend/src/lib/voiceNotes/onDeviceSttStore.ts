@@ -3,7 +3,7 @@ import { logPipeline } from "@/lib/debugLog";
 // A subscribable snapshot of `OnDeviceStt.status()` (useSyncExternalStore-friendly), the same
 // pattern as `pendingStore` in recorderSaves.ts. Used by the recorder's transcription route
 // control and by the Settings "Voice notes" card, so both show the same model state live.
-import { localTranscriptionUnavailable } from "./captureEngine";
+import { captureCapabilities, captureEngineKind, localTranscriptionUnavailable } from "./captureEngine";
 import {
   isAppleSpeech, isIosOnDevice, isOnDeviceReady, isOnDeviceStatusLoaded, localModelName, OnDeviceStt, selectedLocalModel,
   selectedLocalModelId, type IosLocalModelId, type OnDeviceSttStatus,
@@ -33,6 +33,7 @@ let modelWanted = false;
 // iPhone model downloads the user started, one per model, and why the last one of each failed. `modelErrors` is
 // replaced (never mutated) on every change so `useSyncExternalStore` sees it move.
 const modelDownloads = new Map<IosLocalModelId, Promise<string | null>>();
+const modelDownloadPolls = new Set<ReturnType<typeof setInterval>>();
 let modelErrors: Readonly<Partial<Record<IosLocalModelId, string>>> = {};
 
 export function __setDownloadPollMsForTests(ms: number): void {
@@ -123,6 +124,8 @@ export function __resetOnDeviceSttStoreForTests(): void {
   downloadGeneration += 1;
   modelWanted = false;
   modelDownloads.clear();
+  for (const poll of modelDownloadPolls) clearInterval(poll);
+  modelDownloadPolls.clear();
   modelErrors = {};
   if (downloadPoll) clearInterval(downloadPoll);
   downloadPoll = null;
@@ -271,9 +274,19 @@ export function ensureOnDeviceModel({ retry = false }: { retry?: boolean } = {})
   if (downloadInFlight) return;
   const status = snapshot;
   if (!isOnDeviceStatusLoaded(status) || isOnDeviceReady(status)) return;
+  const webLocal = captureEngineKind() === "web" && captureCapabilities().localTranscription;
   // An iPhone model the user chose to download is fetched only from its own Download control: a choice, a recording
   // or a waiting note never starts a download of hundreds of megabytes by itself.
-  if (isIosOnDevice(status) && !isAppleSpeech(status)) return;
+  if (isIosOnDevice(status) && !isAppleSpeech(status) && !webLocal) return;
+  if (webLocal) {
+    const chosen = selectedLocalModel(status);
+    if (!chosen || chosen.builtIn) return;
+    if (["queued", "downloading", "verifying", "checking"].includes(chosen.state)) return;
+    if (status.download.state === "running") return;
+    if (!retry && (chosen.state === "failed" || status.download.state === "failed")) return;
+    void downloadLocalModel(chosen.id as IosLocalModelId);
+    return;
+  }
   if (isAppleSpeech(status)) {
     // Only missing assets are fetched; "unsupported" and "locale_unsupported" have nothing to install.
     if (status.appleSpeech !== "asset_missing" || status.download.state === "running") return;
@@ -357,6 +370,7 @@ export function downloadLocalModel(id: IosLocalModelId): Promise<string | null> 
   const poll = setInterval(() => {
     onDeviceSttStore.refresh().catch((caught: unknown) => console.warn("[OnDeviceStt] status() failed while downloading", caught));
   }, downloadPollMs);
+  modelDownloadPolls.add(poll);
   const generation = downloadGeneration;
   const run = (async (): Promise<string | null> => {
     try {
@@ -369,6 +383,7 @@ export function downloadLocalModel(id: IosLocalModelId): Promise<string | null> 
     }
   })().then(async (error) => {
     clearInterval(poll);
+    modelDownloadPolls.delete(poll);
     if (generation !== downloadGeneration) return error;
     await onDeviceSttStore.refresh().catch((caught: unknown) => console.warn("[OnDeviceStt] status() failed after a download", caught));
     modelDownloads.delete(id);

@@ -18,7 +18,13 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const PRODUCTION_NODE_ORIGINS = ["https://node.tinycloud.xyz", "https://tee.node.tinycloud.xyz"];
 const sameNode = (host: unknown, expected: string) => host === expected
   || (typeof host === "string" && PRODUCTION_NODE_ORIGINS.includes(host) && PRODUCTION_NODE_ORIGINS.includes(expected));
-export interface HistoryOptions { signerDid: string; host: string; policy: "notice-then-expiry-30-days" }
+export interface HistoryOptions {
+  signerDid: string;
+  host: string;
+  policy: "notice-then-expiry-30-days";
+  /** Controls new writes only. Both formats must remain readable after rollback. */
+  checkpointDrafts?: boolean;
+}
 export type ActivityRecord = {
   type: "activity";
   id: string;
@@ -88,8 +94,14 @@ export function removeHistoryRevocation(layout: BotLayout): void {
 function saveHistoryFile(path: string, value: object): void {
   const directory = dirname(path);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const file = openSync(path + ".new", "w", 0o600);
-  try { writeSync(file, JSON.stringify(value)); fsyncSync(file); } finally { closeSync(file); }
+  // Discard a stale temporary file and never write through an existing link.
+  if (lstatSync(path + ".new", { throwIfNoEntry: false })) rmSync(path + ".new");
+  const file = openSync(path + ".new", "wx", 0o600);
+  try {
+    const data = JSON.stringify(value);
+    if (writeSync(file, data) !== Buffer.byteLength(data)) throw new Error("history_short_write");
+    fsyncSync(file);
+  } finally { closeSync(file); }
   renameSync(path + ".new", path);
   const dir = openSync(directory, "r");
   try { fsyncSync(dir); } finally { closeSync(dir); }
@@ -97,14 +109,21 @@ function saveHistoryFile(path: string, value: object): void {
 
 interface Journal { v: 1; generation: string; owner: string; key?: string; legacyPending: boolean; batches: JournalBatch[]; receipts: unknown[]; draft?: { text: string }; notice?: ExpiryNotice; permissionValidUntil?: number; permissionGrant?: HistoryGrantUpdate; staged?: StagedHistory }
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
+// Use a local-only marker while a separate checkpoint is open. An older reader must
+// reject that state instead of silently turning an empty placeholder into a reply.
+type OpenJournal = Omit<Journal, "v" | "draft"> & { v: 2; draft: { id: string } };
 export class HistoryJournal {
   readonly #path: string;
+  readonly #draftPath: string;
+  #draftId?: string;
   #state: Journal;
   constructor(readonly layout: BotLayout, readonly options: HistoryOptions) {
     this.#path = join(layout.dataDir, "history.json");
+    this.#draftPath = join(layout.dataDir, "history.draft.json");
     if (existsSync(this.#path)) {
       if (!lstatSync(this.#path).isFile()) throw new Error("invalid_history_journal");
-      this.#state = JSON.parse(readFileSync(this.#path, "utf8"));
+      const disk: Journal | OpenJournal = JSON.parse(readFileSync(this.#path, "utf8"));
+      this.#state = disk.v === 2 ? { ...disk, v: 1, draft: { text: "" } } : disk;
       const key = this.#state.key;
       if (this.#state.v !== 1 || !Array.isArray(this.#state.batches) || !Array.isArray(this.#state.receipts)
         || this.#state.receipts.length > this.#state.batches.length || !/^[a-f0-9]{32}$/.test(this.#state.generation)
@@ -116,13 +135,44 @@ export class HistoryJournal {
         || notice.firstAttemptAt < notice.expiresAt || (notice.deliveredAt !== undefined && (!Number.isFinite(notice.deliveredAt)
           || notice.deliveredAt < notice.firstAttemptAt || notice.deleteAt !== noticeDeadline({ ...notice, deleteAt: undefined }, notice.deliveredAt)))
         || (notice.deliveredAt === undefined && notice.deleteAt !== undefined))) throw new Error("invalid_history_notice");
-      if (this.#state.draft) this.finishDraft({ type: "interrupted" });
+      if (disk.v === 2) {
+        const entry = lstatSync(this.#draftPath, { throwIfNoEntry: false });
+        if (!entry?.isFile() || entry.nlink !== 1 || entry.size > MAX_JOURNAL_BYTES ||
+          typeof disk.draft?.id !== "string" || !/^[a-f0-9]{32}$/.test(disk.draft.id)) throw new Error("invalid_history_draft");
+        const saved: unknown = JSON.parse(readFileSync(this.#draftPath, "utf8"));
+        if (!isRecord(saved) || saved.v !== 1 || saved.id !== disk.draft.id ||
+          saved.generation !== disk.generation || saved.botId !== layout.botId || typeof saved.text !== "string") {
+          throw new Error("invalid_history_draft");
+        }
+        this.#draftId = disk.draft.id;
+        this.#state.draft = { text: saved.text };
+      } else {
+        if (disk.draft !== undefined && typeof disk.draft?.text !== "string") throw new Error("invalid_history_draft");
+        // The process may have stopped before publishing a marker or after closing one.
+        this.#discardDraft();
+      }
+      this.recoverDraft();
     } else {
       this.#state = { v: 1, generation: randomBytes(16).toString("hex"), owner: "", ...(layout.botKey ? { key: layout.botKey } : {}), legacyPending: existsSync(layout.stateSnapshot), batches: [], receipts: [] };
     }
   }
   #save() {
-    saveHistoryFile(this.#path, this.#state);
+    // Permission updates, activities and receipts can arrive during a reply.
+    saveHistoryFile(this.#path, this.#draftId && this.#state.draft
+      ? { ...this.#state, v: 2, draft: { id: this.#draftId } } satisfies OpenJournal
+      : this.#state);
+  }
+  #discardDraft() {
+    for (const path of [this.#draftPath, this.#draftPath + ".new"]) {
+      if (lstatSync(path, { throwIfNoEntry: false })) rmSync(path, { force: true });
+    }
+  }
+  #checkpoint(id: string, text: string) {
+    saveHistoryFile(this.#draftPath, { v: 1, botId: this.layout.botId, generation: this.#state.generation, id, text });
+  }
+  /** After a restart or a failed terminal save, only when no turn is running. */
+  recoverDraft() {
+    if (this.#state.draft) this.finishDraft({ type: "interrupted" });
   }
   begin(owner: string, reserve: number) {
     if (botIdFor(owner, this.#state.key) !== this.layout.botId || (this.#state.owner && this.#state.owner !== owner)) throw new Error("history_owner_mismatch");
@@ -137,17 +187,51 @@ export class HistoryJournal {
     this.#state.batches.push(batch);
     this.#save();
   }
-  startDraft() { this.#state.draft = { text: "" }; this.#save(); }
+  startDraft() {
+    if (this.#state.draft) throw new Error("history_draft_active");
+    // The empty checkpoint must be durable before its reference. After a failure
+    // the old journal or an empty draft can be recovered, with no text emitted.
+    const id = this.options.checkpointDrafts ? randomBytes(16).toString("hex") : undefined;
+    if (id) this.#checkpoint(id, "");
+    this.#draftId = id;
+    this.#state.draft = { text: "" };
+    try { this.#save(); }
+    catch (error) {
+      this.#draftId = undefined;
+      delete this.#state.draft;
+      throw error;
+    }
+  }
   delta(text: string) {
-    if (!this.#state.draft) throw new Error("history_draft_missing");
-    this.#state.draft.text += text;
-    this.#save();
+    const draft = this.#state.draft;
+    if (!draft) throw new Error("history_draft_missing");
+    const previous = draft.text;
+    draft.text += text;
+    try {
+      if (this.#draftId) this.#checkpoint(this.#draftId, draft.text);
+      else this.#save();
+    } catch (error) {
+      draft.text = previous;
+      throw error;
+    }
   }
   finishDraft(outcome: Record<string, unknown>) {
     if (!this.#state.draft) throw new Error("history_draft_missing");
-    const text = this.#state.draft.text;
+    const draft = this.#state.draft;
+    const length = this.#state.batches.length;
     delete this.#state.draft;
-    this.append({ type: "assistant", text, outcome, at: new Date().toISOString() });
+    try {
+      this.append({ type: "assistant", text: draft.text, outcome, at: new Date().toISOString() });
+    } catch (error) {
+      // Keep the checkpoint authoritative if the final write did not complete.
+      this.#state.batches.length = length;
+      this.#state.draft = draft;
+      throw error;
+    }
+    if (this.#draftId) {
+      this.#draftId = undefined;
+      this.#discardDraft();
+    }
   }
   get permission(): HistoryPermission | undefined {
     const { permissionValidUntil, permissionGrant } = this.#state;

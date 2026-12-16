@@ -30,24 +30,17 @@ CVE-2026-89161 # HIGH libpcre2-8-0
 CVE-2026-103111 # HIGH libpcre2-8-0
 CVE-2026-109518 # HIGH apt, libapt-pkg7.0
 
-# npm packages installed by bun install --frozen-lockfile (bun.lock); several are dev tools (vite, happy-dom, esbuild)
+# npm packages in the backend workspace install, including development tools.
 CVE-2026-12143 # HIGH form-data
 CVE-2026-13149 # HIGH brace-expansion
 CVE-2026-14257 # HIGH brace-expansion
 CVE-2026-48779 # HIGH ws
-CVE-2026-55685 # HIGH react-router
 CVE-2026-59869 # HIGH js-yaml
-CVE-2026-67213 # HIGH nanoid
-CVE-2026-67214 # HIGH nanoid
 CVE-2026-67320 # HIGH axios
 CVE-2026-69152 # HIGH brace-expansion
 CVE-2026-69192 # HIGH ip-address
-CVE-2026-73088 # HIGH browserslist
-CVE-2026-73089 # HIGH browserslist
-CVE-2026-73646 # HIGH postcss
 CVE-2026-84375 # HIGH js-yaml
 CVE-2026-90711 # CRITICAL proxy-addr
-CVE-2026-93749 # HIGH source-map-js
 CVE-2026-101898 # HIGH axios
 CVE-2026-101901 # HIGH axios
 CVE-2026-101903 # HIGH axios
@@ -64,32 +57,3 @@ CVE-2026-115895 # HIGH happy-dom
 CVE-2026-116689 # HIGH follow-redirects
 CVE-2026-118660 # HIGH happy-dom
 GHSA-5p4m-2wfm-xmqj # HIGH js-yaml
-GHSA-qwww-vcr4-c8h2 # HIGH react-router
-
-# Go stdlib in the esbuild 0.25.12 binary (app/node_modules/.bun/@esbuild+linux-x64)
-CVE-2025-61726 # HIGH stdlib
-CVE-2025-61729 # HIGH stdlib
-CVE-2025-68121 # CRITICAL stdlib
-CVE-2026-25679 # HIGH stdlib
-CVE-2026-27145 # HIGH stdlib
-CVE-2026-32280 # HIGH stdlib
-CVE-2026-32281 # HIGH stdlib
-CVE-2026-32283 # HIGH stdlib
-CVE-2026-33811 # HIGH stdlib
-CVE-2026-33814 # HIGH stdlib
-CVE-2026-33818 # HIGH stdlib
-CVE-2026-39820 # HIGH stdlib
-CVE-2026-39821 # HIGH stdlib
-CVE-2026-39822 # HIGH stdlib
-CVE-2026-39836 # HIGH stdlib
-CVE-2026-42499 # HIGH stdlib
-CVE-2026-42504 # HIGH stdlib
-CVE-2026-56853 # HIGH stdlib
-CVE-2026-56858 # HIGH stdlib
-CVE-2026-56859 # HIGH stdlib
-CVE-2026-56860 # HIGH stdlib
-CVE-2026-56862 # HIGH stdlib
-CVE-2026-78667 # HIGH stdlib
-CVE-2026-78669 # HIGH stdlib
-CVE-2026-97031 # HIGH stdlib
-CVE-2026-111943 # HIGH stdlib

@@ -1,15 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "call-prompt",
-  "description": "Record this call tile: listens to its phase event and calls its four commands; nothing of the recorder or of call-names.",
+  "description": "Record this call tile: listens to its phase and audio-level events, supports window dragging without maximize, and calls its five tile commands; nothing of the recorder or of call-names.",
   "windows": ["call-prompt"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:deny-internal-toggle-maximize",
     "allow-call-prompt-state",
     "allow-call-prompt-start",
     "allow-call-prompt-dismiss",
     "allow-call-prompt-stop",
+    "allow-call-prompt-open",
     "core:event:deny-emit",
     "core:event:deny-emit-to"
   ]

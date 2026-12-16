@@ -18,7 +18,7 @@ import {
 import { sessionAuthorityEnd } from "./botGrantLifetime";
 import { botsApi } from "./botsApi";
 
-export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up encryption and read chat history with your bots in your TinyCloud (up to 30 days).";
+export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up private chat and unlock saved bot conversations for this session (up to 30 days).";
 
 /**
  * TC-4601 split-secrets policy: the Bot History key's decrypt is never part of a sign-in. It is asked for on use, by
@@ -46,6 +46,8 @@ let declined: string | undefined;
 export const clearHistoryDecline = (): void => { declined = undefined; };
 
 export interface AuthorizeBotHistoryOptions {
+  /** Only while waiting for the owner's decision, never on a background renewal. */
+  onApproval?: (waiting: boolean) => void;
   /** Override descriptor POST in tests. */
   postDescriptor?: (envelope: SignedBotHistoryKeyEnvelope) => Promise<void>;
   /** How long the key's grant lasts; one hour when not given, never past BOT_HISTORY_KEY_MAX_MS or the session. */
@@ -99,9 +101,14 @@ export async function authorizeBotHistory(
     const missing = permissions.filter((entry) => !tcw.hasPermissions([entry]));
     if (missing.length === 0) return;
     if (declined === `${owner}:${session.sessionKey}`) throw new Error(HISTORY_DECLINED);
-    if (!(await request(missing))) {
-      declined = `${owner}:${session.sessionKey}`;
-      throw new Error(HISTORY_DECLINED);
+    options.onApproval?.(true);
+    try {
+      if (!(await request(missing))) {
+        declined = `${owner}:${session.sessionKey}`;
+        throw new Error(HISTORY_DECLINED);
+      }
+    } finally {
+      options.onApproval?.(false);
     }
     if (!missing.every((entry) => tcw.hasPermissions([entry]))) throw new Error("history_authority_missing");
   };
@@ -128,7 +135,8 @@ export async function authorizeBotHistory(
       ];
   await requirePermissions(required);
   assertSession();
-  await tcw.ensureEncryptionNetwork();
+  // The lookup above already established whether this session's default network exists.
+  if (!existingNetwork) await tcw.ensureEncryptionNetwork();
   assertSession();
   const descriptor = await tcw.keys.ensureKey(BOT_HISTORY_KEY_PATH, { networkId });
   assertSession();
