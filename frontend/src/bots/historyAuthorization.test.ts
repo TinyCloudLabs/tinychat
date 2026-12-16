@@ -33,6 +33,7 @@ function fixture(opts: {
   };
   const client = {
     session: () => session,
+    permissionsReady: async () => {},
     hasPermissions: (permissions: PermissionEntry[]) => permissions.every((entry) => granted.has(entryKey(entry))),
     setRuntimePermissionSigner: () => {},
     requestPermissions: async (permissions: PermissionEntry[], reqOptions: { expiryMs: number }) => {

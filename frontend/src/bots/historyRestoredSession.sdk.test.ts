@@ -3,14 +3,15 @@
 // read-only provider the restored client reported no session, so opening Main failed with history_session_missing.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { privateKeyToAccount } from "viem/accounts";
-import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { BrowserSessionStorage, type TinyCloudWeb } from "@tinycloud/web-sdk";
 import { createTinyCloudWeb, restoreTinyCloudWebSession, type EIP1193Provider } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
 import { atOrigin } from "@/test/productOrigin";
-import { webSignInManifest } from "@/lib/homeFeatures";
+import { webRestoreManifest, webSignInManifest } from "@/lib/homeFeatures";
 import { readOnlyAccountProvider } from "@/lib/replication/readOnlyAccountProvider";
 import { WEB_APP_MANIFEST } from "@/lib/webSignInPrefetch";
-import { authorizeBotHistory } from "./historyAuthorization";
+import { BOT_HISTORY_KEY_MAX_MS } from "./botHistoryKey";
+import { authorizeBotHistory, botHistoryOwnerPermissions } from "./historyAuthorization";
 
 // Anvil's second default key: a well-known test key, never a real account.
 const account = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
@@ -90,3 +91,66 @@ test("opening Main after a reload reaches the owner's approval instead of failin
   expect((failure as Error).message).toBe("owner_approval_reached");
   expect(connected).toEqual(["openkey"]);
 });
+
+async function signInWithChatGrant() {
+  const tcw = createTinyCloudWeb(wallet, { ...config, manifest });
+  await tcw.signIn();
+  let requests = 0;
+  tcw.setRuntimePermissionSigner({
+    signMessage: async (message) => { requests++; return account.signMessage({ message }); },
+  }, { openKey: true });
+  const permissions = botHistoryOwnerPermissions(ADDRESS);
+  expect((await tcw.requestPermissions(permissions, { expiryMs: BOT_HISTORY_KEY_MAX_MS })).approved).toBe(true);
+  expect(tcw.hasPermissions(permissions)).toBe(true);
+  expect(requests).toBe(1);
+  const store = new BrowserSessionStorage();
+  expect(await store.loadRuntimeGrants(ADDRESS)).toHaveLength(1);
+  return { tcw, permissions, store, requests: () => requests };
+}
+
+function restoreWithWebManifest() {
+  return restoreTinyCloudWebSession(ADDRESS, {
+    ...config, manifest: webRestoreManifest(WEB_APP_MANIFEST), provider: readOnlyAccountProvider(ADDRESS),
+  });
+}
+
+test("a modified chat grant cannot authorize a restored session", async () => {
+  const { permissions, store } = await signInWithChatGrant();
+  const [grant] = await store.loadRuntimeGrants(ADDRESS);
+  await store.saveRuntimeGrants(ADDRESS, [{ ...grant!, cid: grant!.cid + "x" }]);
+  const after = await restoreWithWebManifest();
+  expect(after.status).toBe("restored");
+  await after.tcw!.permissionsReady();
+  expect(after.tcw!.hasPermissions(permissions)).toBe(false);
+  expect(await store.loadRuntimeGrants(ADDRESS)).toHaveLength(0);
+}, 15000);
+
+test("an exact chat grant survives two reloads without prompting or authorizing other keys", async () => {
+  const { tcw, permissions, store, requests } = await signInWithChatGrant();
+  for (let reload = 0; reload < 2; reload++) {
+    const after = await restoreWithWebManifest();
+    expect(after.status).toBe("restored");
+    const client = after.tcw!;
+    expect(client.sessionDid).toBe(tcw.sessionDid);
+    expect(client.session()!.siwe).toBe(tcw.session()!.siwe);
+    // Stub key-service I/O only. The SDK performs all grant validation and installation.
+    Object.assign(client, { getEncryptionNetwork: async () => ({}) });
+    Object.defineProperty(client, "keys", { value: {
+      ensureKey: async (keyPath: string, { networkId }: { networkId: string }) => ({
+        networkId, keyPath, alg: "x25519-aes256gcm/v1", keyVersion: 1,
+        publicEncryptionKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", kind: "deletable", state: "active",
+      }),
+    } });
+    await authorizeBotHistory(
+      client,
+      async () => { throw new Error("OpenKey prompt on reload"); },
+      async () => ({ enabled: true }),
+      { postDescriptor: async () => {} },
+    );
+    expect(client.hasPermissions(permissions)).toBe(true);
+    expect(await store.loadRuntimeGrants(ADDRESS)).toHaveLength(1);
+    const network = permissions[0]!.path.split("/secrets/")[0];
+    expect(client.hasPermissions([{ ...permissions[0]!, path: network + "/secrets/calendar_token" }])).toBe(false);
+  }
+  expect(requests()).toBe(1);
+}, 15000);

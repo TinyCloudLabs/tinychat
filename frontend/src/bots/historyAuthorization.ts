@@ -18,12 +18,12 @@ import {
 import { sessionAuthorityEnd } from "./botGrantLifetime";
 import { botsApi } from "./botsApi";
 
-export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Set up private chat and unlock saved bot conversations for this session (up to 30 days).";
+export const BOT_HISTORY_KEY_APPROVAL_DESCRIPTION = "Unlock saved private chats for this session (up to 7 days).";
 
 /**
  * TC-4601 split-secrets policy: the Bot History key's decrypt is never part of a sign-in. It is asked for on use, by
- * {@link authorizeBotHistory}, for SECRET_STEP_UP_DEFAULT_MS (one hour) unless the caller asks for longer, never past
- * BOT_HISTORY_KEY_MAX_MS or the session. The SDK's runtime step-up carries no renewal lease, so it is not renewed.
+ * {@link authorizeBotHistory}, for SECRET_STEP_UP_DEFAULT_MS (one hour) unless the caller asks for longer, subject to
+ * the SDK's seven-day secret-key cap and the session end. The SDK's runtime step-up carries no renewal lease, so it is not renewed.
  */
 
 export function botHistoryOwnerPermissions(address: string, chainId = 1): PermissionEntry[] {
@@ -121,6 +121,13 @@ export async function authorizeBotHistory(
   }
   const existingNetwork = await tcw.getEncryptionNetwork(networkId);
   assertSession();
+  // A restored SDK session can be ready before its signed key grants. The
+  // wallet connection below would otherwise open before the SDK gets a
+  // chance to reuse an existing approval. Warm chats skip this wait.
+  if (!tcw.hasPermissions(exact)) {
+    await tcw.permissionsReady();
+    assertSession();
+  }
   const required: PermissionEntry[] = existingNetwork
     ? exact
     : [

@@ -30,6 +30,7 @@ test("all-v2 history requests only the exact key, for one hour by default (TC-46
   const posted: unknown[] = [];
   const tcw = {
     session: () => session,
+    permissionsReady: async () => {},
     hasPermissions: () => requests.length > 0,
     kvForSpace: () => ({
       list: async () => ({ ok: true, data: { keys: [key] } }),

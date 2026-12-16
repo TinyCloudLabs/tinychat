@@ -5,7 +5,7 @@
  * "using deprecated parameters for the initialization function; pass a single object instead"
  */
 
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { createRequire } from "module";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -66,18 +66,44 @@ function resolvePackageFile(packageName, relativePath, resolver = require) {
   return packageJson ? resolve(dirname(packageJson), relativePath) : null;
 }
 
-function patchFile(filePath) {
+// Backport TinyCloudLabs/js-sdk#1362 for the pinned 3.23.0 bundle only.
+// Its embedded WASM already exports validateSessionGrant. Rollup left out
+// the two JS forwarding functions. Copy only the generated calling convention,
+// keeping the sign-in verifier and every byte of the Rust module intact.
+// Remove this shim once One adopts a web SDK with both bindings.
+export function exposeGrantVerifier(content) {
+  const wasm = /F\.validatePersistedSession=function\(A\)\{try\{[^{}]+\}finally\{[^{}]+\}\}/g;
+  const adapter = /validatePersistedSession\(A\)\{return \w+\.tinycloud\.validatePersistedSession\(A\)\}/g;
+  const [glue, ...extraGlue] = content.match(wasm) ?? [];
+  const [method, ...extraMethods] = content.match(adapter) ?? [];
+  if (!glue?.includes("S.validatePersistedSession(") || !method || extraGlue.length || extraMethods.length) {
+    throw new Error("Unrecognized web-sdk 3.23.0 verifier bindings");
+  }
+  const grantGlue = glue.replaceAll("validatePersistedSession", "validateSessionGrant");
+  const grantMethod = method.replaceAll("validatePersistedSession", "validateSessionGrant");
+  if (content.includes(grantGlue) && content.includes(grantMethod)) return content;
+  if (content.includes("F.validateSessionGrant=") || content.includes("validateSessionGrant(A){")) {
+    throw new Error("Unexpected partial web-sdk grant verifier");
+  }
+  return content.replace(glue, () => glue + "," + grantGlue).replace(method, () => method + grantMethod);
+}
+
+function patchFile(filePath, backportGrantVerifier = false) {
   if (!filePath || !existsSync(filePath)) {
     return "missing";
   }
 
   const content = readFileSync(filePath, "utf8");
   const result = patchTinyCloudWasmInit(content);
-  if (!result.changed) {
+  const patched = backportGrantVerifier ? exposeGrantVerifier(result.content) : result.content;
+  if (patched === content) {
     return "unchanged";
   }
 
-  writeFileSync(filePath, result.content, "utf8");
+  // Bun hardlinks installed files to the shared cache. Never edit that inode.
+  const temp = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(temp, patched, { flag: "wx" });
+  renameSync(temp, filePath);
   return "patched";
 }
 
@@ -189,13 +215,14 @@ export function patchInstalledTinyCloudWebSdk() {
   const webSdkPackageJson = resolvePackageJson("@tinycloud/web-sdk");
   const webSdkRequire = webSdkPackageJson ? createRequire(webSdkPackageJson) : require;
 
+  const pinned = webSdkPackageJson && JSON.parse(readFileSync(webSdkPackageJson, "utf8")).version === "3.23.0";
   return [
     resolvePackageFile("@tinycloud/web-sdk", "dist/index.mjs"),
     resolvePackageFile("@tinycloud/web-sdk", "dist/index.cjs"),
     resolvePackageFile("@tinycloud/web-sdk-wasm", "dist/index.js", webSdkRequire),
   ].map((filePath) => ({
     filePath,
-    status: patchFile(filePath),
+    status: patchFile(filePath, pinned && /index\.[cm]js$/.test(filePath)),
   }));
 }
 
