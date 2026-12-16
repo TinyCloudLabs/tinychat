@@ -58,7 +58,8 @@ test("a send refused for the decline shows the line, not the reply failure, and 
   const f = { requests: 0 };
   let allowed = false;
   const session = { address: "0x" + "88".repeat(20), chainId: 1, sessionKey: "k", siwe: `Expiration Time: ${new Date(Date.now() + 3_600_000).toISOString()}` };
-  const client = { session: () => ({ ...session }), hasPermissions: () => allowed, setRuntimePermissionSigner: () => {},
+  const client = { session: () => ({ ...session }), permissionsReady: async () => {},
+    hasPermissions: () => allowed, setRuntimePermissionSigner: () => {},
     requestPermissions: async () => { f.requests++; allowed = false; return { approved: false }; }, getEncryptionNetwork: async () => ({}), ensureEncryptionNetwork: async () => {} } as unknown as TinyCloudWeb;
   const connect = (async () => ({ address: session.address, openkey: { signMessage: async () => ({ signature: "x" }) } })) as unknown as typeof connectWallet;
   await expect(authorizeBotHistory(client, connect, async () => ({ enabled: true }))).rejects.toThrow(HISTORY_DECLINED);

@@ -203,6 +203,7 @@ describe("TinyCloud One single sign-in approval", () => {
       };
       const botTcw = {
         session: () => tcw.session(),
+        permissionsReady: () => tcw.permissionsReady(),
         hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions)
           || (botGranted && permissions.every((entry) => botHistoryOwnerPermissions(ADDRESS).some((held) => held.path === entry.path))),
         setRuntimePermissionSigner: () => {},

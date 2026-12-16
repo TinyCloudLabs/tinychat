@@ -489,7 +489,7 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
               {unlocking ? (
                 <div role="status" className="mx-auto max-w-md py-6 text-center">
                   <p className="text-body font-medium">Set up private chat</p>
-                  <p className="mt-1 text-callout text-muted-foreground">You’re signed in. Confirm in OpenKey to unlock saved conversations for this session, for up to 30 days.</p>
+                  <p className="mt-1 text-callout text-muted-foreground">You’re signed in. Confirm in OpenKey to unlock saved conversations on this device for up to 7 days.</p>
                 </div>
               ) : waking ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 py-10 text-center">
