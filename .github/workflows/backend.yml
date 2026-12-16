@@ -35,6 +35,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  image:
+    name: Backend image preflight
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check image changes against the deploy scan before merging
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- backend/Dockerfile .dockerignore .trivyignore; then
+            exit 0
+          fi
+          docker build --platform linux/amd64 -t tinychat-backend:check -f backend/Dockerfile .
+          bash .github/scripts/install-security-tool.sh trivy
+          "$RUNNER_TEMP/trivy/trivy" image --image-src docker --severity CRITICAL,HIGH --ignore-unfixed \
+            --ignorefile .trivyignore --exit-code 1 tinychat-backend:check
+
   backend:
     name: Backend and package tests
     runs-on: ubuntu-latest
