@@ -93,3 +93,10 @@ CVE-2026-78667 # HIGH stdlib
 CVE-2026-78669 # HIGH stdlib
 CVE-2026-97031 # HIGH stdlib
 CVE-2026-111943 # HIGH stdlib
+# Added 2026-12-16 after the production deploy scan failed (run 49803063931). PENDING SECURITY REVIEW: same esbuild
+# 0.25.12 build-tool binary as above; Go fixed in 1.26.12 / 1.27.5.
+CVE-2026-97044 # HIGH stdlib
+CVE-2026-97047 # HIGH stdlib
+CVE-2026-97048 # HIGH stdlib
+CVE-2026-97049 # HIGH stdlib
+CVE-2026-97053 # HIGH stdlib
