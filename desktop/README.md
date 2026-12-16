@@ -292,7 +292,11 @@ key kept only for rotation (the signature's key id picks which one verifies it).
 The offer is never shown while a recording is in
 progress (live, paused, starting, stopping or still finishing): it waits until
 recording is idle, and is withdrawn if one starts. Restart installs and relaunches;
-"Later" hides the offer until a newer version is downloaded or the app restarts.
+“Later” hides the notification until a newer version is downloaded or the app restarts.
+To use the downloaded version after dismissing the notification, choose
+**TinyCloud One → Check for Updates… → Restart to update**. This works offline
+when the verified update is ready and recording is idle. If no update is
+ready to install, the menu checks for a release to download as before.
 Updater errors are only logged. The webview gets no `updater:` permission: only
 `desktop_update_status` and `desktop_update_restart`, which refuse while recording.
 
