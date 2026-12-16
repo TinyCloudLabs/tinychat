@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.0-beta.6
+
+### Patch Changes
+
+- 2c8c75f: Offer sign-in when a chat session expires and keep unsent text for the returning owner. Avoid a repeated history check on first send. Report aggregate time to first reply text separately for sleeping and awake bots.
+
 ## 0.18.0-beta.5
 
 ### Patch Changes
