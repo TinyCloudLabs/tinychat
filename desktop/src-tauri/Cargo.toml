@@ -20,6 +20,11 @@ serde_json = "1"
 [dependencies]
 tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-opener = "2"
+# In-app updates (src/desktop_update.rs, TC-4275). ~2.12: 2.13 requires tauri 2.12, and this crate's lock pins
+# tauri 2.11.
+tauri-plugin-updater = "~2.12"
+# Reads the key id of the updater's trusted keys and release signatures (src/desktop_update.rs).
+base64 = "0.22"
 url = "2"
 recorder-state = { path = "../recorder-state" }
 wav-snapshot = { path = "../wav-snapshot" }
@@ -264,6 +269,8 @@ tempfile = "3"
 muda = { version = "0.19", default-features = false }
 # tauri::test's mock runtime exercises app menu state, events, and (off macOS) native menu building in tests (src/app_menu.rs).
 tauri = { version = "2", features = ["test"] }
+# The verifier tauri-plugin-updater runs, for the release script's signature fixture (src/desktop_update.rs).
+minisign-verify = "0.2"
 
 
 # macOS 27 dyld rejects some stripped proc-macro dylibs with a misaligned
