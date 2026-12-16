@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.0-beta.5
+
+### Patch Changes
+
+- 8fa4f2f: Update Debian's shadow packages and exclude the frontend build toolchain from the backend image. Check image changes with the deployment scanner on pull requests.
+
 ## 0.18.0-beta.4
 
 ### Patch Changes
