@@ -183,3 +183,33 @@ test("evaluateDesktopBudgets enforces hard metrics and regression multiplier", (
   assert.equal(res.rows.find((r) => r.metric === "mac.signedOutFcpMs")?.status, "FAIL");
   assert.equal(res.rows.find((r) => r.metric === "mac.networkBeforeFeed")?.status, "FAIL");
 });
+
+test("desktop-boot-probe.sh reports exit code and stderr line count on failure without printing raw stderr", () => {
+  const work = mkdtempSync(path.join(tmpdir(), "desktop-probe-fail-"));
+  try {
+    const fakeBin = path.join(work, "failing-exo");
+    const outPath = path.join(work, "out.jsonl");
+    const probeScript = path.join(repo, "scripts/release/desktop-boot-probe.sh");
+    writeFileSync(
+      fakeBin,
+      `#!/usr/bin/env node
+console.error("SENSITIVE_STDERR_MARKER_1");
+console.error("SENSITIVE_STDERR_MARKER_2");
+console.error("SENSITIVE_STDERR_MARKER_3");
+process.exit(7);
+`,
+    );
+    chmodSync(fakeBin, 0o755);
+
+    const res = spawnSync(
+      "bash",
+      [probeScript, "--mode", "cold", "--runs", "1", "--out", outPath, fakeBin],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /exited with 7 without emitting \[EXO_PERF_PROBE\] \(stderr lines: 3\)/);
+    assert.doesNotMatch(res.stderr, /SENSITIVE_STDERR_MARKER/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});

@@ -43,3 +43,11 @@ smithers.db-wal
 *.jks
 *.keystore
 mobile/android/app/libs/sherpa-onnx-static-link-onnxruntime-*.aar
+
+# Local RTT perf harness throwaway key records and outputs
+/record.json
+test/perf/record.json
+test/perf/*.record.json
+test/perf/*record*.json
+test/perf/web-rtt-results.json
+test/perf/*-results.json

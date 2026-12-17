@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Parameterized RTT measurement runner for the web app against a local node + backend stub.
 // Emulates 40 ms / 150 ms RTT and offline runs, collecting exo:* marks and endpoint counts (no URLs/tokens).
+// Only a throwaway test private key is allowed in --record (never a real account key); it is injected via initScript, never a URL query string.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -143,7 +144,10 @@ try {
   const seedCtx = await browser.newContext({ serviceWorkers: "block" });
   await guard(seedCtx, externalOrigins);
   const seedPage = await seedCtx.newPage();
-  await seedPage.goto(`${BASE}/seed.html?pk=${encodeURIComponent(REC.pk)}`);
+  await seedPage.addInitScript((pk) => {
+    window.__EXO_PERF_SEED_PK__ = pk;
+  }, REC.pk);
+  await seedPage.goto(`${BASE}/seed.html`);
   await seedPage.waitForFunction(() => /SEEDED|SEED_ERROR/.test(document.body.innerText), null, { timeout: 120_000 });
   const seedText = await seedPage.innerText("#out");
   if (!seedText.startsWith("SEEDED")) throw new Error(`Seed failed: ${seedText.slice(0, 120)}`);

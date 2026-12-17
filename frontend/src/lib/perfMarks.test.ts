@@ -8,7 +8,29 @@ import {
   resetExoMarksForTests,
 } from "./perfMarks";
 
+type GlobalKey = "dispatchEvent" | "requestAnimationFrame" | "cancelAnimationFrame" | "performance";
+const savedGlobals = new Map<GlobalKey, PropertyDescriptor | undefined>();
+
+function mockGlobal(key: GlobalKey, value: unknown): void {
+  if (!savedGlobals.has(key)) {
+    savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+}
+
+function restoreGlobals(): void {
+  for (const [key, descriptor] of savedGlobals) {
+    if (descriptor) {
+      Object.defineProperty(globalThis, key, descriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, key);
+    }
+  }
+  savedGlobals.clear();
+}
+
 const clear = () => {
+  restoreGlobals();
   resetExoMarksForTests();
   performance.clearMarks();
 };
@@ -58,44 +80,32 @@ test("marking exo:feed-first-paint dispatches the window event consumed by after
 
   afterFirstPaint(() => { runs += 1; }, { maxWaitMs: 60_000, scope });
 
-  const originalDispatch = globalThis.dispatchEvent;
-  Object.defineProperty(globalThis, "dispatchEvent", {
-    configurable: true,
-    value: (event: Event) => {
-      for (const cb of [...(listeners.get(event.type) ?? [])]) cb();
-      return true;
-    },
+  mockGlobal("dispatchEvent", (event: Event) => {
+    for (const cb of [...(listeners.get(event.type) ?? [])]) cb();
+    return true;
   });
   try {
     expect(markExo("exo:feed-first-paint", { from: "device-copy" })).toBe(true);
     expect(runs).toBe(1);
     expect(FIRST_PAINT_EVENT).toBe("exo:feed-first-paint");
   } finally {
-    Object.defineProperty(globalThis, "dispatchEvent", { configurable: true, value: originalDispatch });
+    restoreGlobals();
   }
 });
 
 test("afterPaintFrames uses double requestAnimationFrame and supports cancellation", () => {
-  const originalRaf = globalThis.requestAnimationFrame;
-  const originalCancel = globalThis.cancelAnimationFrame;
   const queue = new Map<number, FrameRequestCallback>();
   const cancelled: number[] = [];
   let nextId = 1;
 
-  Object.defineProperty(globalThis, "requestAnimationFrame", {
-    configurable: true,
-    value: (cb: FrameRequestCallback) => {
-      const id = nextId++;
-      queue.set(id, cb);
-      return id;
-    },
+  mockGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    const id = nextId++;
+    queue.set(id, cb);
+    return id;
   });
-  Object.defineProperty(globalThis, "cancelAnimationFrame", {
-    configurable: true,
-    value: (id: number) => {
-      cancelled.push(id);
-      queue.delete(id);
-    },
+  mockGlobal("cancelAnimationFrame", (id: number) => {
+    cancelled.push(id);
+    queue.delete(id);
   });
 
   try {
@@ -118,18 +128,16 @@ test("afterPaintFrames uses double requestAnimationFrame and supports cancellati
     expect(cancelled).toContain(3);
     expect(firedCancelled).toBe(0);
   } finally {
-    Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: originalRaf });
-    Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: originalCancel });
+    restoreGlobals();
   }
 });
 
 test("markExo and readExoMarks never throw when User Timing is unavailable", () => {
-  const original = globalThis.performance;
-  Object.defineProperty(globalThis, "performance", { configurable: true, value: undefined });
+  mockGlobal("performance", undefined);
   try {
     expect(() => markExo("exo:boot")).not.toThrow();
     expect(readExoMarks()).toEqual([]);
   } finally {
-    Object.defineProperty(globalThis, "performance", { configurable: true, value: original });
+    restoreGlobals();
   }
 });

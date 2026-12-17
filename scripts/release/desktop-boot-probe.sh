@@ -210,8 +210,9 @@ run_once() {
   local probe_line
   probe_line=$(grep -m1 '^\[EXO_PERF_PROBE\] ' "$run_log" || true)
   if [ -z "$probe_line" ]; then
-    echo "::error::desktop perf probe run $run_index ($mode) exited with $rc without emitting [EXO_PERF_PROBE]" >&2
-    sed -n '1,40p' "$err_log" >&2 || true
+    local err_lines
+    err_lines=$(wc -l < "$err_log" 2>/dev/null | tr -d '[:space:]' || echo 0)
+    echo "::error::desktop perf probe run $run_index ($mode) exited with $rc without emitting [EXO_PERF_PROBE] (stderr lines: ${err_lines:-0})" >&2
     return 1
   fi
 
@@ -235,7 +236,7 @@ NODE
 shared_profile=""
 if [ "$mode" = "warm" ]; then
   shared_profile=$(make_profile "warm")
-  run_once "$shared_profile" "0" "0"
+  run_once "$shared_profile" "0" "0" || exit 1
   sleep 1
 fi
 
@@ -246,7 +247,7 @@ while [ "$i" -le "$runs" ]; do
   else
     run_profile=$(make_profile "$mode-$i")
   fi
-  run_once "$run_profile" "$i" "1"
+  run_once "$run_profile" "$i" "1" || exit 1
   i=$((i + 1))
   sleep 1
 done
