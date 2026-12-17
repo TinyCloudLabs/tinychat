@@ -257,7 +257,12 @@ export function BotsChat<Bot extends ControllerBot>({
       await stopStandingArea(area, revokeOwnerRead);
     },
     chatReadAccess: {
-      listChats: async () => (await Promise.all([listThreads(tcw), listTelegramChats(tcw)])).flat(),
+      listChats: () => listThreads(tcw),
+      readDeniedChatIds,
+      setChatDenied,
+    },
+    telegramChatReadAccess: {
+      listChats: () => listTelegramChats(tcw),
       readDeniedChatIds,
       setChatDenied,
     },

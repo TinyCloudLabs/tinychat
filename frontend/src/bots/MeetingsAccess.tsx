@@ -130,6 +130,9 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
         {onNotNow ? <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onNotNow}>{ASK_STRINGS.notNow}</Button> : null}
       </div>
       {failed ? <p role="alert" className="text-callout text-muted-foreground">{COPY.failed}</p> : null}
+      {AREA === "telegram" && state === "on" && chatList && loadedApi === api && api.telegramChatReadAccess ? (
+        <ChatReadAccess api={api.telegramChatReadAccess} telegram />
+      ) : null}
       {AREA === "feed_chats" && chatList && loadedApi === api && api.chatReadAccess ? <ChatReadAccess api={api.chatReadAccess} /> : null}
     </section>
   );
