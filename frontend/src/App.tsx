@@ -1900,7 +1900,7 @@ export function App() {
     >
     <ActiveRecordingSignOutBridge onState={(next) => { recorderSignOutRef.current = next; }} />
     <div
-      className="flex flex-col bg-background text-foreground"
+      className="tc-app-viewport flex flex-col bg-background text-foreground"
       style={{ height: "var(--tc-app-height, 100dvh)" }}
     >
       {LOCAL_VALIDATION && (

@@ -20,7 +20,17 @@ export function useVisualViewportFit(): void {
     let frame = 0;
     const apply = () => {
       frame = 0;
-      root.style.setProperty("--tc-app-height", `${Math.round(vv.height)}px`);
+      // The in-flow shell starts at document zero. WebKit can pan both the
+      // window and the visual viewport to reveal a focused textarea. Resize
+      // and pan arrive separately. Never chase pinch zoom or elastic overscroll.
+      const height = Math.round(vv.height);
+      const pan = window.scrollY + vv.offsetTop;
+      const top = vv.scale === 1 && pan > 0
+        ? Math.max(0, Math.min(Math.round(pan), Math.max(window.innerHeight, root.clientHeight) - height))
+        : 0;
+      root.style.setProperty("--tc-app-height", `${height}px`);
+      if (top) root.style.setProperty("--tc-app-top", `${top}px`);
+      else root.style.removeProperty("--tc-app-top");
     };
     // visualViewport fires resize/scroll in bursts (one per keyboard-animation
     // frame); coalesce to a single rAF write to avoid layout thrash.
@@ -30,12 +40,15 @@ export function useVisualViewportFit(): void {
     };
 
     apply();
+    window.addEventListener("scroll", schedule);
     vv.addEventListener("resize", schedule);
     vv.addEventListener("scroll", schedule);
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule);
       vv.removeEventListener("resize", schedule);
       vv.removeEventListener("scroll", schedule);
+      root.style.removeProperty("--tc-app-top");
       root.style.removeProperty("--tc-app-height");
     };
   }, []);
