@@ -1,13 +1,15 @@
 import { appPlatform } from "../platform";
 
-// Build-time opt-in for Track 1 voiceprint speaker matching in the naming cascade.
-// Off by default until Track 1 launch gates (TC-4612) clear; while off, the naming
-// pipeline behaves identically to Kimi + Calendar alone.
+const WEB_ORIGIN = "https://tinycloud.one";
 
 /** Exact-match "true", matching the contract of VITE_SPEAKER_NAME_SUGGESTIONS and VITE_CALENDAR_LINKING. */
 export function voiceprintNamingEnabled(): boolean {
   try {
-    return import.meta.env.VITE_BIOMETRICS_VOICEPRINTS === "true";
+    if (import.meta.env.VITE_BIOMETRICS_VOICEPRINTS !== "true") return false;
+    // Pages also serves this bundle on aliases. Never fall back to the older
+    // web registration or its pending invitations on those hosts.
+    return import.meta.env.VITE_BIOMETRICS_VOICEPRINT_FAMILY !== "true" ||
+      appPlatform() !== "web" || location.origin === WEB_ORIGIN;
   } catch {
     return false;
   }
@@ -23,7 +25,7 @@ export function voiceprintFamilyEnabled(): boolean {
     if (platform === "web" || import.meta.env.VITE_EXO_CHANNEL !== "beta") return false;
   } else if (flag !== "true") return false;
   const allowed = {
-    web: "https://tinycloud.one",
+    web: WEB_ORIGIN,
     tauri: "tauri://localhost",
     ios: "capacitor://localhost",
     android: "https://localhost",
