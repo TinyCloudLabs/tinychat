@@ -54,7 +54,7 @@ export function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>, send: () 
 export function useDraft(
   onSend: (text: string) => void,
   blocked: boolean,
-  controlled?: { draft?: string; onDraftChange?: (text: string) => void },
+  controlled?: { draft?: string; onDraftChange?: (text: string) => void; clearOnSend?: boolean },
 ) {
   const [localDraft, setLocalDraft] = useState("");
   const draft = controlled?.draft !== undefined ? controlled.draft : localDraft;
@@ -69,7 +69,7 @@ export function useDraft(
   const send = () => {
     if (!ready) return;
     onSend(draft.trim());
-    setDraft("");
+    if (controlled?.clearOnSend !== false) setDraft("");
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -85,6 +85,8 @@ interface AskBoxProps {
   onOpenMain: () => void;
   draft?: string;
   onDraftChange?: (text: string) => void;
+  /** Feed agents clear only the submitted draft after delivery is confirmed. */
+  clearOnSend?: boolean;
   /** Optional selectable agents (bots + connected Feed agents). When > 1, clicking the chip opens a picker. */
   agents?: readonly AskAgentOption[];
   selectedAgentId?: string;
@@ -99,12 +101,13 @@ export function AskBox({
   onOpenMain,
   draft: controlledDraft,
   onDraftChange,
+  clearOnSend,
   agents,
   selectedAgentId,
   onSelectAgent,
   statusNotice = null,
 }: AskBoxProps) {
-  const { draft, setDraft, ready, send, submit } = useDraft(onSend, working, { draft: controlledDraft, onDraftChange });
+  const { draft, setDraft, ready, send, submit } = useDraft(onSend, working, { draft: controlledDraft, onDraftChange, clearOnSend });
   const copyToSchedule = useContext(FeedTaskComposer);
   const [menuOpen, setMenuOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -148,6 +151,7 @@ export function AskBox({
         <label className="block">
           <span className="sr-only">{placeholder}</span>
           <textarea
+            key={selectedAgentId}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => sendOnEnter(event, send)}

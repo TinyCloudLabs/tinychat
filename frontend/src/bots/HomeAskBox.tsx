@@ -100,8 +100,9 @@ function buildAskAgentOptions(
         bot: bot.face,
       });
     }
-  } else {
-    botOptions.push({
+  }
+  if (!botOptions.some((option) => option.id === "bot:main")) {
+    botOptions.unshift({
       id: "bot:main",
       kind: "bot",
       label: "TrustBot",
@@ -150,14 +151,17 @@ function useAskTarget({
   activeFeedAgentLabel?: string | null;
   onSendToFeedAgent?: (agent: RegisteredFeedAgent, text: string) => Promise<void>;
 }) {
-  const botsNav = useBotsNav();
+  const nav = useBotsNav();
+  const botsNav = nav?.ownerDid && nav.ownerDid.toLowerCase() !== account?.toLowerCase() ? null : nav;
   const options = useMemo(
     () => buildAskAgentOptions(botsNav, feedAgents, activeFeedAgentId, activeFeedAgentLabel),
     [botsNav, feedAgents, activeFeedAgentId, activeFeedAgentLabel],
   );
   const [selectedId, setSelectedId] = useState<string>(() => readSelectedAskAgent(account) ?? "bot:main");
+  // Only Main shares a draft with Chat. Other recipients keep independent, in-memory drafts.
+  const [drafts, setDrafts] = useState<Record<string, { text: string }>>({});
   const [sendingFeed, setSendingFeed] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{ recipient: string; tone: "ok" | "error"; text: string } | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
@@ -170,6 +174,15 @@ function useAskTarget({
 
   const effectiveId = options.some((opt) => opt.id === selectedId) ? selectedId : "bot:main";
   const selectedOption = options.find((opt) => opt.id === effectiveId) ?? options[0]!;
+  const composer = (draft: string, onDraftChange: (text: string) => void) =>
+    effectiveId === "bot:main" ? { draft, onDraftChange } : {
+      draft: drafts[effectiveId]?.text ?? "",
+      onDraftChange: (text: string) => setDrafts(current => ({ ...current, [effectiveId]: { text } })),
+      clearOnSend: selectedOption.kind !== "feed",
+    };
+  const unavailable = selectedOption.kind === "feed"
+    ? sendingFeed || !onSendToFeedAgent
+    : effectiveId !== "bot:main" && !botsNav?.chats;
 
   const selectAgent = useCallback((nextId: string) => {
     setSelectedId(nextId);
@@ -180,27 +193,30 @@ function useAskTarget({
   const sendToFeed = useCallback(async (agentId: string, text: string) => {
     const target = feedAgents?.find((candidate) => candidate.agentId === agentId);
     if (!target || !onSendToFeedAgent) return;
+    const sent = drafts[effectiveId];
     setSendingFeed(true);
     setStatusNotice(null);
     if (noticeTimerRef.current !== undefined) clearTimeout(noticeTimerRef.current);
     try {
       await onSendToFeedAgent(target, text);
-      setStatusNotice({ tone: "ok", text: `Sent to ${formatHandle(target.label)}.` });
+      setDrafts(current => current[effectiveId] === sent ? { ...current, [effectiveId]: { text: "" } } : current);
+      setStatusNotice({ recipient: effectiveId, tone: "ok", text: `Sent to ${formatHandle(target.label)}.` });
       noticeTimerRef.current = setTimeout(() => setStatusNotice(null), 4_000);
     } catch {
-      setStatusNotice({ tone: "error", text: `Could not reach ${formatHandle(target.label)}. Try again.` });
+      setStatusNotice({ recipient: effectiveId, tone: "error", text: `Could not reach ${formatHandle(target.label)}. Try again.` });
     } finally {
       setSendingFeed(false);
     }
-  }, [feedAgents, onSendToFeedAgent]);
+  }, [feedAgents, onSendToFeedAgent, drafts, effectiveId]);
 
   return {
     options,
     effectiveId,
     selectedOption,
     selectAgent,
-    sendingFeed,
-    statusNotice,
+    composer,
+    unavailable,
+    statusNotice: statusNotice?.recipient === effectiveId ? statusNotice : null,
     sendToFeed,
     botsNav,
   };
@@ -229,11 +245,9 @@ function MainAskHandoff({
   const [draft, setDraftState] = useState(() => bridge?.getDraft?.() ?? readPendingMainDraft(account));
   const setDraft = useCallback((text: string) => {
     setDraftState(text);
-    if (target.effectiveId === "bot:main") {
-      if (bridge?.setDraft) bridge.setDraft(text);
-      else setPendingMainDraft(account, text);
-    }
-  }, [account, bridge, target.effectiveId]);
+    if (bridge?.setDraft) bridge.setDraft(text);
+    else setPendingMainDraft(account, text);
+  }, [account, bridge]);
   const openChat = useCallback(() => {
     void navigate(botPath("main"));
   }, [navigate]);
@@ -244,7 +258,8 @@ function MainAskHandoff({
       return;
     }
     const botKey = target.selectedOption.id.slice("bot:".length);
-    if (botKey !== "main" && target.botsNav?.chats) {
+    if (botKey !== "main") {
+      if (!target.botsNav?.chats) return;
       void target.botsNav.chats.send(botKey, text);
       void navigate(botPath(botKey));
       return;
@@ -257,13 +272,11 @@ function MainAskHandoff({
   }, [account, bridge, navigate, target]);
   const asks = bridge?.asks;
   // Mounted bot chats can queue follow-ups. External Feed agents still require a single send.
-  const busy = target.selectedOption.kind === "feed" && target.sendingFeed;
   return (
     <>
       <AskBox
-        working={busy}
-        draft={draft}
-        onDraftChange={setDraft}
+        working={target.unavailable}
+        {...target.composer(bridge?.getDraft?.() ?? draft, setDraft)}
         onSend={send}
         onOpenMain={openChat}
         agents={target.options}
@@ -341,6 +354,7 @@ export function HomeAskBox({
   if (inRouter && account !== null && savedView !== "classic") {
     return (
       <MainAskHandoff
+        key={JSON.stringify([account, tcw?.spaceId])}
         account={account}
         feedAgents={feedAgents}
         activeFeedAgentId={activeFeedAgentId}
@@ -351,6 +365,7 @@ export function HomeAskBox({
   }
   return (
     <MainAsk
+      key={JSON.stringify([account, tcw?.spaceId])}
       api={api}
       roster={roster}
       tcw={tcw}
@@ -493,15 +508,18 @@ function MainAsk({
       void target.sendToFeed(feedId, text);
       return;
     }
-    setOpen(true);
-    void chat.send(text);
+    if (target.effectiveId === "bot:main") {
+      setOpen(true);
+      void chat.send(text);
+    } else {
+      void target.botsNav?.chats?.send(target.effectiveId.slice("bot:".length), text);
+    }
   };
   return (
     <>
       <AskBox
-        working={target.selectedOption.kind === "feed" ? target.sendingFeed : isWorking(chat.state.turn)}
-        draft={chat.draft}
-        onDraftChange={chat.setDraft}
+        working={target.unavailable || (target.effectiveId === "bot:main" && isWorking(chat.state.turn))}
+        {...target.composer(chat.draft, chat.setDraft)}
         onSend={send}
         onOpenMain={openChat}
         agents={target.options}
@@ -522,7 +540,7 @@ function MainAsk({
         state={chat.state}
         draft={chat.draft}
         onDraftChange={chat.setDraft}
-        onSend={send}
+        onSend={chat.send}
         onRetry={chat.retry}
         onRetryHistory={() => void chat.loadHistory()}
         onShowHistory={() => void chat.requestHistory()}
