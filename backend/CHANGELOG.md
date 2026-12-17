@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.0-beta.9
+
+### Patch Changes
+
+- a952fde: Private assistants in the Feed pilot now put requested cards and suggestions directly in your private Feed by default. Change the rule per assistant and topic. Existing drafts stay in review. See a larger avatar beside the latest chat reply and a gently animated cloud on private Feed cards.
+
 ## 0.18.0-beta.8
 
 ### Patch Changes

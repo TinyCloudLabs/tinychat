@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CalendarClockIcon, ChevronDownIcon, ClockIcon } from "lucide-react";
 import { feedTaskCommand, type FeedTaskCommand, type FeedTasksView } from "@tinyboilerplate/core";
-import { BotAvatar, MAIN_BOT } from "@/bots/BotAvatar";
-import { useBotsNav } from "@/bots/botsNav";
+import { MAIN_BOT } from "@/bots/BotAvatar";
+import { PrivateFeedByline } from "./PrivateFeedByline";
+import { type NavBot, useBotsNav } from "@/bots/botsNav";
 import { Button } from "@/components/ui/button";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
 import { deviceTimeZone } from "./adaptive/engine";
@@ -37,7 +38,10 @@ export function FeedTasks(props: Props) {
 }
 
 function OwnerTasks({ owner, request = requestFeedTasks, children }: Props) {
-  const main = useBotsNav()?.bots.find(bot => bot.key === "main")?.face ?? MAIN_BOT;
+  const nav = useBotsNav();
+  const main = (nav?.ownerDid?.toLowerCase() === owner.toLowerCase()
+    ? nav.bots.find(bot => bot.key === "main" && bot.environment === "private") : undefined)
+    ?? { name: MAIN_BOT.name, face: MAIN_BOT };
   const [view, setView] = useState<FeedTasksView | null>(null);
   const [editor, setEditor] = useState<{ id: string; draft: string } | null>(null);
   const review = useCallback((draft: string) => {
@@ -190,7 +194,7 @@ function BriefEditor({ id, draft, name, busy, save, onCancel }: Actions & { id: 
   );
 }
 
-function BriefCard({ task, main, busy, save }: Actions & { task: Task; main: React.ComponentProps<typeof BotAvatar>["bot"] }) {
+function BriefCard({ task, main, busy, save }: Actions & { task: Task; main: Pick<NavBot, "name" | "face"> }) {
   const [confirm, setConfirm] = useState(false);
   const { id, result, state } = task;
   const pause = state === "running" || state === "scheduled" || state === "retrying";
@@ -205,12 +209,9 @@ function BriefCard({ task, main, busy, save }: Actions & { task: Task; main: Rea
   }[state];
   return (
     <article className={cardClass} aria-label={task.prompt}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-        <BotAvatar bot={main} decorative motion="off" size={32} working={state === "running"} />
-        <span className="font-semibold">{main.name}</span>
-        <span className="text-muted-foreground">TinyCloud One · Private brief</span>
+      <PrivateFeedByline bot={main} kind="Private brief" working={state === "running"}>
         {result && <time className="sm:ml-auto text-muted-foreground" dateTime={new Date(result.at).toISOString()}>{stamp(result.at, task.zone)}</time>}
-      </div>
+      </PrivateFeedByline>
       <h3 className="mt-2 text-[17px] font-semibold leading-snug">{task.prompt}</h3>
       {result && <BriefText key={result.at} text={result.text} />}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 border-t border-border pt-2 text-sm">

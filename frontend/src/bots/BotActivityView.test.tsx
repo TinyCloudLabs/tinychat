@@ -98,6 +98,21 @@ test("each activity line is shown between the messages, with its plural right, a
   expect(order.indexOf("Changed 2 files")).toBeLessThan(order.indexOf("Fixed."));
 });
 
+const chatClouds = (host: HTMLElement) => host.querySelector("[data-bots-chat-end]")!.parentElement!.querySelectorAll("[data-private-cloud-character]");
+
+test("only the latest readable bot reply has a portrait, even with a trailing owner line", async () => {
+  const { api } = fakeApi();
+  api.listConversation = async () => ({ messages: [...MESSAGES,
+    { id: "b2", role: "bot", text: "Tests passed.", at: AT(21) },
+    { id: "u2", role: "user", text: "Thank you", at: AT(28) },
+  ], activity: ACTIVITY });
+  const host = await render(api);
+  const replies = host.querySelectorAll("[data-bot-reply]");
+  expect(replies).toHaveLength(2);
+  expect(chatClouds(host)).toHaveLength(1);
+  expect(replies[1]!.parentElement!.contains(chatClouds(host)[0]!)).toBe(true);
+});
+
 test("an activity line arriving during a turn is shown before the reply and stays after it", async () => {
   const { api, turns } = fakeApi();
   const host = await render(api);
@@ -111,10 +126,13 @@ test("an activity line arriving during a turn is shown before the reply and stay
   await flush();
   await act(async () => turns[0]!.emit({ type: "activity", activity: { id: ID(9), verb: "ran_commands", count: 2, at: AT(40) } }));
   expect(activityLines(host).at(-1)).toBe("Ran 2 commands");
+  expect(chatClouds(host)).toHaveLength(1);
   const renderMarkdown = spyOn(markdown, "BriefMarkdown");
   try {
     await act(async () => turns[0]!.emit({ type: "delta", text: "Ran " }));
     await act(async () => turns[0]!.emit({ type: "delta", text: "them." }));
+    expect(chatClouds(host)).toHaveLength(1);
+    expect(host.querySelector("[data-bot-working-row]")!.contains(chatClouds(host)[0]!)).toBe(true);
     expect(renderMarkdown.mock.calls.map(([props]) => props.markdown)).toEqual(["Ran ", "Ran them."]);
     expect([...host.querySelectorAll("[data-bot-reply]")].map((node) => node.textContent)).toEqual(["Fixed.", "Ran them."]);
   } finally {
@@ -127,6 +145,8 @@ test("an activity line arriving during a turn is shown before the reply and stay
   await flush();
   expect(activityLines(host).at(-1)).toBe("Ran 2 commands");
   expect(host.textContent).toContain("Ran them.");
+  expect(chatClouds(host)).toHaveLength(1);
+  expect(host.querySelectorAll("[data-bot-reply]")[1]!.parentElement!.contains(chatClouds(host)[0]!)).toBe(true);
 });
 
 test("on a wide screen the pill opens a column with the activity newest first, and TinyCloud TEE · asleep (TC-4558: the row names the runtime)", async () => {

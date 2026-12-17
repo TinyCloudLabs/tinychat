@@ -93,15 +93,21 @@ function ActivityLine({ item }: { item: ActivityItem }) {
   );
 }
 
-function Line({ role, text, face }: Pick<ChatLine, "role" | "text"> & { face?: ViewBot["face"] }) {
+// Keep the text column fixed as the one visible face passes to the next turn.
+// The working mark lives in this same space, including while text streams.
+const replySize = 64;
+const replyMark = "absolute left-0 -top-3 origin-left scale-[0.625] sm:scale-100";
+
+function Line({ role, text, face, progress }: Pick<ChatLine, "role" | "text"> & { face?: ViewBot["face"]; progress?: ReactNode }) {
   return role === "user" ? (
     <p className="max-w-[80%] self-end whitespace-pre-wrap break-words rounded-[18px] rounded-br-[4px] bg-surface-2 px-4 py-2.5 text-body text-foreground">
       {text}
     </p>
   ) : (
-    <div className="flex items-start gap-3">
-      {face ? <BotAvatar bot={face} size={34} motion="off" decorative className="mt-0.5 hidden sm:inline-flex" /> : null}
-      <div className="min-w-0 max-w-[40rem] flex-1" data-bot-reply=""><BriefMarkdown markdown={text} /></div>
+    <div className="relative min-w-0 pl-12 sm:pl-[76px]">
+      {face && !progress ? <BotAvatar bot={face} size={replySize} motion="off" decorative className={replyMark} /> : null}
+      {text && <div data-bot-reply=""><BriefMarkdown markdown={text} /></div>}
+      {progress && <div className={text ? "mt-3" : undefined}>{progress}</div>}
     </div>
   );
 }
@@ -112,8 +118,16 @@ const CompletedMessages = memo(function CompletedMessages({ lines, activity, nam
   lines: readonly ChatLine[];
   activity: readonly ActivityItem[];
   name: string;
-  face: ViewBot["face"];
+  face?: ViewBot["face"];
 }) {
+  let latestReply: ChatLine | undefined;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (line.role === "bot" && !line.app && !line.unreadableHistory && line.text) {
+      latestReply = line;
+      break;
+    }
+  }
   const after = new Map<string | null, ActivityItem[]>();
   for (const item of activity) {
     if (item.inTurn) continue;
@@ -131,7 +145,7 @@ const CompletedMessages = memo(function CompletedMessages({ lines, activity, nam
             ? <p className="text-callout text-muted-foreground">{BOT_VIEW_STRINGS.historyUnreadable(name)}</p>
             : line.app
               ? <AppLine decision={line.app} names={line.names} secretCall={line.secretCall} live={line.id.startsWith("local-")} secret={line.secret} />
-              : <Line role={line.role} text={line.text} face={line.role === "bot" ? face : undefined} />}
+              : <Line role={line.role} text={line.text} face={line === latestReply ? face : undefined} />}
           {activityAfter(line.id)}
         </Fragment>
       ))}
@@ -166,10 +180,10 @@ function TurnProgress({ bot, turn, awaitingOwner }: { bot: ViewBot; turn: BotTur
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
-        <BotWorkingStatus bot={bot.face} step={label} />
+        <BotWorkingStatus bot={bot.face} step={label} size={replySize} markClassName={replyMark} />
         {seconds >= 3 && <span aria-hidden className="shrink-0 text-meta tabular-nums text-muted-foreground">{seconds}s</span>}
       </div>
-      {detail && <p className="pl-10 text-sm text-muted-foreground">{detail}</p>}
+      {detail && <p className="text-sm text-muted-foreground">{detail}</p>}
     </div>
   );
 }
@@ -302,6 +316,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
   useOriginMoveDeferral(followUps.length > 0);
   const activity = useBotActivity(chats, bot.key);
   const working = isWorking(turn);
+  const showProgress = working && !unlocking;
   const errors = BOT_VIEW_STRINGS.errors;
   const titleId = useId();
   const composerInput = useRef<HTMLTextAreaElement>(null);
@@ -523,7 +538,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
               {history === "failed" && !working && turn?.error !== "signed_out" ? <Failure text={BOT_VIEW_STRINGS.historyFailed(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} /> : null}
               {history === "declined" && !turn && !unlocking ? <Failure text={errors.history_declined(bot.name)} onRetry={() => void chats.loadHistory(bot.key)} declined /> : null}
               {earlierHistory ? <LazyEarlierHistoryAction move={earlierHistory} /> : null}
-              <CompletedMessages lines={lines} activity={activity} name={bot.name} face={bot.face} />
+              <CompletedMessages lines={lines} activity={activity} name={bot.name} face={showProgress || turn?.reply ? undefined : bot.face} />
               {last && offers.length > 0 ? offers.map((offer) => {
                 const key = accessOfferKey(offer);
                 return (
@@ -565,8 +580,11 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
                       ? <AppLine decision="access_granted" live />
                       : <Line role="user" text={turn.text} />}
                   {activity.filter((item) => item.inTurn).map((item) => <ActivityLine key={item.id} item={item} />)}
-                  {turn.reply ? <Line role="bot" text={turn.reply} face={bot.face} /> : null}
-                  {working && !unlocking ? <TurnProgress key={turn.startedAt} bot={bot} turn={turn} awaitingOwner={awaitingOwner} /> : null}
+                  {turn.reply || showProgress ? (
+                    <Line role="bot" text={turn.reply} face={bot.face} progress={showProgress
+                      ? <TurnProgress key={turn.startedAt} bot={bot} turn={turn} awaitingOwner={awaitingOwner} />
+                      : null} />
+                  ) : null}
                   {turn.state === "error" ? <Failure text={errors[turn.error ?? "failed"](bot.name)} onRetry={() => chats.retry(bot.key)} declined={turn.error === "history_declined"} signedOut={turn.error === "signed_out"} onReconnect={onReconnect} /> : null}
                 </>
               ) : null}

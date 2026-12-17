@@ -202,8 +202,8 @@ const control = Bun.serve({
       const botId = turnMatch[1]!;
       if (req.method === "POST") {
         const input: unknown = await req.json().catch(() => null);
-        const proactive = gateway.beginTurn(botId, isRecord(input) && input.fromOwner === true);
-        return Response.json({ proactive });
+        const feedPolicy = gateway.beginTurn(botId, isRecord(input) && input.fromOwner === true);
+        return Response.json({ feedPolicy });
       }
       if (req.method === "DELETE") void gateway.endTurn(botId);
       else return new Response(null, { status: 405 });

@@ -60,16 +60,17 @@ export function BotWorkingMark({ bot, size = 28, className }: BotWorkingMarkProp
 }
 
 interface BotWorkingStatusProps extends BotWorkingMarkProps {
+  markClassName?: string;
   /** The step in progress, in the owner's words (workingStep.ts). */
   step: string;
 }
 
 /** The waiting row: the mark, then the step text. A screen reader hears the text once each time it changes. */
-export function BotWorkingStatus({ bot, size = 28, step, className }: BotWorkingStatusProps) {
+export function BotWorkingStatus({ bot, size = 28, step, className, markClassName }: BotWorkingStatusProps) {
   const motion = useWorkingMotion();
   return (
     <div data-bot-working-row="" className={cn("tc-bot-working-row flex min-w-0 items-center gap-3", className)}>
-      <BotWorkingMark bot={bot} size={size} />
+      <BotWorkingMark bot={bot} size={size} className={markClassName} />
       <span
         role="status"
         aria-live="polite"

@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { type ActivityRecord, HistoryJournal, type HistoryGrantUpdate, type HistoryOptions, type HistoryPermission, readHistoryRevocation, removeHistoryRevocation, saveHistoryRevocation, type StagedHistory, updateHistoryPermission } from "./history";
 import { isRecord } from "./guards";
+import { type FeedPolicy, feedPolicyHint } from "./feed-posts";
 import { type BotLayout, botLayout, type LayoutRoots } from "./layout";
 import { MESSAGING_STRINGS } from "./messaging-strings";
 import { BOT_ID, botIdFor, MAIN_BOT_NAME, MAIN_KEY } from "./owner";
@@ -100,7 +101,7 @@ export interface SandboxLauncher {
   /** `botName` is the name the owner sees, for the bot's prompt only; absent, the prompt uses MAIN_BOT_NAME. */
   launch(layout: BotLayout, botName?: string): Promise<Sandbox>;
   /** Opens a gateway meter before the bot's model calls. Telemetry failures do not affect the turn. */
-  beginTurn?(layout: BotLayout, fromOwner: boolean): Promise<void | string[]>;
+  beginTurn?(layout: BotLayout, fromOwner: boolean): Promise<void | FeedPolicy>;
   /** Closes the meter after the prompt. The gateway logs once in-flight model calls settle; the supervisor does not wait. */
   endTurn?(layout: BotLayout): Promise<void>;
   /** Retries cleanup for a stopped bot, including after the supervisor has restarted. */
@@ -618,13 +619,10 @@ export class Bot {
         sink.status(state);
       }
       metered = true;
-      const proactive = await this.#launcher.beginTurn?.(this.layout, from === "owner").catch(() => {});
-      // OMP may cache the tool listing. Reflect changes on the next owner turn without restarting the box.
-      // Only fixed topic names can enter this supervisor-authored line.
-      const topics = ["meeting", "conversation", "article", "other"].filter(topic => proactive?.includes(topic));
-      const hint = from === "owner" && topics.length && !text.startsWith("/")
-        ? `[TinyCloud One: In this turn you may suggest one useful private Feed card about ${topics.join(", ")} if relevant. Use submit_feed_post with intent suggest for review.]\n`
-        : "";
+      const policy = await this.#launcher.beginTurn?.(this.layout, from === "owner").catch(() => {});
+      // OMP caches its tool list and resumes previous conversations. Refresh the
+      // current bot's rules on owner turns only. The gateway rechecks every write.
+      const hint = from === "owner" && policy && !text.startsWith("/") ? feedPolicyHint(policy) : "";
       const prompt = hint + promptText(text, from, date);
       if (!messenger || !sandbox.onHostToolCall) {
         await this.#turn(sandbox, prompt, sink);

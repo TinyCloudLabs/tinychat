@@ -9,6 +9,7 @@ export const POST_TOOL = "submit_feed_post";
 const TOPICS = ["meeting", "conversation", "article", "other"] as const;
 type Topic = typeof TOPICS[number];
 type Mode = "ask" | "auto" | "proactive" | "off";
+export type FeedPolicy = Record<Topic, Mode | "direct">;
 type Rule = { bot: string; topic: Topic; mode: Mode };
 type Submission = { topic: Topic; title: string; body: string; intent: "post" | "suggest" };
 type Post = Submission & {
@@ -18,6 +19,17 @@ type Inbox = { posts: Post[]; rules: Rule[] };
 
 const validTopic = (value: unknown): value is Topic => TOPICS.some(t => t === value);
 const validMode = (value: unknown): value is Mode => value === "ask" || value === "auto" || value === "proactive" || value === "off";
+export function isFeedPolicy(value: unknown): value is FeedPolicy {
+  return isRecord(value) && Object.keys(value).length === TOPICS.length &&
+    TOPICS.every(t => value[t] === "direct" || validMode(value[t]));
+}
+
+/** Only fixed categories and modes may enter the supervisor's trusted line. */
+export function feedPolicyHint(policy: FeedPolicy): string {
+  const rules = TOPICS.map(topic => `${topic}=${policy[topic]}`).join(", ");
+  return `[TinyCloud One: Private Feed submissions are available this turn via submit_feed_post. Current rules: ${rules}. Use these over past chat claims. Reading is separate. A capability question never submits a card.]\n`;
+}
+
 const validId = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 const validTime = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 8_640_000_000_000_000;
 const clean = (s: string) => !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(s);
@@ -39,7 +51,7 @@ function validInbox(value: unknown): value is Inbox {
 }
 
 const error = (status: number) => new Response(null, { status });
-const modeFor = (box: Inbox, bot: string, topic: Topic) => box.rules.find(r => r.bot === bot && r.topic === topic)?.mode ?? "ask";
+const modeFor = (box: Inbox, bot: string, topic: Topic) => box.rules.find(r => r.bot === bot && r.topic === topic)?.mode ?? "direct";
 
 export class PrivateFeedPosts {
   readonly #owners = new Map<string, string>();
@@ -92,9 +104,13 @@ export class PrivateFeedPosts {
     return owner !== undefined && isBotKey(bot) && botIdFor(owner, bot) === id;
   }
 
-  proactiveTopics(id: string, bot: string) {
+  policy(id: string, bot: string): FeedPolicy | undefined {
     const box = this.#box(id);
-    return box ? TOPICS.filter(t => modeFor(box, bot, t) === "proactive") : [];
+    if (!box) return;
+    return {
+      meeting: modeFor(box, bot, "meeting"), conversation: modeFor(box, bot, "conversation"),
+      article: modeFor(box, bot, "article"), other: modeFor(box, bot, "other"),
+    };
   }
 
   tool(id: string) {
@@ -102,7 +118,7 @@ export class PrivateFeedPosts {
     if (!this.#box(id)) return;
     return {
       name: POST_TOOL,
-      description: "Submit a plain-text card to the owner's private TinyCloud One Feed. Use post for an owner's explicit request, suggest for an idea. Suggestions always need review. Report the returned state. No external delivery. Only offer unsolicited suggestions for topics invited in the current turn.",
+      description: "Submit a plain-text card to the owner's private TinyCloud One Feed. Use post for an owner's explicit request, suggest for an idea. The owner's posting rules apply. Report the returned state. This cannot approve actions, send anything externally, or read the Feed.",
       inputSchema: { type: "object", additionalProperties: false, required: ["topic", "intent", "title", "body"],
         properties: { topic: { type: "string", enum: TOPICS }, intent: { type: "string", enum: ["post", "suggest"] },
           title: { type: "string", maxLength: 140 }, body: { type: "string", maxLength: 3000 } } },
@@ -122,7 +138,7 @@ export class PrivateFeedPosts {
       return { error: "This card is already in the private Feed. No suggestion was added." };
     }
     if (previous) return { state: previous.state };
-    const direct = mode === "auto" && input.intent === "post";
+    const direct = mode === "direct" || (mode === "auto" && input.intent === "post");
     if (box.posts.length >= 40 || (!direct && box.posts.filter(p => p.state === "pending").length >= 12)) {
       return { error: "The private Feed is full. Ask the owner to review or remove cards." };
     }
@@ -154,9 +170,9 @@ export class PrivateFeedPosts {
       const { action, bot, topic, mode } = command;
       let next: Inbox;
       if (action === "set_mode") {
-        if (Object.keys(command).length !== 4 || typeof bot !== "string" || !isBotKey(bot) || !validTopic(topic) || !validMode(mode)) return error(400);
+        if (Object.keys(command).length !== 4 || typeof bot !== "string" || !isBotKey(bot) || !validTopic(topic) || !(mode === "direct" || validMode(mode))) return error(400);
         const rules = before.rules.filter(r => r.bot !== bot || r.topic !== topic);
-        if (mode !== "ask") rules.push({ bot, topic, mode });
+        if (mode !== "direct") rules.push({ bot, topic, mode });
         if (rules.length > 128) return error(409);
         next = { ...before, rules };
       } else {

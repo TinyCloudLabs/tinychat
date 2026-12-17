@@ -34,11 +34,20 @@ new tool definitions. Check for `submit_feed_post` on the app MCP server.
   Only an active owner chat turn qualifies. The limit is three successful submissions,
   including at most one suggestion, within 15 minutes. The assistant classifies the topic and
   intent. Automatic posting trusts that classification and does not prove that the owner
-  requested a particular card. Leave **Ask me** selected to review each one.
-- **Rules.** **Post automatically** permits direct posts by that assistant for the selected
-  topic. **Be proactive** invites a timely idea during chat and requires review. Suggestions
-  always need review. **Off** blocks future submissions for the topic. Existing posts remain
-  until removed and pending drafts can still be dismissed or approved.
+  requested a particular card. A card cannot authorize an action. Main can still ask a
+  question or propose a supported action using the separate request tools when enabled.
+- **Rules.** Without a saved override, **Show in my Feed** delivers requested cards and
+  suggestions immediately, visible only to the owner. It allows a relevant suggestion in
+  an owner chat without starting background work. **Review suggestions** (auto) holds
+  ideas. **Review everything** (ask) holds all submissions. **Suggest for review**
+  (proactive) invites ideas during chat and holds everything. **Off** blocks the topic.
+  A rule change never promotes a pending card. Existing stored rules keep their meaning.
+  Earlier builds removed the rule for Ask me, so those selections are indistinguishable
+  from an unset default. Re-select Review everything to persist that choice.
+- **Delivery.** Update the bots stack, API and web as one rollout. Older clients assume
+  that an absent rule means review. Refresh web clients after rollout. The gateway checks
+  the current rule on submission even if the conversation started with an older one.
+  The supervisor supplies only fixed per-topic modes to the current bot on owner turns.
 - **Storage.** A locked `feed-posts-v1` directory beside the gateway budget holds an encrypted
   record per owner under a separate dstack-derived key. The limit is 40 cards per owner,
   including at most 12 drafts. Repeated identical submissions use the existing card. A failed
@@ -48,13 +57,13 @@ new tool definitions. Check for `submit_feed_post` on the app MCP server.
 
 ### Private post smoke test
 
-With a synthetic pilot account, ask a private sibling to post a recap from chat. Verify the
-correct avatar and a pending card. Approve once, restart the gateway and check it remains
-visible only to that owner. Enable automatic posting for one topic, explicitly request a new
-post and then a suggestion. Only the first should publish immediately. Turn the topic off
-and check that the next request fails. Verify another assistant still defaults to review and
-that neither the connected Feed nor its logs contain the canary text. Remove the test cards
-and rules, then remove the pilot address and restart the gateway to hide the controls.
+With a synthetic pilot account, ask a private sibling whether it can post. Verify no
+card is created. Request a recap and then a suggestion. Both should appear directly
+with that bot's portrait. Restart the gateway and check both remain. Choose Review
+everything for one topic, submit a new card and reset the rule. Confirm the draft
+still needs review. Turn the topic off and check the next submission fails. Confirm
+another assistant keeps its own rules and no connected agent sees the cards. Remove
+the test cards and rules, then remove the pilot address and restart to hide the controls.
 
 ## Scheduled Feed briefs
 
