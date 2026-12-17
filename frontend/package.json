@@ -1,12 +1,13 @@
 {
   "name": "@tinychat/frontend",
-  "version": "0.30.1-beta.1",
+  "version": "0.30.1-beta.6",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "dev:apps": "(test -f localhost.pem || mkcert -cert-file localhost.pem -key-file localhost-key.pem localhost 127.0.0.1) && VITE_ONE_APPS=true vite --port 5190 --strictPort",
     "build": "tsc && vite build && if [ \"${CF_PAGES:-}\" = 1 ]; then node ../scripts/build-agent-surface.mjs; fi",
+    "build:perf-fixture": "vite build --config scripts/perf-feed.vite.ts",
     "preview": "vite preview",
     "test": "bun test",
     "test:audio-hash-dom": "node --test src/lib/audio/audioHash.node.mjs"

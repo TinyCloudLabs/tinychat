@@ -257,6 +257,29 @@ test("a connected filter hides personal posts without trapping a personal-only a
   expect(section("updates").textContent).toContain("Personal update");
 });
 
+test("ratings address only the connected card in mixed Updates, independently of owner actions", async () => {
+  start();
+  const { source, calls } = store([entry("Status", 2000)]);
+  source.sendCardRating = async (target, rating, options) => {
+    calls.push([target, rating, options]);
+    return { ...target.view, responseId: options?.responseId ?? "rating", kind: "message", text: "Rating: up",
+      payloadType: "feed.rating", payloadVersion: 1, createdAt: new Date(now).toISOString(), sequence: 1 };
+  };
+  await render(feed(source, { published: [slot(privateText)], controls: null }));
+  const [personal, connected] = rows();
+  expect(personal!.textContent).toContain(privateText);
+  expect(personal!.querySelector('[aria-label="Rate this card"]')).toBeNull();
+  expect(connected!.textContent).toContain("Moves to History and tells Connected agent you saw it.");
+  await act(async () => connected!.querySelector<HTMLButtonElement>('[aria-label="Mark good card"]')!.click());
+  expect(calls).toEqual([[expect.objectContaining({ view: expect.objectContaining({ cardId: "Status" }) }),
+    expect.objectContaining({ vote: "up" }), expect.anything()]]);
+  expect(JSON.stringify(calls)).not.toContain(privateText);
+  delete source.sendOwnerAction;
+  await render(feed(source));
+  expect(rows()[1]!.textContent).not.toContain("Acknowledge");
+  expect(rows()[1]!.querySelector('[aria-label="Rate this card"]')).not.toBeNull();
+});
+
 test("bulk acknowledgement only writes the connected subset and never includes a private slot", async () => {
   start();
   const { source } = store([entry("Status", 2000)]);

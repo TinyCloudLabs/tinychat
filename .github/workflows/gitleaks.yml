@@ -11,6 +11,7 @@ name: Gitleaks
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
   workflow_dispatch:
@@ -40,10 +41,10 @@ jobs:
       # so the scan runs in a worktree of the base commit (same object store, so base..head resolves) and gets the
       # base files explicitly too.
       - name: Scan the commits in this pull request (base commit's baseline and config)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           policy="$RUNNER_TEMP/gitleaks-base-policy"
           mkdir -p "$policy"
@@ -66,12 +67,12 @@ jobs:
         id: full
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           # Fails closed: only a clean diff that leaves the baseline, the configs and this workflow alone skips it.
           full=true
-          if [ "$EVENT_NAME" = pull_request ] && changed="$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")" \
+          if { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && changed="$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")" \
             && ! grep -qxE '\.gitleaksignore|\.gitleaks\.toml|\.github/workflows/gitleaks\.yml|\.github/scripts/install-security-tool\.sh' <<<"$changed"; then
             full=false
           fi
@@ -80,5 +81,5 @@ jobs:
       - name: Scan the full history against the baseline
         if: steps.full.outputs.full == 'true'
         env:
-          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          REF: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: gitleaks git --log-opts="$REF" --ignore-gitleaks-allow --redact --exit-code 1 .

@@ -168,6 +168,11 @@ export function beginStorageAccountSession(
   const scope: StorageAccountScope = { did, spaceId, epoch: ++storageEpoch, state: newStorageState() };
   activeStorageScope = scope;
   clientStorageScopes.set(client, scope);
+  try {
+    if (did && typeof globalThis.localStorage !== "undefined" && globalThis.localStorage.getItem("tinychat:revoked-owner:v1")) {
+      void import("./signOutLocalData").then(({ handleAccountSignInAfterRevocation }) => handleAccountSignInAfterRevocation(did)).catch(() => undefined);
+    }
+  } catch { /* localStorage unavailable */ }
   for (const listener of [...listeners]) listener();
   for (const listener of [...planListeners]) listener();
   return scope;

@@ -88,6 +88,9 @@ check_web_app() {
     if (config.appId !== appId) throw new Error(`appId is ${config.appId}, expected ${appId}`);
     if (config.server?.url) throw new Error(`server.url is ${config.server.url} (a live-reload build)`);
   ' "$config" "$package" || fail "$label: capacitor.config.json is not a release config:"$'\n'"$config"
+  if unzip -l "$archive" | grep -Eq "[[:space:]]${prefix}public/(perf/|perf-feed\.html$)"; then
+    fail "$label bundles debug perf fixture assets under ${prefix}public/"
+  fi
   pass "$label bundles the web app and loads no dev server"
 }
 check_web_app APK "$apk" assets/

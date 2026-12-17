@@ -129,8 +129,10 @@ const LOOKUP_DEADLINE_MS = 3_000;
 type AutomaticChoiceBody = { model?: unknown; reason?: unknown } | null;
 interface SharedLookup {
   request: Promise<AutomaticChoiceBody>;
-  /** Keep the request open until at least `deadline` (epoch ms) for a lookup that joined it. */
+  /** Keep the request open until at least `deadline` (monotonic ms from performance.now()) for a lookup that joined it. */
   holdUntil(deadline: number): void;
+  /** Abort the shared request synchronously once `deadline` reaches or passes the latest held deadline. */
+  expire(deadline: number): void;
 }
 
 /**
@@ -149,12 +151,19 @@ function requestAutomaticChoice(backendUrl: string, token: string): SharedLookup
   if (shared) return shared;
   const controller = new AbortController();
   let abortAt = 0;
+  let settled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const holdUntil = (deadline: number) => {
-    if (deadline <= abortAt) return;
+    if (settled || controller.signal.aborted || deadline <= abortAt) return;
     abortAt = deadline;
     clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(), deadline - Date.now());
+    timer = setTimeout(() => controller.abort(), Math.max(0, deadline - performance.now()));
+  };
+  const expire = (deadline: number) => {
+    if (settled || controller.signal.aborted || deadline < abortAt) return;
+    clearTimeout(timer);
+    timer = undefined;
+    controller.abort();
   };
   const request: Promise<AutomaticChoiceBody> = Promise.race([
     (async () => {
@@ -175,10 +184,12 @@ function requestAutomaticChoice(backendUrl: string, token: string): SharedLookup
       controller.signal.addEventListener("abort", () => reject(new Error("Health lookup aborted")), { once: true });
     }),
   ]).finally(() => {
+    settled = true;
     clearTimeout(timer);
+    timer = undefined;
     if (lookupsInFlight.get(key)?.request === request) lookupsInFlight.delete(key);
   });
-  const lookup = { request, holdUntil };
+  const lookup = { request, holdUntil, expire };
   lookupsInFlight.set(key, lookup);
   return lookup;
 }
@@ -217,12 +228,16 @@ async function lookupAutomaticChoice(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const lookup = requestAutomaticChoice(backendUrl, token);
-    lookup.holdUntil(Date.now() + LOOKUP_DEADLINE_MS);
+    const myDeadline = performance.now() + LOOKUP_DEADLINE_MS;
+    lookup.holdUntil(myDeadline);
     // A cancelled lookup stops waiting; the shared request still ends at its own deadline.
     const body = await Promise.race([
       lookup.request,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Health lookup timed out")), LOOKUP_DEADLINE_MS);
+        timer = setTimeout(() => {
+          lookup.expire(myDeadline);
+          reject(new Error("Health lookup timed out"));
+        }, LOOKUP_DEADLINE_MS);
       }),
       new Promise<never>((_, reject) => {
         cancelled = () => reject(new TurnCancelledError());

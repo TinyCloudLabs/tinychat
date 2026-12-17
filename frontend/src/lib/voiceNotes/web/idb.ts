@@ -6,10 +6,12 @@ export interface IdbEnv {
   keyRange: typeof IDBKeyRange;
 }
 
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
+export const WEB_SEAL_KEY_ID = "db-seal";
 
 export const STORES = {
   kv: "kv",
+  keys: "keys",
   sessions: "sessions",
   notes: "notes",
   tombstones: "tombstones",
@@ -37,16 +39,17 @@ export function openWebDb(env: IdbEnv, name: string): Promise<IDBDatabase> {
     const open = env.factory.open(name, DB_VERSION);
     open.onupgradeneeded = () => {
       const db = open.result;
-      db.createObjectStore(STORES.kv, { keyPath: "key" });
-      db.createObjectStore(STORES.sessions, { keyPath: "id" });
-      db.createObjectStore(STORES.notes, { keyPath: "id" });
-      db.createObjectStore(STORES.tombstones, { keyPath: "id" });
-      db.createObjectStore(STORES.transcripts, { keyPath: "id" });
-      db.createObjectStore(STORES.receipts, { keyPath: "key" });
-      db.createObjectStore(STORES.outbox, { keyPath: "entryId" });
-      db.createObjectStore(STORES.quarantine, { keyPath: "id" });
-      db.createObjectStore(STORES.audioChunks, { keyPath: ["id", "offset"] });
-      db.createObjectStore(STORES.audioMeta, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.kv)) db.createObjectStore(STORES.kv, { keyPath: "key" });
+      if (!db.objectStoreNames.contains(STORES.keys)) db.createObjectStore(STORES.keys, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.sessions)) db.createObjectStore(STORES.sessions, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.notes)) db.createObjectStore(STORES.notes, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.tombstones)) db.createObjectStore(STORES.tombstones, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.transcripts)) db.createObjectStore(STORES.transcripts, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.receipts)) db.createObjectStore(STORES.receipts, { keyPath: "key" });
+      if (!db.objectStoreNames.contains(STORES.outbox)) db.createObjectStore(STORES.outbox, { keyPath: "entryId" });
+      if (!db.objectStoreNames.contains(STORES.quarantine)) db.createObjectStore(STORES.quarantine, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(STORES.audioChunks)) db.createObjectStore(STORES.audioChunks, { keyPath: ["id", "offset"] });
+      if (!db.objectStoreNames.contains(STORES.audioMeta)) db.createObjectStore(STORES.audioMeta, { keyPath: "id" });
     };
     open.onsuccess = () => resolve(open.result);
     open.onerror = () => reject(open.error);

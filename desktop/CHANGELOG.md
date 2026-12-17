@@ -1,5 +1,27 @@
 # exo-desktop
 
+## 0.30.1-beta.6
+
+No changes in this release.
+
+## 0.30.1-beta.5
+
+No changes in this release.
+
+## 0.30.1-beta.4
+
+No changes in this release.
+
+## 0.30.1-beta.3
+
+No changes in this release.
+
+## 0.30.1-beta.2
+
+### Patch Changes
+
+- cf7f558: Add Phase 0 shared `exo:*` startup performance marks, Android `reportFullyDrawn()` bridge, debug-only feed performance fixture (`build:perf-fixture`), Playwright zero-network and RTT web measurement scripts, mobile/iOS performance probes, and opt-in desktop `perf-probe` boot instrumentation with shared budget evaluators.
+
 ## 0.30.1-beta.1
 
 No changes in this release.

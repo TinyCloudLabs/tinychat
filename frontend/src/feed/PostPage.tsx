@@ -18,6 +18,7 @@ import { ANSWER_FAILED_COPY, ANSWER_HELD_COPY, InlineText, NOT_SENT_COPY, UNDO_S
 import { retryAfterHide } from "./retryAfterHide";
 import { FeedLink } from "./FeedLink";
 import type { HomeFeedEntry, HomeFeedSource } from "./feedStoreTypes";
+import { CardRatingBar } from "./CardRatingBar";
 import {
   answeredCount, clearPostDraft, EMPTY_ANSWER, pageAnswerPayload, pageSummary, postDraft, rememberPageAnswer, sameAnswers, savedPageAnswers, savePostDraft,
   type LabPage, type LabPageMedia, type LabPageQuestion, type PageAnswer, type PageAnswers,
@@ -93,7 +94,7 @@ const isWide = () => typeof matchMedia === "function" && matchMedia(WIDE).matche
  * over the dimmed feed. Unsent answers stay on the device (postAnswers.ts), so leaving the page loses none.
  * It rises a little as it fades in.
  */
-export function PostPage({ entry, answered, page, source, author, card, status, footer, stale = false, expired = false, onRefused, onSaved, onClose }: {
+export function PostPage({ entry, answered, page, source, author, card, status, footer, ratingResponses, stale = false, expired = false, onRefused, onSaved, onRated, onClose }: {
   entry: HomeFeedEntry;
   /**
    * The revision that holds the card's stored answer, when an earlier revision was answered and only agent
@@ -109,8 +110,11 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
   /** The card expired: its answers can still be sent, and the page says the agent may no longer be waiting for them. */
   expired?: boolean;
   /** Answers whose countdown ended after the card was replaced: nothing was written. */
+  ratingResponses?: readonly FeedResponse[];
   onRefused: (label: string) => void;
-  onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void; onClose: () => void;
+  onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
+  onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
+  onClose: () => void;
 }) {
   // Writes go to the answered issuance when there is one, otherwise to the card as it is now.
   const target = answered ?? entry;
@@ -236,6 +240,7 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
                     {status}
                     <div ref={firstNote} className="space-y-5">{page.questions.map((question, index) => <PageQuestionView key={question.id} question={question} index={index} count={page.questions.length}
                       answer={answers[question.id] ?? EMPTY_ANSWER} disabled={waiting || stale} closed={stale} onChange={(answer) => change(question.id, answer)} />)}</div>
+                    <CardRatingBar entry={entry} responses={ratingResponses ?? entry.responses ?? []} source={source} onRated={onRated} />
                     {footer}
                   </div>)}
                 </div>

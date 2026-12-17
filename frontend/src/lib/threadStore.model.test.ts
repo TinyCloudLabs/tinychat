@@ -4,6 +4,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
 import {
   appendMessage,
+  clearThreadStoreMemoryCaches,
   createThread,
   getSetting,
   getThread,
@@ -24,6 +25,7 @@ function gate(): Gate {
 
 const originalWindow = globalThis.window;
 afterEach(async () => {
+  clearThreadStoreMemoryCaches();
   if (originalWindow) globalThis.window = originalWindow;
   else delete (globalThis as { window?: Window }).window;
   await __resetStorageStatusForTests();
@@ -349,8 +351,8 @@ describe("per-thread model persistence FIFO", () => {
     const second = setThreadModel(cloud, "rapid", OFFERED_CHAT_MODELS[2].id);
     await Promise.all([first, second]);
     expect(await model(service, "rapid")).toBe(OFFERED_CHAT_MODELS[2].id);
-    const index = JSON.parse(cache.get(`tinychat:index:${cloud.did}`) ?? "null");
-    expect(index.threads.find((thread: { id: string }) => thread.id === "rapid").model).toBe(OFFERED_CHAT_MODELS[2].id);
+    expect(cache.has(`tinychat:index:${cloud.did}`)).toBe(false);
+    expect((await listThreads(cloud)).find((thread) => thread.id === "rapid")?.model).toBe(OFFERED_CHAT_MODELS[2].id);
   });
 
   test("a pick during first insertion queues behind the insert and later appends preserve it", async () => {
@@ -400,8 +402,8 @@ describe("per-thread model persistence FIFO", () => {
     await expect(appendMessage(cloud, "uncertain-append", item, OFFERED_CHAT_MODELS[1].id)).resolves.toBeUndefined();
     expect(service.sqlite.query("SELECT COUNT(*) FROM messages WHERE thread_id = ?").values("uncertain-append")[0]![0]).toBe(1);
     expect(await model(service, "uncertain-append")).toBe(OFFERED_CHAT_MODELS[1].id);
-    const index = JSON.parse(cache.get(`tinychat:index:${cloud.did}`) ?? "null");
-    expect(index.threads.find((thread: { id: string }) => thread.id === "uncertain-append").model).toBe(OFFERED_CHAT_MODELS[1].id);
+    expect(cache.has(`tinychat:index:${cloud.did}`)).toBe(false);
+    expect((await listThreads(cloud)).find((thread) => thread.id === "uncertain-append")?.model).toBe(OFFERED_CHAT_MODELS[1].id);
   });
 
   test("a model update against a missing row fails instead of claiming durability", async () => {

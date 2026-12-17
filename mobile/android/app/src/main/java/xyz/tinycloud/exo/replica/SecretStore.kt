@@ -46,8 +46,10 @@ class KeystoreSecretStore(private val context: Context) : SecretStore {
         if (strongBox) {
             try {
                 return generate(strongBox = true)
-            } catch (e: java.security.ProviderException) {
+            } catch (_: java.security.ProviderException) {
                 // StrongBoxUnavailableException (API 28+): advertised but not usable for this key; use the TEE.
+            } catch (_: java.security.GeneralSecurityException) {
+                // Fall back to the TEE Keystore when StrongBox rejects key generation.
             }
         }
         return generate(strongBox = false)

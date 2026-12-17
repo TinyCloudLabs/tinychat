@@ -12,6 +12,7 @@ import {
   type FeedCard,
   type FeedReadDatabase,
   type FeedResponsePayload,
+  type NewFeedMessage,
   type NewFeedResponse,
   type FeedHooks,
   type FeedOwnerView,
@@ -43,6 +44,8 @@ import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
 import { editRefusal, lifecycleOver } from "./cardLifecycle";
 import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
+import { CARD_RATING_MESSAGE_TYPE } from "./cardRatingNames";
+import { cardRatingMessage, cardRatingRefusal, type FeedCardRatingPayloadData } from "./cardRating";
 
 function sameIdentity(a: FeedCardIdentity, b: FeedCardIdentity) { return a.cardId === b.cardId && a.revision === b.revision && a.issuanceId === b.issuanceId; }
 
@@ -504,6 +507,34 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     return saved;
   }
 
+  async function writeCardRating(entry: HomeFeedEntry, rating: FeedCardRatingPayloadData, createdAt: string, responseId: string, hold: boolean): Promise<FeedResponse> {
+    const card = entry.state.card;
+    let built: { message: NewFeedMessage; payload: FeedResponsePayload };
+    try {
+      built = cardRatingMessage(rating, { responseId, cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId }, createdAt);
+    } catch (error) {
+      throw new RefusedWrite(error instanceof Error ? error.message : "Invalid card rating");
+    }
+    const { message, payload } = built;
+    assertEntryScope(entry, message);
+    const held: HeldAnswer = {
+      version: 2,
+      sourceId: entry.source.sourceId,
+      cardId: card.cardId,
+      revision: card.revision,
+      issuanceId: card.issuanceId,
+      responseId,
+      cardRating: payload.data as unknown as FeedCardRatingPayloadData,
+      at: createdAt,
+    };
+    if (hold) holdAnswer(space, held);
+    const result = await appendFeedMessage(db(entry.source.output.database), db(entry.source.responses.database), message, payload);
+    if (!result.ok && result.error.code === "INVALID_INPUT") { if (hold) releaseAnswer(space, held); throw new RefusedWrite(result.error.message); }
+    const saved = unwrap(result);
+    if (hold) releaseAnswer(space, held);
+    return saved;
+  }
+
   /**
    * Where a held answer may still land: its own issuance while that is the card's latest and
    * still open. A plain card whose later revisions only appended agent replies is the same
@@ -828,6 +859,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
       return isHeld(space, { sourceId: entry.source.sourceId, cardId: card.cardId, revision: card.revision, issuanceId: card.issuanceId, responseId });
     },
     sendOwnerAction: (entry, action, options) => writeOwnerAction(entry, action, new Date().toISOString(), crypto.randomUUID(), !!options?.hold),
+    sendCardRating: (entry, rating, options) => writeCardRating(entry, rating, options?.createdAt ?? new Date().toISOString(), options?.responseId ?? crypto.randomUUID(), !!options?.hold),
     async flushHeldAnswers() {
       const outcomes: HeldAnswerOutcome[] = [];
       // Oldest first, so the agent hears owner actions in the order they were made.
@@ -838,7 +870,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         // Its agent is no longer connected: no card is left to answer or to tell, and none to carry a "Not sent" line,
         // so an answer is kept as a notice of its own (shown until dismissed). An owner action has nothing to say.
         if (!source) {
-          if (!held.ownerAction) {
+          if (!held.ownerAction && !held.cardRating) {
             recordUnsentAnswer(space, { sourceId: held.sourceId, cardId: held.cardId, revision: held.revision, issuanceId: held.issuanceId, outcome: "disconnected", at: new Date().toISOString(), ...(held.text ? { text: held.text } : {}), ...(held.choiceLabel ? { choiceLabel: held.choiceLabel } : {}), ...(held.agent ? { agent: held.agent } : {}) });
             outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, outcome: "disconnected", ...(held.text ? { text: held.text } : {}), ...(held.choiceLabel ? { choiceLabel: held.choiceLabel } : {}), ...(held.agent ? { agent: held.agent } : {}) });
           }
@@ -864,6 +896,22 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
               if (!(error instanceof RefusedWrite)) throw error;
             }
             releaseAnswer(space, held);
+            continue;
+          }
+          if (held.cardRating) {
+            const read = await getFeedCardState(output, responses, held);
+            if (!read.ok && read.error.code === "NOT_FOUND") { releaseAnswer(space, held); continue; }
+            const state = unwrap(read);
+            if (!isHeld(space, held)) continue;
+            let sent = false;
+            try {
+              await writeCardRating({ source, state, view: { sourceId: source.sourceId, cardId: held.cardId, revision: held.revision, issuanceId: held.issuanceId } }, held.cardRating, held.at, held.responseId, false);
+              sent = true;
+            } catch (error) {
+              if (!(error instanceof RefusedWrite)) throw error;
+            }
+            releaseAnswer(space, held);
+            if (sent) outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, kind: "rating", outcome: "sent" });
             continue;
           }
           const stored = (await allResponses(responses)).filter((response) => response.cardId === held.cardId && response.kind !== "message");
@@ -919,11 +967,15 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
           outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, outcome: "sent" });
         } catch {
           // A failed transport keeps the answer for the next launch, and says so: the owner is told it is not sent yet.
-          if (!held.ownerAction && isHeld(space, held)) outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, outcome: "held", ...(held.text ? { text: held.text } : {}) });
+          if (!held.ownerAction && !held.cardRating && isHeld(space, held)) outcomes.push({ sourceId: held.sourceId, cardId: held.cardId, outcome: "held", ...(held.text ? { text: held.text } : {}) });
         }
       }
       // Beside this launch's own: what an earlier launch's flush kept and the owner has not yet seen.
-      const reported = new Set(outcomes.map((outcome) => JSON.stringify([outcome.sourceId, outcome.cardId])));
+      const reported = new Set(
+        outcomes
+          .filter((outcome) => outcome.kind !== "rating")
+          .map((outcome) => JSON.stringify([outcome.sourceId, outcome.cardId])),
+      );
       for (const unsent of unsentAnswers(space)) {
         if (reported.has(JSON.stringify([unsent.sourceId, unsent.cardId])) || (unsent.outcome !== "disconnected" && !sources.some((candidate) => candidate.sourceId === unsent.sourceId))) continue;
         outcomes.push({
@@ -963,6 +1015,10 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         const { ownerTeachRefusal } = await import("./feedRules");
         const teach = ownerTeachRefusal(entry.state.card, message, payload);
         if (teach) throw new RefusedWrite(`Not saved: ${teach}`);
+      }
+      if (payload?.type === CARD_RATING_MESSAGE_TYPE) {
+        const refusal = cardRatingRefusal(message, payload);
+        if (refusal) throw new RefusedWrite(refusal);
       }
       if (payload?.type.startsWith("sitrep.")) {
         const typed = parseSitrepCardPayload(entry.state.card.payload?.sitrep, { courier: isCourierPublisher(entry.source) });
