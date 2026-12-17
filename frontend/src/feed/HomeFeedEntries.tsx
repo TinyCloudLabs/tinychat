@@ -30,6 +30,8 @@ import { batchApprovalOf, choiceEdit, draftOf, editedTextProblem, RESOLUTION_WOR
 import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
+import { CardRatingController, useCardRatingSlots } from "./CardRatingBar";
+import { isCardRating } from "./cardRatingNames";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
 import { MemoCompactCard, type Replies } from "./CompactCard";
 import { cardLead } from "./cardLead";
@@ -260,8 +262,9 @@ function hasBlockingOverlay(): boolean {
 }
 
 /** The card's facts and history, in Details. */
-function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string }) {
+function CardFacts({ entry, reference, cardId, priority, rankReason, ratingResponses }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string; ratingResponses?: readonly FeedResponse[] }) {
   const historyEntry = useHistoryEntry(entry);
+  const extraRatings = (ratingResponses ?? []).filter((response) => isCardRating(response) && !(entry.responses ?? []).some((existing) => existing.responseId === response.responseId));
   const agent = entry.state.card.payload?.agent;
   const job = agent && typeof agent === "object" && typeof (agent as Record<string, unknown>).job === "string" ? (agent as Record<string, string>).job : undefined;
   const rows: [string, ReactNode][] = [
@@ -278,7 +281,7 @@ function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: 
   ];
   return <>
     <dl>{rows.map(([term, value]) => <div key={term} className="flex items-baseline justify-between gap-4 border-t border-border py-2 first:border-t-0 first:pt-0"><dt className="shrink-0 text-muted-foreground">{term}</dt><dd className="min-w-0 text-right">{value}</dd></div>)}</dl>
-    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry({ ...historyEntry, responses: (entry.responses ?? []).filter((response) => !isOwnerAction(response)) })} /></section>
+    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry({ ...historyEntry, responses: [...(entry.responses ?? []).filter((response) => !isOwnerAction(response)), ...extraRatings] })} /></section>
   </>;
 }
 
@@ -299,8 +302,9 @@ const reasonSent = (entry: HomeFeedEntry) => entry.responses?.find((response) =>
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, foot }: {
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, ratingResponses, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, onRated, foot }: {
   entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean;
+  ratingResponses?: readonly FeedResponse[];
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
    * unmounts) keeps what was typed, and a new source (another owner) starts empty.
@@ -333,6 +337,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   /** An answer whose countdown ended after the card was replaced: nothing was written. */
   onRefused: (label: string) => void;
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
+  onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
   foot: FootActions;
 }) {
   const locked = stale || resolved;
@@ -473,6 +478,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
+  const cardRating = useCardRatingSlots({ entry, responses: ratingResponses ?? entry.responses ?? [], source, compactFooter: adaptiveQuiet, onRated });
   return <div className={adaptiveQuiet ? "mt-3 space-y-3" : "mt-4 space-y-4"}>
     {draftFirst?.block}
     {timingLine && !draftFirst && <p className="text-xs text-muted-foreground">{timingLine}</p>}
@@ -501,7 +507,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     {/* The card's foot, one row, Details alone in the bottom-right corner: a decision has Ask me later and Drop this
         card; an update has Acknowledge and Show me later, then Comment beside Details. Drop, Acknowledge and the later
         times take the card away with the undo bar at the bottom. */}
-    <div className={adaptiveQuiet ? "border-t border-[var(--af-border-subtle)] pt-2" : "border-t border-border pt-2"}><CardDetails compactFooter={adaptiveQuiet} card={entry.state.card} agent={entry.source.label} publisher={entry.source}
+    <div className={adaptiveQuiet ? "border-t border-[var(--af-border-subtle)] pt-2" : "border-t border-border pt-2"}><CardDetails compactFooter={adaptiveQuiet} card={entry.state.card} agent={entry.source.label} publisher={entry.source} rating={cardRating.rating} ratingBelow={cardRating.ratingBelow}
       close={closed || locked || expired ? undefined : info ? { kind: "acknowledge", onTap: () => foot.onClose("acknowledge") } : attention ? { kind: "drop", onTap: () => foot.onClose("drop") } : undefined}
       actions={<>
         {!locked && !setupChoice && !info && saved && !asking && <button type="button" className={quietFootBtn} onClick={() => setFollowup(true)}>Change answer</button>}
@@ -509,7 +515,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
         {!locked && !expired && (foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={quietFootBtn}>{laterWord}</button>))}
       </>}
       secondary={!locked && info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={quietFootBtn}>Comment</button> : undefined}>
-      <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} />
+      <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} {...(ratingResponses ? { ratingResponses } : {})} />
     </CardDetails></div>
     {!locked && !expired && later && <section aria-label={laterWord} className="space-y-2 rounded-xl border border-border p-3 text-sm"><p className="font-medium">{info ? "Show me again" : "Ask me again"}</p>
       <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" onClick={() => { setLater(false); foot.onLater(preset.until); }} className={actionClass}>{preset.label}</button>)}</div>
@@ -969,14 +975,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       flushing = true;
       void source.flushHeldAnswers().then((outcomes) => {
         if (!alive || !outcomes.length) return;
+        const answerOutcomes = outcomes.filter((outcome) => outcome.kind !== "rating");
         const outcomeKey = (outcome: HeldAnswerOutcome) => JSON.stringify([outcome.sourceId, outcome.cardId]);
-        const kept = outcomes.filter((outcome) => outcome.outcome !== "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
-        const lost = outcomes.filter((outcome) => outcome.outcome === "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
+        const kept = answerOutcomes.filter((outcome) => outcome.outcome !== "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
+        const lost = answerOutcomes.filter((outcome) => outcome.outcome === "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
         // A later flush (back online) adds to what this launch already showed; the first starts from empty maps.
         if (kept.length) setHeldOutcomes((current) => new Map([...current, ...kept]));
         if (lost.length) setLostAnswers((current) => new Map([...current, ...lost]));
         // A replaced card's answer stays on screen with its refusal, as when a countdown is refused.
-        const replaced = outcomes.find((outcome) => outcome.answered)?.answered;
+        const replaced = answerOutcomes.find((outcome) => outcome.answered)?.answered;
         if (replaced) setActive(replaced);
         void refresh();
       }).catch(() => { /* Held answers stay held for the next flush (back online) or the next launch. */ }).finally(() => {
@@ -1716,6 +1723,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     setActive((current) => current && keyOf(current) === key ? update(current) : current);
     refreshRef.current();
   }, [source]);
+  const onRated = useCallback((entry: HomeFeedEntry, saved: FeedResponse) => {
+    if (currentSource.current !== source) return;
+    const key = keyOf(entry);
+    const prior = savedActions.current.get(key) ?? [];
+    if (!prior.some((item) => item.responseId === saved.responseId)) {
+      savedActions.current.set(key, [...prior, saved]);
+    }
+    const append = (candidate: HomeFeedEntry): HomeFeedEntry => {
+      const existing = candidate.responses ?? [];
+      if (existing.some((item) => item.responseId === saved.responseId)) return candidate;
+      return { ...candidate, responses: [...existing, saved] };
+    };
+    setSnapshot((current) => updateSnapshotEntry(current, key, append));
+    setActive((current) => current && keyOf(current) === key ? append(current) : current);
+    refreshRef.current();
+  }, [source]);
   /** Every change of what the list shows: answers still counting down are sent now (the owner chose them). */
   function leaveView() {
     for (const send of [...pendingSends.current]) send();
@@ -2045,6 +2068,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   /** A card open: its header, body, brief, answers, conversation and foot, with the page's refusal lines. */
   function fullCard(entry: HomeFeedEntry, retained = false, lifted = false) {
     const key = lineageKey(entry);
+    const lineageResponses = replyChain(entry).flatMap((candidate) => candidate.responses ?? []);
     const held = heldOutcomes.get(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]));
     const unsent = held && (held.outcome === "replaced" || held.outcome === "closed" || held.outcome === "refused") ? held : undefined;
     // Said in the owner's own words when they wrote them, so they can say it again; an option by its label.
@@ -2169,20 +2193,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       })()}
       {context
         ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
-          onRefused={onRefused} onSaved={onSaved} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
+          ratingResponses={lineageResponses} onRefused={onRefused} onSaved={onSaved} onRated={onRated} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
           onNavigate={(next) => openCard(next)}
           {...(!isExpired && attention(entry) && !retained ? { close: { kind: "drop" as const, onTap: () => closeCard(entry, "drop") } } : !isExpired && canAcknowledge(entry, retained) ? { close: { kind: "acknowledge" as const, onTap: () => closeCard(entry, "acknowledge") } } : {})} {...(wake ? { extra: wake } : {})} />
         : unsupported
           ? <><p role="status" className="mt-3.5 text-sm text-muted-foreground">Open Details to see this card's content, exactly as {author.name} sent it.</p>
-            <div className="mt-3 border-t border-border pt-2"><CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source}>
-              <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
-            </CardDetails></div></>
-          : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
+            <div className="mt-3 border-t border-border pt-2"><CardRatingController key={key} entry={entry} responses={lineageResponses} source={source} onRated={onRated}>{({ rating, ratingBelow }) => <CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source} rating={rating} ratingBelow={ratingBelow}>
+              <CardFacts entry={entry} reference={plainReference} ratingResponses={lineageResponses} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
+            </CardDetails>}</CardRatingController></div></>
+          : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} ratingResponses={lineageResponses} source={source} now={clock}
             attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
               below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
-            } } : {})} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
+            } } : {})} onSaved={onSaved} onRated={onRated} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
@@ -3438,7 +3462,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       const pageExpired = lapsed(pageEntry);
       const pageLocked = !!resolvedOf(pageEntry);
       const pageExpiresAt = timingOf(pageEntry).expiresAt;
-      return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} onSaved={onSaved} onClose={() => setPageKey(null)} stale={pageLocked} expired={pageExpired}
+      return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} ratingResponses={replyChain(pageEntry).flatMap((candidate) => candidate.responses ?? [])} onSaved={onSaved} onRated={onRated} onClose={() => setPageKey(null)} stale={pageLocked} expired={pageExpired}
         onRefused={(label) => setRefused((current) => new Map(current).set(lineageKey(pageEntry), label))}
         card={(children) => <HomeCardView plain card={cardView(pageEntry)} sample={false} readBody={source.readBody} connectedAgent={pageEntry.connectedAgent} agent={{ key: agentKey(pageEntry), profile: agentProfile(pageEntry.state.card.payload) }} {...(status ? { status } : {})}>{children}</HomeCardView>}
         status={<>

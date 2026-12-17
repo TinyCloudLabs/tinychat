@@ -12,7 +12,8 @@ import { homeFeedKey } from "./feedIdentity";
 import type { HomeFeedEntry, HomeFeedOwnerEvent, HomeFeedSource } from "./feedStoreTypes";
 import { HomeCardThread } from "./HomeCardThread";
 import { useHistoryEntry } from "./visitReads";
-import { HistoryTimeline, historyFromEntry, joinHistory, type HistoryItem } from "./HistoryTimeline";
+import { HistoryTimeline, cardRatingHistoryItems, historyFromEntry, joinHistory, type HistoryItem } from "./HistoryTimeline";
+import { useCardRatingSlots } from "./CardRatingBar";
 import { isOwnerAction } from "./ownerActions";
 import { HISTORY, POSTED_TO_BOARD, SHIP_RECORD, SHOW_ME_AGAIN, SHOW_ME_LATER, WENT_LIVE } from "./updatesStrings";
 import { shortTime } from "./ShortTime";
@@ -119,7 +120,9 @@ interface Props {
   close?: CardClose;
   /** In place of Ask me later: "Bring back now" on a snoozed card. */
   extra?: ReactNode;
+  ratingResponses?: readonly FeedResponse[];
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
+  onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
   onOwnerSaved: () => void;
   /** After Ask me later: the card has gone until `until`; the page says when it comes back, with Undo. */
   onSnoozed?: (until: string) => void;
@@ -407,6 +410,7 @@ export function SitrepCard(props: Props) {
       title: answer.action === "code" ? "Approval code sent" : answer.action === "decline" ? "Declined" : answer.action === "reissue" ? "Fresh link requested" : answer.action === "drop" ? "Skipped" : answer.action === "done" ? "Done" : `Chose ${optionLabel(answer.choice) ?? (answer.choice ? "an option no longer listed" : "a written answer")}`,
       ...(answer.action !== "code" && answer.text ? { detail: answer.text } : {}) })),
     ...(state?.snoozes ?? []).map((snooze) => ({ key: `snooze:${snooze.at}:${snooze.until}`, at: snooze.at, title: `Snoozed until ${stamp(snooze.until)}` })),
+    ...cardRatingHistoryItems(props.ratingResponses ?? entry.responses ?? []),
   ].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)).map((item, index, all) => ({ ...item, tone: index === all.length - 1 ? "current" as const : "done" as const }));
   // An update's face carries its whole life as one rail: the record's own steps, then the owner's (opened, comments,
   // snoozes). A step both lists once. A question keeps its rail under Details.
@@ -437,6 +441,7 @@ export function SitrepCard(props: Props) {
   const waiting = !!countdown.pending;
   const failed = failedAnswer !== null;
   const snoozeOptions = (record.kind === "approval" ? availableSnoozePresets(now, record.expiresAt) : snoozePresets(now)).slice(0, 3);
+  const cardRating = useCardRatingSlots({ entry, responses: props.ratingResponses ?? entry.responses ?? [], source, onRated: props.onRated });
   return <div className="text-[15px]" aria-label={`${kindWord(record.kind)} details`}>
     {/* The brief (design mock, 11-17): what it is, then why now and what happens if you don't answer as two labelled
         cells, then the facts behind it folded, then the links as chips. */}
@@ -571,7 +576,7 @@ export function SitrepCard(props: Props) {
     {!waiting && (projection.request || expanded) && <div className="mt-3 border-t border-border pt-1">
       {/* On an ask, "Drop this card" is an answer: it waits out the undo, then tells the agent to drop the question, so
           the agent hears it (a plain close would only hide the card here). */}
-      <CardDetails card={entry.state.card} typed={{ record }} agent={agent} publisher={entry.source} close={locked || isExpired ? undefined : record.kind === "ask" && props.close?.kind === "drop" ? { kind: "drop", onTap: () => afterUndo(DROP_LABEL, () => askAnswer("drop", undefined, true), true) } : props.close}
+      <CardDetails card={entry.state.card} typed={{ record }} agent={agent} publisher={entry.source} rating={cardRating.rating} ratingBelow={cardRating.ratingBelow} close={locked || isExpired ? undefined : record.kind === "ask" && props.close?.kind === "drop" ? { kind: "drop", onTap: () => afterUndo(DROP_LABEL, () => askAnswer("drop", undefined, true), true) } : props.close}
         actions={locked || isExpired ? undefined : (props.extra ?? (update
           ? !snoozed && props.close?.kind === "acknowledge" && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>{SHOW_ME_LATER}</button>
           : projection.needsAction && !snoozed && snoozeOptions.length > 0 && <button type="button" className={footActionClass} disabled={busy} aria-expanded={later} onClick={() => setLater(!later)}>Ask me later</button>))}

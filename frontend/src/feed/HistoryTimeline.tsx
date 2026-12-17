@@ -1,4 +1,7 @@
+import type { FeedResponse } from "@tinycloud/sdk-services/feed";
 import { answerHandling } from "./AnswerSteps";
+import { isCardRating } from "./cardRatingNames";
+import { cardRatingReasonLabel, parseCardRating } from "./cardRating";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { shortTime } from "./ShortTime";
 import { cn } from "@/lib/utils";
@@ -66,6 +69,31 @@ export function joinHistory(...groups: readonly (readonly HistoryItem[])[]): His
   return items.map((item, index) => ({ ...item, tone: item.tone === "failed" ? item.tone : index === items.length - 1 ? "current" as const : "done" as const }));
 }
 
+/** Formats one `feed.rating` v1 message as a card history timeline step. */
+export function cardRatingHistoryItem(response: FeedResponse): HistoryItem {
+  const parsed = parseCardRating(response);
+  const title = parsed?.vote === "up"
+    ? "Marked good card"
+    : parsed?.vote === "down"
+      ? "Marked bad card"
+      : parsed?.vote === "clear"
+        ? "Cleared card rating"
+        : "Rated card";
+  const reasonLabel = parsed?.reason ? (cardRatingReasonLabel(parsed.reason) ?? parsed.reason) : undefined;
+  const detail = [reasonLabel ? `[${reasonLabel}]` : undefined, parsed?.note].filter(Boolean).join(" ");
+  return {
+    key: `rating-${response.responseId}`,
+    at: response.createdAt,
+    title,
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/** Formats all `feed.rating` v1 responses in a list as timeline steps. */
+export function cardRatingHistoryItems(responses: readonly FeedResponse[]): HistoryItem[] {
+  return responses.filter(isCardRating).map(cardRatingHistoryItem);
+}
+
 /**
  * The history of a plain card, oldest first: when it was posted and seen, each answer, follow-up and comment you
  * saved, when the agent received each one and how it turned out, and each time you snoozed it. The latest step is
@@ -78,6 +106,10 @@ export function historyFromEntry(entry: HomeFeedEntry): HistoryItem[] {
 
   const responses = entry.responses ?? (entry.state.response ? [entry.state.response] : []);
   for (const response of responses) {
+    if (isCardRating(response)) {
+      items.push(cardRatingHistoryItem(response));
+      continue;
+    }
     const choice = response.choiceId ? entry.state.card.choices?.find((option) => option.id === response.choiceId)?.label ?? response.choiceId : undefined;
     const said = [choice, response.text].filter(Boolean).join("\n");
     const title = response.kind === "message" ? "You commented" : response.kind === "followup" ? "Follow-up" : "You answered";
