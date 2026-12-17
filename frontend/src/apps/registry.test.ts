@@ -16,7 +16,7 @@ describe("registry", () => {
       "https://credentials.org",
       "https://explorer.tinycloud.xyz",
       "https://account.tinycloud.xyz",
-      "https://share.tinycloud.xyz",
+      "https://courier.tinycloud.xyz",
       "https://rocinante-ledger.pages.dev",
     ]);
     expect(ONE_HOST_ORIGINS).toEqual(["https://tinycloud.one"]);
@@ -66,14 +66,16 @@ describe("registry", () => {
     expect(oneAppsFor("android").some((app) => app.id === "xyz.tinycloud.account")).toBe(true);
   });
 
-  test("Courier is framed from exactly https://share.tinycloud.xyz/courier, reading only its mailbox, and no other share page is framed", () => {
+  test("Courier is framed from https://courier.tinycloud.xyz/, reading only its mailbox, and no share page is framed", () => {
     // Courier is framed inside One; its entry's origin, path and access are what this checks.
     const courier = oneApp("xyz.tinycloud.courier");
     if (courier?.kind !== "framed") throw new Error("Courier is a TinyCloud web app");
-    expect(courier.origin).toBe("https://share.tinycloud.xyz");
-    expect(new URL(frameUrl(courier)).pathname).toBe("/courier");
-    expect(framed(ONE_APPS).filter((app) => new URL(app.origin).hostname === "share.tinycloud.xyz").map((app) => app.id))
+    expect(courier.origin).toBe("https://courier.tinycloud.xyz");
+    expect(new URL(frameUrl(courier)).pathname).toBe("/");
+    expect(framed(ONE_APPS).filter((app) => new URL(app.origin).hostname === "courier.tinycloud.xyz").map((app) => app.id))
       .toEqual(["xyz.tinycloud.courier"]);
+    expect(framed(ONE_APPS).filter((app) => new URL(app.origin).hostname === "share.tinycloud.xyz"))
+      .toEqual([]);
     const ceiling = courier.ceiling({ address: "0x1111111111111111111111111111111111111111", chainId: 1 });
     // Exactly one read-only entry: no write anywhere and no Channels path (Channels opens Courier in its own tab).
     expect(ceiling).toEqual([
