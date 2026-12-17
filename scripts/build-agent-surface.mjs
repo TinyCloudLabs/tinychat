@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,10 +53,31 @@ function prefixRedirects(text) {
 
 function mergeRedirects(current, generated) {
   const lines = current.trim().split("\n");
-  // Generated rules go before an explicit SPA fallback; without one (Pages' implicit SPA mode), they go last.
-  const fallback = lines.findIndex((line) => /^\/\*\s+\/index\.html\s+200\s*$/.test(line));
-  lines.splice(fallback === -1 ? lines.length : fallback, 0, ...generated.split("\n"));
+  const generatedLines = generated.trim() ? generated.trim().split("\n") : [];
+  // Generated rules go before /agents/* splat and any explicit SPA fallback so neither shadows /agents/abilities/*.md.
+  const insertAt = lines.findIndex(
+    (line) => /^\/agents\/\*\s+/.test(line) || /^\/\*\s+\/index\.html\s+200\s*$/.test(line),
+  );
+  lines.splice(insertAt === -1 ? lines.length : insertAt, 0, ...generatedLines);
   return `${lines.join("\n")}\n`;
+}
+
+function materializeMarkdownAliases(namespace, rawRedirects) {
+  const root = resolve(namespace);
+  for (const rawLine of rawRedirects.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = /^\/([^\s]+)\.md\s+\/([^\s]+)\s+301$/.exec(trimmed);
+    if (!match || match[1] !== match[2]) continue;
+    const sourceFile = resolve(root, match[2]);
+    const mdAlias = resolve(root, `${match[1]}.md`);
+    if (!sourceFile.startsWith(`${root}/`) || !mdAlias.startsWith(`${root}/`)) continue;
+    if (!existsSync(sourceFile) || !statSync(sourceFile).isFile() || existsSync(mdAlias)) continue;
+    const parent = dirname(mdAlias);
+    if (existsSync(parent) && !statSync(parent).isDirectory()) continue;
+    mkdirSync(parent, { recursive: true });
+    cpSync(sourceFile, mdAlias);
+  }
 }
 
 export function installAgentSurface(siteDir, outDir) {
@@ -71,6 +93,8 @@ export function installAgentSurface(siteDir, outDir) {
   for (const control of ["_headers", "_redirects", "404.html"]) {
     rmSync(join(namespace, control), { force: true });
   }
+  const siteRedirects = readFileSync(join(siteDir, "_redirects"), "utf8");
+  materializeMarkdownAliases(namespace, siteRedirects);
 
   for (const path of ROOT_DISCOVERY) {
     cpSync(join(siteDir, path), join(outDir, path), { recursive: true, force: true });
@@ -122,7 +146,7 @@ export function installAgentSurface(siteDir, outDir) {
   const redirectsPath = join(outDir, "_redirects");
   writeFileSync(
     redirectsPath,
-    mergeRedirects(readFileSync(redirectsPath, "utf8"), prefixRedirects(readFileSync(join(siteDir, "_redirects"), "utf8"))),
+    mergeRedirects(readFileSync(redirectsPath, "utf8"), prefixRedirects(siteRedirects)),
   );
 
   const headersPath = join(outDir, "_headers");

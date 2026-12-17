@@ -43,7 +43,7 @@ test("adds the agent redirects when the app has no explicit SPA fallback", () =>
 
   expect(readFileSync(join(out, "_redirects"), "utf8").trim().split("\n")).toEqual([
     "/agents /agents/ 301",
-    "/agents/* /agents/:splat 200",
     "/agents/abilities/feed.md /agents/abilities/feed 301",
+    "/agents/* /agents/:splat 200",
   ]);
 });

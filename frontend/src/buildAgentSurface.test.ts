@@ -31,9 +31,11 @@ describe("TinyCloud agent surface", () => {
     put(site, ".well-known/ai-catalog.json", '{"specVersion":"1.0","entries":[]}\n');
     put(site, "chat", "meeting guide");
     put(site, "feed", "feed guide");
+    put(site, "setup", "setup guide");
+    put(site, "onboarding", "onboarding guide");
     put(site, "skills/feed/SKILL.md", "feed skill");
     put(site, "_headers", "/*\n  X-Agent-Test: yes\n\n/feed\n  Content-Type: text/markdown\n");
-    put(site, "_redirects", "/feed.md /feed 301\n/chat.md /chat 301\n");
+    put(site, "_redirects", "/feed.md /feed 301\n/chat.md /chat 301\n/setup.md /setup 301\n/setup/owner.md /onboarding 301\n");
 
     put(out, "index.html", "tinycloud one app");
     put(out, "llms.txt", "tinycloud one index");
@@ -47,6 +49,9 @@ describe("TinyCloud agent surface", () => {
     expect(readFileSync(join(out, "llms.txt"), "utf8")).toBe("tinycloud one index\n\nagent index");
     expect(readFileSync(join(out, "llms-full.txt"), "utf8")).toBe("agent full text");
     expect(readFileSync(join(out, "agents/abilities/feed"), "utf8")).toBe("feed guide");
+    expect(readFileSync(join(out, "agents/abilities/feed.md"), "utf8")).toBe("feed guide");
+    expect(readFileSync(join(out, "agents/abilities/chat.md"), "utf8")).toBe("meeting guide");
+    expect(readFileSync(join(out, "agents/abilities/setup.md"), "utf8")).toBe("setup guide");
     expect(readFileSync(join(out, ".well-known/mcp.json"), "utf8")).toBe('{"name":"xyz.tinycloud/mcp"}\n');
 
     const catalog = JSON.parse(readFileSync(join(out, ".well-known/ai-catalog.json"), "utf8"));
@@ -59,9 +64,11 @@ describe("TinyCloud agent surface", () => {
     const redirects = readFileSync(join(out, "_redirects"), "utf8").trim().split("\n");
     expect(redirects).toEqual([
       "/agents /agents/ 301",
-      "/agents/* /agents/:splat 200",
       "/agents/abilities/feed.md /agents/abilities/feed 301",
       "/agents/abilities/chat.md /agents/abilities/chat 301",
+      "/agents/abilities/setup.md /agents/abilities/setup 301",
+      "/agents/abilities/setup/owner.md /agents/abilities/onboarding 301",
+      "/agents/* /agents/:splat 200",
       "/* /index.html 200",
     ]);
     expect(redirects.some((line) => line.startsWith("/feed") || line.startsWith("/chat"))).toBe(false);
