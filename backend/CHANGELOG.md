@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.0-beta.8
+
+### Patch Changes
+
+- e5ffbc5: Private Feed pilot participants can ask a private One assistant for a meeting recap, conversation summary or article card in chat. Review drafts in the Feed and choose a posting rule per assistant and category. Suggestions always wait for review. This feature is off by default.
+
 ## 0.18.0-beta.7
 
 ### Patch Changes
