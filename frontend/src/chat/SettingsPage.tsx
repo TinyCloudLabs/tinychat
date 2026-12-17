@@ -31,6 +31,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { StorageFullMessage } from "./StorageFullDialog";
 import { billingLinksAllowed, openManageStorage } from "@/lib/openManageStorage";
 import { NATIVE_PLAN_NOTE } from "@/lib/storageStatus";
+import { requestDesktopUpdateCheck } from "@/lib/desktopMenu";
 import { PlatformContext } from "@/lib/platform";
 import { DeleteOpenKeyAccountButton } from "./DeleteOpenKeyAccountButton";
 import { EraseAccountButton } from "./EraseAccountButton";
@@ -234,7 +235,8 @@ export function SettingsPage({
   const storageFull = useStorageReadOnly();
   const canUpgrade = useStorageFreePlan() && paywallEnabled;
   // The iOS and Android apps show usage only: no Manage storage, Upgrade or Manage plan (App Store 3.1.1, Play Payments).
-  const billingLinks = billingLinksAllowed(useContext(PlatformContext));
+  const platform = useContext(PlatformContext);
+  const billingLinks = billingLinksAllowed(platform);
   const resetsLabel = usage?.resetsAt ? formatResetsAt(usage.resetsAt) : null;
   const showVoiceNotes = nativeVoiceNotesAvailable() || appPlatform() === "web" || appPlatform() === "tauri";
 
@@ -744,6 +746,15 @@ export function SettingsPage({
 
           {/* Collapsed row — Advanced & Developer */}
           <div className="divide-y divide-border rounded-xl border border-border bg-card" data-testid="settings-advanced-link">
+            {platform === "tauri" && (
+              <SettingsButtonRow
+                label="Check for Updates"
+                icon={RefreshCwIcon}
+                summary="Mac app"
+                ariaHasPopup="dialog"
+                onClick={requestDesktopUpdateCheck}
+              />
+            )}
             <SettingsLinkRow
               to={settingsSectionPath("advanced")}
               icon={WrenchIcon}
