@@ -47,12 +47,14 @@ export interface ConversationLine {
 /**
  * A plain card's conversation: your card messages on every revision of the card, and the agent's `payload.replies`
  * ({ text, at?, replyTo? }), each timed by its `at` or else the first revision that carried it. Replies are
- * append-only, so reply i first appears in the earliest revision with more than i replies.
+ * append-only, so reply i first appears in the earliest revision with more than i replies. Read on an earlier
+ * revision (a newer one replaced it), the conversation runs up to that revision, plus the agent's later replies to
+ * the comments shown, so a comment is never left without its answer.
  */
 export function plainConversation(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[] = []): ConversationLine[] {
   const agent = entry.source.label;
-  const upTo = [...revisions, entry].filter((candidate) => candidate.state.card.revision <= entry.state.card.revision)
-    .sort((a, b) => a.state.card.revision - b.state.card.revision);
+  const ordered = [...revisions, entry].sort((a, b) => a.state.card.revision - b.state.card.revision);
+  const upTo = ordered.filter((candidate) => candidate.state.card.revision <= entry.state.card.revision);
   const lines: ConversationLine[] = [];
   const seen = new Set<string>();
   let count = 0;
@@ -69,6 +71,16 @@ export function plainConversation(entry: HomeFeedEntry, revisions: readonly Home
       if (!reply || typeof reply !== "object" || !("text" in reply) || typeof reply.text !== "string") continue;
       lines.push({ key: `agent:${index}`, mine: false, text: reply.text, at: "at" in reply && typeof reply.at === "string" ? reply.at : revision.state.card.createdAt, who: agent,
         ...("replyTo" in reply && typeof reply.replyTo === "string" ? { replyTo: `me:${reply.replyTo}` } : {}) });
+    }
+    count = Math.max(count, replies.length);
+  }
+  for (const revision of ordered.filter((candidate) => candidate.state.card.revision > entry.state.card.revision)) {
+    const replies: unknown[] = Array.isArray(revision.state.card.payload?.replies) ? revision.state.card.payload.replies : [];
+    for (let index = count; index < replies.length; index++) {
+      const reply = replies[index];
+      if (!reply || typeof reply !== "object" || !("text" in reply) || typeof reply.text !== "string") continue;
+      if (!("replyTo" in reply) || typeof reply.replyTo !== "string" || !seen.has(reply.replyTo)) continue;
+      lines.push({ key: `agent:${index}`, mine: false, text: reply.text, at: "at" in reply && typeof reply.at === "string" ? reply.at : revision.state.card.createdAt, who: agent, replyTo: `me:${reply.replyTo}` });
     }
     count = Math.max(count, replies.length);
   }
