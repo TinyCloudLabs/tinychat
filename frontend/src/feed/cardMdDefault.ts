@@ -131,6 +131,16 @@ How cards are made for this Feed. Every agent that posts here reads this before 
 - **Update**: news that needs no answer. \`needsResponse\` is \`false\` and there are no \`choices\`. To point at a web page, set \`payload.render\` to \`link\` and add \`payload.url\`.
 - **Page**: several questions at once, with something to look at. It needs both \`payload.page.image\` (a public \`https://\` image) and \`payload.page.questions\`. Without both, the Feed shows a plain card and none of your questions.
 
+## Replying to comments
+
+The owner can comment on any card. Answer in the card's own chat with \`payload.replies\`, a list of \`{"text", "at", "replyTo"}\`:
+
+- \`text\`: your reply in plain words. Links work, as \`[label](https://…)\` or a bare \`https://\` link. Bold, headings and other Markdown show as typed.
+- \`replyTo\`: the comment's \`responseId\`, exactly as \`feed responses\` or \`feed watch\` gives it. The Feed quotes that comment above your reply and marks it Replied.
+- \`at\`: when you replied. Without it, the reply takes the \`createdAt\` of the first revision that carries it.
+
+To reply, publish the same card again with \`revision\` one higher and a new \`issuanceId\`. Keep every earlier reply in the list, in order, and add the new one at the end: the Feed reads replies by position, so a list that leaves one out hides your new reply.
+
 ## What publishing checks
 
 \`feed publish\` checks only the outer card. It never checks \`payload\`, and it drops any other top-level field without saying so: \`priority\` belongs in \`payload.priority\`. Copy the shapes below.
