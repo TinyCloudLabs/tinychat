@@ -8,7 +8,7 @@ import { SessionStore, type connectWallet } from "@tinyboilerplate/client";
 import { installDom } from "@/test/dom";
 import { encryptionNetworkId } from "../lib/connectors/encryptionGrant";
 import { signBotHistoryKeyDescriptor } from "./botHistoryKey";
-import { ownerPermissionRequester } from "./historyAuthorization";
+import { authorizeBotHistory, ownerPermissionRequester } from "./historyAuthorization";
 import { ensureBotHistoryGrant } from "./historyGrant";
 
 const HOUR = 3_600_000;
@@ -88,18 +88,26 @@ test("an expired session with a plain bearer mints no history grant", async () =
   expect(expiries).toEqual([]);
 });
 
-function approvalClient(now: number, expiryMs?: number) {
+function approvalClient(now: number, expiryMs?: number, duringConnect?: () => void) {
   const asked: number[] = [];
+  const calls = { connects: 0, signers: 0 };
   const tcw = {
     session: () => session(now),
-    setRuntimePermissionSigner() {},
+    getEncryptionNetwork: async () => ({}),
+    hasPermissions: () => false,
+    permissionsReady: async () => {},
+    setRuntimePermissionSigner() { calls.signers++; },
     requestPermissions: async (_permissions: unknown, options: { expiryMs: number }) => {
       asked.push(options.expiryMs);
       return { approved: true };
     },
   } as unknown as TinyCloudWeb;
-  const connect = (async () => ({ address, openkey: {} })) as unknown as typeof connectWallet;
-  return { request: ownerPermissionRequester(tcw, session(now), connect, expiryMs), asked };
+  const connect = (async () => {
+    calls.connects++;
+    duringConnect?.();
+    return { address, openkey: {} };
+  }) as unknown as typeof connectWallet;
+  return { request: ownerPermissionRequester(tcw, session(now), connect, expiryMs), asked, calls, tcw, connect };
 }
 
 test("the owner's approval lasts one hour by default (TC-4601 split-secrets policy)", async () => {
@@ -112,17 +120,34 @@ test("the owner's approval lasts one hour by default (TC-4601 split-secrets poli
 
 test("a longer approval the caller asks for is bounded by the renewed end", async () => {
   const now = Date.now();
-  const { request, asked } = approvalClient(now, 30 * DAY);
+  const { request, asked, calls } = approvalClient(now, 30 * DAY);
   new SessionStore("xyz.tinycloud.tinychat:session").setSession(renewedUntil(now + 2 * DAY), 3600, address);
   expect(await request([])).toBe(true);
+  expect(calls).toEqual({ connects: 1, signers: 1 });
   expect(asked[0]).toBeGreaterThan(2 * DAY - 60_000);
   expect(asked[0]).toBeLessThanOrEqual(2 * DAY);
 });
 
-test("an expired session without a renewed end asks the owner nothing", async () => {
+test("expired history access skips OpenKey, signer binding and the approval indicator", async () => {
   const now = Date.now();
-  const { request, asked } = approvalClient(now);
+  const { request, asked, calls, tcw, connect } = approvalClient(now);
   new SessionStore("xyz.tinycloud.tinychat:session").setSession(bearer(), 3600, address);
+  const waiting: boolean[] = [];
+  await expect(authorizeBotHistory(tcw, connect, async () => ({ enabled: true }), {
+    onApproval: active => waiting.push(active),
+  })).rejects.toThrow("history_session_expired");
+  expect(waiting).toEqual([]);
   await expect(request([])).rejects.toThrow("history_session_expired");
+  expect(calls).toEqual({ connects: 0, signers: 0 });
+  expect(asked).toEqual([]);
+});
+
+test("losing the renewal during OpenKey connection aborts before binding a signer", async () => {
+  const now = Date.now();
+  const store = new SessionStore("xyz.tinycloud.tinychat:session");
+  store.setSession(renewedUntil(now + DAY), 3600, address);
+  const { request, asked, calls } = approvalClient(now, undefined, () => store.setSession(bearer(), 3600, address));
+  await expect(request([])).rejects.toThrow("history_session_expired");
+  expect(calls).toEqual({ connects: 1, signers: 0 });
   expect(asked).toEqual([]);
 });
