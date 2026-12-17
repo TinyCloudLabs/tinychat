@@ -3,6 +3,13 @@
   "app_id": "xyz.tinycloud.tinychat",
   "name": "TinyCloud One",
   "description": "TinyCloud One: your feed, chat, recordings and apps. Conversations, notes and feed cards are stored in your TinyCloud space.",
+  "docs": [
+    {
+      "url": "https://agents.tinycloud.xyz/skills/feed.md",
+      "title": "TinyCloud One Feed skill",
+      "description": "Read before publishing cards, reading responses, or replying in TinyCloud One Feed."
+    }
+  ],
   "defaults": false,
   "permissions": [
     {
@@ -21,13 +28,13 @@
       "service": "tinycloud.sql",
       "path": "home_feed",
       "actions": ["read", "write", "schema"],
-      "description": "Store your feed's connected agents and attention state."
+      "description": "Store your feed's connected agents and attention state. Agent guide: https://agents.tinycloud.xyz/skills/feed.md"
     },
     {
       "service": "tinycloud.sql",
       "path": "feed/",
       "actions": ["read", "write", "schema"],
-      "description": "Read agent cards and save your responses in separate feed databases."
+      "description": "Read agent cards and save your responses in separate feed databases. Agent guide: https://agents.tinycloud.xyz/skills/feed.md"
     },
     {
       "service": "tinycloud.hooks",

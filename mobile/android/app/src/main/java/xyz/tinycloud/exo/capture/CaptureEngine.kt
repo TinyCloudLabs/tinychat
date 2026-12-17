@@ -408,9 +408,21 @@ class CaptureEngine private constructor(private val context: Context) {
         val did = value.opt("accountDid")?.takeUnless { it == JSONObject.NULL }?.toString()
         require(status != "signed_in" || !did.isNullOrBlank()) { "invalid_account_state" }
         require(status != "signed_out" || did == null) { "invalid_account_state" }
+        val existingRevoked = old.opt("revokedOwnerDid")?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotEmpty() }
+        val previousDid = old.opt("accountDid")?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotEmpty() }
+        var nextRevoked: String? = existingRevoked
+        if (status == "signed_out" && value.optBoolean("revoked", false)) {
+            nextRevoked = previousDid ?: existingRevoked
+        } else if (status == "signed_in" && !did.isNullOrBlank() && existingRevoked != null) {
+            if (!existingRevoked.equals(did, ignoreCase = true)) {
+                library.purgeAccount(existingRevoked)
+            }
+            nextRevoked = null
+        }
         val next = JSONObject().put("status", status).put("accountDid", did ?: JSONObject.NULL)
             .put("transitionGen", value.optLong("transitionGen", -1))
             .put("options", old.optJSONObject("options") ?: defaultOptions())
+            .put("revokedOwnerDid", nextRevoked ?: JSONObject.NULL)
         accountState.write(next)
     }
     @Synchronized fun setDefaults(value: JSONObject): JSONArray {
@@ -425,11 +437,20 @@ class CaptureEngine private constructor(private val context: Context) {
         val status = if (next == old) current.optString("status") else if (did == null) "signed_out" else "signed_in"
         val storedDid = if (next == old) current.opt("accountDid") ?: JSONObject.NULL else did ?: JSONObject.NULL
         val transcriber = if (status != "signed_in") "on-device" else value.optString("transcriber", "on-device")
+        val existingRevoked = current.opt("revokedOwnerDid")?.takeUnless { it == JSONObject.NULL }?.toString()?.takeIf { it.isNotEmpty() }
+        var nextRevoked: String? = existingRevoked
+        if (status == "signed_in" && did != null && existingRevoked != null) {
+            if (!existingRevoked.equals(did, ignoreCase = true)) {
+                library.purgeAccount(existingRevoked)
+            }
+            nextRevoked = null
+        }
         accountState.write(JSONObject().put("status", status)
             .put("accountDid", storedDid).put("transitionGen", next)
             .put("options", JSONObject().put("transcriber", transcriber)
                 .put("identifySpeakers", value.optBoolean("identifySpeakers"))
-                .put("uploadAudio", value.optBoolean("uploadAudio", false))))
+                .put("uploadAudio", value.optBoolean("uploadAudio", false)))
+            .put("revokedOwnerDid", nextRevoked ?: JSONObject.NULL))
         val claimed = JSONArray()
         if (status == "signed_in" && did != null) {
             if (id != null && owner == null) { owner = did; journalLiveTransition(id!!, "owner", JSONObject().put("did", did)); claimed.put(id) }
@@ -440,6 +461,15 @@ class CaptureEngine private constructor(private val context: Context) {
             }
         }
         return claimed
+    }
+    @Synchronized fun purgeAccount(did: String): Int {
+        val purged = library.purgeAccount(did)
+        val current = accountState.read()
+        val existingRevoked = current.opt("revokedOwnerDid")?.takeUnless { it == JSONObject.NULL }?.toString()
+        if (existingRevoked != null && existingRevoked.equals(did, ignoreCase = true)) {
+            accountState.write(JSONObject(current.toString()).put("revokedOwnerDid", JSONObject.NULL))
+        }
+        return purged
     }
     @Synchronized fun setRecordingOptions(value: JSONObject) {
         val current = id ?: throw IllegalStateException("not_recording")

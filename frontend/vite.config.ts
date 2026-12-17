@@ -285,6 +285,9 @@ export default defineConfig(({ command, mode }) => {
           "assets/kv-storage*.js", "assets/replica-*.js", "assets/profile-gate-*.js", "assets/404.html",
           // The desktop app's tile page and its own script and style (src/callPrompt): a web install never shows it.
           "call-prompt.html", "assets/call-prompt-*.js", "assets/call-prompt-*.css",
+          // Cloudflare Pages consumes _worker.js as its Worker and returns index.html for /_worker.js.
+          "_worker.js",
+          "sign-out-clear.json",
         ],
         // An offline web launch needs the deferred app JS (over Workbox's 2 MiB default) and the SDK WASM.
         maximumFileSizeToCacheInBytes: 24 * 1024 * 1024,

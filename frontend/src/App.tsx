@@ -52,7 +52,7 @@ import { replicationPrincipalFor } from "./lib/replication/replicationOptIn";
 import { clientHasReplication, REPLICA_PURGE_FAILED_WARNING, signOutReplicaAware } from "./lib/replication/replicationSignOut";
 import { bindNativeProjectionStore, nativeProjectionStoreFor, wipeNativeReplicaOnSignOut } from "./lib/replication/nativeReplicaStore";
 import { removeLocalCopyNow } from "./lib/replication/replicationSwitch";
-import { clearSignedOutAccountStorage, clearSignedOutHeldResults, type SignOutScope } from "./lib/signOutLocalData";
+import { clearSignedOutAccountStorage, clearSignedOutHeldResults, clearWebSignOutBackstop, type SignOutScope } from "./lib/signOutLocalData";
 import { uploadRunner } from "./lib/audioUpload";
 import {
   clearWebSignOutPending,
@@ -90,6 +90,8 @@ import {
 import { billingLinksAllowed, openManageStorage } from "./lib/openManageStorage";
 import { useStorageFreePlan } from "./lib/useStorageFreePlan";
 import {
+  clearThreadStoreMemoryCaches,
+  hydrateMemoryCache,
   readMemoryCache,
   useLocalThreadStorage,
 } from "./lib/threadStore";
@@ -124,6 +126,7 @@ import { afterFirstPaint } from "./lib/afterFirstPaint";
 import { Button } from "@/components/ui/button";
 import { FeedView, preloadHomeAskBox } from "./feed/FeedView";
 import { markBoot } from "./lib/bootMarks";
+import { afterPaintFrames, markExo } from "./lib/perfMarks";
 import { ChatSlot } from "./bots/ChatSlot";
 import { useBotHistoryDescriptorRenewal } from "./bots/historyAuthorization";
 import { resetEarlierHistory } from "./bots/earlierHistory";
@@ -398,6 +401,9 @@ export function App() {
   const featureInFlight = useInFlightWork(connectorsAsk && state === "ready");
   useEffect(() => { featureInFlightRef.current = featureInFlight; }, [featureInFlight]);
   useEffect(() => { if (tcw) markBoot("tc:tcw_ready"); }, [tcw]);
+  useEffect(() => {
+    if (state !== "booting") markExo("exo:session-settled", { state });
+  }, [state]);
   // A returning session: the Feed's ask box chunk loads while the session restores (code only, FeedView.tsx).
   useEffect(() => { if (sessionStoreRef.current.hasSession()) preloadHomeAskBox().catch(() => {}); }, []);
   const featureAccess = useHomeFeatureAccessState({
@@ -419,10 +425,14 @@ export function App() {
   const performCaptureHandoff = useCallback(async (scope: SignOutScope) => {
     if (LOCAL_VALIDATION) return true;
     try {
+      const revoked = scope === "credentials";
       const storedAddress = sessionStoreRef.current.getAddress();
       const signingOutDid = tcw?.did ?? did ?? (storedAddress ? `did:pkh:eip155:1:${storedAddress}` : null);
       const clearLocalResults = async () => {
-        await Promise.all([clearSignedOutHeldResults(scope, signingOutDid), clearPlaybackCacheForSignOut()]);
+        await Promise.all([
+          clearSignedOutHeldResults(scope, signingOutDid, undefined, { runBackstop: false }),
+          clearPlaybackCacheForSignOut(),
+        ]);
       };
       // The shell paints before the engine install finishes (CaptureEngineGate): read the engine once it has.
       await captureEngineSettled();
@@ -432,10 +442,13 @@ export function App() {
           const local = await openWebStore({ locks: memoryLocks(), decodeCheck: null });
           try {
             const defaults = await local.getCaptureDefaults();
-            if (signingOutDid && defaults.accountDid === signingOutDid) {
+            if (defaults.accountDid?.toLowerCase() === signingOutDid.toLowerCase()) {
               await local.setAccountState({ status: "signed_out", accountDid: null,
-                transitionGen: nextTransitionGen(defaults.transitionGen) });
-            } else await local.sweepTombstones();
+                transitionGen: nextTransitionGen(defaults.transitionGen), ...(revoked ? { revoked: true } : {}) });
+            } else {
+              if (revoked) await local.markAccountRevoked(signingOutDid);
+              await local.sweepTombstones();
+            }
           } finally { local.close(); }
         }
         await clearLocalResults();
@@ -443,7 +456,12 @@ export function App() {
       }
       const native = await withCaptureDeadline(VoiceNotes.getCaptureDefaults());
       if (native.status === "signed_out") {
-        await withCaptureDeadline(VoiceNotes.setAccountState({ status: "signed_out", accountDid: null, transitionGen: native.transitionGen }));
+        await withCaptureDeadline(VoiceNotes.setAccountState({
+          status: "signed_out",
+          accountDid: null,
+          transitionGen: native.transitionGen,
+          ...(revoked ? { revoked: true } : {}),
+        }));
         if (voiceNotePipeline?.isAccepting()) { advanceAccountGeneration(); voiceNotePipeline.cancelAll(); }
         await clearLocalResults();
         return true;
@@ -451,11 +469,16 @@ export function App() {
       const accountDid = did ?? native.accountDid ?? (native.status === "transitioning" && storedAddress
         ? `did:pkh:eip155:1:${storedAddress}` : null);
       if (!accountDid && native.status === "transitioning") {
-        await withCaptureDeadline(VoiceNotes.setAccountState({ status: "signed_out", accountDid: null,
-          transitionGen: nextTransitionGen(native.transitionGen) }));
+        await withCaptureDeadline(VoiceNotes.setAccountState({
+          status: "signed_out",
+          accountDid: null,
+          transitionGen: nextTransitionGen(native.transitionGen),
+          ...(revoked ? { revoked: true } : {}),
+        }));
+        await clearLocalResults();
         return true;
       }
-      const result = await handoffBeforeCredentialClear(accountDid, voiceNotePipeline);
+      const result = await handoffBeforeCredentialClear(accountDid, voiceNotePipeline, undefined, { revoked });
       if (!result.ok) {
         setError(result.message);
         setCaptureFailClosed(result.failClosed);
@@ -510,7 +533,11 @@ export function App() {
     uploadRunner.reset();
     voiceNotePipeline?.cancelAll();
     endStorageAccountSession();
+    clearThreadStoreMemoryCaches();
     clearSignedOutAccountStorage(scope, { space: tcw?.spaceId ?? spaceId, did: accountDid, address: storedAddress });
+    if (scope === "everything") {
+      void clearWebSignOutBackstop({ backendUrl: BACKEND_URL }).catch(() => undefined);
+    }
     // TC-2862: the phone app's native local copy goes with the account, whether or not this build uses it.
     void wipeNativeReplicaOnSignOut(accountDid).then((result) => {
       if (!result.ok) console.warn("[Replica] Could not delete the native local copy at sign-out", result.code);
@@ -695,7 +722,15 @@ export function App() {
     const cached = readMemoryCache(tcw);
     if (cached !== null && memoryRef.current === null) {
       memoryRef.current = cached;
+      return;
     }
+    let cancelled = false;
+    void hydrateMemoryCache(tcw).then((hydrated) => {
+      if (!cancelled && hydrated !== null && memoryRef.current === null) {
+        memoryRef.current = hydrated;
+      }
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
   }, [tcw]);
 
   const nativeConfig: NativeSignInConfig = {
@@ -1531,7 +1566,7 @@ export function App() {
           return;
         }
         const unsaved = pending.filter((note) =>
-          (note.owner === tcw.did || (mobileRetentionUnsupported && !note.owner)) &&
+          (note.owner?.toLowerCase() === tcw.did.toLowerCase() || (mobileRetentionUnsupported && !note.owner)) &&
             (mobileRetentionUnsupported ? note.ledger?.audio.state !== "saved" : !hasVerifiedSpaceCopy(note)));
         if (unsaved.length > 0 && !options.pendingChoice) {
           setPendingVoiceNoteSignOut({ count: unsaved.length, error: null });
@@ -1545,7 +1580,7 @@ export function App() {
           try {
             await savePendingRecordings(tcw);
             const remaining = (await VoiceNotes.listPending()).recordings.filter((note) =>
-              (!note.owner || note.owner === tcw.did) && note.ledger?.audio.state !== "saved");
+              (!note.owner || note.owner.toLowerCase() === tcw.did.toLowerCase()) && note.ledger?.audio.state !== "saved");
             if (remaining.length > 0) {
               setPendingVoiceNoteSignOut({
                 count: remaining.length,
@@ -1575,7 +1610,7 @@ export function App() {
           } catch {
             const listing = await VoiceNotes.listPending().catch(() => ({ recordings: unsaved }));
             const remaining = listing.recordings.filter((note) =>
-              (note.owner === tcw.did || (mobileRetentionUnsupported && !note.owner)) &&
+              (note.owner?.toLowerCase() === tcw.did.toLowerCase() || (mobileRetentionUnsupported && !note.owner)) &&
             (mobileRetentionUnsupported ? note.ledger?.audio.state !== "saved" : !hasVerifiedSpaceCopy(note)));
             setPendingVoiceNoteSignOut({
               count: remaining.length || unsaved.length,
@@ -1843,6 +1878,18 @@ export function App() {
     </Suspense>
   ) : null;
 
+  const signedInShellMounted =
+    !shareToken
+    && !(isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown)
+    && isReady
+    && Boolean(tcw);
+  useEffect(() => {
+    if (!signedInShellMounted) return;
+    return afterPaintFrames(() => {
+      markExo("exo:shell-paint", { from: "session" });
+    });
+  }, [signedInShellMounted]);
+
   return (
     <HomeFeatureAccessContext.Provider value={featureAccess}>
     <RecorderProvider
@@ -1973,7 +2020,8 @@ export function App() {
                 spaceId={spaceId}
                 state={state}
                 error={error}
-                onSignOut={signOut}
+                onSignOut={(opts) => void signOut(opts)}
+                isRecordingActive={() => recorderSignOutRef.current.active}
                 signingOut={signingOut}
                 paywallEnabled={paywallEnabled}
                 accountEraseEnabled={accountEraseEnabled}

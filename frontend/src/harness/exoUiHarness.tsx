@@ -57,6 +57,7 @@ import { shellScreens } from "./screens/shell";
 import { homeScreens } from "./screens/home";
 import { homeFeedDetailsScreens } from "./screens/homeFeedDetails";
 import { homeFeedCardTypesScreens } from "./screens/homeFeedCardTypes";
+import { homeFeedCardRatingScreens } from "./screens/homeFeedCardRating";
 import { adaptiveFeedScreens } from "./screens/adaptiveFeed";
 import { botsScreens } from "./screens/bots";
 import { botViewScreens } from "./screens/botView";
@@ -78,6 +79,7 @@ const SCREENS: HarnessScreen[] = [
   ...homeScreens,
   ...homeFeedDetailsScreens,
   ...homeFeedCardTypesScreens,
+  ...homeFeedCardRatingScreens,
   ...adaptiveFeedScreens,
   ...botsScreens,
   ...botViewScreens,

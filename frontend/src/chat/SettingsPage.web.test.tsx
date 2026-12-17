@@ -10,6 +10,7 @@ import { __resetStorageStatusForTests, NATIVE_PLAN_NOTE, reportStorageError, rep
 
 import { StaticRecorderProvider } from "@/capture/recorder/RecorderProvider";
 import { AgentAccessProvider } from "./useAgentEnablement";
+import { registerDesktopUpdateCheck } from "@/lib/desktopMenu";
 import { appPlatform, PlatformContext } from "@/lib/platform";
 import { installDom } from "@/test/dom";
 import { __setVoiceNotesForTests } from "@/lib/voiceNotes/nativeVoiceNotes";
@@ -278,6 +279,20 @@ for (const platform of ["web", "tauri", "ios", "android"] as const) {
           </MemoryRouter>,
         );
       });
+      const update = [...host.querySelectorAll("button")].find(button => button.textContent?.includes("Check for Updates"));
+      expect(Boolean(update)).toBe(platform === "tauri");
+      if (update) {
+        expect(update.getAttribute("aria-haspopup")).toBe("dialog");
+        let checks = 0;
+        const stop = registerDesktopUpdateCheck(() => { checks += 1; });
+        try {
+          expect(checks).toBe(0);
+          await act(async () => update.click());
+          expect(checks).toBe(1);
+        } finally {
+          stop();
+        }
+      }
       const buttons = [...host.querySelectorAll("button")].map((button) => button.textContent?.trim());
       const storage = host.querySelector('[role="region"][aria-label="Storage full"]');
       expect(host.textContent).toContain("1,200 / ");

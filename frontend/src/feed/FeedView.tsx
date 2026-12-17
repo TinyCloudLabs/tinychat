@@ -6,7 +6,8 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
-import { HomeFeedEntries, type AdaptiveFeedConfig, type ConnectorFeedSummary } from "./HomeFeedEntries";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { connectorFeedSummary } from "./connectorFeedStatus";
 import {
   adaptiveFeedEnabled,
   checkFeedOperatorReady,
@@ -477,7 +478,7 @@ function RouterFeedView(props: ComponentProps<typeof FeedView>) {
   const openCapture = useCallback(() => {
     void navigate(PATHS.capture);
   }, [navigate]);
-  return <FeedViewInner {...props} discussWithMain={discussWithMain} openConnectors={openConnectors} openCapture={openCapture} />;
+  return <FeedViewInner {...props} discussWithMain={discussWithMain} openMainChat={() => void navigate(botPath("main"))} openConnectors={openConnectors} openCapture={openCapture} />;
 }
 
 export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
@@ -485,14 +486,18 @@ export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string;
   return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
 }
 
-function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openMainChat, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openMainChat?: () => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
   const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
   const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
-  const [sqlConnections, setSqlConnections] = useState<Record<string, ConnectorConnection | null>>({});
+  const [sqlConnections, setSqlConnections] = useState<{
+    owner: string;
+    byId: Record<string, ConnectorConnection | null | undefined>;
+  }>();
+  const connectionOwner = JSON.stringify([tcw?.did, tcw?.spaceId]);
   const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
   const drainRecord = useSyncExternalStore(
     subscribeBackgroundDrainRecord,
@@ -503,33 +508,45 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     if (!tcw || !tcw.spaceId) {
       setRegisteredAgents([]);
       setOperatorStatus(null);
-      setSqlConnections({});
       setUploadedFiles([]);
       return;
     }
     let alive = true;
     void inBackground(async () => {
-      const availableConnectors = CONNECTORS.filter((c) => c.status === "available");
       const liveSources = source?.registeredSources?.() ?? null;
-      const [agentsList, operator, vaultFiles, connSummary] = await Promise.all([
+      const [agentsList, operator, vaultFiles] = await Promise.all([
         liveSources !== null
           ? Promise.resolve(registeredAgentsFromSources(liveSources))
           : listRegisteredFeedAgents(tcw),
         adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
         adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
-        getConnectorStartupSummary(tcw).catch(() => ({ ok: false as const })),
       ]);
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
       setUploadedFiles(vaultFiles);
-      const nextConns: Record<string, ConnectorConnection | null> = {};
-      const connections = connSummary.ok ? connSummary.data.connections : {};
-      for (const c of availableConnectors) nextConns[c.id] = connections[c.id] ?? null;
-      setSqlConnections(nextConns);
     }).catch(() => {});
     return () => { alive = false; };
   }, [tcw, tcw?.did, tcw?.spaceId, source, adaptiveOn]);
+  // Refresh import counts when a background run settles while the Feed is open.
+  useEffect(() => {
+    if (!tcw?.spaceId) {
+      setSqlConnections(undefined);
+      return;
+    }
+    let alive = true;
+    void inBackground(async () => {
+      const available = CONNECTORS.filter((c) => c.status === "available");
+      const connSummary = await getConnectorStartupSummary(tcw).catch(() => ({ ok: false as const }));
+      if (!alive) return;
+      const byId: Record<string, ConnectorConnection | null | undefined> = {};
+      for (const { id } of available) {
+        byId[id] = connSummary.ok ? (connSummary.data.connections[id] ?? null) : undefined;
+      }
+      setSqlConnections({ owner: connectionOwner, byId });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [tcw, connectionOwner, drainRecord]);
   const handleUploadVaultFile = useCallback(
     async (file: File): Promise<VaultUploadedFileRecord> => {
       if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
@@ -550,28 +567,12 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     },
     [tcw],
   );
-  const connectorSummaries: readonly ConnectorFeedSummary[] = useMemo(() => {
+  const connectorSummaries = useMemo(() => {
     return CONNECTORS.filter((c) => c.status === "available").map((c) => {
-      const conn = sqlConnections[c.id];
-      const drainEntry = drainRecord?.connectors.find((entry) => entry.source === c.source);
-      const connected = conn?.status === "connected";
-      const itemCount = conn?.itemCount ?? 0;
-      const lastSyncedAt = conn?.lastSyncedAt ?? null;
-      const syncing =
-        connected &&
-        ((drainEntry?.pendingCount ?? 0) > 0 ||
-          drainEntry?.phase === "loading" ||
-          (!lastSyncedAt && itemCount === 0));
-      return {
-        id: c.id,
-        name: c.name,
-        connected,
-        itemCount,
-        syncing,
-        lastSyncedAt,
-      };
+      const conn = sqlConnections?.owner === connectionOwner ? sqlConnections.byId[c.id] : undefined;
+      return connectorFeedSummary(c, conn, drainRecord);
     });
-  }, [sqlConnections, drainRecord]);
+  }, [sqlConnections, connectionOwner, drainRecord]);
   const handleSendToFeedAgent = useCallback(
     async (agent: RegisteredFeedAgent, text: string) => {
       if (!tcw) throw new Error("Sign in to message agents");
@@ -676,7 +677,11 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
               onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} />
           </Suspense>
         </FeedTasks>
-        <PrivateFeedPosts owner={tcw?.did ?? ""} />
+        <PrivateFeedPosts
+          owner={tcw?.did ?? ""}
+          openMeetingDraft={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete && !c.syncing)
+            ? openMainChat : undefined}
+        />
       </>}
       finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;

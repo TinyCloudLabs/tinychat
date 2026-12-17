@@ -1,5 +1,9 @@
 import { describe, expect, jest, test } from "bun:test";
 import { Bot, type ErrorCode, RunningLimit, type Sandbox, type SandboxLauncher, type TurnSink } from "../bot";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { botIdFor } from "../owner";
 import { botLayout } from "../layout";
 import type { Frame } from "../rpc";
 
@@ -287,4 +291,141 @@ describe("running cap", () => {
     expect(stillRefused.events.at(-1)).toEqual(["error", "at_capacity"]);
     expect(launches).toBe(4);
   });
+});
+
+describe("tool discovery after owner changes access", () => {
+  const owner = "did:pkh:eip155:1:0x" + "1".repeat(40);
+  async function withBot(
+    run: (bot: Bot, first: FakeSandbox, second: FakeSandbox) => Promise<void>,
+    beforeLaunch?: () => Promise<void>,
+  ) {
+    const root = mkdtempSync(join(tmpdir(), "one-tool-refresh-"));
+    const first = new FakeSandbox();
+    const second = new FakeSandbox();
+    const launches = [first, second];
+    const layout = botLayout(botIdFor(owner), { dataRoot: root, runRoot: root, egressRoot: root });
+    const bot = new Bot(layout, {
+      hasState: () => true, leftover: () => false,
+      launch: async () => { await beforeLaunch?.(); return launches.shift()!; },
+    }, OPTIONS, new RunningLimit(1));
+    try {
+      await run(bot, first, second);
+    } finally {
+      await bot.stop();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("grant and revoke Telegram refresh the next tool list without interrupting an active turn or compaction", () =>
+    withBot(async (bot, first, second) => {
+      const { events, sink } = recorder();
+      const running = bot.send("first", sink);
+      const id = await first.prompted.promise;
+      await bot.setReads(owner, ["telegram"]);
+      expect(bot.telemetryState().awake).toBe(true);
+      first.emit({ type: "prompt_result", id, status: "completed", agentInvoked: true, sessionSettled: false });
+      await running;
+      expect(events.at(-1)?.[0]).toBe("done");
+      expect(bot.telemetryState().awake).toBe(true);
+
+      const next = bot.send("second", sink);
+      expect(events.at(-1)).toEqual(["status", "starting"]);
+      expect(bot.telemetryState()).toMatchObject({ awake: true, busy: true });
+      first.emit({ type: "session_settled" });
+      await first.exited;
+      expect(first.commands.filter(c => c.type === "prompt")).toHaveLength(1);
+      second.emit({ type: "prompt_result", id: await second.prompted.promise, status: "completed", agentInvoked: true, sessionSettled: true });
+      await next;
+      expect(events.at(-1)?.[0]).toBe("done");
+      await bot.setReads(owner, ["telegram"]);
+      await bot.setReads(owner, ["meetings", "files", "feed_chats", "telegram"]);
+      expect(bot.telemetryState().awake).toBe(true);
+      await bot.setReads(owner, ["meetings"]);
+      await second.exited;
+      expect(bot.telemetryState().awake).toBe(false);
+    }));
+
+  test("question tools refresh after a history request, with no restart on a repeated setting", () =>
+    withBot(async (bot, first, second) => {
+      const listing = Promise.withResolvers<void>();
+      const page = Promise.withResolvers<{ messages: unknown[] }>();
+      first.request = async command => {
+        first.commands.push(command);
+        listing.resolve();
+        return page.promise;
+      };
+      const history = bot.list();
+      await listing.promise;
+      await bot.setAsksEnabled(false);
+      expect(bot.telemetryState().awake).toBe(true);
+      const { events, sink } = recorder();
+      const next = bot.send("while loading history", sink);
+      expect(events).toEqual([["status", "starting"]]);
+      expect(bot.telemetryState()).toMatchObject({ awake: true, busy: true, listing: 1 });
+      page.resolve({ messages: [] });
+      expect(await history).toEqual([]);
+      await first.exited;
+      expect(first.commands.map(c => c.type)).toEqual(["get_messages_page"]);
+      second.emit({ type: "prompt_result", id: await second.prompted.promise, status: "completed", sessionSettled: true });
+      await next;
+      expect(events.at(-1)?.[0]).toBe("done");
+
+      await bot.setAsksEnabled(false);
+      expect(bot.telemetryState().awake).toBe(true);
+      await bot.setAsksEnabled(true);
+      await second.exited;
+    }));
+
+  test("a change during history startup retires that sandbox before the waiting prompt", async () => {
+    const launching = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    await withBot(async (bot, first, second) => {
+      first.request = async command => {
+        first.commands.push(command);
+        return { messages: [] };
+      };
+      const history = bot.list();
+      await launching.promise;
+      await bot.setReads(owner, ["telegram"]);
+      const { events, sink } = recorder();
+      const next = bot.send("during startup", sink);
+      resume.resolve();
+      expect(await history).toEqual([]);
+      await first.exited;
+      expect(first.commands.map(c => c.type)).toEqual(["get_messages_page"]);
+      second.emit({ type: "prompt_result", id: await second.prompted.promise, status: "completed", sessionSettled: true });
+      await next;
+      expect(events.at(-1)?.[0]).toBe("done");
+      expect(bot.telemetryState()).toMatchObject({ busy: false, awake: true, waking: false });
+    }, () => { launching.resolve(); return resume.promise; });
+  });
+
+  test("a refresh timeout releases the waiting turn and leaves compaction to finish safely", () =>
+    withBot(async (bot, first, second) => {
+      const running = bot.send("first", recorder().sink);
+      first.emit({ type: "prompt_result", id: await first.prompted.promise, status: "completed", sessionSettled: false });
+      await running;
+      await bot.setReads(owner, ["telegram"]);
+      jest.useFakeTimers();
+      try {
+        const { events, sink } = recorder();
+        const waiting = bot.send("waiting", sink);
+        const another = recorder();
+        await bot.send("another", another.sink);
+        expect(another.events).toEqual([["error", "busy"]]);
+        jest.advanceTimersByTime(OPTIONS.turnTimeoutMs + 1);
+        await waiting;
+        expect(events.at(-1)).toEqual(["error", "bot_unavailable"]);
+        expect(bot.telemetryState()).toMatchObject({ awake: true, busy: false });
+      } finally {
+        jest.useRealTimers();
+      }
+      first.emit({ type: "session_settled" });
+      await first.exited;
+      const { events, sink } = recorder();
+      const retry = bot.send("retry", sink);
+      second.emit({ type: "prompt_result", id: await second.prompted.promise, status: "completed", sessionSettled: true });
+      await retry;
+      expect(events.at(-1)?.[0]).toBe("done");
+    }));
 });

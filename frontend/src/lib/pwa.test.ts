@@ -86,6 +86,10 @@ describe("PWA build config", () => {
     expect(config).toMatch(/globIgnores: \[[^\]]*"\*\*\/franken_markdown_bg\*\.wasm"[^\]]*\]/);
   });
 
+  test("Cloudflare Pages _worker.js is excluded from precaching", () => {
+    expect(config).toMatch(/globIgnores: \[[^\]]*"_worker\.js"[^\]]*\]/);
+  });
+
   test("the TinyCloud SDK's WASM (a separate asset, TC-2882) is precached: an offline launch can't start the SDK without it", () => {
     expect(config).toMatch(/globPatterns: \[[^\]]*wasm[^\]]*\]/);
     expect(config.match(/globIgnores: \[([^\]]*)\]/)![1]).not.toContain("tinycloud_web_sdk_rs_bg");

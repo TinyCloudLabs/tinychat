@@ -102,6 +102,38 @@ export function clearAllFeedSyncChecks(): void {
   }
 }
 
+function feedSyncKeyMatchesDid(key: string, lowerDid: string): boolean {
+  const sep = key.indexOf("\u0000");
+  if (sep < 0) return false;
+  try {
+    const parsed = JSON.parse(key.slice(0, sep)) as unknown;
+    return Array.isArray(parsed) && typeof parsed[0] === "string" && parsed[0].toLowerCase() === lowerDid;
+  } catch {
+    return false;
+  }
+}
+
+/** Sweep passive-sync stamps for one account DID from both memory and sessionStorage. */
+export function clearFeedSyncChecksForDid(did: string): void {
+  if (!did) return;
+  const target = did.toLowerCase();
+  for (const key of [...cardMdCheckedAt.keys()]) {
+    if (feedSyncKeyMatchesDid(key, target)) cardMdCheckedAt.delete(key);
+  }
+  try {
+    const storage = typeof window === "undefined" ? undefined : window.sessionStorage;
+    if (!storage) return;
+    for (let index = storage.length - 1; index >= 0; index--) {
+      const key = storage.key(index);
+      if (key?.startsWith(FEED_SYNC_CHECK_PREFIX) && feedSyncKeyMatchesDid(key.slice(FEED_SYNC_CHECK_PREFIX.length), target)) {
+        storage.removeItem(key);
+      }
+    }
+  } catch {
+    /* sessionStorage unavailable */
+  }
+}
+
 /** Per-account marker set when an owner clears `feed_policy` and removed only once every agent clear succeeds. */
 export const FEED_POLICY_CLEAR_PENDING_PREFIX = "tinychat:feed-policy-clear-pending:";
 
@@ -163,6 +195,10 @@ export function clearFeedPolicyClearPendingForDid(did: string): void {
   for (const key of [...clearPendingAccounts]) {
     if (key.startsWith(prefix)) clearPendingAccounts.delete(key);
   }
+}
+
+export function clearAllFeedPolicyClearPending(): void {
+  clearPendingAccounts.clear();
 }
 
 /** Test helper: drop in-memory clear-pending state between cases. */

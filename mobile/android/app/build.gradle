@@ -112,6 +112,8 @@ def verifyExoRelease = tasks.register('verifyExoRelease') {
     def keystore = releaseSigning.ANDROID_KEYSTORE_FILE ? file(releaseSigning.ANDROID_KEYSTORE_FILE) : null
     def capacitorConfig = file('src/main/assets/capacitor.config.json')
     def webIndex = file('src/main/assets/public/index.html')
+    def perfDir = file('src/main/assets/public/perf')
+    def perfFixtureHtml = file('src/main/assets/public/perf-feed.html')
     doLast {
         if (unsigned) {
             if (!present.isEmpty()) {
@@ -132,6 +134,9 @@ def verifyExoRelease = tasks.register('verifyExoRelease') {
         def server = new JsonSlurper().parse(capacitorConfig).server
         if (server?.url) {
             throw new GradleException("Refusing to build a release that loads ${server.url} instead of the bundled app: ${capacitorConfig} has server.url (EXO_DEV_SERVER_URL was set during `cap sync`). Re-run `bunx cap sync android` without it.")
+        }
+        if (perfDir.exists() || perfFixtureHtml.exists()) {
+            throw new GradleException("Refusing to build a release containing debug perf fixtures under src/main/assets/public/.")
         }
     }
 }

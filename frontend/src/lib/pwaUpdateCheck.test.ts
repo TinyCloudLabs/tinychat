@@ -143,4 +143,79 @@ describe("checkForWebUpdate", () => {
     });
     expect(wrongShape).toBe("error");
   });
+
+  test("ignores waiting service worker when /version.json matches the running commit and clears stale prompt", async () => {
+    const waiting = { state: "installed", postMessage: () => {} } as unknown as ServiceWorker;
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { controller: {} },
+    });
+    const reg = {
+      waiting,
+      installing: null as ServiceWorker | null,
+      async update() {},
+    } as unknown as ServiceWorkerRegistration;
+    const staleVersion = (async () =>
+      new Response(JSON.stringify({ commit: "bbb2222" }), { status: 200 })) as unknown as typeof fetch;
+    const currentVersion = (async () =>
+      new Response(JSON.stringify({ commit: "aaa1111" }), { status: 200 })) as unknown as typeof fetch;
+
+    expect(
+      await checkForWebUpdate({ env: webEnv, registration: reg, online: true, commit: "aaa1111", fetch: staleVersion }),
+    ).toBe("update_available");
+    expect(getPwaState().updateReady).toBe(true);
+
+    expect(
+      await checkForWebUpdate({ env: webEnv, registration: reg, online: true, commit: "aaa1111", fetch: currentVersion }),
+    ).toBe("up_to_date");
+    expect(getPwaState().updateReady).toBe(false);
+  });
+
+  test("offers update for waiting service worker when /version.json has a newer commit", async () => {
+    const waiting = { state: "installed", postMessage: () => {} } as unknown as ServiceWorker;
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { controller: {} },
+    });
+    const reg = {
+      waiting,
+      installing: null as ServiceWorker | null,
+      async update() {},
+    } as unknown as ServiceWorkerRegistration;
+
+    const result = await checkForWebUpdate({
+      env: webEnv,
+      registration: reg,
+      online: true,
+      commit: "aaa1111",
+      fetch: (async () => new Response(JSON.stringify({ commit: "bbb2222" }), { status: 200 })) as unknown as typeof fetch,
+    });
+    expect(result).toBe("update_available");
+    expect(getPwaState().updateReady).toBe(true);
+  });
+
+  test("falls back to waiting service worker when /version.json fetch fails", async () => {
+    const waiting = { state: "installed", postMessage: () => {} } as unknown as ServiceWorker;
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { controller: {} },
+    });
+    const reg = {
+      waiting,
+      installing: null as ServiceWorker | null,
+      async update() {},
+    } as unknown as ServiceWorkerRegistration;
+
+    const result = await checkForWebUpdate({
+      env: webEnv,
+      registration: reg,
+      online: true,
+      commit: "aaa1111",
+      fetch: (async () => {
+        throw new Error("network error");
+      }) as unknown as typeof fetch,
+    });
+    expect(result).toBe("update_available");
+    expect(getPwaState().updateReady).toBe(true);
+  });
 });

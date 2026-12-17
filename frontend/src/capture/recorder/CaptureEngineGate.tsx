@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 
 import { installCaptureEngine } from "@/lib/voiceNotes/captureEngine";
+import { markExo } from "@/lib/perfMarks";
 
 /**
  * Starts the web or Tauri engine install and renders the app at once (Local-First 1.4):
@@ -13,9 +14,13 @@ import { installCaptureEngine } from "@/lib/voiceNotes/captureEngine";
  */
 export function CaptureEngineGate({ children }: { children: ReactNode }) {
   useEffect(() => {
-    installCaptureEngine().catch((caught: unknown) => {
-      console.error("[VoiceNotes] Could not start the recorder engine", caught);
-    });
+    installCaptureEngine()
+      .catch((caught: unknown) => {
+        console.error("[VoiceNotes] Could not start the recorder engine", caught);
+      })
+      .finally(() => {
+        markExo("exo:engine-ready");
+      });
   }, []);
   return <>{children}</>;
 }

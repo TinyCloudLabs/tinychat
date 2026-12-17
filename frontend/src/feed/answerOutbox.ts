@@ -1,5 +1,6 @@
 import type { FeedCardIdentity, FeedResponsePayload } from "@tinycloud/sdk-services/feed";
 import { validOwnerAction, type OwnerAction } from "./ownerActions";
+import { validCardRatingData, type FeedCardRatingPayloadData } from "./cardRating";
 
 /**
  * The page-close outbox. An answer leaving its undo countdown is written here first
@@ -35,6 +36,8 @@ export interface HeldAnswer extends FeedCardIdentity {
   payload?: FeedResponsePayload;
   /** Version 2: not an answer but this owner action, sent as a message (see ownerActions.ts). */
   ownerAction?: OwnerAction;
+  /** Version 2: not an answer but a card quality rating (`feed.rating` v1, see cardRating.ts). */
+  cardRating?: FeedCardRatingPayloadData;
   /**
    * What the owner saw when they answered, kept so "Not sent" can say it even when no card is left to read it from
    * (the agent was disconnected): the agent's name on the card, and the chosen option's label. Never sent anywhere.
@@ -51,10 +54,10 @@ const PREFIX = "tinychat.home.answer-outbox.v1:";
 /** A held answer older than this is deleted unsent: the card shows unanswered again and can be answered anew. */
 export const HELD_ANSWER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** One key per owner (space) and card identity for an answer; one per response for an owner action. */
-export function heldAnswerKey(space: string, held: Pick<HeldAnswer, "sourceId" | "cardId" | "revision" | "issuanceId"> & Partial<Pick<HeldAnswer, "responseId" | "ownerAction">>): string {
+/** One key per owner (space) and card identity for an answer; one per response for an owner action or card rating. */
+export function heldAnswerKey(space: string, held: Pick<HeldAnswer, "sourceId" | "cardId" | "revision" | "issuanceId"> & Partial<Pick<HeldAnswer, "responseId" | "ownerAction" | "cardRating">>): string {
   const identity = [held.sourceId, held.cardId, held.revision, held.issuanceId];
-  return `${PREFIX}${space}:${JSON.stringify(held.ownerAction ? [...identity, held.responseId] : identity)}`;
+  return `${PREFIX}${space}:${JSON.stringify(held.ownerAction || held.cardRating ? [...identity, held.responseId] : identity)}`;
 }
 
 /** Both places a response may be held: as its card's answer, or as an owner action. */
@@ -79,9 +82,11 @@ function parse(raw: string | null): HeldAnswer | null {
       || !Number.isSafeInteger(value.revision) || (value.revision as number) < 1
       || !optional("choiceId") || !optional("text") || !optional("supersedesResponseId") || !optional("agent") || !optional("choiceLabel") || !optional("issuedAt")
       || (value.action !== undefined && (typeof value.action !== "string" || !ALLOWED_ACTIONS.has(value.action)))) return null;
-    if (value.version === undefined) return value.payload === undefined && value.ownerAction === undefined ? value as unknown as HeldAnswer : null;
+    if (value.version === undefined) return value.payload === undefined && value.ownerAction === undefined && value.cardRating === undefined ? value as unknown as HeldAnswer : null;
     if (value.version !== 2 || (value.payload !== undefined && !feedPayload(value.payload))) return null;
+    if (value.ownerAction !== undefined && value.cardRating !== undefined) return null;
     if (value.ownerAction !== undefined && (!validOwnerAction(value.ownerAction) || value.payload !== undefined || value.choiceId !== undefined || value.text !== undefined || value.action !== undefined || value.issuedAt !== undefined || value.supersedesResponseId !== undefined)) return null;
+    if (value.cardRating !== undefined && (!validCardRatingData(value.cardRating) || value.payload !== undefined || value.choiceId !== undefined || value.text !== undefined || value.action !== undefined || value.issuedAt !== undefined || value.supersedesResponseId !== undefined)) return null;
     return value as unknown as HeldAnswer;
   } catch { return null; }
 }
