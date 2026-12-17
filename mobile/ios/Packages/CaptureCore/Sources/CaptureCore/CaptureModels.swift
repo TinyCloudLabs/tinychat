@@ -84,13 +84,16 @@ public struct CaptureAccountState: Codable, Equatable {
     public var accountDid: String?
     public var transitionGen: Int64
     public var options: CaptureOptions
+    public var revokedOwnerDid: String?
 
     public init(status: String = "signed_out", accountDid: String? = nil,
-                transitionGen: Int64 = 0, options: CaptureOptions = CaptureOptions()) {
+                transitionGen: Int64 = 0, options: CaptureOptions = CaptureOptions(),
+                revokedOwnerDid: String? = nil) {
         self.status = status
         self.accountDid = accountDid
         self.transitionGen = transitionGen
         self.options = options
+        self.revokedOwnerDid = revokedOwnerDid
     }
 
     public var defaults: CaptureDefaults {

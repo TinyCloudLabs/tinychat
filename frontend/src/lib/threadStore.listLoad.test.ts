@@ -4,6 +4,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { OFFERED_CHAT_MODELS } from "@tinyboilerplate/core";
 import {
   appendMessage,
+  clearThreadStoreMemoryCaches,
   getThreadListLoadState,
   listThreads,
   retryThreadListLoad,
@@ -92,6 +93,7 @@ const originalWindow = (globalThis as { window?: unknown }).window;
 let errorSpy: ReturnType<typeof spyOn>;
 
 beforeEach(() => {
+  clearThreadStoreMemoryCaches();
   storage.clear();
   (globalThis as { window?: unknown }).window = {
     localStorage: {
@@ -105,6 +107,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearThreadStoreMemoryCaches();
   resetLanesForTests();
   jest.useRealTimers();
   errorSpy.mockRestore();
@@ -202,8 +205,7 @@ describe("chat-list read retry", () => {
 
     expect(service.selectSignals).toHaveLength(4);
     expect(getThreadListLoadState()).toEqual({ status: "ok" });
-    const cached = JSON.parse([...storage.values()][0]) as { threads: Array<{ id: string }> };
-    expect(cached.threads.map((t) => t.id)).toEqual(["t1"]);
+    expect(storage.size).toBe(0);
   });
 
   test("a failed refresh keeps the cached list (not overwritten) and flags the error", async () => {
@@ -220,7 +222,7 @@ describe("chat-list read retry", () => {
 
     expect((outcome.value as Array<{ id: string }>).map((t) => t.id)).toEqual(["old"]);
     expect(getThreadListLoadState()).toEqual({ status: "error", hasCache: true });
-    expect(JSON.parse(storage.get(`tinychat:index:${tcw.did}`)!).threads.map((t: { id: string }) => t.id)).toEqual(["old"]);
+    expect(storage.has(`tinychat:index:${tcw.did}`)).toBe(false);
   });
 
   test("a timed-out schema probe after a missing table is retried like a timed-out read", async () => {

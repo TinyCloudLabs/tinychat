@@ -205,10 +205,14 @@ test("persisted sign-out blocks a held commit and leaves its row intact", async 
   // TC-2785: the durable row survives this failed commit, but the signed-out API cannot read it.
   expect(await store.readHeld("note-a")).toBeNull();
   const { request, transact } = await import("./web/idb");
-  const db = await request(env.factory.open("exo-held-results", 2));
-  const persisted = await transact(db, ["held"], "readonly", (tx) => request(tx.objectStore("held").get(["did:a", "note-a"])));
-  expect(persisted).toMatchObject({ transcript: { sentences: [{ text: "still held" }] } });
+  const db = await request(env.factory.open("exo-held-results", 3));
+  const persisted = await transact(db, ["held_sealed"], "readonly", (tx) => request(tx.objectStore("held_sealed").getAll()));
+  expect(persisted).toHaveLength(1);
+  expect(JSON.stringify(persisted)).not.toContain("still held");
+  expect(JSON.stringify(persisted)).not.toContain("did:a");
   db.close();
+  signedIn = true;
+  expect(await store.readHeld("note-a")).toMatchObject({ transcript: { sentences: [{ text: "still held" }] } });
 });
 
 test("a fifty-first hold for one DID refuses without evicting any existing result", async () => {
@@ -297,18 +301,24 @@ test("TC-2785 another tab fences a pending hold and preserves other accounts and
   const b = createHeldResultStore("did:b", { env });
   await a.hold(heldInput("did:a", 1, "first"));
   await b.hold(heldInput("did:b", 1, "other account"));
-  const db = await request(env.factory.open("exo-held-results", 2));
+  const db = await request(env.factory.open("exo-held-results", 3));
   await transact(db, ["held"], "readwrite", (tx) => request(tx.objectStore("held").put({ did: "", sourceId: "legacy", value: "unassigned" })));
   db.close();
   const hashingStarted = Promise.withResolvers<void>();
   const releaseHash = Promise.withResolvers<void>();
   const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
   const { spyOn } = await import("bun:test");
-  const hashing = spyOn(crypto.subtle, "digest").mockImplementation(async (algorithm, data) => {
-    hashingStarted.resolve();
-    await releaseHash.promise;
-    return originalDigest(algorithm, data);
-  });
+  const hashing = spyOn(crypto.subtle, "digest").mockImplementation((() => {
+    let pausedOnce = false;
+    return async (algorithm, data) => {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        hashingStarted.resolve();
+        await releaseHash.promise;
+      }
+      return originalDigest(algorithm, data);
+    };
+  })());
   try {
     const pending = a.hold(heldInput("did:a", 2, "late result"));
     await hashingStarted.promise;
@@ -318,7 +328,7 @@ test("TC-2785 another tab fences a pending hold and preserves other accounts and
   } finally { releaseHash.resolve(); hashing.mockRestore(); }
   expect(await createHeldResultStore("did:a", { env }).listHeld()).toEqual([]);
   expect(await b.readHeld("note-a")).toMatchObject({ transcript: { sentences: [{ text: "other account" }] } });
-  const reopened = await request(env.factory.open("exo-held-results", 2));
+  const reopened = await request(env.factory.open("exo-held-results", 3));
   const legacy = await transact(reopened, ["held"], "readonly", (tx) => request(tx.objectStore("held").get(["", "legacy"])));
   expect(legacy).toEqual({ did: "", sourceId: "legacy", value: "unassigned" });
   reopened.close();
@@ -372,4 +382,57 @@ test("TC-2785 clearing an account invalidates a store created before its first o
   await clearHeldResultsForSignOut("did:a", env);
   await expect(unused.hold(heldInput("did:a", 1, "stale instance"))).rejects.toMatchObject({ code: "held_result_persistence_failed" });
   expect(await unused.readHeld("note-a")).toBeNull();
+});
+
+test("v3 held store seals rows with non-extractable keys, migrates v2 rows losslessly, and shreds mixed-case DIDs", async () => {
+  const { clearHeldResultsForSignOut, HELD_KEYS_STORE, HELD_RESULTS_DB, HELD_RESULTS_DB_VERSION, HELD_SEALED_STORE } = await import("./heldResults");
+  const { request, transact } = await import("./web/idb");
+
+  // Seed a v2 plaintext DB with one mixed-case EIP-55 account row and one second-account row.
+  const v2Env = newIdbEnv();
+  const aliceChecksum = "did:pkh:eip155:1:0xAbCdEf1234567890AbCdEf1234567890AbCdEf12";
+  const aliceLower = aliceChecksum.toLowerCase();
+  const bob = "did:pkh:eip155:1:0x2222222222222222222222222222222222222222";
+  const openV2 = v2Env.factory.open(HELD_RESULTS_DB, 2);
+  openV2.onupgradeneeded = () => {
+    openV2.result.createObjectStore("held", { keyPath: ["did", "sourceId"] });
+    openV2.result.createObjectStore("meta", { keyPath: "did" });
+  };
+  const v2Db = await request(openV2);
+  await transact(v2Db, ["held"], "readwrite", async (tx) => {
+    await request(tx.objectStore("held").put({ ...heldInput(aliceChecksum, 1, "v2 alice secret"), holdId: "h-a", heldAt: 1, bytes: 100, hash: "hash-a" }));
+    await request(tx.objectStore("held").put({ ...heldInput(bob, 1, "v2 bob secret"), holdId: "h-b", heldAt: 1, bytes: 100, hash: "hash-b" }));
+  });
+  v2Db.close();
+
+  // Opening via v3 store migrates rows seamlessly into held_sealed and removes plaintext rows from held.
+  const aliceStore = createHeldResultStore(aliceLower, { env: v2Env });
+  expect(await aliceStore.readHeld("note-a")).toMatchObject({ holdId: "h-a", transcript: { sentences: [{ text: "v2 alice secret" }] } });
+
+  const rawDb = await request(v2Env.factory.open(HELD_RESULTS_DB, HELD_RESULTS_DB_VERSION));
+  const dump = await transact(rawDb, [HELD_KEYS_STORE, HELD_SEALED_STORE, "held"], "readonly", async (tx) => ({
+    keys: (await request(tx.objectStore(HELD_KEYS_STORE).getAll())) as Array<{ encKey?: CryptoKey; macKey?: CryptoKey }>,
+    sealed: (await request(tx.objectStore(HELD_SEALED_STORE).getAll())) as unknown[],
+    legacy: (await request(tx.objectStore("held").getAll())) as unknown[],
+  }));
+  rawDb.close();
+
+  expect(dump.legacy).toEqual([]);
+  expect(dump.sealed).toHaveLength(2);
+  expect(JSON.stringify(dump.sealed)).not.toContain("v2 alice secret");
+  expect(JSON.stringify(dump.sealed)).not.toContain("v2 bob secret");
+  expect(JSON.stringify(dump.sealed)).not.toContain(aliceLower);
+  expect(dump.keys.length).toBeGreaterThanOrEqual(2);
+  for (const key of dump.keys) {
+    expect(key.encKey?.extractable).toBe(false);
+    expect(key.macKey?.extractable).toBe(false);
+  }
+
+  // Wiping with lowercase DID shreds mixed-case Alice rows while keeping Bob intact.
+  await clearHeldResultsForSignOut(aliceLower, v2Env);
+  expect(await createHeldResultStore(aliceChecksum, { env: v2Env }).listHeld()).toEqual([]);
+  expect(await createHeldResultStore(bob, { env: v2Env }).readHeld("note-a")).toMatchObject({
+    holdId: "h-b",
+    transcript: { sentences: [{ text: "v2 bob secret" }] },
+  });
 });

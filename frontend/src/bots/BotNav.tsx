@@ -250,7 +250,7 @@ function HubSiblingCard({ bot, chats, onSelect }: { bot: NavBot; chats: BotChats
   );
 }
 
-/** Mobile Bot Hub (Juice View 3): Hero TrustBot + searchable sibling bots + Connect apps trigger. */
+/** Mobile Bot Hub (Juice View 3): Hero TrustBot + searchable sibling bots + Agent access trigger. */
 export function PhoneBotHub({ onSelect, onOpenApps }: { onSelect: (key: string) => void; onOpenApps: () => void }) {
   const nav = useBotsNav();
   const reasonId = useId();
@@ -307,7 +307,8 @@ export function PhoneBotHub({ onSelect, onOpenApps }: { onSelect: (key: string) 
         <button
           type="button"
           onClick={onOpenApps}
-          aria-label="Connect apps"
+          aria-label="Agent access"
+          title="Agent access"
           className="tap-transparent flex size-11 shrink-0 items-center justify-center rounded-full bg-surface-2 text-foreground transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:size-9"
         >
           <LayoutGridIcon aria-hidden className="size-4" />

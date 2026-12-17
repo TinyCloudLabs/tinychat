@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "policy": "Pre-launch, ship features ON by default unless a staged rollout is strictly required. Every OFF, allow-listed, secret-managed, or retired flag must name an owner, reason, and targetFlipDate (YYYY-MM-DD).",
+  "flags": [
+    {
+      "name": "MCP_CHAT_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "on",
+      "owner": "Clarissa",
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
+    },
+    {
+      "name": "MCP_CHAT_TEST_ACCOUNTS",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "on",
+      "owner": "Clarissa",
+      "targetFlipDate": null,
+      "reason": "Wildcard (*) enabled in production API environment."
+    },
+    {
+      "name": "GRANOLA_PROXY_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "on",
+      "owner": "Clarissa",
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
+    },
+    {
+      "name": "BOTS_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "on",
+      "owner": "Clarissa",
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
+    },
+    {
+      "name": "TRUSTBOT_READS_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "on",
+      "owner": "Clarissa",
+      "targetFlipDate": null,
+      "reason": "Enabled in production API environment."
+    },
+    {
+      "name": "BOTS_HISTORY_ENABLED",
+      "surface": "docker-compose.phala.yml, bots/docker-compose.phala.yml",
+      "prodState": "on",
+      "owner": "Clarissa",
+      "targetFlipDate": null,
+      "reason": "Enabled in production API and bots environments."
+    },
+    {
+      "name": "BOTS_TEST_ACCOUNTS",
+      "surface": "docker-compose.phala.yml, bots/docker-compose.phala.yml",
+      "prodState": "allowlist",
+      "owner": "Clarissa",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Allow-list gated before general rollout; confirm widen to * or set rollout date."
+    },
+    {
+      "name": "BOTS_COURIER_ENABLED",
+      "surface": "docker-compose.phala.yml, bots/docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Clarissa",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Courier Channels bot integration merged Dec 14; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "VITE_ONE_ADD_APP",
+      "surface": "wrangler.toml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "One Add-an-App UI enabled in previews only; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "TRUSTBOT_STANDING_READS_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "TrustBot standing reads across user spaces; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "ACCOUNT_ERASE_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "In-app account deletion flow; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "MEETING_CONTENT_RETRIEVAL_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Meeting content retrieval backend switch; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "MEETING_CONTENT_TEST_ACCOUNTS",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Meeting content rollout allowlist empty in production; confirm flip-on or rollout date."
+    },
+    {
+      "name": "EXO_CAPABILITIES_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Exo capability sync mailbox unset in production; confirm flip-on or rollout date."
+    },
+    {
+      "name": "CONNECTOR_WEBHOOKS_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Connector webhooks ingestion switch; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "FIREFLIES_SERVER_IMPORT_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Server-side Fireflies import; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "TRANSCRIPT_SERVER_DELIVERY_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Server-side transcript delivery switch; confirm production flip-on or rollout date."
+    },
+    {
+      "name": "VITE_FEED_RULE_APPROVAL_ENABLED",
+      "surface": "frontend/.env.example",
+      "prodState": "off",
+      "owner": "Amos",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Feed rule approval UI gated on runtime enforcer; confirm target flip-on date."
+    },
+    {
+      "name": "GOOGLE_MEET_OAUTH_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "secret_managed",
+      "owner": "Clarissa",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Controlled via GitHub secret; verify production rollout status."
+    },
+    {
+      "name": "PAYWALL_ENABLED",
+      "surface": "docker-compose.phala.yml",
+      "prodState": "secret_managed",
+      "owner": "Sam",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Paid tier enforcement controlled via GitHub secret until billing launch."
+    },
+    {
+      "name": "ELIZA_TASKS_ENABLED",
+      "surface": "production-api",
+      "prodState": "retired",
+      "owner": "Bull",
+      "targetFlipDate": "2026-12-24",
+      "reason": "Retired service; remove stale environment variable and code switch."
+    }
+  ]
+}

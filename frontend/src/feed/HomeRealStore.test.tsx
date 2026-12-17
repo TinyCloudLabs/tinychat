@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } f
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { act } from "react";
+import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
@@ -34,6 +35,7 @@ let restoreDom: (() => void) | undefined;
 let clock: FakeClock;
 beforeEach(() => {
   restoreDom = installDom();
+  MotionGlobalConfig.skipAnimations = true;
   // Opening a card scrolls it into view, which asks the browser's bare matchMedia about reduced motion.
   Object.assign(globalThis, { matchMedia: window.matchMedia.bind(window) });
   window.innerWidth = 800; // these tests open a card in its row (phone width)
@@ -43,6 +45,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
+  MotionGlobalConfig.skipAnimations = false;
   window.localStorage.clear();
   clock.restore();
   restoreDom?.(); restoreDom = undefined;
