@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRightIcon, CheckIcon, ChevronDownIcon, ExternalLinkIcon } from "lucide-react";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { availableSnoozePresets, cardPriority, claimDecisionHistory, compactStamp, depGraph, depTitle, expiryHint, jsonValue, linkCaption, linkify, nextClaimDecisionAt, ownerThreadResponseKey, parseSitrepCardPayload, partSteps, projectSitrepCard, safeSitrepActionSummary, snoozePresets, steerState, stepState, threadClosed, threadOwner, validateSitrepAction, validateState, type Answer, type Approval, type BoardRecord, type SamState, type SitrepMessageDelivery, type SitrepOwnerData, type SitrepProjection, type StepState, type ThreadMessage, type SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
@@ -57,8 +57,12 @@ function lifetimeWords(value: string): string {
 function id() { return crypto.randomUUID().replace(/-/g, ""); }
 /** The countdown label of an ask's "Drop this card": the feed's pill says "Dropped", and a refusal names the button. */
 export const DROP_LABEL = "Drop this card";
-/** An approval's action button: a normal-size dark button, as in the lab. */
-const approveClass = "inline-flex min-h-11 items-center rounded-full bg-foreground px-5 text-sm font-semibold text-background disabled:opacity-50";
+/** Approval action buttons and grouped interaction panel. */
+const approvePrimaryClass = `inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full bg-foreground px-5 text-sm font-semibold text-background transition-opacity hover:opacity-90 disabled:opacity-45 ${focusRing}`;
+const approveSecondaryClass = `inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-black/[0.14] bg-background px-4 text-sm font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-45 dark:border-white/[0.16] ${focusRing}`;
+const approvalBoxClass = "space-y-3 rounded-2xl border border-black/[0.09] bg-[#FAF9F6] p-3.5 dark:border-white/[0.1] dark:bg-[#151820]";
+const approvalStepBadgeClass = "inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-[11px] font-bold text-foreground";
+const approvalCodeInputClass = `block min-h-11 w-full flex-1 rounded-xl bg-background px-3 py-2.5 font-mono text-[14px] font-normal shadow-[inset_0_0_0_1px_hsl(var(--muted-foreground))] disabled:opacity-60 ${focusRing}`;
 const STEP_WORDS: Record<StepState, string> = { pending: "Waiting for you", done: "Done", "not needed": "Not needed", expired: "Ended", closed: "Closed" };
 /** "A", "A and B", "A, B and C". */
 function names(list: readonly string[]): string {
@@ -613,6 +617,8 @@ const APPROVAL_CLOSED = "This approval closed before it was sent. Nothing was se
 function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, source, owner: contextOwner, now, stale = false, expired: expiredProp = false, onSaved, onOwnerSaved, onNavigate, showStatus = false, inactive = false }: { entry: HomeFeedEntry; approval: Approval; source: HomeFeedSource; owner: SitrepOwnerData; now: number; stale?: boolean; expired?: boolean; onSaved: Props["onSaved"]; onOwnerSaved: Props["onOwnerSaved"]; onNavigate: Props["onNavigate"]; showStatus?: boolean; inactive?: boolean }) {
   const [binding, setBinding] = useState(() => ({ entry: incomingEntry, approval: incomingApproval }));
   const { entry, approval } = binding;
+  const codeInputId = useId();
+  const [openedLink, setOpenedLink] = useState(false);
   const [code, setCode] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
   const [pendingAction, setPendingAction] = useState<"code" | "done" | "decline" | "reissue" | null>(null);
   // The go, a code or an approval step waits out the undo window like any answer. A card replaced meanwhile writes nothing.
@@ -657,7 +663,10 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   const visibleForm = entry.state.card.needsResponse && ((!inactive && !answer && !expired) || busy || waiting || (!expired && code.length > 0));
 
   useEffect(() => {
-    if (incomingKey === key || !engaged) setBinding({ entry: incomingEntry, approval: incomingApproval });
+    if (incomingKey === key || !engaged) {
+      if (incomingKey !== key) setOpenedLink(false);
+      setBinding({ entry: incomingEntry, approval: incomingApproval });
+    }
   }, [incomingEntry, incomingApproval, incomingKey, key, engaged]);
 
   useEffect(() => {
@@ -764,27 +773,86 @@ function ApprovalActions({ entry: incomingEntry, approval: incomingApproval, sou
   const doneLabel = approval.approvalType === "go" ? "Give the go" : isOpenKey ? "I approved in OpenKey" : "I've done this step";
   const doneCountdownLabel = approval.approvalType === "go" ? "your go-ahead" : isOpenKey ? "your OpenKey confirmation" : "“done”";
   const sourceDiffers = approval.from.trim() !== entry.source.label.trim();
-  // Plain-English grants first, then the OpenKey trigger and always-visible code box beside it, then actions.
+  const openLinkLabel = link ? (isOpenKey || /openkey/i.test(link.hostname) ? "Open in OpenKey" : `Review on ${link.hostname}`) : "";
+  const hasConfirmFlowAction = !waiting && action && linkVisible;
+  const hasBareAction = !waiting && action && !linkVisible;
+  const showActionBox = !waiting && (codeShown || hasConfirmFlowAction || hasBareAction || canReissue || linkVisible);
+  const requesterName = approval.from.trim() || entry.source.label;
+  // Plain-English grants first, then the grouped approval action box, with Decline cleanly separated below.
   return <div className="mt-3.5 space-y-3 text-sm" onFocusCapture={() => { engagedOnce.current = true; }}>
     {superseded && <div role="status" className="space-y-2 rounded-xl bg-muted px-3 py-2.5"><p>This request was replaced. Use the new one below; a code for this one won't work there.</p><button type="button" className={`${buttonClass} bg-background`} disabled={busy} onClick={() => void openCurrent()}>Open the new request</button></div>}
     {showStatus && <TypedAnswerStatus entry={entry} owner={own} answer={answer} record={approval} />}
-    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && !approval.expiresAt && "Expired", `Issued ${stamp(approval.issuedAt)}`, approval.expiresAt && `${recordExpired ? "Expired" : "Expires"} ${stamp(approval.expiresAt)}`, approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`, approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
+    <p>{[approvalWords(approval.approvalType, approval.approvalKind), expired && !approval.expiresAt && "Expired", `Issued ${stamp(approval.issuedAt)}`, approval.expiresAt && `${recordExpired ? "Expired" : "Expires"} ${stamp(approval.expiresAt)}`, isOpenKey && approval.codeExpected && !approval.expiresAt && !expired && "Link stays open", approval.redeemedAt && `Used ${stamp(approval.redeemedAt)}`, approval.grantLifetime && `Access lasts ${lifetimeWords(approval.grantLifetime)}`].filter(Boolean).join(" · ")}</p>
     <p className={fineClass}>Requested by <span className="font-medium text-foreground">{approval.from}</span>{sourceDiffers && <> · Verified source: <span className="font-medium text-foreground">{entry.source.label}</span></>}</p>
     {approval.permissions && <p><strong className="font-semibold">Permissions: </strong>{approval.permissions}</p>}{approval.target && <p>Target: {approval.target}</p>}
     {approval.names && <p>Names: {approval.names.join(", ")}</p>}{approval.copiedNames && <p>Already copied: {approval.copiedNames.join(", ")}</p>}{approval.keepNames && <p>Also retained: {approval.keepNames.join(", ")}</p>}{approval.warning && <p className="font-medium text-destructive">{approval.warning}</p>}{approval.nameWhy?.map((entry) => <p key={entry.name}>{entry.name}: {entry.why}</p>)}
     {approval.steps && <Fold title="Steps" count={`${approval.steps.length} ${approval.steps.length === 1 ? "step" : "steps"}`} open><ol className="list-decimal space-y-1 pl-5">{approval.steps.map((step, index) => <li key={index}>{step}</li>)}</ol></Fold>}
-    {canReissue && <p className="text-muted-foreground">{approval.expiresAt ? `This approval link expired · ${stamp(approval.expiresAt)}.` : "This approval link expired."}</p>}
     {/* An approval signs with a passkey on its own page: the phone app's browser can, a frame on the web cannot. */}
-    {linkVisible && <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; }} className="inline-flex min-h-10 items-center gap-1.5 underline underline-offset-2">{isOpenKey || /openkey/i.test(link!.hostname) ? "Open in OpenKey" : `Review on ${link!.hostname}`}<ExternalLinkIcon aria-hidden className="size-4" /></FeedLink>}
-    {codeShown && <div className="space-y-1.5">
-      <label className="block font-medium">Approval code<input aria-label="Approval code" type="text" inputMode="text" spellCheck={false} autoCapitalize="none" autoCorrect="off" autoComplete="off" placeholder={isOpenKey ? "Paste code from OpenKey" : "Paste approval code"} value={code} disabled={disabled} onInput={(event) => { engagedOnce.current = true; setCode(event.currentTarget.value); pending.current = undefined; }} onPaste={(event) => { const pasted = event.clipboardData?.getData("text"); if (typeof pasted === "string") { event.preventDefault(); engagedOnce.current = true; setCode(pasted.trim()); pending.current = undefined; } }} className={inputClass} /><span className={`mt-1 block font-normal ${fineClass}`}>{isOpenKey ? "Approve in OpenKey, then paste the one-time code above." : "Paste the one-time code with no spaces."}</span></label>
-      {codeValidationError && <p role="alert" className="text-sm font-medium text-destructive">{codeValidationError}</p>}
+    {showActionBox && <div className={approvalBoxClass} data-approval-actions={codeShown ? "code" : hasConfirmFlowAction ? "confirm" : canReissue ? "expired" : "plain"}>
+      {codeShown ? <>
+        {linkVisible && <div className="space-y-2">
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+            <span aria-hidden className={approvalStepBadgeClass}>1</span>
+            <span>{isOpenKey ? "Generate a code in OpenKey" : `Open ${link!.hostname} to get a code`}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; setOpenedLink(true); }} className={!openedLink && trimmedCode.length === 0 ? approvePrimaryClass : approveSecondaryClass}>
+              {openedLink && <CheckIcon aria-hidden className="size-4" />}
+              {openLinkLabel}
+              <ExternalLinkIcon aria-hidden className="size-4" />
+            </FeedLink>
+            <span className={fineClass}>{isOpenKey ? "Approve with your passkey to get a one-time code." : "Complete sign-in to get a one-time code."}</span>
+          </div>
+        </div>}
+        <div className={linkVisible ? "space-y-2 border-t border-black/[0.06] pt-3 dark:border-white/[0.08]" : "space-y-2"}>
+          <label htmlFor={codeInputId} className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+            {linkVisible && <span aria-hidden className={approvalStepBadgeClass}>2</span>}
+            <span>Approval code</span>
+          </label>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <input id={codeInputId} aria-label="Approval code" type="text" inputMode="text" spellCheck={false} autoCapitalize="none" autoCorrect="off" autoComplete="off" placeholder={isOpenKey ? "Paste code from OpenKey" : "Paste approval code"} value={code} disabled={disabled} onInput={(event) => { engagedOnce.current = true; setCode(event.currentTarget.value); pending.current = undefined; }} onPaste={(event) => { const pasted = event.clipboardData?.getData("text"); if (typeof pasted === "string") { event.preventDefault(); engagedOnce.current = true; setCode(pasted.trim()); pending.current = undefined; } }} onKeyDown={(event) => { if (event.key === "Enter" && validCode && !disabled) { event.preventDefault(); holdApproval("your code", "code"); } }} className={approvalCodeInputClass} />
+            <button type="button" disabled={disabled || !validCode} className={`${validCode || openedLink ? approvePrimaryClass : approveSecondaryClass} shrink-0`} onClick={() => holdApproval("your code", "code")}>{busy ? "Saving…" : "Send code"}</button>
+          </div>
+          <p className={fineClass}>{isOpenKey ? "Paste the one-time code (or full code) OpenKey shows after you approve." : "Paste the one-time code with no spaces."}</p>
+          {codeValidationError && <p role="alert" className="text-sm font-medium text-destructive">{codeValidationError}</p>}
+        </div>
+      </> : hasConfirmFlowAction ? <>
+        <p className={fineClass}>
+          {openedLink
+            ? (isOpenKey ? `Finished in OpenKey? Confirm below so ${requesterName} picks it up.` : `Finished on ${link!.hostname}? Confirm below so ${requesterName} picks it up.`)
+            : (isOpenKey ? "1. Open OpenKey to review and approve. 2. Confirm below when you're done." : `1. Open ${link!.hostname} to complete this step. 2. Confirm below when you're done.`)}
+        </p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; setOpenedLink(true); }} className={openedLink ? approveSecondaryClass : approvePrimaryClass}>
+            {openedLink && <CheckIcon aria-hidden className="size-4" />}
+            {openLinkLabel}
+            <ExternalLinkIcon aria-hidden className="size-4" />
+          </FeedLink>
+          <button type="button" disabled={disabled} className={openedLink ? approvePrimaryClass : approveSecondaryClass} onClick={() => holdApproval(doneCountdownLabel, "done")}>
+            {openedLink && !busy && <CheckIcon aria-hidden className="size-4" />}
+            {busy ? "Saving…" : doneLabel}
+          </button>
+        </div>
+      </> : canReissue ? <>
+        <p className="text-muted-foreground">{approval.expiresAt ? `This approval link expired · ${stamp(approval.expiresAt)}.` : "This approval link expired."}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={actionWindowDisabled} className={approvePrimaryClass} onClick={() => holdApproval("your fresh link request", "reissue")}>{busy ? "Saving…" : "Request fresh link"}</button>
+        </div>
+      </> : hasBareAction ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={disabled} className={approvePrimaryClass} onClick={() => holdApproval(doneCountdownLabel, "done")}>{busy ? "Saving…" : doneLabel}</button>
+        </div>
+      ) : linkVisible ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <FeedLink href={approval.url!} sheet={false} onClick={() => { engagedOnce.current = true; setOpenedLink(true); }} className={approveSecondaryClass}>
+            {openLinkLabel}
+            <ExternalLinkIcon aria-hidden className="size-4" />
+          </FeedLink>
+        </div>
+      ) : null}
     </div>}
-    {!waiting && (action || codeShown || canReissue || showDecline) && <div className="flex flex-wrap items-center gap-2">
-      {action && <button type="button" disabled={disabled} className={approveClass} onClick={() => holdApproval(doneCountdownLabel, "done")}>{busy ? "Saving…" : doneLabel}</button>}
-      {codeShown && <button type="button" disabled={disabled || !validCode} className={approveClass} onClick={() => holdApproval("your code", "code")}>{busy ? "Saving…" : "Send code"}</button>}
-      {canReissue && <button type="button" disabled={actionWindowDisabled} className={approveClass} onClick={() => holdApproval("your fresh link request", "reissue")}>{busy ? "Saving…" : "Request fresh link"}</button>}
-      {showDecline && <button type="button" disabled={actionWindowDisabled} className={quietClass} onClick={() => holdApproval("your decline", "decline")}>Decline</button>}
+    {!waiting && showDecline && <div className="flex items-center">
+      <button type="button" disabled={actionWindowDisabled} className={quietClass} onClick={() => holdApproval("your decline", "decline")}>Decline</button>
     </div>}
     {countdown.pending && <PendingAnswer label={countdown.pending.label} seconds={countdown.pending.seconds} onUndo={() => { setPendingAction(null); countdown.undo(); }}><p>Sending {countdown.pending.label}…</p></PendingAnswer>}
     {notSent && <p role="status">{notSent}</p>}
