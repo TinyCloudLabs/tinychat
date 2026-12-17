@@ -41,14 +41,15 @@ export function SignOutConfirmDialog({
   const hasUnsent = total > 0;
   const destructive = hasUnsent || indeterminate;
   const busy = loading || sending;
+  const checking = loading && !sending;
 
-  const title = loading
+  const title = checking
     ? "Checking unsent work…"
     : hasUnsent
       ? `You have ${total} unsent ${total === 1 ? "item" : "items"}`
       : "Sign out?";
 
-  const description = loading
+  const description = checking
     ? "Checking this device for unsent Feed answers, drafts, and recordings."
     : hasUnsent && inventory
       ? `Waiting on this device: ${formatUnsentSummary(inventory)}.${indeterminate ? " Some other local items couldn't be checked." : ""} Signing out removes unsent answers, drafts, voice recordings, and transcripts on this device.`

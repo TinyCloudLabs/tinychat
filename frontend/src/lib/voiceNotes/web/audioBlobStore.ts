@@ -55,8 +55,7 @@ export interface AudioBlobStore {
   delete(id: string): Promise<void>;
 }
 
-interface LegacyChunkRow { id: string; offset: number; bytes: ArrayBuffer }
-interface LegacyMetaRow { id: string; size: number; finalized: boolean }
+interface AudioMetaRow { id: string; size: number; finalized: boolean }
 export interface SealedChunkRow { id: string; offset: number; payload: SealedBytesEnvelope }
 export interface SealedMetaRow { id: string; payload: SealedJsonEnvelope }
 
@@ -88,16 +87,13 @@ export function createIdbAudioBlobStore(
     seal: WebSealKeyRecord,
     id: string,
     macId: string,
-  ): Promise<LegacyMetaRow | undefined> => {
-    const raw = await transact(db, [STORES.audioMeta], "readonly", async (tx) => {
-      const store = tx.objectStore(STORES.audioMeta);
-      return (await request(store.get(macId))) ?? (await request(store.get(id)));
-    });
+  ): Promise<AudioMetaRow | undefined> => {
+    const raw = await transact(db, [STORES.audioMeta], "readonly", (tx) =>
+      request(tx.objectStore(STORES.audioMeta).get(macId)),
+    );
     if (!raw || typeof raw !== "object") return undefined;
-    if ("payload" in raw && isSealedEnvelope((raw as SealedMetaRow).payload)) {
-      return await unsealJsonPayload<LegacyMetaRow>(seal.encKey, (raw as SealedMetaRow).payload, metaAad(id));
-    }
-    return raw as LegacyMetaRow;
+    if (!("payload" in raw) || !isSealedEnvelope((raw as SealedMetaRow).payload)) return undefined;
+    return await unsealJsonPayload<AudioMetaRow>(seal.encKey, (raw as SealedMetaRow).payload, metaAad(id));
   };
 
   const prepareAppend = async (id: string, chunk: Uint8Array): Promise<PreparedAudioAppend> => {
@@ -110,7 +106,7 @@ export function createIdbAudioBlobStore(
     const size = offset + chunk.byteLength;
     const [chunkPayload, metaPayload] = await Promise.all([
       sealBytes(seal.encKey, chunk, chunkAad(id, offset)),
-      sealJsonPayload(seal.encKey, { id, size, finalized: false } satisfies LegacyMetaRow, metaAad(id)),
+      sealJsonPayload(seal.encKey, { id, size, finalized: false } satisfies AudioMetaRow, metaAad(id)),
     ]);
     return {
       size,
@@ -154,33 +150,26 @@ export function createIdbAudioBlobStore(
       const out = new Uint8Array(want);
       if (want === 0) return out;
 
-      type RawChunk = SealedChunkRow | LegacyChunkRow;
       const collected = await transact(db, [STORES.audioChunks], "readonly", async (tx) => {
         const chunks = tx.objectStore(STORES.audioChunks);
-        const scanFor = async (keyId: string): Promise<RawChunk[]> => {
-          const first = await new Promise<RawChunk | null>((resolve, reject) => {
-            const cursor = chunks.openCursor(env.keyRange.bound([keyId, 0], [keyId, offset]), "prev");
-            cursor.onsuccess = () => resolve(cursor.result ? (cursor.result.value as RawChunk) : null);
-            cursor.onerror = () => reject(cursor.error);
-          });
-          if (!first) return [];
-          const rows: RawChunk[] = [];
-          await new Promise<void>((resolve, reject) => {
-            const cursor = chunks.openCursor(env.keyRange.bound([keyId, first.offset], [keyId, offset + want], false, true));
-            cursor.onsuccess = () => {
-              const at = cursor.result;
-              if (!at) return resolve();
-              rows.push(at.value as RawChunk);
-              at.continue();
-            };
-            cursor.onerror = () => reject(cursor.error);
-          });
-          return rows;
-        };
-
-        const sealedRows = await scanFor(macId);
-        if (sealedRows.length > 0) return sealedRows;
-        return scanFor(id);
+        const first = await new Promise<SealedChunkRow | null>((resolve, reject) => {
+          const cursor = chunks.openCursor(env.keyRange.bound([macId, 0], [macId, offset]), "prev");
+          cursor.onsuccess = () => resolve(cursor.result ? (cursor.result.value as SealedChunkRow) : null);
+          cursor.onerror = () => reject(cursor.error);
+        });
+        if (!first) return [];
+        const rows: SealedChunkRow[] = [];
+        await new Promise<void>((resolve, reject) => {
+          const cursor = chunks.openCursor(env.keyRange.bound([macId, first.offset], [macId, offset + want], false, true));
+          cursor.onsuccess = () => {
+            const at = cursor.result;
+            if (!at) return resolve();
+            rows.push(at.value as SealedChunkRow);
+            at.continue();
+          };
+          cursor.onerror = () => reject(cursor.error);
+        });
+        return rows;
       });
 
       if (collected.length === 0) {
@@ -189,9 +178,10 @@ export function createIdbAudioBlobStore(
 
       let filled = 0;
       for (const row of collected) {
-        const bytes = "payload" in row && isSealedEnvelope(row.payload)
-          ? await unsealBytes(seal.encKey, row.payload, chunkAad(id, row.offset))
-          : new Uint8Array((row as LegacyChunkRow).bytes);
+        if (!row || typeof row !== "object" || !("payload" in row) || !isSealedEnvelope(row.payload)) {
+          throw failure("audio_corrupt", `Recording ${id} has invalid chunk data at ${row?.offset ?? offset}.`);
+        }
+        const bytes = await unsealBytes(seal.encKey, row.payload, chunkAad(id, row.offset));
         const from = Math.max(0, offset - row.offset);
         const part = bytes.subarray(from, Math.min(bytes.byteLength, from + (want - filled)));
         out.set(part, filled);
@@ -208,7 +198,7 @@ export function createIdbAudioBlobStore(
       const seal = await resolveSeal();
       const macId = await macIdFor(seal, id);
       const meta = (await readMetaWithSeal(seal, id, macId)) ?? { id, size: 0, finalized: false };
-      const sealedMeta = await sealJsonPayload(seal.encKey, { ...meta, finalized: true } satisfies LegacyMetaRow, metaAad(id));
+      const sealedMeta = await sealJsonPayload(seal.encKey, { ...meta, finalized: true } satisfies AudioMetaRow, metaAad(id));
       await transact(db, [STORES.audioMeta], "readwrite", async (tx) => {
         tx.objectStore(STORES.audioMeta).put({ id: macId, payload: sealedMeta } satisfies SealedMetaRow);
       });

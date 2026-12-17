@@ -16,7 +16,7 @@ import {
   readRevokedAccountMarker,
   REVOKED_ACCOUNT_MARKER_KEY,
 } from "./signOutLocalData";
-import { collectSignOutUnsentInventory, formatUnsentSummary } from "./signOutUnsentInventory";
+import { collectSignOutUnsentInventory, formatUnsentSummary, sendableSignOutWorkCount } from "./signOutUnsentInventory";
 import { newIdbEnv } from "./voiceNotes/web/testing/idb";
 import { memoryLocks, openWebStore, recordingFromSession } from "./voiceNotes/web/webStore";
 
@@ -227,6 +227,8 @@ describe("sign-out localStorage wipe inventory", () => {
 
     const inv = await collectSignOutUnsentInventory({ spaceId: space, did: "did:pkh:eip155:1:0x1", env, storage: makeStorage() });
     expect(inv.feedAnswers).toBe(2);
+    expect(inv.sendableFeedAnswers).toBe(1);
+    expect(sendableSignOutWorkCount(inv)).toBe(1);
     expect(inv.voiceRecordings).toBe(0);
     expect(inv.heldTranscripts).toBe(0);
     expect(inv.total).toBe(2);
@@ -242,7 +244,30 @@ describe("sign-out localStorage wipe inventory", () => {
     };
     const partial = await collectSignOutUnsentInventory({ spaceId: space, did: "did:pkh:eip155:1:0x1", env: failingEnv, storage: makeStorage() });
     expect(partial.feedAnswers).toBe(2);
+    expect(partial.sendableFeedAnswers).toBe(1);
     expect(partial.indeterminate).toBe(true);
+  });
+
+  test("excludes permanent stored.unsent notices from sendableSignOutWorkCount when held is 0", async () => {
+    const space = "space-unsent-notices-only";
+    const env = newIdbEnv();
+    const nowIso = new Date().toISOString();
+    storeMap.set(`tinychat.home.answer-unsent.v1:${space}:["s1","c1"]`, JSON.stringify({
+      sourceId: "s1", cardId: "c1", revision: 1, issuanceId: "i1", outcome: "refused", at: nowIso,
+    }));
+    storeMap.set(`tinychat.home.answer-unsent.v1:${space}:["s2","c2"]`, JSON.stringify({
+      sourceId: "s2", cardId: "c2", revision: 1, issuanceId: "i2", outcome: "closed", at: nowIso,
+    }));
+    storeMap.set(`tinychat.home.answer-unsent.v1:${space}:["s3","c3"]`, JSON.stringify({
+      sourceId: "s3", cardId: "c3", revision: 1, issuanceId: "i3", outcome: "disconnected", at: nowIso,
+    }));
+
+    const inv = await collectSignOutUnsentInventory({ spaceId: space, did: "did:pkh:eip155:1:0x1", env, storage: makeStorage() });
+    expect(inv.feedAnswers).toBe(3);
+    expect(inv.sendableFeedAnswers).toBe(0);
+    expect(inv.total).toBe(3);
+    expect(formatUnsentSummary(inv)).toBe("3 unsent Feed answers");
+    expect(sendableSignOutWorkCount(inv)).toBe(0);
   });
 
   test("handleAccountSignInAfterRevocation preserves revoked marker when wipe fails and clears on retry", async () => {

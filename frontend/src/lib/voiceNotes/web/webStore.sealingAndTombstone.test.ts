@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { isSealedEnvelope } from "@/lib/localFirst/webSeal";
+import { hmacHex, isSealedEnvelope, sealJsonPayload, type WebSealKeyRecord } from "@/lib/localFirst/webSeal";
 import { openWebDb, STORES, WEB_SEAL_KEY_ID } from "./idb";
 import { newIdbEnv } from "./testing/idb";
-import { memoryLocks, openWebStore, recordingFromSession } from "./webStore";
+import { memoryLocks, openWebStore, recordingFromSession, unsealVoiceNotesStoreRow } from "./webStore";
 
 const bytesOf = (len: number, seed = 7) => Uint8Array.from({ length: len }, (_, i) => (i * 19 + seed) & 255);
 
@@ -173,15 +173,26 @@ describe("exo-voice-notes sealing, migration, and revocation tombstones", () => 
 
     const db = await openWebDb(env, "exo-voice-notes");
     try {
-      const notesRows = await new Promise<unknown[]>((resolve, reject) => {
-        const tx = db.transaction([STORES.notes], "readonly");
-        const req = tx.objectStore(STORES.notes).getAll();
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
+      const { notesRows, metaRows, chunkRows } = await new Promise<{ notesRows: unknown[]; metaRows: unknown[]; chunkRows: unknown[] }>((resolve, reject) => {
+        const tx = db.transaction([STORES.notes, STORES.audioMeta, STORES.audioChunks], "readonly");
+        let notesRows: unknown[] = [];
+        let metaRows: unknown[] = [];
+        let chunkRows: unknown[] = [];
+        tx.objectStore(STORES.notes).getAll().onsuccess = (e) => { notesRows = (e.target as IDBRequest).result; };
+        tx.objectStore(STORES.audioMeta).getAll().onsuccess = (e) => { metaRows = (e.target as IDBRequest).result; };
+        tx.objectStore(STORES.audioChunks).getAll().onsuccess = (e) => { chunkRows = (e.target as IDBRequest).result; };
+        tx.oncomplete = () => resolve({ notesRows, metaRows, chunkRows });
+        tx.onerror = () => reject(tx.error);
       });
       expect(notesRows).toHaveLength(1);
       expect((notesRows[0] as { id: string; payload: unknown }).id).not.toBe("v1-note");
       expect(isSealedEnvelope((notesRows[0] as { payload: unknown }).payload)).toBe(true);
+      expect(metaRows).toHaveLength(1);
+      expect((metaRows[0] as { id: string; payload: unknown }).id).not.toBe("v1-note");
+      expect(isSealedEnvelope((metaRows[0] as { payload: unknown }).payload)).toBe(true);
+      expect(chunkRows).toHaveLength(1);
+      expect((chunkRows[0] as { id: string; payload: unknown }).id).not.toBe("v1-note");
+      expect(isSealedEnvelope((chunkRows[0] as { payload: unknown }).payload)).toBe(true);
     } finally {
       db.close();
     }
@@ -285,5 +296,127 @@ describe("exo-voice-notes sealing, migration, and revocation tombstones", () => 
     expect(afterDump.notes).toEqual([]);
     expect(afterDump.chunks).toEqual([]);
     expect(afterDump.meta).toEqual([]);
+  });
+
+  test("active post-migration v2 reads ignore or reject non-envelope plaintext rows and raw keys", async () => {
+    const { request, transact } = await import("./idb");
+    const env = newIdbEnv();
+    const store = await openWebStore({ env, locks: memoryLocks(), decodeCheck: null });
+    const owner = "did:pkh:eip155:1:0xAliceV2Only";
+    await store.setAccountState({ status: "signed_in", accountDid: owner, transitionGen: 1 });
+
+    const db = await openWebDb(env, "exo-voice-notes");
+    try {
+      const keyRow = await transact(db, [STORES.keys], "readonly", (tx) =>
+        request(tx.objectStore(STORES.keys).get(WEB_SEAL_KEY_ID)),
+      ) as WebSealKeyRecord;
+
+      const plaintextNote = {
+        id: "raw-plain-note",
+        startedAt: 1000,
+        durationMs: 1000,
+        mimeType: "audio/webm",
+        sizeBytes: 8,
+        version: 2,
+        rev: 1,
+        owner,
+        transitionGen: 1,
+        source: "in_app",
+        options: { transcriber: "on-device", identifySpeakers: false },
+        input: null,
+        spans: [],
+        silencedMs: 0,
+        silencedEvents: 0,
+        noSignalMs: 0,
+        wallMs: 1000,
+        pausedMs: 0,
+        firstAudioAt: 1000,
+        captureStoppedAt: 2000,
+        recovered: false,
+        endedUnexpectedly: false,
+        lastHeartbeatAt: 2000,
+        exitReason: null,
+        legacyImport: false,
+        ownerUnknown: false,
+        ledger: {
+          spaceId: null,
+          audio: { state: "pending", rowId: null, at: null },
+          transcript: { state: "pending", outcome: null, reason: null, attempts: 0, nextAttemptAt: null },
+          transcriptSync: { state: "pending", rev: 0, at: null },
+          landed: { state: "none", eventId: null },
+          remote: [],
+        },
+        stt: { state: "waiting_for_model", pack: null, engine: null, segmentsDone: 0, windowsDone: 0, error: null },
+      };
+      const plaintextSession = {
+        id: "raw-plain-session",
+        startedAt: 1000,
+        source: "in_app",
+        owner,
+        transitionGen: 1,
+        options: { transcriber: "on-device", identifySpeakers: false },
+        mimeType: "audio/webm",
+        input: null,
+        maxDurationMs: 60_000,
+        intent: "recording",
+        audioMs: 0,
+        bytes: 8,
+        pausedMs: 0,
+        pauseStartedAt: null,
+        spans: [],
+        firstAudioAt: null,
+        lastHeartbeatAt: 1000,
+        recoveryAttempts: 0,
+      };
+
+      expect(await unsealVoiceNotesStoreRow(keyRow, STORES.notes, plaintextNote)).toBeNull();
+      expect(await unsealVoiceNotesStoreRow(null, STORES.notes, plaintextNote)).toBeNull();
+
+      const macPlainNote = await hmacHex(keyRow.macKey, `${STORES.notes}:mac-plain-note`);
+      const macPlainSession = await hmacHex(keyRow.macKey, `${STORES.sessions}:mac-plain-session`);
+      const macRawAudio = await hmacHex(keyRow.macKey, "audio:raw-audio-id");
+      const macBadChunkAudio = await hmacHex(keyRow.macKey, "audio:sealed-meta-plain-chunk");
+      const macMissingChunkAudio = await hmacHex(keyRow.macKey, "audio:sealed-meta-raw-chunk");
+      const sealedMetaPlainChunk = await sealJsonPayload(
+        keyRow.encKey,
+        { id: "sealed-meta-plain-chunk", size: 8, finalized: true },
+        "exo-voice-notes:v2:audioMeta:sealed-meta-plain-chunk",
+      );
+      const sealedMetaRawChunk = await sealJsonPayload(
+        keyRow.encKey,
+        { id: "sealed-meta-raw-chunk", size: 8, finalized: true },
+        "exo-voice-notes:v2:audioMeta:sealed-meta-raw-chunk",
+      );
+
+      await transact(db, [STORES.notes, STORES.sessions, STORES.audioMeta, STORES.audioChunks], "readwrite", (tx) => {
+        tx.objectStore(STORES.notes).put(plaintextNote);
+        tx.objectStore(STORES.sessions).put(plaintextSession);
+        tx.objectStore(STORES.audioMeta).put({ id: "raw-audio-id", size: 8, finalized: true });
+        tx.objectStore(STORES.audioChunks).put({ id: "raw-audio-id", offset: 0, bytes: bytesOf(8, 1).buffer });
+
+        tx.objectStore(STORES.notes).put({ ...plaintextNote, id: macPlainNote });
+        tx.objectStore(STORES.sessions).put({ ...plaintextSession, id: macPlainSession });
+        tx.objectStore(STORES.audioMeta).put({ id: macRawAudio, size: 8, finalized: true });
+
+        tx.objectStore(STORES.audioMeta).put({ id: macBadChunkAudio, payload: sealedMetaPlainChunk });
+        tx.objectStore(STORES.audioChunks).put({ id: macBadChunkAudio, offset: 0, bytes: bytesOf(8, 2).buffer });
+        tx.objectStore(STORES.audioMeta).put({ id: macMissingChunkAudio, payload: sealedMetaRawChunk });
+        tx.objectStore(STORES.audioChunks).put({ id: "sealed-meta-raw-chunk", offset: 0, bytes: bytesOf(8, 3).buffer });
+      });
+
+      expect((await store.listPending()).recordings).toEqual([]);
+      expect(await store.getSession("raw-plain-session")).toBeNull();
+      expect(await store.getSession("mac-plain-session")).toBeNull();
+      await expect(store.readNoteAudio("raw-plain-note")).rejects.toMatchObject({ code: "not_found" });
+      await expect(store.readNoteAudio("mac-plain-note")).rejects.toMatchObject({ code: "not_found" });
+
+      expect(await store.audio.size("raw-audio-id")).toBe(0);
+      expect(await store.audio.read("raw-audio-id", 0, 8)).toEqual(new Uint8Array(0));
+      await expect(store.audio.read("sealed-meta-plain-chunk", 0, 8)).rejects.toMatchObject({ code: "audio_corrupt" });
+      await expect(store.audio.read("sealed-meta-raw-chunk", 0, 8)).rejects.toMatchObject({ code: "audio_corrupt" });
+    } finally {
+      db.close();
+      store.close();
+    }
   });
 });

@@ -352,6 +352,7 @@ export function SettingsPage({
     } catch {
       const failed: SignOutUnsentInventory = {
         feedAnswers: 0,
+        sendableFeedAnswers: 0,
         postDrafts: 0,
         voiceRecordings: 0,
         heldTranscripts: 0,
@@ -386,8 +387,14 @@ export function SettingsPage({
         setSignOutSendStatus("Couldn't confirm whether everything sent. Try again, or sign out anyway.");
       } else if (updated.total === 0) {
         setSignOutSendStatus("Everything is sent.");
-      } else if (sendableSignOutWorkCount(updated) === 0 && updated.postDrafts > 0) {
-        setSignOutSendStatus("Everything sendable is sent. Unfinished post drafts stay on this device until you finish them or sign out.");
+      } else if (sendableSignOutWorkCount(updated) === 0) {
+        if (updated.postDrafts > 0 && updated.feedAnswers > 0) {
+          setSignOutSendStatus("Everything sendable is sent. Unfinished post drafts and unsent Feed notices stay on this device until you review them or sign out.");
+        } else if (updated.postDrafts > 0) {
+          setSignOutSendStatus("Everything sendable is sent. Unfinished post drafts stay on this device until you finish them or sign out.");
+        } else {
+          setSignOutSendStatus("Everything sendable is sent. Unsent Feed notices stay on this device until you review them or sign out.");
+        }
       } else if (hadError || sendableSignOutWorkCount(updated) > 0) {
         setSignOutSendStatus("Some items couldn't be sent right now. Try again, or sign out anyway.");
       }

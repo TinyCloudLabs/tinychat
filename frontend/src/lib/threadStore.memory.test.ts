@@ -5,6 +5,7 @@ import {
   clearThreadStoreMemoryCaches,
   getMemory,
   hydrateMemoryCache,
+  listThreads,
   memoryWriteGen,
   readMemoryCache,
   resetMemoryToTemplate,
@@ -430,6 +431,88 @@ describe("full TinyCloud storage", () => {
       await wipeLocalCacheForAccount(alice);
       clearThreadStoreMemoryCaches();
       expect(await hydrateMemoryCache(tcw)).toBeNull();
+    } finally {
+      resetLocalCacheForTests();
+      clearThreadStoreMemoryCaches();
+      Object.defineProperty(globalThis, "indexedDB", { value: prevIndexedDb, configurable: true, writable: true });
+      if (prevWindow !== undefined) (globalThis as { window?: unknown }).window = prevWindow;
+      else delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  it("skips writing cold-start memory and thread-index reads when clearThreadStoreMemoryCaches runs mid-read", async () => {
+    const { IDBFactory } = await import("fake-indexeddb");
+    const {
+      accountCacheKey,
+      resetLocalCacheForTests,
+      wipeLocalCacheForAccount,
+      writeLocal,
+    } = await import("./localFirst/localCache");
+
+    const storage = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+    const factory = new IDBFactory();
+    Object.defineProperty(globalThis, "indexedDB", { value: factory, configurable: true, writable: true });
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v); },
+        removeItem: (k: string) => { storage.delete(k); },
+      },
+    };
+    resetLocalCacheForTests();
+    clearThreadStoreMemoryCaches();
+
+    try {
+      const memDid = "did:pkh:eip155:1:0xColdStartMemoryRace00000000000000000001";
+      const legacyDid = "did:pkh:eip155:1:0xColdStartLegacyRace00000000000000000002";
+      const idxDid = "did:pkh:eip155:1:0xColdStartIndexRace00000000000000000003";
+
+      await writeLocal(accountCacheKey(memDid.toLowerCase(), "memory"), "Stale sealed memory");
+      await writeLocal(accountCacheKey(idxDid.toLowerCase(), "thread-index"), [
+        { id: "t-stale", title: "Stale thread", model: "m", updatedAt: "2026-12-17T00:00:00.000Z" },
+      ]);
+      storage.set(`tinychat:memory:${legacyDid}`, "Stale legacy memory");
+
+      const memTcw = { did: memDid, spaceId: "space-cold-mem", sql: { db: () => new FakeSqlDb() } } as unknown as TinyCloudWeb;
+      const legacyTcw = { did: legacyDid, spaceId: "space-cold-legacy", sql: { db: () => new FakeSqlDb() } } as unknown as TinyCloudWeb;
+      let threadSelects = 0;
+      const idxDb = {
+        query(sql: string, params: unknown[] = []) {
+          if (/FROM sqlite_master/i.test(sql)) {
+            return { ok: true, data: { rows: params.map((t) => [t]) } };
+          }
+          if (/FROM threads/i.test(sql)) {
+            threadSelects += 1;
+            return { ok: false, error: { code: "AUTH_UNAUTHORIZED", message: "signed out" } };
+          }
+          return { ok: true, data: { rows: [] } };
+        },
+        execute: () => ({ ok: true, data: { changes: 0 } }),
+        batch: () => ({ ok: true, data: { results: [] } }),
+      };
+      const idxTcw = { did: idxDid, spaceId: "space-cold-idx", sql: { db: () => idxDb } } as unknown as TinyCloudWeb;
+
+      const pendingSealedMem = hydrateMemoryCache(memTcw);
+      const pendingLegacyMem = hydrateMemoryCache(legacyTcw);
+      const pendingIdx = listThreads(idxTcw);
+
+      // Sign-out clears caches before any of these accountIds enter memoryCacheGen / indexCacheGen.
+      clearThreadStoreMemoryCaches();
+
+      expect(await pendingSealedMem).toBeNull();
+      expect(readMemoryCache(memTcw)).toBeNull();
+
+      expect(await pendingLegacyMem).toBeNull();
+      expect(readMemoryCache(legacyTcw)).toBeNull();
+
+      await expect(pendingIdx).rejects.toThrow();
+      expect(threadSelects).toBe(1);
+
+      await wipeLocalCacheForAccount(idxDid);
+      await expect(listThreads(idxTcw)).rejects.toThrow();
+      expect(threadSelects).toBe(2);
     } finally {
       resetLocalCacheForTests();
       clearThreadStoreMemoryCaches();

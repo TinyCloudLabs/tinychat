@@ -13,6 +13,7 @@ import type { IdbEnv } from "./voiceNotes/web/idb";
 
 export interface SignOutUnsentInventory {
   feedAnswers: number;
+  sendableFeedAnswers?: number;
   postDrafts: number;
   voiceRecordings: number;
   heldTranscripts: number;
@@ -22,7 +23,8 @@ export interface SignOutUnsentInventory {
 
 export function sendableSignOutWorkCount(inventory: SignOutUnsentInventory | null): number {
   if (!inventory) return 0;
-  return inventory.feedAnswers + inventory.voiceRecordings + inventory.heldTranscripts;
+  const sendableFeed = inventory.sendableFeedAnswers ?? inventory.feedAnswers;
+  return sendableFeed + inventory.voiceRecordings + inventory.heldTranscripts;
 }
 
 export async function collectSignOutUnsentInventory(input: {
@@ -37,13 +39,16 @@ export async function collectSignOutUnsentInventory(input: {
 
   let indeterminate = false;
   let feedAnswers = 0;
+  let sendableFeedAnswers = 0;
   let postDrafts = 0;
   if (storage && input.spaceId) {
     try {
       const stored = countStoredAnswers(storage, undefined, input.spaceId);
+      sendableFeedAnswers = stored.held;
       feedAnswers = stored.held + stored.unsent;
     } catch {
       feedAnswers = 0;
+      sendableFeedAnswers = 0;
       indeterminate = true;
     }
     try {
@@ -92,6 +97,7 @@ export async function collectSignOutUnsentInventory(input: {
   const total = feedAnswers + postDrafts + voiceRecordings + heldTranscripts;
   return {
     feedAnswers,
+    sendableFeedAnswers,
     postDrafts,
     voiceRecordings,
     heldTranscripts,

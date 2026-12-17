@@ -143,4 +143,43 @@ describe("SignOutConfirmDialog", () => {
     const combinedDialog = dialogs[dialogs.length - 1]!;
     expect(combinedDialog.textContent).toContain("Waiting on this device: 1 unsent Feed answer. Some other local items couldn't be checked.");
   });
+
+  test("hides Send first when inventory only has non-sendable Feed answer notices", async () => {
+    await renderDialog({
+      online: true,
+      inventory: { feedAnswers: 2, sendableFeedAnswers: 0, postDrafts: 0, voiceRecordings: 0, heldTranscripts: 0, total: 2 },
+    });
+    const dialog = document.body.querySelector('[data-testid="sign-out-confirm-dialog"]')!;
+    expect(dialog.textContent).toContain("You have 2 unsent items");
+    expect(dialog.textContent).toContain("2 unsent Feed answers");
+    expect([...dialog.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out anyway", "Cancel"]);
+  });
+
+  test("does not flash Checking unsent work while sending is true during post-drain refresh", async () => {
+    await renderDialog({
+      online: true,
+      loading: true,
+      sending: true,
+      inventory: { feedAnswers: 1, sendableFeedAnswers: 1, postDrafts: 0, voiceRecordings: 0, heldTranscripts: 0, total: 1 },
+    });
+    const sendingDialog = document.body.querySelector('[data-testid="sign-out-confirm-dialog"]')!;
+    expect(sendingDialog.textContent).toContain("You have 1 unsent item");
+    expect(sendingDialog.textContent).not.toContain("Checking unsent work");
+    expect(sendingDialog.textContent).not.toContain("Checking this device for unsent Feed answers");
+    const sendingButtons = [...sendingDialog.querySelectorAll("button")];
+    expect(sendingButtons.map((b) => b.textContent)).toEqual(["Sending…", "Sign out anyway", "Cancel"]);
+    expect(sendingButtons.every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+
+    await renderDialog({
+      online: true,
+      loading: true,
+      sending: false,
+      inventory: null,
+    });
+    const dialogs = [...document.body.querySelectorAll('[data-testid="sign-out-confirm-dialog"]')];
+    const checkingDialog = dialogs[dialogs.length - 1]!;
+    expect(checkingDialog.textContent).toContain("Checking unsent work…");
+    expect(checkingDialog.textContent).toContain("Checking this device for unsent Feed answers, drafts, and recordings.");
+    expect([...checkingDialog.querySelectorAll("button")].every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  });
 });

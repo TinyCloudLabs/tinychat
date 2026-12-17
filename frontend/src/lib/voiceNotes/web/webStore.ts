@@ -386,11 +386,9 @@ export async function unsealVoiceNotesStoreRow<T>(
 ): Promise<T | null> {
   if (!raw || typeof raw !== "object") return null;
   const candidate = raw as { payload?: unknown };
-  if (isSealedEnvelope(candidate.payload)) {
-    if (!seal) return null;
-    return await unsealJsonPayload<T>(seal.encKey, candidate.payload, aadFor(store));
-  }
-  return raw as T;
+  if (!isSealedEnvelope(candidate.payload)) return null;
+  if (!seal) return null;
+  return await unsealJsonPayload<T>(seal.encKey, candidate.payload, aadFor(store));
 }
 
 export async function openWebStore(options: WebStoreOptions = {}): Promise<WebStore> {
@@ -427,10 +425,8 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
   const unpackRow = async <T>(store: JsonStoreName, raw: unknown, seal = currentSeal): Promise<T | undefined> => {
     if (!raw || typeof raw !== "object") return undefined;
     const candidate = raw as { payload?: unknown };
-    if (isSealedEnvelope(candidate.payload)) {
-      return await unsealJsonPayload<T>(seal.encKey, candidate.payload, aadFor(store));
-    }
-    return raw as T;
+    if (!isSealedEnvelope(candidate.payload)) return undefined;
+    return await unsealJsonPayload<T>(seal.encKey, candidate.payload, aadFor(store));
   };
 
   // Silent v1 -> v2 migration: seals any pre-upgrade plaintext rows and audio chunks without data loss.
@@ -522,10 +518,9 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
 
   const readRawOne = async (store: JsonStoreName, rawKey: string): Promise<{ raw: unknown; mac: string }> => {
     const mac = await macFor(store, rawKey);
-    const raw = await transact(db, [store], "readonly", async (tx) => {
-      const os = tx.objectStore(store);
-      return (await request(os.get(mac))) ?? (await request(os.get(rawKey)));
-    });
+    const raw = await transact(db, [store], "readonly", (tx) =>
+      request(tx.objectStore(store).get(mac)),
+    );
     return { raw, mac };
   };
 
@@ -593,9 +588,9 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
       macFor(STORES.notes, id),
     ]);
     const raw = await transact(db, [STORES.kv, STORES.notes, STORES.tombstones], "readonly", async (tx) => ({
-      cap: (await request(tx.objectStore(STORES.kv).get(capMac))) ?? (await request(tx.objectStore(STORES.kv).get("capture"))),
-      tomb: (await request(tx.objectStore(STORES.tombstones).get(tombMac))) ?? (await request(tx.objectStore(STORES.tombstones).get(id))),
-      note: (await request(tx.objectStore(STORES.notes).get(noteMac))) ?? (await request(tx.objectStore(STORES.notes).get(id))),
+      cap: await request(tx.objectStore(STORES.kv).get(capMac)),
+      tomb: await request(tx.objectStore(STORES.tombstones).get(tombMac)),
+      note: await request(tx.objectStore(STORES.notes).get(noteMac)),
     }));
     const tomb = await unpackRow<TombstoneRow>(STORES.tombstones, raw.tomb);
     if (tomb) throw failure("tombstoned");
@@ -850,8 +845,8 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
       const recording = await withWriteLock(async () => {
         const [sessionMac, tombMac] = await Promise.all([macFor(STORES.sessions, id), macFor(STORES.tombstones, id)]);
         const raw = await transact(db, [STORES.sessions, STORES.tombstones], "readonly", async (tx) => ({
-          session: (await request(tx.objectStore(STORES.sessions).get(sessionMac))) ?? (await request(tx.objectStore(STORES.sessions).get(id))),
-          tomb: (await request(tx.objectStore(STORES.tombstones).get(tombMac))) ?? (await request(tx.objectStore(STORES.tombstones).get(id))),
+          session: await request(tx.objectStore(STORES.sessions).get(sessionMac)),
+          tomb: await request(tx.objectStore(STORES.tombstones).get(tombMac)),
         }));
         const session = await unpackRow<SessionRecord>(STORES.sessions, raw.session);
         if (!session) return null;
@@ -877,8 +872,8 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
       const recording = await withWriteLock(async () => {
         const [sessionMac, tombMac] = await Promise.all([macFor(STORES.sessions, id), macFor(STORES.tombstones, id)]);
         const raw = await transact(db, [STORES.sessions, STORES.tombstones], "readonly", async (tx) => ({
-          session: (await request(tx.objectStore(STORES.sessions).get(sessionMac))) ?? (await request(tx.objectStore(STORES.sessions).get(id))),
-          tomb: (await request(tx.objectStore(STORES.tombstones).get(tombMac))) ?? (await request(tx.objectStore(STORES.tombstones).get(id))),
+          session: await request(tx.objectStore(STORES.sessions).get(sessionMac)),
+          tomb: await request(tx.objectStore(STORES.tombstones).get(tombMac)),
         }));
         const session = await unpackRow<SessionRecord>(STORES.sessions, raw.session);
         if (!session) return null;

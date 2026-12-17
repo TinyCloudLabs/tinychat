@@ -733,6 +733,7 @@ const memoryCacheMem = new Map<string, string>();
 const memoryCacheGen = new Map<string, number>();
 const indexCacheMem = new Map<string, ThreadSummary[]>();
 const indexCacheGen = new Map<string, number>();
+let cacheClearEpoch = 0;
 
 function rawAccountId(tcw: TinyCloudWeb): string | null {
   const did = typeof tcw.did === "string" && tcw.did.length > 0 ? tcw.did : null;
@@ -781,6 +782,7 @@ function removeLegacyKeys(prefix: string, tcw: TinyCloudWeb): string | null {
 
 /** Drop in-memory thread index and memory doc mirrors on sign-out or between tests. */
 export function clearThreadStoreMemoryCaches(): void {
+  cacheClearEpoch += 1;
   memoryCacheMem.clear();
   indexCacheMem.clear();
   for (const id of memoryCacheGen.keys()) memoryCacheGen.set(id, (memoryCacheGen.get(id) ?? 0) + 1);
@@ -805,10 +807,11 @@ export async function hydrateMemoryCache(tcw: TinyCloudWeb): Promise<string | nu
   if (!accountId) return null;
   const inMemory = memoryCacheMem.get(accountId);
   if (inMemory !== undefined) return inMemory;
+  const startClearEpoch = cacheClearEpoch;
   const startGen = memoryCacheGen.get(accountId) ?? 0;
   const key = accountCacheKey(accountId, "memory");
   const entry = await readLocalProjection<string>(tcw, "memory", key);
-  if ((memoryCacheGen.get(accountId) ?? 0) !== startGen) {
+  if (cacheClearEpoch !== startClearEpoch || (memoryCacheGen.get(accountId) ?? 0) !== startGen) {
     return memoryCacheMem.get(accountId) ?? null;
   }
   if (entry && typeof entry.value === "string") {
@@ -1115,11 +1118,16 @@ async function readSealedIndexCache(tcw: TinyCloudWeb): Promise<ThreadSummary[] 
   if (!accountId) return null;
   const inMemory = indexCacheMem.get(accountId);
   if (inMemory !== undefined) return inMemory;
+  const startClearEpoch = cacheClearEpoch;
   const startMutationGen = mutationGen;
   const startCacheGen = indexCacheGen.get(accountId) ?? 0;
   const key = accountCacheKey(accountId, "thread-index");
   const entry = await readLocalProjection<ThreadSummary[]>(tcw, "thread-index", key);
-  if (mutationGen !== startMutationGen || (indexCacheGen.get(accountId) ?? 0) !== startCacheGen) {
+  if (
+    cacheClearEpoch !== startClearEpoch ||
+    mutationGen !== startMutationGen ||
+    (indexCacheGen.get(accountId) ?? 0) !== startCacheGen
+  ) {
     return indexCacheMem.get(accountId) ?? null;
   }
   const sealed = entry ? coerceSummaries(entry.value) : null;
@@ -1318,6 +1326,7 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
     notifyThreadIndex(summaries);
     return summaries;
   }
+  const startClearEpoch = cacheClearEpoch;
   const cached = readCache(tcw) ?? await readSealedIndexCache(tcw);
   retryTarget = { tcw, scope };
   // Only treat a NON-EMPTY cache as a valid instant paint. An empty cached array
@@ -1333,10 +1342,10 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
     // On a Feed open the refresh waits for the Feed's first load (requestLanes.ts).
     void afterFeedFirst(() => coldLoad(tcw, scope))
       .then((fresh) => {
-        // Drop a revalidate whose SELECT was in flight when a mutation happened
+        // Drop a revalidate whose SELECT was in flight when a mutation or cache clear happened
         // — otherwise it would resurrect deleted/renamed rows by overwriting
-        // the cache mutators have already corrected.
-        if (mutationGen !== startGen) return;
+        // the cache mutators or sign-out wipe have already cleared.
+        if (cacheClearEpoch !== startClearEpoch || mutationGen !== startGen) return;
         writeCache(tcw, fresh);
         // Converge the sidebar: notify only if the fresh list differs from
         // what's rendered (requirement #2). This is the boot-time refresh.
@@ -1349,7 +1358,7 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
   // Cold load — no usable local cache. Pay the network once, then cache.
   const startGen = mutationGen;
   const fresh = await afterFeedFirst(() => coldLoad(tcw, scope));
-  if (mutationGen === startGen) writeCache(tcw, fresh);
+  if (cacheClearEpoch === startClearEpoch && mutationGen === startGen) writeCache(tcw, fresh);
   // The cold result IS what the UI renders — mark it delivered FIRST so the
   // notify carries changed=false (no sidebar reload), then notify so the
   // prefetch queue still warms the cold-loaded list.
