@@ -71,7 +71,7 @@ export interface Asks {
   noteWeb(on: boolean): void;
   setEnabled(enabled: boolean): Promise<AskResult>;
   stop(): Promise<AskResult>;
-  decide(request: MainRequest, decision: AskDecision | SecretDecision): Promise<AskResult>;
+  decide(request: MainRequest, decision: AskDecision | SecretDecision, recorded?: (state: AskRequest["state"] | ActionRequest["state"]) => void): Promise<AskResult>;
   refresh(): void;
 }
 
@@ -286,7 +286,7 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
     return "ok";
   }, [api]);
 
-  const decide = useCallback(async (request: MainRequest, decision: AskDecision | SecretDecision): Promise<AskResult> => {
+  const decide = useCallback<Asks["decide"]>(async (request, decision, recorded) => {
     if (request.kind === "secret") {
       return decision.decision === "decline" || decision.decision === "stop" || decision.decision === "retry"
         ? decideSecret(request, { decision: decision.decision })
@@ -308,6 +308,8 @@ export function useAsks(api: AsksApi, { open, onDecided, owner }: { open: boolea
       return "failed";
     }
     watched.current.delete(request.id);
+    // A successful POST can also report expiry. Only confirm this exact request to the initiating view.
+    if (alive.current && stored.id === request.id && stored.kind === request.kind) recorded?.(stored.state);
     if (stored.kind === "action") {
       const action = stored;
       // A Send is told to Main once the service has sent it, from a later read; a Don't send is told now.

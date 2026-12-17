@@ -28,12 +28,14 @@ import { enqueueMainSend, readPendingMainDraft, setPendingMainDraft, useMainBotB
 import { MainChat } from "./MainChat";
 import { isWorking, useMainChat } from "./useMainChat";
 import { AskCards } from "./AskCards";
+import { ACTION_STRINGS } from "./actionStrings";
+import { ASK_STRINGS } from "./askStrings";
 import { ensureDefaultTrustBotReads, ensureTrustBotReadGrant, readSettings, revokeReadGrant, setReadArea, setReadAreas, signReadGrant } from "./trustbotReadGrant";
 import { readDeniedChatIds, setChatDenied } from "./chatReadAccessApi";
 import { listTelegramChats } from "./telegramChatReadAccess";
 import { newMainChat } from "./mainNewChat";
 import { SecretCards } from "./SecretCard";
-import { useAsks } from "./useAsks";
+import { useAsks, type Asks } from "./useAsks";
 import { markBoot } from "@/lib/bootMarks";
 
 const RETRY_MS = 60_000;
@@ -250,6 +252,56 @@ function useAskTarget({
   };
 }
 
+// Show only the latest decision made here. Chat owns the longer-lived outcomes and delivery details.
+function HomeRequests({ asks, openChat }: { asks: Asks; openChat: () => void }) {
+  const [receipt, setReceipt] = useState<{ controller: Asks["decide"]; id: string; text: string }>();
+  const latest = useRef(0);
+  useEffect(() => {
+    setReceipt(undefined);
+    return () => { latest.current++; };
+  }, [asks.decide]);
+  const decide: Asks["decide"] = (request, decision) => {
+    if (request.kind === "secret" || (request.kind === "action" && request.action === "secret_call")) {
+      return asks.decide(request, decision);
+    }
+    const attempt = ++latest.current;
+    setReceipt(undefined);
+    return asks.decide(request, decision, state => {
+      if (latest.current !== attempt) return;
+      const text = state === "answered" ? "Answer saved."
+        : state === "declined" ? (request.kind === "ask" ? ASK_STRINGS.declined : ACTION_STRINGS.declined)
+        : state === "expired" ? (request.kind === "ask" ? ASK_STRINGS.expired : ACTION_STRINGS.expired)
+        : state === "sending" ? "Approval saved. Sending…"
+        : state === "done" ? "Approval saved. Check Chat for delivery."
+        : "";
+      if (text) setReceipt({ controller: asks.decide, id: request.id, text });
+    });
+  };
+  let text = receipt?.controller === asks.decide ? receipt.text : "";
+  const outcome = receipt && asks.outcomes.find(item => item.id === receipt.id);
+  if (text && outcome?.kind === "action" && outcome.request.state === "done") {
+    const { targets, outcomes = [] } = outcome.request;
+    const sent = targets.map(target => outcomes.find(item => item.key === target.key)?.delivered);
+    text = sent.length && sent.every(Boolean) ? "Message sent."
+      : sent.length && sent.every(delivered => delivered === false) ? ACTION_STRINGS.notSent
+      : sent.includes(false) ? "Some messages failed. Check Chat for details."
+      : "Approval saved. Check Chat for delivery.";
+  }
+  useEffect(() => {
+    if (!receipt) return;
+    const timer = setTimeout(() => setReceipt(undefined), 6_000);
+    return () => clearTimeout(timer);
+  }, [receipt, text]);
+  if (!(text || asks.pending.length || asks.stopped || asks.secrets.length)) return null;
+  return (
+    <div className="mb-6 flex flex-col gap-3" data-home-asks="">
+      {text && <p role="status" data-home-receipt="" className="text-sm text-muted-foreground">{text}</p>}
+      <AskCards asks={{ ...asks, decide }} />
+      <SecretCards asks={asks} onMessage={openChat} />
+    </div>
+  );
+}
+
 /**
  * Unified Feed entry point (Option A): keeps the quick AskBox and pending approval/question cards on Feed,
  * and hands off straight into /chat/bot/<key> (or sends directly to a connected Feed agent via TinyCloud).
@@ -314,12 +366,7 @@ function MainAskHandoff({
         onSelectAgent={target.selectAgent}
         statusNotice={target.statusNotice}
       />
-      {asks && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
-        <div className="mb-6 flex flex-col gap-3" data-home-asks="">
-          <AskCards asks={asks} />
-          <SecretCards asks={asks} onMessage={openChat} />
-        </div>
-      ) : null}
+      {asks?.support === "yes" && <HomeRequests asks={asks} openChat={openChat} />}
     </>
   );
 }
@@ -560,12 +607,7 @@ function MainAsk({
         statusNotice={target.statusNotice}
       />
       {/* The same requests as in Main's chat: they are shown here only while the chat is closed. */}
-      {!open && asks.support === "yes" && (asks.pending.length > 0 || asks.stopped || asks.secrets.length > 0) ? (
-        <div className="mb-6 flex flex-col gap-3" data-home-asks="">
-          <AskCards asks={asks} />
-          <SecretCards asks={asks} onMessage={openChat} />
-        </div>
-      ) : null}
+      {!open && asks.support === "yes" && <HomeRequests asks={asks} openChat={openChat} />}
       <MainChat
         open={open}
         onOpenChange={setOpen}

@@ -1,3 +1,4 @@
+import { ownerActionMessage } from "./ownerActions";
 import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { MotionGlobalConfig } from "motion/react";
@@ -60,6 +61,15 @@ function persistence(entries: HomeFeedEntry[], options: { beforeSave?: () => Pro
         const target = storedEntry(entry);
         if (!target) throw new Error("Question revision not found");
         target.state.response = saved;
+        return saved;
+      },
+      async sendOwnerAction(entry, action) {
+        const { cardId, revision, issuanceId } = entry.state.card;
+        const { message, payload } = ownerActionMessage(action, { cardId, revision, issuanceId, responseId: crypto.randomUUID() }, new Date().toISOString());
+        const saved = { ...message, payloadType: payload.type, payloadVersion: payload.version, sequence: messages.length + 1 };
+        messages.push(saved);
+        const target = storedEntry(entry);
+        if (target) (target.responses ??= []).push(saved);
         return saved;
       },
       async sendMessage(entry, message) {
@@ -279,15 +289,20 @@ test("saving an answer waits for durability, then distinguishes saved, received,
   expect(view.host.querySelector("[data-send-pills]")?.textContent ?? "").toContain("Sent to Test agent");
   await open(view.host);
   expect(status(view.host)).toContain("Proceed with the isolated action");
+  expect(status(view.host)).toContain("Saved. Waiting for Test agent to confirm receipt.");
+  expect(view.host.querySelector('[data-answer-stage="waiting"]')).not.toBeNull();
   expect(status(view.host)).not.toContain("got it");
   expect(status(view.host)).not.toContain("finished it");
   store.durable.entries[0]!.state.acknowledgement = handling(store.responses[0]!, "acknowledged");
   await act(async () => store.notify());
   expect(status(view.host)).toContain("Test agent got it.");
+  expect(status(view.host)).not.toContain("Waiting for");
+  expect(view.host.querySelector('[data-answer-stage="received"]')).not.toBeNull();
   expect(status(view.host)).not.toContain("finished it");
   store.durable.entries[0]!.state.outcome = handling(store.responses[0]!, "succeeded");
   await act(async () => store.notify());
   expect(status(view.host)).toContain("Test agent finished it.");
+  expect(view.host.querySelector('[data-answer-stage="succeeded"]')).not.toBeNull();
   expect(status(view.host)).toContain("Reversible action completed");
   await view.unmount();
   const reopened = await mount(store.source());
@@ -301,6 +316,7 @@ test("one tap saves the option once, and Change answer saves a follow-up that re
   const store = persistence([decision()]);
   const view = await mount(store.source());
   await open(view.host);
+  expect(answers(view.host)?.textContent).toContain("Your answer goes to Test agent");
   await choose(view.host, "Hold");
   expect(store.responses).toHaveLength(1);
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, issuanceId: "issuance-1", kind: "answer", choiceId: "hold" });
@@ -542,6 +558,7 @@ test("a failed outcome stays distinct from an unsaved answer and keeps source/re
   expect(status(view.host)).toContain("Test agent got it.");
   expect(status(view.host)).toContain("couldn't finish it");
   expect(status(view.host)).toContain("Action failed safely");
+  expect(view.host.querySelector('[data-answer-stage="failed"]')).not.toBeNull();
   expect(view.host.querySelector("a[href='https://example.org/report']")).not.toBeNull();
   expect(view.host.querySelector("a[href='https://example.org/source']")).not.toBeNull();
   await chooseView(view.host, "Needs you");

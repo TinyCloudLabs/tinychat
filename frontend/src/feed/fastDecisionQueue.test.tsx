@@ -199,6 +199,34 @@ describe("feedKeyboard helpers", () => {
 });
 
 describe("Feed fast decision queue", () => {
+  test("a broken edit is explained without an action or a shortcut and other choices keep their numbers", async () => {
+    const entry = makeEntry("draft", "Ready to post?", {
+      choices: [{ id: "edit", label: "Request edits" }, { id: "hold", label: "Hold" }],
+      recommend: "edit",
+    });
+    entry.state.card.payload = { ...entry.state.card.payload, edit: { choiceId: "edit", maxLength: 0 } };
+    const feed = createStore([entry]);
+    const host = await mountFeed(feed.source);
+    const row = rowsOf(host)[0]!;
+    expect(row.querySelector("[data-suggested-preview]")).toBeNull();
+    await act(async () => row.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    await clock!.advance(50);
+
+    const options = dialogs()[0]!.querySelector("fieldset")!;
+    expect(options.textContent).toContain("Request edits · Editing unavailable");
+    expect([...options.querySelectorAll("button")].some(button => button.textContent?.includes("Request edits"))).toBe(false);
+    expect(options.querySelector('[aria-keyshortcuts="1"]')).toBeNull();
+    expect(options.querySelector('[aria-keyshortcuts="2"]')?.textContent).toBe("Hold");
+    const invalid = new KeyboardEvent("keydown", { key: "!", code: "Digit1", shiftKey: true, cancelable: true });
+    await act(async () => { window.dispatchEvent(invalid); });
+    expect(invalid.defaultPrevented).toBe(false);
+    expect(feed.writes).toEqual([]);
+    await act(async () => { keydown(window, "@", { code: "Digit2", shiftKey: true }); });
+    await clock!.advance(50);
+    expect(feed.writes).toHaveLength(1);
+    expect(feed.writes[0]?.choiceId).toBe("hold");
+  });
+
   test("auto-advances to the next Needs you card on DesktopCard with a non-blocking Send now / Undo pill", async () => {
     const feed = createStore([
       makeEntry("alpha", "Ship alpha?", { priority: 0, recommend: "proceed" }),

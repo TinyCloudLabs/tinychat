@@ -5,7 +5,7 @@
 // (SitrepCard.tsx) share it. What a closing action writes lives in the store (ownerActions.ts); the page owns the tap
 // and its undo bar.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon } from "lucide-react";
+import { ArchiveIcon, ChevronDownIcon } from "lucide-react";
 import type { FeedCard, FeedSource } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { redactSecretsDeep } from "@tinyboilerplate/core/feed/sitrep";
@@ -36,7 +36,7 @@ export interface CardClose { kind: "drop" | "acknowledge"; onTap: () => void }
 /**
  * The card's foot, with "Details" in the bottom-right corner on every card, and a "+N" when the card holds N parts it
  * does not draw. A decision, one row: its quiet `actions` (Ask me later), then "Drop this card", both taking the card
- * away through the undo bar. An update: "Acknowledge" (its one real action, quiet and outlined) on its own row, then
+ * away through the undo bar. An update: "Acknowledge" (its one real action, quiet) on its own row, then
  * one row under it: its quiet `actions` (Show me later), `secondary` ("Comment") and Details. `card` is the card as sent, `typed` its
  * board record when it is a typed card (with no record when the app could not read it), and `agent` who sent it.
  * `publisher` is the registered source the card was read through: only Courier's draws the Courier mark.
@@ -64,13 +64,14 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
     {/* On phones the "+N", the pressed state and aria-expanded carry the disclosure, so the foot keeps one line at 375. */}
     <ChevronDownIcon aria-hidden className={`${compactFooter ? "size-3.5" : "size-4"} transition-transform motion-reduce:transition-none max-sm:hidden ${open ? "rotate-180" : ""}`} />
   </button>;
-  // An update's Acknowledge is quiet and outlined (the dark pill is the page's undo pill). It stands alone on its row;
+  // An update's Acknowledge is quiet (the dark pill is the page's undo pill). It stands alone on its row;
   // under it, one line: the card's later action, its comment, and Details. In compactFooter (adaptive updates), it
   // sits inline on one calm text utility row beside Show me later, Comment, and Details.
+  const consequence = `Moves to History and tells ${agent} you saw it.`;
   const acknowledge = close?.kind === "acknowledge"
     ? compactFooter
-      ? <button type="button" onClick={close.onTap} className="inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)]">Acknowledge</button>
-      : <button type="button" onClick={close.onTap} className="ml-1.5 mr-1 inline-flex min-h-11 max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border pl-3 pr-3.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-surface-2 active:scale-[.97] motion-reduce:transform-none fine:min-h-9"><CheckIcon aria-hidden className="size-4 shrink-0" />Acknowledge</button>
+      ? <button type="button" onClick={close.onTap} title={consequence} aria-description={consequence} className="inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)]">Acknowledge</button>
+      : <button type="button" onClick={close.onTap} aria-description={consequence} className={`${footActionClass} gap-1.5`}><ArchiveIcon aria-hidden className="size-4 shrink-0" />Acknowledge</button>
     : undefined;
   const leading = <>
     {actions}
@@ -81,7 +82,7 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
       {compactFooter
         ? <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">{acknowledge}{actions}{secondary}{details}</div>
         : acknowledge
-          ? <><div className="flex flex-wrap">{acknowledge}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{details}</div></>
+          ? <><div className="flex flex-wrap items-center">{acknowledge}<span className="min-w-0 break-words px-1.5 text-[13px] text-muted-foreground">{consequence}</span></div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{details}</div></>
           : secondary
             ? <><div className="flex flex-wrap items-center gap-0.5">{leading}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{secondary}{details}</div></>
             : <div className="flex flex-wrap items-center gap-0.5">{leading}{details}</div>}

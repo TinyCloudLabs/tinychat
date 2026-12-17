@@ -2,8 +2,14 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { MAIN_BOT } from "@/bots/BotAvatar";
+import { botsNavStore, type BotsNavState } from "@/bots/botsNav";
+import {
+  clearMainBotBridge, mainBotBridgeStore, readPendingMainDraft, setPendingMainDraft, takePendingMainSend, type MainBotBridge,
+} from "@/bots/mainBotBridge";
 import { installDom } from "@/test/dom";
-import { FeedCardView, FeedViewEntries } from "./FeedView";
+import { FeedCardView, FeedViewEntries, useFeedChat } from "./FeedView";
 import { parseFeed } from "./feedData";
 
 const at = "2026-10-25T12:00:00Z";
@@ -24,6 +30,52 @@ async function mount(realEntries: unknown[] = []) {
   return { host, showReal: (entries: unknown[]) => act(async () => root.render(<FeedViewEntries realEntries={entries} />)), unmount: () => act(async () => root.unmount()) };
 }
 const flush = async () => { await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); }); };
+
+test("first-use prompts require the active owner's private Main and cannot queue a future send in Classic", async () => {
+  restore = installDom();
+  const root = createRoot(document.createElement("div"));
+  const account = "did:example:owner";
+  const sent: string[] = [];
+  const nav: BotsNavState = {
+    ownerDid: account, selected: "main", chats: null, chatShown: false,
+    newBot: { enabled: false, counter: null, reason: null, open: () => {} },
+    bots: [{ key: "main", name: "Primary", face: MAIN_BOT, environment: "private" }],
+  };
+  const bridge: MainBotBridge = {
+    account, asks: {} as MainBotBridge["asks"], working: false,
+    sendMain: text => { sent.push(text); },
+  };
+  const live: { ask?: ReturnType<typeof useFeedChat> } = {};
+  function Probe() {
+    live.ask = useFeedChat(account);
+    return null;
+  }
+  try {
+    setPendingMainDraft(account, "Unsent draft");
+    await act(async () => root.render(<MemoryRouter><Probe /></MemoryRouter>));
+    expect(live.ask).toBeUndefined();
+    await act(async () => {
+      botsNavStore.set(nav);
+      mainBotBridgeStore.set({ ...bridge, account: "did:example:other" });
+    });
+    expect(live.ask).toBeUndefined();
+    await act(async () => mainBotBridgeStore.set(bridge));
+    const ask = live.ask!;
+    await act(async () => { expect(ask("Meeting summary")).toBe(true); });
+    await act(async () => botsNavStore.set({ ...nav, bots: [{ ...nav.bots[0]!, environment: "regular" }] }));
+    expect(live.ask).toBeUndefined();
+    expect(ask("Private file")).toBe(false);
+    await act(async () => { mainBotBridgeStore.set(null); botsNavStore.set(null); });
+    expect(ask("Late welcome note")).toBe(false);
+    expect(takePendingMainSend(account)).toBeNull();
+    expect(readPendingMainDraft(account)).toBe("Unsent draft");
+    expect(sent).toEqual(["Meeting summary"]);
+  } finally {
+    await act(async () => root.unmount());
+    clearMainBotBridge();
+    botsNavStore.set(null);
+  }
+});
 
 describe("built-in feed cards", () => {
   test("all five renderers show lead, profile and source; thread replies, article title and link work", () => {

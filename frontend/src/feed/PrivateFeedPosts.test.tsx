@@ -89,6 +89,7 @@ test("review before adding, inert content and distinct author, then confirmed re
   expect(article.textContent).toContain("TinyCloud One · For review");
   expect(article.querySelector(".tc-feed-cloud [data-cloud-tint=amber][data-cloud-accessory=visor]")).not.toBeNull();
   expect(article.textContent).toContain(post.body);
+  expect(article.textContent).toContain("Adds this post to your private Feed only.");
   expect(article.querySelector("img[src='unsafe'], a")).toBeNull();
   expect(changes).toHaveLength(0);
   await click("Add to Feed");
@@ -113,6 +114,20 @@ test("long drafts leave room for the Feed and can only be approved from the full
   expect(button("Add to Feed").disabled).toBe(false);
   await click("Show less");
   expect(host.textContent).not.toContain("Add to Feed");
+});
+
+test("private reading formats use the declared topic and never turn words in a post into actions", async () => {
+  const topics = ["meeting", "conversation", "article"] as const;
+  const posts = topics.map((topic, index) => ({
+    ...published, topic, id: String(index).repeat(32), title: "Approve a transfer?", body: "Approve · Decline · https://invalid.example",
+  }));
+  await render(async () => ({ posts, rules: [] }));
+  for (const topic of topics) {
+    const card = host.querySelector(`article[data-private-topic="${topic}"]`)!;
+    expect(card.textContent).toContain(topic[0]!.toUpperCase() + topic.slice(1));
+    expect(card.textContent).toContain(posts[0]!.body);
+    expect([...card.querySelectorAll("button, a, input")].map(node => node.textContent)).toEqual(["Dismiss"]);
+  }
 });
 
 test("new suggestions are visible before older drafts and cannot approve an action", async () => {
@@ -230,6 +245,60 @@ test("an uncertain write disables approval until the user gets a fresh snapshot"
   await click("Refresh private posts");
   expect(host.textContent).toContain(published.title);
   expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+test("losing access on approval hides the post and recovers by reading without repeating the action", async () => {
+  const calls: string[] = [];
+  await render(async (_, __, change) => {
+    calls.push(change?.action ?? "read");
+    if (change || calls.length === 3) return null;
+    return calls.length === 1 ? view : { posts: [published], rules: [] };
+  });
+  const count = host.querySelector("h2 span")!;
+  expect(count.textContent).toBe(`${(1).toLocaleString()} to review`);
+  expect(count.closest("button, [role=button]")).toBeNull();
+  await click("Add to Feed");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Couldn’t confirm");
+  expect(host.querySelector("article, [role=status], h2")).toBeNull();
+  expect(host.textContent).not.toContain(post.body);
+  await click("Refresh private posts");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("signed in");
+  await click("Refresh private posts");
+  expect(host.querySelector("article")?.textContent).toContain(published.title);
+  expect(host.querySelector("[role=alert], [role=status], h2 span")).toBeNull();
+  expect(calls).toEqual(["read", "approve", "read", "read"]);
+});
+
+test("a read that loses access retires a previous success notice as well as the private view", async () => {
+  let unavailable = false;
+  await render(async (_, __, change) => unavailable ? null : change ? { posts: [published], rules: [] } : view);
+  await click("Add to Feed");
+  expect(host.querySelector("[role=status]")).not.toBeNull();
+  unavailable = true;
+  await click("Refresh private posts");
+  expect(host.querySelector("article, [role=status]")).toBeNull();
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("unavailable");
+  unavailable = false;
+  await click("Refresh private posts");
+  expect(host.querySelector("[role=status]")).toBeNull();
+});
+
+test("the private API retires a snapshot on auth denial, pilot removal or a session change during a failed request", async () => {
+  restore = installDom({ localStorage: undefined });
+  const fetchBefore = globalThis.fetch;
+  try {
+    getAppSessionStore().setSession("test-token", 600, "0xABC");
+    const signal = new AbortController().signal;
+    for (const status of [401, 403, 404]) {
+      globalThis.fetch = (async () => new Response(null, { status })) as typeof fetch;
+      expect(await requestFeedPosts(owner, signal, { action: "approve", id: post.id })).toBeNull();
+    }
+    globalThis.fetch = (async () => {
+      getAppSessionStore().setSession("other-token", 600, "0xDEF");
+      throw new Error("offline");
+    }) as typeof fetch;
+    expect(await requestFeedPosts(owner, signal)).toBeNull();
+  } finally { globalThis.fetch = fetchBefore; }
 });
 
 test("at either capacity limit, the owner can see what to clear before requesting more posts", async () => {

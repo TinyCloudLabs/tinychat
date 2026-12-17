@@ -186,10 +186,39 @@ test("an uncertain write keeps the draft until a fresh read confirms the same id
   await click("Follow-ups");
   await click("Schedule brief");
   expect(host.querySelector("section textarea")).not.toBeNull();
+  expect(button("Schedule brief").disabled).toBe(true);
   expect(host.querySelector("article")).toBeNull();
   await click("Refresh");
   expect(host.querySelector("section textarea")).toBeNull();
   expect(host.querySelector("article")?.textContent).toContain(committed!.prompt);
+});
+
+test("lost access hides private briefs and restores an unsaved draft only for its owner without replaying the write", async () => {
+  const calls: string[] = [];
+  const request: FeedTasksRequest = async (account, _, change) => {
+    calls.push(change?.action ?? "read");
+    if (account !== owner) return { tasks: [] };
+    if (change || calls.length === 3) return null;
+    return { tasks: [task] };
+  };
+  await render(request);
+  await click("Schedule a brief");
+  await click("Follow-ups");
+  const draft = host.querySelector("section textarea") as HTMLTextAreaElement;
+  const prompt = draft.value;
+  await click("Schedule brief");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Couldn’t confirm");
+  expect(host.querySelector("article, section textarea, button[title='Schedule a brief']")).toBeNull();
+  expect(host.textContent).not.toContain(task.prompt);
+  await click("Refresh");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("signed in");
+  await click("Refresh");
+  expect(calls).toEqual(["read", "create", "read", "read"]);
+  expect(host.querySelector<HTMLTextAreaElement>("section textarea")?.value).toBe(prompt);
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  await click("Schedule brief");
+  await render(request, other);
+  expect(host.querySelector("article, section textarea, [role=alert]")).toBeNull();
 });
 
 test("only the newest result starts open and a failed run can be scheduled again", async () => {

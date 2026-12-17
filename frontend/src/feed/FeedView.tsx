@@ -22,7 +22,8 @@ import {
   type RegisteredFeedAgent,
 } from "./adaptive";
 import { botPath } from "@/bots/botPath";
-import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
+import { mainBotBridgeStore, useMainBotBridge } from "@/bots/mainBotBridge";
+import { botsNavStore, useBotsNav, type BotsNavState } from "@/bots/botsNav";
 import { FeedTasks } from "./FeedTasks";
 import { PrivateFeedPosts } from "./PrivateFeedPosts";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
@@ -431,27 +432,37 @@ export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore,
   </>;
 }
 
+function hasPrivateMain(nav: BotsNavState | null, account: string | null) {
+  return !!account && nav?.ownerDid?.toLowerCase() === account.toLowerCase()
+    && nav.bots.some(bot => bot.key === "main" && bot.environment === "private");
+}
+
+// First-use actions only target a mounted private Chat. Classic cannot consume a queued
+// prompt, and switching to Bots later must never send an earlier note or file excerpt.
+export function useFeedChat(account: string | null) {
+  const navigate = useNavigate();
+  const nav = useBotsNav();
+  const mounted = useMainBotBridge(account);
+  const discussWithMain = useCallback((prompt: string) => {
+    const bridge = mainBotBridgeStore.snapshot();
+    if (!account || bridge?.account.toLowerCase() !== account.toLowerCase() || !hasPrivateMain(botsNavStore.snapshot(), account)) return false;
+    bridge.sendMain(prompt);
+    void navigate(botPath("main"));
+    return true;
+  }, [account, navigate]);
+  return mounted && hasPrivateMain(nav, account) ? discussWithMain : undefined;
+}
+
 function RouterFeedView(props: ComponentProps<typeof FeedView>) {
   const navigate = useNavigate();
-  const discussWithMain = useCallback((prompt: string) => {
-    const account = props.tcw?.did;
-    if (!account) return;
-    const bridge = mainBotBridgeStore.snapshot();
-    if (bridge && bridge.account.toLowerCase() === account.toLowerCase()) {
-      bridge.sendMain(prompt);
-    } else {
-      setPendingMainDraft(account, "");
-      enqueueMainSend(account, prompt);
-    }
-    void navigate(botPath("main"));
-  }, [props.tcw?.did, navigate]);
+  const discussWithMain = useFeedChat(props.tcw?.did ?? null);
   const openConnectors = useCallback(() => {
     void navigate(PATHS.connectors);
   }, [navigate]);
   const openCapture = useCallback(() => {
     void navigate(PATHS.capture);
   }, [navigate]);
-  return <FeedViewInner {...props} discussWithMain={discussWithMain} openMainChat={() => void navigate(botPath("main"))} openConnectors={openConnectors} openCapture={openCapture} />;
+  return <FeedViewInner key={`${props.tcw?.did}:${props.tcw?.spaceId}`} {...props} discussWithMain={discussWithMain} openMainChat={() => void navigate(botPath("main"))} openConnectors={openConnectors} openCapture={openCapture} />;
 }
 
 export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {

@@ -145,10 +145,45 @@ test("saying not now on Home resolves the chat's card too: the chat shows the co
   expect(log.decisions).toEqual([{ id: "r1", decision: { decision: "decline" } }]);
   expect(log.sends.map((send) => send.options)).toEqual([{ appReply: { requestId: "r1" } }]);
   expect(inHome(host)).toHaveLength(0);
+  expect(host.querySelector("[data-home-receipt]")?.textContent).toBe(ASK_STRINGS.declined);
   await openChat();
+  expect(host.querySelector("[data-home-receipt]")).toBeNull();
   expect(cards()).toHaveLength(0);
   expect(document.querySelector("[data-ask-outcome]")!.textContent).toBe("You said not now.");
   expect(document.querySelector("[data-app-line]")).toBeNull();
+});
+
+test("Home confirms only the saved answer, without repeating the response or replaying it on return", async () => {
+  const { api, log } = service();
+  const answer = api.answerRequest;
+  const pendingWrite = Promise.withResolvers<void>();
+  api.answerRequest = async (...args) => { await pendingWrite.promise; return answer(...args); };
+  const host = await render(api);
+  await typeAnswer("green");
+  await press("Answer", inHome(host)[0]);
+  expect(host.querySelector("[data-home-receipt]")).toBeNull();
+  await act(async () => pendingWrite.resolve());
+  await flush();
+  expect(host.querySelector("[data-home-receipt]")?.textContent).toBe("Answer saved.");
+  expect(log.decisions).toEqual([{ id: "r1", decision: { decision: "answer", answer: "green" } }]);
+  expect(log.sends.map(send => send.options)).toEqual([{ appReply: { requestId: "r1" } }]);
+  await openChat();
+  await press("Close");
+  expect(host.querySelector("[data-home-receipt]")).toBeNull();
+});
+
+test("a failed decision or a server-reported expiry never confirms a saved answer", async () => {
+  const { api, log } = service();
+  api.answerRequest = async () => { throw new Error("offline"); };
+  const host = await render(api);
+  await typeAnswer("green");
+  await press("Answer", inHome(host)[0]);
+  expect(host.querySelector("[data-home-receipt]")).toBeNull();
+  expect(inHome(host)[0]?.textContent).toContain(ASK_STRINGS.sendFailed);
+  api.answerRequest = async () => pending({ state: "expired" });
+  await press("Answer", inHome(host)[0]);
+  expect(host.querySelector("[data-home-receipt]")?.textContent).toBe(ASK_STRINGS.expired);
+  expect(log.sends).toEqual([]);
 });
 
 test("the decision is held for Main while a turn is still running, then sent once", async () => {

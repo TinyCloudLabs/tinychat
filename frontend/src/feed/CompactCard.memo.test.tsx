@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
-import { CompactCard, MemoCompactCard, sameCompactRow } from "./CompactCard";
+import { CompactCard, MemoCompactCard, sameCompactRow, StatusMark } from "./CompactCard";
 
 type Props = Parameters<typeof CompactCard>[0];
 const onOpen = () => {};
@@ -50,4 +50,38 @@ test("a connected agent named like a private bot keeps its own mark and visible 
     expect(host.querySelector("[data-feed-connection]")?.textContent).toBe("Connected agent");
     expect(host.querySelector("[data-private-cloud-character]")).toBeNull();
   }
+});
+
+test("card status is plain text with a decorative mark and no separate control", async () => {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  for (const status of ["Needs you", "Expired"]) {
+    await act(async () => root!.render(<StatusMark status={status} />));
+    const label = host.firstElementChild!;
+    expect(label.textContent).toBe(status);
+    expect(label.className).not.toMatch(/rounded|border|bg-/);
+    expect(label.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    expect(host.querySelector("button, a, [role=button], [tabindex]")).toBeNull();
+  }
+});
+
+test("a connected card's suggested response opens the row for review", async () => {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  let opened = 0;
+  await act(async () => root!.render(<CompactCard {...props({
+    editorial: true, connectedAgent: true, courier: undefined, onOpen: () => { opened++; },
+  })} />));
+  const row = host.querySelector("button")!;
+  expect(host.querySelectorAll("button")).toHaveLength(1);
+  expect(row.getAttribute("aria-label")).toContain("Needs you");
+  expect(row.getAttribute("aria-expanded")).toBe("false");
+  const suggestion = row.querySelector<HTMLElement>("[data-suggested-preview]")!;
+  expect(suggestion.className).not.toMatch(/rounded|border|bg-/);
+  await act(async () => suggestion.click());
+  expect(opened).toBe(1);
 });

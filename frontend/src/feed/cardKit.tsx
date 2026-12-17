@@ -5,7 +5,7 @@
 // family's (#09090b ink, #71717a dim, #f4f4f5 muted, #e4e4e7 hairline) and
 // dark mode follows.
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { CheckIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckCheckIcon, CircleCheckIcon, Clock3Icon, HistoryIcon, TriangleAlertIcon } from "lucide-react";
 import { findSecrets, snoozePresets } from "@tinyboilerplate/core/feed/sitrep";
 import { safeUrl } from "./feedData";
 import { CardWaitContext } from "./cardWait";
@@ -171,13 +171,21 @@ export function CardBody({ text, className }: { text: string; className?: string
 }
 
 /** The answer, where the options were. It takes focus when it replaces them after a tap, so it is announced. */
-export function AnsweredPanel({ children, focusOnMount = false }: { children: ReactNode; focusOnMount?: boolean }) {
+export function AnsweredPanel({ children, focusOnMount = false, received, outcome, waitingFor }: {
+  children: ReactNode; focusOnMount?: boolean; received?: boolean; outcome?: string; waitingFor?: string;
+}) {
+  // A saved response is no guarantee of delivery. Archived answers may have no transport record at all.
+  const stage = outcome === "failed" || outcome === "succeeded" ? outcome : received ? "received" : waitingFor ? "waiting" : "saved";
+  const Icon = { failed: TriangleAlertIcon, succeeded: CircleCheckIcon, received: CheckCheckIcon, waiting: Clock3Icon, saved: HistoryIcon }[stage];
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { if (focusOnMount) ref.current?.focus(); }, [focusOnMount]);
   // Focus moves here for screen readers only: the panel is not operable (tabIndex -1), so it never shows a ring.
-  return <div ref={ref} role="status" aria-label="Your answer" tabIndex={-1} className="mt-3.5 flex items-start gap-2.5 rounded-xl bg-muted px-3 py-2.5 text-sm leading-[1.45] outline-none">
-    <CheckIcon aria-hidden className="mt-px size-[18px] shrink-0" />
-    <div className="min-w-0 space-y-1 break-words">{children}</div>
+  return <div ref={ref} role="status" data-answer-stage={stage} aria-label="Your answer" tabIndex={-1} className="mt-3.5 flex items-start gap-2.5 rounded-xl bg-muted px-3 py-2.5 text-sm leading-[1.45] outline-none">
+    <Icon aria-hidden className={`mt-px size-[18px] shrink-0 ${stage === "failed" ? "text-warning" : ""}`} />
+    <div className="min-w-0 space-y-1 break-words">
+      {children}
+      {stage === "waiting" && <p className="text-muted-foreground">Saved. Waiting for {waitingFor} to confirm receipt.</p>}
+    </div>
   </div>;
 }
 

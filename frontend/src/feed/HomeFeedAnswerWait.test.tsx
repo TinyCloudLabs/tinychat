@@ -1,3 +1,4 @@
+import { ownerActionMessage } from "./ownerActions";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { act } from "react";
 import { MotionGlobalConfig } from "motion/react";
@@ -83,6 +84,14 @@ function store(entries: HomeFeedEntry[], defaultSelector: "needs-action" | "both
       const saved = { ...response, sequence: writes.length + 1 } as FeedResponse;
       writes.push(saved);
       stored[find(target.state.card.cardId)]!.state.response = saved;
+      return saved;
+    },
+    async sendOwnerAction(entry, action) {
+      const { cardId, revision, issuanceId } = entry.state.card;
+      const { message, payload } = ownerActionMessage(action, { cardId, revision, issuanceId, responseId: crypto.randomUUID() }, new Date().toISOString());
+      const saved = { ...message, payloadType: payload.type, payloadVersion: payload.version, sequence: (stored[find(cardId)]?.responses?.length ?? 0) + 1 };
+      const target = stored[find(cardId)];
+      if (target) (target.responses ??= []).push(saved);
       return saved;
     },
     async markSeen() {}, async snooze() {}, async setDefaultSelector() {},
@@ -182,11 +191,15 @@ test("tapping an option takes the card out of sight at once: hidden, inert, noth
 test("the Needs you count drops when an option is tapped and comes back on Undo", async () => {
   const feed = store([entry("alpha", "First?", { summary: "First post" }), entry("bravo", "Second?", { summary: "Second post" })]);
   const host = await mount(feed.source);
+  const headingCount = () => host.querySelector('[data-stream="needs"] h2 .tabular-nums')?.textContent;
   expect(needing(host)).toBe("2");
+  expect(headingCount()).toBe("2");
   await answer(host, "alpha", "Proceed");
   expect(needing(host)).toBe("1");
+  expect(headingCount()).toBe("1");
   await act(async () => undoButtons(host)[0]!.click());
   expect(needing(host)).toBe("2");
+  expect(headingCount()).toBe("2");
   expect(rowOf(host, "alpha").hasAttribute("hidden")).toBe(false);
 });
 
