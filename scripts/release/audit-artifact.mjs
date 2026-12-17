@@ -45,6 +45,7 @@ export function auditArtifact(root, policy) {
   const allowedExt = new Set(policy.allowedExtensions);
   const allowedNames = new Set(policy.allowedExtensionlessNames ?? []);
   const reviewed = new Map((policy.reviewedMatches ?? []).map((m) => [`${m.rule}:${m.sha256}`, m]));
+  const pinnedFiles = new Map(Object.entries(policy.pinnedFiles ?? {}));
   const reviewedCounts = new Map();
   const problems = [];
   const files = walk(root).sort();
@@ -55,12 +56,16 @@ export function auditArtifact(root, policy) {
       problems.push(`${name}: not a regular file`);
       continue;
     }
+    const bytes = readFileSync(file);
     if (ext === ".map") problems.push(`${name}: sourcemap file`);
+    else if (pinnedFiles.has(name)) {
+      if (sha256(bytes) !== pinnedFiles.get(name)) problems.push(`${name}: unexpected file digest`);
+    }
     else if (ext ? !allowedExt.has(ext) : !allowedNames.has(basename(name))) {
       problems.push(`${name}: file type not on the allow-list`);
     }
     // latin1 keeps every byte, so binary files are scanned too.
-    const text = readFileSync(file).toString("latin1");
+    const text = bytes.toString("latin1");
     if (/[#@]\s*sourceMappingURL=/.test(text)) problems.push(`${name}: sourceMappingURL`);
     for (const { id, re } of RULES) {
       for (const match of text.matchAll(re)) {

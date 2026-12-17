@@ -12,7 +12,7 @@ import {
   OpenKeyAuthRequiredError, pollPendingVoiceprintInvites, saveFamilyVoiceprintLabel,
   saveVoiceprintDelegation, voiceprintDelegationKey, voiceprintPendingInviteKey,
 } from "./voiceprintDelegationStore";
-import { voiceprintFamilyEnabled } from "./voiceprintFeature";
+import { voiceprintFamilyEnabled, voiceprintNamingEnabled } from "./voiceprintFeature";
 import { createLiveVoiceprintMatcher } from "./voiceprintLiveMatcher";
 
 const familyScope = "tinycloud-one/v1";
@@ -73,8 +73,9 @@ describe("family voiceprint invitations and discovery", () => {
   test("requires both gates and an exact production surface, not a local or preview callback", async () => {
     const { options, requests } = device();
     expect(voiceprintFamilyEnabled()).toBe(true);
-    for (const origin of ["http://localhost:5173", "https://preview.tinychat-4jq.pages.dev", "https://tinycloud.one:8888", "https://localhost"]) {
+    for (const origin of ["http://localhost:5173", "https://preview.tinychat-4jq.pages.dev", "https://tinycloud.one:8888", "https://localhost", "https://tinycloud.chat", "https://home.tinycloud.xyz"]) {
       Object.defineProperty(globalThis, "location", { value: new URL(origin) });
+      expect(voiceprintNamingEnabled()).toBe(false);
       expect(voiceprintFamilyEnabled()).toBe(false);
       await expect(createPeerVoiceprintInvite({ ...options, familyScope })).rejects.toThrow("not available");
       expect(await discoverVoiceprintPeers(options)).toEqual({ peers: [], canInvite: false });

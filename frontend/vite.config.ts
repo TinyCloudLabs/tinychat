@@ -113,7 +113,7 @@ const exoBuildInfo = {
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, rootDir, "VITE_");
   // The signed desktop, TestFlight and Play workflows set the channel explicitly.
-  // An explicit switch (including Pages' production false) always wins.
+  // An explicit switch (including Pages previews) always wins.
   const voiceprints = env.VITE_BIOMETRICS_VOICEPRINTS === undefined
     ? env.VITE_EXO_CHANNEL === "beta"
     : env.VITE_BIOMETRICS_VOICEPRINTS === "true";
@@ -279,6 +279,8 @@ export default defineConfig(({ command, mode }) => {
         globIgnores: [
           // Neither the speaker model nor its runtime belongs in the install-time download.
           "assets/titanet*.js", "assets/ort-wasm-*.wasm", "models/**",
+          // Pages redirects directory indexes; OAuth must always reach the current network callback.
+          "voiceprint-connect/**",
           "agents/**", "assets/tauri-window-*.js", "**/franken_markdown_bg*.wasm",
           "assets/kv-storage*.js", "assets/replica-*.js", "assets/profile-gate-*.js", "assets/404.html",
           // The desktop app's tile page and its own script and style (src/callPrompt): a web install never shows it.
@@ -286,8 +288,10 @@ export default defineConfig(({ command, mode }) => {
         ],
         // An offline web launch needs the deferred app JS (over Workbox's 2 MiB default) and the SDK WASM.
         maximumFileSizeToCacheInBytes: 24 * 1024 * 1024,
-        // App routes (/, /chat/*) are client-side: serve the precached index.html for navigations.
-        navigateFallback: "index.html",
+        // Pages redirects /index.html to /. Safari rejects redirected worker responses
+        // for navigations. Use the same non-redirecting URL for install and offline routing.
+        modifyURLPrefix: { "index.html": "/" },
+        navigateFallback: "/",
         // Keep agent docs, API requests and the PKCE callback out of the app shell.
         navigateFallbackDenylist: appShellExclusions,
         // The runtime caches are the notes renderer's WASM and the replication chunks, same-origin and content-hashed.
