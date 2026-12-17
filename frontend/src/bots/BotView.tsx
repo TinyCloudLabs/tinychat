@@ -261,7 +261,8 @@ function Composer({
         <button
           type="button"
           onClick={onOpenApps}
-          aria-label="Connect apps"
+          aria-label="Agent access"
+          title="Agent access"
           className="tap-transparent flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:size-9"
         >
           <PlusIcon aria-hidden className="size-4" />
@@ -301,7 +302,7 @@ export interface BotViewProps {
   strip?: ReactNode;
   /** On a phone with multiple bots: switches to the Bot Hub view. */
   onOpenHub?: () => void;
-  /** Incremented by parent to open the Inspector panel (e.g. from Hub's Connect apps button). */
+  /** Incremented by parent to open the Inspector panel (e.g. from Hub's Agent access button). */
   openPanelSignal?: number;
   /** Edit and Delete bot in the panel. Absent: the panel offers neither (the roster is not loaded). */
   manage?: BotManagement;
@@ -385,7 +386,6 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
   };
   const mainSettings = main && (main.webAccess || main.meetings || main.courier || main.asks || main.newChat || main.runtime) ? (
     <>
-      {main.runtime ? <Suspense fallback={null}><ModelRuntimeSettings api={main.runtime} /></Suspense> : null}
       {main.meetings || main.webAccess ? (
         <ConnectAppsSection
           meetings={main.meetings}
@@ -401,6 +401,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
       {readSettings?.standingAvailable && main.meetings?.stopStandingArea ? (
         <Suspense fallback={null}><StandingReadsCard settings={readSettings} revoke={main.meetings.revokeReadGrant} /></Suspense>
       ) : null}
+      {main.runtime ? <Suspense fallback={null}><ModelRuntimeSettings api={main.runtime} /></Suspense> : null}
       {main.courier ? <CourierSetup /> : null}
       {main.asks ? <AsksToggle asks={main.asks} /> : null}
       {main.newChat ? <NewChat api={main.newChat} /> : null}

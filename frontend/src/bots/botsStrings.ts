@@ -337,12 +337,15 @@ export const FILES_ACCESS_STRINGS = {
   failed: "Couldn't change this. Try again.",
 } as const;
 
+export const READ_MODEL_DISCLOSURE = "Your assistant sends what it reads to the model that answers you.";
+export const TELEGRAM_READ_SCOPE = "With separate OpenKey approval, your assistant can read all Telegram chats collected by TinyCloud Inbox for up to 30 days, including new chats unless you exclude them.";
+
 export const TELEGRAM_ACCESS_STRINGS = {
   title: "Telegram",
   off: `${MAIN} can't read your Telegram chats.`,
   allow: `Let ${MAIN} read them`,
   confirmTitle: `Let ${MAIN} read your Telegram chats?`,
-  confirmBody: `${MAIN} can read the Telegram chats Inbox collects into your TinyCloud for 30 days, then it stops. It can't send, delete or change messages. What it reads goes to the AI model service to write its answer. After reading private data, write calls with a secret and messages to other bots still require your confirmation.`,
+  confirmBody: `${TELEGRAM_READ_SCOPE} ${READ_MODEL_DISCLOSURE}`,
   confirm: "Allow for 30 days",
   cancel: MEETINGS_ACCESS_STRINGS.cancel,
   on: (date: string) => `${MAIN} can read your Telegram chats until ${date}.`,
