@@ -54,6 +54,18 @@ test("a missing endpoint keeps the ordinary composer, makes no polling request a
   expect(host.querySelector("section, button[title='Schedule a brief']")).toBeNull();
 });
 
+test("unconfirmed pilot discovery is quiet offline and recovers when the browser reconnects", async () => {
+  let online = false;
+  await render(async () => {
+    if (!online) throw new Error("offline");
+    return { tasks: [task] };
+  });
+  expect(host.querySelector("section, [role=alert]")).toBeNull();
+  online = true;
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(host.textContent).toContain(task.prompt);
+});
+
 test("a Main draft is copied for review only, creates one schedule after confirmation and preserves the unsent draft", async () => {
   const changes: FeedTaskCommand[] = [];
   const request: FeedTasksRequest = async (_owner, _signal, change) => {

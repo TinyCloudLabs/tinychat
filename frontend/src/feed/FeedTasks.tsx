@@ -86,14 +86,23 @@ function OwnerTasks({ owner, request = requestFeedTasks, children }: Props) {
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", refreshVisible); };
   }, [view, refresh, busy, error]);
 
+  // An offline Feed cannot tell that the owner is enrolled. Keep discovery out of the way
+  // until the pilot is confirmed. A confirmed schedule still shows a refresh or write failure.
+  useEffect(() => {
+    if (!error || view) return;
+    const retry = () => { void refresh(); };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [error, view, refresh]);
+
   const tasks = [...(view?.tasks ?? [])].sort((a, b) => (b.result?.at ?? 0) - (a.result?.at ?? 0));
   const canAdd = Boolean(view && tasks.length < 5 && editor === null && !busy);
   return (
     <FeedTaskComposer.Provider value={canAdd ? review : null}>
       {children}
-      {(view || error) && (
+      {view && (
         <section aria-label="Scheduled Feed briefs" className="-mt-4 mb-5 min-w-0">
-          {view && <div className="flex flex-wrap items-center justify-between gap-x-3 px-1">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 px-1">
             {editor || tasks.length === 5 ? (
               <span className="inline-flex min-h-11 items-center gap-1.5 text-sm text-muted-foreground">
                 <CalendarClockIcon aria-hidden className="size-4" />
@@ -111,7 +120,7 @@ function OwnerTasks({ owner, request = requestFeedTasks, children }: Props) {
                 <ChevronDownIcon aria-hidden className={`size-4 ${expanded ? "rotate-180" : ""}`} />
               </button>
             )}
-          </div>}
+          </div>
           {error && <p role="alert" className="text-sm">{error} <button type="button" className={quiet} onClick={() => void refresh()}>Refresh</button></p>}
           {editor !== null && <BriefEditor {...editor} name={main.name} busy={busy} onCancel={() => setEditor(null)} save={refresh} />}
           <div className="grid gap-3">
