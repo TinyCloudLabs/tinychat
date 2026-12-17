@@ -16,6 +16,72 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0
+
+### Minor Changes
+
+- d56ea28: Messages in the TinyCloud One Agents view now show a small time underneath, such as "4 mins ago", or the date and time once a message is a day old. Hover over it to see the exact time.
+- a45e834: Open Channels in Courier from One and keep the embedded mailbox read-only.
+- 6c9771e: The desktop floating recording bar is now a small pill you can drag anywhere, with red waveform bars that move while you speak. Desktop recordings show a live transcript as you talk, made on your computer with Apple Speech or a local Whisper model, and recording notes gain a `My notes` / `Transcript` switch and a compact audio menu.
+- dd41ff9: Ship the interactive signed-out landing page with the Cloud Companion hero, floating editorial Feed cards with the Feed/Compact/Grid view switcher, and connected Seed Your Vault onboarding and Day-1 live-sync and starter Feed states.
+- dcb7d42: Add OpenKey one-tap request links, plain-text approval code entry, expiry-aware snooze controls, and verified source attribution to the typed Feed approval card.
+
+  Details: TC-4689
+
+- f3d89d9: Web search in chat is off until you turn it on with the globe button next to the model. `/api/agent/chat` offers web search only to a request with `webSearch: true`. A reply's "Enclave verified" mark stays after a reload.
+
+  Details: TC-1441
+
+- f3d89d9: Add desktop model-probing commands (`trustbot_local_models_probe`, `trustbot_provider_probe`), encrypted TrustBot runtime settings persistence (`trustbot/v1/config.json`), and local model autocomplete for Ollama, MLX, llama.cpp, LM Studio, and BYO provider accounts.
+
+  Details: TC-4558
+
+- d914cb9: Update the TrustBot mobile and desktop UI with volumetric Cloud Companion characters, custom color and accessory pickers, enlarged bot avatars, a signed-out and waking hero experience that preserves drafts, a mobile Bot Hub with search and richer sidebar bot cards, unified Connect apps inspector controls, segmented runtime selection, and compact A/B/C decision cards.
+- 78163c1: Add Cohere Transcribe 2.0 Nano powered by the lightweight `tstt` C99 engine across web, desktop, and iOS, and make it the default local transcriber across supported platforms (with Private Cloud fallback on mobile browsers).
+- c13b007: Add TinyCloud Vault document uploader (PDF, DOCX, XLSX, Markdown, CSV, TXT, JSON) stored under the disjoint xyz.tinycloud.tinychat/threads/uploads/ KV prefix and wire TrustBot files read-only access controls, tools, and contextual offers.
+
+### Patch Changes
+
+- fc59252: Use Classic White for new TrustBots and as the starting color when creating an agent. Existing agents keep their saved colors.
+- 9ebedf9: Point the framed Courier app in TinyCloud One to https://courier.tinycloud.xyz/.
+- 5724bc2: Make desktop Feed cards wider and easier to read. When cards are waiting, start with a compact setup prompt on desktop. Keep setup and view controls usable on smaller screens. Add a Classic White option for cloud agents, deepen the five colors and sharpen outlines on light backgrounds.
+- 2c8c75f: Start replies while earlier messages decrypt, keep long chats responsive, and show progress while an agent wakes up.
+- 7452cf0: On narrow phones the Feed's Needs you, Updates and History buttons keep their counts clear of the next label. When the row is too tight, Sort and Filter move under it.
+- add6195: Add one-tap Show full feed and Back to quiet controls during Quiet evening/night windows, bypass quiet holding in Decide mode and Later today Show all, auto-advance Feed time windows across boundaries and tab resume, and add direct Quiet hours and local-time controls in Tune feed.
+- a259c79: Keep scrolling smooth by updating the card you read individually and checking for new feed entries more efficiently.
+- 6801545: Refresh long Feeds faster when a new card or reply arrives by reusing the history that stayed the same.
+- fe35de9: On enabled builds, peers can approve match-only speaker recognition across TinyCloud One on web, macOS, iOS and Android. Connect the same OpenKey account on each device. Existing single-client invitations and approvals stay separate unless the peer explicitly revokes access. Peers with an eligible enrollment can review a new all-device request without recording again.
+- 697110e: Simplify TinyCloud One's signed-out page, add a hands-on sample Feed for work and family decisions, and guide new agent connections through their first test card.
+- a952fde: Private assistants in the Feed pilot now put requested cards and suggestions directly in your private Feed by default. Change the rule per assistant and topic. Existing drafts stay in review. See a larger avatar beside the latest chat reply and a gently animated cloud on private Feed cards.
+- 2722db0: Native betas check OpenKey for all-device voiceprint approval availability. Targeted production web builds now use a separate sign-in and invite queue from preview and development builds. Existing approvals keep their original scope.
+- c45992f: Connect OpenKey at tinycloud.one to request match-only voiceprint approval across web, Mac, iOS and Android. Existing invitations and permissions keep their original scope.
+
+  Fix Safari reopening One through a redirected offline page, and load OpenKey’s return page directly from the network.
+
+- 7ca752f: Mac and phone betas can now suggest speaker names using OpenKey match-only permissions. In Settings → Summaries & Speaker Names, connect OpenKey for this session and invite each enrolled peer. Mac and phone share approvals; web approvals are separate. The beta includes the verified TitaNet model (about 100 MB). Matching sends a voice embedding and grant reference to OpenKey, not the recording. Look for “Matched by voiceprint” in the transcript. Unmatched speakers still use calendar and transcript suggestions.
+- e0cb732: Align HomeWelcome security copy with TinyCloudLabs/landing#133 and extend foreground bot-history key authorization lifetime to 30 days (BOT_HISTORY_KEY_MAX_MS).
+- c24fa22: Pilot users can schedule a private TrustBot Feed brief once, daily or on weekdays. The latest result appears in the Feed with its instructions, next run, and controls to pause or remove the task.
+
+  Feed cards from registered outside agents show a Connected agent label. Open the author details to see where replies go. Assistant details in Chat now include an Advanced view of the managed role and, where available, Feed access, instructions and scheduled briefs.
+
+- e5ffbc5: Private Feed pilot participants can ask a private One assistant for a meeting recap, conversation summary or article card in chat. Review drafts in the Feed and choose a posting rule per assistant and category. Suggestions always wait for review. This feature is off by default.
+- 2c8c75f: Queue follow-up messages while a bot replies. Each chat sends them in order, and you can remove one before it sends.
+- 5bd95b0: Reduce redundant KV polling across bots, Courier, adaptive onboarding, and TrustBot standing-read sweeps by gating frontend timers on page visibility, backing off onboarding probes, pausing background thread-list polling inside open threads, and caching settled owner sweep metadata between periodic full scans.
+- 2c8c75f: Offer sign-in when a chat session expires and keep unsent text for the returning owner. Avoid a repeated history check on first send. Report aggregate time to first reply text separately for sleeping and awake bots.
+- 3da4536: When reopening a private chat, let the SDK finish restoring saved permissions before asking OpenKey. Expired or missing permissions still require approval.
+- a6267d0: Keep cards in place while you read the For you feed. Marking a card as seen now affects its ranking on your next visit.
+- f3d89d9: Private by default. TrustBot's calls to TinyCloud's hosted model are attested with history on or off. `/api/chat` and `/api/agent/chat` send `allow_fallbacks: false`. Summaries, speaker naming, memory and compaction use receipt-verified replies. Hosted AssemblyAI takes an `X-TinyCloud-NonPrivate-OptIn` header (logged when missing, required with `REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true`) and can be turned off with `ALLOW_NON_PRIVATE_TRANSCRIPTION=false`. Where Private transcription suggests Powerful, it says what Powerful does with the audio. A first recording on a Mac with no local model waits for the model, then transcribes on the Mac. Android keeps app data out of Google cloud backup while allowing local phone-to-phone transfer of voice recordings on Android 12+.
+
+  Details: TC-1441
+
+- 1190ee7: Feed pages open inside the desktop app again. Desktop pages opened from the Feed run with no device permissions. A link to a private-network address (a tailnet, `.local`, localhost or a local IP) shows "This page is on a private network." with Open in browser.
+
+## 0.30.0-beta.28
+
+### Patch Changes
+
+- 9ebedf9: Point the framed Courier app in TinyCloud One to https://courier.tinycloud.xyz/.
+
 ## 0.30.0-beta.27
 
 ### Patch Changes

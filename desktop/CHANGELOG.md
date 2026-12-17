@@ -1,5 +1,28 @@
 # exo-desktop
 
+## 0.30.0
+
+### Minor Changes
+
+- 6c9771e: The desktop floating recording bar is now a small pill you can drag anywhere, with red waveform bars that move while you speak. Desktop recordings show a live transcript as you talk, made on your computer with Apple Speech or a local Whisper model, and recording notes gain a `My notes` / `Transcript` switch and a compact audio menu.
+- f3d89d9: Add desktop model-probing commands (`trustbot_local_models_probe`, `trustbot_provider_probe`), encrypted TrustBot runtime settings persistence (`trustbot/v1/config.json`), and local model autocomplete for Ollama, MLX, llama.cpp, LM Studio, and BYO provider accounts.
+
+  Details: TC-4558
+
+- 2f3097e: Add native Mac, Windows, and Linux application menus to TinyCloud One Desktop, including About TinyCloud One, Check for Updates, Settings, New Chat, New Recording, View zoom/reload controls, and Help links.
+- 78163c1: Add Cohere Transcribe 2.0 Nano powered by the lightweight `tstt` C99 engine across web, desktop, and iOS, and make it the default local transcriber across supported platforms (with Private Cloud fallback on mobile browsers).
+
+### Patch Changes
+
+- fe35de9: On enabled builds, peers can approve match-only speaker recognition across TinyCloud One on web, macOS, iOS and Android. Connect the same OpenKey account on each device. Existing single-client invitations and approvals stay separate unless the peer explicitly revokes access. Peers with an eligible enrollment can review a new all-device request without recording again.
+- 2722db0: Native betas check OpenKey for all-device voiceprint approval availability. Targeted production web builds now use a separate sign-in and invite queue from preview and development builds. Existing approvals keep their original scope.
+- 7ca752f: Mac and phone betas can now suggest speaker names using OpenKey match-only permissions. In Settings → Summaries & Speaker Names, connect OpenKey for this session and invite each enrolled peer. Mac and phone share approvals; web approvals are separate. The beta includes the verified TitaNet model (about 100 MB). Matching sends a voice embedding and grant reference to OpenKey, not the recording. Look for “Matched by voiceprint” in the transcript. Unmatched speakers still use calendar and transcript suggestions.
+- 1190ee7: Feed pages open inside the desktop app again. Desktop pages opened from the Feed run with no device permissions. A link to a private-network address (a tailnet, `.local`, localhost or a local IP) shows "This page is on a private network." with Open in browser.
+
+## 0.30.0-beta.28
+
+No changes in this release.
+
 ## 0.30.0-beta.27
 
 No changes in this release.
