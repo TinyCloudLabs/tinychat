@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { installDom } from "@/test/dom";
-import { AgentConversation, AgentList, type AgentThread } from "./AgentConversation";
+import { AgentConversation, AgentList, agentThreads, type AgentThread } from "./AgentConversation";
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { progressiveTime, shortTime } from "./ShortTime";
 
@@ -242,5 +242,49 @@ describe("Agents view timestamps", () => {
       timeEl.dispatchEvent(new window.MouseEvent("mouseout", { bubbles: true }));
     });
     expect(timeEl.textContent).toBe("4 mins ago");
+  });
+});
+
+describe("agentThreads with revisionsOf", () => {
+  test("includes earlier-revision owner comments and omits neutral update dividers", () => {
+    const rev1: HomeFeedEntry = {
+      ...dummyEntry("c-rev", "Deploy status?", agoIso(20 * MIN)),
+      responses: [{ responseId: "msg-1", cardId: "c-rev", revision: 1, issuanceId: "iss-c-rev", kind: "message", text: "Wait for green CI", createdAt: agoIso(15 * MIN) }],
+    };
+    const rev2: HomeFeedEntry = {
+      ...dummyEntry("c-rev", "Deploy status (updated)?", agoIso(10 * MIN)),
+      state: {
+        card: {
+          cardId: "c-rev",
+          revision: 2,
+          issuanceId: "iss-c-rev-r2",
+          createdAt: agoIso(10 * MIN),
+          title: "Deploy status (updated)?",
+          body: "CI passed now.",
+          kind: "ask",
+          needsResponse: true,
+          choices: [{ id: "ok", label: "OK" }],
+          payload: { replies: [{ id: "rep-1", text: "CI is green now.", at: agoIso(5 * MIN), replyTo: "msg-1", revisedCard: true }] },
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+        status: "open",
+      },
+      view: { sourceId: "naomi", cardId: "c-rev", revision: 2, issuanceId: "iss-c-rev-r2" },
+    };
+    const threads = agentThreads([rev2], {
+      contextFor: () => undefined,
+      author: (entry) => ({ name: entry.source.label }),
+      key: (entry) => entry.source.sourceId,
+      needsYou: () => true,
+      unread: () => 0,
+      revisionsOf: () => [rev1],
+    });
+    expect(threads).toHaveLength(1);
+    const texts = threads[0]!.lines.map((line) => line.text);
+    expect(texts).toContain("Wait for green CI");
+    expect(texts).toContain("CI is green now.");
+    expect(texts.some((t) => t.includes("updated the card"))).toBe(false);
   });
 });

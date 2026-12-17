@@ -83,6 +83,8 @@ import { entryKey as keyOf, isTypedPayload, lineageIndex, newestByLineage } from
 
 /** How long "Sent to <agent>" stays once an answer's held write has landed. */
 const SENT_NOTE_MS = 1400;
+/** Safety TTL (48h from createdAt) applied to plain `kind: "update"` cards omitting `payload.expiresAt` (TC-4741). */
+const PLAIN_UPDATE_FALLBACK_TTL_MS = 48 * 60 * 60 * 1000;
 /** A load that changes nothing still moves the clock once it is this far behind, so relative times stay current. */
 const CLOCK_STALE_MS = 60_000;
 /** The pill's words while a send is written (TC-3299), and the screen-reader line every wait ends with. */
@@ -167,7 +169,7 @@ const isoField = (value: unknown) => typeof value === "string" && !Number.isNaN(
  * past it, the card leaves the feed for History, marked expired. `deadline`: when an answer is due. `priority`: 0
  * (highest) to 5. Plain cards carry them in `payload`; typed cards' records carry deadline and expiry.
  */
-function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadline?: string; expiresAt?: string; priority?: number } {
+function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadline?: string; expiresAt?: string; priority?: number; implicitExpiry?: boolean } {
   const payload = entry.state.card.payload ?? {};
   const record = context?.record as { deadline?: unknown; expiresAt?: unknown } | undefined;
   const priority = typeof payload.priority === "number" && Number.isInteger(payload.priority) && payload.priority >= 0 && payload.priority <= 5 ? payload.priority : undefined;
@@ -180,10 +182,27 @@ function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadlin
   const clampedApprovalExpiry = recordExpiresAt && payloadExpiresAt
     ? (Date.parse(recordExpiresAt) <= Date.parse(payloadExpiresAt) ? recordExpiresAt : payloadExpiresAt)
     : recordExpiresAt ?? payloadExpiresAt;
+  const createdAtMs = Date.parse(entry.state.card.createdAt);
+  const isPlainUpdateFallback =
+    !context &&
+    payload.sitrep === undefined &&
+    payload.sitrepThread === undefined &&
+    entry.state.card.kind === "update" &&
+    !entry.state.card.needsResponse &&
+    payload.expiresAt === undefined &&
+    Number.isFinite(createdAtMs);
   const expiresAt = context && (context.record.kind === "ask" || context.record.kind === "task")
     ? projected != null && Number.isFinite(projected) ? new Date(projected).toISOString() : undefined
-    : context ? (context.record.kind === "approval" ? clampedApprovalExpiry : recordExpiresAt ?? payloadExpiresAt) : payloadExpiresAt;
-  return { ...(deadline ? { deadline } : {}), ...(expiresAt ? { expiresAt } : {}), ...(priority !== undefined ? { priority } : {}) };
+    : context
+      ? (context.record.kind === "approval" ? clampedApprovalExpiry : recordExpiresAt ?? payloadExpiresAt)
+      : payloadExpiresAt ?? (isPlainUpdateFallback ? new Date(createdAtMs + PLAIN_UPDATE_FALLBACK_TTL_MS).toISOString() : undefined);
+  const implicitExpiry = !payloadExpiresAt && isPlainUpdateFallback;
+  return {
+    ...(deadline ? { deadline } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(implicitExpiry ? { implicitExpiry } : {}),
+  };
 }
 /** An agent's link, as it was posted: one that looks like a secret or an approval link (an OpenKey one-tap link, a code in its query) is not shown, as the board would not have written it. */
 const clean = (url: string): boolean => findSecrets(url).length === 0;
@@ -260,8 +279,20 @@ function hasBlockingOverlay(): boolean {
 }
 
 /** The card's facts and history, in Details. */
-function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string }) {
-  const historyEntry = useHistoryEntry(entry);
+function CardFacts({ entry, target, revisions, reference, cardId, priority, rankReason }: { entry: HomeFeedEntry; target?: HomeFeedEntry; revisions?: readonly HomeFeedEntry[]; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string }) {
+  const activeTarget = target ?? entry;
+  const historyTarget = useHistoryEntry(activeTarget);
+  const stripActions = (candidate: HomeFeedEntry, loaded?: HomeFeedEntry) => ({
+    ...(loaded ?? candidate),
+    responses: (loaded?.responses ?? candidate.responses ?? []).filter((response) => !isOwnerAction(response)),
+  });
+  const historyEntry = activeTarget === entry
+    ? stripActions(entry, historyTarget)
+    : stripActions(entry);
+  const cleanRevisions = [
+    ...(revisions ?? []).map((rev) => stripActions(rev)),
+    ...(activeTarget !== entry ? [stripActions(activeTarget, historyTarget)] : []),
+  ];
   const agent = entry.state.card.payload?.agent;
   const job = agent && typeof agent === "object" && typeof (agent as Record<string, unknown>).job === "string" ? (agent as Record<string, string>).job : undefined;
   const rows: [string, ReactNode][] = [
@@ -278,7 +309,7 @@ function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: 
   ];
   return <>
     <dl>{rows.map(([term, value]) => <div key={term} className="flex items-baseline justify-between gap-4 border-t border-border py-2 first:border-t-0 first:pt-0"><dt className="shrink-0 text-muted-foreground">{term}</dt><dd className="min-w-0 text-right">{value}</dd></div>)}</dl>
-    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry({ ...historyEntry, responses: (entry.responses ?? []).filter((response) => !isOwnerAction(response)) })} /></section>
+    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry(historyEntry, cleanRevisions)} /></section>
   </>;
 }
 
@@ -299,8 +330,8 @@ const reasonSent = (entry: HomeFeedEntry) => entry.responses?.find((response) =>
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, foot }: {
-  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean;
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, foot }: {
+  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean; seenAt?: string;
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
    * unmounts) keeps what was typed, and a new source (another owner) starts empty.
@@ -353,7 +384,13 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const [later, setLater] = useState(false);
   const [commenting, setCommenting] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [highlightedReplyKey, setHighlightedReplyKey] = useState<string | null>(null);
+  const formRootRef = useRef<HTMLDivElement>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const countdown = usePendingSend({ stale: locked, onRefused });
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+  }, []);
   const wait = useContext(CardWaitContext);
   const pendingResponse = useRef<{ key: string; response: NewFeedResponse } | null>(null);
   const pendingMessage = useRef<{ text: string; message: NewFeedMessage } | null>(null);
@@ -464,16 +501,42 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const timingLine = [
     timing.deadline && `Due ${shortTime(timing.deadline, now)}`,
     // Expired: the banner above says when. Answered or closed past its expiry: no "until" a time already gone.
-    !expired && timing.expiresAt && !((saved || closed) && Date.parse(timing.expiresAt) <= now) && `Matters until ${shortTime(timing.expiresAt, now)}`,
+    !expired && timing.expiresAt && !timing.implicitExpiry && !((saved || closed) && Date.parse(timing.expiresAt) <= now) && `Matters until ${shortTime(timing.expiresAt, now)}`,
     !adaptiveQuiet && timing.priority !== undefined && `Priority P${timing.priority}`,
   ].filter(Boolean).join(" · ");
   const quietFootBtn = adaptiveQuiet
     ? "inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)] disabled:opacity-50"
     : footActionClass;
-  const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
+  const conversationLines = plainConversation(entry, revisions);
+  const showRevisionStrip = !saved && !closed && !locked && !expired && card.revision > 1;
+  const stripReply = showRevisionStrip ? (() => {
+    const prior = revisions.filter((candidate) => candidate.state.card.revision < card.revision).sort((a, b) => a.state.card.revision - b.state.card.revision);
+    const prev = prior.at(-1);
+    const prevKeys = prev ? new Set(plainConversation(prev, prior).map((line) => line.key)) : new Set<string>();
+    return [...conversationLines].reverse().find((line) => !line.mine && !line.divider && !!line.replyTo && !!line.revisedCard && !prevKeys.has(line.key));
+  })() : undefined;
+  function revealReply(replyKey: string) {
+    setHighlightedReplyKey(replyKey);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    window.requestAnimationFrame(() => {
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(replyKey) : replyKey.replace(/"/g, '\\"');
+      const targetEl = formRootRef.current?.querySelector<HTMLElement>(`[data-reply-key="${escaped}"]`);
+      targetEl?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    });
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedReplyKey((current) => (current === replyKey ? null : current));
+      highlightTimerRef.current = null;
+    }, 1500);
+  }
+  const thread = <CardConversation lines={conversationLines} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
+    {...(seenAt ? { seenAt } : {})} highlightedReplyKey={highlightedReplyKey}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
-  return <div className={adaptiveQuiet ? "mt-3 space-y-3" : "mt-4 space-y-4"}>
+  return <div ref={formRootRef} className={adaptiveQuiet ? "mt-3 space-y-3" : "mt-4 space-y-4"}>
+    {stripReply && <div data-revision-strip="" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-border bg-muted/50 px-3 py-2 text-[13px] text-muted-foreground">
+      <span>Seen by {entry.source.label} · Updated after your comment</span>
+      <button type="button" onClick={() => revealReply(stripReply.key)} className={quietClass}>See reply</button>
+    </div>}
     {draftFirst?.block}
     {timingLine && !draftFirst && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
@@ -509,7 +572,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
         {!locked && !expired && (foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={quietFootBtn}>{laterWord}</button>))}
       </>}
       secondary={!locked && info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={quietFootBtn}>Comment</button> : undefined}>
-      <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} />
+      <CardFacts entry={entry} target={target} revisions={revisions} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} />
     </CardDetails></div>
     {!locked && !expired && later && <section aria-label={laterWord} className="space-y-2 rounded-xl border border-border p-3 text-sm"><p className="font-medium">{info ? "Show me again" : "Ask me again"}</p>
       <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" onClick={() => { setLater(false); foot.onLater(preset.until); }} className={actionClass}>{preset.label}</button>)}</div>
@@ -1264,7 +1327,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   };
   const showsPending = !snoozedOnly && !expiredOnly;
   const visible = (entry: HomeFeedEntry) => matchesFilters(entry) && !undoBar.hidden(lineageKey(entry));
-  const expiredCount = deduplicatedAll.filter((entry) => visible(entry) && expired(entry)).length;
+  const isDecisionLike = (entry: HomeFeedEntry) => {
+    const record = contextFor(entry)?.record;
+    if (record) return record.kind === "ask" || record.kind === "task" || record.kind === "approval";
+    return entry.state.card.needsResponse;
+  };
+  const expiredCount = deduplicatedAll.filter((entry) => visible(entry) && expired(entry) && isDecisionLike(entry)).length;
   // A card whose answer was held when the page closed keeps its place this session, so its "sent" or "not sent" line shows.
   const heldHere = (entry: HomeFeedEntry) => heldOutcomes.has(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]));
   const heldUnsent = (entry: HomeFeedEntry) => {
@@ -1921,11 +1989,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }
   /** The agent's replies on a card, and how many came after the owner last opened it. */
   function repliesOf(entry: HomeFeedEntry): Replies | undefined {
-    const context = contextFor(entry);
-    if (context) return undefined;
-    const theirs = plainConversation(entry, revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))).filter((line) => !line.mine);
-    if (!theirs.length) return undefined;
     const seenAt = entry.view.seenAt ?? reads.at(keyOf(entry));
+    const context = contextFor(entry);
+    if (context) {
+      const officer = context.owner.threads.filter(
+        (item): item is Extract<typeof item, { side: "officer" }> =>
+          item.kind === context.record.kind && item.id === context.record.id && item.side === "officer",
+      );
+      if (!officer.length) return undefined;
+      return { count: officer.length, unread: officer.filter((item) => !seenAt || item.at > seenAt).length, from: officer.at(-1)?.from ?? entry.source.label };
+    }
+    const theirs = plainConversation(entry, revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))).filter((line) => !line.mine && !line.divider);
+    if (!theirs.length) return undefined;
     return { count: theirs.length, unread: theirs.filter((line) => !seenAt || line.at > seenAt).length, from: entry.source.label };
   }
   /** How many options a folded card that still needs an answer offers: its record's, else its plain choices. 0: none to show. */
@@ -2175,9 +2250,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         : unsupported
           ? <><p role="status" className="mt-3.5 text-sm text-muted-foreground">Open Details to see this card's content, exactly as {author.name} sent it.</p>
             <div className="mt-3 border-t border-border pt-2"><CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source}>
-              <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
+              <CardFacts entry={entry} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} reference={plainReference} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
             </CardDetails></div></>
-          : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
+          : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} {...((entry.view.seenAt ?? reads.at(entryKey)) ? { seenAt: entry.view.seenAt ?? reads.at(entryKey) } : {})} source={source} now={clock}
             attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
@@ -3064,7 +3139,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         </li>)}
       </ul>}
       {snapshot && agentPage !== null && <LazyAgentView entries={all} page={agentPage} contextFor={contextFor} author={cardAuthor}
-        agentKey={agentKey} lineageKey={lineageKey} needsYou={(entry) => attention(entry) && !folded(entry)}
+        agentKey={agentKey} lineageKey={lineageKey} revisionsOf={(candidate) => revisionsOf(candidate).filter((other) => keyOf(other) !== keyOf(candidate))} needsYou={(entry) => attention(entry) && !folded(entry)}
         unread={(entry) => repliesOf(entry)?.unread ?? 0} now={clock} onPage={setAgentPage} onOpenCard={openFromAgent} />}
       {snapshot && agentPage === null && previewSampleCards.length > 0 && (
         <div data-preview-sample-slots="" className="mb-5 space-y-4">
@@ -3446,6 +3521,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           {(answeredIn(pageEntry) ?? pageEntry).state.response && <ResponseStatus entry={answeredIn(pageEntry) ?? pageEntry} focusOnMount={false} />}
         </>}
         footer={<CardConversation lines={plainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)))} to={source.sendMessage && !pageLocked ? pageEntry.source.label : undefined} stale={pageLocked} disabled={pageLocked}
+          {...((pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry))) ? { seenAt: pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry)) } : {})}
           onSend={async (text) => {
             if (!source.sendMessage) return false;
             const card = pageEntry.state.card;

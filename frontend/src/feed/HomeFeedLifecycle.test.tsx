@@ -285,3 +285,235 @@ test("a batch card whose write fails says the connection dropped", async () => {
   await act(async () => {});
   expect(panel.textContent).toContain("Second low-risk card: Not sent. The connection dropped. Try again.");
 });
+
+test("TC-4741 & TC-4691: plain update fallback TTL skips Matters until and excluded from Expired badge; Revision Strip highlights linked reply; typed repliesOf counts officer threads", async () => {
+  const React = await import("react");
+  const { act } = React;
+  const { createRoot } = await import("react-dom/client");
+  const { MemoryRouter } = await import("react-router-dom");
+  const { MotionGlobalConfig } = await import("motion/react");
+  const { expect, setSystemTime } = await import("bun:test");
+  const { installDom } = await import("@/test/dom");
+  const { HomeFeedEntries } = await import("./HomeFeedEntries");
+  const { emptySitrepOwnerData } = await import("@tinyboilerplate/core/feed/sitrep");
+  const { syntheticRecord } = await import("./sitrep.fixtures");
+
+  const NOW_ISO = "2026-12-10T12:00:00.000Z";
+  setSystemTime(new Date(NOW_ISO));
+  MotionGlobalConfig.skipAnimations = true;
+  const restoreDom = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    const src = {
+      sourceId: "ops-agent",
+      agentDid: "did:key:ops-agent",
+      label: "OpsAgent",
+      output: { spaceId: "s", database: "xyz.tinycloud.tinychat/feed/feed_output_ops_agent" },
+      responses: { spaceId: "s", database: "xyz.tinycloud.tinychat/feed/feed_responses_ops_agent" },
+    };
+    const liveUpdate = {
+      source: src,
+      state: {
+        card: {
+          cardId: "upd-live",
+          revision: 1,
+          issuanceId: "iss-upd-live",
+          kind: "update",
+          needsResponse: false,
+          title: "Fresh plain update without expiresAt",
+          body: "Just posted.",
+          urgency: 1,
+          createdAt: "2026-12-10T10:00:00.000Z",
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      view: { sourceId: "ops-agent", cardId: "upd-live", revision: 1, issuanceId: "iss-upd-live" },
+    };
+    const staleUpdate = {
+      source: src,
+      state: {
+        card: {
+          cardId: "upd-old",
+          revision: 1,
+          issuanceId: "iss-upd-old",
+          kind: "update",
+          needsResponse: false,
+          title: "Older transient update (>48h)",
+          body: "Aged out.",
+          urgency: 1,
+          createdAt: "2026-12-07T10:00:00.000Z",
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      view: { sourceId: "ops-agent", cardId: "upd-old", revision: 1, issuanceId: "iss-upd-old" },
+    };
+    const expiredDecision = {
+      source: src,
+      state: {
+        card: {
+          cardId: "dec-expired",
+          revision: 1,
+          issuanceId: "iss-dec-exp",
+          kind: "decision",
+          needsResponse: true,
+          title: "Expired decision",
+          body: "Pick one.",
+          urgency: 2,
+          createdAt: "2026-12-07T10:00:00.000Z",
+          choices: [{ id: "yes", label: "Yes" }],
+          payload: { expiresAt: "2026-12-08T10:00:00.000Z" },
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      view: { sourceId: "ops-agent", cardId: "dec-expired", revision: 1, issuanceId: "iss-dec-exp" },
+    };
+    const revisedDecisionR1 = {
+      source: src,
+      state: {
+        card: {
+          cardId: "dec-revised",
+          revision: 1,
+          issuanceId: "iss-dec-r1",
+          kind: "decision",
+          needsResponse: true,
+          title: "Approve Friday deploy?",
+          body: "Window starts 14:00.",
+          urgency: 3,
+          createdAt: "2026-12-10T09:00:00.000Z",
+          choices: [{ id: "go", label: "Go" }],
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      responses: [
+        { responseId: "c-owner-1", cardId: "dec-revised", revision: 1, issuanceId: "iss-dec-r1", kind: "message" as const, text: "Can we push to 15:00?", createdAt: "2026-12-10T09:10:00.000Z", sequence: 1 },
+      ],
+      view: { sourceId: "ops-agent", cardId: "dec-revised", revision: 1, issuanceId: "iss-dec-r1" },
+    };
+    const revisedDecisionR2 = {
+      source: src,
+      state: {
+        card: {
+          cardId: "dec-revised",
+          revision: 2,
+          issuanceId: "iss-dec-r2",
+          kind: "decision",
+          needsResponse: true,
+          title: "Approve Friday deploy?",
+          body: "Window moved to 15:00.",
+          urgency: 3,
+          createdAt: "2026-12-10T11:00:00.000Z",
+          choices: [{ id: "go", label: "Go" }],
+          payload: {
+            replies: [{ id: "rep-dec-1", text: "Moved the deploy window to 15:00.", at: "2026-12-10T11:00:00.000Z", replyTo: "c-owner-1", revisedCard: true }],
+          },
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      view: { sourceId: "ops-agent", cardId: "dec-revised", revision: 2, issuanceId: "iss-dec-r2" },
+    };
+    const typedRecord = {
+      ...syntheticRecord("ask"),
+      id: "ask-typed-1",
+      from: "SyntheticOfficer",
+      title: "Typed ask with officer reply",
+      body: "Pick option.",
+      createdAt: "2026-12-10T08:00:00.000Z",
+      updatedAt: "2026-12-10T08:00:00.000Z",
+      askedAt: "2026-12-10T08:00:00.000Z",
+      options: [{ id: "a", label: "Option A" }],
+      recommend: "a",
+    };
+    const typedAsk = {
+      source: src,
+      state: {
+        card: {
+          cardId: "typed-1",
+          revision: 1,
+          issuanceId: "iss-typed-1",
+          kind: "ask",
+          needsResponse: true,
+          title: typedRecord.title,
+          body: typedRecord.body,
+          urgency: 3,
+          createdAt: typedRecord.createdAt,
+          payload: { sitrep: { version: 1, record: typedRecord } },
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      owner: {
+        ...emptySitrepOwnerData(),
+        threads: [
+          { side: "officer" as const, kind: "ask" as const, id: "ask-typed-1", messageId: "m-off-1", from: "SyntheticOfficer", at: "2026-12-10T11:30:00.000Z", text: "Extra context for option A." },
+        ],
+      },
+      view: { sourceId: "ops-agent", cardId: "typed-1", revision: 1, issuanceId: "iss-typed-1", seenAt: "2026-12-10T10:00:00.000Z" },
+    };
+
+    const snapshot = {
+      entries: [liveUpdate, revisedDecisionR2, typedAsk],
+      historicalEntries: [staleUpdate, expiredDecision, revisedDecisionR1],
+      settings: { defaultSelector: "both" as const },
+    };
+    const feedSource = {
+      currentSnapshot: () => snapshot,
+      load: async () => snapshot,
+      async saveResponse() { throw new Error("unused"); },
+      async sendMessage() { throw new Error("unused"); },
+      async markSeen() {},
+      async snooze() {},
+      async setDefaultSelector() {},
+      subscribe() { return () => {}; },
+    };
+
+    await act(async () => root.render(React.createElement(MemoryRouter, null, React.createElement(HomeFeedEntries, { source: feedSource as never }))));
+    await act(async () => {});
+
+    // Open fresh live update and confirm no "Matters until" line for implicit fallback TTL
+    const updRow = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((el) => el.textContent?.includes("Fresh plain update without expiresAt"))!;
+    const updBtn = updRow.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => updBtn.click());
+    expect(updRow.textContent).not.toContain("Matters until");
+
+    // Open Filter sheet and confirm Expired badge counts ONLY expiredDecision (1), NOT staleUpdate
+    const filterBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Filter"));
+    expect(filterBtn).toBeDefined();
+    await act(async () => filterBtn!.click());
+    expect(host.textContent).toContain("Expired (1)");
+
+    // Open revisedDecisionR2 if collapsed, verify Revision Strip, and click See reply to highlight [data-reply-key="agent:rep-dec-1"]
+    const decRow = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((el) => el.textContent?.includes("Approve Friday deploy?"))!;
+    const decBtn = decRow.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+    if (decBtn) await act(async () => decBtn.click());
+    const strip = decRow.querySelector<HTMLElement>("[data-revision-strip]");
+    expect(strip?.textContent).toContain("Seen by OpsAgent · Updated after your comment");
+    const seeReply = [...strip!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "See reply")!;
+    await act(async () => seeReply.click());
+    await act(async () => new Promise((r) => setTimeout(r, 20)));
+    const targetReply = decRow.querySelector<HTMLElement>('[data-reply-key="agent:rep-dec-1"]');
+    expect(targetReply?.className).toContain("ring-2");
+
+    // Typed ask carries officer reply indicator from repliesOf
+    const typedRow = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((el) => el.textContent?.includes("Typed ask with officer reply"))!;
+    expect(typedRow.textContent).toContain("1 reply from SyntheticOfficer, 1 new");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    restoreDom();
+    MotionGlobalConfig.skipAnimations = false;
+    setSystemTime();
+  }
+});

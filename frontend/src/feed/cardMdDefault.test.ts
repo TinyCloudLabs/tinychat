@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
-import { feedCardSchema, type FeedCard } from "@tinycloud/sdk-services/feed";
-import { CARD_MD_DEFAULT, CARD_MD_EXAMPLES } from "./cardMdDefault";
+import { feedCardSchema, type FeedCard, type FeedSource } from "@tinycloud/sdk-services/feed";
+import { CARD_MD_DEFAULT, CARD_MD_DEFAULT_VERSION, CARD_MD_EXAMPLES } from "./cardMdDefault";
 import { cardUnshown } from "./unshownCard";
 import { briefOf } from "./brief";
+import { isReplyOnlyRevision, storedRevisionEntry } from "./replyOnlyRevision";
 
 /** The JSON blocks exactly as an agent reads them in the default text. */
 const blocks = [...CARD_MD_DEFAULT.matchAll(/```json\n([\s\S]*?)\n```/g)].map((match) => JSON.parse(match[1]!) as Record<string, unknown>);
@@ -39,4 +41,73 @@ test("the default text follows the public text rules", () => {
   expect(CARD_MD_DEFAULT).not.toMatch(/\byet\b/i);
   expect(CARD_MD_DEFAULT).not.toMatch(/encrypt|secure|security|ready|readiness/i);
   expect(CARD_MD_DEFAULT).not.toMatch(/\b(Sam|Naomi|Holden|Monica|Alex|Bobbie|Clarissa|Hunter|Amos|Fable|Astra)\b/);
+});
+
+test("CARD_MD_DEFAULT_VERSION matches the SHA-256 prefix and covers Pyramid titles, same-day update expiry, inline replies, and direct OpenKey approvals", () => {
+  const hash = createHash("sha256").update(CARD_MD_DEFAULT, "utf8").digest("hex").slice(0, 12);
+  expect(CARD_MD_DEFAULT_VERSION).toBe(hash);
+  expect(CARD_MD_DEFAULT_VERSION).toBe("edd58e7f7603");
+
+  // TC-4740: Pyramid Principle lead/title rules and standalone payload.summary
+  expect(CARD_MD_DEFAULT).toContain("Plain words first, takeaway at the top");
+  expect(CARD_MD_DEFAULT).toContain("Every card stands alone");
+  for (const card of blocks) {
+    const title = String(card.title ?? "");
+    const summary = String((card.payload as { summary?: unknown }).summary ?? "");
+    expect(title).not.toMatch(/\bTC-\d+\b|#\d+|\b[0-9a-f]{7,40}\b/i);
+    expect(summary).not.toMatch(/\bTC-\d+\b|#\d+|\b[0-9a-f]{7,40}\b/i);
+  }
+
+  // TC-4741: Same-day expiry on transient kind: "update" cards
+  expect(CARD_MD_DEFAULT).toContain("Transient `kind: \"update\"` status or wait cards must expire the same day");
+  for (const card of blocks.filter((item) => item.kind === "update")) {
+    const createdMs = Date.parse(String(card.createdAt));
+    const expiresAt = (card.payload as { expiresAt?: unknown }).expiresAt;
+    expect(typeof expiresAt).toBe("string");
+    const expiresMs = Date.parse(String(expiresAt));
+    expect(expiresMs - createdMs).toBeGreaterThan(0);
+    expect(expiresMs - createdMs).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
+  }
+
+  // TC-4691: payload.replies, 2,500-char limit, links allowed, render compatibility, never silent edit
+  expect(CARD_MD_DEFAULT).toContain("## Replying to comments");
+  expect(CARD_MD_DEFAULT).toContain("payload.replies");
+  expect(CARD_MD_DEFAULT).toContain("exact `responseId` (never prefixed)");
+  expect(CARD_MD_DEFAULT).toContain("Keep every earlier reply unchanged and in order");
+  expect(CARD_MD_DEFAULT).toContain("2,500 characters. Links are allowed");
+  expect(CARD_MD_DEFAULT).toContain("`**bold**`, headings, and other markdown show as typed");
+  expect(CARD_MD_DEFAULT).toContain("\"revisedCard\": true");
+  expect(CARD_MD_DEFAULT).toContain("Keep `payload.render` unchanged when adding replies");
+  expect(CARD_MD_DEFAULT).toContain("`render: \"thread\"` stays accepted");
+
+  // TC-4689: Direct OpenKey approval links on typed approval cards
+  expect(CARD_MD_DEFAULT).toContain("approvalType: \"openkey\"");
+  expect(CARD_MD_DEFAULT).toContain("Approval (OpenKey)");
+});
+
+test("a revision 2 reply on the update example passes schema/unshown checks and keeps lineage for both unchanged render and thread compatibility", () => {
+  const update = blocks.find((card) => card.cardId === "weight-2026-11-03") as unknown as FeedCard;
+  const source = { sourceId: "agent", agentDid: "did:key:agent", label: "Agent" } as FeedSource;
+  for (const render of ["post", "thread"] as const) {
+    const reply = {
+      ...update,
+      revision: 2,
+      issuanceId: `weight-2026-11-03-r2-${render}`,
+      payload: {
+        ...(update.payload as Record<string, unknown>),
+        render,
+        replies: [
+          {
+            text: "Before breakfast, like every weigh-in this month.",
+            at: "2026-11-03T08:05:00Z",
+            replyTo: "5b1d3c8e-2f4a-4e7b-9c61-0d8a7f3e2b94",
+          },
+        ],
+      },
+    };
+    const parsed = feedCardSchema.parse(reply);
+    expect(parsed as unknown).toEqual(reply);
+    expect(cardUnshown(parsed as FeedCard)).toEqual([]);
+    expect(isReplyOnlyRevision(storedRevisionEntry(source, update), storedRevisionEntry(source, parsed as FeedCard))).toBe(true);
+  }
 });

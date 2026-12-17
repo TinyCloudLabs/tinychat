@@ -103,3 +103,53 @@ test("an answer button's label loses a key or a one-tap link, and its id, which 
   const { choices } = (await source.load()).entries[0]!.state.card;
   expect(choices).toEqual([{ id: "go", label: "Use [link removed]" }, { id: "tap", label: "[link removed]" }, { id: "hold", label: "Hold" }]);
 });
+
+test("payload.replies permits normal links while redacting real secrets, OpenKey one-tap links, and Share # fragments", async () => {
+  const { redactedCard } = await import("./redactedCard");
+  const fakeKey = `${"sk-live-"}secret1234567890abcdef`;
+  const scrubbed = redactedCard({
+    cardId: "reply-redaction",
+    revision: 2,
+    issuanceId: "iss-2",
+    kind: "decision",
+    needsResponse: true,
+    title: "Check links",
+    body: "See details.",
+    urgency: 2,
+    createdAt: "2026-12-10T10:00:00.000Z",
+    choices: [{ id: "ok", label: "OK" }],
+    payload: {
+      replies: [
+        {
+          id: "r1",
+          text: "Merged PR https://github.com/TinyCloudLabs/tinychat/pull/1069 and https://tinycloud.one/docs/feed#replies",
+          at: "2026-12-10T10:05:00.000Z",
+          replyTo: "c1",
+          revisedCard: true,
+        },
+        {
+          id: "r2",
+          text: `Bad leak ${fakeKey}`,
+          at: "2026-12-10T10:06:00.000Z",
+        },
+        {
+          id: "r3",
+          text: "Share https://share.tinycloud.one/doc/123#tc1=secretKeyFragment99 and https://share.tinycloud.one/doc/123#v=1&k=secretKeyFragment88",
+          at: "2026-12-10T10:07:00.000Z",
+        },
+        {
+          id: "r4",
+          text: "One-tap https://openkey.so/a/aaaaaaaaaaaaaaaaaaaaaaaaaa#v=4&k=secretOneTapKey123 and https://openkey.example/approve?code=ONE-TAP-999",
+          at: "2026-12-10T10:08:00.000Z",
+        },
+      ],
+    },
+  });
+  const replies = scrubbed.payload?.replies as Array<{ text: string }>;
+  expect(replies[0]!.text).toBe("Merged PR https://github.com/TinyCloudLabs/tinychat/pull/1069 and https://tinycloud.one/docs/feed#replies");
+  expect(replies[1]!.text).not.toContain(fakeKey);
+  expect(replies[2]!.text).not.toContain("secretKeyFragment99");
+  expect(replies[2]!.text).not.toContain("secretKeyFragment88");
+  expect(replies[3]!.text).not.toContain("secretOneTapKey123");
+  expect(replies[3]!.text).not.toContain("ONE-TAP-999");
+});

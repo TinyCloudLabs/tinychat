@@ -4,6 +4,7 @@ import {
   applyUpsert, askParts, currentAnswer, depGraph, expiryOf, foldsInto, goStale,
   openApprovals, prepareSitrepImport, recipients, steerState, unblockerDone,
   parseThreadMessage, recentThread, validatePreparedOwnerArchive,
+  SamThreadMessageSchema, OfficerThreadMessageSchema, THREAD_MESSAGE_MAX_LENGTH,
   validateProgressTransition, validateRecord, validateState, waitingReport, projectSitrepCard, emptySitrepOwnerData, mergeSitrepStates, validateSitrepAction, claimDecisionHistory, nextClaimDecisionAt, ownerDataFromPreparedBundle,
   type Answer, type Kind, type RecordOf,
 } from "@tinyboilerplate/core/feed/sitrep";
@@ -486,4 +487,44 @@ test("an expired ask still takes an answer: marked expired on the board, or past
   const answered = { ...owner, answers: [{ sourceKey: "answer", card: { kind: "ask" as const, id: ask.id }, value: answer(SITREP_NOW, "Go careful", { choice: "careful" }) }] };
   expect(projectSitrepCard(marked, [marked], answered, Date.parse(SITREP_NOW)).attention).toBe("handled");
   expect(projectSitrepCard(ask, [ask], answered, Date.parse(SITREP_NOW)).attention).toBe("handled");
+});
+
+test("thread message schemas allow up to 2,500 chars and normal links while blocking real secrets", () => {
+  expect(THREAD_MESSAGE_MAX_LENGTH).toBe(2500);
+  const maxText = `${"a".repeat(2450)} https://tinycloud.one/docs/feed#replies`;
+  expect(maxText.length).toBeLessThanOrEqual(2500);
+  expect(SamThreadMessageSchema.safeParse({
+    kind: "ask",
+    id: "ask-1",
+    at: SITREP_NOW,
+    text: maxText,
+  }).success).toBe(true);
+  expect(OfficerThreadMessageSchema.safeParse({
+    kind: "ask",
+    id: "ask-1",
+    at: SITREP_NOW,
+    from: "SyntheticOfficer",
+    text: "a".repeat(2500),
+  }).success).toBe(true);
+
+  expect(SamThreadMessageSchema.safeParse({
+    kind: "ask",
+    id: "ask-1",
+    at: SITREP_NOW,
+    text: "a".repeat(2501),
+  }).success).toBe(false);
+  expect(OfficerThreadMessageSchema.safeParse({
+    kind: "ask",
+    id: "ask-1",
+    at: SITREP_NOW,
+    from: "SyntheticOfficer",
+    text: `Use token ${"sk-live-"}secret1234567890abcdef`,
+  }).success).toBe(false);
+  expect(OfficerThreadMessageSchema.safeParse({
+    kind: "ask",
+    id: "ask-1",
+    at: SITREP_NOW,
+    from: "SyntheticOfficer",
+    text: "Read https://share.example/doc#tc1=secretFragment99",
+  }).success).toBe(false);
 });
