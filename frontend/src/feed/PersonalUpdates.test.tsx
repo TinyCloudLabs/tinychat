@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { MotionGlobalConfig } from "motion/react";
 import type { FeedPostsView } from "@tinyboilerplate/core";
 import { installDom } from "@/test/dom";
+import { resetLanesForTests } from "@/lib/localFirst/requestLanes";
 import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 import { FeedViewEntries } from "./FeedView";
 import { PrivateFeedPosts, type PrivateFeedLayout } from "./PrivateFeedPosts";
@@ -78,6 +79,7 @@ function start(mode = "expanded") {
 afterEach(async () => {
   if (!root) return;
   await act(async () => root.unmount());
+  resetLanesForTests();
   MotionGlobalConfig.skipAnimations = false;
   delete (globalThis as { matchMedia?: unknown }).matchMedia;
   globalThis.fetch = fetchBefore;
