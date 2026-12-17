@@ -37,7 +37,7 @@ export interface AgentThread {
   profile?: AgentProfile;
 }
 
-function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, agent: string): AgentLine[] {
+function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, agent: string, revisions: readonly HomeFeedEntry[] = []): AgentLine[] {
   const card = entry.state.card;
   const lines: AgentLine[] = [{ at: card.createdAt, side: "card", text: card.title, entry }];
   const answers = entry.responses?.filter((response) => response.kind !== "message") ?? (entry.state.response ? [entry.state.response] : []);
@@ -49,7 +49,7 @@ function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, ag
   });
   if (!context) {
     for (const response of answers) lines.push({ at: response.createdAt, side: "you", text: answerSummary(response.choiceId && (card.choices?.find((choice) => choice.id === response.choiceId)?.label ?? response.choiceId), response.text), note: `Sent to ${agent}`, entry });
-    for (const line of plainConversation(entry)) lines.push({ at: line.at, side: line.mine ? "you" : "agent", text: line.text, ...(line.mine ? { note: line.received ? `${agent} received it` : `Sent to ${agent}` } : {}), entry });
+    for (const line of plainConversation(entry, revisions)) lines.push({ at: line.at, side: line.mine ? "you" : "agent", text: line.text, ...(line.mine ? { note: line.received ? `${agent} received it` : `Sent to ${agent}` } : {}), entry });
     return [...lines, ...outcomes(answers)];
   }
   const { record, owner } = context;
@@ -75,15 +75,19 @@ export function agentThreads(entries: readonly HomeFeedEntry[], options: {
   key: (entry: HomeFeedEntry, record?: BoardRecord) => string;
   needsYou: (entry: HomeFeedEntry) => boolean;
   unread: (entry: HomeFeedEntry) => number;
+  /** Every known revision of a card: the comments on an earlier version this list leaves out show on the version shown. */
+  revisionsOf?: (entry: HomeFeedEntry) => readonly HomeFeedEntry[];
 }): AgentThread[] {
   const agents = new Map<string, AgentThread>();
   const profiled = new Map<string, string>();
+  const listed = new Set(entries);
   for (const entry of entries) {
     const context = options.contextFor(entry);
     const author = options.author(entry, context?.record);
     const key = options.key(entry, context?.record);
     const agent = agents.get(key) ?? agents.set(key, { key, ...author, lines: [], needsYou: 0, unread: 0 }).get(key)!;
-    agent.lines.push(...linesOf(entry, context, author.name));
+    const earlier = options.revisionsOf?.(entry).filter((candidate) => candidate.state.card.revision < entry.state.card.revision && !listed.has(candidate)) ?? [];
+    agent.lines.push(...linesOf(entry, context, author.name, earlier));
     if (options.needsYou(entry)) agent.needsYou++;
     agent.unread += options.unread(entry);
     const profile = agentProfile(entry.state.card.payload);

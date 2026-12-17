@@ -47,7 +47,8 @@ export interface ConversationLine {
 /**
  * A plain card's conversation: your card messages on every revision of the card, and the agent's `payload.replies`
  * ({ text, at?, replyTo? }), each timed by its `at` or else the first revision that carried it. Replies are
- * append-only, so reply i first appears in the earliest revision with more than i replies.
+ * append-only, so reply i first appears in the earliest revision with more than i replies. An earlier version of a
+ * card (`currentIssuance: false`, read only) also shows the replies later revisions carry to its own comments.
  */
 export function plainConversation(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[] = []): ConversationLine[] {
   const agent = entry.source.label;
@@ -71,6 +72,19 @@ export function plainConversation(entry: HomeFeedEntry, revisions: readonly Home
         ...("replyTo" in reply && typeof reply.replyTo === "string" ? { replyTo: `me:${reply.replyTo}` } : {}) });
     }
     count = Math.max(count, replies.length);
+  }
+  if (entry.currentIssuance === false) {
+    const shown = new Set(lines.filter((line) => !line.mine).map((line) => `${line.replyTo ?? ""}\0${line.text}`));
+    for (const later of revisions.filter((candidate) => candidate.state.card.revision > entry.state.card.revision).sort((a, b) => a.state.card.revision - b.state.card.revision)) {
+      const replies: unknown[] = Array.isArray(later.state.card.payload?.replies) ? later.state.card.payload.replies : [];
+      replies.forEach((reply, index) => {
+        if (!reply || typeof reply !== "object" || !("text" in reply) || typeof reply.text !== "string" || !("replyTo" in reply) || typeof reply.replyTo !== "string" || !seen.has(reply.replyTo)) return;
+        const sign = `me:${reply.replyTo}\0${reply.text}`;
+        if (shown.has(sign)) return;
+        shown.add(sign);
+        lines.push({ key: `agent:${later.state.card.revision}:${index}`, mine: false, text: reply.text, at: "at" in reply && typeof reply.at === "string" ? reply.at : later.state.card.createdAt, who: agent, replyTo: `me:${reply.replyTo}` });
+      });
+    }
   }
   return lines.sort((a, b) => a.at.localeCompare(b.at));
 }

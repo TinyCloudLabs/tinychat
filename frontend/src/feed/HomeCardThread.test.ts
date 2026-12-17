@@ -49,3 +49,22 @@ test("a plain card's conversation: messages and replies with replyTo; only the r
     { key: "me:r5", mine: true, text: "Dropped twice", received: false, replyTo: undefined },
   ]);
 });
+
+test("an earlier, read-only version shows the replies later revisions carry to its own comments", () => {
+  const card = (revision: number, replies: unknown[], currentIssuance: boolean, body = "B") => ({
+    source: { label: "Helper" }, currentIssuance,
+    state: { card: { revision, body, createdAt: `2026-11-01T0${revision}:00:00Z`, payload: { render: "thread", replies } } },
+    responses: [] as unknown[],
+  }) as unknown as HomeFeedEntry;
+  const older = card(1, [], false);
+  older.responses = [{ responseId: "r1", kind: "message", text: "Is Friday too late?", createdAt: "2026-11-01T01:30:00Z" }] as HomeFeedEntry["responses"];
+  const latest = card(2, [{ text: "Friday is fine.", at: "2026-11-01T02:10:00Z", replyTo: "r1" }, { text: "Unrelated update", at: "2026-11-01T02:20:00Z" }], true, "Edited");
+  expect(plainConversation(older, [latest]).map(({ mine, text, replyTo }) => ({ mine, text, replyTo }))).toEqual([
+    { mine: true, text: "Is Friday too late?", replyTo: undefined },
+    { mine: false, text: "Friday is fine.", replyTo: "me:r1" },
+  ]);
+  // The latest version reads its own conversation, the earlier comment included, once.
+  expect(plainConversation(latest, [older]).map((line) => line.text)).toEqual(["Is Friday too late?", "Friday is fine.", "Unrelated update"]);
+  // A current card never borrows from later revisions.
+  expect(plainConversation({ ...older, currentIssuance: true }, [latest]).map((line) => line.text)).toEqual(["Is Friday too late?"]);
+});
