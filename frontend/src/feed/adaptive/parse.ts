@@ -299,6 +299,8 @@ export function parseCuratorBinding(raw: unknown): CuratorBinding | undefined {
   };
 }
 
+export const MAX_WINDOW_RULES = 24;
+
 /** Validates an untrusted object or JSON string into a `FeedPolicyV1`, returning `null` if invalid. */
 export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
   let raw = input;
@@ -343,7 +345,7 @@ export function parseFeedPolicy(input: unknown): FeedPolicyV1 | null {
     for (const id of TIME_WINDOW_IDS) {
       const list = raw.windowRules[id];
       if (!Array.isArray(list)) continue;
-      for (const item of list.slice(0, 24)) {
+      for (const item of list.slice(0, MAX_WINDOW_RULES)) {
         const parsed = parseWindowSlotRule(item);
         if (parsed) windowRules[id].push(parsed);
       }

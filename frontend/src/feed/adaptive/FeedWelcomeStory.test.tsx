@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import { connectorFeedSummary } from "../connectorFeedStatus";
-import { createDefaultFeedPolicy, parseFeedPolicy } from "./parse";
+import { createDefaultFeedPolicy, MAX_WINDOW_RULES, parseFeedPolicy } from "./parse";
 import { evaluateAdaptiveFeed } from "./engine";
 import {
   FeedWelcomeStory,
@@ -100,11 +100,7 @@ describe("FeedWelcomeStory", () => {
       host.querySelector<HTMLButtonElement>("[data-welcome-ask]")!.click();
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(onSaveRoutines.mock.calls).toEqual([[{
-      routineIds: ["decisions", "follow-ups"],
-      promptText: "Prioritize Feed cards about open decisions, follow-ups.",
-      previousPriorityText: "",
-    }]]);
+    expect(onSaveRoutines.mock.calls).toEqual([[["decisions", "follow-ups"]]]);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onAskWithSeed).toHaveBeenCalledTimes(1);
     expect(onAskWithSeed.mock.calls[0]![0]).toContain("Runway extends to 16.1 months");
@@ -152,6 +148,28 @@ describe("FeedWelcomeStory", () => {
     const ranked = evaluateAdaptiveFeed(cards, next, Date.parse("2026-12-11T11:00:00Z"), { windowOverride: "workday" });
     expect(ranked.active.at(-1)?.key).toBe("update");
     expect(ranked.active).toHaveLength(5);
+  });
+
+  test("clearing priorities sticks on reopen and an unchanged visit does not write", async () => {
+    const save = mock(async () => {});
+    const cleared = withFeedPriorities(withFeedPriorities(null, ["prep"]), []);
+    const host = await mount(<FeedWelcomeStory policy={cleared} onDismiss={() => {}} onAskPrivateAgent={() => {}}
+      onSaveRoutines={save} />);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click());
+    expect(host.querySelectorAll('[data-starter-routine][aria-pressed="true"]')).toHaveLength(0);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-done]")!.click());
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  test("a full rule window cannot silently drop a new choice or overwrite existing rules", () => {
+    const policy = createDefaultFeedPolicy();
+    policy.windowRules.workday = Array.from({ length: MAX_WINDOW_RULES }, (_, index) =>
+      ({ id: "rule-" + index, label: "Existing", match: { topics: ["ops"] }, boost: 1 }));
+    expect(() => withFeedPriorities(policy, ["prep"])).toThrow("exceed the limit");
+    expect(policy.windowRules.workday).toHaveLength(MAX_WINDOW_RULES);
+    policy.windowRules.workday.pop();
+    const next = withFeedPriorities(policy, ["prep"]);
+    expect(parseFeedPolicy(next)?.windowRules.workday.at(-1)?.id).toBe("welcome-prep");
   });
 
   test("only offers available sources and separates connection, import progress and usable context", async () => {

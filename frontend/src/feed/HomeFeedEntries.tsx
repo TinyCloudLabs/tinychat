@@ -2767,25 +2767,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           onUploadVaultFile={adaptive?.onUploadVaultFile}
           onDeleteVaultFile={adaptive?.onDeleteVaultFile}
           onOpenConnectors={adaptive?.onOpenConnectors}
-          onSaveRoutines={async ({ routineIds, promptText, previousPriorityText }) => {
-            const compiled = withFeedPriorities(activePolicy, routineIds);
-            const prior = activePrompt.split("\n").filter(line => line !== previousPriorityText).join("\n");
-            const policyPrompt = [prior, routineIds.length && promptText].filter(Boolean).join("\n");
+          onSaveRoutines={async (ids) => {
+            // Ranking is part of the synced policy. Preserve the owner's existing
+            // instructions and separate ideal-feed brief, including its recipients.
+            const compiled = withFeedPriorities(activePolicy, ids);
             if (adaptive?.onSavePolicy) {
-              await adaptive.onSavePolicy(compiled, policyPrompt);
+              await adaptive.onSavePolicy(compiled, activePrompt);
             } else {
               setLocalAdaptivePolicy(compiled);
-              setLocalAdaptivePrompt(policyPrompt);
-            }
-            if (adaptive?.onSendOnboardingBrief) {
-              await adaptive.onSendOnboardingBrief({
-                id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `brief-${Date.now()}`,
-                text: promptText,
-                inputMode: "text",
-                targetMode: "private_agent",
-                roles: ["curator"],
-                createdAt: new Date().toISOString(),
-              });
             }
             setSortBy("adaptive");
           }}

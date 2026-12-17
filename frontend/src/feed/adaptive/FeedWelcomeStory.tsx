@@ -24,7 +24,7 @@ import { connectorStatusLabel, type ConnectorFeedSummary } from "../connectorFee
 import { cn } from "@/lib/utils";
 import { PATHS } from "@/shell/routes";
 import { focusRing } from "../cardKit";
-import { createDefaultFeedPolicy } from "./parse";
+import { createDefaultFeedPolicy, MAX_WINDOW_RULES } from "./parse";
 import type { CardMatchRule, FeedPolicyV1 } from "./types";
 import "../blocks/tokens.css";
 
@@ -139,10 +139,7 @@ function savedPriorities(policy?: FeedPolicyV1 | null) {
   return FEED_PRIORITIES.filter(item => rules.some(rule => rule.id === `welcome-${item.id}`)).map(item => item.id);
 }
 
-function priorityPrompt(ids: string[]) {
-  const labels = FEED_PRIORITIES.filter(item => ids.includes(item.id)).map(item => item.title.toLowerCase());
-  return labels.length ? `Prioritize Feed cards about ${labels.join(", ")}.` : "";
-}
+class PriorityLimitError extends Error {}
 
 // These choices rank cards. The free-text compiler would turn "meeting" into a calendar recipe.
 export function withFeedPriorities(existing: FeedPolicyV1 | null, ids: string[]): FeedPolicyV1 {
@@ -151,9 +148,15 @@ export function withFeedPriorities(existing: FeedPolicyV1 | null, ids: string[])
   const boosts = FEED_PRIORITIES.filter(item => ids.includes(item.id)).map(item => ({
     id: `welcome-${item.id}`, label: item.title, match: item.match, boost: 30,
   }));
+  if (boosts.length && policy.windows.every(window => window.mode === "quiet")) {
+    throw new PriorityLimitError("All time windows are quiet. Change a window in Tune feed before adding priorities.");
+  }
   for (const window of policy.windows) {
     const otherRules = windowRules[window.id].filter(rule => !FEED_PRIORITIES.some(item => rule.id === `welcome-${item.id}`));
     windowRules[window.id] = window.mode === "quiet" ? otherRules : [...otherRules, ...boosts];
+    if (windowRules[window.id].length > MAX_WINDOW_RULES) {
+      throw new PriorityLimitError("That would exceed the limit for this time window. Choose fewer priorities or edit your rules in Tune feed.");
+    }
   }
   return { ...policy, windowRules };
 }
@@ -209,12 +212,8 @@ export interface FeedWelcomeStoryProps {
   onOpenRecording?: () => void;
   /** Navigates to `/chat/connectors` when the user taps Connect on a tool. */
   onOpenConnectors?: () => void;
-  /** Shared with connected Feed agents. Only preset choices belong here. */
-  onSaveRoutines?: (input: {
-    routineIds: string[];
-    promptText: string;
-    previousPriorityText: string;
-  }) => Promise<void> | void;
+  /** Apply these choices to ranking only. No chat material or onboarding brief. */
+  onSaveRoutines?: (ids: string[]) => Promise<void> | void;
   /** Opens Chat with a note or file excerpt the owner chose to discuss. */
   onAskWithSeed?: (prompt: string) => void;
 }
@@ -255,9 +254,12 @@ export function FeedWelcomeStory({
   const [brainDump, setBrainDump] = useState("");
   const previous = savedPriorities(policy);
   const [selection, setSelection] = useState<string[]>();
-  const selectedRoutines = selection ?? (previous.length ? previous : ["decisions", "follow-ups"]);
+  const selectedRoutines = selection ?? (policy ? previous : ["decisions", "follow-ups"]);
+  const changed = policy
+    ? previous.length !== selectedRoutines.length || previous.some(id => !selectedRoutines.includes(id))
+    : selectedRoutines.length > 0 || selection !== undefined;
   const [savingRoutines, setSavingRoutines] = useState(false);
-  const [saveError, setSaveError] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   const [selectedFileId, setSelectedFileId] = useState("");
   const selectedFile = uploadedFiles?.find(file => file.id === selectedFileId);
@@ -341,16 +343,12 @@ export function FeedWelcomeStory({
   };
 
   const handleFinish = async (ask: boolean) => {
-    setSaveError(false);
+    setSaveError("");
     setSavingRoutines(true);
     try {
-      if (selectedRoutines.length || previous.length) await onSaveRoutines?.({
-        routineIds: selectedRoutines,
-        promptText: priorityPrompt(selectedRoutines) || "Clear my starter Feed priorities.",
-        previousPriorityText: priorityPrompt(previous),
-      });
-    } catch {
-      setSaveError(true);
+      if (changed) await onSaveRoutines?.(selectedRoutines);
+    } catch (error) {
+      setSaveError(error instanceof PriorityLimitError ? error.message : "Couldn’t save preferences. Try again.");
       return;
     } finally {
       setSavingRoutines(false);
@@ -830,7 +828,7 @@ export function FeedWelcomeStory({
               {chatContent && <p className="mt-3 break-words text-sm text-muted-foreground">
                 Asking {assistantName} sends {[brainDump.trim() && "your note", attachedFile?.content && `an excerpt from ${attachedFile.name}`].filter(Boolean).join(" and ")} to private Chat.
               </p>}
-              {saveError && <p role="alert" className="mt-2 text-sm text-destructive">Couldn’t save preferences. Try again.</p>}
+              {saveError && <p role="alert" className="mt-2 text-sm text-destructive">{saveError}</p>}
               <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-black/[0.07] pt-4 dark:border-white/[0.08]">
                 <button
                   type="button"
@@ -840,13 +838,13 @@ export function FeedWelcomeStory({
                   className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-full bg-foreground px-4 text-xs lg:text-sm font-semibold text-background transition-opacity hover:opacity-90"
                 >
                   <CheckIcon aria-hidden className="size-3.5" />
-                  <span>{selectedRoutines.length || previous.length ? "Save preferences" : "Open my Feed"}</span>
+                  <span>{changed ? "Save preferences" : "Open my Feed"}</span>
                 </button>
                 {chatContent && (
                   <button type="button" data-welcome-ask="" disabled={uploadingFile}
                     className={`inline-flex min-h-10 items-center rounded-full border border-border px-4 text-sm font-medium hover:bg-muted ${focusRing}`}
                     onClick={() => void handleFinish(true)}>
-                    {selectedRoutines.length || previous.length ? "Save and ask" : "Ask"} {assistantName} in Chat
+                    {changed ? "Save and ask" : "Ask"} {assistantName} in Chat
                   </button>
                 )}
                 <button

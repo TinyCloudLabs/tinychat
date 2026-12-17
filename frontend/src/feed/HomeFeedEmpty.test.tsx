@@ -97,14 +97,15 @@ test("after onboarding an empty or failed sync offers recovery instead of a meet
   expect(status).not.toContain("brief my meetings");
 });
 
-test("editing Feed priorities preserves custom instructions and shares only the new preset choices", async () => {
+test("editing Feed priorities preserves custom instructions and the owner’s existing onboarding brief", async () => {
   const saved: string[] = [];
+  const ranked: string[] = [];
   const shared: string[] = [];
   const messages: string[] = [];
   const host = await mount(empty, {
     enabled: true, accountKey: "priorities", policy: withFeedPriorities(null, ["prep"]),
-    promptText: "Keep editorial cards visible.\nPrioritize Feed cards about meeting prep.",
-    onSavePolicy: (_policy, text) => { saved.push(text); },
+    promptText: "Keep editorial cards visible.",
+    onSavePolicy: (policy, text) => { saved.push(text); ranked.push(...policy.windowRules.workday.map(rule => rule.id)); },
     onSendOnboardingBrief: brief => { shared.push(brief.text); },
     onDiscussWithMain: text => { messages.push(text); },
   });
@@ -114,8 +115,10 @@ test("editing Feed priorities preserves custom instructions and shares only the 
   await click('[data-starter-routine="prep"]');
   await click('[data-starter-routine="recaps"]');
   await click("[data-welcome-done]");
-  expect(saved).toEqual(["Keep editorial cards visible.\nPrioritize Feed cards about meeting recaps."]);
-  expect(shared).toEqual(["Prioritize Feed cards about meeting recaps."]);
+  expect(saved).toEqual(["Keep editorial cards visible."]);
+  expect(ranked).toContain("welcome-recaps");
+  expect(ranked).not.toContain("welcome-prep");
+  expect(shared).toEqual([]);
   expect(messages).toEqual([]);
   expect(host.textContent).not.toContain("Connect Calendar");
 });
