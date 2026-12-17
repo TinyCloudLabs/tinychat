@@ -153,3 +153,181 @@ test("payload.replies permits normal links while redacting real secrets, OpenKey
   expect(replies[3]!.text).not.toContain("secretOneTapKey123");
   expect(replies[3]!.text).not.toContain("ONE-TAP-999");
 });
+
+test("payload.replies, card body, and summary keep /device, /delegate, and OAuth/consent links intact while redacting real secrets and bearer URLs", async () => {
+  const { redactedCard } = await import("./redactedCard");
+  const { linkify, OfficerThreadMessageSchema, SamThreadMessageSchema } = await import("@tinyboilerplate/core/feed/sitrep");
+
+  const allowedUrls = [
+    "https://openkey.so/device",
+    "https://openkey.so/delegate",
+    "https://openkey.so/delegate?req=1",
+    "https://openkey.so/oauth/consent?x=1",
+    "https://secrets.tinycloud.xyz/request?name=A",
+    "https://example.com/oauth2/authorize",
+    "https://example.com/consent",
+    "https://github.com/login/device",
+    "https://github.com/TinyCloudLabs/tinychat/pull/1389",
+    "https://tinycloud.one/docs#42",
+  ];
+
+  const fakeSuffix = "Zz9".repeat(8);
+  const fakeJwt = [
+    "eyJhbGciOiJIUzI1NiJ9",
+    "eyJzdWIiOiJzeW50aGV0aWMifQ",
+    "c2lnbmF0dXJlLXZhbHVlLTEyMw",
+  ].join(".");
+  const fakePem = [
+    `${"-----"}BEGIN PRIVATE `,
+    `KEY${"-----"}\nMII${"A".repeat(24)}\n${"-----"}END PRIVATE KEY${"-----"}`,
+  ].join("");
+  const fakeBearer = ["Bearer", "z".repeat(24)].join(" ");
+  const fakeAssign = ["api", "_key", "=", "secretValue12345"].join("");
+  const fakeSlackWebhook = `https://hooks.slack.com/services/T0000AAAA/B0000BBBB/${fakeSuffix}`;
+  const fakeDiscordWebhook = `https://discord.com/api/webhooks/123456789012345678/${fakeSuffix}`;
+  const fakeTelegramUrl = `https://api.telegram.org/bot123456789:${fakeSuffix}/sendMessage`;
+  const fakeSignedGcsUrl = `https://storage.googleapis.com/bucket/object?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=${"ab".repeat(16)}`;
+
+  const replies = [
+    ...allowedUrls.map((url, idx) => ({
+      id: `allow-${idx}`,
+      text: `Approve or inspect via ${url} when ready.`,
+      at: `2026-12-17T10:${String(idx).padStart(2, "0")}:00.000Z`,
+      replyTo: `c-${idx}`,
+    })),
+    {
+      id: "mixed-consent-and-key",
+      text: `Approve at https://openkey.so/delegate or https://openkey.so/device — leaked ${KEY}`,
+      at: "2026-12-17T10:20:00.000Z",
+      replyTo: "c-mix",
+    },
+    {
+      id: "secret-jwt",
+      text: `Token ${fakeJwt} exposed`,
+      at: "2026-12-17T10:21:00.000Z",
+    },
+    {
+      id: "secret-pem",
+      text: fakePem,
+      at: "2026-12-17T10:22:00.000Z",
+    },
+    {
+      id: "secret-bearer",
+      text: `Auth ${fakeBearer}`,
+      at: "2026-12-17T10:23:00.000Z",
+    },
+    {
+      id: "secret-assign",
+      text: `Config ${fakeAssign}`,
+      at: "2026-12-17T10:24:00.000Z",
+    },
+    {
+      id: "secret-query-user-code",
+      text: "Code https://openkey.so/delegate?user_code=ABCD-1234",
+      at: "2026-12-17T10:25:00.000Z",
+    },
+    {
+      id: "secret-query-access-token",
+      text: "Callback https://example.com/cb?access_token=secret123",
+      at: "2026-12-17T10:26:00.000Z",
+    },
+    {
+      id: "secret-query-code",
+      text: "Callback https://example.com/cb?code=abc123",
+      at: "2026-12-17T10:27:00.000Z",
+    },
+    {
+      id: "secret-one-tap",
+      text: `Tap ${TAP}`,
+      at: "2026-12-17T10:28:00.000Z",
+    },
+    {
+      id: "secret-share-vp",
+      text: "Share https://share.tinycloud.one/doc/123#v=2&p=secretPayload99",
+      at: "2026-12-17T10:29:00.000Z",
+    },
+    {
+      id: "secret-slack-webhook",
+      text: `Webhook ${fakeSlackWebhook}`,
+      at: "2026-12-17T10:30:00.000Z",
+    },
+    {
+      id: "secret-discord-webhook",
+      text: `Webhook ${fakeDiscordWebhook}`,
+      at: "2026-12-17T10:31:00.000Z",
+    },
+    {
+      id: "secret-telegram-bot",
+      text: `Bot ${fakeTelegramUrl}`,
+      at: "2026-12-17T10:32:00.000Z",
+    },
+    {
+      id: "secret-gcs-signed",
+      text: `Signed ${fakeSignedGcsUrl}`,
+      at: "2026-12-17T10:33:00.000Z",
+    },
+  ];
+
+  const scrubbed = redactedCard({
+    cardId: "reply-consent-links",
+    revision: 2,
+    issuanceId: "iss-consent-2",
+    kind: "decision",
+    needsResponse: true,
+    title: "Review consent links",
+    body: "Open https://openkey.so/device or https://openkey.so/delegate?req=1 to continue.",
+    urgency: 2,
+    createdAt: "2026-12-17T10:00:00.000Z",
+    choices: [{ id: "ok", label: "OK" }],
+    payload: {
+      summary: "Check https://openkey.so/device and https://openkey.so/delegate.",
+      replies,
+    },
+  });
+
+  expect(scrubbed.body).toBe("Open https://openkey.so/device or https://openkey.so/delegate?req=1 to continue.");
+  expect(scrubbed.payload?.summary).toBe("Check https://openkey.so/device and https://openkey.so/delegate.");
+
+  const outReplies = scrubbed.payload?.replies as Array<{ id: string; text: string }>;
+  allowedUrls.forEach((url, idx) => {
+    expect(outReplies[idx]!.text).toBe(`Approve or inspect via ${url} when ready.`);
+    expect(outReplies[idx]!.text).not.toContain("[link removed]");
+  });
+
+  const byId = new Map(outReplies.map((r) => [r.id, r.text]));
+  expect(byId.get("mixed-consent-and-key")).toBe("Approve at https://openkey.so/delegate or https://openkey.so/device — leaked [link removed]");
+  expect(byId.get("secret-jwt")).toBe("Token [link removed] exposed");
+  expect(byId.get("secret-pem")).not.toContain("BEGIN PRIVATE KEY");
+  expect(byId.get("secret-pem")).toContain("[link removed]");
+  expect(byId.get("secret-bearer")).toBe("Auth [link removed]");
+  expect(byId.get("secret-assign")).toBe("Config [link removed]");
+  expect(byId.get("secret-query-user-code")).toBe("Code [link removed]");
+  expect(byId.get("secret-query-access-token")).toBe("Callback [link removed]");
+  expect(byId.get("secret-query-code")).toBe("Callback [link removed]");
+  expect(byId.get("secret-one-tap")).toBe("Tap [link removed]");
+  expect(byId.get("secret-share-vp")).toBe("Share [link removed]");
+  expect(byId.get("secret-slack-webhook")).toBe("Webhook [link removed]");
+  expect(byId.get("secret-discord-webhook")).toBe("Webhook [link removed]");
+  expect(byId.get("secret-telegram-bot")).toBe("Bot [link removed]");
+  expect(byId.get("secret-gcs-signed")).toBe("Signed [link removed]");
+
+  for (const allowedLink of ["https://openkey.so/device", "https://openkey.so/delegate?req=1"]) {
+    const parts = linkify(`Open ${allowedLink} now.`);
+    expect(parts.some((part) => "href" in part && part.href === allowedLink), allowedLink).toBe(true);
+  }
+  for (const blockedLink of [
+    "https://openkey.so/delegate?user_code=ABCD-1234",
+    TAP,
+    "https://share.tinycloud.one/doc/123#tc1=secretKeyFragment99",
+  ]) {
+    const parts = linkify(`Open ${blockedLink} now.`);
+    expect(parts.some((part) => "href" in part), blockedLink).toBe(false);
+  }
+
+  const threadBase = { kind: "ask" as const, id: "ask-1", at: "2026-12-17T10:00:00Z" };
+  expect(SamThreadMessageSchema.safeParse({ ...threadBase, text: "Try https://openkey.so/device" }).success).toBe(true);
+  expect(OfficerThreadMessageSchema.safeParse({ ...threadBase, from: "Ops", text: "See https://openkey.so/delegate?req=1" }).success).toBe(true);
+  expect(OfficerThreadMessageSchema.safeParse({ ...threadBase, from: "Ops", text: "Code https://openkey.so/delegate?user_code=ABCD-1234" }).success).toBe(false);
+  expect(OfficerThreadMessageSchema.safeParse({ ...threadBase, from: "Ops", text: `Tap ${TAP}` }).success).toBe(false);
+  expect(SamThreadMessageSchema.safeParse({ ...threadBase, text: `Leak ${KEY}` }).success).toBe(false);
+});
