@@ -21,7 +21,7 @@ console.log(JSON.stringify({ kind: r.ONE_APPS_BUILD_KIND, hosts: r.ONE_HOST_ORIG
         "https://credentials.org",
         "https://explorer.tinycloud.xyz",
         "https://account.tinycloud.xyz",
-        "https://share.tinycloud.xyz",
+        "https://courier.tinycloud.xyz",
         "https://rocinante-ledger.pages.dev",
       ],
     });
