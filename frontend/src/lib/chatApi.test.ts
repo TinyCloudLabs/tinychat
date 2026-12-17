@@ -4,6 +4,7 @@ import {
   ContextOverflowError,
   ModelSelectionError,
   PaywallError,
+  onBillingEvent,
   onModelSelectionError,
   completeChat,
   streamChat,
@@ -236,4 +237,24 @@ describe("completeChat output caps", () => {
       messages: [{ role: "user", content: "hi" }],
     });
   });
+});
+
+test("work in the background meets a 402 without opening the pricing dialog", async () => {
+  const opened: string[] = [];
+  const unsubscribe = onBillingEvent((event) => opened.push(event.type));
+  const refused = () => new Response(JSON.stringify({ error: "credit_budget_exceeded", message: "limit", tier: "free" }), {
+    status: 402, headers: { "content-type": "application/json" },
+  });
+  globalThis.fetch = (async () => refused()) as unknown as typeof fetch;
+  const ask = (quietPaywall?: boolean) =>
+    completeChat({ backendUrl: "http://backend.test", sessionStore, model: "z-ai/glm-5.2", messages: [{ role: "user", content: "hi" }], quietPaywall });
+  try {
+    await expect(ask(true)).rejects.toBeInstanceOf(PaywallError);
+    expect(opened).toEqual([]);
+    await expect(ask()).rejects.toBeInstanceOf(PaywallError);
+    expect(opened).toEqual(["paywall"]);
+  } finally {
+    unsubscribe();
+    globalThis.fetch = realFetch;
+  }
 });

@@ -27,6 +27,8 @@ import { PrivateFeedPosts } from "./PrivateFeedPosts";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
+import { useLearnedOrder } from "./ranker/useLearnedOrder";
+import { useLearnSetting } from "./ranker/useLearnSetting";
 import { safeUrl, selectFeed, type FeedCard } from "./feedData";
 import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
 import { AgentDetails, AgentMark, ConnectedAgentLabel, PlatformName, type AgentProfile } from "./AgentMark";
@@ -586,6 +588,8 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     sync();
     return source.subscribe(sync);
   }, [tcw, source, adaptiveOn]);
+  const learnSetting = useLearnSetting(tcw, adaptiveOn);
+  useLearnedOrder({ tcw, source, policy: feedPolicy.stored, backendUrl, sessionStore, on: learnSetting?.on ?? false });
   const adaptiveConfig: AdaptiveFeedConfig | undefined = useMemo(
     () =>
       adaptiveOn
