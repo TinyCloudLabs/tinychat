@@ -7,7 +7,8 @@ import { ensureBotHistoryGrant, botHistoryEnabled } from "./historyGrant";
 import { BOT_HISTORY_KEY_MAX_MS } from "./botHistoryKey";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { readBotHistory } from "./historyRead";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { subscribeStorageScopeRetired } from "@/lib/storageStatus";
 import { startVisiblePoll } from "@/lib/visiblePoll";
 
 import { listThreads } from "../lib/threadStore";
@@ -138,14 +139,32 @@ function buildAskAgentOptions(
   return [...botOptions, ...feedOptions];
 }
 
+// Leaving Home for Chat unmounts the composer. Keep other recipients' drafts in this tab only.
+type AskDraft = { text: string; sending?: symbol };
+const homeDrafts = new Map<string, AskDraft>();
+const draftListeners = new Set<() => void>();
+function subscribeDrafts(listener: () => void) {
+  draftListeners.add(listener);
+  return () => { draftListeners.delete(listener); };
+}
+function notifyDrafts() {
+  for (const listener of draftListeners) listener();
+}
+subscribeStorageScopeRetired(() => {
+  homeDrafts.clear();
+  notifyDrafts();
+});
+
 function useAskTarget({
   account,
+  spaceId,
   feedAgents,
   activeFeedAgentId,
   activeFeedAgentLabel,
   onSendToFeedAgent,
 }: {
   account: string | null;
+  spaceId?: string;
   feedAgents?: readonly RegisteredFeedAgent[];
   activeFeedAgentId?: string | null;
   activeFeedAgentLabel?: string | null;
@@ -158,30 +177,38 @@ function useAskTarget({
     [botsNav, feedAgents, activeFeedAgentId, activeFeedAgentLabel],
   );
   const [selectedId, setSelectedId] = useState<string>(() => readSelectedAskAgent(account) ?? "bot:main");
-  // Only Main shares a draft with Chat. Other recipients keep independent, in-memory drafts.
-  const [drafts, setDrafts] = useState<Record<string, { text: string }>>({});
-  const [sendingFeed, setSendingFeed] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ recipient: string; tone: "ok" | "error"; text: string } | null>(null);
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     setSelectedId(readSelectedAskAgent(account) ?? "bot:main");
   }, [account]);
 
-  useEffect(() => () => {
-    if (noticeTimerRef.current !== undefined) clearTimeout(noticeTimerRef.current);
-  }, []);
+  useEffect(() => {
+    if (statusNotice?.tone !== "ok") return;
+    const timer = setTimeout(() => setStatusNotice(null), 4_000);
+    return () => clearTimeout(timer);
+  }, [statusNotice]);
 
   const effectiveId = options.some((opt) => opt.id === selectedId) ? selectedId : "bot:main";
   const selectedOption = options.find((opt) => opt.id === effectiveId) ?? options[0]!;
+  const [localDrafts] = useState(() => new Map<string, AskDraft>());
+  const drafts = account ? homeDrafts : localDrafts;
+  const key = JSON.stringify([account, spaceId, effectiveId]);
+  const readDraft = () => drafts.get(key);
+  const currentDraft = useSyncExternalStore(subscribeDrafts, readDraft, readDraft);
+  const writeDraft = (next: AskDraft) => {
+    if (next.text || next.sending) drafts.set(key, next);
+    else drafts.delete(key);
+    notifyDrafts();
+  };
   const composer = (draft: string, onDraftChange: (text: string) => void) =>
     effectiveId === "bot:main" ? { draft, onDraftChange } : {
-      draft: drafts[effectiveId]?.text ?? "",
-      onDraftChange: (text: string) => setDrafts(current => ({ ...current, [effectiveId]: { text } })),
+      draft: currentDraft?.text ?? "",
+      onDraftChange: (text: string) => writeDraft({ text, sending: readDraft()?.sending }),
       clearOnSend: selectedOption.kind !== "feed",
     };
   const unavailable = selectedOption.kind === "feed"
-    ? sendingFeed || !onSendToFeedAgent
+    ? !!currentDraft?.sending || !onSendToFeedAgent
     : effectiveId !== "bot:main" && !botsNav?.chats;
 
   const selectAgent = useCallback((nextId: string) => {
@@ -190,24 +217,25 @@ function useAskTarget({
     setStatusNotice(null);
   }, [account]);
 
-  const sendToFeed = useCallback(async (agentId: string, text: string) => {
+  const sendToFeed = async (agentId: string, text: string) => {
     const target = feedAgents?.find((candidate) => candidate.agentId === agentId);
-    if (!target || !onSendToFeedAgent) return;
-    const sent = drafts[effectiveId];
-    setSendingFeed(true);
+    if (!target || !onSendToFeedAgent || !currentDraft || currentDraft.sending || currentDraft !== readDraft()) return;
+    const sent = { text: currentDraft.text, sending: Symbol() };
+    writeDraft(sent);
     setStatusNotice(null);
-    if (noticeTimerRef.current !== undefined) clearTimeout(noticeTimerRef.current);
+    let delivered = false;
     try {
       await onSendToFeedAgent(target, text);
-      setDrafts(current => current[effectiveId] === sent ? { ...current, [effectiveId]: { text: "" } } : current);
+      delivered = true;
       setStatusNotice({ recipient: effectiveId, tone: "ok", text: `Sent to ${formatHandle(target.label)}.` });
-      noticeTimerRef.current = setTimeout(() => setStatusNotice(null), 4_000);
     } catch {
       setStatusNotice({ recipient: effectiveId, tone: "error", text: `Could not reach ${formatHandle(target.label)}. Try again.` });
     } finally {
-      setSendingFeed(false);
+      // An edit keeps the send token but replaces the object. A retired session keeps neither.
+      const current = readDraft();
+      if (current?.sending === sent.sending) writeDraft({ text: delivered && current === sent ? "" : current.text });
     }
-  }, [feedAgents, onSendToFeedAgent, drafts, effectiveId]);
+  };
 
   return {
     options,
@@ -228,12 +256,14 @@ function useAskTarget({
  */
 function MainAskHandoff({
   account,
+  spaceId,
   feedAgents,
   activeFeedAgentId,
   activeFeedAgentLabel,
   onSendToFeedAgent,
 }: {
   account: string;
+  spaceId?: string;
   feedAgents?: readonly RegisteredFeedAgent[];
   activeFeedAgentId?: string | null;
   activeFeedAgentLabel?: string | null;
@@ -241,7 +271,7 @@ function MainAskHandoff({
 }) {
   const navigate = useNavigate();
   const bridge = useMainBotBridge(account);
-  const target = useAskTarget({ account, feedAgents, activeFeedAgentId, activeFeedAgentLabel, onSendToFeedAgent });
+  const target = useAskTarget({ account, spaceId, feedAgents, activeFeedAgentId, activeFeedAgentLabel, onSendToFeedAgent });
   const [draft, setDraftState] = useState(() => bridge?.getDraft?.() ?? readPendingMainDraft(account));
   const setDraft = useCallback((text: string) => {
     setDraftState(text);
@@ -356,6 +386,7 @@ export function HomeAskBox({
       <MainAskHandoff
         key={JSON.stringify([account, tcw?.spaceId])}
         account={account}
+        spaceId={tcw?.spaceId}
         feedAgents={feedAgents}
         activeFeedAgentId={activeFeedAgentId}
         activeFeedAgentLabel={activeFeedAgentLabel}
@@ -399,6 +430,7 @@ function MainAsk({
 }) {
   const target = useAskTarget({
     account: tcw?.did ?? null,
+    spaceId: tcw?.spaceId,
     feedAgents,
     activeFeedAgentId,
     activeFeedAgentLabel,
