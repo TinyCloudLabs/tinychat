@@ -6,7 +6,7 @@
 import { botsConnectFetch, validateBotsConnectHost } from "../bots-transport";
 import { type Environment, signedCallHeader } from "../bots-signed-call";
 import { Router } from "express";
-import { feedPostCommand, feedPostsView, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
+import { feedPostCommand, feedPostsView, feedTaskAcceptV2, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
 import type { Request, RequestHandler, Response } from "express";
 import { botCaps, CAP_MODE, type CapMode, type PlanName } from "../bot-caps";
 import { isBotActivityRecord } from "../bot-history.js";
@@ -630,6 +630,13 @@ export function createBotsRouter(opts: {
     const command = resource === "feed-posts" ? feedPostCommand : feedTaskCommand;
     const change = req.method === "PUT" ? command.safeParse(req.body) : undefined;
     if (change && !change.success) { res.status(400).json({ error: "invalid" }); return; }
+    // Older clients have a strict Feed-only schema. Sign the version into the service path
+    // so the gateway can check the requested task's source atomically with every mutation.
+    const mixed = resource === "feed-tasks" && req.get("accept") === feedTaskAcceptV2;
+    if (!mixed && change?.data.action === "create" && change.data.meetingQuery !== undefined) {
+      res.status(400).json({ error: "invalid" });
+      return;
+    }
     const address = req.user.address;
     const ran = await withBotsCallGate(config, address, async () => {
       const input = change?.data;
@@ -648,7 +655,7 @@ export function createBotsRouter(opts: {
           return;
         }
       }
-      const url = `${config.serviceUrl}/v1/bots/main/${resource}`;
+      const url = `${config.serviceUrl}/v1/bots/main/${resource}${mixed ? "/v2" : ""}`;
       const body = input ? JSON.stringify(input) : undefined;
       try {
         const response = await (config.fetchImpl ?? fetch)(url, {
@@ -667,8 +674,12 @@ export function createBotsRouter(opts: {
           }
           throw new Error("upstream");
         }
-        const view = resource === "feed-posts" ? feedPostsView : feedTasksView;
-        res.json(view.parse(await response.json()));
+        const reply = await response.json();
+        if (resource === "feed-posts") res.json(feedPostsView.parse(reply));
+        else {
+          const view = feedTasksView.parse(reply);
+          res.json(mixed ? view : { tasks: view.tasks.filter(task => task.meetingQuery === undefined) });
+        }
       } catch {
         res.status(502).json({ error: UNAVAILABLE.code, message: UNAVAILABLE.message });
       }

@@ -21,8 +21,8 @@ function ScheduledBriefs({ owner }: { owner: string }) {
     const { signal } = controller;
     void requestFeedTasks(owner, signal).then(view => {
       // The inspector shows assignments only. Leave the contents of the resulting briefs in Feed.
-      if (!signal.aborted) setTasks(view?.tasks.map(({ id, prompt, cadence, time, zone, state, nextAt }) =>
-        ({ id, prompt, cadence, time, zone, state, nextAt })) ?? null);
+      if (!signal.aborted) setTasks(view?.tasks.map(({ id, prompt, meetingQuery, cadence, time, zone, state, nextAt }) =>
+        ({ id, prompt, meetingQuery, cadence, time, zone, state, nextAt })) ?? null);
     }, () => { if (!signal.aborted) setTasks(null); });
     return () => controller.abort();
   }, [owner]);
@@ -38,9 +38,10 @@ function ScheduledBriefs({ owner }: { owner: string }) {
             <ul className="space-y-2">
               {tasks.map(task => (
                 <li key={task.id} className="rounded-xl bg-background/80 p-2.5">
+                  {task.meetingQuery && <p>Meeting prep · <bdi>{task.meetingQuery}</bdi></p>}
                   <p className="text-foreground" dir="auto">{task.prompt}</p>
                   <p className="mt-1">{cadence[task.cadence]} · {task.time} · {task.zone}</p>
-                  <p>{stateLabel[task.state]}</p>
+                  <p>{task.meetingQuery && task.state === "access" ? "Paused · Needs Meetings access" : stateLabel[task.state]}</p>
                   {task.nextAt !== null ? (
                     <p>{task.state === "retrying" ? "Retry" : "Next"} · <time dateTime={new Date(task.nextAt).toISOString()}>
                       {new Date(task.nextAt).toLocaleString(undefined, {
@@ -52,7 +53,7 @@ function ScheduledBriefs({ owner }: { owner: string }) {
               ))}
             </ul>
           ) : <p>No briefs scheduled. In Feed, choose “Schedule a brief”.</p>}
-          <p>TinyCloud reviews Feed summaries even with Chat closed. Manage these schedules in Feed. There’s no personal crontab.</p>
+          <p>Briefs run even with Chat closed. Manage these schedules in Feed. There’s no personal crontab.</p>
         </>
       )}
     </section>

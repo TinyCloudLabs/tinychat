@@ -2,7 +2,11 @@
 import type { FindMeetingsArgs, MeetingFilters, TranscriptMetadata, TranscriptReader, TranscriptSource } from "./tools.js";
 
 export type RetrievalMode = "selected" | "single" | "range";
-export interface RetrievalContext { retrievalMode?: RetrievalMode; timeZone?: string; localDate?: string; deadlineAt?: number; signal?: AbortSignal }
+export interface RetrievalContext {
+  retrievalMode?: RetrievalMode; timeZone?: string; localDate?: string; deadlineAt?: number; signal?: AbortSignal;
+  /** Backend-only scope for scheduled prep, applied before any candidate body is read. */
+  scheduledBefore?: number;
+}
 export type MeetingSelection = { state: "none" | "range" | "ambiguous" } | { state: "single"; meetingRef: string };
 export type BodyState = "not_requested" | "present" | "missing" | "invalid_json" | "unsupported_shape" | "empty" | "size_limit" | "access_denied" | "unavailable" | "timeout" | "cancelled";
 export interface BodyResult { state: BodyState; reasonCode?: string; partialDecoding?: boolean; value?: unknown }
@@ -350,7 +354,8 @@ function projectResult(operation: MeetingOperation, outcomes: MeetingOutcome[], 
   const data = {
     contractVersion: 2 as const, outcomes, ...(discovery ? { discovery } : {}),
     meeting: first ? { ...first, summary: undefined, actionItems: undefined, excerpts: undefined, transcriptCandidates: undefined } : null,
-    meetings: operation === "find" ? projected.map(({ summary, actionItems, excerpts, transcriptCandidates, ...meeting }) => meeting) : [],
+    meetings: operation === "find" ? projected.map(({ summary: _summary, actionItems: _actions, excerpts: _excerpts,
+      transcriptCandidates: _candidates, ...meeting }) => meeting) : [],
     summary: operation === "read" ? first?.summary ?? null : null,
     actionItems: operation === "read" ? first?.actionItems ?? [] : [], excerpts: operation === "read" ? first?.excerpts ?? [] : [], matches,
     focus: outcomes[0]?.coverage.purpose,
