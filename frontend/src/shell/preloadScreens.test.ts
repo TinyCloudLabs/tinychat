@@ -180,7 +180,7 @@ describe("App Feed-first and lazy surface invariants", () => {
     const modelsPos = app.indexOf("fetchEnrichedChatModels(");
     const preloadPos = app.indexOf("scheduleLazyScreenPreload(LAZY_SCREENS)");
     const chatLatchPos = app.indexOf("const [chatSlotMounted, setChatSlotMounted] = useState(() => !onFeed);");
-    const feedFirstSettlePos = app.indexOf("if (!isReady || !onFeed || chatSlotMounted) return;");
+    const feedFirstSettlePos = app.indexOf("if (!isReady || chatSlotMounted) return;");
     expect(notePos).toBeGreaterThan(0);
     expect(modelsPos).toBeGreaterThan(notePos);
     expect(preloadPos).toBeGreaterThan(notePos);
