@@ -22,6 +22,8 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
@@ -39,11 +41,19 @@ import {
 } from "./useGmeetSessionSync";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import { GmeetClient } from "@/lib/connectors/gmeetClient";
-import type {
-  GmeetSyncOptions,
-  GmeetSyncResult,
-  GmeetSyncSummary,
+import { __setInjectedBuildInfoForTests } from "@/lib/buildInfo";
+import type { StoreResult } from "@/lib/connectors/connectorStore";
+import {
+  _resetGmeetSyncSingleFlightForTests,
+  syncGoogleMeet,
+  type GmeetSyncClient,
+  type GmeetSyncOptions,
+  type GmeetSyncResult,
+  type GmeetSyncStore,
+  type GmeetSyncSummary,
 } from "@/lib/connectors/gmeetSync";
+import { readStoredGmeetSyncLog } from "@/lib/connectors/gmeetSyncLogStore";
+import { installDom } from "@/test/dom";
 import type { ConnectorConnection, ConnectorDescriptor } from "@/lib/connectors/types";
 
 // ── Fixtures ─────────────────────────────────────────────────────────
@@ -641,6 +651,11 @@ describe("quiet by contract", () => {
     expect(at).toBeGreaterThan(0);
     expect(source.slice(at, at + 80)).toContain("}, [tcw]);");
   });
+
+  test("persisted run logs use diagnostic build provenance", () => {
+    expect(source).toContain("resolveDiagnosticBuildInfo");
+    expect(source).not.toContain("resolveBuildInfo(");
+  });
 });
 
 describe("app wiring", () => {
@@ -666,5 +681,79 @@ describe("app wiring", () => {
     expect(usage).toContain("backendUrl={BACKEND_URL}");
     // Beside the drainer, not folded into it.
     expect(app).toContain("<BackgroundDrainer");
+  });
+});
+
+describe("persisted run log provenance", () => {
+  test("GmeetSessionSync persists full diagnostic build metadata on finished runs", async () => {
+    class MemoryStorage implements Pick<Storage, "getItem" | "setItem" | "removeItem" | "clear" | "key" | "length"> {
+      private readonly items = new Map<string, string>();
+      get length() { return this.items.size; }
+      clear() { this.items.clear(); }
+      getItem(key: string) { return this.items.get(key) ?? null; }
+      key(index: number) { return [...this.items.keys()][index] ?? null; }
+      removeItem(key: string) { this.items.delete(key); }
+      setItem(key: string, value: string) { this.items.set(key, value); }
+    }
+    const storage = new MemoryStorage();
+    const restoreDom = installDom({ localStorage: storage });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    __setInjectedBuildInfoForTests({
+      version: "0.30.0-beta.27",
+      commit: "89936d5abcdef",
+      channel: "beta",
+    });
+    try {
+      const tcw = {
+        did: "did:example:session-sync-build",
+        secrets: {
+          isUnlocked: false,
+          get: async () => ({ ok: false, error: { code: "LOCKED", message: "locked" } }),
+        },
+      } as unknown as TinyCloudWeb;
+      await act(async () => {
+        root.render(
+          <GmeetSessionSync
+            tcw={tcw}
+            sessionStore={SESSION}
+            backendUrl={BACKEND}
+            hooks={{ connectors: [comingSoonGmeetRow] }}
+          />,
+        );
+      });
+      await act(async () => {
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+      });
+      const ok = <T,>(data: T): StoreResult<T> => ({ ok: true, data });
+      const client: GmeetSyncClient = {
+        delayMs: 0,
+        pace: async () => {},
+        listConferenceRecords: async () => ({ ok: true, data: [] }),
+        listParticipants: async () => ({ ok: true, data: [] }),
+        listTranscripts: async () => ({ ok: true, data: [] }),
+        listTranscriptEntries: async () => ({ ok: true, data: [] }),
+      };
+      const store: GmeetSyncStore = {
+        isMeetingDeleted: async () => ok(false),
+        deleteSourceMeeting: async () => ok(undefined),
+        getConnection: async () => ok(null),
+        putTranscriptBody: async () => ok(undefined),
+        upsertMeeting: async () => ok({ id: "x", inserted: true, createdAt: "t" }),
+        updateSyncState: async () => ok(undefined),
+        countMeetings: async () => ok(0),
+      };
+      await syncGoogleMeet({ client, store, tcw });
+      const persisted = readStoredGmeetSyncLog(tcw.did, storage);
+      expect(persisted?.build).toBe("TinyCloud One 0.30.0-beta.27 · web · beta · 89936d5");
+    } finally {
+      await act(async () => { root.unmount(); });
+      host.remove();
+      __setInjectedBuildInfoForTests(null);
+      _resetGmeetSyncSingleFlightForTests();
+      resetGmeetSessionSyncForTests();
+      restoreDom();
+    }
   });
 });

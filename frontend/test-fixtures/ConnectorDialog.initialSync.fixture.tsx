@@ -12,6 +12,7 @@ import * as store from "@/lib/connectors/connectorStore";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import { _resetGmeetSyncSingleFlightForTests, isGmeetNotesSyncInFlight, syncGoogleMeet } from "@/lib/connectors/gmeetSync";
 import { GmeetClient } from "@/lib/connectors/gmeetClient";
+import { __setInjectedBuildInfoForTests } from "@/lib/buildInfo";
 import { __resetStorageStatusForTests } from "@/lib/storageStatus";
 
 // Static import cannot work for the dialog: Radix captures DOM availability at
@@ -412,6 +413,7 @@ afterEach(async () => {
   memory.db.close();
   _resetGmeetSyncSingleFlightForTests();
   store._resetConnectorSchemaMemoForTests();
+  __setInjectedBuildInfoForTests(null);
   __resetStorageStatusForTests();
   expect(memory.unexpectedEgress).toEqual([]);
 });
@@ -727,6 +729,7 @@ function stubClipboard() {
 }
 type CopiedLog = {
   generatedAt: string;
+  build: string | null;
   timeline: { tMs: number; stage: string; meetingsChecked: number; meetingsTotal: number | null; notesDone: number | null;
     notesTotal: number | null; docsListed: number | null; docsMatched: number | null }[];
   diagnostics: Record<string, number | string> | null;
@@ -845,6 +848,29 @@ test("Copy sync log is offered on error and carries the error kind, not its mess
   const { text, log } = await copyLog(copied);
   expect(log.result).toMatchObject({ kind: "storage", notesDeferred: false });
   expect(text).not.toContain("failed synthetically");
+});
+
+test("Copy sync log preserves the full diagnostic build line while the dialog stays clean", async () => {
+  await act(async () => root!.unmount());
+  __setInjectedBuildInfoForTests({
+    version: "0.30.0-beta.27",
+    commit: "89936d5abcdef",
+    channel: "beta",
+  });
+  root = createRoot(host!);
+  await act(async () => root!.render(<ConnectorConnectDialog tcw={memory.tcw} descriptor={descriptor} backendUrl={backend}
+    sessionStore={{ getToken: () => "synthetic-session", isExpired: () => false } as unknown as SessionStore}
+    open onOpenChange={() => {}} onConnected={() => { connectedCalls++; }} />));
+  await settle();
+  const copied = stubClipboard();
+  const state = memory.hold("state");
+  await authorize(true);
+  await until(() => memory.entered.has("state"), "expected the state write");
+  const { log } = await copyLog(copied);
+  expect(log.build).toBe("TinyCloud One 0.30.0-beta.27 · web · beta · 89936d5");
+  expect(dialog().textContent).not.toContain("beta");
+  state.resolve();
+  await expectDone();
 });
 
 test("closing the dialog right after Done does not stop the Notes reconcile, and the card row re-reads when it settles", async () => {

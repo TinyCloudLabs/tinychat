@@ -16,7 +16,7 @@ import { getGmeetMeetingCount, onGmeetMeetingCount, refreshGmeetMeetingCount } f
 import { getGmeetLiveStatus, onGmeetLiveStatus, type GmeetLiveStatus } from "@/lib/connectors/gmeetSync";
 import type { GmeetSyncLog } from "@/lib/connectors/gmeetSyncLog";
 import { loadGmeetSyncLog } from "@/lib/connectors/gmeetSyncLogStore";
-import { resolveBuildInfo } from "@/lib/buildInfo";
+import { resolveDiagnosticBuildInfo } from "@/lib/buildInfo";
 import { appPlatform } from "@/lib/platform";
 
 export interface GmeetRowStatus {
@@ -50,7 +50,7 @@ export function useGmeetRowStatus(
 
   useEffect(() => {
     let cancelled = false;
-    resolveBuildInfo(appPlatform()).then(
+    resolveDiagnosticBuildInfo(appPlatform()).then(
       (label) => { if (!cancelled) setBuildLabel(label); },
       () => {},
     );
