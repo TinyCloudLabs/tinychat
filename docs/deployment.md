@@ -14,6 +14,38 @@ the Pages SPA fallback in `frontend/public/_redirects`.
 
 ---
 
+## From PR to verified deployment
+
+Record the owner, target services, feature audience and one user-visible acceptance test in the PR.
+Keep one person responsible for the handoff through verification. Use these states in the task or PR.
+
+| State | Evidence and next step |
+| --- | --- |
+| In review | Check the target branch and overlapping work. Run `gh pr checks NUMBER --required`. If a required job was canceled, inspect the latest run for the same head and rerun the canceled job before merging. |
+| Merged | Record the main merge SHA. Retarget dependent PRs to main, review their new diff and recheck required jobs. Wait for Release to finish versioning before choosing a deploy SHA. |
+| Released | Record the exact source SHA and tags. A beta or Pages preview still leaves production unchanged. Review all included changes and the rollback revision before dispatch. |
+| Deployed | Link each workflow run. Private bots have a [separate rollout](../bots/README.md#deploying). For compatible changes deploy those first, then use the existing [production workflow](../README.md#releases) for backend followed by web. Confirm the selected ref and health probe in the bots run. |
+| Verified | Check the services below. Confirm the intended audience can perform the acceptance test and an ineligible account still lacks access. Record the outcome and any remaining feature flag or device rollout. |
+
+Use an authenticated GitHub CLI and Node from the repo. These commands are read-only.
+
+```bash
+node scripts/release/status.mjs --pr 1373 --pr 1374
+node scripts/release/status.mjs --pr 1374 --expect "$DEPLOY_SHA"
+```
+
+With `--expect`, pass the full **source commit** selected for deployment. The check fails if a listed PR
+has no main merge in that history, the production commit does not reproduce the source tree, the branch moves,
+a web host misses the production commit, or the API reports a different source revision.
+For an intentionally partial rollout add `--target web` or `--target backend`.
+Without an expected revision the command reports current versions and availability only.
+The bots workflow link is a lead for manual verification. Its workflow SHA can differ from its requested ref.
+The status command cannot verify a private chat, a device update, a feature flag or whether a later commit reverted behavior.
+
+If an operation fails, report which services already changed, the last verified revision per service,
+the blocker and the next responsible person. Check the deployment summary before retrying or rolling back.
+Keep private prompts, account lists and credentials out of the report.
+
 ## 1. Frontend → Cloudflare Pages (`tinycloud.chat`)
 
 The build output is `frontend/dist`. `VITE_*` values are baked at **build
