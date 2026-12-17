@@ -187,12 +187,16 @@ function BriefPage({ href }: { href: string }) {
   return <BriefMarkdown markdown={read.text} base={href} />;
 }
 
-/** A brief in a sheet titled with its title. Controlled: the caller owns `open`. */
-export function BriefSheet({ brief, readBody, open, onOpenChange }: {
+/**
+ * A brief in a sheet titled with its title. Controlled: the caller owns `open`. `onCloseAutoFocus` lets the caller
+ * return focus itself (the feed does, without scrolling the card being read).
+ */
+export function BriefSheet({ brief, readBody, open, onOpenChange, onCloseAutoFocus }: {
   brief: Brief;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   const hasSanitizedHtml = Boolean(brief.html || brief.htmlKey);
   const page = !brief.markdown && !hasSanitizedHtml && brief.url ? briefPage(brief.url) : undefined;
@@ -203,6 +207,7 @@ export function BriefSheet({ brief, readBody, open, onOpenChange }: {
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0 data-[state=open]:duration-250 data-[state=closed]:duration-150 motion-reduce:!animate-none" />
       <Dialog.Content
         aria-describedby={undefined}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={[
           "fixed z-50 flex flex-col bg-card text-card-foreground outline-none",
           // Phone: the whole screen, clear of the status bar, the notch and the home indicator.

@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
-import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowUpDownIcon, ArrowUpIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import { BotWorkingStatus } from "@/bots/BotWorking";
 import { MAIN_BOT } from "@/bots/BotAvatar";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
@@ -59,7 +59,7 @@ import { CardWaitContext, useAnnounceWait, type CardWait, type WaitReport } from
 import { OptionsToggle } from "./OptionsToggle";
 import { SendPills, type PillItem } from "./SendPills";
 import { HeldDrafts } from "./heldDrafts";
-import { BriefButton, LazyBriefSheet } from "./BriefButton";
+import { BriefButton, BriefHost, type BriefRequest, LazyBriefSheet } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
 import { openHtmlInApp, plainClick } from "./inAppLink";
 import { briefOf, isSafeKvKey } from "./brief";
@@ -85,6 +85,18 @@ import { entryKey as keyOf, isTypedPayload, lineageIndex, newestByLineage } from
 const SENT_NOTE_MS = 1400;
 /** A load that changes nothing still moves the clock once it is this far behind, so relative times stay current. */
 const CLOCK_STALE_MS = 60_000;
+/** Scrolled further than this, the owner is reading: cards that arrive wait behind the "N new updates" pill. */
+const READING_SCROLL_PX = 48;
+/** Back within this of the top, the cards waiting behind the pill come in. */
+const RELEASE_SCROLL_PX = 24;
+/** The line under the pinned row where reading happens: the card across it is the one kept still. */
+const READING_LINE_PX = 64;
+/** A card by itself, across its revisions. */
+const cardOf = (entry: HomeFeedEntry) => JSON.stringify([entry.source.sourceId, entry.state.card.cardId]);
+/** The list item drawing a card's lineage, if one is on screen. */
+const itemOf = (root: HTMLElement, lineage: string | undefined) => lineage === undefined
+  ? undefined
+  : [...root.querySelectorAll<HTMLElement>("li[data-lineage-key]")].find((node) => node.dataset.lineageKey === lineage);
 /** The pill's words while a send is written (TC-3299), and the screen-reader line every wait ends with. */
 const SENDING_COPY = "Sending…";
 const UNDO_AVAILABLE = "Undo is available until then.";
@@ -747,6 +759,30 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   useEffect(() => () => ownDrafts.current.clear(), []);
   currentSource.current = source;
   const mainRef = useRef<HTMLElement>(null);
+  // Reading stays put (TC-4739). A live update never moves the card being read: an open brief holds every update
+  // until it closes, cards that arrive while the owner reads wait behind a "N new updates" pill, and whatever still
+  // changes above the card is paid back in scroll before paint (`keepAnchor` and the layout effect after it).
+  const [brief, setBrief] = useState<BriefRequest | null>(null);
+  const [briefOpen, setBriefOpen] = useState(false);
+  const briefRef = useRef<BriefRequest | null>(null);
+  briefRef.current = briefOpen ? brief : null;
+  const openedRef = useRef(opened);
+  openedRef.current = opened;
+  const liftRef = useRef(lift);
+  liftRef.current = lift;
+  // The latest load not yet on screen, and how many cards it adds.
+  const held = useRef<HomeFeedSnapshot | null>(null);
+  const [heldCount, setHeldCount] = useState(0);
+  // The card to keep still through the next commit: its lineage and its top in the viewport.
+  const anchor = useRef<{ key: string; offset: number } | null>(null);
+  // Set with each live commit, so the list jumps rather than slides (densityMorph.tsx), and read by that render only:
+  // the next render (a tap) animates again, with no extra render to switch it off.
+  const stillCommit = useRef(false);
+  const still = stillCommit.current;
+  useLayoutEffect(() => { stillCommit.current = false; });
+  const showRef = useRef<(next: HomeFeedSnapshot) => void>(() => {});
+  // Where each card sat in the list at the last render, by lineage (`inSlot`).
+  const rowSlots = useRef(new Map<string, number>());
   useLayoutEffect(() => {
     const root = mainRef.current;
     if (!root || !feedShown) return;
@@ -924,11 +960,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           // A load that changed nothing keeps the snapshot on screen (no render), and one that changed some cards keeps
           // the other cards' objects, so the memos and caches keyed on them still hold. The clock moves with a change
           // (everything is recomputed then anyway) or by its own timer, and at most a minute behind for "5m ago" times.
-          const shown = shownSnapshot.current;
-          const shared = shareSnapshot(shown, next);
-          const now = Date.now();
-          if (shared !== shown) { shownSnapshot.current = shared; setSnapshot(shared); setClock(now); }
-          else setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
+          showRef.current(next);
           setNetworkLoaded(!next.historyPending);
           transientRetries = 0;
           window.clearTimeout(retryTimer);
@@ -1029,6 +1061,123 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     ...snapshotEntries,
     ...(activeOutside ? [activeOutside] : []),
   ]), [snapshotEntries, activeOutside]);
+
+  /** The owner is reading: scrolled down, a card open in place, or focus in a card. */
+  const reading = () => {
+    const root = mainRef.current;
+    if (!root) return false;
+    if (root.scrollTop > READING_SCROLL_PX) return true;
+    if (!liftRef.current && openedRef.current.size > 0) return true;
+    const focused = document.activeElement;
+    return focused instanceof HTMLElement && root.contains(focused) && focused.closest("li[data-card-key]") !== null;
+  };
+  /**
+   * What of a load goes on screen now. An open brief holds all of it; while the owner reads, cards new to the feed
+   * wait (`held`) and the cards already shown take their changes (an agent's reply among them) at once.
+   */
+  const admit = (shown: HomeFeedSnapshot | null, next: HomeFeedSnapshot): HomeFeedSnapshot => {
+    const known = new Set(shown?.entries.map(cardOf));
+    const arrived = new Set(next.entries.map(cardOf).filter((card) => !known.has(card)));
+    const hold = !!shown && (!!briefRef.current || (arrived.size > 0 && reading()));
+    held.current = hold ? next : null;
+    setHeldCount(hold ? arrived.size : 0);
+    if (!hold) return next;
+    return briefRef.current ? shown : { ...next, entries: next.entries.filter((entry) => known.has(cardOf(entry))) };
+  };
+  /**
+   * Notes the card to keep still through the next commit: the card whose brief is open (or `prefer`), else a card
+   * the owner opened or works on that is in view, else the card across the reading line. At the top with nothing
+   * open, nothing is kept: new cards simply come in above.
+   */
+  const keepAnchor = (prefer?: string) => {
+    anchor.current = null;
+    const root = mainRef.current;
+    if (!root) return;
+    const top = root.scrollTop;
+    const briefKey = prefer ?? briefRef.current?.anchorKey;
+    const engaged = [...openedRef.current, ...(activeRef.current ? [lineageKey(activeRef.current)] : [])];
+    if (top <= 0 && briefKey === undefined && !engaged.length) return;
+    const bottom = top + root.clientHeight;
+    const inView = (node: HTMLElement | undefined): node is HTMLElement => {
+      if (!node) return false;
+      const y = topInScroller(node, root);
+      return y < bottom && y + node.offsetHeight > top;
+    };
+    const node = itemOf(root, briefKey)
+      ?? engaged.map((key) => itemOf(root, key)).find(inView)
+      ?? [...root.querySelectorAll<HTMLElement>("li[data-lineage-key]")].find((item) => topInScroller(item, root) + item.offsetHeight > top + READING_LINE_PX);
+    if (node?.dataset.lineageKey !== undefined) anchor.current = { key: node.dataset.lineageKey, offset: topInScroller(node, root) - top };
+  };
+  /**
+   * Puts a load on screen. A load that changed nothing keeps the snapshot (no render), and one that changed some
+   * cards keeps the other cards' objects, so the memos and caches keyed on them still hold. `all` takes everything
+   * held (the pill, or back at the top) and keeps no card still: the owner asked to see the new cards.
+   */
+  const show = (next: HomeFeedSnapshot, { all = false, prefer }: { all?: boolean; prefer?: string } = {}) => {
+    const shown = shownSnapshot.current;
+    if (all) { held.current = null; setHeldCount(0); }
+    const shared = shareSnapshot(shown, all ? next : admit(shown, next));
+    const now = Date.now();
+    if (shared === shown) { setClock((current) => now - current >= CLOCK_STALE_MS ? now : current); return; }
+    if (all) anchor.current = null; else keepAnchor(prefer);
+    shownSnapshot.current = shared;
+    stillCommit.current = true;
+    setSnapshot(shared); setClock(now);
+  };
+  showRef.current = (next) => show(next);
+  // Before paint, the kept card goes back to where it was in the viewport. Found by lineage, so a revision that
+  // swaps in place (an agent's reply, TC-4691) is still the same card.
+  useLayoutEffect(() => {
+    const kept = anchor.current;
+    anchor.current = null;
+    const root = mainRef.current;
+    const node = root && kept ? itemOf(root, kept.key) : undefined;
+    if (!root || !kept || !node) return;
+    const delta = topInScroller(node, root) - root.scrollTop - kept.offset;
+    if (delta) root.scrollTop = Math.max(0, root.scrollTop + delta);
+  }, [snapshot]);
+  /** The pill, or scrolling back to the top: the waiting cards come in. */
+  const releaseHeld = (toTop: boolean) => {
+    const next = held.current;
+    if (next) show(next, { all: true });
+    else setHeldCount(0);
+    if (toTop && mainRef.current) mainRef.current.scrollTop = 0;
+  };
+  const releaseRef = useRef(releaseHeld);
+  releaseRef.current = releaseHeld;
+  useEffect(() => {
+    const root = mainRef.current;
+    if (!root || !heldCount) return;
+    const onScroll = () => { if (root.scrollTop <= RELEASE_SCROLL_PX && !briefRef.current) releaseRef.current(false); };
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => root.removeEventListener("scroll", onScroll);
+  }, [heldCount]);
+  // One brief sheet for the feed (BriefButton.tsx). Closing it lets in what waited, with its card kept still.
+  const openBrief = useCallback((request: BriefRequest) => {
+    briefRef.current = request;
+    setBrief(request);
+    setBriefOpen(true);
+  }, []);
+  const closeBrief = () => {
+    const closing = briefRef.current;
+    briefRef.current = null;
+    setBriefOpen(false);
+    const next = held.current;
+    if (next) show(next, { prefer: closing?.anchorKey });
+  };
+  // Focus goes back to "Read the brief" without scrolling, when the button is in view; out of view, the sheet's own
+  // focus return brings it into view.
+  const returnBriefFocus = (event: Event) => {
+    const root = mainRef.current;
+    const trigger = brief?.trigger.isConnected ? brief.trigger : root && itemOf(root, brief?.anchorKey)?.querySelector<HTMLElement>("[data-brief-trigger]");
+    if (!root || !trigger) return;
+    const box = trigger.getBoundingClientRect();
+    const view = root.getBoundingClientRect();
+    if (box.bottom <= view.top || box.top >= view.bottom) return;
+    event.preventDefault();
+    trigger.focus({ preventScroll: true });
+  };
+  const briefHost = useMemo(() => ({ open: openBrief, openKey: briefOpen ? brief?.anchorKey ?? null : null }), [openBrief, briefOpen, brief]);
   const contextFor = useMemo(() => {
     const entries = snapshot?.entries ?? [];
     const current = typedContexts(entries, snapshot?.sitrep, clock);
@@ -1453,6 +1602,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }, [contextFor, sortBy]);
   const groupedRows = useMemo(() => rowsOf(matching), [matching, rowsOf]);
   let rows = groupedRows;
+  // A kept card that left the list goes back to the place it had (not to the top), so nothing below it moves.
+  const inSlot = (entry: HomeFeedEntry, row: Row): Row[] => {
+    const slot = Math.min(rowSlots.current.get(lineageKey(entry)) ?? 0, groupedRows.length);
+    return [...groupedRows.slice(0, slot), row, ...groupedRows.slice(slot)];
+  };
   let selected = openSelected;
   let promotedFromLineage: string | null = null;
   // A card the owner is working on stays bound to its exact issuance when a newer one arrives: it keeps its place (in
@@ -1476,11 +1630,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       rows = groupedRows.slice();
       rows[successor] = { kind: "card", item: current, retained: true };
     }
-    else if (retainsExpired(current)) {
-      rows = [{ kind: "card", item: current, expiredRetained: true }, ...groupedRows];
-    }
-    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = [{ kind: "card", item: current, retained: true }, ...groupedRows];
+    else if (retainsExpired(current)) rows = inSlot(current, { kind: "card", item: current, expiredRetained: true });
+    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = inSlot(current, { kind: "card", item: current, retained: true });
   }
+  rowSlots.current = new Map(rows.flatMap((row, index) => row.kind === "card" ? [[lineageKey(row.item), index] as const] : []));
   const selectedKey = selected ? keyOf(selected) : null;
   const selectedLineage = selected ? lineageKey(selected) : null;
   activeRef.current = selected ?? null;
@@ -2132,7 +2285,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {!retained && unsent && <p role="alert" className="mt-3 text-[13px]"><SeenAfterUndo onSeen={seenUnsent}><NotSent label={heldLabel} changed={unsent.outcome === "replaced"} {...wordsOf(heldLabel)} /></SeenAfterUndo></p>}
       {held?.outcome === "held" && <div role="status" className="mt-3 text-[13px]"><AnswerFailedLine held />{words && <p className="mt-1 text-foreground"><b className="font-semibold" {...(words.full ? { title: words.full, "aria-label": `“${words.full}”` } : {})}>{words.label}</b></p>}</div>}
       {/* The agent's one-page brief, read in the app beside the decision. */}
-      {!draft && brief && <BriefButton brief={brief} readBody={source.readBody} className="mt-3" />}
+      {!draft && brief && <BriefButton brief={brief} readBody={source.readBody} anchorKey={lineageKey(entry)} className="mt-3" />}
       {!draft && <ReportLink entry={entry} readBody={source.readBody} />}
       {adaptiveOn && adaptiveBlocksList.length > 0 && <div data-inline-blocks="">{adaptiveBlocksOf(entry, key)}</div>}
       {adaptiveOn && (() => {
@@ -2181,7 +2334,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
-              below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
+              below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} anchorKey={lineageKey(entry)} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
             } } : {})} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
@@ -2228,7 +2381,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
           : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
         : "";
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
+    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} data-lineage-key={key} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -2242,18 +2395,34 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {snoozedOnly && !openHere && snoozedNow(entry, clock) && <div className="flex justify-end px-2 pb-2"><button type="button" onClick={() => void unsnooze(entry)} className={footActionClass}>Bring back now</button></div>}
     </MorphItem>;
   };
-  const asRow = (row: Row) => row.kind === "card";
-  /** A section's items: groups on their own, and each run of cards (rows, and a card open in its row) together in one bordered list. */
+  const asRow = (row: Row): row is Extract<Row, { kind: "card" }> => row.kind === "card";
+  // Each run's list key, by the lineage of the cards in it (renderList).
+  const runKeys = useRef(new Map<string, string>());
+  /**
+   * A section's items: groups on their own, and each run of cards (rows, and a card open in its row) together in one
+   * bordered list. A run keeps the key it had while any of its cards stays in it, so a card arriving at its top or a
+   * group changing above it never remounts the cards below (an open brief or a half-typed reply in one survives).
+   */
   function renderList(list: Row[]) {
     const out: ReactNode[] = [];
     let run: ReactNode[] = [];
+    let lineages: string[] = [];
+    const used = new Set<string>();
     const flush = () => {
       if (!run.length) return;
-      out.push(<li key={`rows-${out.length}`} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
+      let runKey = lineages.map((lineage) => runKeys.current.get(lineage)).find((candidate) => candidate !== undefined && !used.has(candidate));
+      if (runKey === undefined) {
+        runKey = `rows-${lineages[0]}`;
+        for (let n = 2; used.has(runKey); n += 1) runKey = `rows-${lineages[0]}-${n}`;
+      }
+      used.add(runKey);
+      for (const lineage of lineages) runKeys.current.set(lineage, runKey);
+      out.push(<li key={runKey} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
       run = [];
+      lineages = [];
     };
     for (const row of list) {
-      if (asRow(row)) run.push(renderRow(row));
+      if (asRow(row)) { run.push(renderRow(row)); lineages.push(lineageKey(row.item)); }
       else { flush(); out.push(renderRow(row)); }
     }
     flush();
@@ -2600,9 +2769,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {id === "needs" && ruleSuggestionSlot()}
     </section>;
   };
-  return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
+  return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}><BriefHost.Provider value={briefHost}>
     <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[848px] lg:px-8 lg:pt-10 xl:max-w-[920px]">
-    <MorphConfig>
+    <MorphConfig still={still}>
     <VisitReads.Provider value={reads}>
       {/* One header for every state, phone and desktop (briefs/feed-lab/design/toprow). "Feed" with the Agents pill on
           its line, the summary, then one row: the island (Needs you · Updates · History, the stream's map), Sort, and
@@ -2762,6 +2931,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         </div>}
       </FloatingHeader>
       <SendPills items={pills} />
+      {/* Cards that arrived while the owner read: here, not above the card being read. Back at the top they come in. */}
+      {heldCount > 0 && <div className="pointer-events-none sticky top-16 z-20 flex h-0 justify-center">
+        <button type="button" data-held-updates="" onClick={() => releaseHeld(true)} className={`pointer-events-auto mt-1 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-card px-4 text-sm font-medium text-foreground shadow-float transition-colors hover:bg-surface-2 active:bg-surface-2 fine:min-h-9 ${focusRing}`}>
+          <ArrowUpIcon aria-hidden className="size-4 shrink-0" />
+          {heldCount === 1 ? "1 new update" : `${heldCount} new updates`}
+        </button>
+      </div>}
+      <div role="status" data-held-updates-status="" className="sr-only">{heldCount > 0 ? (heldCount === 1 ? "1 new update above" : `${heldCount} new updates above`) : ""}</div>
       <div inert={!!pageEntry || !!liftedShown}>
       {ask}
       {finishSetup}
@@ -3534,5 +3711,6 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         }}
       />
     )}
-  </main></MotionFeatures></PendingSendContext.Provider>;
+    {brief && <LazyBriefSheet brief={brief.brief} readBody={brief.readBody} open={briefOpen} onOpenChange={(open) => { if (!open) closeBrief(); }} onCloseAutoFocus={returnBriefFocus} />}
+  </BriefHost.Provider></main></MotionFeatures></PendingSendContext.Provider>;
 }

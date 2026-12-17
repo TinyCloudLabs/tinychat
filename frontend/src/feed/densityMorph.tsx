@@ -8,7 +8,7 @@
 //   <MorphConfig>                                    one around every list of cards (and anything between them)
 //     <ul>…<MorphItem key={key} contentKey={open ? "full" : "compact"} data-card-key={key}>…</MorphItem>…</ul>
 //   </MorphConfig>
-import { type ReactNode, type Ref, useRef } from "react";
+import { type ReactNode, type Ref, createContext, useContext, useRef } from "react";
 import { AnimatePresence, LayoutGroup, LazyMotion, MotionConfig, type Transition, m, useIsPresent, useReducedMotion } from "motion/react";
 
 import { cn } from "@/lib/utils";
@@ -36,14 +36,21 @@ export function MotionFeatures({ children }: { children: ReactNode }) {
 }
 
 /**
+ * True while the list takes in cards that arrived on their own (a live update), not from a tap: boxes then jump
+ * straight to their new places, so no card slides under the reader while the feed keeps the one being read still.
+ */
+const StillLayout = createContext(false);
+
+/**
  * Wrap every list of cards in one of these (one wrapper around all of them, not one per list).
  * - `LayoutGroup`: when any card changes, every card in the group measures itself, so cards in other lists and
  *   further down slide to their new places instead of jumping.
  * - `MotionConfig reducedMotion="user"`: with the system's reduce-motion setting on, boxes jump and only fades
  *   remain. MorphItem already does this on its own; this covers anything else animated inside the lists.
+ * - `still`: see StillLayout.
  */
-export function MorphConfig({ children }: { children: ReactNode }) {
-  return <MotionConfig reducedMotion="user"><LayoutGroup>{children}</LayoutGroup></MotionConfig>;
+export function MorphConfig({ children, still = false }: { children: ReactNode; still?: boolean }) {
+  return <MotionConfig reducedMotion="user"><LayoutGroup><StillLayout.Provider value={still}>{children}</StillLayout.Provider></LayoutGroup></MotionConfig>;
 }
 
 export type MorphItemProps = {
@@ -67,14 +74,15 @@ export type MorphItemProps = {
  */
 export function MorphItem({ contentKey, children, className, ...attributes }: MorphItemProps) {
   const reduce = useReducedMotion();
+  const still = useContext(StillLayout);
   const ref = useRef<HTMLLIElement>(null);
-  return <m.li ref={ref} {...attributes} layout transition={{ layout: reduce ? INSTANT : LAYOUT_TWEEN }}
+  return <m.li ref={ref} {...attributes} layout transition={{ layout: reduce || still ? INSTANT : LAYOUT_TWEEN }}
     onLayoutAnimationStart={() => ref.current?.setAttribute("data-morphing", "")}
     onLayoutAnimationComplete={() => ref.current?.removeAttribute("data-morphing")}
     // `relative`: the leaving content is positioned against the item while it fades.
     className={cn("relative data-[morphing]:overflow-clip", className)}>
     <AnimatePresence initial={false} mode="popLayout">
-      <MorphContent key={contentKey} reduce={!!reduce}>{children}</MorphContent>
+      <MorphContent key={contentKey} reduce={!!reduce} still={still}>{children}</MorphContent>
     </AnimatePresence>
   </m.li>;
 }
@@ -84,10 +92,10 @@ export function MorphItem({ contentKey, children, className, ...attributes }: Mo
  * it. Content on its way out takes no taps or focus and is hidden from screen readers (`inert`). With reduced
  * motion it leaves at once, so it never sits over the cards below; the new content still fades in.
  */
-function MorphContent({ children, reduce, ref }: { children: ReactNode; reduce: boolean; ref?: Ref<HTMLDivElement> }) {
+function MorphContent({ children, reduce, still, ref }: { children: ReactNode; reduce: boolean; still: boolean; ref?: Ref<HTMLDivElement> }) {
   const present = useIsPresent();
   return <m.div ref={ref} layout="position" inert={!present}
-    transition={{ layout: reduce ? INSTANT : LAYOUT_TWEEN }}
+    transition={{ layout: reduce || still ? INSTANT : LAYOUT_TWEEN }}
     initial={{ opacity: 0 }} animate={{ opacity: 1, transition: FADE_IN }} exit={{ opacity: 0, transition: reduce ? INSTANT : FADE_OUT }}>
     {children}
   </m.div>;

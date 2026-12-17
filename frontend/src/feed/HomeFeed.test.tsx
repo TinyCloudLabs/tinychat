@@ -465,7 +465,15 @@ test("new urgent arrivals cannot replace the focused response or its input node"
   activeInput.focus();
   store.durable.entries.unshift(decision("urgent-new", 1, 100));
   await act(async () => store.notify());
+  // While the owner types in a card, a new card waits behind the pill instead of landing above it (TC-4739).
+  expect(item(view.host, "Question urgent-new")).toBeNull();
+  const pill = view.host.querySelector<HTMLButtonElement>("button[data-held-updates]")!;
+  expect(pill.textContent).toBe("1 new update");
+  expect(answer(view.host) === activeInput).toBe(true);
+  expect(document.activeElement === activeInput).toBe(true);
+  await act(async () => pill.click());
   expect(item(view.host, "Question urgent-new")).not.toBeNull();
+  expect(view.host.querySelector("button[data-held-updates]")).toBeNull();
   expect(answer(view.host) === activeInput).toBe(true);
   expect(document.activeElement === activeInput).toBe(true);
   expect(activeInput.value).toBe("Still answering the original question");
