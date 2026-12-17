@@ -144,6 +144,12 @@
   Content-Type: application/json; charset=utf-8
   Access-Control-Allow-Origin: *
 
+# Sign-out HTTP cache and cookie clear header backstop (never precached by the service worker).
+/sign-out-clear.json
+  Cache-Control: no-store
+  Content-Type: application/json; charset=utf-8
+  Clear-Site-Data: "cache", "cookies"
+
 /handoff
   Referrer-Policy: no-referrer
 /handoff/

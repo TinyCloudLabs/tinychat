@@ -105,9 +105,13 @@ class ExoBridgeViewController: CAPBridgeViewController {
         }
         // TC-524 location spike: Debug builds only (LocationRecorder.swift). Release has no location code at all.
         bridge?.registerPluginInstance(LocationPlugin())
-        webView?.configuration.userContentController.addUserScript(WKUserScript(
-            source: Self.smokeSubframeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
-        startSmokeProbe()
+        if ProcessInfo.processInfo.environment["EXO_PERF"] == "1" {
+            startPerfProbe()
+        } else {
+            webView?.configuration.userContentController.addUserScript(WKUserScript(
+                source: Self.smokeSubframeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+            startSmokeProbe()
+        }
         #endif
         #if EXO_FRAME_PROBE
         // CI-only frame probe (TC-3677, FrameProbe.swift): only the mobile workflow's Release simulator job compiles it.
@@ -528,6 +532,170 @@ class ExoBridgeViewController: CAPBridgeViewController {
     private static func smokeProbeError(_ message: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: ["error": message]) else { return #"{"error":"unknown"}"# }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    // MARK: - Launch performance probe (Debug builds with EXO_PERF=1 only)
+
+    private final class PerfResumeMessageHandler: NSObject, WKScriptMessageHandler {
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame else { return }
+            let wallMs = Date().timeIntervalSince1970 * 1000.0
+            var payload: [String: Any] = ["wallMs": wallMs]
+            if let dict = message.body as? [String: Any], let perfNow = dict["perfNowMs"] as? Double {
+                payload["perfNowMs"] = perfNow
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+               let json = String(data: data, encoding: .utf8) {
+                print("EXO_PERF_RESUME \(json)")
+                fflush(stdout)
+                Logger(subsystem: "xyz.tinycloud.exo", category: "perf").notice("EXO_PERF_RESUME \(json, privacy: .public)")
+            }
+        }
+    }
+
+    private static let perfResumeUserScript = """
+        (() => {
+          let wasHidden = document.visibilityState === "hidden";
+          document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "hidden") {
+              wasHidden = true;
+              return;
+            }
+            if (wasHidden && document.visibilityState === "visible") {
+              wasHidden = false;
+              const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.exoPerfResume;
+              if (h) h.postMessage({ perfNowMs: performance.now() });
+            }
+          });
+        })();
+        """
+
+    private static let perfProbeScript = """
+        const nav = performance.getEntriesByType("navigation")[0] || null;
+        const paints = {};
+        for (const entry of performance.getEntriesByType("paint")) {
+          paints[entry.name] = Math.round(entry.startTime * 100) / 100;
+        }
+        const exoMarks = performance.getEntriesByType("mark")
+          .filter((entry) => entry.name.startsWith("exo:"))
+          .map((entry) => {
+            const raw = entry.detail && typeof entry.detail === "object" ? entry.detail : null;
+            const detail = {};
+            if (raw && typeof raw.state === "string") detail.state = raw.state;
+            if (raw && typeof raw.from === "string") detail.from = raw.from;
+            return { name: entry.name, startTime: Math.round(entry.startTime * 100) / 100, detail };
+          });
+        if (!exoMarks.some((mark) => mark.name === targetName)) {
+          return JSON.stringify({ ready: false });
+        }
+        const nonApp = performance.getEntriesByType("resource")
+          .filter((entry) => !entry.name.startsWith("capacitor://") && !entry.name.startsWith("data:") && !entry.name.startsWith("blob:"));
+        const nonAppBeforeMark = {};
+        for (const mark of exoMarks) {
+          nonAppBeforeMark[mark.name] = nonApp.filter((entry) => entry.startTime <= mark.startTime).length;
+        }
+        return JSON.stringify({
+          ready: true,
+          timeOrigin: performance.timeOrigin,
+          dclMs: nav ? Math.round(nav.domContentLoadedEventEnd * 100) / 100 : null,
+          loadMs: nav ? Math.round(nav.loadEventEnd * 100) / 100 : null,
+          paints,
+          exoMarks,
+          nonAppResourceCount: nonApp.length,
+          nonAppBeforeMark,
+        });
+        """
+
+    private var perfProbeTimer: Timer?
+    private var perfProbeInFlight = false
+
+    private static func processStartEpochMs() -> Double {
+        // Read extern_proc.p_starttime (first 12 bytes of Darwin kinfo_proc: 8-byte tv_sec + 4-byte tv_usec)
+        // using raw bytes so the iOS SDK does not depend on macOS-only kinfo_proc headers.
+        var mib: [Int32] = [1, 14, 1, getpid()] // CTL_KERN = 1, KERN_PROC = 14, KERN_PROC_PID = 1
+        var buf = [UInt8](repeating: 0, count: 1024)
+        var size = buf.count
+        let rc = buf.withUnsafeMutableBytes { raw -> Int32 in
+            guard let base = raw.baseAddress else { return -1 }
+            return mib.withUnsafeMutableBufferPointer { mibPtr in
+                sysctl(mibPtr.baseAddress, UInt32(mibPtr.count), base, &size, nil, 0)
+            }
+        }
+        guard rc == 0, size >= 12 else { return 0 }
+        let sec = buf.withUnsafeBytes { $0.load(fromByteOffset: 0, as: Int64.self) }
+        let usec = buf.withUnsafeBytes { $0.load(fromByteOffset: 8, as: Int32.self) }
+        guard sec >= 946_684_800, sec <= 4_102_444_800, usec >= 0, usec < 1_000_000 else { return 0 }
+        return (Double(sec) * 1000.0) + (Double(usec) / 1000.0)
+    }
+
+    private func startPerfProbe() {
+        let controller = webView?.configuration.userContentController
+        controller?.add(PerfResumeMessageHandler(), name: "exoPerfResume")
+        controller?.addUserScript(WKUserScript(
+            source: Self.perfResumeUserScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+
+        if ProcessInfo.processInfo.environment["EXO_PERF_FIXTURE"] == "feed" {
+            let query = ProcessInfo.processInfo.environment["EXO_PERF_FIXTURE_QUERY"]
+                ?? "mode=device-copy&needs=54&updates=6&mix=mixed&network=deferred"
+            let encodedQuery = String(
+                data: (try? JSONSerialization.data(withJSONObject: ["?\(query)"])) ?? Data(#"["?"]"#.utf8),
+                encoding: .utf8
+            ) ?? #"["?"]"#
+            let redirectScript = """
+                (() => {
+                  const q = \(encodedQuery)[0];
+                  if (location.pathname === "/") location.replace("/perf/perf-feed.html" + q);
+                })();
+                """
+            controller?.addUserScript(WKUserScript(
+                source: redirectScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+
+        if ProcessInfo.processInfo.environment["EXO_PERF_OFFLINE"] == "1" {
+            let rules = #"[{"trigger":{"url-filter":"^https?://.*"},"action":{"type":"block"}}]"#
+            WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "exo-perf-offline",
+                encodedContentRuleList: rules
+            ) { [weak self] list, _ in
+                guard let list else { return }
+                DispatchQueue.main.async {
+                    self?.webView?.configuration.userContentController.add(list)
+                }
+            }
+        }
+
+        let timer = Timer(timeInterval: 0.1, target: self, selector: #selector(runPerfProbe), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        perfProbeTimer = timer
+    }
+
+    @objc private func runPerfProbe() {
+        guard let webView = webView, !webView.isLoading, perfProbeTimer != nil, !perfProbeInFlight else { return }
+        perfProbeInFlight = true
+        let targetName = ProcessInfo.processInfo.environment["EXO_PERF_FIXTURE"] == "feed"
+            ? "exo:feed-first-paint"
+            : "exo:session-settled"
+        webView.callAsyncJavaScript(Self.perfProbeScript, arguments: ["targetName": targetName], in: nil, in: .page) { [weak self] result in
+            guard let self = self, self.perfProbeTimer != nil else { return }
+            self.perfProbeInFlight = false
+            guard case .success(let value) = result,
+                  let text = value as? String,
+                  var object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any],
+                  (object["ready"] as? Bool) == true else { return }
+
+            self.perfProbeTimer?.invalidate()
+            self.perfProbeTimer = nil
+            object.removeValue(forKey: "ready")
+            object["processStartEpochMs"] = Self.processStartEpochMs()
+            object["didFinishLaunchingEpochMs"] = AppDelegate.didFinishLaunchingEpochMs
+            object["emittedEpochMs"] = Date().timeIntervalSince1970 * 1000.0
+            if let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+               let line = String(data: data, encoding: .utf8) {
+                print("EXO_PERF \(line)")
+                fflush(stdout)
+                Logger(subsystem: "xyz.tinycloud.exo", category: "perf").notice("EXO_PERF \(line, privacy: .public)")
+            }
+        }
     }
     #endif
 }

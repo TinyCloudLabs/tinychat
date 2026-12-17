@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act } from "react";
+import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import { findSecrets, parseSitrepCardPayload, redactSecrets } from "@tinyboilerplate/core/feed/sitrep";
 import { installDom } from "@/test/dom";
@@ -75,10 +76,11 @@ let restore: (() => void) | undefined;
 const roots = new Set<Root>();
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
-  roots.clear(); restore?.(); restore = undefined;
+  roots.clear(); MotionGlobalConfig.skipAnimations = false; restore?.(); restore = undefined;
 });
 async function mount(source: HomeFeedSource) {
   restore ??= installDom();
+  MotionGlobalConfig.skipAnimations = true;
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host); roots.add(root);
   await act(async () => root.render(<FeedViewEntries realEntries={[]} source={source} />));

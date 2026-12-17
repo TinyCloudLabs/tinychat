@@ -662,6 +662,7 @@ describe("desktop recorder adapter", () => {
 
       fixture.bridge.elapsed = 60_000;
       await fixture.recorder.stop();
+      await fixture.engine.plugin.awaitAudioReady?.("new-session");
       const saved = (await fixture.engine.plugin.listPending()).recordings;
       expect(saved).toHaveLength(1);
       expect(saved[0]).toMatchObject({ id: "new-session", sizeBytes: 3, ledger: { localAudio: { state: "ready" } } });
@@ -718,6 +719,7 @@ describe("desktop recorder adapter", () => {
       bridge.files.set("new-live", Uint8Array.of(41, 42, 43));
       bridge.elapsed = 60_000;
       await recorder.stop();
+      await engine.plugin.awaitAudioReady?.("new-live");
       expect(bridge.current).toBeNull();
       expect(await store.hasTombstone(id)).toBe(true);
       const saved = (await engine.plugin.listPending()).recordings;
@@ -1111,7 +1113,7 @@ describe("desktop recorder adapter", () => {
     });
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("transcripts", "readwrite");
-      tx.objectStore("transcripts").delete(id);
+      tx.objectStore("transcripts").clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -1368,6 +1370,7 @@ describe("desktop recorder adapter", () => {
         error: "rerun failed", rerunRev: 2, rerunBaseRev: 1, rerunBaseHash: "a".repeat(32) });
       engine.dispose();
       store.close();
+      whisper.calls.length = 0;
 
       store = await openWebStore({ env, dbName, locks: memoryLocks(), decodeCheck: null,
         audio: () => createFileAudioBlobStore(bridge) });

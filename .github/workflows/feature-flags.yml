@@ -1,6 +1,7 @@
 name: Feature flag registry
 
 on:
+  merge_group:
   pull_request:
     paths:
       - wrangler.toml

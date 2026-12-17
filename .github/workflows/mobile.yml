@@ -87,8 +87,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - name: Test ios-simulator-smoke.sh and ios-frame-probe.sh
-        run: node --test mobile/scripts/ios-simulator-smoke.test.mjs mobile/scripts/ios-frame-probe.test.mjs
+      - name: Test mobile perf and simulator scripts
+        run: node --test mobile/scripts/ios-simulator-smoke.test.mjs mobile/scripts/ios-frame-probe.test.mjs mobile/scripts/ios-perf-probe.test.mjs mobile/scripts/android-perf/measure.test.mjs
 
   ios:
     name: iOS (simulator build and smoke test)
@@ -175,6 +175,9 @@ jobs:
       - name: Sync Capacitor
         run: bun run --cwd mobile sync ios
 
+      - name: Build debug perf feed fixture
+        run: PERF_OUT="$GITHUB_WORKSPACE/mobile/ios/App/App/public/perf" bun run --cwd frontend build:perf-fixture
+
       # Debug build: CAPACITOR_DEBUG logging and the EXO_SMOKE probe in ExoBridgeViewController,
       # for the runner's own simulator architecture only.
       - name: Build for iOS Simulator
@@ -209,6 +212,28 @@ jobs:
           name: exo-ios-smoke-${{ github.sha }}
           if-no-files-found: warn
           path: ${{ runner.temp }}/ios-smoke
+
+      - name: Launch performance probe on iOS Simulator (report-only)
+        if: always() && steps.smoke.outcome != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          EXO_PERF_RUNS: "5"
+          EXO_PERF_FIXTURE: "feed"
+          EXO_PERF_OFFLINE: "1"
+        run: |
+          mobile/scripts/ios-perf-probe.sh mobile/ios/App/build/Build/Products/Debug-iphonesimulator/App.app \
+            "$RUNNER_TEMP/ios-perf" "$RUNNER_TEMP/ios-smoke/device.txt"
+          bun mobile/scripts/check-perf-budgets.ts ios \
+            "$RUNNER_TEMP/ios-perf/perf.json" mobile/perf-budgets.json --report-only >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload iOS perf results
+        if: always() && steps.smoke.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: exo-ios-perf-${{ github.sha }}
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/ios-perf
 
       # Health spike (TC-525), never fails the job. With no Apple team there is no provisioning profile, so the question
       # is whether an ad-hoc signed ("Sign to Run Locally") simulator build, which embeds the Debug configuration's
@@ -325,6 +350,7 @@ jobs:
           binary=build/Build/Products/Release-iphonesimulator/App.app/App
           grep -a -q EXO_FRAME_PROBE "$binary" || { echo "::error::the build has no frame probe"; exit 1; }
           if grep -a -q EXO_SMOKE "$binary"; then echo "::error::the Release build has the Debug-only smoke probe"; exit 1; fi
+          if grep -a -q EXO_PERF "$binary"; then echo "::error::the Release build has the Debug-only perf probe"; exit 1; fi
 
       - name: Frame guard on an iOS Simulator
         timeout-minutes: 15
@@ -351,6 +377,57 @@ jobs:
     uses: ./.github/workflows/ios-build.yml
     with:
       build-number: ${{ github.run_number }}
+
+  android-perf:
+    name: Android launch perf probe (KVM emulator, report-only)
+    needs: [changes, android]
+    if: needs.changes.outputs.native == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Download debug APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: exo-android-debug-${{ github.sha }}
+          path: ${{ runner.temp }}/android-apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Measure Android cold and warm launches
+        continue-on-error: true
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          cores: 4
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: false
+          script: |
+            node mobile/scripts/android-perf/measure.mjs --apk "$RUNNER_TEMP/android-apk/app-debug.apk" --out "$RUNNER_TEMP/android-perf" --cold 5 --warm 5 --bench
+            bun mobile/scripts/check-perf-budgets.ts android "$RUNNER_TEMP/android-perf/perf.json" mobile/perf-budgets.json --report-only >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Android perf artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: exo-android-perf-${{ github.sha }}
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/android-perf
 
   mobile-check:
     name: Mobile checks

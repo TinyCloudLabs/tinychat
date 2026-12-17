@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act } from "react";
+import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import type { NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import { installDom } from "@/test/dom";
@@ -85,11 +86,12 @@ let clock: { restore(): void } | undefined;
 const roots = new Set<Root>();
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
-  roots.clear(); clock?.restore(); clock = undefined; restore?.(); restore = undefined;
+  roots.clear(); MotionGlobalConfig.skipAnimations = false; clock?.restore(); clock = undefined; restore?.(); restore = undefined;
   setSystemTime();
 });
 async function mount(source: HomeFeedSource) {
   restore ??= installDom();
+  MotionGlobalConfig.skipAnimations = true;
   // Every card open at once (these tests act on several): Expanded, since a phone opens one row at a time.
   if (window.localStorage.getItem("tinychat:feed-view-mode:v1") === null) window.localStorage.setItem("tinychat:feed-view-mode:v1", "expanded");
   const host = document.createElement("div"); document.body.append(host);
@@ -459,6 +461,7 @@ test("a folded approval step opens its own card after an ambiguous snapshot is r
 
 test("an expired ask's folded approval step offers no way to open its own card", async () => {
   restore ??= installDom();
+  MotionGlobalConfig.skipAnimations = true;
   const { SitrepCard } = await import("./SitrepCard");
   const { projectSitrepCard } = await import("@tinyboilerplate/core/feed/sitrep");
   const ask = syntheticRecord("ask");

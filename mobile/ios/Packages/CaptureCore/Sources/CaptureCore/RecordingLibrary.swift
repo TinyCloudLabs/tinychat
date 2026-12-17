@@ -1225,4 +1225,81 @@ public final class RecordingLibrary {
             }
         }
     }
+
+    private static func journalOwner(at journal: URL) -> String? {
+        guard let data = try? Data(contentsOf: journal),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        var owner: String?
+        for line in text.split(separator: "\n") {
+            guard let lineData = String(line).data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let event = obj["e"] as? String else { continue }
+            if event == "session", let initial = obj["owner"] as? String, !initial.isEmpty {
+                owner = initial
+            } else if event == "owner", let claimed = obj["did"] as? String, !claimed.isEmpty {
+                owner = claimed
+            }
+        }
+        return owner
+    }
+
+    public func purgeAccount(_ did: String) throws -> Int {
+        guard !did.isEmpty else { return 0 }
+        let target = did.lowercased()
+        return try queue.sync {
+            var purged = 0
+            let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            for path in files where path.pathExtension == "json" && !path.lastPathComponent.hasSuffix(".transcript.json") {
+                let id = path.deletingPathExtension().lastPathComponent
+                guard Self.validID(id),
+                      !FileManager.default.fileExists(atPath: url("tombstones/\(id)").path),
+                      let item = try? readSidecarUnlocked(id),
+                      let owner = item["owner"] as? String,
+                      owner.lowercased() == target else { continue }
+                try deleteUnlocked(id)
+                try retireTombstoneUnlocked(id)
+                purged += 1
+            }
+
+            for path in try FileManager.default.contentsOfDirectory(at: url("sessions"), includingPropertiesForKeys: nil) {
+                let id = path.lastPathComponent
+                guard Self.validID(id),
+                      let owner = Self.journalOwner(at: path.appendingPathComponent("journal.jsonl")),
+                      owner.lowercased() == target else { continue }
+                try deleteUnlocked(id)
+                try retireTombstoneUnlocked(id)
+                purged += 1
+            }
+
+            for path in try FileManager.default.contentsOfDirectory(at: url("quarantine"), includingPropertiesForKeys: nil)
+            where path.lastPathComponent.hasSuffix(".session") {
+                let id = path.deletingPathExtension().lastPathComponent
+                guard Self.validID(id),
+                      let owner = Self.journalOwner(at: path.appendingPathComponent("journal.jsonl")),
+                      owner.lowercased() == target else { continue }
+                let tombstone = url("tombstones/\(id)")
+                if !FileManager.default.fileExists(atPath: tombstone.path) {
+                    _ = FileManager.default.createFile(atPath: tombstone.path, contents: Data())
+                }
+                try? FileManager.default.removeItem(at: path)
+                try? FileManager.default.removeItem(at: recoveryMarker(id))
+                try? unlinkArtifactsUnlocked(id)
+                try? retireTombstoneUnlocked(id)
+                purged += 1
+            }
+
+            for path in try FileManager.default.contentsOfDirectory(at: url("outbox"), includingPropertiesForKeys: nil)
+            where path.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: path),
+                      let entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let entryDid = entry["did"] as? String,
+                      entryDid.lowercased() == target else { continue }
+                try? FileManager.default.removeItem(at: path)
+            }
+            try? sync(url("tombstones"))
+            try? sync(url("quarantine"))
+            try? sync(url("outbox"))
+            return purged
+        }
+    }
 }

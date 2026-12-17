@@ -20,6 +20,7 @@ import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
 import { THREAD_MESSAGE_MAX_LENGTH } from "@tinyboilerplate/core/feed/sitrep";
 import { isOwnerAction } from "./ownerActions";
+import { isCardRating } from "./cardRatingNames";
 
 export const COMMENT_MAX_LENGTH = THREAD_MESSAGE_MAX_LENGTH;
 
@@ -84,7 +85,7 @@ export function plainConversation(entry: HomeFeedEntry, revisions: readonly Home
     const revision = upTo[revIndex]!;
     const prev = revIndex > 0 ? upTo[revIndex - 1] : undefined;
     for (const message of revision.responses ?? []) {
-      if (message.kind !== "message" || !message.text || isOwnerAction(message) || seen.has(message.responseId)) continue;
+      if (message.kind !== "message" || !message.text || isOwnerAction(message) || isCardRating(message) || seen.has(message.responseId)) continue;
       seen.add(message.responseId);
       const ack = revision.responseHandling?.[message.responseId]?.acknowledgement ?? entry.responseHandling?.[message.responseId]?.acknowledgement;
       lines.push({
