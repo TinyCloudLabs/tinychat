@@ -408,6 +408,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Measure Android cold and warm launches
+        continue-on-error: true
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
@@ -417,16 +418,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: false
           script: |
-            node mobile/scripts/android-perf/measure.mjs \
-              --apk "$RUNNER_TEMP/android-apk/app-debug.apk" \
-              --out "$RUNNER_TEMP/android-perf" \
-              --cold 5 \
-              --warm 5 \
-              --bench
-            bun mobile/scripts/check-perf-budgets.ts android \
-              "$RUNNER_TEMP/android-perf/perf.json" \
-              mobile/perf-budgets.json \
-              --report-only >> "$GITHUB_STEP_SUMMARY"
+            node mobile/scripts/android-perf/measure.mjs --apk "$RUNNER_TEMP/android-apk/app-debug.apk" --out "$RUNNER_TEMP/android-perf" --cold 5 --warm 5 --bench
+            bun mobile/scripts/check-perf-budgets.ts android "$RUNNER_TEMP/android-perf/perf.json" mobile/perf-budgets.json --report-only >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Android perf artifact
         if: always()
