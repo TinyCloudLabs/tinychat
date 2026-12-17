@@ -344,7 +344,7 @@ export function ConnectAppsSection({
               </button>
               {renderAreaAction("telegram", true)}
             </div>
-            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">Read Telegram chats collected by TinyCloud Inbox for up to 30 days. Separate OpenKey approval covers all synced chats, including new ones, unless excluded.</p>
+            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">With separate OpenKey approval, your assistant can read all Telegram chats collected by TinyCloud Inbox for up to 30 days, including new chats unless you exclude them.</p>
             {failedRow === "telegram" ? (
               <p role="alert" className="text-meta text-muted-foreground">{BOTS_STRINGS.errors.failed}</p>
             ) : null}

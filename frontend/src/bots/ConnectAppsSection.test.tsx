@@ -89,6 +89,7 @@ test("counts permissions separately from source sync and shows the scope of each
   expect(host.textContent).toContain("Upcoming calendar events aren’t available here");
   expect(host.textContent).toContain("TinyCloud Inbox");
   expect(host.textContent).toContain("separate OpenKey approval");
+  expect(host.textContent).toContain("including new chats unless you exclude them");
   expect(host.textContent).not.toContain("Connected");
   const feedRow = host.querySelector('[data-connect-app-row="feed_chats"]')!;
   const authBtn = feedRow.querySelector<HTMLButtonElement>('[data-connect-action="authorize"]')!;
