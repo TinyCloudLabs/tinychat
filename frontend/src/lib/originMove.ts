@@ -297,6 +297,43 @@ async function readExisting<T>(factory: IDBFactory, name: string, stores: readon
   }
 }
 
+type VoiceNotesReadableStore =
+  | typeof STORES.kv
+  | typeof STORES.sessions
+  | typeof STORES.quarantine
+  | typeof STORES.notes
+  | typeof STORES.outbox
+  | typeof STORES.transcripts;
+
+async function readExistingVoiceNotes(
+  factory: IDBFactory,
+  stores: readonly VoiceNotesReadableStore[],
+): Promise<Map<string, unknown[]>> {
+  const db = await openExisting(factory, VOICE_NOTES_DB);
+  if (!db) return new Map();
+  let sealedSchema: boolean;
+  let rawVoice: Map<string, unknown[]>;
+  try {
+    const hasKeys = db.objectStoreNames.contains(STORES.keys);
+    sealedSchema = db.version >= 2 || hasKeys;
+    const readStores: readonly string[] = sealedSchema ? [STORES.keys, ...stores] : stores;
+    rawVoice = await readAll<unknown>(db, readStores);
+  } finally {
+    db.close();
+  }
+  if (!sealedSchema) return rawVoice;
+  const sealRow = (rawVoice.get(STORES.keys) ?? []).find(
+    (k): k is WebSealKeyRecord => !!k && typeof k === "object" && (k as Partial<WebSealKeyRecord>).id === WEB_SEAL_KEY_ID,
+  ) ?? null;
+  const voice = new Map<string, unknown[]>();
+  for (const storeName of stores) {
+    const raws = rawVoice.get(storeName) ?? [];
+    const decoded = await Promise.all(raws.map((row) => unsealVoiceNotesStoreRow(sealRow, storeName, row)));
+    voice.set(storeName, decoded.filter((item): item is unknown => item !== null));
+  }
+  return voice;
+}
+
 function parseJson(raw: string | null): unknown {
   try {
     return JSON.parse(raw ?? "null");
@@ -385,24 +422,14 @@ export async function countLocalOnlyRecordingWork(env: OriginMoveEnv = {}): Prom
     const storage = env.storage !== undefined ? env.storage : globalThis.localStorage ?? null;
     const saving = new Set<string>();
     const keptHere = new Set<string>();
-    const [rawVoice, heldRows, notes] = factory
+    const [voice, heldRows, notes] = factory
       ? await Promise.all([
-        readExisting<unknown>(factory, VOICE_NOTES_DB,
-          [STORES.keys, STORES.kv, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
+        readExistingVoiceNotes(factory,
+          [STORES.kv, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
         readExistingHeldResults(factory),
         readExisting<unknown>(factory, RECORDING_NOTES_DB, [RECORDING_NOTES_STORE]),
       ])
       : [NO_ROWS, [], NO_ROWS];
-    const sealRow = (rawVoice.get(STORES.keys) ?? []).find(
-      (k): k is WebSealKeyRecord => !!k && typeof k === "object" && (k as Partial<WebSealKeyRecord>).id === WEB_SEAL_KEY_ID,
-    ) ?? null;
-    const voiceStores = [STORES.kv, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts] as const;
-    const voice = new Map<string, unknown[]>();
-    for (const storeName of voiceStores) {
-      const raws = rawVoice.get(storeName) ?? [];
-      const decoded = await Promise.all(raws.map((row) => unsealVoiceNotesStoreRow(sealRow, storeName, row)));
-      voice.set(storeName, decoded.filter((item): item is unknown => item !== null));
-    }
     const local = storage ? readLocalStorage(storage) : { notes: [], privateJobs: [], uploads: 0 };
 
     const recordings = new Map<string, VoiceNoteRecording>();
@@ -494,24 +521,13 @@ export async function countAccountLocalVoiceRecordings(input: {
   const factory = input.factory !== undefined ? input.factory : typeof indexedDB === "undefined" ? null : indexedDB;
   const storage = input.storage !== undefined ? input.storage : globalThis.localStorage ?? null;
 
-  const [rawVoice, notes] = factory
+  const [voice, notes] = factory
     ? await Promise.all([
-      readExisting<unknown>(factory, VOICE_NOTES_DB,
-        [STORES.keys, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
+      readExistingVoiceNotes(factory,
+        [STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
       readExisting<unknown>(factory, RECORDING_NOTES_DB, [RECORDING_NOTES_STORE]),
     ])
     : [NO_ROWS, NO_ROWS];
-
-  const sealRow = (rawVoice.get(STORES.keys) ?? []).find(
-    (k): k is WebSealKeyRecord => !!k && typeof k === "object" && (k as Partial<WebSealKeyRecord>).id === WEB_SEAL_KEY_ID,
-  ) ?? null;
-  const voiceStores = [STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts] as const;
-  const voice = new Map<string, unknown[]>();
-  for (const storeName of voiceStores) {
-    const raws = rawVoice.get(storeName) ?? [];
-    const decoded = await Promise.all(raws.map((row) => unsealVoiceNotesStoreRow(sealRow, storeName, row)));
-    voice.set(storeName, decoded.filter((item): item is unknown => item !== null));
-  }
 
   const ids = new Set<string>();
   const ownedNotes = new Map<string, VoiceNoteRecording>();

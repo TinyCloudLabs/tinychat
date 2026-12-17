@@ -440,9 +440,11 @@ export async function retryThreadListLoad(): Promise<void> {
   const target = retryTarget;
   if (!target) return;
   const { tcw, scope } = target;
+  const startClearEpoch = cacheClearEpoch;
   const startGen = mutationGen;
   try {
-    const fresh = await coldLoad(tcw, scope);
+    const fresh = await coldLoad(tcw, scope, startClearEpoch);
+    if (cacheClearEpoch !== startClearEpoch) return;
     if (mutationGen === startGen) writeCache(tcw, fresh);
     notifyThreadIndex(fresh);
   } catch {
@@ -783,6 +785,7 @@ function removeLegacyKeys(prefix: string, tcw: TinyCloudWeb): string | null {
 /** Drop in-memory thread index and memory doc mirrors on sign-out or between tests. */
 export function clearThreadStoreMemoryCaches(): void {
   cacheClearEpoch += 1;
+  retryTarget = null;
   memoryCacheMem.clear();
   indexCacheMem.clear();
   for (const id of memoryCacheGen.keys()) memoryCacheGen.set(id, (memoryCacheGen.get(id) ?? 0) + 1);
@@ -857,11 +860,13 @@ export async function getMemory(tcw: TinyCloudWeb): Promise<string | null> {
   const scope = storageScopeFor(tcw);
   const local = localStores.get(tcw);
   if (local) return local.memory;
+  const startClearEpoch = cacheClearEpoch;
   try {
     const res = await store(tcw, scope).query(
       "SELECT content FROM memory WHERE id = ?",
       [MEMORY_ROW_ID],
     );
+    if (cacheClearEpoch !== startClearEpoch) return null;
     if (!res.ok) throw new SqlOpError(res.error, "getMemory", scope);
     const rows = res.data.rows;
     const liveContent = rows.length > 0 ? cellStr(rows[0], 0, "") : "";
@@ -875,6 +880,7 @@ export async function getMemory(tcw: TinyCloudWeb): Promise<string | null> {
       "SELECT content FROM memory WHERE id = ?",
       [MEMORY_BACKUP_ROW_ID],
     );
+    if (cacheClearEpoch !== startClearEpoch) return null;
     if (bk.ok && bk.data.rows.length > 0) {
       const bkContent = cellStr(bk.data.rows[0], 0, "");
       if (bkContent.trim().length > 0) {
@@ -889,6 +895,7 @@ export async function getMemory(tcw: TinyCloudWeb): Promise<string | null> {
     } else {
       console.warn("[threadStore] getMemory failed — falling back to cache", err);
     }
+    if (cacheClearEpoch !== startClearEpoch) return null;
     return readMemoryCache(tcw) ?? await hydrateMemoryCache(tcw);
   }
 }
@@ -898,6 +905,7 @@ export async function setMemory(tcw: TinyCloudWeb, content: string): Promise<voi
   const scope = storageScopeFor(tcw);
   const local = localStores.get(tcw);
   if (local) { _memoryWriteGen++; local.memory = content; return; }
+  const startClearEpoch = cacheClearEpoch;
   // Bump BEFORE SQL: any in-flight memory read will see a different counter
   // on completion and skip its ref assignment (see memoryWriteGen above).
   _memoryWriteGen++;
@@ -930,7 +938,7 @@ export async function setMemory(tcw: TinyCloudWeb, content: string): Promise<voi
 
   const res = await store(tcw, scope).batch(stmts);
   if (!res.ok) throw new SqlOpError(res.error, "setMemory", scope);
-  writeMemoryCache(tcw, content);
+  if (cacheClearEpoch === startClearEpoch) writeMemoryCache(tcw, content);
 }
 
 /**
@@ -1328,6 +1336,7 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
   }
   const startClearEpoch = cacheClearEpoch;
   const cached = readCache(tcw) ?? await readSealedIndexCache(tcw);
+  if (cacheClearEpoch !== startClearEpoch) return [];
   retryTarget = { tcw, scope };
   // Only treat a NON-EMPTY cache as a valid instant paint. An empty cached array
   // (e.g. written transiently before threads loaded, or after a failed read)
@@ -1340,12 +1349,14 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
     const startGen = mutationGen;
     setIndexSyncing(true);
     // On a Feed open the refresh waits for the Feed's first load (requestLanes.ts).
-    void afterFeedFirst(() => coldLoad(tcw, scope))
+    void afterFeedFirst(() =>
+      cacheClearEpoch !== startClearEpoch ? Promise.resolve<ThreadSummary[] | null>(null) : coldLoad(tcw, scope, startClearEpoch),
+    )
       .then((fresh) => {
         // Drop a revalidate whose SELECT was in flight when a mutation or cache clear happened
         // — otherwise it would resurrect deleted/renamed rows by overwriting
         // the cache mutators or sign-out wipe have already cleared.
-        if (cacheClearEpoch !== startClearEpoch || mutationGen !== startGen) return;
+        if (!fresh || cacheClearEpoch !== startClearEpoch || mutationGen !== startGen) return;
         writeCache(tcw, fresh);
         // Converge the sidebar: notify only if the fresh list differs from
         // what's rendered (requirement #2). This is the boot-time refresh.
@@ -1357,8 +1368,11 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
   }
   // Cold load — no usable local cache. Pay the network once, then cache.
   const startGen = mutationGen;
-  const fresh = await afterFeedFirst(() => coldLoad(tcw, scope));
-  if (cacheClearEpoch === startClearEpoch && mutationGen === startGen) writeCache(tcw, fresh);
+  const fresh = await afterFeedFirst(() =>
+    cacheClearEpoch !== startClearEpoch ? Promise.resolve<ThreadSummary[] | null>(null) : coldLoad(tcw, scope, startClearEpoch),
+  );
+  if (!fresh || cacheClearEpoch !== startClearEpoch) return [];
+  if (mutationGen === startGen) writeCache(tcw, fresh);
   // The cold result IS what the UI renders — mark it delivered FIRST so the
   // notify carries changed=false (no sidebar reload), then notify so the
   // prefetch queue still warms the cold-loaded list.
@@ -1373,11 +1387,15 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
  * within one bounded budget. On failure it logs, sets the error load state and
  * throws `ThreadListLoadError`; it never returns an empty list for a failure.
  */
-async function coldLoad(tcw: TinyCloudWeb, scope: ReturnType<typeof storageScopeFor>): Promise<ThreadSummary[]> {
+async function coldLoad(
+  tcw: TinyCloudWeb,
+  scope: ReturnType<typeof storageScopeFor>,
+  startClearEpoch: number,
+): Promise<ThreadSummary[]> {
   const budget: ReadBudget = { endsAt: Date.now() + SQL_READ_BUDGET_MS, attempts: 0 };
   try {
     const fresh = await fetchFromSql(tcw, scope, budget);
-    setThreadListLoadState(LOAD_OK);
+    if (cacheClearEpoch === startClearEpoch) setThreadListLoadState(LOAD_OK);
     return fresh;
   } catch (err) {
     if (authUnauthorized(err)) {
@@ -1388,11 +1406,13 @@ async function coldLoad(tcw: TinyCloudWeb, scope: ReturnType<typeof storageScope
     } else {
       console.error(`[threadStore] listThreads cold load failed (attempts=${budget.attempts}):`, err);
     }
-    const hasCache = (readCache(tcw)?.length ?? 0) > 0;
-    setThreadListLoadState(hasCache ? LOAD_ERROR_WITH_CACHE : LOAD_ERROR_NO_CACHE);
+    if (cacheClearEpoch === startClearEpoch) {
+      const hasCache = (readCache(tcw)?.length ?? 0) > 0;
+      setThreadListLoadState(hasCache ? LOAD_ERROR_WITH_CACHE : LOAD_ERROR_NO_CACHE);
+    }
     throw new ThreadListLoadError(err);
   } finally {
-    emit(settledListeners);
+    if (cacheClearEpoch === startClearEpoch) emit(settledListeners);
   }
 }
 

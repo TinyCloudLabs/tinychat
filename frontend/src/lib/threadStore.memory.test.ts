@@ -9,7 +9,11 @@ import {
   memoryWriteGen,
   readMemoryCache,
   resetMemoryToTemplate,
+  retryThreadListLoad,
   setMemory,
+  subscribeThreadIndex,
+  subscribeThreadListLoadState,
+  subscribeThreadListSettled,
 } from "./threadStore";
 import { MEMORY_TEMPLATE } from "./memory";
 import { onPaywallError } from "./chatApi";
@@ -507,12 +511,354 @@ describe("full TinyCloud storage", () => {
       expect(await pendingLegacyMem).toBeNull();
       expect(readMemoryCache(legacyTcw)).toBeNull();
 
-      await expect(pendingIdx).rejects.toThrow();
-      expect(threadSelects).toBe(1);
+      expect(await pendingIdx).toEqual([]);
+      expect(threadSelects).toBe(0);
+      await retryThreadListLoad();
+      expect(threadSelects).toBe(0);
 
       await wipeLocalCacheForAccount(idxDid);
       await expect(listThreads(idxTcw)).rejects.toThrow();
-      expect(threadSelects).toBe(2);
+      expect(threadSelects).toBe(1);
+    } finally {
+      resetLocalCacheForTests();
+      clearThreadStoreMemoryCaches();
+      Object.defineProperty(globalThis, "indexedDB", { value: prevIndexedDb, configurable: true, writable: true });
+      if (prevWindow !== undefined) (globalThis as { window?: unknown }).window = prevWindow;
+      else delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  async function readAllLocalCacheEntries(factory: IDBFactory, dbName: string, dbVersion: number): Promise<unknown[]> {
+    const known = await factory.databases();
+    if (!known.some((d) => d.name === dbName)) return [];
+    const rawDb = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = factory.open(dbName, dbVersion);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      if (!rawDb.objectStoreNames.contains("entries")) return [];
+      return await new Promise<unknown[]>((resolve, reject) => {
+        const tx = rawDb.transaction("entries", "readonly");
+        const req = tx.objectStore("entries").getAll();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    } finally {
+      rawDb.close();
+    }
+  }
+
+  it("skips cache, projection, retryTarget, and notifications when clearThreadStoreMemoryCaches interrupts retryThreadListLoad", async () => {
+    const { IDBFactory } = await import("fake-indexeddb");
+    const { LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION, resetLocalCacheForTests } = await import("./localFirst/localCache");
+
+    const storage = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+    const factory = new IDBFactory();
+    Object.defineProperty(globalThis, "indexedDB", { value: factory, configurable: true, writable: true });
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v); },
+        removeItem: (k: string) => { storage.delete(k); },
+      },
+    };
+    resetLocalCacheForTests();
+    clearThreadStoreMemoryCaches();
+
+    try {
+      const did = "did:pkh:eip155:1:0xRetryRace00000000000000000000000000000001";
+      let threadSelects = 0;
+      let mode: "error" | "deferred" = "error";
+      let markRetryStarted!: () => void;
+      const retryStarted = new Promise<void>((resolve) => { markRetryStarted = resolve; });
+      let releaseRetry!: (res: { ok: true; data: { rows: unknown[][] } }) => void;
+      const retryResult = new Promise<{ ok: true; data: { rows: unknown[][] } }>((resolve) => { releaseRetry = resolve; });
+
+      const db = {
+        query(sql: string, params: unknown[] = []) {
+          if (/FROM sqlite_master/i.test(sql)) {
+            return { ok: true, data: { rows: params.map((t) => [t]) } };
+          }
+          if (/FROM threads/i.test(sql)) {
+            threadSelects += 1;
+            if (mode === "error") {
+              return { ok: false, error: { code: "SQL_ERROR", message: "boom" } };
+            }
+            markRetryStarted();
+            return retryResult;
+          }
+          return { ok: true, data: { rows: [] } };
+        },
+        execute: () => ({ ok: true, data: { changes: 0 } }),
+        batch: () => ({ ok: true, data: { results: [] } }),
+      };
+      const tcw = { did, spaceId: "space-retry-race", sql: { db: () => db } } as unknown as TinyCloudWeb;
+
+      await expect(listThreads(tcw)).rejects.toThrow();
+      expect(threadSelects).toBe(1);
+
+      let indexEvents = 0;
+      let loadStateEvents = 0;
+      let settledEvents = 0;
+      const offIndex = subscribeThreadIndex(() => { indexEvents += 1; });
+      const offLoadState = subscribeThreadListLoadState(() => { loadStateEvents += 1; });
+      const offSettled = subscribeThreadListSettled(() => { settledEvents += 1; });
+      try {
+        mode = "deferred";
+        const pendingRetry = retryThreadListLoad();
+        await retryStarted;
+        clearThreadStoreMemoryCaches();
+        releaseRetry({
+          ok: true,
+          data: { rows: [["t-stale-retry", "Stale retry", "m", "2026-12-17T00:00:00.000Z"]] },
+        });
+        await pendingRetry;
+        await new Promise((r) => setTimeout(r, 40));
+
+        expect(indexEvents).toBe(0);
+        expect(loadStateEvents).toBe(0);
+        expect(settledEvents).toBe(0);
+        expect(await readAllLocalCacheEntries(factory, LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION)).toEqual([]);
+
+        const callsAfterClear = threadSelects;
+        await retryThreadListLoad();
+        expect(threadSelects).toBe(callsAfterClear);
+
+        mode = "error";
+        await expect(listThreads(tcw)).rejects.toThrow();
+        expect(threadSelects).toBe(callsAfterClear + 1);
+      } finally {
+        offIndex();
+        offLoadState();
+        offSettled();
+      }
+    } finally {
+      resetLocalCacheForTests();
+      clearThreadStoreMemoryCaches();
+      Object.defineProperty(globalThis, "indexedDB", { value: prevIndexedDb, configurable: true, writable: true });
+      if (prevWindow !== undefined) (globalThis as { window?: unknown }).window = prevWindow;
+      else delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  it("skips writing memory cache on live, backup, and fallback paths when clearThreadStoreMemoryCaches interrupts getMemory", async () => {
+    const { IDBFactory } = await import("fake-indexeddb");
+    const {
+      LOCAL_CACHE_DB_NAME,
+      LOCAL_CACHE_DB_VERSION,
+      accountCacheKey,
+      resetLocalCacheForTests,
+      writeLocal,
+    } = await import("./localFirst/localCache");
+
+    const storage = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+    const factory = new IDBFactory();
+    Object.defineProperty(globalThis, "indexedDB", { value: factory, configurable: true, writable: true });
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v); },
+        removeItem: (k: string) => { storage.delete(k); },
+      },
+    };
+    resetLocalCacheForTests();
+    clearThreadStoreMemoryCaches();
+
+    try {
+      // Path A: live memory SELECT interrupted by clearThreadStoreMemoryCaches.
+      let liveStartedResolve!: () => void;
+      const liveStarted = new Promise<void>((resolve) => { liveStartedResolve = resolve; });
+      let releaseLive!: (res: SqlResult) => void;
+      const livePromise = new Promise<SqlResult>((resolve) => { releaseLive = resolve; });
+      let backupQueries = 0;
+      const liveDb = {
+        query(sql: string, params: unknown[] = []) {
+          if (/FROM sqlite_master/i.test(sql)) return { ok: true, data: { rows: params.map((t) => [t]) } };
+          if (/SELECT content FROM memory/i.test(sql) && params[0] === LIVE) {
+            liveStartedResolve();
+            return livePromise;
+          }
+          if (/SELECT content FROM memory/i.test(sql) && params[0] === BACKUP) {
+            backupQueries += 1;
+            return { ok: true, data: { rows: [] } };
+          }
+          return { ok: true, data: { rows: [] } };
+        },
+        execute: () => ({ ok: true, data: { changes: 0 } }),
+        batch: () => ({ ok: true, data: { results: [] } }),
+      };
+      const liveTcw = {
+        did: "did:pkh:eip155:1:0xGetMemoryLive0000000000000000000000000001",
+        spaceId: "space-mem-live-race",
+        sql: { db: () => liveDb },
+      } as unknown as TinyCloudWeb;
+
+      const pendingLive = getMemory(liveTcw);
+      await liveStarted;
+      clearThreadStoreMemoryCaches();
+      releaseLive({ ok: true, data: { rows: [["Stale live secret"]] } });
+      expect(await pendingLive).toBeNull();
+      expect(readMemoryCache(liveTcw)).toBeNull();
+      expect(backupQueries).toBe(0);
+      await new Promise((r) => setTimeout(r, 40));
+      expect(await readAllLocalCacheEntries(factory, LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION)).toEqual([]);
+
+      // Path B: backup memory SELECT interrupted by clearThreadStoreMemoryCaches.
+      let backupStartedResolve!: () => void;
+      const backupStarted = new Promise<void>((resolve) => { backupStartedResolve = resolve; });
+      let releaseBackup!: (res: SqlResult) => void;
+      const backupPromise = new Promise<SqlResult>((resolve) => { releaseBackup = resolve; });
+      const backupDb = {
+        query(sql: string, params: unknown[] = []) {
+          if (/FROM sqlite_master/i.test(sql)) return { ok: true, data: { rows: params.map((t) => [t]) } };
+          if (/SELECT content FROM memory/i.test(sql) && params[0] === LIVE) {
+            return { ok: true, data: { rows: [] } };
+          }
+          if (/SELECT content FROM memory/i.test(sql) && params[0] === BACKUP) {
+            backupStartedResolve();
+            return backupPromise;
+          }
+          return { ok: true, data: { rows: [] } };
+        },
+        execute: () => ({ ok: true, data: { changes: 0 } }),
+        batch: () => ({ ok: true, data: { results: [] } }),
+      };
+      const backupTcw = {
+        did: "did:pkh:eip155:1:0xGetMemoryBackup00000000000000000000000002",
+        spaceId: "space-mem-backup-race",
+        sql: { db: () => backupDb },
+      } as unknown as TinyCloudWeb;
+
+      const pendingBackup = getMemory(backupTcw);
+      await backupStarted;
+      clearThreadStoreMemoryCaches();
+      releaseBackup({ ok: true, data: { rows: [["Stale backup secret"]] } });
+      expect(await pendingBackup).toBeNull();
+      expect(readMemoryCache(backupTcw)).toBeNull();
+      await new Promise((r) => setTimeout(r, 40));
+      expect(await readAllLocalCacheEntries(factory, LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION)).toEqual([]);
+
+      // Path C: SQL failure fallback interrupted by clearThreadStoreMemoryCaches does not hydrate stale cache.
+      const errDid = "did:pkh:eip155:1:0xGetMemoryErr00000000000000000000000000003";
+      await writeLocal(accountCacheKey(errDid.toLowerCase(), "memory"), "Fallback sealed secret");
+      let errStartedResolve!: () => void;
+      const errStarted = new Promise<void>((resolve) => { errStartedResolve = resolve; });
+      let releaseErr!: (res: SqlResult) => void;
+      const errPromise = new Promise<SqlResult>((resolve) => { releaseErr = resolve; });
+      const errDb = {
+        query(sql: string, params: unknown[] = []) {
+          if (/FROM sqlite_master/i.test(sql)) return { ok: true, data: { rows: params.map((t) => [t]) } };
+          if (/SELECT content FROM memory/i.test(sql) && params[0] === LIVE) {
+            errStartedResolve();
+            return errPromise;
+          }
+          return { ok: true, data: { rows: [] } };
+        },
+        execute: () => ({ ok: true, data: { changes: 0 } }),
+        batch: () => ({ ok: true, data: { results: [] } }),
+      };
+      const errTcw = { did: errDid, spaceId: "space-mem-err-race", sql: { db: () => errDb } } as unknown as TinyCloudWeb;
+
+      const pendingErr = getMemory(errTcw);
+      await errStarted;
+      clearThreadStoreMemoryCaches();
+      releaseErr({ ok: false, error: { code: "AUTH_UNAUTHORIZED", message: "signed out" } });
+      expect(await pendingErr).toBeNull();
+      expect(readMemoryCache(errTcw)).toBeNull();
+    } finally {
+      resetLocalCacheForTests();
+      clearThreadStoreMemoryCaches();
+      Object.defineProperty(globalThis, "indexedDB", { value: prevIndexedDb, configurable: true, writable: true });
+      if (prevWindow !== undefined) (globalThis as { window?: unknown }).window = prevWindow;
+      else delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  it("bails before caching, setting retryTarget, or notifying when clearThreadStoreMemoryCaches interrupts listThreads cold load", async () => {
+    const { IDBFactory } = await import("fake-indexeddb");
+    const { LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION, resetLocalCacheForTests } = await import("./localFirst/localCache");
+
+    const storage = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+    const factory = new IDBFactory();
+    Object.defineProperty(globalThis, "indexedDB", { value: factory, configurable: true, writable: true });
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v); },
+        removeItem: (k: string) => { storage.delete(k); },
+      },
+    };
+    resetLocalCacheForTests();
+    clearThreadStoreMemoryCaches();
+
+    try {
+      const did = "did:pkh:eip155:1:0xColdListRace000000000000000000000000000001";
+      let threadSelects = 0;
+      let failNextSelect = false;
+      let coldStartedResolve!: () => void;
+      const coldStarted = new Promise<void>((resolve) => { coldStartedResolve = resolve; });
+      let releaseCold!: (res: { ok: true; data: { rows: unknown[][] } }) => void;
+      const coldPromise = new Promise<{ ok: true; data: { rows: unknown[][] } }>((resolve) => { releaseCold = resolve; });
+
+      const db = {
+        query(sql: string, params: unknown[] = []) {
+          if (/FROM sqlite_master/i.test(sql)) {
+            return { ok: true, data: { rows: params.map((t) => [t]) } };
+          }
+          if (/FROM threads/i.test(sql)) {
+            threadSelects += 1;
+            if (failNextSelect) return { ok: false, error: { code: "SQL_ERROR", message: "boom" } };
+            coldStartedResolve();
+            return coldPromise;
+          }
+          return { ok: true, data: { rows: [] } };
+        },
+        execute: () => ({ ok: true, data: { changes: 0 } }),
+        batch: () => ({ ok: true, data: { results: [] } }),
+      };
+      const tcw = { did, spaceId: "space-cold-list-race", sql: { db: () => db } } as unknown as TinyCloudWeb;
+
+      let indexEvents = 0;
+      let loadStateEvents = 0;
+      let settledEvents = 0;
+      const offIndex = subscribeThreadIndex(() => { indexEvents += 1; });
+      const offLoadState = subscribeThreadListLoadState(() => { loadStateEvents += 1; });
+      const offSettled = subscribeThreadListSettled(() => { settledEvents += 1; });
+      try {
+        const pendingList = listThreads(tcw);
+        await coldStarted;
+        clearThreadStoreMemoryCaches();
+        releaseCold({
+          ok: true,
+          data: { rows: [["t-stale-cold", "Stale cold", "m", "2026-12-17T00:00:00.000Z"]] },
+        });
+        expect(await pendingList).toEqual([]);
+        await new Promise((r) => setTimeout(r, 40));
+
+        expect(indexEvents).toBe(0);
+        expect(loadStateEvents).toBe(0);
+        expect(settledEvents).toBe(0);
+        expect(await readAllLocalCacheEntries(factory, LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION)).toEqual([]);
+
+        expect(threadSelects).toBe(1);
+        await retryThreadListLoad();
+        expect(threadSelects).toBe(1);
+
+        failNextSelect = true;
+        await expect(listThreads(tcw)).rejects.toThrow();
+        expect(threadSelects).toBe(2);
+      } finally {
+        offIndex();
+        offLoadState();
+        offSettled();
+      }
     } finally {
       resetLocalCacheForTests();
       clearThreadStoreMemoryCaches();
