@@ -470,7 +470,38 @@ export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string;
   return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
 }
 
-function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openMainChat, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openMainChat?: () => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
+export function useFeedVaultFiles(tcw: TinyCloudWeb | null) {
+  const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
+  const pending = useRef<Set<string> | null>(null);
+  // The initial index can arrive after an upload, while the Feed is still loading other sources.
+  const beginListing = useCallback(() => {
+    const added = new Set<string>();
+    pending.current = added;
+    return (files: VaultUploadedFileMeta[]) => {
+      if (pending.current !== added) return;
+      pending.current = null;
+      setUploadedFiles(current => [...current.filter(file => added.has(file.id)), ...files.filter(file => !added.has(file.id))]);
+    };
+  }, []);
+  const handleUploadVaultFile = useCallback(async (file: File): Promise<VaultUploadedFileRecord> => {
+    if (!tcw?.spaceId) throw new Error("Sign in to upload files to TinyCloud");
+    const saved = await uploadVaultFile(tcw, file);
+    pending.current?.add(saved.id);
+    const { version: _v, extractedText: _t, ...meta } = saved;
+    setUploadedFiles(current => [meta, ...current.filter(item => item.id !== meta.id)]);
+    return saved;
+  }, [tcw]);
+  const handleDeleteVaultFile = useCallback(async (id: string) => {
+    if (!tcw?.spaceId) return;
+    const next = await deleteVaultFile(tcw, id);
+    // A successful delete returns the complete, newer index.
+    pending.current = null;
+    setUploadedFiles(next);
+  }, [tcw]);
+  return { uploadedFiles, beginListing, handleUploadVaultFile, handleDeleteVaultFile };
+}
+
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openMainChat, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: AdaptiveFeedConfig["onDiscussWithMain"]; openMainChat?: () => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
@@ -482,17 +513,18 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     byId: Record<string, ConnectorConnection | null | undefined>;
   }>();
   const connectionOwner = JSON.stringify([tcw?.did, tcw?.spaceId]);
-  const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
+  const { uploadedFiles, beginListing, handleUploadVaultFile, handleDeleteVaultFile } = useFeedVaultFiles(tcw);
   const drainRecord = useSyncExternalStore(
     subscribeBackgroundDrainRecord,
     readBackgroundDrainRecord,
     () => null,
   );
   useEffect(() => {
+    const applyFiles = beginListing();
     if (!tcw || !tcw.spaceId) {
       setRegisteredAgents([]);
       setOperatorStatus(null);
-      setUploadedFiles([]);
+      applyFiles([]);
       return;
     }
     let alive = true;
@@ -505,10 +537,10 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
-      setUploadedFiles(vaultFiles);
+      applyFiles(vaultFiles);
     }).catch(() => {});
     return () => { alive = false; };
-  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn, beginListing]);
   // Refresh import counts when a background run settles while the Feed is open.
   useEffect(() => {
     if (!tcw?.spaceId) {
@@ -526,26 +558,6 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     }).catch(() => {});
     return () => { alive = false; };
   }, [tcw, connectionOwner, drainRecord]);
-  const handleUploadVaultFile = useCallback(
-    async (file: File): Promise<VaultUploadedFileRecord> => {
-      if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
-      const saved = await uploadVaultFile(tcw, file);
-      setUploadedFiles((prev) => {
-        const { version: _v, extractedText: _t, ...meta } = saved;
-        return [meta, ...prev.filter((item) => item.id !== meta.id)];
-      });
-      return saved;
-    },
-    [tcw],
-  );
-  const handleDeleteVaultFile = useCallback(
-    async (id: string): Promise<void> => {
-      if (!tcw || !tcw.spaceId) return;
-      const next = await deleteVaultFile(tcw, id);
-      setUploadedFiles(next);
-    },
-    [tcw],
-  );
   const connectorSummaries = useMemo(() => {
     return CONNECTORS.filter((c) => c.status === "available").map((c) => {
       const conn = sqlConnections?.owner === connectionOwner ? sqlConnections.byId[c.id] : undefined;

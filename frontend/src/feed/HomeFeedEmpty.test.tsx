@@ -130,7 +130,12 @@ test("the meeting brief needs both complete imports and a mounted private Chat",
   const accountKey = "ready-imports";
   saveWelcomeStorySeen(true, accountKey);
   const messages: string[] = [];
-  const onDiscussWithMain = (text: string) => { messages.push(text); };
+  let available = false;
+  const onDiscussWithMain = (text: string) => {
+    if (!available) return false;
+    messages.push(text);
+    return true;
+  };
   const connector = { id: "granola", name: "Granola", connected: true, itemCount: 2, lastSyncedAt: null };
   const config = { enabled: true, accountKey, connectorSummaries: [connector] };
   const classic = await mount(empty, config);
@@ -141,6 +146,11 @@ test("the meeting brief needs both complete imports and a mounted private Chat",
   const ready = await mount(empty, { ...config, onDiscussWithMain });
   const ask = [...ready.querySelectorAll("button")].find(button => button.textContent.includes("brief my meetings"))!;
   await act(async () => ask.click());
+  expect(messages).toEqual([]);
+  expect(ready.querySelector("[data-feed-live-sync-card] [role=alert]")?.textContent).toContain("Nothing was sent");
+  available = true;
+  await act(async () => ask.click());
+  expect(ready.querySelector("[data-feed-live-sync-card] [role=alert]")).toBeNull();
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain("recently synced meetings");
 });
@@ -152,7 +162,7 @@ test("the first file action reports progress and failure, and sharing an excerpt
   const messages: string[] = [];
   const saved: VaultUploadedFileRecord = {
     version: 1, id: "f1", name: "notes.txt", mimeType: "text/plain", sizeBytes: 12, uploadedAt: "2026-12-10T12:00:00Z",
-    extractionStatus: "extracted", extractedChars: 12, truncated: false, excerpt: "Test", extractedText: "Test details",
+    extractionStatus: "extracted", extractedChars: 300, truncated: false, excerpt: "x".repeat(276) + "Tail", extractedText: "Test details",
   };
   let fail!: (reason: Error) => void;
   let attempts = 0;
@@ -163,7 +173,12 @@ test("the first file action reports progress and failure, and sharing an excerpt
   const classic = await mount(empty, config);
   expect(classic.querySelector("[data-feed-day1-starter] input[type=file]")).toBeNull();
   expect(classic.querySelector("[data-day1-vault-files] button")).toBeNull();
-  const host = await mount(empty, { ...config, onDiscussWithMain: text => { messages.push(text); } });
+  let available = false;
+  const host = await mount(empty, { ...config, onDiscussWithMain: text => {
+    if (!available) return false;
+    messages.push(text);
+    return true;
+  } });
   const starter = host.querySelector("[data-feed-day1-starter]")!;
   const input = starter.querySelector<HTMLInputElement>("input[type=file]")!;
   const choose = () => act(async () => {
@@ -180,7 +195,17 @@ test("the first file action reports progress and failure, and sharing an excerpt
   expect(starter.querySelector("[role=alert]")).toBeNull();
   expect(starter.querySelector("[role=status]")?.textContent).toContain("Saved to your vault");
   expect(messages).toEqual([]);
-  await act(async () => starter.querySelector<HTMLButtonElement>("[data-day1-vault-files] button")!.click());
+  const files = starter.querySelector("[data-day1-vault-files]")!;
+  const excerpt = [...files.querySelectorAll("p")].find(node => node.textContent === saved.excerpt)!;
+  expect(excerpt.className).not.toMatch(/truncate|line-clamp/);
+  expect(excerpt.parentElement!.className).toContain("[overflow-wrap:anywhere]");
+  const ask = files.querySelector("button")!;
+  await act(async () => ask.click());
+  expect(messages).toEqual([]);
+  expect(files.querySelector("[role=alert]")?.textContent).toContain("Nothing was sent");
+  available = true;
+  await act(async () => ask.click());
+  expect(files.querySelector("[role=alert]")).toBeNull();
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain(saved.excerpt);
   expect(messages[0]).not.toContain(saved.extractedText);
