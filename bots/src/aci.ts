@@ -27,7 +27,7 @@ export class BotAci {
     this.#receipts.delete(botId);
     return receipts;
   }
-  async fetch(botId: string, url: string, init: RequestInit): Promise<Response> {
+  async fetch(botId: string, url: string, init: RequestInit, archive = true): Promise<Response> {
     this.#connection ??= this.connect({ baseURL: this.origin + "/v1", serving: { requireVerified: true, requireReceipt: true }, receiptHistorySize: 1000 })
       .then(aci => { if (aci.identity.transcript.verdict.verified !== true) throw new Error("aci_identity_unverified"); return aci; })
       .catch(error => { this.#connection = undefined; throw error; });
@@ -42,7 +42,7 @@ export class BotAci {
     if (!response.ok) { init.signal?.removeEventListener("abort", abort); return response; }
     const receiptId = response.headers.get("x-receipt-id");
     const record = (verified: boolean) => {
-      if (!this.#retain) return;
+      if (!archive || !this.#retain) return;
       const receipts = this.#receipts.get(botId) ?? [];
       // A bot whose receipts are never drained (history granted to no one) must not start failing its calls.
       if (receipts.length >= MAX_RECEIPTS_PER_BOT) receipts.splice(0, receipts.length - MAX_RECEIPTS_PER_BOT + 1);

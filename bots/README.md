@@ -13,10 +13,94 @@ except the ingress:
 | Container | Privileges | Holds | Does |
 | --- | --- | --- | --- |
 | `bots-supervisor` | capability set below, no published port, no outbound network | `BOTS_SERVICE_SECRET` | internal API, starts and stops the sandboxes, talks to OMP over each sandbox's stdio |
-| `bots-gateway` | unprivileged user, read-only, no capabilities | `REDPILL_API_KEY`; the dstack socket, for the secret-request sealing key and the approval requester key only | one Unix socket per bot for allowed model calls and a control socket for bot admission |
+| `bots-gateway` | unprivileged user, read-only, no capabilities | `REDPILL_API_KEY`; the dstack socket, for sealing owner data and for the approval requester key | one Unix socket per bot for allowed model calls and a control socket for bot admission |
 | `dstack-ingress` | the backend's ingress image | `CLOUDFLARE_API_TOKEN` (DNS for the certificate) | ends TLS inside the CVM, forwards to the supervisor |
 
 Treat every sandbox as hostile: OMP has a shell, so each owner can run any code as root inside their sandbox.
+
+## Private Feed posts from chat
+
+This shares the scheduled briefs pilot list and prerequisites below. Without enrollment the
+gateway offers no posting tool and the Feed hides the controls. Both features require compatible
+web, backend, supervisor and private gateway versions. Restart warm sandboxes when rolling out
+new tool definitions. Check for `submit_feed_post` on the app MCP server.
+
+- **Audience.** A private One assistant can submit a short plain-text card to the owner's
+  **Feed → Private posts** section. Only signed owner controls can read this section or change
+  its contents and rules. The backend proxies the cleartext response to the authenticated
+  owner. There is no shared Feed write, external delivery, new data delegation or read tool.
+  Connected agents cannot query these cards. Scheduled reviews do not read them.
+- **Authority.** The gateway matches the sandbox to the owner's Main or sibling bot key.
+  Only an active owner chat turn qualifies. The limit is three successful submissions,
+  including at most one suggestion, within 15 minutes. The assistant classifies the topic and
+  intent. Automatic posting trusts that classification and does not prove that the owner
+  requested a particular card. Leave **Ask me** selected to review each one.
+- **Rules.** **Post automatically** permits direct posts by that assistant for the selected
+  topic. **Be proactive** invites a timely idea during chat and requires review. Suggestions
+  always need review. **Off** blocks future submissions for the topic. Existing posts remain
+  until removed and pending drafts can still be dismissed or approved.
+- **Storage.** A locked `feed-posts-v1` directory beside the gateway budget holds an encrypted
+  record per owner under a separate dstack-derived key. The limit is 40 cards per owner,
+  including at most 12 drafts. Repeated identical submissions use the existing card. A failed
+  write blocks the account's posting controls and submissions in this process. Verify the last
+  committed rules after recovery. Disabling the pilot preserves records. Account erasure
+  removes the records even with the pilot off.
+
+### Private post smoke test
+
+With a synthetic pilot account, ask a private sibling to post a recap from chat. Verify the
+correct avatar and a pending card. Approve once, restart the gateway and check it remains
+visible only to that owner. Enable automatic posting for one topic, explicitly request a new
+post and then a suggestion. Only the first should publish immediately. Turn the topic off
+and check that the next request fails. Verify another assistant still defaults to review and
+that neither the connected Feed nor its logs contain the canary text. Remove the test cards
+and rules, then remove the pilot address and restart the gateway to hide the controls.
+
+## Scheduled Feed briefs
+
+The owner can assign up to five reviews to private Main in **Feed → Schedule a brief**. The clock
+beside a draft for Main copies the text into a separate review form. Only confirmation creates
+a schedule. Chat stays interactive. No chat turn, card, command in the sandbox, or other bot
+can schedule a job. **Chat → bot details → Advanced** shows a snapshot of the managed role,
+access and assignments. Refresh the snapshot by reopening Advanced.
+
+- **Storage.** The private gateway owns one locked state directory beside the budget file.
+  Each owner has an authenticated encrypted record with schedules and the latest result per
+  schedule. The gateway derives a separate key with HKDF from dstack material. The backend
+  proxies instructions and results in memory. The owner sees a private result in the Feed.
+  It is never inserted into a connected agent’s card or response database.
+- **Reads.** Scheduled runs use the existing signed Main read route and the owner's active
+  Feed and chats delegation. The scheduler calls only `list_feed_cards`, at most 20 cards.
+  It checks again before saving the result. Losing access pauses the task. Changing the
+  summary during inference discards the result and counts as a transient failure. The
+  delegation itself can cover chats, even though a scheduled brief never queries them.
+- **Execution.** The gateway runs an isolated, tool-free request to the pinned verified
+  inference service, with Main’s token and read limits. Inputs are the local time, assignment
+  and selected card summary fields. It skips OMP, chat history and interactive transcripts.
+  It cannot answer cards, post as another agent, send messages, or call a web tool.
+- **Recovery.** The clock checks every 15 seconds. One run per owner and four total can be
+  active. Missed intervals collapse into one run. A restart can repeat inference after a
+  crash. Only the current run may replace its result. Retries wait one and five minutes,
+  then the schedule stops for review. Times use the saved zone, the first occurrence of a
+  repeated local time and the next valid offset for a skipped time. Removing an assignment
+  drops its result. Account erasure removes sealed records even with the pilot switched off.
+
+### Canary and rollback
+
+1. Deploy compatible backend, private bots and frontend builds with an empty
+   `BOTS_FEED_TASK_ACCOUNTS` list. Confirm a signed-in nonparticipant sees no schedule controls.
+2. On a private test deployment, use an explicit comma-separated list of pilot addresses
+   in that variable. Wildcards in this list grant nothing. Participants must also be eligible
+   under `BOTS_TEST_ACCOUNTS`. Verify shared service signing, `BOTS_BACKEND_CALL_SECRET`,
+   verified inference, dstack and backend `TRUSTBOT_READS_ENABLED` before testing. The owner
+   must separately authorize Feed and chats. Enabling the pilot creates no delegation.
+3. With synthetic cards, schedule a one-time review a few minutes ahead. Close One, restart
+   the gateway with its state intact, then check for one timestamped result after reopening.
+   Confirm no connected agent received it. Repeat with access revoked during inference,
+   then with a pause and a removal. Confirm no new result becomes visible in each case.
+4. To stop the pilot, clear the pilot list and redeploy the gateway. This stops execution
+   and hides controls but preserves sealed records. Re-enrollment can run a missed review.
+   Remove assignments first when permanent removal is intended.
 
 ## Courier gateway (TC-4058)
 

@@ -76,12 +76,19 @@ export function sealedGrantStore(dir: string, key: Uint8Array): GrantStore {
       syncDir(dir);
     },
     remove(id) {
-      rmSync(`${file(id)}.new`, { force: true });
-      if (!existsSync(file(id))) return;
-      rmSync(file(id), { force: true });
-      syncDir(dir);
+      removeSealedRecord(dir, id);
     },
   };
+}
+
+/** Remove one sealed record without requiring its decryption key, including an incomplete replacement. */
+export function removeSealedRecord(dir: string, id: string) {
+  if (!REQUEST_ID.test(id)) throw new Error("invalid_record_id");
+  const file = join(dir, `${id}.json`);
+  if (!existsSync(file) && !existsSync(file + ".new")) return;
+  rmSync(file + ".new", { force: true });
+  rmSync(file, { force: true });
+  syncDir(dir);
 }
 
 /**

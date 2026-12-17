@@ -395,6 +395,7 @@ export function BotsChat<Bot extends ControllerBot>({
       {account && mainApi ? <MainBridgeSync account={account} chats={chats} asks={asks} onTurnFinished={asks.refresh} /> : null}
       <BotView
         bot={view}
+        tcw={tcw}
         unlocking={unlocking === shown.key}
         chats={chats}
         active={active}

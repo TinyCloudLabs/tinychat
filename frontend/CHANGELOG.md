@@ -16,6 +16,20 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.0-beta.25
+
+### Patch Changes
+
+- e5ffbc5: Private Feed pilot participants can ask a private One assistant for a meeting recap, conversation summary or article card in chat. Review drafts in the Feed and choose a posting rule per assistant and category. Suggestions always wait for review. This feature is off by default.
+
+## 0.30.0-beta.24
+
+### Patch Changes
+
+- c24fa22: Pilot users can schedule a private TrustBot Feed brief once, daily or on weekdays. The latest result appears in the Feed with its instructions, next run, and controls to pause or remove the task.
+
+  Feed cards from registered outside agents show a Connected agent label. Open the author details to see where replies go. Assistant details in Chat now include an Advanced view of the managed role and, where available, Feed access, instructions and scheduled briefs.
+
 ## 0.30.0-beta.23
 
 ### Patch Changes

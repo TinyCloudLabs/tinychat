@@ -5,7 +5,7 @@ import { isRecord } from "./guards";
 import type { Frame } from "./rpc";
 
 export const TURN_STEP_IDS = [
-  "thinking", "search", "read_page", "commands", "files", "request", "secret", "meetings", "feed", "chats", "telegram", "bot_message", "tool",
+  "thinking", "search", "read_page", "commands", "files", "request", "secret", "meetings", "feed", "feed_post", "chats", "telegram", "bot_message", "tool",
 ] as const;
 export type TurnStepId = (typeof TURN_STEP_IDS)[number];
 
@@ -26,6 +26,7 @@ const STEP_OF_TOOL: Readonly<Record<string, TurnStepId>> = {
   mcp__app_tinycloud_find_meetings: "meetings", mcp__app_tinycloud_read_meeting: "meetings",
   mcp__app_tinycloud_search_transcripts: "meetings", mcp__app_tinycloud_list_meeting_actions: "meetings",
   mcp__app_list_feed_cards: "feed", mcp__app_read_card: "feed",
+  mcp__app_submit_feed_post: "feed_post",
   mcp__app_list_chats: "chats", mcp__app_read_chat: "chats",
   mcp__app_list_vault_files: "files", mcp__app_read_vault_file: "files",
   mcp__app_list_telegram_chats: "telegram", mcp__app_read_telegram_chat: "telegram",
@@ -51,8 +52,15 @@ function pageHost(address: unknown): string | undefined {
   return HOST.test(host) ? host : undefined;
 }
 
-/** The step a tool call is. Of `args` only a page read's address is looked at, and only its host is kept. */
+/** Match mounted MCP paths against fixed names only. Never copy a path or parse a tool payload. */
 export function stepOfTool(toolName: unknown, args: unknown): TurnStep {
+  // OMP 18.18.6 reads the schema with read, then invokes the tool with write. Neither touches a file.
+  if ((toolName === "read" || toolName === "write") && isRecord(args) &&
+      typeof args.path === "string" && args.path.startsWith("xd://mcp__")) {
+    if (toolName === "read" || args.path.length > 128) return { step: "tool" };
+    const name = args.path.slice("xd://".length);
+    return { step: Object.hasOwn(STEP_OF_TOOL, name) ? STEP_OF_TOOL[name]! : "tool" };
+  }
   const step = typeof toolName === "string" && Object.hasOwn(STEP_OF_TOOL, toolName) ? STEP_OF_TOOL[toolName]! : "tool";
   if (step !== "read_page") return { step };
   const host = pageHost(isRecord(args) ? args.url : undefined);

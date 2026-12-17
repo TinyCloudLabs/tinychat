@@ -118,6 +118,7 @@ function launcher(): SandboxLauncher {
             tool("mcp__web_fetch", "two", { url: `https://www.tides.example:8443/whitby?note=${encodeURIComponent(hidden)}` });
             tool("bash", "three", { command: hidden });
             tool("a_tool_added_later", "four", { text: hidden });
+            tool("mcp__app_submit_feed_post", "five", { topic: "meeting", intent: "suggest", title: hidden, body: hidden });
             say("High tide is at 14:05.");
             emit({ type: "prompt_result", id: command.id, status: "completed", sessionSettled: true });
           }
@@ -149,6 +150,7 @@ test("the reply stream carries each step as a fixed id with a page read's host a
       { step: "read_page", host: "www.tides.example" }, { step: "thinking" },
       { step: "commands" }, { step: "thinking" },
       { step: "tool" }, { step: "thinking" },
+      { step: "feed_post" }, { step: "thinking" },
       // The last message ended: thinking until the turn is done.
       { step: "thinking" },
     ]);
@@ -162,4 +164,24 @@ test("the reply stream carries each step as a fixed id with a page read's host a
     await manager.stopAll();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("OMP mounted tool invocations show the actual activity without exposing tool contents", () => {
+  const events: TurnStep[] = [];
+  const steps = new TurnSteps(step => events.push(step));
+  const path = "xd://mcp__app_submit_feed_post";
+  steps.tool({ type: "tool_execution_start", toolCallId: "schema", toolName: "read", args: { path } });
+  steps.tool({ type: "tool_execution_end", toolCallId: "schema" });
+  steps.tool({ type: "tool_execution_start", toolCallId: "run", toolName: "write", args: { path, content: hidden } });
+  expect(events).toEqual([{ step: "tool" }, { step: "thinking" }, { step: "feed_post" }]);
+  for (const [server, names] of Object.entries(ALLOWED_TOOLS)) {
+    for (const name of names) {
+      const tool = `mcp__${server}_${name}`;
+      expect(stepOfTool("write", { path: "xd://" + tool, content: hidden })).toEqual(stepOfTool(tool, {}));
+    }
+  }
+  expect(stepOfTool("write", { path: path + "?other" })).toEqual({ step: "tool" });
+  expect(stepOfTool("write", { path: "/tmp/" + path })).toEqual({ step: "files" });
+  expect(stepOfTool("write", { path: "xd://mcp__web_fetch", content: '{"url":"https://private.example"}' }))
+    .toEqual({ step: "read_page" });
 });
