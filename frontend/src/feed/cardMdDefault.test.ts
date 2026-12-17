@@ -44,7 +44,7 @@ test("the default text follows the public text rules", () => {
 });
 
 test("the replies the default text describes are the ones the Feed draws: by position, each quoting its comment", () => {
-  for (const words of ["`payload.replies`", '`{"text", "at", "replyTo"}`', "`responseId`", "`revision` one higher", "add the new one at the end"]) expect(CARD_MD_DEFAULT).toContain(words);
+  for (const words of ["`payload.replies`", '`{"text", "at", "replyTo"}`', "`responseId`", "`revision` one higher", "add the new one at the end", "`\"render\": \"thread\"`", "`post` card"]) expect(CARD_MD_DEFAULT).toContain(words);
   const revision = (number: number, replies: unknown[]) => ({
     source: { label: "Helper" },
     state: { card: { revision: number, createdAt: `2026-11-01T1${number}:00:00Z`, payload: { replies } } },

@@ -141,6 +141,8 @@ The owner can comment on any card. Answer in the card's own chat with \`payload.
 
 To reply, publish the same card again with \`revision\` one higher and a new \`issuanceId\`. Keep every earlier reply in the list, in order, and add the new one at the end: the Feed reads replies by position, so a list that leaves one out hides your new reply.
 
+On a \`post\` card, the first reply also sets \`payload.render\` to \`thread\`: put \`"render": "thread"\` next to \`payload.replies\` and keep both on every later reply. Change nothing else on the card.
+
 ## What publishing checks
 
 \`feed publish\` checks only the outer card. It never checks \`payload\`, and it drops any other top-level field without saying so: \`priority\` belongs in \`payload.priority\`. Copy the shapes below.
