@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
-import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowUpIcon, ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
 import { BotWorkingStatus } from "@/bots/BotWorking";
 import { MAIN_BOT } from "@/bots/BotAvatar";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
@@ -102,35 +102,40 @@ const cardIdOf = (entry: HomeFeedEntry) => `${entry.source.sourceId}\0${entry.st
 
 /**
  * A load without the cards the screen has not shown yet (TC-4739). Cards already on screen still take their new
- * revisions (a reply, a status), so nothing shown goes stale; only cards that would push the list down wait.
+ * revisions (a reply, a status), and older historical backfill passes through quietly at the bottom without moving
+ * the reader's spot or incrementing the top pill; only unseen live entries that would push the list down wait.
  */
 function holdBack(shown: HomeFeedSnapshot | null, next: HomeFeedSnapshot): { snapshot: HomeFeedSnapshot; count: number } {
   if (!shown) return { snapshot: next, count: 0 };
   const known = new Set([...shown.entries, ...(shown.historicalEntries ?? [])].map(cardIdOf));
   const arrived = new Set<string>();
-  const keep = (list: readonly HomeFeedEntry[]) => list.filter((entry) => {
+  const entries = next.entries.filter((entry) => {
     if (known.has(cardIdOf(entry))) return true;
     arrived.add(cardIdOf(entry));
     return false;
   });
-  const entries = keep(next.entries);
-  const historicalEntries = next.historicalEntries && keep(next.historicalEntries);
   if (!arrived.size) return { snapshot: next, count: 0 };
-  return { snapshot: { ...next, entries, ...(historicalEntries ? { historicalEntries } : {}) }, count: arrived.size };
+  const historicalEntries = next.historicalEntries?.filter((entry) => !arrived.has(cardIdOf(entry)));
+  return {
+    snapshot: { ...next, entries, ...(historicalEntries ? { historicalEntries } : {}) },
+    count: arrived.size,
+  };
 }
 
 type ScrollAnchor = { key: string; offset: number };
 const lineageNodes = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-lineage-key]")];
 
-/** The card the owner is reading: the focused one while it is in view, else the first one in view, and where it sits. */
-function captureAnchor(root: HTMLElement): ScrollAnchor | null {
+/** The card the owner is reading: the focused one while in view, else an open one in view, else the first in view. */
+function captureAnchor(root: HTMLElement, opened?: ReadonlySet<string>): ScrollAnchor | null {
   const inView = (node: HTMLElement) => {
     const top = topInScroller(node, root);
     return !node.hidden && top + node.offsetHeight > root.scrollTop && top < root.scrollTop + root.clientHeight;
   };
   const focus = document.activeElement;
   const focused = focus instanceof HTMLElement && root.contains(focus) ? focus.closest<HTMLElement>("[data-lineage-key]") : null;
-  const node = focused && inView(focused) ? focused : lineageNodes(root).find(inView);
+  const nodes = lineageNodes(root);
+  const open = opened?.size ? nodes.find((node) => !!node.dataset.lineageKey && opened.has(node.dataset.lineageKey) && inView(node)) : undefined;
+  const node = (focused && inView(focused) ? focused : undefined) ?? open ?? nodes.find(inView);
   const key = node?.dataset.lineageKey;
   return node && key ? { key, offset: topInScroller(node, root) - root.scrollTop } : null;
 }
@@ -797,6 +802,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const root = mainRef.current;
     if (!root || !feedShown) return;
     root.scrollTop = scrollBySource.get(source) ?? 0;
+    scrolledRef.current = root.scrollTop > READING_AT_PX;
     const remember = () => {
       if (!root.closest("[hidden],[inert]")) scrollBySource.set(source, root.scrollTop);
     };
@@ -807,46 +813,75 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     };
   }, [source, feedShown]);
   // Live updates while the owner reads (TC-4739). A background load never moves the card they are on: new cards wait
-  // behind a pill while they read a brief or a card down the list, and any other change keeps their card where it was.
+  // behind a pill while they read a brief, an open/focused card, or down the list, and updates keep their card put.
   const [heldCount, setHeldCount] = useState(0);
   const heldRef = useRef(0);
   const [quietMorph, setQuietMorph] = useState(false);
+  const quietTimerRef = useRef<number | undefined>(undefined);
   const briefOpenRef = useRef(false);
+  const overlayOpenRef = useRef(false);
   const scrolledRef = useRef(false);
   const anchorRef = useRef<ScrollAnchor | null>(null);
   const slotRef = useRef<{ lineage: string; index: number } | null>(null);
   const openedRef = useRef(opened);
   openedRef.current = opened;
-  /** Shows the held cards with a fresh load; `anchor` keeps the card being read in place. */
+  const heldPillRef = useRef<HTMLButtonElement>(null);
+  const feedTopRef = useRef<HTMLDivElement>(null);
+  const focusFeedTopRef = useRef(false);
+  const startQuietMorph = useCallback(() => {
+    window.clearTimeout(quietTimerRef.current);
+    setQuietMorph(true);
+    quietTimerRef.current = window.setTimeout(() => {
+      quietTimerRef.current = undefined;
+      setQuietMorph(false);
+    }, QUIET_MORPH_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(quietTimerRef.current), []);
+  /** Shows the held cards immediately from the buffered snapshot or a fresh load; `anchor` keeps the card in place. */
   const releaseRef = useRef<(anchor: boolean) => void>(() => {});
   const readingNow = useCallback((): boolean => {
     const root = mainRef.current;
     if (!root) return false;
-    if (briefOpenRef.current) return true;
-    if (root.scrollTop <= RELEASE_AT_PX) return false;
-    if (scrolledRef.current || openedRef.current.size > 0) return true;
+    if (briefOpenRef.current || overlayOpenRef.current || openedRef.current.size > 0) return true;
     const focus = document.activeElement;
-    return focus instanceof HTMLElement && root.contains(focus) && !!focus.closest("[data-lineage-key]");
+    if (focus instanceof HTMLElement && root.contains(focus) && !!focus.closest("[data-lineage-key]")) return true;
+    if (root.scrollTop <= RELEASE_AT_PX) return false;
+    return scrolledRef.current;
   }, []);
   const releaseHeld = useCallback((anchor: boolean) => {
     if (!heldRef.current) return;
-    heldRef.current = 0;
-    setHeldCount(0);
     releaseRef.current(anchor);
   }, []);
   useEffect(() => {
     const root = mainRef.current;
     if (!root || !feedShown) return;
+    scrolledRef.current = root.scrollTop > READING_AT_PX;
     const onScroll = () => {
       if (root.scrollTop > READING_AT_PX) scrolledRef.current = true;
       else if (root.scrollTop <= RELEASE_AT_PX) {
         scrolledRef.current = false;
-        if (!briefOpenRef.current) releaseHeld(false);
+        if (!readingNow()) releaseHeld(false);
+      }
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (!heldRef.current) return;
+      const target = event.target;
+      const fromCard = target instanceof HTMLElement && !!target.closest("[data-lineage-key]");
+      if (!fromCard && target !== heldPillRef.current) return;
+      const next = event.relatedTarget;
+      if (next instanceof HTMLElement && (next === heldPillRef.current || (root.contains(next) && !!next.closest("[data-lineage-key]")))) return;
+      if (root.scrollTop <= RELEASE_AT_PX && !briefOpenRef.current && !openedRef.current.size && !overlayOpenRef.current) {
+        scrolledRef.current = false;
+        releaseHeld(false);
       }
     };
     root.addEventListener("scroll", onScroll, { passive: true });
-    return () => root.removeEventListener("scroll", onScroll);
-  }, [feedShown, releaseHeld]);
+    root.addEventListener("focusout", onFocusOut);
+    return () => {
+      root.removeEventListener("scroll", onScroll);
+      root.removeEventListener("focusout", onFocusOut);
+    };
+  }, [source, feedShown, readingNow, releaseHeld]);
   const onBriefOpenChange = useCallback((open: boolean) => {
     briefOpenRef.current = open;
     if (!open) releaseHeld(true);
@@ -855,24 +890,27 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const root = mainRef.current;
     if (root) root.scrollTop = 0;
     scrolledRef.current = false;
+    focusFeedTopRef.current = true;
     releaseHeld(false);
+    (needsHeading.current ?? feedTopRef.current)?.focus({ preventScroll: true });
   };
-  // A background update's commit: the card being read goes back to where it was before the paint.
+  // A background update's commit: the card being read goes back to where it was before the paint, and pill activation keeps focus at the top.
   useLayoutEffect(() => {
     const anchor = anchorRef.current;
     const root = mainRef.current;
     anchorRef.current = null;
-    if (!anchor || !root) return;
-    const node = lineageNodes(root).find((item) => item.dataset.lineageKey === anchor.key);
-    if (!node) return;
-    const delta = topInScroller(node, root) - root.scrollTop - anchor.offset;
-    if (delta) root.scrollTop += delta;
+    if (anchor && root) {
+      const node = lineageNodes(root).find((item) => item.dataset.lineageKey === anchor.key);
+      if (node) {
+        const delta = topInScroller(node, root) - root.scrollTop - anchor.offset;
+        if (delta) root.scrollTop += delta;
+      }
+    }
+    if (focusFeedTopRef.current) {
+      focusFeedTopRef.current = false;
+      (needsHeading.current ?? feedTopRef.current)?.focus({ preventScroll: true });
+    }
   });
-  useEffect(() => {
-    if (!quietMorph) return;
-    const timer = window.setTimeout(() => setQuietMorph(false), QUIET_MORPH_MS);
-    return () => window.clearTimeout(timer);
-  }, [quietMorph]);
   const headerRef = useRef<HTMLElement>(null);
   // The card to bring into view once the list has laid out: one just opened (to just under the sticky heading), or one just folded from its foot.
   const scrollTo = useRef<{ key: string; fold: boolean } | null>(null);
@@ -1002,6 +1040,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     let asked = false;
     let releasing = false;
     let anchorRelease = false;
+    let heldSnapshot: HomeFeedSnapshot | null = null;
     heldRef.current = 0;
     setHeldCount(0);
     committed.current.clear();
@@ -1010,6 +1049,51 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     shownSnapshot.current = warm;
     setSnapshot(warm); setActive(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
     setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); ownDrafts.current.clear();
+    const reconcileSnapshot = (loadedSnapshot: HomeFeedSnapshot): HomeFeedSnapshot => {
+      if (!committed.current.size && !savedActions.current.size) return loadedSnapshot;
+      const reconcile = (stored: HomeFeedEntry): HomeFeedEntry => {
+        const key = keyOf(stored);
+        const actions = savedActions.current.get(key);
+        const missing = actions?.filter((action) => !stored.responses?.some((response) => response.responseId === action.responseId));
+        if (actions && !missing?.length) savedActions.current.delete(key);
+        const entry = missing?.length ? { ...stored, responses: [...(stored.responses ?? []), ...missing] } : stored;
+        const local = committed.current.get(key);
+        if (!local) return entry;
+        if (entry.state.response && entry.state.response.sequence >= local.sequence) {
+          committed.current.delete(keyOf(entry));
+          return entry;
+        }
+        return { ...entry, state: { ...entry.state, response: local, acknowledgement: null, outcome: null } };
+      };
+      return {
+        ...loadedSnapshot,
+        entries: loadedSnapshot.entries.map(reconcile),
+        focusedEntry: loadedSnapshot.focusedEntry && reconcile(loadedSnapshot.focusedEntry),
+        relatedEntries: loadedSnapshot.relatedEntries?.map(reconcile),
+        historicalEntries: loadedSnapshot.historicalEntries?.map(reconcile),
+      };
+    };
+    const applySnapshot = (candidate: HomeFeedSnapshot, options: { background: boolean; showAll: boolean; keepAnchor: boolean }) => {
+      // A load that changed nothing keeps the snapshot on screen (no render), and one that changed some cards keeps
+      // the other cards' objects, so the memos and caches keyed on them still hold. The clock moves with a change
+      // (everything is recomputed then anyway) or by its own timer, and at most a minute behind for "5m ago" times.
+      const shown = shownSnapshot.current;
+      const shared = shareSnapshot(shown, candidate);
+      const now = Date.now();
+      if (shared !== shown) {
+        // A change the owner did not ask for keeps the card they are reading in place, and slides nothing.
+        const root = mainRef.current;
+        const shouldAnchor = options.showAll
+          ? options.keepAnchor
+          : options.background && !!root && (root.scrollTop > RELEASE_AT_PX || readingNow());
+        if (shouldAnchor && shown && root) anchorRef.current = captureAnchor(root, openedRef.current);
+        if (options.background || options.showAll) startQuietMorph();
+        shownSnapshot.current = shared; setSnapshot(shared); setClock(now);
+      } else {
+        setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
+      }
+      setNetworkLoaded(!candidate.historyPending);
+    };
     const refresh = async (live = false) => {
       if (!live) asked = true;
       if (running) { dirty = true; return; }
@@ -1025,48 +1109,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         try {
           const loadedSnapshot = await source.load(activeRef.current ?? undefined, { feed: true });
           if (!alive) return;
-          const reconcile = (stored: HomeFeedEntry): HomeFeedEntry => {
-            const key = keyOf(stored);
-            const actions = savedActions.current.get(key);
-            const missing = actions?.filter((action) => !stored.responses?.some((response) => response.responseId === action.responseId));
-            if (actions && !missing?.length) savedActions.current.delete(key);
-            const entry = missing?.length ? { ...stored, responses: [...(stored.responses ?? []), ...missing] } : stored;
-            const local = committed.current.get(key);
-            if (!local) return entry;
-            if (entry.state.response && entry.state.response.sequence >= local.sequence) {
-              committed.current.delete(keyOf(entry));
-              return entry;
-            }
-            return { ...entry, state: { ...entry.state, response: local, acknowledgement: null, outcome: null } };
-          };
-          const next = committed.current.size || savedActions.current.size ? {
-            ...loadedSnapshot,
-            entries: loadedSnapshot.entries.map(reconcile),
-            focusedEntry: loadedSnapshot.focusedEntry && reconcile(loadedSnapshot.focusedEntry),
-            relatedEntries: loadedSnapshot.relatedEntries?.map(reconcile),
-            historicalEntries: loadedSnapshot.historicalEntries?.map(reconcile),
-          } : loadedSnapshot;
+          const next = reconcileSnapshot(loadedSnapshot);
           const wasLoaded = loaded;
           loaded = true;
           // While the owner reads, cards new to the screen wait for the pill (TC-4739).
           const held = wasLoaded && !showAll && readingNow() ? holdBack(shownSnapshot.current, next) : { snapshot: next, count: 0 };
+          heldSnapshot = held.count > 0 ? next : null;
           heldRef.current = held.count;
           setHeldCount(held.count);
-          // A load that changed nothing keeps the snapshot on screen (no render), and one that changed some cards keeps
-          // the other cards' objects, so the memos and caches keyed on them still hold. The clock moves with a change
-          // (everything is recomputed then anyway) or by its own timer, and at most a minute behind for "5m ago" times.
-          const shown = shownSnapshot.current;
-          const shared = shareSnapshot(shown, held.snapshot);
-          const now = Date.now();
-          if (shared !== shown) {
-            // A change the owner did not ask for keeps the card they are reading in place, and slides nothing.
-            const root = mainRef.current;
-            if ((background || showAll) && shown && root && (keepAnchor || root.scrollTop > RELEASE_AT_PX)) anchorRef.current = captureAnchor(root);
-            if (background || showAll) setQuietMorph(true);
-            shownSnapshot.current = shared; setSnapshot(shared); setClock(now);
-          }
-          else setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
-          setNetworkLoaded(!next.historyPending);
+          applySnapshot(held.snapshot, { background, showAll, keepAnchor });
           transientRetries = 0;
           window.clearTimeout(retryTimer);
           retryTimer = undefined;
@@ -1133,7 +1184,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const onOnline = () => { if (loaded) flushHeld(); };
     window.addEventListener("online", onOnline);
     refreshRef.current = () => { void refresh(); };
-    releaseRef.current = (anchor) => { releasing = true; anchorRelease ||= anchor; void refresh(); };
+    releaseRef.current = (anchor) => {
+      if (!alive || !heldRef.current) return;
+      if (heldSnapshot) {
+        const buffered = heldSnapshot;
+        heldSnapshot = null;
+        heldRef.current = 0;
+        setHeldCount(0);
+        applySnapshot(reconcileSnapshot(buffered), { background: false, showAll: true, keepAnchor: anchor });
+        return;
+      }
+      releasing = true;
+      anchorRelease ||= anchor;
+      void refresh();
+    };
     // The device's last copy of the feed shows at once; the network load below
     // replaces it, reading every agent the copy names beside the registry. The
     // live-update stream opens beside it, and its first ready compares the
@@ -1152,7 +1216,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       flush();
     }
     return () => { alive = false; window.clearTimeout(retryTimer); unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; releaseRef.current = () => {}; };
-  }, [source, readingNow]);
+  }, [source, readingNow, startQuietMorph]);
 
   // Revisions, reply chains and lineage keys per card, indexed once per snapshot (feedLineage.ts). The card being worked
   // on joins only when it is not already one of the snapshot's own entries (indexing the same object twice changes
@@ -2462,6 +2526,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const liftedCards = lift ? [...new Map(shown.filter((entry) => isOpen(entry) && !labPageOf(entry) && !retainedKeys.has(lineageKey(entry))).map((entry) => [lineageKey(entry), entry] as const)).values()] : [];
   const liftedShown = liftedCards.find((entry) => lineageKey(entry) === frontLiftedRef.current && !waits.has(lineageKey(entry)))
     ?? liftedCards.find((entry) => !waits.has(lineageKey(entry)));
+  const overlayOpen = Boolean(liftedShown || pageEntry);
+  overlayOpenRef.current = overlayOpen;
+  const engaged = opened.size > 0 || overlayOpen || agentPage !== null;
+  const wasEngagedRef = useRef(false);
+  useEffect(() => {
+    const wasEngaged = wasEngagedRef.current;
+    wasEngagedRef.current = engaged;
+    if (!wasEngaged || engaged) return;
+    const root = mainRef.current;
+    if (!root || briefOpenRef.current || root.scrollTop > RELEASE_AT_PX) return;
+    scrolledRef.current = false;
+    releaseHeld(false);
+  }, [engaged, releaseHeld]);
+  const showHeldPill = heldCount > 0 && agentPage === null && !pageEntry && !liftedShown;
   const needsEntries = needsRows.flatMap((row) => row.kind === "card" ? [row.item] : row.items).filter((entry) => attention(entry) && !folded(entry));
   const remainingNeedsCount = needsEntries.filter((entry) => !waits.has(lineageKey(entry)) && !undoBar.hidden(lineageKey(entry))).length;
   autoAdvanceRef.current = {
@@ -2915,13 +2993,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         </div>}
       </FloatingHeader>
       {/* Cards that arrived while the owner read (TC-4739): one tap goes up to them, as does scrolling to the top. */}
-      <div aria-live="polite" className="pointer-events-none sticky z-20 flex h-0 justify-center" style={{ top: STREAM_STICKY_TOP }}>
-        {heldCount > 0 && <button type="button" onClick={showHeld} className="pointer-events-auto mt-2 min-h-10 rounded-full bg-foreground px-4 text-sm font-medium text-background shadow-lg">
-          {heldCount === 1 ? "1 new update" : `${heldCount} new updates`}
+      <div aria-live="polite" className="pointer-events-none sticky z-[8] flex h-0 items-start justify-center" style={{ top: STREAM_STICKY_TOP }}>
+        {showHeldPill && <button
+          ref={heldPillRef}
+          type="button"
+          onClick={showHeld}
+          className="pointer-events-auto mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full bg-foreground px-4 py-2 text-sm font-medium text-background shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background fine:min-h-10"
+        >
+          <ArrowUpIcon aria-hidden="true" className="size-4 shrink-0" />
+          <span>{heldCount === 1 ? "1 new update" : `${heldCount} new updates`}</span>
         </button>}
       </div>
       <SendPills items={pills} />
       <div inert={!!pageEntry || !!liftedShown}>
+      <div ref={feedTopRef} tabIndex={-1} className="outline-none" />
       {ask}
       {finishSetup}
       {adaptiveOn && !feedPreview && agentPage === null && snapshot && (welcomeManualOpen || (!welcomeSeen && (bare || Boolean(adaptive?.accountKey)))) && (

@@ -21,7 +21,7 @@ function inView(node: HTMLElement): boolean {
  * One brief sheet for a whole list of cards (TC-4739). The sheet is hosted here, not inside the card that opened it,
  * so a newer revision of that card, a re-sort or a card arriving above it never unmounts the sheet while the owner
  * reads. On close, focus goes back to "Read the brief" without scrolling the list when that button is on screen;
- * when the card left the list meanwhile, focus stays where it is and the list does not move.
+ * when that button is off screen or left the list meanwhile, focus does not jump back to it and the list does not move.
  */
 export function BriefSheetHost({ children, onOpenChange }: { children: ReactNode; onOpenChange?: (open: boolean) => void }) {
   const [shown, setShown] = useState<{ brief: Brief; readBody?: ReadBody; trigger: HTMLElement } | null>(null);
@@ -37,11 +37,9 @@ export function BriefSheetHost({ children, onOpenChange }: { children: ReactNode
     {children}
     {shown && <LazyBriefSheet brief={shown.brief} readBody={shown.readBody} open={open} onOpenChange={change}
       onCloseAutoFocus={(event) => {
-        const back = shown.trigger;
-        if (!back.isConnected) { event.preventDefault(); return; }
-        if (!inView(back)) return;
         event.preventDefault();
-        back.focus({ preventScroll: true });
+        const back = shown.trigger;
+        if (back.isConnected && inView(back)) back.focus({ preventScroll: true });
       }} />}
   </BriefHostContext.Provider>;
 }
