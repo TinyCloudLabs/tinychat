@@ -110,6 +110,26 @@ describe("the four feed and chat tools under tool-policy", () => {
     }
   });
 
+  test("a sibling cannot borrow Main’s Feed access, and neither bot has a posting tool", async () => {
+    const { gateway, api } = setup();
+    const sibling = botIdFor(OWNER, "a".repeat(32));
+    gateway.setToken(sibling, TOKEN, BOT);
+    set(gateway, ["feed_chats"]);
+    const mainTools = await tools(gateway);
+    const list = await gateway.handle(sibling, rpc("/v1/mcp/app", "tools/list"));
+    const siblingTools = ((await list.json()) as Reply).result!.tools!.map(tool => tool.name);
+    for (const name of ["list_feed_cards", "read_card"]) {
+      expect(mainTools).toContain(name);
+      expect(siblingTools).not.toContain(name);
+    }
+    expect([...mainTools, ...siblingTools]).not.toContain("post_feed_card");
+    const denied = await gateway.handle(sibling, rpc("/v1/mcp/app", "tools/call", { name: "list_feed_cards", arguments: {} }));
+    expect(((await denied.json()) as Reply).result?.isError).toBe(true);
+    expect(api.calls).toHaveLength(0);
+    expect((await call(gateway, "/v1/mcp/app", "list_feed_cards", {})).isError).toBe(false);
+    expect(api.calls).toHaveLength(1);
+  });
+
   test("each is served to Main whether the feed_chats area is on or off", async () => {
     const { gateway } = setup();
     const served = async () => (await tools(gateway)).filter(name => FEED_CHAT_TOOL_NAMES.includes(name as never));

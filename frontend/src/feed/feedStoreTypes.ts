@@ -42,6 +42,8 @@ export interface HomeHistoricalCommand {
 
 export interface HomeFeedEntry {
   source: FeedSource;
+  /** This card came through a registered Feed delegation. Presentation only, never evidence of current access. */
+  connectedAgent?: true;
   state: FeedCardState;
   view: FeedOwnerView;
   responses?: FeedResponse[];

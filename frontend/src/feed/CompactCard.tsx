@@ -5,7 +5,7 @@
 import { memo } from "react";
 import { AlarmClockIcon, ArrowUpRightIcon, CheckCheckIcon, CheckIcon, CircleAlertIcon, Clock3Icon, MailIcon, MessageCircleIcon, PlayIcon, TimerOffIcon, TriangleAlertIcon } from "lucide-react";
 
-import { AgentMark, PlatformName, type Platform } from "./AgentMark";
+import { AgentMark, ConnectedAgentLabel, PlatformName, type Platform } from "./AgentMark";
 import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
 
 /** A card's status as the compact card and the grid show it. `status` is cardStatus's word, or a post's progress. */
@@ -102,8 +102,8 @@ export function DueMark({ due, now, className = "" }: { due: string; now?: numbe
   return <span title={Number.isNaN(at.getTime()) ? undefined : `Due ${at.toLocaleString()}`} className={`font-medium ${overdue ? "text-destructive" : "text-foreground"} ${className}`}>{text}</span>;
 }
 
-export function CompactCard({ agentKey, author, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row", editorial = false }: {
-  agentKey: string; author: string; platform?: Platform;
+export function CompactCard({ agentKey, author, connectedAgent, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row", editorial = false }: {
+  agentKey: string; author: string; platform?: Platform; connectedAgent?: boolean;
   /** The card's task type, at the top of the row's end, or at the top right of a tile (TypeLabel). */
   type?: CardType;
   /**
@@ -163,15 +163,17 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
       {suggestionText}
     </span>
   );
+  const connected = connectedAgent && !courier;
+  const origin = connected ? <ConnectedAgentLabel /> : platform && <span className="flex min-w-0 shrink-0 items-center"><PlatformName platform={platform} logoOnly /></span>;
   if (layout === "tile") {
     return <button type="button" onClick={onOpen} {...opens}
       className={`flex h-full min-h-[132px] w-full min-w-0 flex-col gap-1.5 p-3.5 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/30 ${ring}`}>
-      <span className="flex min-w-0 items-center gap-2 text-[13px] leading-[18px] text-muted-foreground">
+      <span className={`flex min-w-0 items-center gap-2 text-[13px] leading-[18px] text-muted-foreground ${connected ? "w-full flex-wrap" : ""}`}>
         <AgentMark agentKey={agentKey} name={author} small />
         {courier && <CourierMark />}
-        <span className="min-w-0 truncate font-medium text-foreground/80">{courier?.from ?? author}</span>
+        <span className={`min-w-0 truncate font-medium text-foreground/80 ${connected ? "max-w-[70%]" : ""}`}>{courier?.from ?? author}</span>
         {courier?.from && <span className="sr-only">{`via ${courier.via}`}</span>}
-        {platform && <span className="flex min-w-0 shrink-0 items-center"><PlatformName platform={platform} logoOnly /></span>}
+        {origin}
         {/* The task type, at the top right of the tile, as on the row. */}
         {type && <span className="ml-auto flex shrink-0 items-center"><TypeLabel type={type} /></span>}
       </span>
@@ -183,7 +185,7 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
   }
   const hasEnd = !!thumb || !!type || !!due || hasMarks;
   // The row prints no author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
-  const name = [courier?.from ?? author, text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
+  const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
     .filter((part): part is string => typeof part === "string" && part.trim() !== "").join(". ");
   if (editorial) {
     return (
@@ -194,12 +196,12 @@ export function CompactCard({ agentKey, author, platform, priority, due, now, st
         aria-label={name}
         className="flex min-h-11 w-full min-w-0 flex-col gap-2 px-5 py-4 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
       >
-        <span className="flex w-full min-w-0 items-center gap-2 text-[12.5px] leading-[18px] text-muted-foreground">
+        <span className={`flex w-full min-w-0 items-center gap-2 text-[12.5px] leading-[18px] text-muted-foreground ${connected ? "flex-wrap" : ""}`}>
           <AgentMark agentKey={agentKey} name={author} small />
           {courier && <CourierMark />}
-          <span className="min-w-0 truncate font-semibold text-foreground/85">{courier?.from ?? author}</span>
+          <span className={`min-w-0 truncate font-semibold text-foreground/85 ${connected ? "max-w-[70%]" : ""}`}>{courier?.from ?? author}</span>
           {courier?.from && <span className="sr-only">{`via ${courier.via}`}</span>}
-          {platform && <span className="flex min-w-0 shrink-0 items-center"><PlatformName platform={platform} logoOnly /></span>}
+          {origin}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             <TypeLabel type={type} />
             {due && <DueMark due={due} now={now} className="whitespace-nowrap text-[12px]" />}

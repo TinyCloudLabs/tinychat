@@ -632,3 +632,19 @@ test("an expired typed ask still takes an answer; one its owner snoozed past tha
   await fixture.source.saveResponse(snoozed, { ...header("snoozed-typed"), kind: "followup", supersedesResponseId: "late-typed" }, payload, { hold: true });
   expect(value(await fixture.responses.query("SELECT response_id FROM feed_responses ORDER BY response_id")).rows).toEqual([["late-typed"], ["snoozed-typed"]]);
 });
+
+test("only a matching Feed connection gets a source label, without carrying its grant into the card", async () => {
+  const { database, fresh } = await agentFixture();
+  const grant = { cid: "never-render-this-cid", delegateDID: "did:key:isolated-test-agent", spaceId: "isolated-feed-registry-test" };
+  const entryFor = async (value: object, id = "isolatedtest") => {
+    database.query("UPDATE feed_agents SET agent_id=?, label='TrustBot', authorization_json=?").run(id, JSON.stringify(value));
+    return (await fresh().load()).entries[0]!;
+  };
+  const connected = await entryFor(grant);
+  expect(connected.connectedAgent).toBe(true);
+  expect(JSON.stringify(connected)).not.toContain(grant.cid);
+  for (const ambiguous of [{}, { seed: "tour" }, { ...grant, delegateDID: "did:key:someone-else" }, { ...grant, spaceId: "elsewhere" }]) {
+    expect((await entryFor(ambiguous)).connectedAgent).toBeUndefined();
+  }
+  expect((await entryFor(grant, "different-token")).connectedAgent).toBeUndefined();
+});

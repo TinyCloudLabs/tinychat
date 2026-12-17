@@ -19,6 +19,8 @@ export interface OwnerEraseDeps {
   forgetReceipts?(botId: string): void;
   /** Set when the gateway has no secret grants open (the key service was down at start): removes sealed requests by bot id. */
   eraseSealed?(botIds: readonly string[]): void;
+  /** Cancel any run before clearing other gateway state. Also remove sealed files while the pilot is disabled. */
+  eraseTasks?(owner: string): void;
   /** The owner's Courier state, whichever way the gateway holds it. Throws unless it is all gone. */
   eraseCourier(owner: string): Promise<void>;
 }
@@ -36,6 +38,8 @@ export async function ownerErase(req: Request, route: RegExpExecArray, deps: Own
     return new Response(null, { status: 400 });
   }
   // Every step runs over the bots the gateway's owner map names for the owner too, so a sibling the manifest lost goes as well.
+  let tasksCleared = true;
+  try { deps.eraseTasks?.(owner); } catch { tasksCleared = false; }
   try {
     const ids = deps.gateway.ownedBots([botIdFor(owner), ...[...new Set(keys)].map(key => botIdFor(owner, key)), courierBotId(owner)]);
     for (const id of ids) {
@@ -46,7 +50,7 @@ export async function ownerErase(req: Request, route: RegExpExecArray, deps: Own
     // Both halves run, so one retry has less left to do.
     const ledgers = deps.gateway.eraseBots(ids);
     await deps.eraseCourier(owner);
-    return answer(ledgers ? 200 : 503, ledgers ? "gone" : "failed");
+    return ledgers && tasksCleared ? answer(200, "gone") : answer(503, "failed");
   } catch {
     return answer(503, "failed");
   }

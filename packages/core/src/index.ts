@@ -372,3 +372,4 @@ export {
   type LocalScope,
   type TrustbotConfigV1,
 } from "./trustbot-config.js";
+export { feedTaskCommand, feedTasksView, type FeedTaskCommand, type FeedTasksView } from "./feed-tasks.js";

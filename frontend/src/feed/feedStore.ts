@@ -610,16 +610,24 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     // The node authorizes the full resource but stores by basename. Reject
     // aliases here instead of accidentally merging two agents' databases.
     const basenames = new Set([HOME_FEED_RESOURCE.split("/").at(-1)!, THREADS_SQL_DB_NAME.split("/").at(-1)!]);
+    const connectedAgents = new Set<string>();
     const registeredSources = registryRead.agents.map((row) => {
       const [id, did, label, output, responses, provenance] = row as unknown[];
       if (![id, did, label, output, responses, provenance].every((value) => typeof value === "string" && value.length)) throw new Error("Invalid Home feed registry entry");
       // Provenance is retained for the connection owner, never interpreted as
       // authority. Only the actual signed session authorizes these handles.
-      parseOwnerJSON(provenance as string, "Invalid persisted Home grant provenance JSON");
+      const grant = parseOwnerJSON(provenance as string, "Invalid persisted Home grant provenance JSON");
       const prefix = "xyz.tinycloud.tinychat/feed";
       const token = String(output).slice(`${prefix}/feed_output_`.length);
       const expected = unwrap(feedResourceNames(prefix, token));
       if (output !== expected.outputResource || responses !== expected.responseResource) throw new Error("Invalid per-agent Home feed resource pair");
+      // A local curator and the reviewer seed also write registry rows. Only the matching feed connect
+      // record identifies a separate connection. Don't copy its grant into the card or infer where it ran.
+      if (id === token && did !== tcw.did && grant && typeof grant === "object"
+          && "cid" in grant && typeof grant.cid === "string" && grant.cid.trim()
+          && "delegateDID" in grant && grant.delegateDID === did && "spaceId" in grant && grant.spaceId === space) {
+        connectedAgents.add(token);
+      }
       for (const resource of [output as string, responses as string]) {
         const basename = resource.split("/").at(-1)!;
         if (basenames.has(basename)) throw new Error("Home feed resources must have distinct per-agent database names");
@@ -682,6 +690,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         revisionsByCard.set(card.cardId, revisions);
       }
       const { imported, privateState } = await ownerData;
+      const connected = connectedAgents.has(source.sourceId) && !isCourierPublisher(source);
       const latestKeys = new Set(cards.map((card) => ownerCardKey(source.sourceId, card)));
       const loadCard = (identity: FeedCardIdentity): HomeFeedEntry => {
         const state = read.cardState(identity);
@@ -689,6 +698,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
         const key = JSON.stringify([source.sourceId, identity.cardId, identity.revision, identity.issuanceId]);
         const entry: HomeFeedEntry = {
           source, state: redactedState(state, !!courierMessage(source, state.card.payload)),
+          ...(connected && !imported.scopes.has(key) ? { connectedAgent: true } : {}),
           currentIssuance: latestKeys.has(key),
           view: views.get(key) ?? { sourceId: source.sourceId, cardId: identity.cardId, revision: identity.revision, issuanceId: identity.issuanceId },
           earlierRevisions: keptEarlierRevisions(state.card, (revisionsByCard.get(identity.cardId) ?? []).filter((card) => card.revision < identity.revision)).map((card) => redactedCard(card, !!courierMessage(source, card.payload))),

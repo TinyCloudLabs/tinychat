@@ -16,6 +16,7 @@ import { readBody, type UpstreamFetch } from "./gateway";
 import { FEED_CHAT_ERRORS, FEED_CHAT_RECORD_KIND, FEED_CHAT_TOOL_NAMES, FEED_CHAT_TOOLS, type FeedChatTool } from "./feed-chat-tools";
 import { FILE_ERRORS, FILE_RECORD_KIND, FILE_TOOL_NAMES, FILE_TOOLS, type FileTool } from "./file-tools";
 import { isRecord } from "./guards";
+import { FeedAccessEnded } from "./feed-tasks";
 import { MEETING_TOOL_NAMES, MEETING_TOOLS, type MeetingToolName } from "./meeting-tools";
 import { TELEGRAM_ERRORS, TELEGRAM_TOOL_NAMES, TELEGRAM_TOOLS, type TelegramTool } from "./telegram-tools";
 import { botIdFor, BOT_ID } from "./owner";
@@ -218,7 +219,18 @@ export class MeetingDesk {
     return current === undefined || current === mark;
   }
 
+  /** One fixed tool for scheduled reviews. No chat, body, payload, identifier or action enters the model context. */
+  async scheduledFeed(owner: string): Promise<string> {
+    const answer = await this.#call(botIdFor(owner), "list_feed_cards", { limit: 20 }, undefined, owner);
+    if (answer.isError || !answer.content[0]?.text) throw new Error("feed_unavailable");
+    return answer.content[0].text;
+  }
+
   async call(botId: string, name: ReadToolName, args: Record<string, unknown>, courier?: { peer: string; setting: ReadsPush }) {
+    return this.#call(botId, name, args, courier);
+  }
+
+  async #call(botId: string, name: ReadToolName, args: Record<string, unknown>, courier?: { peer: string; setting: ReadsPush }, scheduledOwner?: string) {
     const area = areaOf(name);
     const errors = AREA_TOOLS[area].errors;
     const log = (outcome: string) => console.log(JSON.stringify(courier
@@ -226,12 +238,15 @@ export class MeetingDesk {
       : { gateway: "reads", bot: botId.slice(0, 12), tool: name, outcome }));
     const refuse = (error: ReadError, outcome: string = error) => {
       log(outcome);
+      if (scheduledOwner && (error === "off" || error === "ended")) throw new FeedAccessEnded();
       if (!courier && (area === "meetings" || area === "feed_chats" || area === "files") && (error === "off" || error === "ended")) {
         this.#onRefusal?.(botId, area, error);
       }
       return toolText(errors[error] ?? errors.unavailable, true);
     };
-    const setting = courier?.setting ?? this.#settings.get(botId);
+    const setting: ReadsPush | undefined = scheduledOwner
+      ? { areas: ["feed_chats"], owner: scheduledOwner, conversation: "" }
+      : courier?.setting ?? this.#settings.get(botId);
     if (courier && (!setting?.owner || botIdFor(setting.owner) !== botId || !CONVERSATION_ID.test(setting.conversation))) return refuse("off");
     // The backend's read audit covers meetings and feed_chats; Telegram reads use their own grant and are not audited.
     const refuseLocally = (outcome: RefusalReport["outcome"]) => {
@@ -252,7 +267,7 @@ export class MeetingDesk {
     const courierUsed = courierToday?.day === day ? courierToday.count : 0;
     if (used >= READS_PER_DAY || (courier && courierUsed >= COURIER_READS_PER_DAY)) return refuseLocally("budget");
     // Courier reads have their own one-at-a-time lock, so a peer's read never makes Main's read "busy".
-    const lock = courier ? `courier:${botId}` : botId;
+    const lock = courier ? `courier:${botId}` : scheduledOwner ? `feed:${botId}` : botId;
     if (this.#calling.has(lock)) return refuseLocally("busy");
     this.#calling.add(lock);
     this.#today.set(botId, { day, count: used + 1 });
@@ -262,6 +277,15 @@ export class MeetingDesk {
       // The account was erased while the read ran: its answer reaches no one and leaves no mark.
       if (this.#erased.has(botId)) return refuseLocally("unavailable");
       if (!answer.ok) return answer.unanswered ? refuseLocally("unavailable") : refuse(answer.error);
+      if (scheduledOwner) {
+        // This isolated review cannot access web, ask, action or secret tools. It never joins Main's conversation.
+        const data: unknown = JSON.parse(answer.text);
+        if (!isRecord(data) || !Array.isArray(data.cards) || typeof data.partial !== "boolean") return refuse("unavailable");
+        const cards = data.cards.slice(0, 20).map(({ agent_label, title, created_at, needs_response, urgency, kind }) =>
+          ({ agent_label, title, created_at, needs_response, urgency, kind }));
+        log("ok");
+        return toolText(untrustedRecord("feed card", JSON.stringify({ partial: data.partial, cards })));
+      }
       // Main's conversation is marked before the result reaches it; a mark that cannot be kept withholds the result.
       // A Courier turn has no action, ask or secret tool, so nothing consults a mark for it: it adds none.
       if (!courier && this.#marks.get(botId) !== setting.conversation && !this.#mark(botId, setting.conversation)) return refuse("unavailable", "held_store");

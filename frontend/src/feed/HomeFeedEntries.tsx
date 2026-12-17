@@ -1994,7 +1994,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const text = postOf(entry) ?? entry.state.card.title;
     const line = describe(entry);
     const suggestion = suggestedPreviewOf(entry);
-    return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} editorial={adaptiveOn} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
+    return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} editorial={adaptiveOn} connectedAgent={entry.connectedAgent} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
       text={text} now={clock} onOpen={rowOpener(entry)} controls={openCardId(lineageKey(entry))}
       {...(line !== text ? { note: line } : {})}
       {...(suggestion ? { suggestion } : {})}
@@ -2103,7 +2103,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     // Any touch or focus inside an open card engages it, in every view: a card being answered stays bound to its exact
     // issuance (retained in place when a changed revision arrives mid-countdown, so the countdown is refused, never
     // written to the old identity).
-    return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={draft ? { ...displayCard, lead: { ...displayCard.lead, text: "" } } : displayCard} sample={false} readBody={source.readBody} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
+    return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={draft ? { ...displayCard, lead: { ...displayCard.lead, text: "" } } : displayCard} sample={false} readBody={source.readBody} connectedAgent={entry.connectedAgent} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
       {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
       {...(post && !draft ? { post } : {})}
       {...(options > 0 && !draft ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
@@ -3440,7 +3440,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       const pageExpiresAt = timingOf(pageEntry).expiresAt;
       return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} onSaved={onSaved} onClose={() => setPageKey(null)} stale={pageLocked} expired={pageExpired}
         onRefused={(label) => setRefused((current) => new Map(current).set(lineageKey(pageEntry), label))}
-        card={(children) => <HomeCardView plain card={cardView(pageEntry)} sample={false} readBody={source.readBody} agent={{ key: agentKey(pageEntry), profile: agentProfile(pageEntry.state.card.payload) }} {...(status ? { status } : {})}>{children}</HomeCardView>}
+        card={(children) => <HomeCardView plain card={cardView(pageEntry)} sample={false} readBody={source.readBody} connectedAgent={pageEntry.connectedAgent} agent={{ key: agentKey(pageEntry), profile: agentProfile(pageEntry.state.card.payload) }} {...(status ? { status } : {})}>{children}</HomeCardView>}
         status={<>
           {pageExpired && <p role="status" className="text-[13px] text-muted-foreground">{pageExpiresAt ? `This card is now expired · ${shortTime(pageExpiresAt, clock)}` : "This card is now expired."}</p>}
           {(answeredIn(pageEntry) ?? pageEntry).state.response && <ResponseStatus entry={answeredIn(pageEntry) ?? pageEntry} focusOnMount={false} />}

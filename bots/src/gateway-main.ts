@@ -37,6 +37,7 @@ import { parseReadsPush } from "./reads";
 import { isRecord } from "./guards";
 import { egressPaths } from "./layout";
 import { BOT_ID } from "./owner";
+import { eraseFeedTasks, feedTaskOwners, privateFeedWorker, startFeedTasks } from "./feed-task-runtime";
 import { nodeSecretReader } from "./secret-node";
 import { secretRoute, SECRETS_ROUTE } from "./secret-routes";
 import { startSecretGrantsWithStatus } from "./secret-start";
@@ -75,7 +76,7 @@ function startGateway(): { gateway: Gateway; reads: MeetingDesk } {
       // Which conversations hold the owner's data, beside the budget file; an unreadable file stops the start.
       meetings: reads,
       actionStore: fileActionLedgerStore(join(dirname(cfg.budgetFile), "actions.json")),
-      verifiedFetch: aci ? (botId, url, init) => aci.fetch(botId, url, init) : undefined,
+      verifiedFetch: aci ? (botId, url, init, archive) => aci.fetch(botId, url, init, archive) : undefined,
       secrets,
       secretNet: networkDeps,
     }), reads };
@@ -91,6 +92,15 @@ function startGateway(): { gateway: Gateway; reads: MeetingDesk } {
   }
 }
 const { gateway, reads } = startGateway();
+const feedOwners = feedTaskOwners(process.env);
+let feedTasks: Awaited<ReturnType<typeof startFeedTasks>> | undefined;
+if (feedOwners.size && aci && backendCallSecret) {
+  try {
+    feedTasks = await startFeedTasks(dirname(cfg.budgetFile), feedOwners, privateFeedWorker(gateway, reads));
+  } catch {
+    console.error(JSON.stringify({ gateway: "feed_tasks", outcome: "unavailable" }));
+  }
+}
 let courier: CourierGateway | undefined;
 if (process.env.BOTS_COURIER_ENABLED === "true") {
   try { courier = await startCourierGateway({ cfg, gateway, reads, env: process.env }); }
@@ -149,6 +159,13 @@ const control = Bun.serve({
         { headers: { "cache-control": "no-store" } },
       );
     }
+    if (pathname.startsWith("/feed-tasks/")) {
+      try {
+        if (feedTasks) return await feedTasks.scheduler.control(req);
+        const enrolled = feedOwners.has(decodeURIComponent(pathname.slice("/feed-tasks/".length)));
+        return new Response(null, { status: enrolled ? 503 : 404 });
+      } catch { return new Response(null, { status: 503 }); }
+    }
     if (pathname.startsWith("/courier/")) {
       try { return await courier?.control(req) ?? new Response(null, { status: 404 }); }
       catch { return new Response(null, { status: 503 }); }
@@ -160,6 +177,7 @@ const control = Bun.serve({
         unlisten,
         forgetReceipts: botId => void aci?.take(botId),
         eraseSealed: secrets ? undefined : botIds => removeSealedFor(cfg.secretGrantsDir!, botIds),
+        eraseTasks: owner => feedTasks ? feedTasks.scheduler.erase(owner) : eraseFeedTasks(dirname(cfg.budgetFile), owner),
         eraseCourier: owner => courier ? courier.erase(owner) : eraseCourierFiles(dirname(cfg.budgetFile), owner),
       });
     }
@@ -273,6 +291,7 @@ console.log(JSON.stringify({ gateway: "listening", models: cfg.models }));
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
+    feedTasks?.stop();
     courier?.stop();
     for (const botId of [...listeners.keys()]) unlisten(botId);
     void control.stop(true);

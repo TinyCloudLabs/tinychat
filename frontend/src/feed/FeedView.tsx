@@ -22,12 +22,13 @@ import {
 } from "./adaptive";
 import { botPath } from "@/bots/botPath";
 import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
+import { FeedTasks } from "./FeedTasks";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
 import { safeUrl, selectFeed, type FeedCard } from "./feedData";
 import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
-import { AgentDetails, AgentMark, PlatformName, type AgentProfile } from "./AgentMark";
+import { AgentDetails, AgentMark, ConnectedAgentLabel, PlatformName, type AgentProfile } from "./AgentMark";
 import { syncCardMd } from "./cardMd";
 import { inBackground } from "../lib/localFirst/requestLanes";
 import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/useBackgroundDrain";
@@ -231,7 +232,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
  */
 export type CardSurface = "default" | "surface" | "reflection" | "bleed";
 
-export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
+export function HomeCardView({ card, sample = true, connectedAgent, readBody, status, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
   card: FeedCard;
   sample?: boolean;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
@@ -241,6 +242,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   onAuthor?: () => void;
   /** The acting agent: its mark and, when it reported one, its platform. Tapping its name shows what it is. */
   agent?: { key: string; profile?: AgentProfile };
+  connectedAgent?: boolean;
   /** Optional toggleable seen indicator control shown in the card header meta cluster. */
   seenControl?: ReactNode;
   /** A card opened in place from a list: its "Show less" control, at the top right beside the status. */
@@ -262,7 +264,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
 }): JSX.Element {
   const [about, setAbout] = useState(false);
   const avatar = sample && card.author.avatar ? sampleAssets[card.author.avatar] : undefined;
-  const platform = agent?.profile?.platform;
+  const connected = connectedAgent && !sample && !card.courier;
+  const platform = !connected && agent?.profile?.platform;
   const adaptiveSurface = surface !== "default";
   const articleClass = plain
     ? "min-w-0 text-foreground [overflow-wrap:anywhere]"
@@ -279,7 +282,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           mark, its name, its platform's mark, the time, and at the right the status and "Show less". */}
       <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3${stickyHeader ? " sticky top-0 z-10 -mx-4 bg-card/95 px-4 pb-2 pt-4 backdrop-blur cq:-mx-5 cq:px-5" : ""}`}>
         {agent ? <AgentMark agentKey={agent.key} name={card.author.name} small /> : avatar && <img src={avatar} alt="" className="size-7 shrink-0 rounded-full bg-muted object-cover" />}
-        <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} gap-1.5 text-meta lg:cq:text-sm text-muted-foreground`}>
+        <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} ${connected ? "flex-wrap" : ""} gap-1.5 text-meta lg:cq:text-sm text-muted-foreground`}>
           {card.courier
             /* A Courier message (another team's): the Courier mark and its sender as the name, then, smaller, the agent
                that relayed it ("via …") and the time; the line wraps, a long sender too, before anything is cut. */
@@ -295,7 +298,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
                 <span className="shrink-0 before:mr-1 before:content-['·']"><ShortTime at={card.at} day className="tabular-nums" /></span>
               </span>
             </span>
-            : <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+            : <div className={connected ? "contents" : "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"}>
                 <span data-agent-line className="flex min-w-0 max-w-full shrink-0 items-center gap-1.5">
                   {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
                   {onAuthor
@@ -303,6 +306,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
                     : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
                   {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
                 </span>
+                {connected && <ConnectedAgentLabel />}
                 {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
                 <p className="flex shrink-0 items-center gap-1.5 cq:before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
               </div>}
@@ -315,7 +319,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           </span>
         </div>
       </div>
-      {agent && about && <div className="mt-3"><AgentDetails name={card.author.name} via={card.author.via} profile={agent.profile} onOpen={onAuthor} /></div>}
+      {agent && about && <div className="mt-3"><AgentDetails connectedAgent={connected} name={card.author.name} via={card.author.via} profile={agent.profile} onOpen={onAuthor} /></div>}
       {post && <p data-card-post className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty] cq:text-base cq:leading-6 lg:cq:text-[17px] lg:cq:leading-7">{post}</p>}
       {afterPost}
       {/* The card's task type, at the top right of its content, beside the title's first line (as on the row). */}
@@ -612,6 +616,14 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
   );
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel} onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
+      ask={<FeedTasks owner={tcw?.did ?? ""}>
+        <Suspense fallback={<HomeAskBoxSkeleton />}>
+          <HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />}
+            feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel}
+            onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} />
+        </Suspense>
+      </FeedTasks>}
+      finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

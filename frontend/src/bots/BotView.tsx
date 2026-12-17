@@ -3,6 +3,7 @@
 // composer at the foot (8,000 characters, Enter sends, the draft kept per bot). Kept from Main's chat: the line for
 // private bots, the history expiry notice with Reconnect, and the retry rows.
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from "react";
+import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { ChevronLeftIcon, ListEndIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -273,6 +274,7 @@ function Composer({
 
 export interface BotViewProps {
   bot: ViewBot;
+  tcw?: TinyCloudWeb;
   chats: BotChats;
   unlocking?: boolean;
   /** Whether the Chat slot is visible on screen; defaults to true for standalone renders. */
@@ -295,7 +297,7 @@ export interface BotViewProps {
   main?: MainBotControls;
 }
 
-export function BotView({ bot, chats, active = true, unlocking = false, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
+export function BotView({ bot, tcw, chats, active = true, unlocking = false, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
   const { lines, history, turn, followUps } = useBotChat(chats, bot.key);
   useOriginMoveDeferral(followUps.length > 0);
   const activity = useBotActivity(chats, bot.key);
@@ -392,6 +394,8 @@ export function BotView({ bot, chats, active = true, unlocking = false, notice, 
   const panel = panelOpen ? (
     <BotPanel
       bot={bot}
+      tcw={active && bot.key === "main" && bot.private ? tcw : undefined}
+      feedAccess={readSettings?.areas.feed_chats}
       activity={activity}
       awake={working}
       onClose={column ? () => setPanelOpen(false) : undefined}
