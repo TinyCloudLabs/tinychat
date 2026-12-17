@@ -268,8 +268,8 @@ const ALL_APPS: readonly OneApp[] = [
     ceiling: () => ACCOUNT_CEILING,
   },
   {
-    // Courier's data view lives on the share site; only its `/courier` pages may be framed (share repo headers).
-    // Read only in the frame: approving, denying, saving orders and Channels open Courier in a new tab.
+    // Courier's unified web app lives at https://courier.tinycloud.xyz/ (frame-ancestors https://tinycloud.one).
+    // Read only in the frame: approving, denying, standing orders and encrypted rooms open Courier in a new tab.
     id: "xyz.tinycloud.courier",
     kind: "framed",
     framed: true,
@@ -277,8 +277,8 @@ const ALL_APPS: readonly OneApp[] = [
     ...text("xyz.tinycloud.courier"),
     icon: MessagesSquare,
     glyph: "courier",
-    origin: KIND === "dev" ? "https://localhost:5195" : "https://share.tinycloud.xyz",
-    path: "/courier",
+    origin: KIND === "dev" ? "https://localhost:5195" : "https://courier.tinycloud.xyz",
+    path: "/",
     ceiling: () => COURIER_CEILING,
   },
   {
