@@ -194,13 +194,19 @@ test("CardConversation shows 2,500-char live counter, keeps input untruncated, a
   };
 
   typeText("a".repeat(2500));
-  expect(host.querySelector("[data-comment-counter]")?.textContent).toBe("2,500 / 2,500");
+  const counterEl = host.querySelector("[data-comment-counter]")!;
+  expect(counterEl.textContent).toBe("2,500 / 2,500");
+  expect(textarea.getAttribute("aria-invalid")).toBeNull();
+  expect(textarea.getAttribute("aria-describedby")).toBeNull();
   const sendBtn = [...host.querySelectorAll<HTMLButtonElement>("form button")].find((b) => b.textContent?.trim() === "Send")!;
   expect(sendBtn.disabled).toBe(false);
 
   typeText("a".repeat(2503));
   expect(textarea.value.length).toBe(2503);
-  expect(host.querySelector("[data-comment-counter]")?.textContent).toBe("2,503 / 2,500 · 3 over");
+  expect(counterEl.textContent).toBe("2,503 / 2,500 · 3 over");
+  expect(textarea.getAttribute("aria-invalid")).toBe("true");
+  expect(textarea.getAttribute("aria-describedby")).toBe(counterEl.id);
+  expect(counterEl.id).toBeTruthy();
   expect(sendBtn.disabled).toBe(true);
 });
 
@@ -245,4 +251,30 @@ test("CardConversation counts UTF-16 code units (.length) for emoji/surrogate pa
   typeText(manyEmoji);
   expect(host.querySelector("[data-comment-counter]")?.textContent).toBe("2,600 / 2,500 · 100 over");
   expect(sendBtn.disabled).toBe(true);
+});
+
+test("CardConversation earlier-messages toggle uses accessible hit-area and focus ring classes", () => {
+  restoreDom = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  mountedRoot = createRoot(host);
+  act(() => {
+    mountedRoot!.render(React.createElement(CardConversation, {
+      lines: [
+        { key: "me:1", id: "1", mine: true, text: "First", at: "2026-11-01T10:00:00Z", who: "Helper", received: true },
+        { key: "agent:1", mine: false, text: "Reply 1", at: "2026-11-01T10:01:00Z", who: "Helper", replyTo: "me:1" },
+        { key: "me:2", id: "2", mine: true, text: "Second", at: "2026-11-01T10:02:00Z", who: "Helper", received: true },
+        { key: "agent:2", mine: false, text: "Reply 2", at: "2026-11-01T10:03:00Z", who: "Helper", replyTo: "me:2" },
+        { key: "me:3", id: "3", mine: true, text: "Third", at: "2026-11-01T10:04:00Z", who: "Helper", received: true },
+        { key: "agent:3", mine: false, text: "Reply 3", at: "2026-11-01T10:05:00Z", who: "Helper", replyTo: "me:3" },
+      ],
+      to: "Helper",
+      onSend: async () => true,
+    }));
+  });
+  const toggleBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Show 2 earlier messages"));
+  expect(toggleBtn).toBeDefined();
+  expect(toggleBtn!.className).toContain("min-h-11");
+  expect(toggleBtn!.className).toContain("fine:min-h-9");
+  expect(toggleBtn!.className).toContain("focus-visible:ring-2");
 });

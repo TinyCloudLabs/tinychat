@@ -141,9 +141,18 @@ test("a card that is an update is opened in the list, and nothing is written", a
 });
 
 test("an expired card opens under Expired", async () => {
+  const feed = store([entry(A, "A question"), entry(B, "Old question", { payload: { expiresAt: "2020-01-01T00:00:00Z" } })]);
+  const view = await mount(feed, `/chat/feed/${B}`);
+  expect(view.host.querySelector('section[aria-label="Expired"] article h2')?.textContent).toBe("Old question");
+  expect(openTitles(view.host)).toEqual(["Old question"]);
+  expect(feed.writes).toEqual([]);
+});
+
+test("an expired plain update opens under History", async () => {
   const feed = store([entry(A, "A question"), information(B, "Old update", { payload: { expiresAt: "2020-01-01T00:00:00Z" } })]);
   const view = await mount(feed, `/chat/feed/${B}`);
-  expect(view.host.querySelector('section[aria-label="Expired"] article h2')?.textContent).toBe("Old update");
+  expect(view.host.querySelector('section[aria-label="History"] article h2')?.textContent).toBe("Old update");
+  expect(view.host.querySelector('section[aria-label="Expired"]')).toBeNull();
   expect(openTitles(view.host)).toEqual(["Old update"]);
   expect(feed.writes).toEqual([]);
 });

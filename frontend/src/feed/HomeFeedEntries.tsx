@@ -203,7 +203,7 @@ function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadlin
     ...(implicitExpiry ? { implicitExpiry } : {}),
   };
 }
-/** An agent's link, as it was posted: one that looks like a secret or an approval link (an OpenKey one-tap link, a code in its query) is not shown, as the board would not have written it. */
+/** An agent's link, as it was posted: links carrying secrets, bearer tokens/query codes, OpenKey one-tap fragments, or Share read fragments are not shown, while normal consent and delegation URLs pass through. */
 const clean = (url: string): boolean => findSecrets(url).length === 0;
 function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
   const card = entry.state.card;
@@ -513,7 +513,14 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, sour
     const prior = revisions.filter((candidate) => candidate.state.card.revision < card.revision).sort((a, b) => a.state.card.revision - b.state.card.revision);
     const prev = prior.at(-1);
     const prevKeys = prev ? new Set(plainConversation(prev, prior).map((line) => line.key)) : new Set<string>();
-    return [...conversationLines].reverse().find((line) => !line.mine && !line.divider && !!line.replyTo && !!line.revisedCard && !prevKeys.has(line.key));
+    return [...conversationLines].reverse().find((line) =>
+      !line.mine
+      && !line.divider
+      && !!line.replyTo
+      && !!line.revisedCard
+      && !prevKeys.has(line.key)
+      && conversationLines.some((c) => c.mine && c.key === line.replyTo),
+    );
   })() : undefined;
   function revealReply(replyKey: string) {
     setHighlightedReplyKey(replyKey);
@@ -1337,7 +1344,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const pendingKeys = new Set(pendingEntries.map(keyOf));
     const rawMatching = entries.filter((entry) => {
       if (!visible(entry) || pendingKeys.has(keyOf(entry))) return false;
-      if (expiredOnly) return expired(entry);
+      if (expiredOnly) return expired(entry) && isDecisionLike(entry);
       // A snoozed card is out of every view until its time comes, except the Filter's "Snoozed" list.
       if (snoozedOnly) return snoozedNow(entry, clock) && !expired(entry);
       // Dropped, acknowledged, expired, or closed by its agent: out of the default live stream (unless carrying an unsent held answer).
@@ -1789,8 +1796,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   function openFromAgent(entry: HomeFeedEntry) {
     leaveView();
     setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax("");
-    const isExp = expired(entry);
-    const isSnz = !isExp && snoozedNow(entry, clock);
+    const isExp = expired(entry) && isDecisionLike(entry);
+    const isSnz = !expired(entry) && snoozedNow(entry, clock);
     setExpiredOnly(isExp);
     setSnoozedOnly(isSnz);
     openCard(entry);

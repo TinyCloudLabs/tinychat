@@ -8,7 +8,7 @@
 // the box. A comment, and a "Send again", waits out the answers' undo window (usePendingSend, so a view change or
 // pagehide sends it at once): it shows at once as your bubble with "Sending in 5s · Undo" under it, and Undo takes it
 // back into the box.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowUpIcon } from "lucide-react";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import type { HomeFeedEntry } from "./feedStoreTypes";
@@ -342,6 +342,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   const unconfirmed = new Set(waiting.filter((line) => line.uncertain || now - Date.parse(line.at) >= UNCONFIRMED_AFTER_MS).map((line) => line.key));
   const after = outbox.length ? "mine" : undefined;
   // JavaScript UTF-16 .length matches ThreadMessageSchema and the Feed reply-length cap.
+  const counterId = useId();
   const charCount = text.length;
   const overBy = charCount - COMMENT_MAX_LENGTH;
   const overLimit = overBy > 0;
@@ -363,7 +364,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   if (!items.length && !outbox.length && !open && (composer || !visible)) return null;
   return <section aria-label={COMMENT_COPY.list} className="mt-4 space-y-3 border-t border-border pt-3 text-sm">
     {hiddenCount > 0 && (
-      <button type="button" onClick={() => setExpandedEarlier(true)} className="text-xs font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground">
+      <button type="button" onClick={() => setExpandedEarlier(true)} className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9">
         {`Show ${hiddenCount} earlier ${hiddenCount === 1 ? "message" : "messages"}`}
       </button>
     )}
@@ -462,9 +463,10 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
     {to && (open
       ? <form onSubmit={(event) => { event.preventDefault(); send(); }}>
         <ComposerField inputRef={input} autoFocus label={`Leave a comment for ${to}`} placeholder={`Leave a comment for ${to}`} value={text} onValue={setText} disabled={disabled}
+          invalid={overLimit} {...(overLimit ? { describedBy: counterId } : {})}
           onCancel={() => { setOpen(false); setText(""); }}
           send={<StatefulSendButton compact state="idle" onSend={send} disabled={disabled || !text.trim() || overLimit} />} />
-        <p data-comment-counter="" className={`mt-1 px-3 text-right text-xs tabular-nums ${overLimit ? "font-medium text-destructive" : "text-muted-foreground"}`}
+        <p id={counterId} data-comment-counter="" className={`mt-1 px-3 text-right text-xs tabular-nums ${overLimit ? "font-medium text-destructive" : "text-muted-foreground"}`}
           {...(overLimit || charCount >= COMMENT_MAX_LENGTH - 200 ? { role: "status", "aria-live": "polite" as const } : {})}>
           {overLimit
             ? `${charCount.toLocaleString("en-US")} / 2,500 · ${overBy.toLocaleString("en-US")} over`

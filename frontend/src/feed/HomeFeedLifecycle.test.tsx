@@ -509,6 +509,110 @@ test("TC-4741 & TC-4691: plain update fallback TTL skips Matters until and exclu
     // Typed ask carries officer reply indicator from repliesOf
     const typedRow = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((el) => el.textContent?.includes("Typed ask with officer reply"))!;
     expect(typedRow.textContent).toContain("1 reply from SyntheticOfficer, 1 new");
+
+    // Clicking "Expired (1)" matches expiredCount 1-to-1: shows only expiredDecision, excludes staleUpdate
+    const expiredFilterBtn = [...host.querySelectorAll<HTMLButtonElement>("#home-feed-filters button")].find((b) => b.textContent === "Expired (1)");
+    expect(expiredFilterBtn).toBeDefined();
+    await act(async () => expiredFilterBtn!.click());
+    const expiredCards = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")];
+    expect(expiredCards).toHaveLength(1);
+    expect(expiredCards[0]!.textContent).toContain("Expired decision");
+    expect(host.textContent).not.toContain("Older transient update (>48h)");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    restoreDom();
+    MotionGlobalConfig.skipAnimations = false;
+    setSystemTime();
+  }
+});
+
+test("TC-4691: Revision Strip does not render when replyTo has no matching owner comment", async () => {
+  const React = await import("react");
+  const NOW_ISO = "2026-12-10T12:00:00.000Z";
+  setSystemTime(new Date(NOW_ISO));
+  MotionGlobalConfig.skipAnimations = true;
+  const restoreDom = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    const src = {
+      sourceId: "ops-agent",
+      agentDid: "did:key:ops-agent",
+      label: "OpsAgent",
+      output: { spaceId: "s", database: "xyz.tinycloud.tinychat/feed/feed_output_ops_agent" },
+      responses: { spaceId: "s", database: "xyz.tinycloud.tinychat/feed/feed_responses_ops_agent" },
+    };
+    const r1 = {
+      source: src,
+      state: {
+        card: {
+          cardId: "dec-orphan-reply",
+          revision: 1,
+          issuanceId: "iss-orphan-r1",
+          kind: "decision",
+          needsResponse: true,
+          title: "Deploy window?",
+          body: "Window at 14:00.",
+          urgency: 2,
+          createdAt: "2026-12-10T09:00:00.000Z",
+          choices: [{ id: "go", label: "Go" }],
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      view: { sourceId: "ops-agent", cardId: "dec-orphan-reply", revision: 1, issuanceId: "iss-orphan-r1" },
+    };
+    const r2 = {
+      source: src,
+      state: {
+        card: {
+          cardId: "dec-orphan-reply",
+          revision: 2,
+          issuanceId: "iss-orphan-r2",
+          kind: "decision",
+          needsResponse: true,
+          title: "Deploy window?",
+          body: "Window at 15:00.",
+          urgency: 2,
+          createdAt: "2026-12-10T11:00:00.000Z",
+          choices: [{ id: "go", label: "Go" }],
+          payload: {
+            replies: [{ id: "rep-orphan", text: "Updated details.", at: "2026-12-10T11:00:00.000Z", replyTo: "unknown-comment-id", revisedCard: true }],
+          },
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      view: { sourceId: "ops-agent", cardId: "dec-orphan-reply", revision: 2, issuanceId: "iss-orphan-r2" },
+    };
+    const snapshot = {
+      entries: [r2],
+      historicalEntries: [r1],
+      settings: { defaultSelector: "both" as const },
+    };
+    const feedSource = {
+      currentSnapshot: () => snapshot,
+      load: async () => snapshot,
+      async saveResponse() { throw new Error("unused"); },
+      async sendMessage() { throw new Error("unused"); },
+      async markSeen() {},
+      async snooze() {},
+      async setDefaultSelector() {},
+      subscribe() { return () => {}; },
+    };
+
+    await act(async () => root.render(React.createElement(MemoryRouter, null, React.createElement(HomeFeedEntries, { source: feedSource as never }))));
+    await act(async () => {});
+
+    const row = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].find((el) => el.textContent?.includes("Deploy window?"))!;
+    const toggle = row.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+    if (toggle) await act(async () => toggle.click());
+    expect(row.querySelector("[data-revision-strip]")).toBeNull();
+    expect(row.textContent).not.toContain("Updated after your comment");
   } finally {
     await act(async () => root.unmount());
     host.remove();
