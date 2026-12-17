@@ -25,7 +25,8 @@ import { botPath } from "@/bots/botPath";
 import { mainBotBridgeStore, useMainBotBridge } from "@/bots/mainBotBridge";
 import { botsNavStore, useBotsNav, type BotsNavState } from "@/bots/botsNav";
 import { FeedTasks } from "./FeedTasks";
-import { PrivateFeedPosts } from "./PrivateFeedPosts";
+import { PrivateFeedPosts, type PrivateFeedLayout } from "./PrivateFeedPosts";
+import { PersonalRequestsProvider } from "./PersonalRequests";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
@@ -424,10 +425,12 @@ function SampleFeedEntries({ realEntries }: { realEntries: unknown }): JSX.Eleme
   </main>;
 }
 
-export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup, adaptive }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig }): JSX.Element {
+export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup, adaptive, privatePosts }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig; privatePosts?: PrivateFeedLayout }): JSX.Element {
   // One sheet for every link in the Feed, its cards, briefs and pages included.
   return <>
-    {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} adaptive={adaptive} /> : <SampleFeedEntries realEntries={realEntries} />}
+    {source ? <PersonalRequestsProvider>
+      <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} adaptive={adaptive} privatePosts={privatePosts} />
+    </PersonalRequestsProvider> : <SampleFeedEntries realEntries={realEntries} />}
     <LinkSheetHost backendUrl={backendUrl} sessionStore={sessionStore} />
   </>;
 }
@@ -636,8 +639,12 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
   );
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
-      ask={<>
+    ? <PrivateFeedPosts key={`${tcw?.did}:${tcw?.spaceId}`} owner={tcw?.did ?? ""}
+        openMeetingDraft={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete && !c.syncing)
+          ? openMainChat : undefined}>
+      {privatePosts => <FeedViewEntries realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
+      privatePosts={privatePosts}
+      ask={
         <FeedTasks owner={tcw?.did ?? ""}>
           <Suspense fallback={<HomeAskBoxSkeleton />}>
             <HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />}
@@ -645,12 +652,8 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
               onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} />
           </Suspense>
         </FeedTasks>
-        <PrivateFeedPosts
-          owner={tcw?.did ?? ""}
-          openMeetingDraft={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete && !c.syncing)
-            ? openMainChat : undefined}
-        />
-      </>}
-      finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+      }
+      finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />}
+    </PrivateFeedPosts>
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { installDom } from "@/test/dom";
+import { PersonalRequestsProvider, usePersonalRequestsOutlet } from "../feed/PersonalRequests";
 import { ASK_STRINGS } from "./askStrings";
 import { BotsNoReply, BotsRouteMissing, type AskDecision, type AskRequest, type BotsApi, type SendOptions } from "./botsApi";
 
@@ -107,6 +108,82 @@ const typeAnswer = async (value: string) => {
     area.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true }));
   });
 };
+
+test("the personal Feed shows each Main decision once and moving its section keeps the typed answer", async () => {
+  const { api, log } = service();
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  mounted = root;
+  function Layout({ location }: { location: string }) {
+    const { visible, count, outlet } = usePersonalRequestsOutlet();
+    return <>
+      <div data-composer=""><HomeAskBox api={api} /></div>
+      {visible && <section key={location} aria-label="Needs you"><h2>Needs you · {count}</h2>{outlet}</section>}
+    </>;
+  }
+  async function show(location: string) {
+    await act(async () => root.render(<PersonalRequestsProvider><Layout location={location} /></PersonalRequestsProvider>));
+    await flush();
+  }
+  await show("loading");
+  expect(host.querySelector("[data-composer] [data-ask-card]")).toBeNull();
+  expect(host.querySelector("h2")?.textContent).toBe("Needs you · 1");
+  expect(host.querySelector("[data-personal-requests] bdi")?.textContent).toBe("TrustBot");
+  expect(cards()).toHaveLength(1);
+  const original = inHome(host)[0]!;
+  await typeAnswer("green");
+  await show("connected");
+  expect(inHome(host)[0]).toBe(original);
+  expect(original.querySelector("textarea")?.value).toBe("green");
+  expect(log.decisions).toEqual([]);
+  await press("Answer", original);
+  expect(log.decisions).toEqual([{ id: "r1", decision: { decision: "answer", answer: "green" } }]);
+  expect(cards()).toHaveLength(0);
+  expect(host.querySelector("h2")?.textContent).toBe("Needs you · 0");
+  expect(host.querySelector("[data-personal-requests] [data-home-receipt]")?.textContent).toBe("Answer saved.");
+  expect(host.textContent).not.toContain("green");
+});
+
+test("Home separates a real approval from a recap with identical wording, even before connected data arrives", async () => {
+  const { FeedViewEntries } = await import("../feed/FeedView");
+  const { api, log } = service();
+  const text = "Send the client update to Scout";
+  api.listRequests = async () => [{
+    id: "proposal", kind: "action", action: "message_bots", state: "pending",
+    askedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    outside: false, undelivered: false, targets: [{ key: "a".repeat(32), name: "Scout" }],
+    binding: "b".repeat(64), text,
+  }];
+  const network = Promise.withResolvers<import("../feed/feedStoreTypes").HomeFeedSnapshot>();
+  let connectedWrites = 0;
+  const unexpected = async (): Promise<never> => { connectedWrites++; throw new Error("Unexpected connected write"); };
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  mounted = root;
+  await act(async () => root.render(<FeedViewEntries realEntries={[]} source={{
+    load: () => network.promise,
+    saveResponse: unexpected, markSeen: unexpected, snooze: unexpected,
+    setDefaultSelector: unexpected, subscribe: () => () => {},
+  }} ask={<HomeAskBox api={api} />} privatePosts={{
+    controls: null, published: [{ id: "proposal", publishedAt: Date.now(), node: <article>{text}</article> }],
+  }} />));
+  await flush();
+  const approval = host.querySelector('[data-stream="needs"] [data-action-card]');
+  expect(approval?.querySelector("[data-action-text]")?.textContent).toBe(text);
+  expect(host.querySelector('[data-stream="updates"] [data-personal-update]')?.textContent).toBe(text);
+  await act(async () => network.resolve({ entries: [], settings: { defaultSelector: "both" } }));
+  await flush();
+  expect(host.querySelectorAll("[data-action-card]")).toHaveLength(1);
+  expect(host.querySelector('[data-stream="needs"] [data-action-card]')).toBe(approval);
+  expect(host.querySelector('[data-stream="updates"] [data-action-card]')).toBeNull();
+  expect(log.decisions).toEqual([]);
+  expect(log.sends).toEqual([]);
+  expect(connectedWrites).toBe(0);
+});
 
 test("one request is one card: on Home while the chat is closed, in the chat while it is open, never both", async () => {
   const { api } = service();

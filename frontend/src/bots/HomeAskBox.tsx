@@ -14,7 +14,8 @@ import { startVisiblePoll } from "@/lib/visiblePoll";
 import { listThreads } from "../lib/threadStore";
 import { readHistoryNotice, type HistoryNotice } from "./historyNotice";
 import { AskBox, type AskAgentOption } from "./AskBox";
-import { MAIN_BOT } from "./BotAvatar";
+import { BotAvatar, MAIN_BOT } from "./BotAvatar";
+import { PersonalRequests } from "@/feed/PersonalRequests";
 import { botPath } from "./botPath";
 import { botsApi, BotsError, type BotsApi } from "./botsApi";
 import { BOTS_STRINGS, botsErrorText } from "./botsStrings";
@@ -253,7 +254,7 @@ function useAskTarget({
 }
 
 // Show only the latest decision made here. Chat owns the longer-lived outcomes and delivery details.
-function HomeRequests({ asks, openChat }: { asks: Asks; openChat: () => void }) {
+function HomeRequests({ asks, openChat, main }: { asks: Asks; openChat: () => void; main?: AskAgentOption }) {
   const [receipt, setReceipt] = useState<{ controller: Asks["decide"]; id: string; text: string }>();
   const latest = useRef(0);
   useEffect(() => {
@@ -293,12 +294,19 @@ function HomeRequests({ asks, openChat }: { asks: Asks; openChat: () => void }) 
     return () => clearTimeout(timer);
   }, [receipt, text]);
   if (!(text || asks.pending.length || asks.stopped || asks.secrets.length)) return null;
+  const count = asks.pending.length + asks.secrets.filter(request => request.state === "pending").length;
   return (
-    <div className="mb-6 flex flex-col gap-3" data-home-asks="">
-      {text && <p role="status" data-home-receipt="" className="text-sm text-muted-foreground">{text}</p>}
-      <AskCards asks={{ ...asks, decide }} />
-      <SecretCards asks={asks} onMessage={openChat} />
-    </div>
+    <PersonalRequests count={count}>
+      <div className="mb-6 flex flex-col gap-3" data-home-asks="" data-personal-feed="">
+        {count > 0 && <div className="flex items-center gap-2 font-semibold">
+          <BotAvatar bot={main?.bot ?? MAIN_BOT} decorative size={48} motion="off" className="tc-feed-cloud" />
+          <bdi>{main?.label ?? MAIN_BOT.name}</bdi>
+        </div>}
+        {text && <p role="status" data-home-receipt="" className="text-sm text-muted-foreground">{text}</p>}
+        <AskCards asks={{ ...asks, decide }} />
+        <SecretCards asks={asks} onMessage={openChat} />
+      </div>
+    </PersonalRequests>
   );
 }
 
@@ -366,7 +374,7 @@ function MainAskHandoff({
         onSelectAgent={target.selectAgent}
         statusNotice={target.statusNotice}
       />
-      {asks?.support === "yes" && <HomeRequests asks={asks} openChat={openChat} />}
+      {asks?.support === "yes" && <HomeRequests asks={asks} openChat={openChat} main={target.options.find(agent => agent.id === "bot:main")} />}
     </>
   );
 }
@@ -607,7 +615,7 @@ function MainAsk({
         statusNotice={target.statusNotice}
       />
       {/* The same requests as in Main's chat: they are shown here only while the chat is closed. */}
-      {!open && asks.support === "yes" && <HomeRequests asks={asks} openChat={openChat} />}
+      {!open && asks.support === "yes" && <HomeRequests asks={asks} openChat={openChat} main={target.options.find(agent => agent.id === "bot:main")} />}
       <MainChat
         open={open}
         onOpenChange={setOpen}
