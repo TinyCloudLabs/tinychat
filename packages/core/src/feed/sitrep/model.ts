@@ -135,25 +135,99 @@ export function isSitrepRequest(record: BoardRecord): boolean {
   return record.kind === "ask" || record.kind === "task" || record.kind === "approval" || record.kind === "claim" || (record.kind === "hold" && record.releasedBy === "sam") || (record.kind === "work" && record.status === "waiting-sam");
 }
 
+export interface SitrepProjectionIndex {
+  readonly owner: SitrepOwnerData;
+  readonly lookup: (kind: "ask" | "approval", id: string) => readonly Answer[];
+  readonly stateByRef: ReadonlyMap<string, SamState>;
+  readonly claimIds: ReadonlySet<string>;
+  readonly folds: { byAsk: Map<string, AskPartView[]>; folded: Set<string> };
+  readonly openApprovalById: ReadonlyMap<string, ApprovalView>;
+  readonly foldedApprovalById: ReadonlyMap<string, { askId: string; part: AskPartView; step: ApprovalView }>;
+  waitingWorkIds: ReadonlySet<string> | null;
+}
+
+/**
+ * Precomputes per-group lookup maps for `projectSitrepCard` so projecting T cards in one group is O(T log T)
+ * instead of O(T^2). Callers that pass an index must ensure `owner` agrees with the indexed owner on every record
+ * in `records`.
+ */
+export function createSitrepProjectionIndex(
+  records: readonly BoardRecord[],
+  owner: SitrepOwnerData,
+  now: number,
+  options?: {
+    lookup?: (kind: "ask" | "approval", id: string) => readonly Answer[];
+    waiting?: readonly { kind: string; record: { id: string } }[];
+  },
+): SitrepProjectionIndex {
+  const lookup = options?.lookup ?? ownerAnswerLookup(owner);
+  const stateByRef = new Map<string, SamState>();
+  for (const state of owner.states) {
+    const key = `${state.kind}:${state.id}`;
+    if (!stateByRef.has(key)) stateByRef.set(key, state);
+  }
+  const claimIds = new Set<string>();
+  for (const decision of owner.claimDecisions) {
+    if (decision.card.kind === "claim") claimIds.add(decision.card.id);
+  }
+  const folds = askParts(records, NO_OWNER_ANSWERS, now, lookup);
+  const openApprovalById = new Map<string, ApprovalView>();
+  for (const view of openApprovals(records, NO_OWNER_ANSWERS, now, lookup, folds)) {
+    if (!openApprovalById.has(view.approval.id)) openApprovalById.set(view.approval.id, view);
+  }
+  const foldedApprovalById = new Map<string, { askId: string; part: AskPartView; step: ApprovalView }>();
+  for (const [askId, foldedParts] of folds.byAsk) {
+    for (const part of foldedParts) {
+      for (const step of partSteps(part)) {
+        const existing = foldedApprovalById.get(step.approval.id);
+        if (!existing?.part.notNeeded) {
+          foldedApprovalById.set(step.approval.id, { askId, part, step });
+        }
+      }
+    }
+  }
+  const waitingWorkIds = options?.waiting
+    ? new Set(options.waiting.filter((item) => item.kind === "work").map((item) => item.record.id))
+    : null;
+  return { owner, lookup, stateByRef, claimIds, folds, openApprovalById, foldedApprovalById, waitingWorkIds };
+}
+
 /** Original answer timestamps and issuance, never transport sequence, decide attention. */
-export function projectSitrepCard(record: BoardRecord, records: readonly BoardRecord[], owner: SitrepOwnerData, now: number): SitrepProjection {
+export function projectSitrepCard(
+  record: BoardRecord,
+  records: readonly BoardRecord[],
+  owner: SitrepOwnerData,
+  now: number,
+  index?: SitrepProjectionIndex,
+): SitrepProjection {
   const answers = NO_OWNER_ANSWERS;
-  const lookup = ownerAnswerLookup(owner);
-  const state = stateFor(owner.states, record.kind, record.id);
-  const folds = askParts(records, answers, now, lookup);
+  const lookup = index ? index.lookup : ownerAnswerLookup(owner);
+  const state = index ? index.stateByRef.get(`${record.kind}:${record.id}`) : stateFor(owner.states, record.kind, record.id);
+  const folds = index ? index.folds : askParts(records, answers, now, lookup);
   const parts = record.kind === "ask" ? folds.byAsk.get(record.id) ?? [] : [];
   const base: SitrepProjection = { record, request: isSitrepRequest(record), needsAction: false, attention: "information", state, parts };
   if (record.kind === "ask" || record.kind === "task") base.expiryAt = expiryOf(record, state);
   if (record.kind === "ask") base.answer = currentAnswer(record, lookup("ask", record.id));
   if (record.kind === "approval") {
-    base.approval = openApprovals(records, answers, now, lookup).find((view) => view.approval.id === record.id);
-    for (const [askId, foldedParts] of folds.byAsk) {
-      for (const part of foldedParts) {
-        const step = partSteps(part).find((view) => view.approval.id === record.id);
-        if (!step) continue;
-        base.approval = step;
-        base.foldedInto = { kind: "ask", id: askId };
-        if (part.notNeeded) { base.attention = "not-needed"; return base; }
+    base.approval = index
+      ? index.openApprovalById.get(record.id)
+      : openApprovals(records, answers, now, lookup, folds).find((view) => view.approval.id === record.id);
+    if (index) {
+      const foldedMatch = index.foldedApprovalById.get(record.id);
+      if (foldedMatch) {
+        base.approval = foldedMatch.step;
+        base.foldedInto = { kind: "ask", id: foldedMatch.askId };
+        if (foldedMatch.part.notNeeded) { base.attention = "not-needed"; return base; }
+      }
+    } else {
+      for (const [askId, foldedParts] of folds.byAsk) {
+        for (const part of foldedParts) {
+          const step = partSteps(part).find((view) => view.approval.id === record.id);
+          if (!step) continue;
+          base.approval = step;
+          base.foldedInto = { kind: "ask", id: askId };
+          if (part.notNeeded) { base.attention = "not-needed"; return base; }
+        }
       }
     }
     if (!base.approval && record.status === "expired") {
@@ -172,9 +246,25 @@ export function projectSitrepCard(record: BoardRecord, records: readonly BoardRe
     case "ask": base.needsAction = !base.answer || parts.some(partPending); break;
     case "task": base.needsAction = record.status === "todo" && !state?.dismissedAt && !state?.doneAt && !(record.steps.length && record.steps.every((step) => Boolean(state?.steps[step.id]))); break;
     case "approval": base.needsAction = !base.approval?.handled; break;
-    case "claim": base.needsAction = !owner.claimDecisions.some((decision) => decision.card.kind === "claim" && decision.card.id === record.id); break;
+    case "claim": base.needsAction = index && owner.claimDecisions === index.owner.claimDecisions
+      ? !index.claimIds.has(record.id)
+      : !owner.claimDecisions.some((decision) => decision.card.kind === "claim" && decision.card.id === record.id); break;
     case "hold": base.needsAction = record.status === "active" && record.releasedBy === "sam" && !state?.lift; break;
-    case "work": base.needsAction = waitingReport({ records: [...records], answers, states: owner.states }, now, lookup).waiting.some((item) => item.kind === "work" && item.record.id === record.id); break;
+    case "work": {
+      if (index) {
+        if (index.waitingWorkIds === null) {
+          index.waitingWorkIds = new Set(
+            waitingReport({ records: [...records], answers, states: owner.states }, now, lookup).waiting
+              .filter((item) => item.kind === "work")
+              .map((item) => item.record.id),
+          );
+        }
+        base.needsAction = index.waitingWorkIds.has(record.id);
+      } else {
+        base.needsAction = waitingReport({ records: [...records], answers, states: owner.states }, now, lookup).waiting.some((item) => item.kind === "work" && item.record.id === record.id);
+      }
+      break;
+    }
   }
   // An open ask or task past its (snooze-adjusted) expiry no longer waits on Sam, even before the watcher marks it
   // expired on the board. An answered ask, a done, dismissed or fully ticked task, and "never" stay as they are.

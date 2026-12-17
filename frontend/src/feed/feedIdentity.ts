@@ -28,11 +28,46 @@ function shortReference(entry: HomeFeedEntry): string {
   const card = entry.state.card;
   return `F-${card.cardId.slice(0, 8)}/${card.revision}/${card.issuanceId.slice(0, 8)}`;
 }
+/**
+ * Short-reference collision index for an entries array: maps each `shortReference` to the single canonical
+ * `homeFeedKey` that uses it, or `null` when two or more distinct canonical keys share the same short reference.
+ */
+export type HumanFeedReferenceIndex = ReadonlyMap<string, string | null>;
+
+export function humanFeedReferenceIndex(entries: readonly HomeFeedEntry[]): HumanFeedReferenceIndex {
+  const index = new Map<string, string | null>();
+  for (const other of entries) {
+    const short = shortReference(other);
+    const key = homeFeedKey(other);
+    const existing = index.get(short);
+    if (existing === undefined) index.set(short, key);
+    else if (existing !== key) index.set(short, null);
+  }
+  return index;
+}
+
+const referenceIndexes = new WeakMap<readonly HomeFeedEntry[], { length: number; index: HumanFeedReferenceIndex }>();
+
 /** Display only. All reads/writes still require the complete canonical identity. */
-export function humanFeedReference(entry: HomeFeedEntry, entries: readonly HomeFeedEntry[]): string {
+export function humanFeedReference(
+  entry: HomeFeedEntry,
+  entries: readonly HomeFeedEntry[],
+  index?: HumanFeedReferenceIndex,
+): string {
   const short = shortReference(entry);
   const key = homeFeedKey(entry);
-  return entries.some((other) => shortReference(other) === short && homeFeedKey(other) !== key)
+  let resolved = index;
+  if (!resolved) {
+    const cached = referenceIndexes.get(entries);
+    if (cached && cached.length === entries.length) {
+      resolved = cached.index;
+    } else {
+      resolved = humanFeedReferenceIndex(entries);
+      referenceIndexes.set(entries, { length: entries.length, index: resolved });
+    }
+  }
+  const existing = resolved.get(short);
+  return existing !== undefined && existing !== key
     ? `${entry.source.sourceId}:${entry.state.card.cardId}/${entry.state.card.revision}/${entry.state.card.issuanceId}`
     : short;
 }
