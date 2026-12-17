@@ -59,7 +59,7 @@ import { CardWaitContext, useAnnounceWait, type CardWait, type WaitReport } from
 import { OptionsToggle } from "./OptionsToggle";
 import { SendPills, type PillItem } from "./SendPills";
 import { HeldDrafts } from "./heldDrafts";
-import { BriefButton, LazyBriefSheet } from "./BriefButton";
+import { BriefButton, BriefSheetHost, LazyBriefSheet } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
 import { openHtmlInApp, plainClick } from "./inAppLink";
 import { briefOf, isSafeKvKey } from "./brief";
@@ -88,6 +88,52 @@ const CLOCK_STALE_MS = 60_000;
 /** The pill's words while a send is written (TC-3299), and the screen-reader line every wait ends with. */
 const SENDING_COPY = "Sending…";
 const UNDO_AVAILABLE = "Undo is available until then.";
+/**
+ * Live updates while the owner reads (TC-4739): past this far down the Feed, a scroll counts as reading, and new cards
+ * wait behind the "new updates" pill. Back up to `RELEASE_AT_PX` or less, they show.
+ */
+const READING_AT_PX = 48;
+const RELEASE_AT_PX = 24;
+/** Long enough for the list's boxes to take a background update's places before a tap may morph them again. */
+const QUIET_MORPH_MS = 120;
+
+/** The identity of a card across its revisions. */
+const cardIdOf = (entry: HomeFeedEntry) => `${entry.source.sourceId}\0${entry.state.card.cardId}`;
+
+/**
+ * A load without the cards the screen has not shown yet (TC-4739). Cards already on screen still take their new
+ * revisions (a reply, a status), so nothing shown goes stale; only cards that would push the list down wait.
+ */
+function holdBack(shown: HomeFeedSnapshot | null, next: HomeFeedSnapshot): { snapshot: HomeFeedSnapshot; count: number } {
+  if (!shown) return { snapshot: next, count: 0 };
+  const known = new Set([...shown.entries, ...(shown.historicalEntries ?? [])].map(cardIdOf));
+  const arrived = new Set<string>();
+  const keep = (list: readonly HomeFeedEntry[]) => list.filter((entry) => {
+    if (known.has(cardIdOf(entry))) return true;
+    arrived.add(cardIdOf(entry));
+    return false;
+  });
+  const entries = keep(next.entries);
+  const historicalEntries = next.historicalEntries && keep(next.historicalEntries);
+  if (!arrived.size) return { snapshot: next, count: 0 };
+  return { snapshot: { ...next, entries, ...(historicalEntries ? { historicalEntries } : {}) }, count: arrived.size };
+}
+
+type ScrollAnchor = { key: string; offset: number };
+const lineageNodes = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-lineage-key]")];
+
+/** The card the owner is reading: the focused one while it is in view, else the first one in view, and where it sits. */
+function captureAnchor(root: HTMLElement): ScrollAnchor | null {
+  const inView = (node: HTMLElement) => {
+    const top = topInScroller(node, root);
+    return !node.hidden && top + node.offsetHeight > root.scrollTop && top < root.scrollTop + root.clientHeight;
+  };
+  const focus = document.activeElement;
+  const focused = focus instanceof HTMLElement && root.contains(focus) ? focus.closest<HTMLElement>("[data-lineage-key]") : null;
+  const node = focused && inView(focused) ? focused : lineageNodes(root).find(inView);
+  const key = node?.dataset.lineageKey;
+  return node && key ? { key, offset: topInScroller(node, root) - root.scrollTop } : null;
+}
 
 const LazyAgentView = lazyTab("your agents", () => import("./AgentView").then((module) => module.AgentView));
 const LazyFilterPanel = lazyTab("Filter", () => import("./FilterPanel").then((module) => module.FilterPanel));
@@ -760,6 +806,73 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       root.removeEventListener("scroll", remember);
     };
   }, [source, feedShown]);
+  // Live updates while the owner reads (TC-4739). A background load never moves the card they are on: new cards wait
+  // behind a pill while they read a brief or a card down the list, and any other change keeps their card where it was.
+  const [heldCount, setHeldCount] = useState(0);
+  const heldRef = useRef(0);
+  const [quietMorph, setQuietMorph] = useState(false);
+  const briefOpenRef = useRef(false);
+  const scrolledRef = useRef(false);
+  const anchorRef = useRef<ScrollAnchor | null>(null);
+  const slotRef = useRef<{ lineage: string; index: number } | null>(null);
+  const openedRef = useRef(opened);
+  openedRef.current = opened;
+  /** Shows the held cards with a fresh load; `anchor` keeps the card being read in place. */
+  const releaseRef = useRef<(anchor: boolean) => void>(() => {});
+  const readingNow = useCallback((): boolean => {
+    const root = mainRef.current;
+    if (!root) return false;
+    if (briefOpenRef.current) return true;
+    if (root.scrollTop <= RELEASE_AT_PX) return false;
+    if (scrolledRef.current || openedRef.current.size > 0) return true;
+    const focus = document.activeElement;
+    return focus instanceof HTMLElement && root.contains(focus) && !!focus.closest("[data-lineage-key]");
+  }, []);
+  const releaseHeld = useCallback((anchor: boolean) => {
+    if (!heldRef.current) return;
+    heldRef.current = 0;
+    setHeldCount(0);
+    releaseRef.current(anchor);
+  }, []);
+  useEffect(() => {
+    const root = mainRef.current;
+    if (!root || !feedShown) return;
+    const onScroll = () => {
+      if (root.scrollTop > READING_AT_PX) scrolledRef.current = true;
+      else if (root.scrollTop <= RELEASE_AT_PX) {
+        scrolledRef.current = false;
+        if (!briefOpenRef.current) releaseHeld(false);
+      }
+    };
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => root.removeEventListener("scroll", onScroll);
+  }, [feedShown, releaseHeld]);
+  const onBriefOpenChange = useCallback((open: boolean) => {
+    briefOpenRef.current = open;
+    if (!open) releaseHeld(true);
+  }, [releaseHeld]);
+  const showHeld = () => {
+    const root = mainRef.current;
+    if (root) root.scrollTop = 0;
+    scrolledRef.current = false;
+    releaseHeld(false);
+  };
+  // A background update's commit: the card being read goes back to where it was before the paint.
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    const root = mainRef.current;
+    anchorRef.current = null;
+    if (!anchor || !root) return;
+    const node = lineageNodes(root).find((item) => item.dataset.lineageKey === anchor.key);
+    if (!node) return;
+    const delta = topInScroller(node, root) - root.scrollTop - anchor.offset;
+    if (delta) root.scrollTop += delta;
+  });
+  useEffect(() => {
+    if (!quietMorph) return;
+    const timer = window.setTimeout(() => setQuietMorph(false), QUIET_MORPH_MS);
+    return () => window.clearTimeout(timer);
+  }, [quietMorph]);
   const headerRef = useRef<HTMLElement>(null);
   // The card to bring into view once the list has laid out: one just opened (to just under the sticky heading), or one just folded from its foot.
   const scrollTo = useRef<{ key: string; fold: boolean } | null>(null);
@@ -885,17 +998,30 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     let flushAgain = false;
     let transientRetries = 0;
     let retryTimer: number | undefined;
+    // Which loads are the owner's (their own action, a retry) and which only follow the live stream (TC-4739).
+    let asked = false;
+    let releasing = false;
+    let anchorRelease = false;
+    heldRef.current = 0;
+    setHeldCount(0);
     committed.current.clear();
     activeRef.current = null;
     setNetworkLoaded(warm !== null && !warm.historyPending);
     shownSnapshot.current = warm;
     setSnapshot(warm); setActive(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
     setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); ownDrafts.current.clear();
-    const refresh = async () => {
+    const refresh = async (live = false) => {
+      if (!live) asked = true;
       if (running) { dirty = true; return; }
       running = true;
       do {
         dirty = false;
+        const background = !asked;
+        asked = false;
+        const showAll = releasing;
+        const keepAnchor = anchorRelease;
+        releasing = false;
+        anchorRelease = false;
         try {
           const loadedSnapshot = await source.load(activeRef.current ?? undefined, { feed: true });
           if (!alive) return;
@@ -920,14 +1046,25 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             relatedEntries: loadedSnapshot.relatedEntries?.map(reconcile),
             historicalEntries: loadedSnapshot.historicalEntries?.map(reconcile),
           } : loadedSnapshot;
+          const wasLoaded = loaded;
           loaded = true;
+          // While the owner reads, cards new to the screen wait for the pill (TC-4739).
+          const held = wasLoaded && !showAll && readingNow() ? holdBack(shownSnapshot.current, next) : { snapshot: next, count: 0 };
+          heldRef.current = held.count;
+          setHeldCount(held.count);
           // A load that changed nothing keeps the snapshot on screen (no render), and one that changed some cards keeps
           // the other cards' objects, so the memos and caches keyed on them still hold. The clock moves with a change
           // (everything is recomputed then anyway) or by its own timer, and at most a minute behind for "5m ago" times.
           const shown = shownSnapshot.current;
-          const shared = shareSnapshot(shown, next);
+          const shared = shareSnapshot(shown, held.snapshot);
           const now = Date.now();
-          if (shared !== shown) { shownSnapshot.current = shared; setSnapshot(shared); setClock(now); }
+          if (shared !== shown) {
+            // A change the owner did not ask for keeps the card they are reading in place, and slides nothing.
+            const root = mainRef.current;
+            if ((background || showAll) && shown && root && (keepAnchor || root.scrollTop > RELEASE_AT_PX)) anchorRef.current = captureAnchor(root);
+            if (background || showAll) setQuietMorph(true);
+            shownSnapshot.current = shared; setSnapshot(shared); setClock(now);
+          }
           else setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
           setNetworkLoaded(!next.historyPending);
           transientRetries = 0;
@@ -996,6 +1133,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const onOnline = () => { if (loaded) flushHeld(); };
     window.addEventListener("online", onOnline);
     refreshRef.current = () => { void refresh(); };
+    releaseRef.current = (anchor) => { releasing = true; anchorRelease ||= anchor; void refresh(); };
     // The device's last copy of the feed shows at once; the network load below
     // replaces it, reading every agent the copy names beside the registry. The
     // live-update stream opens beside it, and its first ready compares the
@@ -1006,15 +1144,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       shownSnapshot.current = local;
       setSnapshot(local); setClock(Date.now());
     }).catch(() => {});
-    const unsubscribe = source.subscribe(refreshRef.current);
+    const unsubscribe = source.subscribe(() => { void refresh(true); });
     if (!warm) void refresh();
     else {
       if (warm.connectionError) setError(liveUpdatesOff(navigator.onLine !== false));
       markFeedFresh();
       flush();
     }
-    return () => { alive = false; window.clearTimeout(retryTimer); unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; };
-  }, [source]);
+    return () => { alive = false; window.clearTimeout(retryTimer); unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; releaseRef.current = () => {}; };
+  }, [source, readingNow]);
 
   // Revisions, reply chains and lineage keys per card, indexed once per snapshot (feedLineage.ts). The card being worked
   // on joins only when it is not already one of the snapshot's own entries (indexing the same object twice changes
@@ -1452,6 +1590,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     return [...priority.priority, ...priority.rest];
   }, [contextFor, sortBy]);
   const groupedRows = useMemo(() => rowsOf(matching), [matching, rowsOf]);
+  /** The list with `kept` back in the slot its card last had (TC-4739), or at the top when it had none. */
+  const keptInSlot = (current: HomeFeedEntry, kept: Row): Row[] => {
+    const slot = slotRef.current;
+    const at = slot && slot.lineage === lineageKey(current) ? Math.min(slot.index, groupedRows.length) : 0;
+    return [...groupedRows.slice(0, at), kept, ...groupedRows.slice(at)];
+  };
   let rows = groupedRows;
   let selected = openSelected;
   let promotedFromLineage: string | null = null;
@@ -1476,10 +1620,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       rows = groupedRows.slice();
       rows[successor] = { kind: "card", item: current, retained: true };
     }
-    else if (retainsExpired(current)) {
-      rows = [{ kind: "card", item: current, expiredRetained: true }, ...groupedRows];
-    }
-    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = [{ kind: "card", item: current, retained: true }, ...groupedRows];
+    else if (retainsExpired(current)) rows = keptInSlot(current, { kind: "card", item: current, expiredRetained: true });
+    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = keptInSlot(current, { kind: "card", item: current, retained: true });
+  }
+  // Where the card being worked on sat, so a card kept for the owner stays in its slot instead of jumping to the top.
+  if (selected) {
+    const lineage = lineageKey(selected);
+    const index = rows.findIndex((row) => row.kind === "card" && lineageKey(row.item) === lineage);
+    if (index >= 0) slotRef.current = { lineage, index };
   }
   const selectedKey = selected ? keyOf(selected) : null;
   const selectedLineage = selected ? lineageKey(selected) : null;
@@ -2228,7 +2376,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
           : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
         : "";
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
+    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} data-lineage-key={key} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -2247,14 +2395,17 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   function renderList(list: Row[]) {
     const out: ReactNode[] = [];
     let run: ReactNode[] = [];
+    // A run is named by the group above it, not by its place or its first card: a card arriving above keeps every run,
+    // and the card the owner is in, mounted (TC-4739).
+    let after = "start";
     const flush = () => {
       if (!run.length) return;
-      out.push(<li key={`rows-${out.length}`} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
+      out.push(<li key={`rows-${after}`} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
       run = [];
     };
     for (const row of list) {
       if (asRow(row)) run.push(renderRow(row));
-      else { flush(); out.push(renderRow(row)); }
+      else { flush(); out.push(renderRow(row)); after = `group-${row.name}`; }
     }
     flush();
     return out;
@@ -2601,8 +2752,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     </section>;
   };
   return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
+    {/* One brief sheet for every card (TC-4739): a live update that remounts a card never closes the brief over it. */}
+    <BriefSheetHost onOpenChange={onBriefOpenChange}>
     <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[848px] lg:px-8 lg:pt-10 xl:max-w-[920px]">
-    <MorphConfig>
+    <MorphConfig quiet={quietMorph}>
     <VisitReads.Provider value={reads}>
       {/* One header for every state, phone and desktop (briefs/feed-lab/design/toprow). "Feed" with the Agents pill on
           its line, the summary, then one row: the island (Needs you · Updates · History, the stream's map), Sort, and
@@ -2761,6 +2914,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             setSnoozedOnly={setSnoozedOnly} setExpiredOnly={setExpiredOnly} clearFilters={clearFilters} viewMode={viewMode} setViewMode={setViewMode} />}
         </div>}
       </FloatingHeader>
+      {/* Cards that arrived while the owner read (TC-4739): one tap goes up to them, as does scrolling to the top. */}
+      <div aria-live="polite" className="pointer-events-none sticky z-20 flex h-0 justify-center" style={{ top: STREAM_STICKY_TOP }}>
+        {heldCount > 0 && <button type="button" onClick={showHeld} className="pointer-events-auto mt-2 min-h-10 rounded-full bg-foreground px-4 text-sm font-medium text-background shadow-lg">
+          {heldCount === 1 ? "1 new update" : `${heldCount} new updates`}
+        </button>}
+      </div>
       <SendPills items={pills} />
       <div inert={!!pageEntry || !!liftedShown}>
       {ask}
@@ -3534,5 +3693,6 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         }}
       />
     )}
+    </BriefSheetHost>
   </main></MotionFeatures></PendingSendContext.Provider>;
 }
