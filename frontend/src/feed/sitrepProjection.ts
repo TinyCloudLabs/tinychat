@@ -41,16 +41,19 @@ export function typedContexts(entries: readonly HomeFeedEntry[], fallback: Sitre
     const relationRecords = uniqueValues
       .filter(({ entry, record }) => (record.kind !== "ask" && record.kind !== "approval") || entry.state.card.needsResponse)
       .map(({ record }) => record);
-    const scopeLookup = ownerAnswerLookup(scopeOwner);
-    const report = waitingReport({ records: relationRecords, answers: [], states: scopeOwner.states }, now, scopeLookup);
+    const scopeMergedStates = scopeOwner.states.length ? mergeSitrepStates(scopeOwner.states, "provided") : [];
+    const scopeMergedOwner: SitrepOwnerData = scopeMergedStates === scopeOwner.states
+      ? scopeOwner
+      : { ...scopeOwner, states: scopeMergedStates };
+    const scopeLookup = ownerAnswerLookup(scopeMergedOwner);
+    const report = waitingReport({ records: relationRecords, answers: [], states: scopeMergedStates }, now, scopeLookup);
     const waiting = new Map(report.waiting.map((item) => [`${item.kind}:${item.record.id}`, item]));
-    const scopeProjectionIndex = createSitrepProjectionIndex(relationRecords, scopeOwner, now, {
+    const scopeProjectionIndex = createSitrepProjectionIndex(relationRecords, scopeMergedOwner, now, {
       lookup: scopeLookup,
       waiting: report.waiting,
     });
-    const scopeUniqueAnswers = scopeOwner.answers.filter((answer) => refs.get(`${answer.card.kind}:${answer.card.id}`) === 1);
-    const scopeUniqueStates = scopeOwner.states.filter((state) => refs.get(`${state.kind}:${state.id}`) === 1);
-    const scopeMergedStates = scopeOwner.states.length ? mergeSitrepStates(scopeOwner.states, "provided") : [];
+    const scopeUniqueAnswers = scopeMergedOwner.answers.filter((answer) => refs.get(`${answer.card.kind}:${answer.card.id}`) === 1);
+    const scopeUniqueStates = scopeMergedStates.filter((state) => refs.get(`${state.kind}:${state.id}`) === 1);
     const scopeAnswerCountByRef = new Map<string, number>();
     for (const answer of scopeUniqueAnswers) {
       const ref = `${answer.card.kind}:${answer.card.id}`;
@@ -89,10 +92,12 @@ export function typedContexts(entries: readonly HomeFeedEntry[], fallback: Sitre
         states,
         groupPriority: entry.owner?.groupPriority,
       };
-      // Reuse the group's precomputed index whenever `owner` agrees with `scopeOwner` on all `relationRecords`.
+      // Reuse the group's precomputed index whenever `owner` agrees with `scopeMergedOwner` on all `relationRecords`.
       const canUseScopeIndex = refs.get(ref) === 1 && (!entry.owner || (
         (scopeAnswerCountByRef.get(ref) ?? 0) === entry.owner.answers.filter((a) => a.card.kind === record.kind && a.card.id === record.id).length
+        && entry.owner.answers.every((a) => a.card.kind === record.kind && a.card.id === record.id)
         && (suppliedStateOwnersByRef.get(ref) ?? 0) <= (entry.owner.states.some((s) => s.kind === record.kind && s.id === record.id) ? 1 : 0)
+        && entry.owner.states.every((s) => s.kind === record.kind && s.id === record.id)
       ));
       const projection = canUseScopeIndex
         ? projectSitrepCard(record, relationRecords, owner, now, scopeProjectionIndex)

@@ -602,7 +602,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [expiredOnly, setExpiredOnly] = useState(false);
   // Decide view (decideRank.ts): only decisions, ranked by one fixed rule, above Updates. Kept on this device.
   const [decide, setDecideState] = useState(readDecideView);
-  const setDecide = (on: boolean) => { setDecideState(on); saveDecideView(on); };
+  const setDecide = (on: boolean) => { setDecideState(on); saveDecideView(on); setLiveLimits({}); };
   // Every tap teaches (feedRules.ts): the owner's rules as read from each agent's response database (null until read,
   // or when they can't be: then no rule is suggested), and the Rules list (open, with the rule a link names).
   const [ruleRecords, setRuleRecords] = useState<FeedRuleRecord[] | null>(null);
@@ -638,7 +638,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   useEffect(() => {
     if (adaptiveOn) setWelcomeSeen(readWelcomeStorySeen(adaptive?.accountKey));
   }, [adaptiveOn, adaptive?.accountKey]);
-  const [feedPreview, setFeedPreview] = useState<FeedPreviewRequest | null>(null);
+  const [feedPreview, setFeedPreviewState] = useState<FeedPreviewRequest | null>(null);
+  const setFeedPreview = useCallback(
+    (next: FeedPreviewRequest | null | ((current: FeedPreviewRequest | null) => FeedPreviewRequest | null)) => {
+      setFeedPreviewState(next);
+      setLiveLimits({});
+    },
+    [],
+  );
   const effectiveAdaptivePolicy = feedPreview?.policy ?? activePolicy;
   const effectiveWindowOverride = feedPreview?.windowId ?? null;
   const [showPreviewSamples, setShowPreviewSamples] = useState(true);
@@ -649,7 +656,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [manualSeen, setManualSeen] = useState<ReadonlySet<string>>(() => new Set());
   const reads = useMemo(() => createVisitReads(source), [source]);
   const [sortBy, setSortByState] = useState<FeedSortBy>(() => adaptive?.defaultSort ?? readFeedSort());
-  const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
+  const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); setLiveLimits({}); }, []);
   // When a saved feed_policy loads and the owner has never picked a different sort, default to "For you" (adaptive).
   useEffect(() => {
     if (!adaptiveOn || !activePolicy || adaptive?.defaultSort) return;
@@ -1636,8 +1643,35 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       return { ...current, [windowKey]: base + EXPANDED_PAGE_SIZE };
     });
   }, []);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollCleanupRef = useRef<(() => void) | null>(null);
+  const beginProgrammaticScroll = useCallback((root: HTMLElement) => {
+    programmaticScrollCleanupRef.current?.();
+    programmaticScrollRef.current = true;
+    const finish = () => {
+      programmaticScrollRef.current = false;
+      programmaticScrollCleanupRef.current = null;
+    };
+    const onScrollEnd = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    root.addEventListener("scrollend", onScrollEnd, { once: true });
+    // Fallback timer for environments without `scrollend` or when scrollTop is already at target.
+    const timer = setTimeout(() => {
+      root.removeEventListener("scrollend", onScrollEnd);
+      finish();
+    }, 800);
+    programmaticScrollCleanupRef.current = () => {
+      clearTimeout(timer);
+      root.removeEventListener("scrollend", onScrollEnd);
+      programmaticScrollRef.current = false;
+      programmaticScrollCleanupRef.current = null;
+    };
+  }, []);
+  useEffect(() => () => { programmaticScrollCleanupRef.current?.(); }, []);
   const truncatedLiveSections = useMemo(() => {
-    if (viewMode !== "expanded") return [] as { key: string; mounted: number; hasFollowing: boolean }[];
+    if (viewMode !== "expanded" || agentPage !== null) return [] as { key: string; mounted: number; hasFollowing: boolean }[];
     const nonEmptyIds = sections.filter(([, , list]) => list.length > 0).map(([id]) => id || "cards");
     const lastId = nonEmptyIds.at(-1);
     const result: { key: string; mounted: number; hasFollowing: boolean }[] = [];
@@ -1648,13 +1682,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       if (win && win.hidden > 0) result.push({ key, mounted: win.shown.length, hasFollowing: key !== lastId });
     }
     return result;
-  }, [viewMode, sections, sectionWindows]);
+  }, [viewMode, agentPage, sections, sectionWindows]);
   const truncatedLiveSig = truncatedLiveSections.map((item) => `${item.key}:${item.mounted}:${item.hasFollowing ? 1 : 0}`).join("|");
   useEffect(() => {
     const root = mainRef.current;
     if (!truncatedLiveSig || !root || typeof IntersectionObserver === "undefined") return;
     const metaByKey = new Map(truncatedLiveSections.map((item) => [item.key, item]));
     const observer = new IntersectionObserver((records) => {
+      if (programmaticScrollRef.current) return;
       for (const record of records) {
         if (!record.isIntersecting) continue;
         const el = record.target as HTMLElement;
@@ -1662,6 +1697,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         const meta = key ? metaByKey.get(key) : undefined;
         if (!meta) continue;
         // Avoid shifting a lower section down if the user jumped past an upper section and scrolls back up near its foot.
+        // Tradeoff: a slow upward scroll past the top-25% zone skips auto-expansion until the user scrolls down or taps the "Show N more" button.
         const rootBounds = record.rootBounds ?? root.getBoundingClientRect();
         if (meta.hasFollowing && rootBounds.height > 0 && record.boundingClientRect.height > 0 && record.boundingClientRect.top < rootBounds.top + rootBounds.height * 0.25) {
           continue;
@@ -1683,7 +1719,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const entry = shown.find((candidate) => keyOf(candidate) === key);
     if (entry && !labPageOf(entry)) void reads.mark(entry);
   });
-  const expandedKeys = viewMode === "expanded"
+  const expandedKeys = viewMode === "expanded" && agentPage === null
     ? [...sectionWindows.values()]
         .flatMap((win) => win.shown.flatMap((row) => (row.kind === "card" ? [row.item] : row.items)))
         .filter((entry) => !labPageOf(entry))
@@ -1765,7 +1801,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const offset = topInScroller(node, root) - root.scrollTop;
     const rests = STREAM_COVER_PX + 8;
     const off = offset < STREAM_COVER_PX || offset > root.clientHeight - 80;
-    if (target.fold ? off : single ? Math.abs(offset - rests) > 2 : off) root.scrollTo({ top: root.scrollTop + offset - rests, behavior });
+    if (target.fold ? off : single ? Math.abs(offset - rests) > 2 : off) {
+      beginProgrammaticScroll(root);
+      root.scrollTo({ top: root.scrollTop + offset - rests, behavior });
+    }
   });
   // Focus follows the card (the row's own button is replaced by the open card, and its Show less by the row): to the open
   // card's fold control when it opens, to its row when it folds. Not scrolled to: the scroll above decides where it sits.
@@ -2572,6 +2611,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (!root || !node) return;
     setSection(next);
     const top = root.scrollTop + node.getBoundingClientRect().top - root.getBoundingClientRect().top - STREAM_STICKY_TOP;
+    beginProgrammaticScroll(root);
     root.scrollTo({ top, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
   // Scrolling moves the island's highlight to the last section whose top has come up under the pinned row.
@@ -2613,7 +2653,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()}
     onLeave={() => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus())} /></div>;
   /** A section's rows: History mounts its window and offers the next page; live Expanded sections mount an initial viewport slice and load more progressively on scroll. */
-  const sectionList = (id: StreamPart[0], list: Row[]) => {
+  const sectionList = (id: StreamPart[0], heading: string, list: Row[]) => {
     const windowKey = id || "cards";
     const win = sectionWindows.get(windowKey) ?? { shown: list, hidden: 0 };
     if (id === "history") {
@@ -2629,10 +2669,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     }
     if (viewMode !== "expanded") return <ul className="space-y-2">{renderList(list)}</ul>;
     const next = Math.min(win.hidden, EXPANDED_PAGE_SIZE);
+    const sectionName = heading || (expiredOnly ? "Expired" : "Snoozed");
+    const moreLabel = next === 1
+      ? `Show 1 more card in ${sectionName}`
+      : `Show ${next} more of ${win.hidden} cards in ${sectionName}`;
     return <>
       <ul className="space-y-2">{renderList([...win.shown])}</ul>
       {win.hidden > 0 && <div data-expanded-sentinel={windowKey} className="mt-3 flex justify-center">
-        <button type="button" data-expanded-more={windowKey} aria-label={`Show ${next} more of ${win.hidden} more cards`} onClick={() => expandLiveSection(windowKey, win.shown.length)} className={quietClass}>
+        <button type="button" data-expanded-more={windowKey} aria-label={moreLabel} onClick={() => expandLiveSection(windowKey, win.shown.length)} className={`${quietClass} px-3`}>
           Show {next} more
         </button>
       </div>}
@@ -2661,7 +2705,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             )}
           </div>
         )}
-        {list.length ? sectionList(id, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
+        {list.length ? sectionList(id, heading, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
       </section>;
     }
     return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
@@ -2681,7 +2725,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       </details>}
       {id === "needs" && decide && <p className="mb-2 px-1 text-[13px] text-muted-foreground">{DECIDE_COPY.hidden}</p>}
       {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
-      {list.length ? sectionList(id, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
+      {list.length ? sectionList(id, heading, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
       {id === "needs" && ruleSuggestionSlot()}
     </section>;
   };

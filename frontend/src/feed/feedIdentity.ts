@@ -46,7 +46,15 @@ export function humanFeedReferenceIndex(entries: readonly HomeFeedEntry[]): Huma
   return index;
 }
 
-const referenceIndexes = new WeakMap<readonly HomeFeedEntry[], { length: number; index: HumanFeedReferenceIndex }>();
+const referenceIndexes = new WeakMap<readonly HomeFeedEntry[], { keys: string[]; index: HumanFeedReferenceIndex }>();
+
+function entriesMatchKeys(entries: readonly HomeFeedEntry[], keys: readonly string[]): boolean {
+  if (entries.length !== keys.length) return false;
+  for (let i = 0; i < entries.length; i += 1) {
+    if (homeFeedKey(entries[i]!) !== keys[i]) return false;
+  }
+  return true;
+}
 
 /** Display only. All reads/writes still require the complete canonical identity. */
 export function humanFeedReference(
@@ -59,11 +67,11 @@ export function humanFeedReference(
   let resolved = index;
   if (!resolved) {
     const cached = referenceIndexes.get(entries);
-    if (cached && cached.length === entries.length) {
+    if (cached && entriesMatchKeys(entries, cached.keys)) {
       resolved = cached.index;
     } else {
       resolved = humanFeedReferenceIndex(entries);
-      referenceIndexes.set(entries, { length: entries.length, index: resolved });
+      referenceIndexes.set(entries, { keys: entries.map(homeFeedKey), index: resolved });
     }
   }
   const existing = resolved.get(short);

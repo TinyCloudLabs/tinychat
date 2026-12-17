@@ -215,11 +215,136 @@ test("360-card live Expanded feed windows initial DOM slice, bounds observed nod
   );
   expect(observedAfterExpand).toHaveLength(EXPANDED_INITIAL_SIZE * 2 + EXPANDED_PAGE_SIZE);
 
-  // Manual "Show more" button on Updates also mounts the next page cleanly.
+  // Manual "Show more" button on Updates has section-aware accessible label, roomier px-3 focus ring, and mounts the next page.
   const updatesMore = updatesSection.querySelector<HTMLButtonElement>('button[data-expanded-more="updates"]')!;
   expect(updatesMore).not.toBeNull();
+  expect(updatesMore.getAttribute("aria-label")).toMatch(/^Show 16 more of \d+ cards in Updates$/);
+  expect(updatesMore.className).toContain("px-3");
   await act(async () => updatesMore.click());
   expect(updatesSection.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
+});
+
+test("section-aware Show more aria-label uses singular wording when 1 card remains hidden", async () => {
+  const entries = buildD2Feed360().filter((e) => e.state.card.cardId.startsWith("decision-")).slice(0, EXPANDED_INITIAL_SIZE + 1);
+  const { host } = await mountExpanded(entries);
+  const more = host.querySelector<HTMLButtonElement>('button[data-expanded-more="needs"]')!;
+  expect(more).not.toBeNull();
+  expect(more.getAttribute("aria-label")).toBe("Show 1 more card in Needs you");
+  expect(more.textContent?.trim()).toBe("Show 1 more");
+});
+
+test("programmatic FeedMap goToSection suppresses upper sentinel auto-expansion until scrollend", async () => {
+  const entries = buildD2Feed360();
+  const { host } = await mountExpanded(entries);
+  const main = host.querySelector<HTMLElement>("main")!;
+  const needsSection = host.querySelector<HTMLElement>('section[data-stream="needs"]')!;
+  const needsSentinel = needsSection.querySelector<HTMLElement>('[data-expanded-sentinel="needs"]')!;
+  const sentinelObserver = TrackingObserver.all.find((obs) => obs.targets.has(needsSentinel))!;
+  expect(sentinelObserver).toBeDefined();
+
+  // Tapping Updates in the FeedMap starts a programmatic scroll past Needs you.
+  const updatesTab = host.querySelector<HTMLButtonElement>('button[data-feed-map-section="updates"]')!;
+  expect(updatesTab).not.toBeNull();
+  await act(async () => updatesTab.click());
+
+  // While programmatic scroll is in flight, crossing Needs you's sentinel must NOT inject cards above Updates.
+  await act(async () => {
+    sentinelObserver.callback(
+      [{
+        target: needsSentinel,
+        isIntersecting: true,
+        boundingClientRect: { top: 760, height: 40 },
+        rootBounds: { top: 0, height: 800 },
+      } as unknown as IntersectionObserverEntry],
+      sentinelObserver as unknown as IntersectionObserver,
+    );
+  });
+  expect(needsSection.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE);
+
+  // Once scrollend fires, user scrolling down into the sentinel resumes progressive expansion.
+  await act(async () => { main.dispatchEvent(new Event("scrollend")); });
+  await act(async () => {
+    sentinelObserver.callback(
+      [{
+        target: needsSentinel,
+        isIntersecting: true,
+        boundingClientRect: { top: 760, height: 40 },
+        rootBounds: { top: 0, height: 800 },
+      } as unknown as IntersectionObserverEntry],
+      sentinelObserver as unknown as IntersectionObserver,
+    );
+  });
+  expect(needsSection.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
+});
+
+test("returning from the Agents page re-attaches both progressive scroll and expandedSeen observers", async () => {
+  const entries = buildD2Feed360();
+  const { host } = await mountExpanded(entries);
+  const agentsPill = host.querySelector<HTMLButtonElement>('button[aria-label^="Agents"]')!;
+  expect(agentsPill).not.toBeNull();
+
+  // Open Agents page: Feed sections unmount and observers disconnect cleanly.
+  await act(async () => agentsPill.click());
+  expect(host.querySelector('section[data-stream="needs"]')).toBeNull();
+
+  // Return to Feed: sections re-mount and fresh observers must attach to the new DOM nodes.
+  const countBeforeReturn = TrackingObserver.all.length;
+  await act(async () => agentsPill.click());
+  const needsSection = host.querySelector<HTMLElement>('section[data-stream="needs"]')!;
+  expect(needsSection).not.toBeNull();
+  const newObservers = TrackingObserver.all.slice(countBeforeReturn);
+
+  // 1. expandedSeen observer re-attached to the newly mounted <li> nodes.
+  const newCardTargets = newObservers.flatMap((obs) =>
+    [...obs.targets].filter((el) => el.matches("li[data-card-key]") && host.contains(el)),
+  );
+  expect(newCardTargets).toHaveLength(EXPANDED_INITIAL_SIZE * 2);
+
+  // 2. Sentinel observer re-attached to the newly mounted sentinel and expands on scroll.
+  const needsSentinel = needsSection.querySelector<HTMLElement>('[data-expanded-sentinel="needs"]')!;
+  const newSentinelObserver = newObservers.find((obs) => obs.targets.has(needsSentinel));
+  expect(newSentinelObserver).toBeDefined();
+  await act(async () => {
+    newSentinelObserver!.callback(
+      [{
+        target: needsSentinel,
+        isIntersecting: true,
+        boundingClientRect: { top: 760, height: 40 },
+        rootBounds: { top: 0, height: 800 },
+      } as unknown as IntersectionObserverEntry],
+      newSentinelObserver as unknown as IntersectionObserver,
+    );
+  });
+  expect(needsSection.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
+});
+
+test("re-sorting or toggling Decide resets expanded live section limits back to the initial slice", async () => {
+  const entries = buildD2Feed360();
+  const { host } = await mountExpanded(entries);
+  const needsSection = host.querySelector<HTMLElement>('section[data-stream="needs"]')!;
+  const needsMore = needsSection.querySelector<HTMLButtonElement>('button[data-expanded-more="needs"]')!;
+  await act(async () => needsMore.click());
+  expect(needsSection.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
+
+  // Toggling Decide resets liveLimits back to EXPANDED_INITIAL_SIZE.
+  const decideBtn = host.querySelector<HTMLButtonElement>('button[aria-pressed]')!;
+  await act(async () => decideBtn.click());
+  expect(host.querySelector<HTMLElement>('section[data-stream="needs"]')!.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE);
+
+  // Expand again, then change Sort order and verify liveLimits resets cleanly.
+  await act(async () => decideBtn.click());
+  const moreAgain = host.querySelector<HTMLButtonElement>('button[data-expanded-more="needs"]')!;
+  await act(async () => moreAgain.click());
+  expect(host.querySelector<HTMLElement>('section[data-stream="needs"]')!.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE + EXPANDED_PAGE_SIZE);
+
+  const sortBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.getAttribute("aria-controls") === "home-feed-sort")!;
+  expect(sortBtn).toBeDefined();
+  await act(async () => sortBtn.click());
+  const sortItem = [...host.querySelectorAll<HTMLButtonElement>('#home-feed-sort [role="menuitemradio"]')]
+    .find((btn) => btn.getAttribute("aria-checked") === "false")!;
+  expect(sortItem).toBeDefined();
+  await act(async () => sortItem.click());
+  expect(host.querySelector<HTMLElement>('section[data-stream="needs"]')!.querySelectorAll("li[data-card-key]")).toHaveLength(EXPANDED_INITIAL_SIZE);
 });
 
 test("deep-linking a live Expanded card past the initial slice pins and mounts it", async () => {

@@ -56,3 +56,21 @@ test("humanFeedReference scales linearly across 360 entries", () => {
   expect(refs[1]).toBe("F-card-000/1/iss-0001");
   expect(elapsedMs).toBeLessThan(100);
 });
+
+test("humanFeedReference WeakMap cache invalidates on same-length in-place replacement or card mutation", () => {
+  const firstCard = { cardId: "33333333-aaaa", revision: 1, issuanceId: "cccccccc-1111" };
+  const secondCard = { cardId: "44444444-bbbb", revision: 1, issuanceId: "dddddddd-1111" };
+  const entries = [entry("agent-a", firstCard), entry("agent-b", secondCard)];
+
+  // Prime cache: both short refs are unique.
+  expect(humanFeedReference(entries[0]!, entries)).toBe("F-33333333/1/cccccccc");
+
+  // Same-length in-place array replacement introducing a short-ref collision must bust the cache.
+  entries[1] = entry("agent-b", { cardId: "33333333-zzzz", revision: 1, issuanceId: "cccccccc-9999" });
+  expect(humanFeedReference(entries[0]!, entries)).toBe("agent-a:33333333-aaaa/1/cccccccc-1111");
+  expect(humanFeedReference(entries[1]!, entries)).toBe("agent-b:33333333-zzzz/1/cccccccc-9999");
+
+  // In-place card mutation removing the collision must also bust the cache.
+  entries[1].state.card.cardId = "55555555-zzzz";
+  expect(humanFeedReference(entries[0]!, entries)).toBe("F-33333333/1/cccccccc");
+});
