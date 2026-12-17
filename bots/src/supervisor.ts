@@ -120,6 +120,7 @@ Bun.serve({
     bots, manifest: new OwnerManifests(manifestRoot, cfg.maxBotsPerOwner),
     admit: cfg.admissionControlKey ? createAdmissionClient(cfg.egressRoot, cfg.admissionControlKey) : undefined,
     courierControlSocket: courierEnabled ? join(cfg.egressRoot, "control.sock") : undefined,
+    feedTasksControlSocket: join(cfg.egressRoot, "control.sock"),
     telemetry: collectTelemetry,
   }),
 });

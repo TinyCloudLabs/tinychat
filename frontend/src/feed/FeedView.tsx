@@ -22,6 +22,7 @@ import {
 } from "./adaptive";
 import { botPath } from "@/bots/botPath";
 import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
+import { FeedTasks } from "./FeedTasks";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
@@ -612,6 +613,14 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
   );
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel} onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
+      ask={<FeedTasks owner={tcw?.did ?? ""}>
+        <Suspense fallback={<HomeAskBoxSkeleton />}>
+          <HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />}
+            feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel}
+            onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} />
+        </Suspense>
+      </FeedTasks>}
+      finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

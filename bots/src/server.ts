@@ -38,6 +38,7 @@ const ALLOWED: Record<Operation, readonly BotState[]> = {
 };
 
 function operationOf(rest: string, method: string): Operation | undefined {
+  if (rest === "/feed-tasks") return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
   if (rest.startsWith("/courier/")) return "read";
   if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest)) return "read";
   if (rest === "/messages") return method === "POST" ? "turn" : "read";
@@ -94,6 +95,8 @@ export interface AppOptions {
   acceptLegacyOwnerHeader?: boolean;
   /** Gateway control socket; absent unless BOTS_COURIER_ENABLED is exactly true. */
   courierControlSocket?: string;
+  /** Private Main schedules use the same local gateway socket independently of Courier. */
+  feedTasksControlSocket?: string;
   bots: {
     forOwner(ownerDid: string): BotApi;
     /** A sibling by key. Without it the service has only Main. */
@@ -362,6 +365,20 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     catch { return new Response(null, { status: 503 }); }
     if (!state || state === "removed") return new Response(null, { status: 404 });
     if (!ALLOWED[operation].includes(state)) return Response.json({ error: "bot_state", state }, { status: 409 });
+    if (rest === "/feed-tasks") {
+      if (!signed) return new Response(null, { status: 401 });
+      if (environment !== "private" || key !== MAIN_KEY || !options.feedTasksControlSocket) return new Response(null, { status: 404 });
+      if (url.search) return new Response(null, { status: 400 });
+      try {
+        const body = req.method === "PUT" ? await req.arrayBuffer() : undefined;
+        if (body && (!body.byteLength || body.byteLength > 512)) return new Response(null, { status: 400 });
+        return await fetch(`http://gateway/feed-tasks/${encodeURIComponent(owner)}`, {
+          unix: options.feedTasksControlSocket, method: req.method, redirect: "error",
+          ...(body ? { body, headers: { "content-type": "application/json" } } : {}),
+          signal: AbortSignal.timeout(10_000),
+        } as RequestInit & { unix: string });
+      } catch { return new Response(null, { status: 503 }); }
+    }
     if (rest.startsWith("/courier/")) {
       // Legacy bearer calls and sibling bots never reach owner Courier credentials.
       if (!signed) return new Response(null, { status: 401 });

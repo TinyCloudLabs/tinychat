@@ -39,6 +39,7 @@ export const REQUEST_LOG_ROUTE_TEMPLATES: readonly string[] = [
   "/api/bots/main/courier/peers/:handle",
   "/api/bots/main/courier/threads",
   "/api/bots/main/courier/threads/:id",
+  "/api/bots/main/feed-tasks",
   "/api/bots/main/messages",
   "/api/bots/main/new-chat",
   "/api/bots/main/reads",
