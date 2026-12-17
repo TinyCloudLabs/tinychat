@@ -12,7 +12,7 @@
  */
 
 import { LAST_PROJECTION_PREFIX } from "../accountSignOutStorage";
-import { nativeProjectionStoreFor } from "../replication/nativeReplicaStore";
+import { nativeProjectionStoreFor, nativeReplicaPlugin } from "../replication/nativeReplicaStore";
 
 const DB_NAME = "tinycloud-home-local";
 const STORE_NAME = "entries";
@@ -83,6 +83,7 @@ const PREFETCH_UNUSED_MS = 30_000;
  * is ever handed out (`readLocalProjection`); the key is forgotten at sign-out. Never throws.
  */
 export function prefetchLocalProjections(kinds: readonly ProjectionKind[] = ["home-feed"]): void {
+  if (nativeReplicaPlugin()) return;
   for (const kind of kinds) {
     let key: string | null | undefined;
     try { key = globalThis.localStorage?.getItem(`${LAST_PROJECTION_PREFIX}${kind}`); } catch { key = null; }
@@ -103,7 +104,11 @@ function rememberProjection(kind: ProjectionKind, key: string): void {
   try { globalThis.localStorage?.setItem(`${LAST_PROJECTION_PREFIX}${kind}`, key); } catch { /* No early read next boot. */ }
 }
 
-/** Native iOS sessions use the encrypted bridge. Existing IndexedDB copies seed upgrades and other platforms. */
+function forgetProjection(kind: ProjectionKind): void {
+  try { globalThis.localStorage?.removeItem(`${LAST_PROJECTION_PREFIX}${kind}`); } catch { /* Nothing to forget. */ }
+}
+
+/** Native mobile sessions (iOS and Android) use the encrypted bridge. Existing IndexedDB copies seed upgrades and other platforms. */
 export async function readLocalProjection<T>(
   client: object, kind: ProjectionKind, key: string,
 ): Promise<LocalEntry<T> | null> {
@@ -112,9 +117,24 @@ export async function readLocalProjection<T>(
     const early = takePrefetched<T>(key);
     return (early && await early) ?? readLocal<T>(key);
   }
-  const native = await store?.read<T>(kind);
-  const entry = native ?? (store?.isCurrent() === false ? null : await readLocal<T>(key));
-  return store?.isCurrent() === false ? null : entry;
+  const native = await store.read<T>(kind);
+  if (!store.isCurrent()) return null;
+  if (native) {
+    forgetProjection(kind);
+    void deleteLocal(key);
+    return native;
+  }
+  const legacy = await readLocal<T>(key);
+  if (!store.isCurrent()) return null;
+  if (legacy) {
+    void store.write(kind, legacy.value, legacy.savedAt).then((migrated) => {
+      if (migrated && store.isCurrent()) {
+        forgetProjection(kind);
+        return deleteLocal(key);
+      }
+    });
+  }
+  return legacy;
 }
 
 export async function writeLocalProjection<T>(
@@ -125,7 +145,10 @@ export async function writeLocalProjection<T>(
     rememberProjection(kind, key);
     return writeLocal(key, value);
   }
-  if (await store.write(kind, value)) await deleteLocal(key);
+  if (await store.write(kind, value)) {
+    forgetProjection(kind);
+    await deleteLocal(key);
+  }
 }
 
 /** Every entry of one kind for an account, keyed by its id. */

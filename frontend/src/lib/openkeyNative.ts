@@ -1069,7 +1069,7 @@ export async function installNativeSession(
     throw new NativeHandoffRetryError(restored.error?.message ?? "TinyCloud session restore failed");
   }
   const tcw = restored.tcw as TinyCloudWeb;
-  const plugin = d.replicaPlugin ? d.replicaPlugin() : appPlatform() === "ios" ? nativeReplicaPlugin() : null;
+  const plugin = d.replicaPlugin ? d.replicaPlugin() : nativeReplicaPlugin();
   if (plugin) {
     const did = `did:pkh:eip155:${chainId}:${address.toLowerCase()}`;
     bindNativeProjectionStore(tcw, createNativeProjectionStore(plugin, did, spaceId));
