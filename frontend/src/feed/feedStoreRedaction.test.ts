@@ -11,7 +11,7 @@ import { feedResourceNames, initializeFeedDatabases, publishFeedCard, type FeedC
 import { useLocalThreadStorage } from "../lib/threadStore";
 import { createHomeFeedSource, HOME_FEED_RESOURCE } from "./feedStore";
 import { syntheticRecord } from "./sitrep.fixtures";
-import { parseSitrepCardPayload } from "@tinyboilerplate/core/feed/sitrep";
+import { findSecrets, isHttpsUrl, parseSitrepCardPayload, redactSecrets } from "@tinyboilerplate/core/feed/sitrep";
 
 const TAP = `https://openkey.so/a/${"a".repeat(26)}#v=4&k=${"A".repeat(43)}&c=bafkrei${"a".repeat(52)}`;
 const KEY = `sk-ant-${"a1B2".repeat(8)}`;
@@ -330,4 +330,40 @@ test("payload.replies, card body, and summary keep /device, /delegate, and OAuth
   expect(OfficerThreadMessageSchema.safeParse({ ...threadBase, from: "Ops", text: "Code https://openkey.so/delegate?user_code=ABCD-1234" }).success).toBe(false);
   expect(OfficerThreadMessageSchema.safeParse({ ...threadBase, from: "Ops", text: `Tap ${TAP}` }).success).toBe(false);
   expect(SamThreadMessageSchema.safeParse({ ...threadBase, text: `Leak ${KEY}` }).success).toBe(false);
+});
+
+test("findSecrets and redactSecrets catch percent-encoded and HTML-entity URLs while keeping allowlisted OAuth/consent links intact", () => {
+  const fakeSuffix = ["Xy8", "Ab2", "Cd4", "Ef6", "Gh8", "Jk0", "Lm2", "Np4"].join("");
+  const encodedOneTap = `https://example.com/?next=${encodeURIComponent(TAP)}`;
+  const encodedSlack = `https://example.com/?next=${encodeURIComponent(`https://hooks.slack.com/services/T0000AAAA/B0000BBBB/${fakeSuffix}`)}`;
+  const encodedUserCode = "https://openkey.so/delegate?next=https%3A%2F%2Fopenkey.so%2Fdevice%3Fuser_code%3DABCD-1234";
+  const entityUserCode = "https://openkey.so/device?x=1&amp;user_code&#61;ABCD-1234";
+  const ptbDiscord = `https://ptb.discord.com/api/v10/webhooks/123456789012345678/${fakeSuffix}`;
+  const legacyDiscord = `https://discordapp.com/api/webhooks/123456789012345678/${fakeSuffix}`;
+  const telegramFile = `https://api.telegram.org/file/bot123456789:${fakeSuffix}/photo.jpg`;
+  const gcsUpper = `https://storage.googleapis.com/bucket/obj?X-Goog-Signature=${"cd".repeat(16)}`;
+
+  for (const probe of [encodedOneTap, encodedSlack, encodedUserCode, entityUserCode, ptbDiscord, legacyDiscord, telegramFile, gcsUpper]) {
+    expect(findSecrets(probe).length, probe).toBeGreaterThan(0);
+    const out = redactSecrets(`Check ${probe} now`);
+    expect(findSecrets(out), probe).toEqual([]);
+    expect(out, probe).toContain("[link removed]");
+  }
+
+  for (const allowed of [
+    "https://openkey.so/oauth/consent?x=1&amp;y=2",
+    "https://example.com/oauth2/authorize?client_id=abc&response_type=code&state=s&code_challenge=c",
+    "https://openkey.so/device",
+    "https://openkey.so/delegate?req=1",
+    "https://secrets.tinycloud.xyz/request?name=A",
+    "https://github.com/login/device",
+  ]) {
+    expect(findSecrets(allowed), allowed).toEqual([]);
+    expect(redactSecrets(`Open ${allowed}`), allowed).toBe(`Open ${allowed}`);
+  }
+
+  expect(isHttpsUrl("https://example.com/path")).toBe(true);
+  expect(isHttpsUrl("http://example.com/path")).toBe(false);
+  expect(isHttpsUrl("javascript:alert(1)")).toBe(false);
+  expect(isHttpsUrl("")).toBe(false);
 });

@@ -68,7 +68,7 @@ import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAn
 import { PostPreview } from "./PostPreview";
 import { lazyTab } from "@/shell/lazyTab";
 import { labPageOf, postStatus } from "./postAnswers";
-import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
+import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, isHttpsUrl, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
 import { HOME_EMPTY_BODY, HOME_EMPTY_CHAT, HOME_EMPTY_HOW, HOME_EMPTY_TITLE, NAV_LABEL_HOME } from "@/lib/homeStrings";
 import { markFeedFresh } from "@/lib/localFirst/requestLanes";
 import { markBoot } from "@/lib/bootMarks";
@@ -209,7 +209,8 @@ const clean = (url: string): boolean => findSecrets(url).length === 0;
 function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
   const card = entry.state.card;
   const payload = card.payload ?? {};
-  const render = ["post", "image", "thread", "article", "link"].includes(String(payload.render)) ? payload.render as FeedCard["render"] : "post";
+  const rawRender = ["post", "image", "thread", "article", "link"].includes(String(payload.render)) ? payload.render as FeedCard["render"] : "post";
+  const render: FeedCard["render"] = rawRender === "link" && card.kind !== "update" ? "post" : rawRender;
   const source = payload.source;
   // A typed card's source line is in its Details (SitrepCard), not on its face.
   const sourceRecord = !context && source && typeof source === "object" ? source as Record<string, unknown> : undefined;
@@ -218,7 +219,7 @@ function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
     title: card.title, lead: { text: context?.record.kind === "ship" ? "" : card.body, ...(typeof payload.image === "string" ? { image: payload.image } : {}) },
     // Replies on a plain card render in its conversation, not in the body.
     ...(typeof payload.body === "string" ? { body: payload.body } : {}),
-    ...(typeof payload.url === "string" && clean(payload.url) ? { url: payload.url } : {}),
+    ...(isHttpsUrl(payload.url) && clean(payload.url) ? { url: payload.url } : {}),
     ...(sourceRecord && typeof sourceRecord.label === "string" ? { source: {
       label: sourceRecord.label,
       ...(safeUrl(sourceRecord.url) && clean(sourceRecord.url) ? { url: sourceRecord.url } : {}),

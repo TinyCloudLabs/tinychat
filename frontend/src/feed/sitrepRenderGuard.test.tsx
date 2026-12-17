@@ -41,11 +41,12 @@ test("a typed card carrying a one-tap link or a key in any field is not a typed 
   expect(parse({ ...grant, url: TAP })).toBeNull();
 });
 
-function fixture(record: Record<string, unknown>, extraPayload: Record<string, unknown> = {}) {
+function fixture(record: Record<string, unknown>, extraPayload: Record<string, unknown> = {}, cardOverrides: Partial<HomeFeedEntry["state"]["card"]> = {}) {
   const entry: HomeFeedEntry = {
     source: { sourceId: "connected-agent", agentDid: "did:key:connected", label: "ConnectedAgent", output: { spaceId: "isolated-owner", database: "xyz.tinycloud.tinychat/feed/feed_output_connected" }, responses: { spaceId: "isolated-owner", database: "xyz.tinycloud.tinychat/feed/feed_responses_connected" } } as HomeFeedEntry["source"],
     state: {
       card: { cardId: `card-${String(record.id)}`, revision: 1, issuanceId: "issuance", kind: String(record.kind), needsResponse: true, urgency: 2, createdAt: String(record.createdAt), title: String(record.title), body: "A card body.",
+        ...cardOverrides,
         payload: { sitrep: { version: 1, record }, ...extraPayload } },
       response: null, acknowledgement: null, outcome: null,
     } as HomeFeedEntry["state"],
@@ -108,12 +109,66 @@ test("a connected agent's approval carrying a one-tap link is not rendered as an
 test("a connected agent's plain link card, its source and its report with a one-tap link show no link", async () => {
   const record = { ...syntheticRecord("ask"), links: [] };
   const payload = { render: "link", url: TAP, source: { label: "Where from", url: TAP }, report: { label: "Full report", url: TAP } };
-  const host = await mount(fixture(record, payload));
+  const host = await mount(fixture(record, payload, { kind: "update", needsResponse: false }));
   expect(anchors(host).filter((href) => href.includes("openkey.so/a/"))).toEqual([]);
   const ok = { ...payload, url: "https://example.test/page", source: { label: "Where from", url: "https://example.test/src" }, report: { label: "Full report", url: "https://example.test/report" } };
   await act(async () => { for (const root of roots) root.unmount(); roots.clear(); host.remove(); });
-  const control = await mount(fixture(record, ok));
+  const control = await mount(fixture(record, ok, { kind: "update", needsResponse: false }));
   expect(anchors(control)).toEqual(expect.arrayContaining(["https://example.test/page", "https://example.test/report"]));
+});
+
+test("render: link is restricted to kind: update and payload.url requires https: across renders", async () => {
+  const plainEntry = (cardOverrides: Partial<HomeFeedEntry["state"]["card"]>, payload: Record<string, unknown>): HomeFeedSource => {
+    const entry: HomeFeedEntry = {
+      source: { sourceId: "connected-agent", agentDid: "did:key:connected", label: "ConnectedAgent", output: { spaceId: "isolated-owner", database: "xyz.tinycloud.tinychat/feed/feed_output_connected" }, responses: { spaceId: "isolated-owner", database: "xyz.tinycloud.tinychat/feed/feed_responses_connected" } } as HomeFeedEntry["source"],
+      state: {
+        card: {
+          cardId: `card-${cardOverrides.kind ?? "update"}`,
+          revision: 1,
+          issuanceId: "iss-1",
+          kind: "update",
+          needsResponse: false,
+          urgency: 1,
+          createdAt: SITREP_NOW,
+          title: "Link card check",
+          body: "Inspect target.",
+          ...cardOverrides,
+          payload,
+        },
+        response: null,
+        acknowledgement: null,
+        outcome: null,
+      },
+      view: { sourceId: "connected-agent", cardId: `card-${cardOverrides.kind ?? "update"}`, revision: 1, issuanceId: "iss-1" },
+    };
+    const snapshot: HomeFeedSnapshot = { entries: [entry], settings: { defaultSelector: "both" } };
+    return {
+      async load() { return structuredClone(snapshot); },
+      async saveResponse() { throw new Error("not used"); },
+      async sendMessage() { throw new Error("not used"); },
+      async markSeen() {},
+      async snooze() {},
+      async setDefaultSelector() {},
+      subscribe() { return () => {}; },
+    } as unknown as HomeFeedSource;
+  };
+
+  for (const kind of ["decision", "page"] as const) {
+    const h = await mount(plainEntry({ kind, needsResponse: true, choices: [{ id: "ok", label: "OK" }] }, { render: "link", url: "https://example.test/decision" }));
+    expect(anchors(h), `${kind} should not render Open link`).toEqual([]);
+    await act(async () => { for (const root of roots) root.unmount(); roots.clear(); h.remove(); });
+  }
+
+  for (const unsafe of ["http://example.test/insecure", "javascript:alert(1)"]) {
+    for (const render of ["link", "post"] as const) {
+      const h = await mount(plainEntry({ kind: "update", needsResponse: false }, { render, url: unsafe }));
+      expect(anchors(h), `${render} with ${unsafe}`).toEqual([]);
+      await act(async () => { for (const root of roots) root.unmount(); roots.clear(); h.remove(); });
+    }
+  }
+
+  const validUpdate = await mount(plainEntry({ kind: "update", needsResponse: false }, { render: "link", url: "https://example.test/valid" }));
+  expect(anchors(validUpdate)).toContain("https://example.test/valid");
 });
 
 test("redacting takes out every kind of thing the guard refuses, leaves nothing the guard still matches, and leaves plain text alone", () => {

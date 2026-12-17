@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { isHttpsUrl } from "@tinyboilerplate/core/feed/sitrep";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
@@ -27,7 +28,7 @@ import { PrivateFeedPosts } from "./PrivateFeedPosts";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
-import { safeUrl, selectFeed, type FeedCard } from "./feedData";
+import { selectFeed, type FeedCard } from "./feedData";
 import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
 import { AgentDetails, AgentMark, ConnectedAgentLabel, PlatformName, type AgentProfile } from "./AgentMark";
 import { syncCardMd } from "./cardMd";
@@ -213,7 +214,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
       ))}
       {expanded && card.render === "article" && card.body && (sample || readBody) && <ArticleBody body={card.body} readBody={readBody ?? readArticleBody} />}
       {card.render === "link" && card.url && <div className="mt-1 min-w-0">
-        {safeUrl(card.url)
+        {isHttpsUrl(card.url)
           ? <FeedLink className="inline-flex min-h-11 max-w-full items-center break-all text-sm underline underline-offset-[3px]" href={card.url}>{FEED_STRINGS.openLink}</FeedLink>
           : <span className="mt-2 block break-all text-sm text-muted-foreground">{card.url}</span>}
       </div>}
@@ -341,7 +342,7 @@ export function HomeCardView({ card, sample = true, connectedAgent, readBody, st
         {card.body && (sample || readBody) && <ArticleBody body={card.body} readBody={readBody ?? readArticleBody} />}
       </div>}
       {card.render === "link" && card.url && <div className="mt-3 min-w-0">
-        {safeUrl(card.url)
+        {isHttpsUrl(card.url)
           ? <FeedLink className="mt-2 inline-flex min-h-8 max-w-full items-center break-all text-sm font-medium underline underline-offset-4" href={card.url}>{FEED_STRINGS.openLink}</FeedLink>
           : <span className="mt-2 block break-all text-sm text-muted-foreground">{card.url}</span>}
       </div>}

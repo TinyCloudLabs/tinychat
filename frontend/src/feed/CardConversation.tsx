@@ -18,9 +18,10 @@ import { ShortTime } from "./ShortTime";
 import { COMMENT_COPY, InlineText, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
+import { THREAD_MESSAGE_MAX_LENGTH } from "@tinyboilerplate/core/feed/sitrep";
 import { isOwnerAction } from "./ownerActions";
 
-export const COMMENT_MAX_LENGTH = 2500;
+export const COMMENT_MAX_LENGTH = THREAD_MESSAGE_MAX_LENGTH;
 
 export interface ConversationLine {
   key: string;
@@ -340,6 +341,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   const now = useConfirmationClock(waiting);
   const unconfirmed = new Set(waiting.filter((line) => line.uncertain || now - Date.parse(line.at) >= UNCONFIRMED_AFTER_MS).map((line) => line.key));
   const after = outbox.length ? "mine" : undefined;
+  // JavaScript UTF-16 .length matches ThreadMessageSchema and the Feed reply-length cap.
   const charCount = text.length;
   const overBy = charCount - COMMENT_MAX_LENGTH;
   const overLimit = overBy > 0;

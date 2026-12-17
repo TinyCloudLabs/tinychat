@@ -203,3 +203,46 @@ test("CardConversation shows 2,500-char live counter, keeps input untruncated, a
   expect(host.querySelector("[data-comment-counter]")?.textContent).toBe("2,503 / 2,500 · 3 over");
   expect(sendBtn.disabled).toBe(true);
 });
+
+test("CardConversation counts UTF-16 code units (.length) for emoji/surrogate pairs matching backend 2,500 limit", () => {
+  restoreDom = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  mountedRoot = createRoot(host);
+  act(() => {
+    mountedRoot!.render(React.createElement(CardConversation, {
+      lines: [],
+      to: "Helper",
+      composer: { open: true, onOpenChange: () => {} },
+      onSend: async () => true,
+    }));
+  });
+  const textarea = host.querySelector("textarea")!;
+  const setNativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+  const typeText = (val: string) => {
+    act(() => {
+      setNativeValue.call(textarea, val);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const sendBtn = [...host.querySelectorAll<HTMLButtonElement>("form button")].find((b) => b.textContent?.trim() === "Send")!;
+
+  const atLimit = "😀".repeat(1250);
+  expect(atLimit.length).toBe(2500);
+  typeText(atLimit);
+  expect(host.querySelector("[data-comment-counter]")?.textContent).toBe("2,500 / 2,500");
+  expect(sendBtn.disabled).toBe(false);
+
+  const oneEmojiOver = "😀".repeat(1251);
+  expect(oneEmojiOver.length).toBe(2502);
+  typeText(oneEmojiOver);
+  expect(textarea.value.length).toBe(2502);
+  expect(host.querySelector("[data-comment-counter]")?.textContent).toBe("2,502 / 2,500 · 2 over");
+  expect(sendBtn.disabled).toBe(true);
+
+  const manyEmoji = "😀".repeat(1300);
+  expect(manyEmoji.length).toBe(2600);
+  typeText(manyEmoji);
+  expect(host.querySelector("[data-comment-counter]")?.textContent).toBe("2,600 / 2,500 · 100 over");
+  expect(sendBtn.disabled).toBe(true);
+});

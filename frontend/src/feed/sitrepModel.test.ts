@@ -528,3 +528,19 @@ test("thread message schemas allow up to 2,500 chars and normal links while bloc
     text: "Read https://share.example/doc#tc1=secretFragment99",
   }).success).toBe(false);
 });
+
+test("thread message schemas measure 2,500-char cap by UTF-16 .length on surrogate pairs", () => {
+  const fitEmoji = "😀".repeat(1250);
+  const overEmoji = "😀".repeat(1251);
+  const largeEmoji = "😀".repeat(1300);
+  expect(fitEmoji.length).toBe(2500);
+  expect(overEmoji.length).toBe(2502);
+  expect(largeEmoji.length).toBe(2600);
+
+  expect(SamThreadMessageSchema.safeParse({ kind: "ask", id: "ask-1", at: SITREP_NOW, text: fitEmoji }).success).toBe(true);
+  expect(OfficerThreadMessageSchema.safeParse({ kind: "ask", id: "ask-1", at: SITREP_NOW, from: "SyntheticOfficer", text: fitEmoji }).success).toBe(true);
+
+  expect(SamThreadMessageSchema.safeParse({ kind: "ask", id: "ask-1", at: SITREP_NOW, text: overEmoji }).success).toBe(false);
+  expect(OfficerThreadMessageSchema.safeParse({ kind: "ask", id: "ask-1", at: SITREP_NOW, from: "SyntheticOfficer", text: overEmoji }).success).toBe(false);
+  expect(SamThreadMessageSchema.safeParse({ kind: "ask", id: "ask-1", at: SITREP_NOW, text: largeEmoji }).success).toBe(false);
+});

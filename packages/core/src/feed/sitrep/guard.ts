@@ -81,14 +81,65 @@ function textReason(text: string): string | undefined {
   return undefined;
 }
 
-/** Every string in the record that looks like a secret or an approval link, by field path. */
+const HTML_NAMED_ENTITIES: Record<string, string> = {
+  amp: "&", sol: "/", colon: ":", period: ".", num: "#", quest: "?", equals: "=", percnt: "%", lt: "<", gt: ">", quot: '"', apos: "'",
+};
+const DECODE_ROUNDS_MAX = 4;
+
+/** One round of the decodings a browser or a redirect applies to a link: HTML character references and %XX escapes. */
+function decodeOnce(text: string): string {
+  const unentitied = text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));?/gi, (whole, hex?: string, dec?: string, name?: string) => {
+    if (hex || dec) {
+      const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec!, 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return name ? (HTML_NAMED_ENTITIES[name.toLowerCase()] ?? whole) : whole;
+  });
+  return unentitied.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  });
+}
+
+/**
+ * `text` and each distinct decoded form of it, so percent-encoded URLs and HTML character references are scanned in
+ * decoded form. Bounded rounds.
+ */
+function decodedLayers(text: string): string[] {
+  const layers = [text];
+  let current = text;
+  for (let round = 0; round < DECODE_ROUNDS_MAX; round++) {
+    const next = decodeOnce(current);
+    if (next === current) break;
+    layers.push(next);
+    current = next;
+  }
+  return layers;
+}
+
+/** True only for well-formed https:// URLs. */
+export function isHttpsUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/** Every string in the record that looks like a real secret, bearer URL, or unslotted one-tap link, by field path. */
 export function findSecrets(value: unknown, path = ""): SecretFinding[] {
   if (typeof value === "string") {
-    const reason = textReason(value);
-    if (reason) return [{ path: path || "(value)", reason }];
-    for (const href of parsedLinks(value)) {
-      const parsed = textReason(href) ?? (isOneTapLink(href) ? "an OpenKey one-tap approval link" : undefined);
-      if (parsed) return [{ path: path || "(value)", reason: parsed }];
+    for (const layer of decodedLayers(value)) {
+      const reason = textReason(layer);
+      if (reason) return [{ path: path || "(value)", reason }];
+      for (const href of parsedLinks(layer)) {
+        const parsed = textReason(href) ?? (isOneTapLink(href) ? "an OpenKey one-tap approval link" : undefined);
+        if (parsed) return [{ path: path || "(value)", reason: parsed }];
+      }
     }
     return [];
   }
