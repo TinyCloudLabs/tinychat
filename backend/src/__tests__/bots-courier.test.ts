@@ -4,7 +4,7 @@ import { createCsrfMiddleware, issueSessionToken } from "@tinyboilerplate/server
 import { NonceGuard, verifyCall } from "../../../bots/src/signed-call";
 import { createAuthMiddleware } from "../middleware/auth.js";
 import { botsFromEnv, type BotsConfig } from "../routes/bots.js";
-import { createBotsCourierRouter } from "../routes/bots-courier.js";
+import { courierHostFromEnv, createBotsCourierRouter } from "../routes/bots-courier.js";
 
 const key = `0x${"03".repeat(32)}`;
 const allowed = "0xAAAAaaaaAAAAaaaaAAAAaaaaAAAAaaaaAAAAaaaa";
@@ -23,7 +23,7 @@ const grantRequest = {
 };
 type Upstream = (method: string, path: string, body: unknown, signal: AbortSignal | null | undefined) => Response | Promise<Response>;
 
-async function setup(upstream: Upstream, options: { enabled?: boolean; config?: BotsConfig | null } = { enabled: true }) {
+async function setup(upstream: Upstream, options: { enabled?: boolean; config?: BotsConfig | null; courierHost?: string } = { enabled: true }) {
   const calls: { method: string; path: string; body: unknown; owner: string }[] = [];
   const nonces = new NonceGuard();
   const fetchImpl = (async (input, init) => {
@@ -47,7 +47,7 @@ async function setup(upstream: Upstream, options: { enabled?: boolean; config?: 
   const app = express();
   app.use(express.json());
   app.use(createCsrfMiddleware());
-  app.use("/api/bots/main/courier", createBotsCourierRouter({ config, auth: createAuthMiddleware(key), enabled: options.enabled }));
+  app.use("/api/bots/main/courier", createBotsCourierRouter({ config, auth: createAuthMiddleware(key), enabled: options.enabled, ...(options.courierHost === undefined ? {} : { courierHost: options.courierHost }) }));
   const server = app.listen(0, "127.0.0.1");
   const listening = Promise.withResolvers<void>();
   server.once("listening", listening.resolve);
@@ -104,6 +104,28 @@ describe("Courier owner routes", () => {
       expect((await fetch(`${run.base}/identity`, { headers: { authorization: "Bearer invalid" } })).status).toBe(401);
       expect(run.calls).toHaveLength(0);
     } finally { await run.close(); }
+  });
+
+  it("passes on the grant request for the configured Courier node and refuses one for another node", async () => {
+    const personal = "https://personal-node.example";
+    for (const [requested, status] of [[personal, 200], ["https://node.tinycloud.xyz", 503]] as const) {
+      const run = await setup(() => Response.json({ did: "did:key:public", publicJwk, request: { ...grantRequest, host: requested } }), { enabled: true, courierHost: personal });
+      try {
+        const response = await fetch(`${run.base}/identity`, { headers: await run.headersFor() });
+        expect(response.status).toBe(status);
+        if (status === 200) expect(await response.json()).toEqual({ did: "did:key:public", publicJwk, request: { ...grantRequest, host: personal } });
+      } finally { await run.close(); }
+    }
+  });
+
+  it("reads the Courier node from COURIER_HOST", () => {
+    expect(courierHostFromEnv({})).toBe("https://node.tinycloud.xyz");
+    expect(courierHostFromEnv({ COURIER_HOST: "" })).toBe("https://node.tinycloud.xyz");
+    expect(courierHostFromEnv({ COURIER_HOST: "https://personal-node.example/" })).toBe("https://personal-node.example");
+    expect(courierHostFromEnv({ COURIER_HOST: "http://127.0.0.1:8000" })).toBe("http://127.0.0.1:8000");
+    for (const value of ["personal-node.example", "http://personal-node.example", "https://personal-node.example/path", "https://user:pass@personal-node.example"]) {
+      expect(() => courierHostFromEnv({ COURIER_HOST: value })).toThrow("COURIER_HOST must be a node origin");
+    }
   });
 
   it("signs every call for the session owner and exposes only public identity and expiry metadata", async () => {

@@ -1,7 +1,8 @@
-import { AGENT_GRANT, DEFAULT_HOST } from "@tinycloud/courier";
+import { AGENT_GRANT } from "@tinycloud/courier";
 import { isRecord } from "../guards";
 import { OWNER_DID } from "../owner";
 import { InvalidCourierGrant, type CourierGrantStore } from "./grant-store";
+import { courierHost } from "./host";
 import { courierIdentity } from "./identity";
 import { courierLibraryReady, CourierUpdateRequired } from "./lib-adapter";
 
@@ -17,7 +18,7 @@ export function createCourierControl(grants: CourierGrantStore, libraryReady: ()
       if (match[2] === "identity") {
         if (req.method !== "GET") return new Response(null, { status: 405 });
         const identity = await courierIdentity(owner);
-        return Response.json({ did: identity.did, publicJwk: identity.publicJwk, request: { host: DEFAULT_HOST, permissions: AGENT_GRANT, expiry: "30d" } });
+        return Response.json({ did: identity.did, publicJwk: identity.publicJwk, request: { host: courierHost(), permissions: AGENT_GRANT, expiry: "30d" } });
       }
       // Reading or storing a grant restores its session; a library without the headless API refuses first.
       if (req.method === "GET" || req.method === "PUT") libraryReady();

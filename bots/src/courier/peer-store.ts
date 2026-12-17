@@ -6,6 +6,7 @@ import { lockStateDir } from "../state-lock";
 import type { CourierLibraryStore, PairedPeer, PairPending } from "./lib-adapter";
 import { isRecord } from "../guards";
 import { sealedGrantStore } from "../secret-store";
+import { courierHost } from "./host";
 
 export interface CourierPeer {
   handle: string;
@@ -51,7 +52,6 @@ const OWNER = /^did:pkh:eip155:1:0x[a-fA-F0-9]{40}$/;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const time = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const artifact = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 64 * 1024;
-const COURIER_HOST = "https://node.tinycloud.xyz";
 
 function syncDir(path: string) {
   const handle = openSync(path, "r");
@@ -222,7 +222,7 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     },
     async transaction(scope, operation) {
       const owner = scope.ownerDid.toLowerCase();
-      if (!OWNER.test(owner) || !DID.test(scope.courierDid) || scope.host !== COURIER_HOST
+      if (!OWNER.test(owner) || !DID.test(scope.courierDid) || scope.host !== courierHost()
         || scope.spaceId.toLowerCase() !== `tinycloud:${owner.slice(4)}:agents`) throw new Error("invalid_courier_scope");
       const { binding, tenant, sdkDir, sdkStore } = tenantOf(owner, scope.courierDid, scope.spaceId, scope.host);
       return sdkSerial(owner, async () => {
@@ -259,7 +259,7 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     async sdkRecords(owner, courierDid) {
       const lower = owner.toLowerCase();
       if (!OWNER.test(lower) || !DID.test(courierDid)) throw new Error("invalid_courier_scope");
-      const { binding, tenant, sdkDir, sdkStore } = tenantOf(lower, courierDid, `tinycloud:${lower.slice(4)}:agents`, COURIER_HOST);
+      const { binding, tenant, sdkDir, sdkStore } = tenantOf(lower, courierDid, `tinycloud:${lower.slice(4)}:agents`, courierHost());
       return sdkSerial(lower, async () => {
         const loaded = sdkStore.load();
         const files = existsSync(sdkDir) ? readdirSync(sdkDir).filter(name => name.endsWith(".json")) : [];

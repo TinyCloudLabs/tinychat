@@ -5,7 +5,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import type { SessionRenewal } from "@tinyboilerplate/server";
 import type { DelegatedAccess, TinyCloudNode } from "@tinycloud/node-sdk";
-import { isSessionRenewal, verifyTranscriptWriterGrant, type VerifiedTranscriptWriter } from "../delegation-verify.js";
+import { grantDependencies, isSessionRenewal, verifyTranscriptWriterGrant, type VerifiedTranscriptWriter } from "../delegation-verify.js";
 import { activateVerifiedDelegation, DelegationActivationError } from "../portable-delegation.js";
 import type { StandingReadPolicyRefusal, StandingReadRuntime } from "./standing.js";
 import { areaResources, isReadArea, READ_AREA_NAMES, READ_AREAS, type ReadArea, type ReadResource } from "./areas.js";
@@ -80,7 +80,7 @@ export interface ReadGrantStore {
 
 export interface TrustBotReadGrantsOptions {
   /** Signed in as TrustBot's read identity, and used for nothing else. */
-  reader: Pick<TinyCloudNode, "did" | "useDelegation" | "computeDelegationCid">;
+  reader: Pick<TinyCloudNode, "did" | "useDelegation" | "computeDelegationCid"> & Partial<Pick<TinyCloudNode, "resolveRegisteredDelegationHost">>;
   store: ReadGrantStore;
   /** The configured TinyCloud node. */
   host: string;
@@ -403,7 +403,7 @@ export class TrustBotReadGrants {
       serialized: envelope.serialized, siwe: envelope.siwe, signature: envelope.signature, address: owner,
       backendDid: this.#reader.did, configuredHost: this.#host, now, policy: "trustbot-read", expected: areaResources(areas),
       ...(renewal ? { renewal } : {}),
-    }, { computeDelegationCid: authorization => this.#reader.computeDelegationCid(authorization) });
+    }, grantDependencies(this.#reader));
   }
 
   /** The checked grant, narrowed to the resources one area reads, or to one of them when `path` is given. */

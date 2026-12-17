@@ -3,7 +3,7 @@ import type { Request, RequestHandler, Response } from "express";
 import type { DelegationStore } from "@tinyboilerplate/server";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { backendDelegationPolicyHash } from "../manifest.js";
-import { evictStoredGrantVerification, parseStoredGrant, verifyTranscriptWriterGrant } from "../delegation-verify.js";
+import { evictStoredGrantVerification, grantDependencies, parseStoredGrant, verifyTranscriptWriterGrant } from "../delegation-verify.js";
 import { activateVerifiedDelegation, DelegationActivationError, normalizeDid } from "../portable-delegation.js";
 import { TenantCoordinator } from "../services/calendar-autojoin-store.js";
 
@@ -32,7 +32,7 @@ export function createDelegationRouter(config: DelegationRoutesConfig) {
   const coordinator = config.coordinator ?? new TenantCoordinator();
   const erasing = (address: string) => config.erasePending?.(address.toLowerCase()) === true;
   const accepts = new Map<string, number[]>();
-  const deps = { computeDelegationCid: config.node.computeDelegationCid.bind(config.node) };
+  const deps = grantDependencies(config.node);
   router.use(config.authMiddleware);
 
   router.get("/status", async (req: Request, res: Response) => {

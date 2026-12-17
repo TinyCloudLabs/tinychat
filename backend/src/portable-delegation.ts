@@ -73,7 +73,7 @@ export function extractPortableDelegationIdentity(input: PortableDelegationSet):
   return sameIdentity ? first : null;
 }
 
-/** Activate only the verified signed projection, on the configured node origin. */
+/** Activate only the verified signed projection, on the configured node origin or the owner's recorded node for a grant made there. */
 export async function activateVerifiedDelegation(
   node: TinyCloudNode,
   verified: VerifiedTranscriptWriter,
@@ -96,7 +96,7 @@ export async function activateVerifiedDelegation(
       delegateDID: verified.backendDid,
       ownerAddress: verified.ownerAddress,
       chainId: verified.chainId,
-      host: options.host,
+      host: verified.host ?? options.host,
     }));
     activated.push({ service: normalizeResourceService(resource.service), resource, access });
   }
