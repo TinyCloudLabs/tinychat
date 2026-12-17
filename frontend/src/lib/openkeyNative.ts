@@ -40,6 +40,7 @@ import {
 } from "./openkeyNativeRenewal";
 import { withAbortTimeout } from "./abortTimeout";
 import { durableKeyReady, writeDurableKey } from "./durableKeys";
+import { disconnectVoiceprints } from "./speakerNaming/voiceprintSession";
 import { manifestCarriesBundle, sameTinyCloudNode } from "@tinyboilerplate/core";
 import {
   bindNativeProjectionStore, createNativeProjectionStore, nativeReplicaPlugin, wipeNativeReplicaOnSignOut,
@@ -722,6 +723,7 @@ export async function restoreNativeAtBoot(
     const signOutPending = d.readSignOutFence ? d.readSignOutFence() : await settledNativeSignOutPending();
     if (signOutPending === null) return { kind: "signOutPending" };
     if (signOutPending) {
+      void disconnectVoiceprints();
       try {
         await withNativeDeadline(openkey.signOut());
         if (!(await wipeNativeReplicaOnSignOut(null)).ok) return { kind: "signOutPending" };

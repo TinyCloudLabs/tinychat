@@ -24,6 +24,9 @@ final class MainFrameBridgeMessages: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame else { return }
+        // CAPPluginCall strips the posting frame. Check it before forwarding, not just the current WebView URL.
+        if (message.body as? [String: Any])?["pluginId"] as? String == VoiceprintRenewalPlugin.name,
+           !VoiceprintRenewalPlugin.isLocal(message.frameInfo.request.url) { return }
         capacitor?.userContentController(controller, didReceive: message)
     }
 }
@@ -89,6 +92,9 @@ class ExoBridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(VoiceNotesPlugin())
         bridge?.registerPluginInstance(OnDeviceSttPlugin())
         bridge?.registerPluginInstance(AppLockPlugin())
+        if let bridge, VoiceprintRenewalPlugin.isBundled(bridge.config) {
+            bridge.registerPluginInstance(VoiceprintRenewalPlugin())
+        }
         bridge?.registerPluginInstance(ScreenshotReportPlugin())
         bridge?.registerPluginInstance(AudioDiagnosticsPlugin())
         // TC-2862 native replica storage (flagged off in the web app until the SDK adapter lands).

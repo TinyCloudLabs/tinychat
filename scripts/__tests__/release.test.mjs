@@ -2015,13 +2015,13 @@ test('desktop signing: keys only in tooling-only jobs, the app built with none, 
   tooling(sign, ['/scripts/release/', '/desktop/src-tauri/Entitlements.plist']);
   assert.deepEqual(scriptsIn(sign), ['scripts/release/desktop-signing.sh', 'scripts/release/verify-desktop-signing.sh']);
   const signOrder = ['Check out the release tooling', 'Verify signing provenance', 'Check signing secrets', 'Download the build', 'Unpack the app',
-    'Import the Developer ID certificate', 'Sign the app (inside-out)', 'Write the App Store Connect API key', 'Notarize and staple the app',
+    'Import the Developer ID certificate', 'Provision the desktop App ID', 'Sign the app (inside-out)', 'Write the App Store Connect API key', 'Notarize and staple the app',
     'Build the DMG', 'Notarize and staple the DMG', 'Verify signing and notarization', 'Remove the keychain and the API key',
     'Package the signed app', 'Upload the signed dmg + app'].map(name => sign.indexOf(`- name: ${name}\n`));
   assert.ok(signOrder.every(index => index !== -1), `sign steps: ${signOrder}`);
   assert.deepEqual([...signOrder].sort((a, b) => a - b), signOrder, 'provenance, secrets, app, keychain, sign, notarize, verify, clean up, then upload');
   assert.ok(sign.indexOf('secrets.') > sign.indexOf('- name: Verify signing provenance\n'), 'no secret before the provenance check');
-  for (const name of ['Verify signing provenance', 'Check signing secrets', 'Import the Developer ID certificate', 'Write the App Store Connect API key',
+  for (const name of ['Verify signing provenance', 'Check signing secrets', 'Import the Developer ID certificate', 'Provision the desktop App ID', 'Write the App Store Connect API key',
     'Notarize and staple the app', 'Notarize and staple the DMG', 'Verify signing and notarization', 'Package the signed app']) {
     assert.match(stepNamed(sign, name), /\n\s+if: inputs\.sign\n/, name);
   }
@@ -2030,7 +2030,7 @@ test('desktop signing: keys only in tooling-only jobs, the app built with none, 
   for (const name of ['Sign the app (inside-out)', 'Build the DMG']) {
     assert.match(stepNamed(sign, name), /if \[ "\$SIGN" != true \]; then IDENTITY=-; elif \[ -z "\$IDENTITY" \]; then echo "::error::APPLE_SIGNING_IDENTITY is empty"; exit 1; fi\n/, name);
   }
-  assert.match(stepNamed(sign, 'Sign the app (inside-out)'), /scripts\/release\/desktop-signing\.sh sign "\$EXO_APP" desktop\/src-tauri\/Entitlements\.plist "\$IDENTITY" "\$\{EXO_KEYCHAIN:-\}"/);
+  assert.match(stepNamed(sign, 'Sign the app (inside-out)'), /scripts\/release\/desktop-signing\.sh sign "\$EXO_APP" "\$entitlements" "\$IDENTITY" "\$\{EXO_KEYCHAIN:-\}"/);
   assert.match(stepNamed(sign, 'Download the build'), /name: \$\{\{ env\.BUILD_ARTIFACT \}\}\n/);
   const unpack = stepNamed(sign, 'Unpack the app');
   assert.match(unpack, /SHA256: \$\{\{ needs\.build\.outputs\.app-sha256 \}\}/);
@@ -2089,14 +2089,19 @@ test('desktop-signing.sh check names the missing desktop-release secrets and che
   assert.match(none.stdout, /::error::Desktop signing is not set up: the desktop-release environment is missing APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_PRIVATE_KEY\. Nothing was built or signed\./);
   const good = {
     APPLE_CERTIFICATE: Buffer.from('p12').toString('base64'), APPLE_CERTIFICATE_PASSWORD: 'x', APPLE_SIGNING_IDENTITY: 'Developer ID Application: TinyCloud Labs (ABCDE12345)',
+    APPLE_DESKTOP_PROVISION_PROFILE: Buffer.from('profile').toString('base64'),
     APPLE_TEAM_ID: 'ABCDE12345', APPLE_API_KEY: 'XYZ9876543', APPLE_API_ISSUER: '69a6de7e-1234-47e3-e053-5b8c7c11a4d1', APPLE_API_PRIVATE_KEY: 'x',
   };
   assert.equal(desktopSigning(['check'], good).status, 0);
+  const unprovisioned = desktopSigning(['check'], { ...good, APPLE_DESKTOP_PROVISION_PROFILE: '' });
+  assert.equal(unprovisioned.status, 0);
+  assert.match(unprovisioned.stdout, /::warning::.*cannot keep Voiceprints connected across restarts/);
   assert.match(desktopSigning(['check'], { ...good, APPLE_API_ISSUER: '' }).stdout, /is missing APPLE_API_ISSUER\./);
   assert.match(desktopSigning(['check'], { ...good, APPLE_SIGNING_IDENTITY: 'Apple Distribution: TinyCloud Labs (ABCDE12345)' }).stdout, /APPLE_SIGNING_IDENTITY must be the 'Developer ID Application/);
   assert.match(desktopSigning(['check'], { ...good, APPLE_SIGNING_IDENTITY: 'Developer ID Application: TinyCloud Labs (ZZZZZ99999)' }).stdout, /APPLE_SIGNING_IDENTITY must be the 'Developer ID Application/);
   assert.match(desktopSigning(['check'], { ...good, APPLE_TEAM_ID: 'abc' }).stdout, /APPLE_TEAM_ID must be the 10-character Team ID/);
   assert.match(desktopSigning(['check'], { ...good, APPLE_CERTIFICATE: 'not base64!' }).stdout, /APPLE_CERTIFICATE must be base64/);
+  assert.match(desktopSigning(['check'], { ...good, APPLE_DESKTOP_PROVISION_PROFILE: 'bad!' }).stdout, /APPLE_DESKTOP_PROVISION_PROFILE must be base64/);
   assert.equal(desktopSigning(['nope']).status, 2);
 });
 
@@ -2210,6 +2215,18 @@ test('desktop-signing.sh unpack checks the handed-over app before anything signs
   chmodSync(join(contents, 'MacOS/exo-desktop'), 0o644);
   rmSync(join(contents, 'Resources/escape'));
   assert.match(unpack(archive('noexec.tar'), '0.2.0-beta.3', '0.2.0', '200003').stdout, /::error::Contents\/MacOS\/exo-desktop lost its executable bit/);
+});
+
+test('desktop signing without a profile keeps base entitlements and rejects a build-supplied profile', t => {
+  const dir = tempDir(t);
+  const app = join(dir, 'TinyCloud One.app');
+  const source = join(repo, 'desktop/src-tauri/Entitlements.plist');
+  mkdirSync(join(app, 'Contents'), { recursive: true });
+  const provision = () => desktopSigning(['provision', app, source, dir], { APPLE_TEAM_ID: 'ABCDE12345' });
+  assert.equal(provision().status, 0);
+  assert.deepEqual(readFileSync(join(dir, 'Entitlements.plist')), readFileSync(source));
+  write(app, 'Contents/embedded.provisionprofile', 'from the build');
+  assert.match(provision().stdout, /must not supply a provisioning profile/);
 });
 
 test('desktop-signing.sh sign signs nested code deepest first, the app last with the entitlements, never with --deep', t => {

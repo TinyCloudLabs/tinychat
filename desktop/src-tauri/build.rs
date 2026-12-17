@@ -57,6 +57,17 @@ fn main() {
         }
     }
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/voiceprint_keychain.m");
+        cc::Build::new()
+            .file("src/voiceprint_keychain.m")
+            .flag("-fobjc-arc")
+            .compile("voiceprint_keychain");
+        for framework in ["Foundation", "Security", "LocalAuthentication"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
+
     // Declaring the app's commands puts every one of them behind the capability
     // ACL (instead of Tauri's default of allowing all app commands), so each
     // command is callable only where a capability grants it.
@@ -70,6 +81,9 @@ fn main() {
             "google_oauth_cancel",
             "google_oauth_open_browser",
             "voiceprint_oauth_authorize",
+            "voiceprint_renewal_read",
+            "voiceprint_renewal_write",
+            "voiceprint_renewal_clear",
             "open_manage_storage",
             "open_privacy_policy",
             "check_desktop_update",

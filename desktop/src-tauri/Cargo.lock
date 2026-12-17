@@ -2922,6 +2922,7 @@ dependencies = [
  "block2",
  "call-names",
  "call-prompt",
+ "cc",
  "channel-diarizer",
  "cpal",
  "exo-local-transcription",

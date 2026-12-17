@@ -124,6 +124,7 @@ jobs:
           APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
           APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          APPLE_DESKTOP_PROVISION_PROFILE: ${{ inputs.sign && secrets.APPLE_DESKTOP_PROVISION_PROFILE || '' }}
         run: scripts/release/desktop-signing.sh check
 
   build:
@@ -491,6 +492,7 @@ jobs:
           APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
           APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          APPLE_DESKTOP_PROVISION_PROFILE: ${{ inputs.sign && secrets.APPLE_DESKTOP_PROVISION_PROFILE || '' }}
         run: scripts/release/desktop-signing.sh check
 
       - name: Require pinned Xcode
@@ -540,13 +542,24 @@ jobs:
           keychain=$(scripts/release/desktop-signing.sh keychain "$EXO_SECRETS")
           echo "EXO_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
+      # Data Protection Keychain access requires a profile-authorized App ID. No restricted
+      # entitlements on ad-hoc builds; only the trusted release runner prepares the plist.
+      - name: Provision the desktop App ID
+        if: inputs.sign
+        env:
+          APPLE_TEAM_ID: ${{ inputs.sign && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_DESKTOP_PROVISION_PROFILE: ${{ inputs.sign && secrets.APPLE_DESKTOP_PROVISION_PROFILE || '' }}
+        run: scripts/release/desktop-signing.sh provision "$EXO_APP" desktop/src-tauri/Entitlements.plist "$EXO_SECRETS"
+
       # Signed: the Developer ID. Dry run: ad-hoc ("-") through the same codesign path. Never ad-hoc when signing.
       - name: Sign the app (inside-out)
         env:
           IDENTITY: ${{ inputs.sign && secrets.APPLE_SIGNING_IDENTITY || '' }}
         run: |
           if [ "$SIGN" != true ]; then IDENTITY=-; elif [ -z "$IDENTITY" ]; then echo "::error::APPLE_SIGNING_IDENTITY is empty"; exit 1; fi
-          scripts/release/desktop-signing.sh sign "$EXO_APP" desktop/src-tauri/Entitlements.plist "$IDENTITY" "${EXO_KEYCHAIN:-}"
+          entitlements=desktop/src-tauri/Entitlements.plist
+          if [ "$SIGN" = true ]; then entitlements="$EXO_SECRETS/Entitlements.plist"; fi
+          scripts/release/desktop-signing.sh sign "$EXO_APP" "$entitlements" "$IDENTITY" "${EXO_KEYCHAIN:-}"
 
       # Written only now, on a runner that never ran a build script.
       - name: Write the App Store Connect API key

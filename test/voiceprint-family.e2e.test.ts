@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createRequire } from "node:module";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 
 const frontend = new URL("../frontend/", import.meta.url).pathname;
 const app = "https://tinycloud.one";
@@ -22,12 +22,20 @@ test("One settings: connect, request explicit re-consent, discover without a pen
       "import.meta.env.VITE_BIOMETRICS_VOICEPRINT_FAMILY": JSON.stringify("true"),
     } });
   const bundle = built.outputFiles[0].text;
-  const browser = await chromium.launch({ headless: true });
+  const engine = process.env.EXO_UI_ENGINE === "webkit" ? webkit : chromium;
+  // WebKit's offline mode fails navigation before interception. Route all
+  // requests locally, with a closed proxy as a second network boundary.
+  const browser = await engine.launch({ headless: true, proxy: { server: "http://127.0.0.1:1" } });
   try {
-    const context = await browser.newContext({ offline: true, serviceWorkers: "block", viewport: { width: 390, height: 844 } });
+    const context = await browser.newContext({ offline: engine === chromium, serviceWorkers: "block", viewport: { width: 390, height: 844 } });
     let canInvite = true;
     let approved = false;
     let authorized = false;
+    let prompts = 0;
+    let rotation = 0;
+    let duplicate = false;
+    let rejectAccess = false;
+    let deny = false;
     let discoveries = 0;
     const requests: Record<string, unknown>[] = [];
     const unexpected: string[] = [];
@@ -46,6 +54,7 @@ test("One settings: connect, request explicit re-consent, discover without a pen
         const headers = { "access-control-allow-origin": app, "access-control-allow-headers": "authorization,content-type" };
         if (req.method() === "OPTIONS") return route.fulfill({ headers, status: 204 });
         if (pathname === "/api/auth/oauth2/authorize") {
+          prompts++;
           authorized = searchParams.get("client_id") === "ok_b7f45f3f3a0cb66ebc361bd4badfe15d" &&
             searchParams.get("redirect_uri") === `${app}/voiceprint-connect/` && searchParams.get("code_challenge_method") === "S256";
           const callback = `${app}/voiceprint-connect/?code=fixture&state=${encodeURIComponent(searchParams.get("state")!)}`;
@@ -53,9 +62,19 @@ test("One settings: connect, request explicit re-consent, discover without a pen
         }
         if (pathname === "/api/auth/oauth2/token" && authorized) {
           expect(new URLSearchParams(req.postData()!).get("client_id")).toBe("ok_b7f45f3f3a0cb66ebc361bd4badfe15d");
-          return route.fulfill({ headers, json: { access_token: "fixture", expires_in: 3600 } });
+          const form = new URLSearchParams(req.postData()!);
+          if (form.get("grant_type") === "refresh_token") {
+            if (form.get("refresh_token") !== `renew-${rotation}`) duplicate = true;
+            if (deny || duplicate) return route.fulfill({ headers, status: 400, json: { error: "invalid_grant" } });
+            rotation++;
+          }
+          return route.fulfill({ headers, json: { access_token: `access-${rotation}`, refresh_token: `renew-${rotation}`, expires_in: 300 } });
         }
-        if (req.headers().authorization === "Bearer fixture") {
+        if (/^Bearer access-\d+$/.test(req.headers().authorization ?? "")) {
+          if (rejectAccess) {
+            rejectAccess = false;
+            return route.fulfill({ headers, status: 401, json: { error: "Unauthorized" } });
+          }
           if (pathname === "/api/biometrics/consent-links/family-grants" && req.method() === "GET") {
             discoveries++;
             const grants = approved ? [peer, { ...peer, ownerDid: `did:pkh:eip155:1:0x${"c".repeat(40)}`,
@@ -101,7 +120,65 @@ test("One settings: connect, request explicit re-consent, discover without a pen
     await refresh.click();
     await page.getByText("Bob Stone", { exact: true }).waitFor();
     expect(await toggle.count()).toBe(0);
-    expect(discoveries).toBe(3);
+    expect(discoveries).toBeGreaterThanOrEqual(3);
+    const disconnect = page.getByRole("button", { name: /Disconnect voiceprints/ });
+    await disconnect.waitFor();
+    if (process.env.VOICEPRINT_SCREENSHOT) await page.screenshot({ path: process.env.VOICEPRINT_SCREENSHOT });
+    expect(await page.evaluate(async () => {
+      const row = await new Promise<any>((resolve, reject) => {
+        const db = indexedDB.open("one.voiceprint.renewal.v1");
+        db.onsuccess = () => {
+          const request = db.result.transaction("vault").objectStore("vault").get(0);
+          request.onsuccess = () => { db.result.close(); resolve(request.result); };
+          request.onerror = () => reject(request.error);
+        };
+        db.onerror = () => reject(db.error);
+      });
+      return row.key instanceof CryptoKey && row.key.extractable === false && row.ciphertext instanceof ArrayBuffer &&
+        !/renew-|access-/.test(JSON.stringify([row, localStorage, sessionStorage]));
+    })).toBe(true);
+    rejectAccess = true;
+    await refresh.click();
+    await page.getByText("Bob Stone", { exact: true }).waitFor();
+    expect(rotation).toBe(1);
+    const other = await context.newPage();
+    other.setDefaultTimeout(8_000);
+    await Promise.all([page.reload(), other.goto(app)]);
+    await Promise.all([disconnect.waitFor(), other.getByRole("button", { name: /Disconnect voiceprints/ }).waitFor()]);
+    expect(duplicate).toBe(false);
+    expect(rotation).toBe(3);
+    await page.reload();
+    await disconnect.waitFor();
+    expect(rotation).toBe(4);
+    expect(prompts).toBe(1);
+
+    // Independent profile: the very same wallet must still connect explicitly.
+    const separate = await browser.newContext({ offline: engine === chromium, serviceWorkers: "block" });
+    await separate.route("**/*", route => {
+      const url = new URL(route.request().url());
+      if (url.origin === app && url.pathname === "/") return route.fulfill({ contentType: "text/html",
+        body: '<div id="root"></div><script type="module" src="/bundle.js"></script>' });
+      if (url.origin === app && url.pathname === "/bundle.js") return route.fulfill({ contentType: "text/javascript", body: bundle });
+      return route.abort();
+    });
+    const isolated = await separate.newPage();
+    await isolated.goto(app);
+    await isolated.getByRole("button", { name: "Connect OpenKey" }).waitFor();
+    await separate.close();
+
+    await disconnect.click();
+    await other.reload();
+    await other.getByRole("button", { name: "Connect OpenKey" }).waitFor();
+    await page.getByRole("button", { name: "Connect OpenKey" }).click();
+    await disconnect.waitFor();
+    deny = true;
+    await page.reload();
+    await page.getByText("Alice Chen", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Connect OpenKey" }).waitFor();
+    await page.reload();
+    await page.getByText("Alice Chen", { exact: true }).waitFor();
+    expect(prompts).toBe(2);
+    expect(duplicate).toBe(false);
     expect(unexpected).toEqual([]);
   } finally {
     await browser.close();

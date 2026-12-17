@@ -13,6 +13,7 @@ name = "exo_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 # build.rs edits TAURI_CONFIG for builds without the Cohere helper.
 serde_json = "1"
@@ -159,7 +160,7 @@ optional = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSRunningApplication", "libc"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSString"] }
 # The in-app child WebView's media guard calls WKWebView's decision-handler block (src/in_app_media_guard.rs).
 block2 = "0.6"
 # The call prompt's tile is an NSPanel (src/call_prompt/panel.rs). Already in the graph through

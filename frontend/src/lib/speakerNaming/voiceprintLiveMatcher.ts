@@ -4,6 +4,7 @@ import type { VoiceprintMatcher } from "./voiceprintCascade";
 import { discoverVoiceprintPeers } from "./voiceprintDelegationStore";
 import { createOpenKeyVoiceprintMatcher, type VoiceprintMatchClientOptions } from "./voiceprintMatchClient";
 import { createSpaceVoiceprintTrackLoader } from "./voiceprintTrackLoader";
+import { getVoiceprintToken, voiceprintFetch } from "./voiceprintAuth";
 
 // Session-only: a model mismatch is not a permanent revocation of the peer's grant.
 const mismatches = new WeakMap<TinyCloudWeb, Set<string>>();
@@ -24,20 +25,20 @@ export interface LiveVoiceprintMatcherOptions {
 
 export function createLiveVoiceprintMatcher(options: LiveVoiceprintMatcherOptions): VoiceprintMatcher {
   const { tcw, openkeyApiUrl } = options;
-  // App imports this module at boot. Load the browser-only auth and worker clients on demand.
+  const fetchImpl = options.fetchImpl ?? ((url, init) => voiceprintFetch(tcw, String(url), init!)) as typeof fetch;
   return createOpenKeyVoiceprintMatcher({
     openkeyApiUrl,
-    getAuthToken: options.getAuthToken ?? (async () => (await import("./voiceprintAuth")).getVoiceprintToken(tcw, openkeyApiUrl)),
+    getAuthToken: options.getAuthToken ?? (() => getVoiceprintToken(tcw, openkeyApiUrl)),
     loadDelegations: async (signal, token) => {
       const { peers } = await discoverVoiceprintPeers({
         tcw, openkeyApiUrl, signal, nowMs: options.now?.(),
-        fetchImpl: options.fetchImpl, getAuthToken: async () => token,
+        fetchImpl, getAuthToken: async () => token,
       });
       return peers;
     },
     loadTracks: createSpaceVoiceprintTrackLoader(tcw, { decode: options.decode }),
     embed: options.embed ?? (async (pcm, signal) => (await import("./titanetEmbed")).embedSpeaker(pcm, signal)),
-    fetchImpl: options.fetchImpl,
+    fetchImpl,
     onModelMismatch: (delegateId) => {
       const ids = mismatches.get(tcw) ?? new Set<string>();
       ids.add(delegateId);

@@ -19,6 +19,7 @@ import {
   removeFirefliesImportForAccountDeletion,
 } from "@/lib/connectors/firefliesImportGrantsApi";
 import { openOpenKeyAccountDeletion } from "@/lib/openOpenKeyAccountDeletion";
+import { disconnectVoiceprints } from "@/lib/speakerNaming/voiceprintSession";
 import { createTranscriberClient } from "@/lib/transcriberApi";
 import { ACCOUNT_FAILED_CONTINUE, ACCOUNT_PENDING_CONTINUE, DELETE_FAILED, NOT_DELETED, SHARED_REMOVED, pendingText } from "./recordingsDeletedCopy";
 
@@ -80,6 +81,7 @@ export function DeleteOpenKeyAccountButton(props: {
       setState({ phase: "blocked", message: "Couldn’t clear your list of deleted Fireflies meetings. Please retry.", retryable: true, stage: "deleted" });
       return;
     }
+    await disconnectVoiceprints();
     await open();
   };
 

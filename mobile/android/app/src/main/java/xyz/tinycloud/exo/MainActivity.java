@@ -23,6 +23,7 @@ import xyz.tinycloud.exo.health.HealthPlugin;
 import xyz.tinycloud.exo.location.LocationPlugin;
 import xyz.tinycloud.exo.replica.ReplicaStorePlugin;
 import xyz.tinycloud.exo.session.SecureSessionPlugin;
+import xyz.tinycloud.exo.session.VoiceprintRenewalPlugin;
 import xyz.tinycloud.exo.stt.OnDeviceSttPlugin;
 
 public class MainActivity extends BridgeActivity implements CaptureEngine.Listener {
@@ -59,6 +60,7 @@ public class MainActivity extends BridgeActivity implements CaptureEngine.Listen
         registerPlugin(ReplicaStorePlugin.class);
         // TC-4554 Android Keystore-sealed backend session bearer storage.
         registerPlugin(SecureSessionPlugin.class);
+        registerPlugin(VoiceprintRenewalPlugin.class);
         commands = new LaunchCommandStore(this);
         if (savedInstanceState != null) consumedCommandId = savedInstanceState.getString("consumedCommandId");
         consumeIntent(getIntent());

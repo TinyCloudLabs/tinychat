@@ -17,6 +17,8 @@
 #   desktop-signing.sh keychain <dir>
 #       a temporary keychain <dir>/exo-signing.keychain-db holding APPLE_CERTIFICATE (base64 .p12), which must provide
 #       the codesigning identity APPLE_SIGNING_IDENTITY; prints its path. Delete it with `security delete-keychain`
+#   desktop-signing.sh provision <app> <entitlements> <dir>
+#       embed the Developer ID profile and prepare <dir>/Entitlements.plist for the app's private Keychain group
 #   desktop-signing.sh sign <app> <entitlements> <identity> [keychain]
 #       sign inside-out without --deep: every nested Mach-O file and code bundle, deepest first, then the app with the
 #       entitlements; hardened runtime throughout, secure timestamp unless the identity is "-" (ad-hoc). Then verifies
@@ -56,6 +58,11 @@ check() {
   [[ $APPLE_API_ISSUER =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
     fail "APPLE_API_ISSUER must be the App Store Connect issuer ID (a UUID)"
   [[ $APPLE_CERTIFICATE =~ ^[A-Za-z0-9+/=[:space:]]+$ ]] || fail "APPLE_CERTIFICATE must be base64 of the Developer ID Application .p12"
+  if [ -z "${APPLE_DESKTOP_PROVISION_PROFILE:-}" ]; then
+    echo "::warning::APPLE_DESKTOP_PROVISION_PROFILE is not configured. This release cannot keep Voiceprints connected across restarts."
+  elif ! [[ $APPLE_DESKTOP_PROVISION_PROFILE =~ ^[A-Za-z0-9+/=[:space:]]+$ ]]; then
+    fail "APPLE_DESKTOP_PROVISION_PROFILE must be base64 of the Developer ID .provisionprofile"
+  fi
   echo "desktop-release secrets present: ${SECRETS[*]}"
 }
 
@@ -154,6 +161,29 @@ keychain() {
   security find-identity -v -p codesigning "$keychain" | grep -qF "\"$APPLE_SIGNING_IDENTITY\"" ||
     fail "APPLE_CERTIFICATE holds no valid codesigning identity named APPLE_SIGNING_IDENTITY"
   echo "$keychain"
+}
+
+provision() {
+  local app=$1 source=$2 dir=${3:?usage: desktop-signing.sh provision <app> <entitlements> <dir>} id profile plist
+  [[ ${APPLE_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]] || fail "APPLE_TEAM_ID must be the 10-character Team ID"
+  id="$APPLE_TEAM_ID.$BUNDLE_ID"
+  profile="$app/Contents/embedded.provisionprofile"
+  plist="$dir/profile.plist"
+  [ ! -e "$profile" ] && [ ! -L "$profile" ] || fail "the build must not supply a provisioning profile"
+  cp "$source" "$dir/Entitlements.plist"
+  if [ -z "${APPLE_DESKTOP_PROVISION_PROFILE:-}" ]; then return 0; fi
+  printf '%s' "$APPLE_DESKTOP_PROVISION_PROFILE" | tr -d ' \t\r\n' | base64 --decode >"$dir/desktop.provisionprofile" ||
+    fail "cannot decode APPLE_DESKTOP_PROVISION_PROFILE"
+  security cms -D -i "$dir/desktop.provisionprofile" >"$plist" 2>/dev/null || fail "cannot read the desktop provisioning profile"
+  [ "$(plist_value ProvisionsAllDevices "$plist")" = true ] &&
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$plist")" = "$id" ] &&
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.team-identifier' "$plist")" = "$APPLE_TEAM_ID" ] ||
+    fail "expected a Developer ID profile for $BUNDLE_ID in APPLE_TEAM_ID"
+
+  # Claim only our own App ID (the default private access group), never the profile's wildcards.
+  /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $id" \
+    -c "Add :com.apple.developer.team-identifier string $APPLE_TEAM_ID" "$dir/Entitlements.plist"
+  mv "$dir/desktop.provisionprofile" "$profile"
 }
 
 is_macho() {
@@ -274,12 +304,14 @@ case "${1:-}" in
   provenance) provenance "${2:-}" ;;
   unpack) unpack "${2:-}" "${3:-}" "${4:-}" "${5:-}" "${6:-}" "${7:-}" ;;
   keychain) keychain "${2:-}" ;;
+  provision) provision "${2:-}" "${3:-}" "${4:-}" ;;
   sign) sign "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
   dmg) dmg "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
   write-key) exec "$here/ios-signing.sh" write-key "${2:-}" ;;
   notarize) notarize "${2:-}" "${3:-}" ;;
   *)
     echo "usage: desktop-signing.sh check | provenance <sha> | unpack <zip> <dir> <name> <version> <short> <build> | keychain <dir>" \
+      "| provision <app> <entitlements> <dir>" \
       "| sign <app> <entitlements> <identity> [keychain] | dmg <app> <dmg> <identity> [keychain] | write-key <dir>" \
       "| notarize <app|dmg> <key>" >&2
     exit 2

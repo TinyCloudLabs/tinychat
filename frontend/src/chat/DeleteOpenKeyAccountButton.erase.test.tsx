@@ -122,11 +122,13 @@ test("nothing is sent until the owner reads the line and ticks the box, and Canc
 });
 
 test("a complete erase says so and waits for the owner's tap to open OpenKey, which stays offered", async () => {
+  localStorage.setItem("one.voiceprint.generation", "connected");
   answers = { [`POST ${ERASE}`]: [{ status: 200, body: { status: "complete", steps: [] } }] };
   const page = await mount();
   await confirmed(page);
   expect(calls).toEqual([`POST ${ERASE}`]);
   expect(page.text()).toContain("Your TinyCloud One data is erased.");
+  expect(localStorage.getItem("one.voiceprint.generation")).not.toBe("connected");
   expect(page.alert()).toBeNull();
   expect(page.buttons()).toEqual(["Continue to OpenKey"]);
   expect(page.opened()).toBe(0);

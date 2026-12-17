@@ -32,7 +32,10 @@ import {
 import type { VoiceprintDelegationCandidate } from "@/lib/speakerNaming/voiceprintMatchClient";
 import { voiceprintModelMismatch } from "@/lib/speakerNaming/voiceprintLiveMatcher";
 import { copyText } from "@/lib/copyText";
-import { appPlatform } from "@/lib/platform";
+import { appPlatform, deviceName } from "@/lib/platform";
+import { connectVoiceprints, getVoiceprintToken } from "@/lib/speakerNaming/voiceprintAuth";
+import { voiceprintFamilyEnabled } from "@/lib/speakerNaming/voiceprintFeature";
+import { disconnectVoiceprints, VAULT_UNAVAILABLE } from "@/lib/speakerNaming/voiceprintSession";
 
 export interface VoiceprintInviteButtonProps {
   tcw: TinyCloudWeb;
@@ -80,7 +83,6 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
     setCanInviteFamily(false);
     setAllDevices(false);
     try {
-      const { getVoiceprintToken } = await import("@/lib/speakerNaming/voiceprintAuth");
       const token = await getVoiceprintToken(tcw, openkeyApiUrl);
       setConnected(Boolean(token));
       if (token) {
@@ -138,8 +140,6 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
     setCreating(true);
     setError(null);
     try {
-      // Preloaded by refreshLists when the panel opens, not by the app entry.
-      const { connectVoiceprints } = await import("@/lib/speakerNaming/voiceprintAuth");
       await connectVoiceprints(tcw, openkeyApiUrl);
       setTermsUrl(undefined);
       await refreshLists();
@@ -148,6 +148,16 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
     } finally {
       setCreating(false);
     }
+  };
+
+  const disconnect = async () => {
+    setCreating(true);
+    setConnected(false);
+    setLastCreated(null);
+    const removed = await disconnectVoiceprints();
+    await refreshLists();
+    if (!removed) setError(VAULT_UNAVAILABLE);
+    setCreating(false);
   };
 
   const handleCreateInvite = useCallback(async () => {
@@ -238,7 +248,7 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
 
       {!connected ? (
         <div className="mb-3 space-y-2 text-xs" data-testid="voiceprint-openkey-auth-prompt">
-          <p>Connect OpenKey for this session to invite peers and recognize speakers.</p>
+          <p>Connect OpenKey {voiceprintFamilyEnabled() ? `on ${deviceName()}` : "for this session"} to invite peers and recognize speakers.</p>
           {termsUrl && <a className="block underline" href={termsUrl} target="_blank" rel="noopener noreferrer">Review OpenKey terms</a>}
           <button type="button" disabled={creating || refreshing} onClick={() => void connect()}
             className="inline-flex items-center gap-1 rounded-lg bg-foreground px-2.5 py-1.5 font-medium text-background disabled:opacity-50">
@@ -247,6 +257,8 @@ export function VoiceprintInviteButton({ tcw, openkeyHost, variant = "popover" }
         </div>
       ) : (
         <div className="mb-3 space-y-2 text-xs">
+          <button type="button" disabled={creating || refreshing} onClick={() => void disconnect()}
+            className="underline disabled:opacity-50">Disconnect voiceprints on {deviceName()}</button>
           {canInviteFamily && (
             <>
               <label className="flex items-start gap-2 font-medium">

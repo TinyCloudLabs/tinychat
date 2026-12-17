@@ -6,6 +6,7 @@ import { cleanSpeakerName } from "@/capture/library/speakerNames";
 import { isPersonName } from "../meetingTitle";
 import { scheduledSpace } from "../spaceQueue";
 import { voiceprintClient, voiceprintFamilyEnabled } from "./voiceprintFeature";
+import { getVoiceprintToken, voiceprintFetch } from "./voiceprintAuth";
 import type { VoiceprintDelegationCandidate } from "./voiceprintMatchClient";
 
 const root = `${CONNECTORS_KV_PREFIX}/biometrics${voiceprintClient.path}`;
@@ -332,12 +333,15 @@ interface ConsentRequestOptions {
 }
 
 async function consentAuthorization(options: ConsentRequestOptions): Promise<string> {
-  // The store is loaded at startup, but requester auth is needed only for a live invite.
   const token = options.getAuthToken
     ? await options.getAuthToken()
-    : await (await import("./voiceprintAuth")).getVoiceprintToken(options.tcw, options.openkeyApiUrl);
+    : await getVoiceprintToken(options.tcw, options.openkeyApiUrl);
   if (!token) throw new OpenKeyAuthRequiredError(401);
   return `Bearer ${token}`;
+}
+
+function consentFetcher(options: ConsentRequestOptions) {
+  return options.fetchImpl ?? ((url: string, init: RequestInit) => voiceprintFetch(options.tcw, url, init));
 }
 
 async function checkConsentAuth(response: Response): Promise<void> {
@@ -407,7 +411,7 @@ export async function discoverVoiceprintPeers(
     return { peers: await legacy(), canInvite: false };
   }
   const requester = tcw.did.toLowerCase();
-  const fetcher = options.fetchImpl ?? fetch;
+  const fetcher = consentFetcher(options);
   const response = await fetcher(`${options.openkeyApiUrl.replace(/\/+$/, "")}/api/biometrics/consent-links/family-grants`, {
     method: "GET", credentials: "omit", cache: "no-store", redirect: "error", signal,
     headers: { Authorization: await consentAuthorization(options) },
@@ -469,7 +473,7 @@ export interface CreatePeerInviteOptions extends ConsentRequestOptions {
  * would otherwise import a family /result as a client-only grant and prune
  * independent permissions. Family links are for immediate sharing only. */
 export async function createPeerVoiceprintInvite(options: CreatePeerInviteOptions): Promise<VoiceprintInvite> {
-  const fetcher = options.fetchImpl ?? fetch.bind(globalThis);
+  const fetcher = consentFetcher(options);
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const webOrigin = options.openkeyWebUrl.trim().replace(/\/+$/, "");
   const requesterDid = options.tcw.did;
@@ -548,7 +552,7 @@ export function pollPendingVoiceprintInvites(options: PollPendingInvitesOptions)
 }
 
 async function runPollPendingVoiceprintInvites(options: PollPendingInvitesOptions): Promise<PollPendingInvitesResult> {
-  const fetcher = options.fetchImpl ?? fetch.bind(globalThis);
+  const fetcher = consentFetcher(options);
   const apiOrigin = options.openkeyApiUrl.trim().replace(/\/+$/, "");
   const nowMs = options.nowMs ?? Date.now();
   const space = options.tcw;

@@ -15,6 +15,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlin.test.assertFailsWith
 
 class SecureSessionCoreTest {
     @Rule
@@ -102,6 +103,55 @@ class SecureSessionCoreTest {
         } catch (e: SecureSessionException) {
             assertEquals("VALUE_TOO_LARGE", e.code)
         }
+    }
+
+    @Test
+    fun renewalSurvivesRestartAndFailedRotationButCannotBeReadAsTheBackendBearer() {
+        val slot = SessionSlot.VOICEPRINT_RENEWAL
+        val dir = tmp.newFolder()
+        val provider = JvmAesGcmCipherProvider()
+        fun reopen() = SecureSessionCore(dir, provider, slot)
+        val backend = SecureSessionCore(dir, provider)
+
+        assertNull(reopen().get(slot.key))
+        reopen().set(slot.key, "original-renewal")
+        assertFalse(dir.listFiles()!!.single().readText(Charsets.ISO_8859_1).contains("original-renewal"))
+        assertEquals("INVALID_KEY", assertFailsWith<SecureSessionException> { backend.get(slot.key) }.code)
+        assertNull(backend.get(sessionKey))
+
+        provider.transientFailure = true
+        assertEquals("UNAVAILABLE", assertFailsWith<SecureSessionException> { reopen().get(slot.key) }.code)
+        assertFailsWith<SecureSessionException> { reopen().set(slot.key, "uncommitted") }
+        provider.transientFailure = false
+        assertEquals("original-renewal", reopen().get(slot.key))
+
+        val rotated = "é".repeat(SecureSessionCore.MAX_VALUE_BYTES / 2)
+        reopen().set(slot.key, rotated)
+        assertFailsWith<SecureSessionException> { reopen().set(slot.key, rotated + "x") }
+        assertEquals(rotated, reopen().get(slot.key))
+        reopen().remove(slot.key)
+        reopen().remove(slot.key)
+        assertNull(reopen().get(slot.key))
+    }
+
+    @Test
+    fun onlyMissingRenewalIsAbsentAndClearWorksWithoutTheWrappingKey() {
+        val slot = SessionSlot.VOICEPRINT_RENEWAL
+        val dir = tmp.newFolder()
+        val provider = JvmAesGcmCipherProvider()
+        val core = SecureSessionCore(dir, provider, slot)
+        core.set(slot.key, "renewal")
+        provider.key = null
+        assertEquals("UNAVAILABLE", assertFailsWith<SecureSessionException> { core.get(slot.key) }.code)
+        val file = dir.listFiles()!!.single()
+        file.writeBytes(byteArrayOf(1))
+        assertEquals("UNAVAILABLE", assertFailsWith<SecureSessionException> { core.get(slot.key) }.code)
+        core.remove(slot.key)
+        assertNull(core.get(slot.key))
+
+        val inaccessible = SecureSessionCore(tmp.newFile(), provider, slot)
+        assertEquals("UNAVAILABLE", assertFailsWith<SecureSessionException> { inaccessible.get(slot.key) }.code)
+        assertEquals("UNAVAILABLE", assertFailsWith<SecureSessionException> { inaccessible.remove(slot.key) }.code)
     }
 
     @Test
