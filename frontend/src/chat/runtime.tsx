@@ -130,6 +130,12 @@ export interface ChatRuntimeDeps {
   onAgentDelegationError?: (code: AgentDelegationErrorCode) => void;
   /** Plan name and reset time for the "out of credits" message; absent in harnesses. */
   getCreditLimitContext?: () => CreditLimitContext;
+  /**
+   * Whether Classic Chat is currently visible to the user (default true).
+   * When false (e.g. while on Feed or Bots view), background thread history
+   * prefetching pauses so inactive chats do not fan out SQL invokes.
+   */
+  prefetchActive?: boolean;
   /** One mounted, browser-only meeting retriever with ephemeral thread state. */
   meetingRetriever?: MeetingTurnRetriever;
   meetingMessageRegistry: MeetingMessageRegistry;
@@ -903,6 +909,17 @@ export function useChatRuntime(deps: ChatRuntimeDeps): AssistantRuntime {
     activateMain();
     return runtime.threads.subscribe(activateMain);
   }, [runtime, selection]);
+
+  // Keep background history prefetch draining only while Classic Chat is active.
+  // Queued thread ids remain buffered and resume as soon as the user opens Chat;
+  // foreground `promote` reads are never paused.
+  const prefetchActive = deps.prefetchActive ?? true;
+  useEffect(() => {
+    historyPrefetch.setDrainEnabled(prefetchActive);
+    return () => {
+      historyPrefetch.setDrainEnabled(true);
+    };
+  }, [prefetchActive]);
 
   // Sidebar freshness + background history prefetch.
   //

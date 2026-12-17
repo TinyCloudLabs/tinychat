@@ -42,6 +42,7 @@ import { HomeFeatureAccessContext, HomeFeatureGate, useHomeFeatureAccessState, t
 import { deferOriginMove } from "./lib/originMove";
 import { enableWebCaptureEngine } from "./lib/voiceNotes/web/registerWebEngine";
 import { replicationConfigPatch, startReplicationFill, stopReplicationFill } from "./lib/replication/replicationClient";
+import { markAppFirstLoadSettled } from "./lib/replication/replicationFirstLoad";
 import { rememberReplicationPrincipal, replicationCopyMayExist } from "./lib/replication/replicationCopyMarker";
 import { isReplicationBindPaused } from "./lib/replication/replicationFlag";
 import { purgeReplicaCopyWhenOffOnce } from "./lib/replication/replicationOffPurge";
@@ -1290,6 +1291,9 @@ export function App() {
   useEffect(() => {
     if (screen.destination === "chat" && !chatSlotMounted) setChatSlotMounted(true);
   }, [screen.destination, chatSlotMounted]);
+  useEffect(() => {
+    if (state !== "ready" && onFeed && chatSlotMounted) setChatSlotMounted(false);
+  }, [state, onFeed, chatSlotMounted]);
 
   // Load the model list once we have a backend token (deferred past Feed first load).
   useEffect(() => {
@@ -1643,19 +1647,21 @@ export function App() {
     if (!isReady) return;
     return scheduleLazyScreenPreload(LAZY_SCREENS);
   }, [isReady]);
-  // Defer mounting the hidden Chat slot on Feed landings until Feed's first network load
-  // settles (or the user navigates to Chat), keeping it mounted thereafter across tab switches.
+  // Keep ChatSlot unmounted on Feed-only landings until the user actually opens Chat
+  // (or triggers File > New Chat), preventing hidden Chat runtime mounts and 30-thread
+  // history prefetches while on Feed. When Feed's first load settles with Chat still
+  // unmounted, settle the replication first-load gate so active KV prefixes can sync.
   useEffect(() => {
-    if (!isReady || chatSlotMounted) return;
+    if (!isReady || !onFeed || chatSlotMounted) return;
     let cancelled = false;
     void afterFeedFirst(() => {
-      if (!cancelled) setChatSlotMounted(true);
+      if (!cancelled) markAppFirstLoadSettled();
       return Promise.resolve();
     });
     return () => {
       cancelled = true;
     };
-  }, [isReady, chatSlotMounted]);
+  }, [isReady, onFeed, chatSlotMounted]);
   // The offline state still HOLDS a session, so its "Try again" re-runs the
   // restore. Only a settled signed-out state (no restorable session) starts the
   // full OpenKey sign-in.
@@ -1919,6 +1925,7 @@ export function App() {
                     settings={!LOCAL_VALIDATION}
                     billingStatus={billingStatus}
                     getCreditLimitContext={getCreditLimitContext}
+                    prefetchActive={screen.destination === "chat" && classicChatActive}
                   />
                   } />
                 ) : null

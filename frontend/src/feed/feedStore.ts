@@ -216,6 +216,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
   let schema: Promise<void> | undefined;
   let schemaRepair: Promise<void> | undefined;
   let loadedOnce = false;
+  let registryLoaded = false;
   let sources: FeedSource[] = [];
   const listeners = new Set<() => void>();
   let controller: AbortController | undefined;
@@ -641,6 +642,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
     });
     sources = registeredSources;
     sourcesKnown = true;
+    registryLoaded = true;
     const registered = new Set(registeredSources.map(keyOfSource));
     for (const key of agentReaders.keys()) if (!registered.has(key)) agentReaders.delete(key);
     connect();
@@ -805,6 +807,7 @@ export function createHomeFeedSource(tcw: TinyCloudWeb): HomeFeedSource {
   return {
     load: (focused, options) => loadFeed(focused, options),
     currentSnapshot() { assertAccount(); return warm; },
+    registeredSources() { assertAccount(); return registryLoaded ? sources : null; },
     cached() {
       assertAccount();
       if (warm) return Promise.resolve(warm);

@@ -180,21 +180,35 @@ export function feedPolicyDatabase(tcw: TinyCloudWeb): FeedDatabase {
   return database(tcw, POLICY_DATABASE);
 }
 
+export interface SyncFeedPolicyOptions {
+  /** Reuse already-validated agents from `feedStore`'s registry read instead of re-querying `feed_agents`. */
+  agents?: readonly CardMdAgent[];
+  /** Reuse an already-read master `feed_policy` record instead of re-reading `threads`. */
+  record?: StoredFeedPolicy | null;
+  /**
+   * When true and no master `feed_policy` exists (`record === null`), skip probing every
+   * agent's response DB for `clearFeedPolicy`. Explicit owner clears omit this flag so
+   * existing agent copies are deleted.
+   */
+  skipClearWhenNull?: boolean;
+}
+
 const NO_SPACE = "feed_policy needs a signed-in TinyCloud space";
 const syncing = new Map<string, { running: Promise<FeedPolicyDelivery[]>; next?: Promise<FeedPolicyDelivery[]> }>();
 
-async function syncOnce(tcw: TinyCloudWeb): Promise<FeedPolicyDelivery[]> {
-  const record = await readFeedPolicy(feedPolicyDatabase(tcw));
-  const agents = await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
+async function syncOnce(tcw: TinyCloudWeb, options?: SyncFeedPolicyOptions): Promise<FeedPolicyDelivery[]> {
+  const record = options && "record" in options ? (options.record ?? null) : await readFeedPolicy(feedPolicyDatabase(tcw));
+  if (!record && options?.skipClearWhenNull) return [];
+  const agents = options?.agents ?? await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
   return deliverFeedPolicy(record, agents, (resource) => database(tcw, resource));
 }
 
 /** Single-flight per-account sync of `feed_policy` from master `threads` DB to connected agents. */
-export function syncFeedPolicy(tcw: TinyCloudWeb): Promise<FeedPolicyDelivery[]> {
+export function syncFeedPolicy(tcw: TinyCloudWeb, options?: SyncFeedPolicyOptions): Promise<FeedPolicyDelivery[]> {
   const space = tcw.spaceId;
   if (!space) return Promise.reject(new Error(NO_SPACE));
   const start = (): Promise<FeedPolicyDelivery[]> => {
-    const running = syncOnce(tcw);
+    const running = syncOnce(tcw, options);
     syncing.set(space, { running });
     void running.catch(() => {}).finally(() => {
       if (syncing.get(space)?.running === running && !syncing.get(space)?.next) syncing.delete(space);

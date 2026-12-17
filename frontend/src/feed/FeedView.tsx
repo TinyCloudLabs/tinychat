@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type JSX, type ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
+import type { FeedSource } from "@tinycloud/sdk-services/feed";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
@@ -30,10 +31,10 @@ import type { HomeFeedSource } from "./feedStoreTypes";
 import { safeUrl, selectFeed, type FeedCard } from "./feedData";
 import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
 import { AgentDetails, AgentMark, ConnectedAgentLabel, PlatformName, type AgentProfile } from "./AgentMark";
-import { syncCardMd } from "./cardMd";
+import { syncCardMd, type CardMdAgent } from "./cardMd";
 import { inBackground } from "../lib/localFirst/requestLanes";
 import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/useBackgroundDrain";
-import { getConnection } from "@/lib/connectors/connectorStore";
+import { getConnectorStartupSummary } from "@/lib/connectors/connectorStore";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import type { ConnectorConnection } from "@/lib/connectors/types";
 import {
@@ -77,7 +78,64 @@ function HomeAskBoxSkeleton() {
 
 /** How often this account checks whether its agents need a copy of card.md. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
+const FEED_SYNC_CHECK_PREFIX = "tinychat:feed-sync-check:";
 const cardMdCheckedAt = new Map<string, number>();
+
+function registeredAgentsFromSources(sources: readonly FeedSource[]): RegisteredFeedAgent[] {
+  return sources
+    .map((item) => ({
+      agentId: item.sourceId,
+      label: item.label || item.sourceId,
+      outputResource: item.output.database,
+      responseResource: item.responses.database,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function cardMdAgentsFromSources(sources: readonly FeedSource[]): CardMdAgent[] {
+  return sources.map((item) => ({
+    sourceId: item.sourceId,
+    responses: item.responses.database,
+  }));
+}
+
+function feedSyncCheckKey(account: string, agentKey: string): string {
+  return `${account}\u0000${agentKey}`;
+}
+
+function readFeedSyncCheckedAt(key: string): number {
+  const inMemory = cardMdCheckedAt.get(key);
+  if (inMemory !== undefined) return inMemory;
+  try {
+    const raw = typeof window === "undefined" ? null : window.sessionStorage?.getItem(`${FEED_SYNC_CHECK_PREFIX}${key}`);
+    const parsed = raw ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed)) {
+      cardMdCheckedAt.set(key, parsed);
+      return parsed;
+    }
+  } catch {
+    /* sessionStorage unavailable */
+  }
+  return Number.NEGATIVE_INFINITY;
+}
+
+function writeFeedSyncCheckedAt(key: string, at: number): void {
+  cardMdCheckedAt.set(key, at);
+  try {
+    if (typeof window !== "undefined") window.sessionStorage?.setItem(`${FEED_SYNC_CHECK_PREFIX}${key}`, String(at));
+  } catch {
+    /* sessionStorage unavailable */
+  }
+}
+
+function clearFeedSyncCheckedAt(key: string): void {
+  cardMdCheckedAt.delete(key);
+  try {
+    if (typeof window !== "undefined") window.sessionStorage?.removeItem(`${FEED_SYNC_CHECK_PREFIX}${key}`);
+  } catch {
+    /* sessionStorage unavailable */
+  }
+}
 
 // These keys belong to the bundled sample only. A real card's media key is never a web URL.
 const sampleAssets: Record<string, string> = {
@@ -463,6 +521,8 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
+  const feedPolicyRef = useRef({ stored: feedPolicy.stored, loaded: feedPolicy.loaded });
+  feedPolicyRef.current = { stored: feedPolicy.stored, loaded: feedPolicy.loaded };
   const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
   const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
   const [sqlConnections, setSqlConnections] = useState<Record<string, ConnectorConnection | null>>({});
@@ -483,26 +543,26 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     let alive = true;
     void inBackground(async () => {
       const availableConnectors = CONNECTORS.filter((c) => c.status === "available");
-      const [agentsList, operator, vaultFiles, ...connResults] = await Promise.all([
-        listRegisteredFeedAgents(tcw),
+      const liveSources = source?.registeredSources?.() ?? null;
+      const [agentsList, operator, vaultFiles, connSummary] = await Promise.all([
+        liveSources !== null
+          ? Promise.resolve(registeredAgentsFromSources(liveSources))
+          : listRegisteredFeedAgents(tcw),
         adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
         adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
-        ...availableConnectors.map((c) =>
-          getConnection(tcw, c.id)
-            .then((res) => [c.id, res.ok ? res.data : null] as const)
-            .catch(() => [c.id, null] as const),
-        ),
+        getConnectorStartupSummary(tcw).catch(() => ({ ok: false as const })),
       ]);
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
       setUploadedFiles(vaultFiles);
       const nextConns: Record<string, ConnectorConnection | null> = {};
-      for (const [id, data] of connResults) nextConns[id] = data;
+      const connections = connSummary.ok ? connSummary.data.connections : {};
+      for (const c of availableConnectors) nextConns[c.id] = connections[c.id] ?? null;
       setSqlConnections(nextConns);
     }).catch(() => {});
     return () => { alive = false; };
-  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  }, [tcw, tcw?.did, tcw?.spaceId, source, adaptiveOn]);
   const handleUploadVaultFile = useCallback(
     async (file: File): Promise<VaultUploadedFileRecord> => {
       if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
@@ -568,20 +628,43 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     const space = tcw.spaceId;
     const account = JSON.stringify([did, space]);
     const sync = () => {
-      const now = Date.now();
-      if (now - (cardMdCheckedAt.get(account) ?? Number.NEGATIVE_INFINITY) < CARD_MD_SYNC_MS) return;
-      cardMdCheckedAt.set(account, now);
+      const liveNow = source.registeredSources?.() ?? null;
+      if (liveNow !== null) setRegisteredAgents(registeredAgentsFromSources(liveNow));
       void inBackground(async () => {
-        if (tcw.did === did && tcw.spaceId === space) await syncCardMd(tcw);
-      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
-      if (adaptiveOn) {
-        void inBackground(async () => {
-          if (tcw.did === did && tcw.spaceId === space) {
-            await syncFeedPolicy(tcw);
-            await syncOnboardingBriefToAgents(tcw);
+        if (tcw.did !== did || tcw.spaceId !== space) return;
+        const liveSources = source.registeredSources?.() ?? null;
+        if (liveSources !== null) setRegisteredAgents(registeredAgentsFromSources(liveSources));
+        const agents = liveSources !== null ? cardMdAgentsFromSources(liveSources) : undefined;
+        const agentKey = liveSources !== null
+          ? liveSources.map((item) => item.sourceId).sort().join(",")
+          : "*";
+        const checkKey = feedSyncCheckKey(account, agentKey);
+        const now = Date.now();
+        if (now - readFeedSyncCheckedAt(checkKey) < CARD_MD_SYNC_MS) return;
+        cardMdCheckedAt.set(checkKey, now);
+        try {
+          const cardDeliveries = await syncCardMd(tcw, agents !== undefined ? { agents } : undefined);
+          let policyOk = true;
+          if (adaptiveOn && tcw.did === did && tcw.spaceId === space) {
+            const policyOpts = {
+              ...(agents !== undefined ? { agents } : {}),
+              ...(feedPolicyRef.current.loaded ? { record: feedPolicyRef.current.stored } : {}),
+              skipClearWhenNull: true,
+            };
+            const policyDeliveries = await syncFeedPolicy(tcw, policyOpts);
+            policyOk = policyDeliveries.every((item) => item.ok);
+            await syncOnboardingBriefToAgents(tcw, agents !== undefined ? { agents } : undefined);
           }
-        }).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
-      }
+          if (cardDeliveries.every((item) => item.ok) && policyOk) {
+            writeFeedSyncCheckedAt(checkKey, now);
+          } else {
+            clearFeedSyncCheckedAt(checkKey);
+          }
+        } catch (error: unknown) {
+          clearFeedSyncCheckedAt(checkKey);
+          console.error("Giving agents card.md failed", error);
+        }
+      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
     };
     sync();
     return source.subscribe(sync);

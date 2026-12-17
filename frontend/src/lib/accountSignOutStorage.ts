@@ -47,6 +47,20 @@ export function clearAccountSignOutStorage(
       try { storage.removeItem(key); } catch { /* Keep clearing the remaining account keys. */ }
     }
   }
+  clearFeedSyncCheckSessionStorage();
+}
+
+function clearFeedSyncCheckSessionStorage(): void {
+  try {
+    const session = typeof window === "undefined" ? undefined : window.sessionStorage;
+    if (!session) return;
+    for (let index = session.length - 1; index >= 0; index--) {
+      const key = session.key(index);
+      if (key?.startsWith("tinychat:feed-sync-check:")) session.removeItem(key);
+    }
+  } catch {
+    /* sessionStorage unavailable */
+  }
 }
 
 function browserStorage(): AccountSignOutStorage | undefined {

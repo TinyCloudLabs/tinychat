@@ -14,11 +14,12 @@
 // so existing sessions get exactly what they got before.
 import type { TinyCloudWebConfig } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { getConnectorStartupSummary } from "../connectors/connectorStore";
 import { noteReplicationCopyPossible } from "./replicationCopyMarker";
 import { isReplicationBindPaused, isReplicationEnabled } from "./replicationFlag";
 import { appFirstLoadSettled, resetAppFirstLoad } from "./replicationFirstLoad";
 import { startupPurgeSettled } from "./replicationStartupPurge";
-import { replicationPrefixes } from "./replicationPrefixes";
+import { replicationPrefixes, replicationPrefixesForSources } from "./replicationPrefixes";
 import { clientHasReplication } from "./replicationSignOut";
 import { recordReplicationEvent } from "./replicationStatus";
 import { whenForegroundIdle } from "../localFirst/requestLanes";
@@ -132,12 +133,57 @@ export function stopReplicationFill(tcw: TinyCloudWeb): void {
   stoppedReplicationFills.add(tcw);
 }
 
-/** Test seam. Production uses the app's first-load signal and the real prefix list. */
+/** Test seam. Production uses the app's first-load signal and active-prefix discovery. */
 export interface ReplicationFillDeps {
   firstLoadSettled?: () => Promise<void>;
   prefixes?: readonly string[];
+  /** Test seam: resolve active prefixes when `prefixes` is omitted. */
+  resolvePrefixes?: (tcw: TinyCloudWeb) => Promise<readonly string[]>;
   /** Test seam: avoid wall-clock spacing in focused queue tests. */
   startGapMs?: number;
+}
+
+/**
+ * Determine which replicated KV prefixes are active for this account without issuing
+ * `kv/sync` on unused connector folders:
+ * - connected external connectors in `connector_state`
+ * - any source with rows in `connector_meeting`
+ * - any allowed prefix already opened in the local replica (`tcw.replication.status()`)
+ *
+ * Fails safe to the full `replicationPrefixes()` list when `tcw.sql` is unavailable or
+ * the connectors read fails, so offline sync never silently drops on a transient error.
+ */
+export async function resolveActiveReplicationPrefixes(tcw: TinyCloudWeb): Promise<string[]> {
+  const allowed = replicationPrefixes();
+  const sql = (tcw as { sql?: { db?: unknown } }).sql;
+  if (!sql || typeof sql.db !== "function") return allowed;
+  try {
+    const summary = await getConnectorStartupSummary(tcw);
+    if (!summary.ok) return allowed;
+    const activeSources = new Set<string>(summary.data.meetingSources);
+    for (const [id, conn] of Object.entries(summary.data.connections)) {
+      if (conn.status === "connected") activeSources.add(id);
+    }
+    const activeSet = new Set<string>(replicationPrefixesForSources(activeSources));
+    const statusFn = tcw.replication?.status;
+    if (typeof statusFn === "function") {
+      try {
+        const entries = await statusFn.call(tcw.replication);
+        if (Array.isArray(entries)) {
+          const allowedSet = new Set(allowed);
+          for (const entry of entries) {
+            const prefix = (entry as { prefix?: unknown } | null)?.prefix;
+            if (typeof prefix === "string" && allowedSet.has(prefix)) activeSet.add(prefix);
+          }
+        }
+      } catch {
+        // Local replica status is optional; SQL active sources still apply.
+      }
+    }
+    return allowed.filter((prefix) => activeSet.has(prefix));
+  } catch {
+    return allowed;
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -184,7 +230,6 @@ export function startReplicationFill(
   if (!canStart()) return;
   if (!deps.firstLoadSettled) resetAppFirstLoad(); // a new sign-in/restore waits for ITS first load
   const firstLoadSettled = deps.firstLoadSettled ?? appFirstLoadSettled;
-  const queue = [...(deps.prefixes ?? replicationPrefixes())];
   const startGapMs = deps.startGapMs ?? REPLICATION_FILL_START_GAP_MS;
   void (async () => {
     await startupPurgeSettled();
@@ -195,6 +240,12 @@ export function startReplicationFill(
     });
     await Promise.race([firstLoadSettled().catch(() => undefined), deadline]);
     cancelDeadline();
+    if (!canStart()) return;
+
+    const queue = deps.prefixes
+      ? [...deps.prefixes]
+      : [...await (deps.resolvePrefixes ?? resolveActiveReplicationPrefixes)(tcw)];
+    if (!canStart() || queue.length === 0) return;
 
     const stopForGrantRefusal = async (error: unknown): Promise<void> => {
       if (!await isNonCompactGrantRefusal(error) || terminalGrantRefusals.has(tcw)) return;

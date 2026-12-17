@@ -119,6 +119,8 @@ export interface HomeFeedSource {
   load(focused?: HomeFeedEntry, options?: HomeFeedLoadOptions): Promise<HomeFeedSnapshot>;
   /** The session's last network snapshot, available synchronously on tab return. */
   currentSnapshot?: () => HomeFeedSnapshot | null;
+  /** The validated `feed_agents` sources from the latest live registry read, or null before the first read. */
+  registeredSources?: () => readonly FeedSource[] | null;
   /** Load the server snapshot before the initial local cache read, so a prior miss cannot mask a new answer. */
   cached?: () => Promise<HomeFeedSnapshot | null>;
   saveResponse(entry: HomeFeedEntry, response: NewFeedResponse, payload?: FeedResponsePayload, options?: HomeFeedSaveOptions): Promise<FeedResponse>;

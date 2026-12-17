@@ -1,7 +1,7 @@
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { appendFeedMessage, type FeedDatabase } from "@tinycloud/sdk-services/feed";
 import { storageScopeFor, trackStorageWrites } from "../../lib/storageStatus";
-import { cardMdAgents } from "../cardMd";
+import { cardMdAgents, type CardMdAgent } from "../cardMd";
 import { HOME_FEED_RESOURCE } from "../feedStore";
 import { privateFeedDatabase } from "../privateFeedDatabase";
 import type {
@@ -165,29 +165,24 @@ export async function checkFeedOperatorReady(
     /* ignore missing KV key */
   }
 
-  // 2. Check `feed_operator_status` SQL table in `home_feed`.
+  // 2. Check `feed_operator_status` SQL table in `home_feed` directly (no sqlite_master pre-probe).
   try {
     const homeDb = dbFor(tcw, HOME_FEED_RESOURCE);
-    const probe = await homeDb.query<string>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'feed_operator_status'",
+    const res = await homeDb.query<unknown>(
+      "SELECT agent_id, ready, label, peer_handle, roles_json, note, updated_at FROM feed_operator_status WHERE ready = 1 ORDER BY updated_at DESC LIMIT 1",
     );
-    if (probe.ok && probe.data.rows.length > 0) {
-      const res = await homeDb.query<unknown>(
-        "SELECT agent_id, ready, label, peer_handle, roles_json, note, updated_at FROM feed_operator_status WHERE ready = 1 ORDER BY updated_at DESC LIMIT 1",
-      );
-      const row = res.ok ? res.data.rows[0] : undefined;
-      if (row) {
-        const roles = parseRolesJson(row[4]);
-        return {
-          agentId: String(row[0] ?? "feed-agent"),
-          ready: true,
-          ...(row[2] ? { label: String(row[2]) } : {}),
-          ...(row[3] ? { peerHandle: String(row[3]) } : {}),
-          ...(roles ? { roles } : {}),
-          ...(row[5] ? { note: String(row[5]) } : {}),
-          updatedAt: String(row[6] ?? new Date().toISOString()),
-        };
-      }
+    const row = res.ok ? res.data.rows[0] : undefined;
+    if (row) {
+      const roles = parseRolesJson(row[4]);
+      return {
+        agentId: String(row[0] ?? "feed-agent"),
+        ready: true,
+        ...(row[2] ? { label: String(row[2]) } : {}),
+        ...(row[3] ? { peerHandle: String(row[3]) } : {}),
+        ...(roles ? { roles } : {}),
+        ...(row[5] ? { note: String(row[5]) } : {}),
+        updatedAt: String(row[6] ?? new Date().toISOString()),
+      };
     }
 
     // 3. Detect a newly registered feed agent since onboarding opened.
@@ -421,7 +416,11 @@ export async function sendDirectMessageToFeedAgent(
  * `feed_responses_<id>` tables—so an agent that finishes connecting *after* the user described their
  * ideal feed still receives the brief automatically without manual resend.
  */
-export async function syncOnboardingBriefToAgents(tcw: TinyCloudWeb): Promise<void> {
+export async function syncOnboardingBriefToAgents(
+  tcw: TinyCloudWeb,
+  options?: { agents?: readonly CardMdAgent[] },
+): Promise<void> {
+  if (options?.agents && options.agents.length === 0) return;
   try {
     const kvRes = await tcw.kv.get(ONBOARDING_BRIEF_KV_KEY, { source: "network" });
     if (!kvRes.ok || kvRes.data === undefined || kvRes.data === null) return;
@@ -441,7 +440,7 @@ export async function syncOnboardingBriefToAgents(tcw: TinyCloudWeb): Promise<vo
       createdAt,
     };
     const params = briefParams(brief);
-    const agents = await cardMdAgents(dbFor(tcw, HOME_FEED_RESOURCE));
+    const agents = options?.agents ?? await cardMdAgents(dbFor(tcw, HOME_FEED_RESOURCE));
     await Promise.allSettled(
       agents.map((agent) =>
         dbFor(tcw, agent.responses).batch([

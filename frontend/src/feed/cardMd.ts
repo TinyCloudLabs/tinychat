@@ -189,14 +189,19 @@ export function ensureCardMdSeeded(tcw: TinyCloudWeb): Promise<void> {
   return pending;
 }
 
+export interface SyncCardMdOptions {
+  /** Reuse already-validated agents from `feedStore`'s registry read instead of re-querying `feed_agents`. */
+  agents?: readonly CardMdAgent[];
+}
+
 /** Per account: the run in flight, and the one run queued behind it that every later call shares. */
 const syncing = new Map<string, { running: Promise<CardMdDelivery[]>; next?: Promise<CardMdDelivery[]> }>();
 
-async function syncOnce(tcw: TinyCloudWeb): Promise<CardMdDelivery[]> {
+async function syncOnce(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise<CardMdDelivery[]> {
   await ensureCardMdSeeded(tcw);
   const record = await readCardMd(cardMdDatabase(tcw));
   if (!record) return [];
-  const agents = await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
+  const agents = options?.agents ?? await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
   return deliverCardMd(record, agents, (resource) => database(tcw, resource));
 }
 
@@ -207,11 +212,11 @@ async function syncOnce(tcw: TinyCloudWeb): Promise<CardMdDelivery[]> {
  * time the Feed sees it); Settings runs it after a save. One run per account at a time: calls during a run share one
  * more run after it.
  */
-export function syncCardMd(tcw: TinyCloudWeb): Promise<CardMdDelivery[]> {
+export function syncCardMd(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise<CardMdDelivery[]> {
   const space = tcw.spaceId;
   if (!space) return Promise.reject(new Error(NO_SPACE));
   const start = (): Promise<CardMdDelivery[]> => {
-    const running = syncOnce(tcw);
+    const running = syncOnce(tcw, options);
     syncing.set(space, { running });
     void running.catch(() => {}).finally(() => { if (syncing.get(space)?.running === running && !syncing.get(space)?.next) syncing.delete(space); });
     return running;

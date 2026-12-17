@@ -175,18 +175,19 @@ describe("App Feed-first and lazy surface invariants", () => {
   const app = readFileSync(join(srcRoot, "App.tsx"), "utf8");
   const receivedShares = readFileSync(join(srcRoot, "lib/nativeShares/receivedShares.ts"), "utf8");
 
-  test("App gates LAZY_SCREENS, /api/chat/models, and ChatSlot mount behind noteScreen(onFeed)", () => {
+  test("App gates LAZY_SCREENS, /api/chat/models, and lazy ChatSlot mount behind noteScreen(onFeed)", () => {
     const notePos = app.indexOf("useEffect(() => { noteScreen(onFeed); }, [onFeed]);");
     const modelsPos = app.indexOf("fetchEnrichedChatModels(");
     const preloadPos = app.indexOf("scheduleLazyScreenPreload(LAZY_SCREENS)");
     const chatLatchPos = app.indexOf("const [chatSlotMounted, setChatSlotMounted] = useState(() => !onFeed);");
-    const chatAfterFeedPos = app.indexOf("if (!isReady || chatSlotMounted) return;");
+    const feedFirstSettlePos = app.indexOf("if (!isReady || !onFeed || chatSlotMounted) return;");
     expect(notePos).toBeGreaterThan(0);
     expect(modelsPos).toBeGreaterThan(notePos);
     expect(preloadPos).toBeGreaterThan(notePos);
     expect(chatLatchPos).toBeGreaterThan(notePos);
-    expect(chatAfterFeedPos).toBeGreaterThan(notePos);
+    expect(feedFirstSettlePos).toBeGreaterThan(notePos);
     expect(app).toContain("showChatSlot ? (");
+    expect(app).not.toContain("if (!cancelled) setChatSlotMounted(true)");
     expect(app).not.toContain("for (const screen of LAZY_SCREENS) screen.preload()");
   });
 
