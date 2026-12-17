@@ -15,7 +15,7 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         "pause", "resume", "discard", "setRecordingOptions", "setNoteOptions", "getCaptureDefaults",
         "setCaptureDefaults", "claim", "updateLedger", "localAudioUrl", "localAudioSize", "audioMetadata", "uploadAudio", "cancelAudioUpload", "putTranscript",
         "getTranscript", "listInputs", "selectInput", "listQuarantine",
-        "deleteQuarantined", "listOutbox", "completeOutbox", "setAccountState",
+        "deleteQuarantined", "listOutbox", "completeOutbox", "setAccountState", "purgeAccount",
         "beginRemoteOp", "recordRemoteResult", "retryRecovery", "discardFailedRecording",
         "openSettings"
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
@@ -245,10 +245,24 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
               gen < Double(Int64.max), gen.rounded(.towardZero) == gen else {
             call.reject("status and transitionGen are required", "invalid_argument"); return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
-            do { try self.capture.setAccountState(status: status, accountDid: call.getString("accountDid"),
-                                                   transitionGen: Int64(gen)); call.resolve() }
-            catch { self.reject(call, error) }
+        capture.setAccountStateAsync(status: status, accountDid: call.getString("accountDid"),
+                                     transitionGen: Int64(gen), revoked: call.getBool("revoked") ?? false) { result in
+            switch result {
+            case .success: call.resolve()
+            case .failure(let error): self.reject(call, error)
+            }
+        }
+    }
+
+    @objc func purgeAccount(_ call: CAPPluginCall) {
+        guard let did = call.getString("did"), !did.isEmpty else {
+            call.reject("did is required", "invalid_argument"); return
+        }
+        capture.purgeAccountAsync(did) { result in
+            switch result {
+            case .success(let purged): call.resolve(["purged": purged])
+            case .failure(let error): self.reject(call, error)
+            }
         }
     }
 

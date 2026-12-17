@@ -146,3 +146,30 @@ export async function verifyRenewedSession(
 
   return res.json() as Promise<VerifyRenewedSessionResponse>;
 }
+
+/**
+ * Signal the backend to emit `Clear-Site-Data` (`cache`, `cookies`, and optionally `storage`)
+ * and `Cache-Control: no-store` on explicit sign-out. Best effort; never throws if offline.
+ */
+export async function signOutBackend(
+  backendUrl: string,
+  options?: { clearStorage?: boolean; signal?: AbortSignal; fetchImpl?: typeof globalThis.fetch },
+): Promise<void> {
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  if (!backendUrl || typeof fetchImpl !== "function") return;
+  try {
+    await fetchImpl(`${backendUrl.replace(/\/$/, "")}/api/auth/sign-out`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      ...(options?.signal ? { signal: options.signal } : {}),
+      headers: {
+        "Content-Type": "application/json",
+        [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE,
+      },
+      body: JSON.stringify({ clearStorage: options?.clearStorage === true }),
+    });
+  } catch {
+    // Best-effort Clear-Site-Data signal when online.
+  }
+}

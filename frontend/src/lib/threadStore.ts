@@ -9,7 +9,15 @@ import { THREADS_SQL_DB_NAME } from "./threadKeys";
 import { CHAT_SHARING_PAUSED } from "./chatSharing";
 import { cleanupShareRecordsAfterDelete } from "./shareRecords";
 import { THREAD_LIST_LOAD_FAILED } from "./threadListStrings";
-import { clearLocalMarker, hasLocalMarker, setLocalMarker } from "./localFirst/localCache";
+import {
+  accountCacheKey,
+  clearLocalMarker,
+  deleteLocalProjection,
+  hasLocalMarker,
+  readLocalProjection,
+  setLocalMarker,
+  writeLocalProjection,
+} from "./localFirst/localCache";
 import { afterFeedFirst, inBackground, inForeground, type Lane } from "./localFirst/requestLanes";
 
 // ── Storage layout ───────────────────────────────────────────────────
@@ -432,9 +440,11 @@ export async function retryThreadListLoad(): Promise<void> {
   const target = retryTarget;
   if (!target) return;
   const { tcw, scope } = target;
+  const startClearEpoch = cacheClearEpoch;
   const startGen = mutationGen;
   try {
-    const fresh = await coldLoad(tcw, scope);
+    const fresh = await coldLoad(tcw, scope, startClearEpoch);
+    if (cacheClearEpoch !== startClearEpoch) return;
     if (mutationGen === startGen) writeCache(tcw, fresh);
     notifyThreadIndex(fresh);
   } catch {
@@ -721,46 +731,122 @@ export async function getSettingsByPrefix(tcw: TinyCloudWeb, prefix: string): Pr
 
 // ── Memory (per-space user_context doc, single row) ───────────────────
 
-/** localStorage cache key for the per-space memory doc. */
-function memoryCacheKey(tcw: TinyCloudWeb): string | null {
+const memoryCacheMem = new Map<string, string>();
+const memoryCacheGen = new Map<string, number>();
+const indexCacheMem = new Map<string, ThreadSummary[]>();
+const indexCacheGen = new Map<string, number>();
+let cacheClearEpoch = 0;
+
+function rawAccountId(tcw: TinyCloudWeb): string | null {
   const did = typeof tcw.did === "string" && tcw.did.length > 0 ? tcw.did : null;
   const space = typeof tcw.spaceId === "string" && tcw.spaceId.length > 0 ? tcw.spaceId : null;
-  const id = did ?? space;
-  return id ? `tinychat:memory:${id}` : null;
+  return did ?? space;
+}
+
+function normalizedAccountId(tcw: TinyCloudWeb): string | null {
+  const raw = rawAccountId(tcw);
+  return raw ? raw.toLowerCase() : null;
+}
+
+function bumpGen(gens: Map<string, number>, accountId: string): number {
+  const next = (gens.get(accountId) ?? 0) + 1;
+  gens.set(accountId, next);
+  return next;
+}
+
+function legacyLocalStorage(): Storage | undefined {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) return window.localStorage;
+    if (typeof globalThis.localStorage !== "undefined") return globalThis.localStorage;
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function removeLegacyKeys(prefix: string, tcw: TinyCloudWeb): string | null {
+  const raw = rawAccountId(tcw);
+  const norm = raw ? raw.toLowerCase() : null;
+  const storage = legacyLocalStorage();
+  if (!storage || !raw || !norm) return null;
+  let found: string | null = null;
+  for (const candidate of new Set([`${prefix}${raw}`, `${prefix}${norm}`])) {
+    try {
+      const value = storage.getItem(candidate);
+      if (found === null && typeof value === "string") found = value;
+      storage.removeItem(candidate);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+  return found;
+}
+
+/** Drop in-memory thread index and memory doc mirrors on sign-out or between tests. */
+export function clearThreadStoreMemoryCaches(): void {
+  cacheClearEpoch += 1;
+  retryTarget = null;
+  memoryCacheMem.clear();
+  indexCacheMem.clear();
+  for (const id of memoryCacheGen.keys()) memoryCacheGen.set(id, (memoryCacheGen.get(id) ?? 0) + 1);
+  for (const id of indexCacheGen.keys()) indexCacheGen.set(id, (indexCacheGen.get(id) ?? 0) + 1);
+  lastDeliveredSig = null;
 }
 
 /** Read the cached memory doc (instant paint). Returns null if absent. */
 export function readMemoryCache(tcw: TinyCloudWeb): string | null {
   const local = localStores.get(tcw);
   if (local) return local.memory;
-  const key = memoryCacheKey(tcw);
-  if (!key) return null;
-  try {
-    const raw = window.localStorage.getItem(key);
-    return typeof raw === "string" ? raw : null;
-  } catch {
-    return null;
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return null;
+  return memoryCacheMem.get(accountId) ?? null;
+}
+
+/** Hydrate the memory doc from sealed local storage (migrating any legacy plaintext localStorage copy). */
+export async function hydrateMemoryCache(tcw: TinyCloudWeb): Promise<string | null> {
+  const local = localStores.get(tcw);
+  if (local) return local.memory;
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return null;
+  const inMemory = memoryCacheMem.get(accountId);
+  if (inMemory !== undefined) return inMemory;
+  const startClearEpoch = cacheClearEpoch;
+  const startGen = memoryCacheGen.get(accountId) ?? 0;
+  const key = accountCacheKey(accountId, "memory");
+  const entry = await readLocalProjection<string>(tcw, "memory", key);
+  if (cacheClearEpoch !== startClearEpoch || (memoryCacheGen.get(accountId) ?? 0) !== startGen) {
+    return memoryCacheMem.get(accountId) ?? null;
   }
+  if (entry && typeof entry.value === "string") {
+    removeLegacyKeys("tinychat:memory:", tcw);
+    memoryCacheMem.set(accountId, entry.value);
+    return entry.value;
+  }
+  const legacy = removeLegacyKeys("tinychat:memory:", tcw);
+  if (legacy !== null) {
+    memoryCacheMem.set(accountId, legacy);
+    void writeLocalProjection(tcw, "memory", key, legacy);
+    return legacy;
+  }
+  return null;
 }
 
 function writeMemoryCache(tcw: TinyCloudWeb, content: string): void {
-  const key = memoryCacheKey(tcw);
-  if (!key) return;
-  try {
-    window.localStorage.setItem(key, content);
-  } catch {
-    // localStorage full/disabled — cache is optional.
-  }
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return;
+  bumpGen(memoryCacheGen, accountId);
+  memoryCacheMem.set(accountId, content);
+  removeLegacyKeys("tinychat:memory:", tcw);
+  void writeLocalProjection(tcw, "memory", accountCacheKey(accountId, "memory"), content);
 }
 
 function removeMemoryCache(tcw: TinyCloudWeb): void {
-  const key = memoryCacheKey(tcw);
-  if (!key) return;
-  try {
-    window.localStorage.removeItem(key);
-  } catch {
-    // ignore
-  }
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return;
+  bumpGen(memoryCacheGen, accountId);
+  memoryCacheMem.delete(accountId);
+  removeLegacyKeys("tinychat:memory:", tcw);
+  void deleteLocalProjection(tcw, "memory", accountCacheKey(accountId, "memory"));
 }
 
 /**
@@ -774,11 +860,13 @@ export async function getMemory(tcw: TinyCloudWeb): Promise<string | null> {
   const scope = storageScopeFor(tcw);
   const local = localStores.get(tcw);
   if (local) return local.memory;
+  const startClearEpoch = cacheClearEpoch;
   try {
     const res = await store(tcw, scope).query(
       "SELECT content FROM memory WHERE id = ?",
       [MEMORY_ROW_ID],
     );
+    if (cacheClearEpoch !== startClearEpoch) return null;
     if (!res.ok) throw new SqlOpError(res.error, "getMemory", scope);
     const rows = res.data.rows;
     const liveContent = rows.length > 0 ? cellStr(rows[0], 0, "") : "";
@@ -792,6 +880,7 @@ export async function getMemory(tcw: TinyCloudWeb): Promise<string | null> {
       "SELECT content FROM memory WHERE id = ?",
       [MEMORY_BACKUP_ROW_ID],
     );
+    if (cacheClearEpoch !== startClearEpoch) return null;
     if (bk.ok && bk.data.rows.length > 0) {
       const bkContent = cellStr(bk.data.rows[0], 0, "");
       if (bkContent.trim().length > 0) {
@@ -806,7 +895,8 @@ export async function getMemory(tcw: TinyCloudWeb): Promise<string | null> {
     } else {
       console.warn("[threadStore] getMemory failed — falling back to cache", err);
     }
-    return readMemoryCache(tcw);
+    if (cacheClearEpoch !== startClearEpoch) return null;
+    return readMemoryCache(tcw) ?? await hydrateMemoryCache(tcw);
   }
 }
 
@@ -815,6 +905,7 @@ export async function setMemory(tcw: TinyCloudWeb, content: string): Promise<voi
   const scope = storageScopeFor(tcw);
   const local = localStores.get(tcw);
   if (local) { _memoryWriteGen++; local.memory = content; return; }
+  const startClearEpoch = cacheClearEpoch;
   // Bump BEFORE SQL: any in-flight memory read will see a different counter
   // on completion and skip its ref assignment (see memoryWriteGen above).
   _memoryWriteGen++;
@@ -847,7 +938,7 @@ export async function setMemory(tcw: TinyCloudWeb, content: string): Promise<voi
 
   const res = await store(tcw, scope).batch(stmts);
   if (!res.ok) throw new SqlOpError(res.error, "setMemory", scope);
-  writeMemoryCache(tcw, content);
+  if (cacheClearEpoch === startClearEpoch) writeMemoryCache(tcw, content);
 }
 
 /**
@@ -968,17 +1059,6 @@ export async function getLatestCompaction(
 // background. Cache writes only PATCH an already-full cache so we never render a
 // partial list.
 
-function cacheKey(tcw: TinyCloudWeb): string | null {
-  // Prefer the primary DID: it is present on BOTH fresh sign-in and a restored
-  // session, whereas tcw.spaceId is undefined after restore — which would
-  // silently disable the cache on every reload. did is a stable per-account id
-  // (did:pkh:eip155:<chain>:<address>), giving correct per-account isolation.
-  const did = typeof tcw.did === "string" && tcw.did.length > 0 ? tcw.did : null;
-  const space = typeof tcw.spaceId === "string" && tcw.spaceId.length > 0 ? tcw.spaceId : null;
-  const id = did ?? space;
-  return id ? `tinychat:index:${id}` : null;
-}
-
 /**
  * Sync membership check against the local thread-index cache.
  *  - `false`: cache is warm and the id is NOT in it → a never-persisted
@@ -1036,25 +1116,53 @@ function coerceSummaries(raw: unknown): ThreadSummary[] | null {
 let mutationGen = 0;
 
 function readCache(tcw: TinyCloudWeb): ThreadSummary[] | null {
-  const key = cacheKey(tcw);
-  if (!key) return null;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (raw == null) return null; // absent → cold (distinct from an empty list)
-    return coerceSummaries(raw);
-  } catch {
-    return null;
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return null;
+  return indexCacheMem.get(accountId) ?? null;
+}
+
+async function readSealedIndexCache(tcw: TinyCloudWeb): Promise<ThreadSummary[] | null> {
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return null;
+  const inMemory = indexCacheMem.get(accountId);
+  if (inMemory !== undefined) return inMemory;
+  const startClearEpoch = cacheClearEpoch;
+  const startMutationGen = mutationGen;
+  const startCacheGen = indexCacheGen.get(accountId) ?? 0;
+  const key = accountCacheKey(accountId, "thread-index");
+  const entry = await readLocalProjection<ThreadSummary[]>(tcw, "thread-index", key);
+  if (
+    cacheClearEpoch !== startClearEpoch ||
+    mutationGen !== startMutationGen ||
+    (indexCacheGen.get(accountId) ?? 0) !== startCacheGen
+  ) {
+    return indexCacheMem.get(accountId) ?? null;
   }
+  const sealed = entry ? coerceSummaries(entry.value) : null;
+  if (sealed) {
+    removeLegacyKeys("tinychat:index:", tcw);
+    indexCacheMem.set(accountId, sealed);
+    return sealed;
+  }
+  const legacyRaw = removeLegacyKeys("tinychat:index:", tcw);
+  const legacy = coerceSummaries(legacyRaw);
+  if (legacy) {
+    const sorted = sortSummaries(legacy);
+    indexCacheMem.set(accountId, sorted);
+    void writeLocalProjection(tcw, "thread-index", key, sorted);
+    return sorted;
+  }
+  return null;
 }
 
 function writeCache(tcw: TinyCloudWeb, summaries: ThreadSummary[]): void {
-  const key = cacheKey(tcw);
-  if (!key) return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify({ threads: sortSummaries(summaries) }));
-  } catch {
-    // localStorage full/disabled — the cache is optional, ignore.
-  }
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return;
+  const sorted = sortSummaries(summaries);
+  bumpGen(indexCacheGen, accountId);
+  indexCacheMem.set(accountId, sorted);
+  removeLegacyKeys("tinychat:index:", tcw);
+  void writeLocalProjection(tcw, "thread-index", accountCacheKey(accountId, "thread-index"), sorted);
 }
 
 /** Patch an EXISTING cache. No-op if there's no cache yet (avoid partial lists). */
@@ -1084,13 +1192,12 @@ export function clearThreadIndexCache(tcw: TinyCloudWeb): void {
   // next list() to re-deliver a fresh baseline.
   historyPrefetch.clear();
   lastDeliveredSig = null;
-  const key = cacheKey(tcw);
-  if (!key) return;
-  try {
-    window.localStorage.removeItem(key);
-  } catch {
-    // localStorage disabled — nothing to clear.
-  }
+  const accountId = normalizedAccountId(tcw);
+  if (!accountId) return;
+  bumpGen(indexCacheGen, accountId);
+  indexCacheMem.delete(accountId);
+  removeLegacyKeys("tinychat:index:", tcw);
+  void deleteLocalProjection(tcw, "thread-index", accountCacheKey(accountId, "thread-index"));
 }
 
 // ── Thread-index change subscription (sidebar freshness) ─────────────
@@ -1227,7 +1334,9 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
     notifyThreadIndex(summaries);
     return summaries;
   }
-  const cached = readCache(tcw);
+  const startClearEpoch = cacheClearEpoch;
+  const cached = readCache(tcw) ?? await readSealedIndexCache(tcw);
+  if (cacheClearEpoch !== startClearEpoch) return [];
   retryTarget = { tcw, scope };
   // Only treat a NON-EMPTY cache as a valid instant paint. An empty cached array
   // (e.g. written transiently before threads loaded, or after a failed read)
@@ -1240,12 +1349,14 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
     const startGen = mutationGen;
     setIndexSyncing(true);
     // On a Feed open the refresh waits for the Feed's first load (requestLanes.ts).
-    void afterFeedFirst(() => coldLoad(tcw, scope))
+    void afterFeedFirst(() =>
+      cacheClearEpoch !== startClearEpoch ? Promise.resolve<ThreadSummary[] | null>(null) : coldLoad(tcw, scope, startClearEpoch),
+    )
       .then((fresh) => {
-        // Drop a revalidate whose SELECT was in flight when a mutation happened
+        // Drop a revalidate whose SELECT was in flight when a mutation or cache clear happened
         // — otherwise it would resurrect deleted/renamed rows by overwriting
-        // the cache mutators have already corrected.
-        if (mutationGen !== startGen) return;
+        // the cache mutators or sign-out wipe have already cleared.
+        if (!fresh || cacheClearEpoch !== startClearEpoch || mutationGen !== startGen) return;
         writeCache(tcw, fresh);
         // Converge the sidebar: notify only if the fresh list differs from
         // what's rendered (requirement #2). This is the boot-time refresh.
@@ -1257,7 +1368,10 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
   }
   // Cold load — no usable local cache. Pay the network once, then cache.
   const startGen = mutationGen;
-  const fresh = await afterFeedFirst(() => coldLoad(tcw, scope));
+  const fresh = await afterFeedFirst(() =>
+    cacheClearEpoch !== startClearEpoch ? Promise.resolve<ThreadSummary[] | null>(null) : coldLoad(tcw, scope, startClearEpoch),
+  );
+  if (!fresh || cacheClearEpoch !== startClearEpoch) return [];
   if (mutationGen === startGen) writeCache(tcw, fresh);
   // The cold result IS what the UI renders — mark it delivered FIRST so the
   // notify carries changed=false (no sidebar reload), then notify so the
@@ -1273,11 +1387,15 @@ export async function listThreads(tcw: TinyCloudWeb): Promise<ThreadSummary[]> {
  * within one bounded budget. On failure it logs, sets the error load state and
  * throws `ThreadListLoadError`; it never returns an empty list for a failure.
  */
-async function coldLoad(tcw: TinyCloudWeb, scope: ReturnType<typeof storageScopeFor>): Promise<ThreadSummary[]> {
+async function coldLoad(
+  tcw: TinyCloudWeb,
+  scope: ReturnType<typeof storageScopeFor>,
+  startClearEpoch: number,
+): Promise<ThreadSummary[]> {
   const budget: ReadBudget = { endsAt: Date.now() + SQL_READ_BUDGET_MS, attempts: 0 };
   try {
     const fresh = await fetchFromSql(tcw, scope, budget);
-    setThreadListLoadState(LOAD_OK);
+    if (cacheClearEpoch === startClearEpoch) setThreadListLoadState(LOAD_OK);
     return fresh;
   } catch (err) {
     if (authUnauthorized(err)) {
@@ -1288,11 +1406,13 @@ async function coldLoad(tcw: TinyCloudWeb, scope: ReturnType<typeof storageScope
     } else {
       console.error(`[threadStore] listThreads cold load failed (attempts=${budget.attempts}):`, err);
     }
-    const hasCache = (readCache(tcw)?.length ?? 0) > 0;
-    setThreadListLoadState(hasCache ? LOAD_ERROR_WITH_CACHE : LOAD_ERROR_NO_CACHE);
+    if (cacheClearEpoch === startClearEpoch) {
+      const hasCache = (readCache(tcw)?.length ?? 0) > 0;
+      setThreadListLoadState(hasCache ? LOAD_ERROR_WITH_CACHE : LOAD_ERROR_NO_CACHE);
+    }
     throw new ThreadListLoadError(err);
   } finally {
-    emit(settledListeners);
+    if (cacheClearEpoch === startClearEpoch) emit(settledListeners);
   }
 }
 

@@ -315,7 +315,9 @@ export interface VoiceNotesPlugin {
   setNoteOptions?(options: { id: string } & Partial<CaptureOptions>): Promise<{ options: CaptureOptions }>;
   getCaptureDefaults(): Promise<CaptureDefaults & { status: AccountStatus }>;
   setCaptureDefaults(options: CaptureDefaults): Promise<{ claimed: string[] }>;
-  setAccountState(options: { status: AccountStatus; accountDid: string | null; transitionGen: number }): Promise<void>;
+  setAccountState(options: { status: AccountStatus; accountDid: string | null; transitionGen: number; revoked?: boolean }): Promise<void>;
+  /** Native shells only: tombstones and deletes all local recordings, audio files, and outbox rows for a revoked account. */
+  purgeAccount?(options: { did: string }): Promise<{ purged?: number }>;
   retryRecovery(options: { id: string }): Promise<void>;
   /** A healthy id rejects with `not_failed_recording`; a live id with `recording_in_progress`. */
   discardFailedRecording(options: { id: string }): Promise<void>;

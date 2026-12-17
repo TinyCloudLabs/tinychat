@@ -13,12 +13,13 @@ import {
 import {
   localStorageVoiceNoteHoldStore, localStorageVoiceNotePendingStore, localStorageVoiceNotePrivateChoiceStore,
 } from "./voiceNotes/voiceNoteTranscription";
+import { STORES } from "./voiceNotes/web/idb";
 import { newIdbEnv } from "./voiceNotes/web/testing/idb";
 import { memoryLocks, openWebStore, recordingFromSession, type WebStore } from "./voiceNotes/web/webStore";
 import {
-  CANONICAL_ORIGIN, CANONICAL_VERSION_URL, canonicalServesThisBuild, canonicalUrlFor, countLocalOnlyRecordingWork,
-  decideOriginMove, deferOriginMove, isLegacyOrigin, isOriginMoveDeferred, moveWhenClear, NO_LOCAL_WORK, originMoveExemption,
-  type LocalRecordingWork,
+  CANONICAL_ORIGIN, CANONICAL_VERSION_URL, canonicalServesThisBuild, canonicalUrlFor, countAccountLocalVoiceRecordings,
+  countLocalOnlyRecordingWork, decideOriginMove, deferOriginMove, isLegacyOrigin, isOriginMoveDeferred, moveWhenClear,
+  NO_LOCAL_WORK, originMoveExemption, type LocalRecordingWork,
 } from "./originMove";
 
 const legacy = { hostname: "tinycloud.chat", pathname: "/notes/abc", search: "?tab=all&x=1", hash: "#share=tc1.eyJhIjoxfQ" };
@@ -701,5 +702,165 @@ describe("origin move", () => {
       [{ key: JSON.stringify(["did:a", "note-a"]), id: "note-a", failed: { kind: "offline", message: "Offline" } }]);
     expect(await countLocalOnlyRecordingWork({ factory: env.factory, storage })).toEqual(signedInCount());
     store.close();
+  });
+
+  test("reads unmigrated v1 exo-voice-notes plaintext rows without upgrading the schema", async () => {
+    const env = newIdbEnv();
+    const mkV1Note = (id: string, owner: string) => ({
+      id,
+      startedAt: 1000,
+      durationMs: 1500,
+      mimeType: "audio/webm",
+      sizeBytes: 32,
+      version: 2,
+      rev: 1,
+      owner,
+      transitionGen: 1,
+      source: "in_app",
+      options: { transcriber: "assemblyai", identifySpeakers: false },
+      input: null,
+      spans: [],
+      silencedMs: 0,
+      silencedEvents: 0,
+      noSignalMs: 0,
+      wallMs: 1500,
+      pausedMs: 0,
+      firstAudioAt: 1100,
+      captureStoppedAt: 2500,
+      recovered: false,
+      endedUnexpectedly: false,
+      lastHeartbeatAt: 2500,
+      exitReason: null,
+      legacyImport: false,
+      ownerUnknown: false,
+      ledger: {
+        spaceId: null,
+        audio: { state: "pending", rowId: null, at: null },
+        transcript: { state: "pending", outcome: null, reason: null, attempts: 0, nextAttemptAt: null },
+        transcriptSync: { state: "pending", rev: 0, at: null },
+        landed: { state: "none", eventId: null },
+        remote: [],
+      },
+      stt: { state: "waiting_for_model", pack: null, engine: null, segmentsDone: 0, windowsDone: 0, error: null },
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      const open = env.factory.open("exo-voice-notes", 1);
+      open.onupgradeneeded = () => {
+        const db = open.result;
+        db.createObjectStore(STORES.kv, { keyPath: "key" });
+        db.createObjectStore(STORES.sessions, { keyPath: "id" });
+        db.createObjectStore(STORES.notes, { keyPath: "id" });
+        db.createObjectStore(STORES.tombstones, { keyPath: "id" });
+        db.createObjectStore(STORES.transcripts, { keyPath: "id" });
+        db.createObjectStore(STORES.receipts, { keyPath: "key" });
+        db.createObjectStore(STORES.outbox, { keyPath: "entryId" });
+        db.createObjectStore(STORES.quarantine, { keyPath: "id" });
+        db.createObjectStore(STORES.audioChunks, { keyPath: ["id", "offset"] });
+        db.createObjectStore(STORES.audioMeta, { keyPath: "id" });
+      };
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction([STORES.kv, STORES.notes, STORES.sessions], "readwrite");
+        tx.objectStore(STORES.kv).put({
+          key: "capture",
+          status: "signed_in",
+          defaults: { accountDid: "did:a", transitionGen: 1, transcriber: "assemblyai", identifySpeakers: false },
+        });
+        tx.objectStore(STORES.notes).put(mkV1Note("v1-note-a", "did:a"));
+        tx.objectStore(STORES.notes).put(mkV1Note("v1-note-b", "did:b"));
+        tx.objectStore(STORES.sessions).put({ id: "v1-session-a", owner: "did:a", startedAt: 3000 });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      open.onerror = () => reject(open.error);
+    });
+
+    expect(await countLocalOnlyRecordingWork({ factory: env.factory, storage: null }))
+      .toEqual(signedInCount({ saving: 2, otherAccount: 1 }));
+    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: env.factory, storage: null })).toBe(2);
+    expect(await countAccountLocalVoiceRecordings({ did: "did:b", factory: env.factory, storage: null })).toBe(1);
+
+    const dbs = await env.factory.databases();
+    expect(dbs.find((d) => d.name === "exo-voice-notes")?.version).toBe(1);
+  });
+
+  test("ignores non-envelope plaintext rows in a migrated v2 exo-voice-notes database", async () => {
+    const { env, open, count } = seededStore();
+    const store = await open();
+    await startRecording(store, "sealed-a", "did:a");
+    await commit(store, "sealed-a");
+    store.close();
+
+    await new Promise<void>((resolve, reject) => {
+      const req = env.factory.open("exo-voice-notes", 2);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction([STORES.notes, STORES.sessions], "readwrite");
+        tx.objectStore(STORES.notes).put({
+          id: "plain-note",
+          owner: "did:a",
+          ledger: { audio: { state: "pending", rowId: null, at: null } },
+        });
+        tx.objectStore(STORES.sessions).put({ id: "plain-session", owner: "did:a", startedAt: 2000 });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    expect(await count()).toEqual(signedInCount({ saving: 1 }));
+    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: env.factory, storage: null })).toBe(1);
+  });
+
+  test("enforces sealed envelopes whenever exo-voice-notes has version >= 2 or a keys store", async () => {
+    // Case A: version === 1 with keys store present (hasKeys === true).
+    const envWithKeys = newIdbEnv();
+    await new Promise<void>((resolve, reject) => {
+      const open = envWithKeys.factory.open("exo-voice-notes", 1);
+      open.onupgradeneeded = () => {
+        const db = open.result;
+        db.createObjectStore(STORES.keys, { keyPath: "id" });
+        db.createObjectStore(STORES.kv, { keyPath: "key" });
+        db.createObjectStore(STORES.notes, { keyPath: "id" });
+        db.createObjectStore(STORES.sessions, { keyPath: "id" });
+      };
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction([STORES.kv, STORES.notes, STORES.sessions], "readwrite");
+        tx.objectStore(STORES.kv).put({ key: "capture", status: "signed_in", defaults: { accountDid: "did:a" } });
+        tx.objectStore(STORES.notes).put({ id: "plain-note", owner: "did:a", ledger: { audio: { state: "pending" } } });
+        tx.objectStore(STORES.sessions).put({ id: "plain-session", owner: "did:a" });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      open.onerror = () => reject(open.error);
+    });
+    expect(await countLocalOnlyRecordingWork({ factory: envWithKeys.factory, storage: null })).toEqual(none);
+    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: envWithKeys.factory, storage: null })).toBe(0);
+
+    // Case B: version === 2 without a keys store (db.version >= 2).
+    const envV2NoKeys = newIdbEnv();
+    await new Promise<void>((resolve, reject) => {
+      const open = envV2NoKeys.factory.open("exo-voice-notes", 2);
+      open.onupgradeneeded = () => {
+        const db = open.result;
+        db.createObjectStore(STORES.kv, { keyPath: "key" });
+        db.createObjectStore(STORES.notes, { keyPath: "id" });
+        db.createObjectStore(STORES.sessions, { keyPath: "id" });
+      };
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction([STORES.kv, STORES.notes, STORES.sessions], "readwrite");
+        tx.objectStore(STORES.kv).put({ key: "capture", status: "signed_in", defaults: { accountDid: "did:a" } });
+        tx.objectStore(STORES.notes).put({ id: "plain-note", owner: "did:a", ledger: { audio: { state: "pending" } } });
+        tx.objectStore(STORES.sessions).put({ id: "plain-session", owner: "did:a" });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      open.onerror = () => reject(open.error);
+    });
+    expect(await countLocalOnlyRecordingWork({ factory: envV2NoKeys.factory, storage: null })).toEqual(none);
+    expect(await countAccountLocalVoiceRecordings({ did: "did:a", factory: envV2NoKeys.factory, storage: null })).toBe(0);
   });
 });

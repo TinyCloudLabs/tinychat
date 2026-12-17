@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
 import { clearAccountSignOutStorage, LAST_PROJECTION_PREFIX } from "../accountSignOutStorage";
-import { accountCacheKey, prefetchLocalProjections, readLocalProjection, resetLocalCacheForTests, writeLocalProjection } from "./localCache";
+import {
+  accountCacheKey, LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION, prefetchLocalProjections,
+  readLocalProjection, resetLocalCacheForTests, writeLocalProjection,
+} from "./localCache";
+import { hmacHex, loadSealKey, sealJsonPayload, sha256Hex } from "./webSeal";
 
 let stored: Map<string, string>;
 const storage = () => ({
@@ -27,16 +31,33 @@ const sam = "did:pkh:eip155:1:0xsam";
 const client = { did: sam };
 const samKey = accountCacheKey(sam, "home-feed");
 
-/** Writes straight to the store, as another tab would, without passing through this module. */
+/** Writes straight to the sealed store, as another tab would, without passing through localCache. */
 async function rawPut(key: string, value: unknown) {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("tinycloud-home-local", 1);
+    const request = indexedDB.open(LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+  const keyId = `account:${await sha256Hex(sam)}`;
+  const seal = await loadSealKey(db, "keys", keyId);
+  if (!seal) {
+    db.close();
+    throw new Error("Expected existing seal key in keys store");
+  }
+  const [macKey, accountMac, payload] = await Promise.all([
+    hmacHex(seal.macKey, `entry:${key}`),
+    hmacHex(seal.macKey, `account:${sam}`),
+    sealJsonPayload(seal.encKey, { key, value }, "local-cache:v2"),
+  ]);
   await new Promise<void>((resolve, reject) => {
     const transaction = db.transaction("entries", "readwrite");
-    transaction.objectStore("entries").put({ key, savedAt: Date.now(), value });
+    transaction.objectStore("entries").put({
+      key: macKey,
+      accountMac,
+      bucket: "",
+      savedAt: Date.now(),
+      payload,
+    });
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error);
   });

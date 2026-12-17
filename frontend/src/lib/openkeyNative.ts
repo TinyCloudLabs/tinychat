@@ -42,9 +42,10 @@ import { withAbortTimeout } from "./abortTimeout";
 import { durableKeyReady, writeDurableKey } from "./durableKeys";
 import { manifestCarriesBundle, sameTinyCloudNode } from "@tinyboilerplate/core";
 import {
-  bindNativeProjectionStore, createNativeProjectionStore, nativeReplicaPlugin, wipeNativeReplicaOnSignOut,
+  bindNativeProjectionStore, clearNativeWebViewData, createNativeProjectionStore, nativeReplicaPlugin, wipeNativeReplicaOnSignOut,
   type TinyCloudReplicaStorePlugin,
 } from "./replication/nativeReplicaStore";
+export { clearNativeWebViewData };
 import APP_MANIFEST from "../../../manifest.json";
 
 // ── Grant lifetime (TC-4601) ─────────────────────────────────────────

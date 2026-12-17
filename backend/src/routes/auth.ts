@@ -135,5 +135,12 @@ export function createAuthRouter(config: AuthRoutesConfig) {
     }
   });
 
+  router.post("/sign-out", (req: Request, res: Response) => {
+    const clearStorage = req.body && typeof req.body === "object" && (req.body as { clearStorage?: unknown }).clearStorage === true;
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Clear-Site-Data", clearStorage ? '"cache", "cookies", "storage"' : '"cache", "cookies"');
+    res.status(200).json({ ok: true });
+  });
+
   return router;
 }
