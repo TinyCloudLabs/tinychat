@@ -165,3 +165,23 @@ test("the reply stream carries each step as a fixed id with a page read's host a
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("OMP mounted tool invocations show the actual activity without exposing tool contents", () => {
+  const events: TurnStep[] = [];
+  const steps = new TurnSteps(step => events.push(step));
+  const path = "xd://mcp__app_submit_feed_post";
+  steps.tool({ type: "tool_execution_start", toolCallId: "schema", toolName: "read", args: { path } });
+  steps.tool({ type: "tool_execution_end", toolCallId: "schema" });
+  steps.tool({ type: "tool_execution_start", toolCallId: "run", toolName: "write", args: { path, content: hidden } });
+  expect(events).toEqual([{ step: "tool" }, { step: "thinking" }, { step: "feed_post" }]);
+  for (const [server, names] of Object.entries(ALLOWED_TOOLS)) {
+    for (const name of names) {
+      const tool = `mcp__${server}_${name}`;
+      expect(stepOfTool("write", { path: "xd://" + tool, content: hidden })).toEqual(stepOfTool(tool, {}));
+    }
+  }
+  expect(stepOfTool("write", { path: path + "?other" })).toEqual({ step: "tool" });
+  expect(stepOfTool("write", { path: "/tmp/" + path })).toEqual({ step: "files" });
+  expect(stepOfTool("write", { path: "xd://mcp__web_fetch", content: '{"url":"https://private.example"}' }))
+    .toEqual({ step: "read_page" });
+});

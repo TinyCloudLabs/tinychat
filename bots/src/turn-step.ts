@@ -52,8 +52,15 @@ function pageHost(address: unknown): string | undefined {
   return HOST.test(host) ? host : undefined;
 }
 
-/** The step a tool call is. Of `args` only a page read's address is looked at, and only its host is kept. */
+/** Match mounted MCP paths against fixed names only. Never copy a path or parse a tool payload. */
 export function stepOfTool(toolName: unknown, args: unknown): TurnStep {
+  // OMP 18.18.6 reads the schema with read, then invokes the tool with write. Neither touches a file.
+  if ((toolName === "read" || toolName === "write") && isRecord(args) &&
+      typeof args.path === "string" && args.path.startsWith("xd://mcp__")) {
+    if (toolName === "read" || args.path.length > 128) return { step: "tool" };
+    const name = args.path.slice("xd://".length);
+    return { step: Object.hasOwn(STEP_OF_TOOL, name) ? STEP_OF_TOOL[name]! : "tool" };
+  }
   const step = typeof toolName === "string" && Object.hasOwn(STEP_OF_TOOL, toolName) ? STEP_OF_TOOL[toolName]! : "tool";
   if (step !== "read_page") return { step };
   const host = pageHost(isRecord(args) ? args.url : undefined);
