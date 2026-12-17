@@ -2,9 +2,8 @@ import Capacitor
 import Foundation
 import ReplicaStore
 
-/// TC-2862: the bridge to the device's local TinyCloud copy (`ReplicaStoreCore`). The web app's facade is
-/// frontend/src/lib/replication/nativeReplicaStore.ts; it stays unused behind `VITE_EXO_NATIVE_REPLICA` until the SDK
-/// can consume it, except the sign-out wipe, which always runs.
+/// TC-2862: the bridge to the device's local TinyCloud copy (`ReplicaStoreCore`), backing sealed
+/// Home projections, sign-out wipe, and native KV sync via frontend/src/lib/replication/nativeReplicaStore.ts.
 public final class ReplicaStorePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ReplicaStorePlugin"
     public let jsName = "TinyCloudReplicaStore"

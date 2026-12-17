@@ -24,6 +24,8 @@ mod in_app_webview;
 mod live_transcript_state;
 mod manage_storage;
 mod oauth_loopback;
+#[cfg(feature = "perf-probe")]
+mod perf_probe;
 mod privacy_policy;
 mod trustbot_models;
 mod update_check;
@@ -71,6 +73,8 @@ fn install_recorder_runtime<R: tauri::Runtime>(app: &mut tauri::App<R>) {
 }
 
 pub fn run() {
+    #[cfg(feature = "perf-probe")]
+    let run_wall = perf_probe::wall_ms();
     #[cfg(debug_assertions)]
     dev_log::install();
     let builder = tauri::Builder::default()
@@ -355,10 +359,12 @@ pub fn run() {
         })
     };
 
-    builder
+    let app = builder
         .build(tauri::generate_context!())
-        .expect("error building Exo")
-        .run(|app, event| {
+        .expect("error building Exo");
+    #[cfg(feature = "perf-probe")]
+    perf_probe::maybe_run(app.handle(), run_wall);
+    app.run(|app, event| {
             #[cfg(feature = "transcription")]
             match event {
                 tauri::RunEvent::ExitRequested { code, api, .. } => {

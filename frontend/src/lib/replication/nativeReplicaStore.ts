@@ -214,7 +214,7 @@ type ProjectionEntry<T> = { savedAt: number; value: T };
 export interface NativeProjectionStore {
   isCurrent(): boolean;
   read<T>(kind: Projection): Promise<ProjectionEntry<T> | null>;
-  write<T>(kind: Projection, value: T): Promise<boolean>;
+  write<T>(kind: Projection, value: T, savedAt?: number): Promise<boolean>;
 }
 
 let projectionEpoch = 0;
@@ -254,8 +254,9 @@ export function createNativeProjectionStore(
       const entry = JSON.parse(new TextDecoder().decode(bytes)) as ProjectionEntry<T> | null;
       return entry && Number.isFinite(entry.savedAt) && entry.value != null ? entry : null;
     }, null),
-    write: <T>(kind: Projection, value: T) => useStore(async (handle) => {
-      const bytes = new TextEncoder().encode(JSON.stringify({ savedAt: Date.now(), value }));
+    write: <T>(kind: Projection, value: T, savedAt?: number) => useStore(async (handle) => {
+      const timestamp = savedAt !== undefined && Number.isFinite(savedAt) ? savedAt : Date.now();
+      const bytes = new TextEncoder().encode(JSON.stringify({ savedAt: timestamp, value }));
       if (bytes.length > MAX_PROJECTION_BYTES) return false;
       await handle.write([{ op: "put", store: PROJECTION_STORE, key: key(kind), value: bytes }]);
       return true;
