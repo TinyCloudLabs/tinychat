@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act } from "react";
+import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
 import { installFakeClock } from "@/test/fakeClock.fixture";
@@ -84,13 +85,14 @@ let rect: typeof HTMLElement.prototype.getBoundingClientRect | undefined;
 const roots = new Set<Root>();
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
-  roots.clear(); clock?.restore(); clock = undefined;
+  roots.clear(); MotionGlobalConfig.skipAnimations = false; clock?.restore(); clock = undefined;
   if (rect) HTMLElement.prototype.getBoundingClientRect = rect;
   rect = undefined; restore?.(); restore = undefined;
   setSystemTime();
 });
 async function mount(source: HomeFeedSource) {
   restore ??= installDom();
+  MotionGlobalConfig.skipAnimations = true;
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host); roots.add(root);
   await act(async () => root.render(<FeedViewEntries realEntries={[]} source={source} />));
