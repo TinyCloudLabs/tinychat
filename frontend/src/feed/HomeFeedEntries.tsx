@@ -17,7 +17,7 @@ import type { FeedCardLink } from "./feedCardLink";
 import { isSetupChoice, isSetupChoiceIssuance } from "./setupChoice";
 import { DROP_LABEL, SitrepCard } from "./SitrepCard";
 import { typedContexts, type TypedCardContext } from "./sitrepProjection";
-import { humanFeedReference, homeFeedKey, homeGroupScope } from "./feedIdentity";
+import { humanFeedReference, humanFeedReferenceIndex, homeFeedKey, homeGroupScope } from "./feedIdentity";
 import { CardConversation, plainConversation } from "./CardConversation";
 import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { AnsweredPanel, AnswerFailedLine, CardBody, cardClass, disconnectedCopy, displayOptions, ErrorLine, focusRing, HELD_ANSWER_COPY, NOT_SENT_COPY, NotSent, optionText, PendingSendContext, primaryPillClass, quietClass, quotedWords, Reference, UNDO_SECONDS, usePendingSend } from "./cardKit";
@@ -77,7 +77,7 @@ import { FEED_CARD_LINK_COPY, FEED_SKILL_URL, liveUpdatesOff } from "./strings";
 import { sameData, shareSnapshot } from "./snapshotSharing";
 import { updatesToday } from "./updatesToday";
 import { lastInteractionOf } from "./pendingItems";
-import { HISTORY_PAGE_SIZE, historyWindow } from "./historyWindow";
+import { EXPANDED_INITIAL_SIZE, EXPANDED_PAGE_SIZE, HISTORY_PAGE_SIZE, historyWindow } from "./historyWindow";
 import { CardSeenIndicator, createVisitReads, useHistoryEntry, VisitReads, withVisitRead } from "./visitReads";
 import { entryKey as keyOf, isTypedPayload, lineageIndex, newestByLineage } from "./feedLineage";
 
@@ -602,7 +602,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [expiredOnly, setExpiredOnly] = useState(false);
   // Decide view (decideRank.ts): only decisions, ranked by one fixed rule, above Updates. Kept on this device.
   const [decide, setDecideState] = useState(readDecideView);
-  const setDecide = (on: boolean) => { setDecideState(on); saveDecideView(on); };
+  const setDecide = (on: boolean) => { setDecideState(on); saveDecideView(on); setLiveLimits({}); };
   // Every tap teaches (feedRules.ts): the owner's rules as read from each agent's response database (null until read,
   // or when they can't be: then no rule is suggested), and the Rules list (open, with the rule a link names).
   const [ruleRecords, setRuleRecords] = useState<FeedRuleRecord[] | null>(null);
@@ -638,7 +638,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   useEffect(() => {
     if (adaptiveOn) setWelcomeSeen(readWelcomeStorySeen(adaptive?.accountKey));
   }, [adaptiveOn, adaptive?.accountKey]);
-  const [feedPreview, setFeedPreview] = useState<FeedPreviewRequest | null>(null);
+  const [feedPreview, setFeedPreviewState] = useState<FeedPreviewRequest | null>(null);
+  const setFeedPreview = useCallback(
+    (next: FeedPreviewRequest | null | ((current: FeedPreviewRequest | null) => FeedPreviewRequest | null)) => {
+      setFeedPreviewState(next);
+      setLiveLimits({});
+    },
+    [],
+  );
   const effectiveAdaptivePolicy = feedPreview?.policy ?? activePolicy;
   const effectiveWindowOverride = feedPreview?.windowId ?? null;
   const [showPreviewSamples, setShowPreviewSamples] = useState(true);
@@ -649,7 +656,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [manualSeen, setManualSeen] = useState<ReadonlySet<string>>(() => new Set());
   const reads = useMemo(() => createVisitReads(source), [source]);
   const [sortBy, setSortByState] = useState<FeedSortBy>(() => adaptive?.defaultSort ?? readFeedSort());
-  const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); }, []);
+  const setSortBy = useCallback((next: FeedSortBy) => { setSortByState(next); saveFeedSort(next); setLiveLimits({}); }, []);
   // When a saved feed_policy loads and the owner has never picked a different sort, default to "For you" (adaptive).
   useEffect(() => {
     if (!adaptiveOn || !activePolicy || adaptive?.defaultSort) return;
@@ -708,7 +715,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     }
     return adaptiveOn ? "expanded" : readFeedViewMode();
   });
-  const setViewMode = (mode: FeedViewMode) => { setViewModeState(mode); saveFeedViewMode(mode); };
+  const setViewMode = (mode: FeedViewMode) => { setViewModeState(mode); saveFeedViewMode(mode); setLiveLimits({}); };
   // A wide screen with a mouse lifts an opened card over the stream (DesktopCard.tsx); Expanded keeps every card open in place.
   const lift = useDesktopCard() && viewMode !== "expanded";
   // Sort and Filter open popovers under the row.
@@ -726,6 +733,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   // History mounts a page at a time (historyWindow.ts); "Show more" mounts the next.
   const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
+  // Live sections in Expanded view mount an initial viewport slice and progressively mount more on scroll.
+  const [liveLimits, setLiveLimits] = useState<Readonly<Record<string, number>>>(() => ({}));
   // The agent view over the list: every agent ("list"), or one agent's page, by its agent key.
   const [agentPage, setAgentPage] = useState<string | null>(null);
   // Keep progressive relative timestamps ("Just now" -> "4 mins ago") fresh while viewing Agents.
@@ -890,7 +899,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     setNetworkLoaded(warm !== null && !warm.historyPending);
     shownSnapshot.current = warm;
     setSnapshot(warm); setActive(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
-    setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); ownDrafts.current.clear();
+    setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); setLiveLimits({}); ownDrafts.current.clear();
     const refresh = async () => {
       if (running) { dirty = true; return; }
       running = true;
@@ -1179,6 +1188,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const entries = snoozedOnly || expiredOnly
     ? deduplicatedAll
     : snapshot?.entries ?? NO_ENTRIES;
+  // Precompute short-reference collision map once per entries array so fullCard reference lookup is O(1) instead of O(n).
+  const feedReferenceIndex = useMemo(() => humanFeedReferenceIndex(entries), [entries]);
   // The clock moves on when something on screen changes with time: a snooze ends, a card expires or falls due,
   // or the active time-of-day window changes (e.g. Quiet night -> Morning).
   useEffect(() => {
@@ -1602,15 +1613,119 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const acknowledgeable = (sections.find(([id]) => id === "updates")?.[2] ?? [])
     .flatMap((row) => row.kind === "card" ? (row.retained ? [] : [row.item]) : row.items).filter((entry) => canAcknowledge(entry));
 
+  // A row stays mounted past its window while the owner works on it: open, linked, focused, retained, or counting down.
+  const rowPinned = useCallback((row: Row) => {
+    if (row.kind === "card" && (row.retained || row.expiredRetained)) return true;
+    return (row.kind === "card" ? [row.item] : row.items).some((entry) => {
+      const lineage = lineageKey(entry);
+      const key = keyOf(entry);
+      return opened.has(lineage) || waits.has(lineage) || lineage === outlined || lineage === pageKey || key === selectedKey || key === focusedKey;
+    });
+  }, [lineageKey, opened, waits, outlined, pageKey, selectedKey, focusedKey]);
+  // Window History always, and window live sections in Expanded view so initial paint mounts only the first viewport slice.
+  const sectionWindows = useMemo(() => {
+    const map = new Map<string, { shown: readonly Row[]; hidden: number }>();
+    for (const [id, , list] of sections) {
+      const windowKey = id || "cards";
+      if (id === "history") {
+        map.set(windowKey, historyWindow(list, historyLimit, rowPinned));
+      } else if (viewMode === "expanded") {
+        map.set(windowKey, historyWindow(list, liveLimits[windowKey] ?? EXPANDED_INITIAL_SIZE, rowPinned));
+      } else {
+        map.set(windowKey, { shown: list, hidden: 0 });
+      }
+    }
+    return map;
+  }, [sections, historyLimit, viewMode, liveLimits, rowPinned]);
+  const expandLiveSection = useCallback((windowKey: string, currentMounted: number) => {
+    setLiveLimits((current) => {
+      const base = Math.max(current[windowKey] ?? EXPANDED_INITIAL_SIZE, currentMounted);
+      return { ...current, [windowKey]: base + EXPANDED_PAGE_SIZE };
+    });
+  }, []);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollCleanupRef = useRef<(() => void) | null>(null);
+  const beginProgrammaticScroll = useCallback((root: HTMLElement) => {
+    programmaticScrollCleanupRef.current?.();
+    programmaticScrollRef.current = true;
+    const finish = () => {
+      programmaticScrollRef.current = false;
+      programmaticScrollCleanupRef.current = null;
+    };
+    const onScrollEnd = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    root.addEventListener("scrollend", onScrollEnd, { once: true });
+    // Fallback timer for environments without `scrollend` or when scrollTop is already at target.
+    const timer = setTimeout(() => {
+      root.removeEventListener("scrollend", onScrollEnd);
+      finish();
+    }, 800);
+    programmaticScrollCleanupRef.current = () => {
+      clearTimeout(timer);
+      root.removeEventListener("scrollend", onScrollEnd);
+      programmaticScrollRef.current = false;
+      programmaticScrollCleanupRef.current = null;
+    };
+  }, []);
+  useEffect(() => () => { programmaticScrollCleanupRef.current?.(); }, []);
+  const truncatedLiveSections = useMemo(() => {
+    if (viewMode !== "expanded" || agentPage !== null) return [] as { key: string; mounted: number; hasFollowing: boolean }[];
+    const nonEmptyIds = sections.filter(([, , list]) => list.length > 0).map(([id]) => id || "cards");
+    const lastId = nonEmptyIds.at(-1);
+    const result: { key: string; mounted: number; hasFollowing: boolean }[] = [];
+    for (const [id, , list] of sections) {
+      if (id === "history" || !list.length) continue;
+      const key = id || "cards";
+      const win = sectionWindows.get(key);
+      if (win && win.hidden > 0) result.push({ key, mounted: win.shown.length, hasFollowing: key !== lastId });
+    }
+    return result;
+  }, [viewMode, agentPage, sections, sectionWindows]);
+  const truncatedLiveSig = truncatedLiveSections.map((item) => `${item.key}:${item.mounted}:${item.hasFollowing ? 1 : 0}`).join("|");
+  useEffect(() => {
+    const root = mainRef.current;
+    if (!truncatedLiveSig || !root || typeof IntersectionObserver === "undefined") return;
+    const metaByKey = new Map(truncatedLiveSections.map((item) => [item.key, item]));
+    const observer = new IntersectionObserver((records) => {
+      if (programmaticScrollRef.current) return;
+      for (const record of records) {
+        if (!record.isIntersecting) continue;
+        const el = record.target as HTMLElement;
+        const key = el.dataset.expandedSentinel;
+        const meta = key ? metaByKey.get(key) : undefined;
+        if (!meta) continue;
+        // Avoid shifting a lower section down if the user jumped past an upper section and scrolls back up near its foot.
+        // Tradeoff: a slow upward scroll past the top-25% zone skips auto-expansion until the user scrolls down or taps the "Show N more" button.
+        const rootBounds = record.rootBounds ?? root.getBoundingClientRect();
+        if (meta.hasFollowing && rootBounds.height > 0 && record.boundingClientRect.height > 0 && record.boundingClientRect.top < rootBounds.top + rootBounds.height * 0.25) {
+          continue;
+        }
+        observer.unobserve(el);
+        expandLiveSection(meta.key, meta.mounted);
+      }
+    }, { root, rootMargin: "0px 0px 500px 0px" });
+    for (const node of root.querySelectorAll<HTMLElement>("[data-expanded-sentinel]")) {
+      if (metaByKey.has(node.dataset.expandedSentinel ?? "")) observer.observe(node);
+    }
+    return () => observer.disconnect();
+  }, [truncatedLiveSig, source, expandLiveSection]);
   // In Expanded every card is open, so opening cannot mark it seen: a card counts as seen once enough of it has stayed
   // on screen for a moment (expandedSeen.ts), not because it is somewhere down the list or was scrolled past. A post
-  // keeps its row and its own rule.
+  // keeps its row and its own rule. Only mounted Expanded cards are observed so large feeds do not attach hundreds of observers.
   const onDwell = useEffectEvent((key: string) => {
     if (viewMode !== "expanded" || unmarkedSeen.has(key) || reads.has(key)) return;
     const entry = shown.find((candidate) => keyOf(candidate) === key);
     if (entry && !labPageOf(entry)) void reads.mark(entry);
   });
-  const expandedKeys = viewMode === "expanded" ? shown.filter((entry) => !labPageOf(entry)).map(keyOf).join("|") : "";
+  const expandedKeys = viewMode === "expanded" && agentPage === null
+    ? [...sectionWindows.values()]
+        .flatMap((win) => win.shown.flatMap((row) => (row.kind === "card" ? [row.item] : row.items)))
+        .filter((entry) => !labPageOf(entry))
+        .map(keyOf)
+        .join("|")
+    : "";
   useEffect(() => {
     const root = mainRef.current;
     if (!expandedKeys || !root || typeof IntersectionObserver === "undefined") return;
@@ -1686,7 +1801,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const offset = topInScroller(node, root) - root.scrollTop;
     const rests = STREAM_COVER_PX + 8;
     const off = offset < STREAM_COVER_PX || offset > root.clientHeight - 80;
-    if (target.fold ? off : single ? Math.abs(offset - rests) > 2 : off) root.scrollTo({ top: root.scrollTop + offset - rests, behavior });
+    if (target.fold ? off : single ? Math.abs(offset - rests) > 2 : off) {
+      beginProgrammaticScroll(root);
+      root.scrollTo({ top: root.scrollTop + offset - rests, behavior });
+    }
   });
   // Focus follows the card (the row's own button is replaced by the open card, and its Show less by the row): to the open
   // card's fold control when it opens, to its row when it folds. Not scrolled to: the scroll above decides where it sits.
@@ -1719,7 +1837,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   /** Every change of what the list shows: answers still counting down are sent now (the owner chose them). */
   function leaveView() {
     for (const send of [...pendingSends.current]) send();
-    setActive(null); setSticky(new Map()); setOpened(new Set()); setAgentPage(null);
+    setActive(null); setSticky(new Map()); setOpened(new Set()); setAgentPage(null); setLiveLimits({});
   }
   /**
    * A card line on an agent's page: back to the list with that card open in place. It opens where it lives: in the
@@ -2057,7 +2175,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const context = contextFor(entry);
     const unsupported = isTypedPayload(entry) && !context;
     const author = cardAuthor(entry, context?.record);
-    const refText = humanFeedReference(entry, entries);
+    const refText = humanFeedReference(entry, entries, feedReferenceIndex);
     const plainReference = <code aria-label="Card reference" title={homeFeedKey(entry)} className="block truncate select-all text-xs">{refText}</code>;
     const typedReference = context && refText !== context.record.id ? <Reference title={homeFeedKey(entry)}>{refText}</Reference> : undefined;
     const brief = briefOf(entry.state.card.payload);
@@ -2228,7 +2346,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
           : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
         : "";
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
+    return <MorphItem key={key} morph={viewMode !== "expanded"} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${viewMode === "expanded" ? " [content-visibility:auto] [contain-intrinsic-size:auto_320px]" : ""}${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -2493,6 +2611,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (!root || !node) return;
     setSection(next);
     const top = root.scrollTop + node.getBoundingClientRect().top - root.getBoundingClientRect().top - STREAM_STICKY_TOP;
+    beginProgrammaticScroll(root);
     root.scrollTo({ top, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
   // Scrolling moves the island's highlight to the last section whose top has come up under the pinned row.
@@ -2533,21 +2652,31 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
    */
   const ruleSuggestionSlot = () => snapshot && agentPage === null && !bare && <div data-rule-slot><LazyRuleCenter part="suggestion" {...ruleCenterProps()}
     onLeave={() => requestAnimationFrame(() => (needsHeading.current ?? mainRef.current?.querySelector<HTMLElement>("li[data-card-key] button"))?.focus())} /></div>;
-  // A History row stays mounted past the window while the owner works on it: open, linked, focused, or counting down.
-  const historyPinned = (row: Row) => (row.kind === "card" ? [row.item] : row.items).some((entry) => {
-    const lineage = lineageKey(entry);
-    const key = keyOf(entry);
-    return opened.has(lineage) || waits.has(lineage) || lineage === outlined || lineage === pageKey || key === selectedKey || key === focusedKey;
-  });
-  /** A section's rows: History mounts its window and offers the next page; every other section mounts all of its rows. */
-  const sectionList = (id: StreamPart[0], list: Row[]) => {
-    if (id !== "history") return <ul className="space-y-2">{renderList(list)}</ul>;
-    const { shown: mounted, hidden } = historyWindow(list, historyLimit, historyPinned);
-    const next = Math.min(hidden, HISTORY_PAGE_SIZE);
+  /** A section's rows: History mounts its window and offers the next page; live Expanded sections mount an initial viewport slice and load more progressively on scroll. */
+  const sectionList = (id: StreamPart[0], heading: string, list: Row[]) => {
+    const windowKey = id || "cards";
+    const win = sectionWindows.get(windowKey) ?? { shown: list, hidden: 0 };
+    if (id === "history") {
+      const next = Math.min(win.hidden, HISTORY_PAGE_SIZE);
+      return <>
+        <ul className="space-y-2">{renderList([...win.shown])}</ul>
+        {win.hidden > 0 && <div className="mt-2 flex justify-center">
+          <button type="button" data-history-more aria-label={`Show ${next} more of ${win.hidden} older cards in History`} onClick={() => setHistoryLimit((limit) => Math.max(limit, win.shown.length) + HISTORY_PAGE_SIZE)} className={quietClass}>
+            Show {next} more
+          </button>
+        </div>}
+      </>;
+    }
+    if (viewMode !== "expanded") return <ul className="space-y-2">{renderList(list)}</ul>;
+    const next = Math.min(win.hidden, EXPANDED_PAGE_SIZE);
+    const sectionName = heading || (expiredOnly ? "Expired" : "Snoozed");
+    const moreLabel = next === 1
+      ? `Show 1 more card in ${sectionName}`
+      : `Show ${next} more of ${win.hidden} cards in ${sectionName}`;
     return <>
-      <ul className="space-y-2">{renderList([...mounted])}</ul>
-      {hidden > 0 && <div className="mt-2 flex justify-center">
-        <button type="button" data-history-more aria-label={`Show ${next} more of ${hidden} older cards in History`} onClick={() => setHistoryLimit((limit) => Math.max(limit, mounted.length) + HISTORY_PAGE_SIZE)} className={quietClass}>
+      <ul className="space-y-2">{renderList([...win.shown])}</ul>
+      {win.hidden > 0 && <div data-expanded-sentinel={windowKey} className="mt-3 flex justify-center">
+        <button type="button" data-expanded-more={windowKey} aria-label={moreLabel} onClick={() => expandLiveSection(windowKey, win.shown.length)} className={`${quietClass} px-3`}>
           Show {next} more
         </button>
       </div>}
@@ -2576,7 +2705,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             )}
           </div>
         )}
-        {list.length ? sectionList(id, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
+        {list.length ? sectionList(id, heading, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">Nothing needs you.</p>}
       </section>;
     }
     return <section key={id || "cards"} data-stream={id || undefined} aria-label={heading || (expiredOnly ? "Expired" : "Snoozed")}>
@@ -2596,7 +2725,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       </details>}
       {id === "needs" && decide && <p className="mb-2 px-1 text-[13px] text-muted-foreground">{DECIDE_COPY.hidden}</p>}
       {id === "needs" && batchOpen && <LazyBatchApprove items={batchItems} onApprove={approveBatch} onClose={closeBatch} />}
-      {list.length ? sectionList(id, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
+      {list.length ? sectionList(id, heading, list) : <p className="px-1 py-1 text-[15px] text-muted-foreground">{decide && id === "needs" ? DECIDE_COPY.empty : "Nothing needs you."}</p>}
       {id === "needs" && ruleSuggestionSlot()}
     </section>;
   };

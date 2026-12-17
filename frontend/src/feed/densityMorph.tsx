@@ -49,6 +49,11 @@ export function MorphConfig({ children }: { children: ReactNode }) {
 export type MorphItemProps = {
   /** Which version of the card is showing ("compact", "full", "post"). A new key crossfades old content into new. */
   contentKey: string;
+  /**
+   * When false (Expanded view, where cards never morph between compact rows and open cards), renders a plain `<li>`
+   * with no Motion layout projection or AnimatePresence overhead.
+   */
+  morph?: boolean;
   children: ReactNode;
   className?: string;
   /** Out of sight but still mounted (a card whose answer waits out its undo window). */
@@ -59,13 +64,17 @@ export type MorphItemProps = {
 };
 
 /**
- * A card in the list, as an `<li>` that morphs. When its size changes (its content changed, or cards around it
- * did), the item animates from its old box to its new one. When `contentKey` changes, the old content is lifted
- * out of the layout and fades while the new content fades in, each drawn at its true size: the box's scale is
- * undone for the content, so text is never stretched. While the box moves it clips what spills out of it (the
- * old content, an open card still growing); the rest of the time it does not, so focus rings stay whole.
+ * A card in the list, as an `<li>` that morphs when `morph` is enabled (Compact/Cards). In Expanded view (`morph={false}`),
+ * cards stay open in place and render as a plain `<li>` so the list avoids registering hundreds of Motion layout projection nodes.
  */
-export function MorphItem({ contentKey, children, className, ...attributes }: MorphItemProps) {
+export function MorphItem({ morph = true, contentKey, children, className, ...attributes }: MorphItemProps) {
+  if (!morph) {
+    return <li {...attributes} className={cn("relative", className)}>{children}</li>;
+  }
+  return <AnimatedMorphItem contentKey={contentKey} className={className} {...attributes}>{children}</AnimatedMorphItem>;
+}
+
+function AnimatedMorphItem({ contentKey, children, className, ...attributes }: Omit<MorphItemProps, "morph">) {
   const reduce = useReducedMotion();
   const ref = useRef<HTMLLIElement>(null);
   return <m.li ref={ref} {...attributes} layout transition={{ layout: reduce ? INSTANT : LAYOUT_TWEEN }}

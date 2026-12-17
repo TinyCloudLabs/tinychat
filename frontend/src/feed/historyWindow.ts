@@ -5,6 +5,9 @@
  * above it, so focus, scroll and deep links keep landing on a real element.
  */
 export const HISTORY_PAGE_SIZE = 25;
+/** Initial viewport slice for each live section in Expanded view, and incremental page size on scroll / Show more. */
+export const EXPANDED_INITIAL_SIZE = 12;
+export const EXPANDED_PAGE_SIZE = 16;
 
 export interface HistoryWindow<T> {
   /** The rows to mount, in order. */

@@ -258,14 +258,24 @@ export function approvalView(approval: Approval, answers: readonly Answer[], now
  * Open approvals for Sam, with any read-grant step folded into its secret card; live links before
  * expired ones. A part folded into an ask (askParts) is not here: it shows inside that ask's card.
  */
-export function openApprovals(records: readonly BoardRecord[], answers: readonly Answer[], now: number, lookup?: AnswerLookup): ApprovalView[] {
-  const { folded } = askParts(records, answers, now, lookup);
+export function openApprovals(
+  records: readonly BoardRecord[],
+  answers: readonly Answer[],
+  now: number,
+  lookup?: AnswerLookup,
+  precomputedFolds?: { byAsk: Map<string, AskPartView[]>; folded: Set<string> },
+): ApprovalView[] {
+  const { folded } = precomputedFolds ?? askParts(records, answers, now, lookup);
   const open = byKind(records, "approval").filter((approval) => !isClosed(approval) && !folded.has(approval.id));
   const ids = new Set(open.map((approval) => approval.id));
+  const stepByParent = new Map<string, Approval>();
+  for (const candidate of open) {
+    if (candidate.partOf && !stepByParent.has(candidate.partOf)) stepByParent.set(candidate.partOf, candidate);
+  }
   return open
     .filter((approval) => !approval.partOf || !ids.has(approval.partOf))
     .map((approval) => {
-      const step = open.find((candidate) => candidate.partOf === approval.id);
+      const step = stepByParent.get(approval.id);
       return approvalView(approval, lookup ? lookup("approval", approval.id) : answers, now, step ? approvalView(step, lookup ? lookup("approval", step.id) : answers, now) : undefined);
     })
     .sort((a, b) => Number(a.expired) - Number(b.expired) || compareMatrix(a.approval, b.approval));
@@ -340,20 +350,34 @@ export function askParts(records: readonly BoardRecord[], answers: readonly Answ
   const byAsk = new Map<string, AskPartView[]>();
   const folded = new Set<string>();
   if (!all.length) return { byAsk, folded };
+  const byForAsk = new Map<string, Approval[]>();
+  for (const approval of all) {
+    const askId = approval.forAsk!.id;
+    const list = byForAsk.get(askId);
+    if (list) list.push(approval);
+    else byForAsk.set(askId, [approval]);
+  }
   for (const ask of asks) {
-    const mine = all.filter((approval) => foldsInto(approval, ask));
+    const candidates = byForAsk.get(ask.id);
+    if (!candidates) continue;
+    const mine = candidates.filter((approval) => foldsInto(approval, ask));
     if (!mine.length) continue;
     const answer = currentAnswer(ask, lookup ? lookup("ask", ask.id) : answers);
     const ids = new Set(mine.map((approval) => approval.id));
+    const stepByParent = new Map<string, Approval>();
+    for (const candidate of mine) {
+      if (candidate.partOf && !stepByParent.has(candidate.partOf)) stepByParent.set(candidate.partOf, candidate);
+    }
     const roots = mine.filter((approval) => !approval.partOf || !ids.has(approval.partOf)).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const rootSet = new Set(roots);
     // A secret card carries one read grant; a second one is not hidden: it stays out of the fold and shows as a card of its own.
     const attached = new Set<string>();
     byAsk.set(ask.id, roots.map((root) => {
-      const step = mine.find((candidate) => candidate.partOf === root.id);
+      const step = stepByParent.get(root.id);
       if (step) attached.add(step.id);
       return { view: approvalView(root, lookup ? lookup("approval", root.id) : answers, now, step ? approvalView(step, lookup ? lookup("approval", step.id) : answers, now) : undefined), notNeeded: notNeededBy(root, ask, answer) };
     }));
-    for (const approval of mine) if (!isClosed(approval) && (roots.includes(approval) || attached.has(approval.id))) folded.add(approval.id);
+    for (const approval of mine) if (!isClosed(approval) && (rootSet.has(approval) || attached.has(approval.id))) folded.add(approval.id);
   }
   return { byAsk, folded };
 }
@@ -456,7 +480,13 @@ export function waitingReport(data: Pick<BoardData, "records" | "answers" | "sta
   const records = data.records.filter((record) => record.status !== "expired");
   const candidates: WaitingItem[] = [];
   const notListed: NotWaiting[] = [];
-  const { byAsk, folded } = askParts(records, answers, now, lookup);
+  const stateByKey = new Map<string, SamState>();
+  for (const state of states) {
+    const key = `${state.kind}:${state.id}`;
+    if (!stateByKey.has(key)) stateByKey.set(key, state);
+  }
+  const folds = askParts(records, answers, now, lookup);
+  const { byAsk, folded } = folds;
   const stepOpen = (step: ApprovalView) => !approvalDone(step) && !step.expired && !approvalClosedEarly(step);
   const add = (kind: WaitingKind, record: WaitingRecord, since: string, why: string | undefined, parts: readonly AskPartView[] = [], everyPart: readonly AskPartView[] = parts, grant?: ApprovalView) => {
     const { urgency, importance } = effectivePriority(record);
@@ -502,7 +532,7 @@ export function waitingReport(data: Pick<BoardData, "records" | "answers" | "sta
 
   for (const task of byKind(records, "task")) {
     if (task.status !== "todo") continue;
-    const state = stateFor(states, "task", task.id);
+    const state = stateByKey.get(`task:${task.id}`);
     const ticks = task.steps.map((step) => state?.steps[step.id]);
     if (state?.doneAt) notListed.push({ kind: "task", record: task, reason: `You marked it done at ${state.doneAt}.` });
     else if (state?.dismissedAt) notListed.push({ kind: "task", record: task, reason: `You dismissed it at ${state.dismissedAt}.` });
@@ -517,7 +547,7 @@ export function waitingReport(data: Pick<BoardData, "records" | "answers" | "sta
   for (const step of open) {
     if (step.partOf && openIds.has(step.partOf)) notListed.push({ kind: "approval", record: step, reason: `A step of ${step.partOf}; that row covers it.` });
   }
-  for (const view of openApprovals(records, answers, now, lookup)) {
+  for (const view of openApprovals(records, answers, now, lookup, folds)) {
     const { approval } = view;
     if (view.expired) notListed.push({ kind: "approval", record: approval, reason: `The link expired at ${approval.expiresAt}; ${approval.from} has to send a fresh one.` });
     else if (view.handled) notListed.push({ kind: "approval", record: approval, reason: `You did your part at ${view.grant?.answer?.at ?? view.answer?.at ?? approval.updatedAt}; waiting for ${approval.from} to finish and close it.` });
@@ -535,7 +565,7 @@ export function waitingReport(data: Pick<BoardData, "records" | "answers" | "sta
 
   // The dependency index of this snapshot: whose turn each blocker is (the cards on Sam's list, snoozed ones too, are his) and which cards are pinned.
   const samOff = new Set(states.filter((state) => state.priority && !state.priority.on).map((state) => `${state.kind}:${state.id}`));
-  const priorityOn = new Set(records.filter((record) => cardPriority(record, stateFor(states, record.kind, record.id)?.priority) !== null).map((record) => `${record.kind}:${record.id}`));
+  const priorityOn = new Set(records.filter((record) => cardPriority(record, stateByKey.get(`${record.kind}:${record.id}`)?.priority) !== null).map((record) => `${record.kind}:${record.id}`));
   const graph = depGraph(records, { waitingOnSam: new Set(candidates.flatMap((item) => item.samKeys)), priorityOn });
   for (const item of candidates) {
     const { record } = item;
@@ -550,7 +580,7 @@ export function waitingReport(data: Pick<BoardData, "records" | "answers" | "sta
 
   const waiting: WaitingItem[] = [];
   for (const item of candidates) {
-    const state = stateFor(states, item.kind, item.record.id);
+    const state = stateByKey.get(`${item.kind}:${item.record.id}`);
     if (isSnoozedCard(item.record as { urgencyRaisedAt?: string }, state, now)) notListed.push({ kind: item.kind, record: item.record, reason: `Snoozed until ${state!.snoozedUntil}; it comes back on its own.`, snoozedUntil: state!.snoozedUntil!, samKeys: item.samKeys });
     else waiting.push(item);
   }
