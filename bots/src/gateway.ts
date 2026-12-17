@@ -13,6 +13,7 @@ import { ActionDesk, type ActionLedgerStore, PROPOSE_TOOL } from "./actions-desk
 import { ACTION_ERRORS, type ActionsPush, type NewAction, type SecretCallPayload } from "./actions";
 import { AskDesk, APP_TOOLS } from "./asks-desk";
 import { type AsksPush, type NewRequest, utcMinute } from "./asks";
+import { POST_TOOL, type PrivateFeedPosts } from "./feed-posts";
 import { MeetingDesk } from "./meeting-reads";
 import type { ReadsPush } from "./reads";
 import { type GatewayConfig, PINNED_UPSTREAM } from "./config";
@@ -301,6 +302,7 @@ export function fileBudgetStore(path: string): BudgetStore {
 }
 
 export interface GatewayDeps {
+  privateFeed?: PrivateFeedPosts;
   fetch?: UpstreamFetch;
   verifiedFetch?: (botId: string, url: string, init: RequestInit, archive?: boolean) => Promise<Response>;
   now?: () => number;
@@ -359,6 +361,7 @@ export function fileOwnerStore(path: string): OwnerStore {
 }
 
 interface TurnMeter {
+  privatePosts?: { submitted: number; suggested: boolean };
   started: number;
   tokens: number;
   calls: number;
@@ -391,6 +394,8 @@ export class Gateway {
   readonly #webUsed = new Map<string, WebUse>();
   readonly #asks = new AskDesk(() => this.#now(), botId => this.#owners.get(botId) ?? botId);
   readonly #meetings: MeetingDesk;
+  readonly #privateFeed?: PrivateFeedPosts;
+  readonly #feedKeys = new Map<string, string>();
   /** Whether deps.meetings was given. Without it (tests, local runs) no read can succeed even once the owner turns it
    *  on, so Main's read tools follow the setting as for any other bot, instead of being listed while off. */
   readonly #readsGiven: boolean;
@@ -453,6 +458,7 @@ export class Gateway {
       }
     }
     this.#ownerStore = deps.ownerStore;
+    this.#privateFeed = deps.privateFeed;
     this.#meetings = deps.meetings ?? new MeetingDesk({ backendOrigin: "", backendCallSecret: undefined });
     this.#readsGiven = deps.meetings !== undefined;
     this.#meetings.setRefusalListener((botId, area, reason) => {
@@ -469,7 +475,14 @@ export class Gateway {
    * Registers a bot's token. `ownerId` is the id of its owner's Main; a bot registered without one is its own owner.
    * A bot's owner never changes once it is known, so a later registration without it, or with another, moves nothing.
    */
-  setToken(botId: string, token: string, ownerId: string = botId): void {
+  setToken(botId: string, token: string, ownerId: string = botId, botKey = "main"): void {
+    // Registration is repeated before every turn, even for an already-warm sandbox.
+    const previous = this.#turns.get(botId);
+    if (previous) delete previous.privatePosts;
+    this.#feedKeys.delete(botId);
+    if (this.#privateFeed?.identifies(botId, ownerId, botKey) && (this.#owners.get(botId) ?? ownerId) === ownerId) {
+      this.#feedKeys.set(botId, botKey);
+    }
     this.#tokens.set(botId, token);
     this.#erased.delete(botId);
     if (ownerId === botId || this.#owners.has(botId)) return;
@@ -488,6 +501,7 @@ export class Gateway {
    */
   dropToken(botId: string): void {
     this.#tokens.delete(botId);
+    this.#feedKeys.delete(botId);
     this.#policy.delete(botId);
     this.#asks.drop(botId);
     this.#meetings.drop(botId);
@@ -741,10 +755,15 @@ export class Gateway {
       },
     };
   }
-  beginTurn(botId: string): void {
+  beginTurn(botId: string, fromOwner = false): string[] {
     this.#offers.delete(botId);
     const { promise, resolve } = Promise.withResolvers<void>();
-    this.#turns.set(botId, { started: this.#now(), tokens: 0, calls: 0, pending: 0, ended: false, done: resolve, finished: promise, warned: false });
+    const key = fromOwner ? this.#feedKeys.get(botId) : undefined;
+    this.#turns.set(botId, {
+      started: this.#now(), tokens: 0, calls: 0, pending: 0, ended: false, done: resolve, finished: promise, warned: false,
+      ...(key ? { privatePosts: { submitted: 0, suggested: false } } : {}),
+    });
+    return key ? this.#privateFeed?.proactiveTopics(this.ownerOf(botId), key) ?? [] : [];
   }
 
   async endTurn(botId: string): Promise<void> {
@@ -913,6 +932,7 @@ export class Gateway {
    * other, and tools/call refuses any other name before dispatch.
    */
   async #mcp(botId: string, req: Request, server: "web" | "app"): Promise<Response> {
+    const openedIn = this.#turns.get(botId);
     const open = this.#mcpOpen.get(botId) ?? 0;
     // call_with_secret carries a request body of up to 1 MiB, JSON-escaped; the web server keeps the small cap.
     const cap = server === "app" && this.#secrets ? this.#cfg.maxBodyBytes : MCP_BODY_BYTES;
@@ -951,7 +971,9 @@ export class Gateway {
       // bot's attempt can prompt the app to offer access; every call is checked against the setting again.
       if (method === "tools/list") {
         const reads = this.#readsGiven && this.ownerOf(botId) === botId ? this.#meetings.mainTools(botId) : this.#meetings.tools(botId);
-        const tools = server === "app" ? [...this.#appTools(botId), ...reads] : TOOLS;
+        const key = this.#feedKeys.get(botId);
+        const post = key && server === "app" ? this.#privateFeed?.tool(this.ownerOf(botId)) : undefined;
+        const tools = server === "app" ? [...this.#appTools(botId), ...reads, ...(post ? [post] : [])] : TOOLS;
         return Response.json(rpcResult(id, { tools: servedTools<{ name: string }>(server, tools) }));
       }
       if (method === "tools/call") {
@@ -959,6 +981,24 @@ export class Gateway {
         if (!toolAllowed(server, name)) return Response.json(rpcFailure(id, -32602, "Unknown tool"));
         const args = isRecord(params.arguments) ? params.arguments : {};
         if (server === "app") {
+          if (name === POST_TOOL) {
+            const key = this.#feedKeys.get(botId);
+            const submit = openedIn?.privatePosts;
+            const fail = (message: string) => Response.json(rpcResult(id, toolText(message, true)));
+            // A request that crossed a turn, token change, or erase boundary loses its authority.
+            if (!key || !this.#privateFeed || !submit || !openedIn || openedIn.ended ||
+                this.#turns.get(botId) !== openedIn || this.#now() - openedIn.started > 15 * 60_000) {
+              return fail("Private posting requires an active chat turn from the owner.");
+            }
+            if (submit.submitted >= 3 || (args.intent === "suggest" && submit.suggested)) {
+              return fail("Private Feed limit reached for this turn.");
+            }
+            const result = this.#privateFeed.submit(this.ownerOf(botId), key, args);
+            if ("error" in result) return fail(result.error);
+            submit.submitted++;
+            if (args.intent === "suggest") submit.suggested = true;
+            return Response.json(rpcResult(id, toolText(JSON.stringify(result))));
+          }
           if (this.#meetings.handles(name)) {
             const result = await this.#meetings.call(botId, name, args);
             // A read's result is outside text: a question Main asks from now on may have been shaped by it.

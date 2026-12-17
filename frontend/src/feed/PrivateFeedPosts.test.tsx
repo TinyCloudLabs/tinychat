@@ -1,0 +1,262 @@
+import { afterEach, expect, test } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { FeedPostCommand, FeedPostsView } from "@tinyboilerplate/core";
+import { MAIN_BOT } from "@/bots/BotAvatar";
+import { botsNavStore, type BotsNavState } from "@/bots/botsNav";
+import { getAppSessionStore } from "@/lib/androidSessionStore";
+import { installDom } from "@/test/dom";
+import { requestFeedPosts, type FeedPostsRequest } from "./feedPostsApi";
+import { PrivateFeedPosts } from "./PrivateFeedPosts";
+import { PrivateFeedConflict } from "./privateFeedRequest";
+
+const owner = "did:pkh:eip155:1:0xabc";
+const other = "did:pkh:eip155:1:0xdef";
+const sibling = "b".repeat(32);
+const roster: BotsNavState = {
+  ownerDid: owner, selected: "main", chats: null, chatShown: false,
+  newBot: { enabled: false, counter: null, reason: null, open: () => {} },
+  bots: [
+    { key: "main", name: "Primary", face: MAIN_BOT, environment: "private" },
+    { key: sibling, name: "Lumen", face: MAIN_BOT, environment: "private" },
+    { key: "d".repeat(32), name: "Non-private", face: MAIN_BOT, environment: "regular" },
+  ],
+};
+const post: FeedPostsView["posts"][number] = {
+  id: "c".repeat(32), bot: sibling, topic: "conversation", title: "Keep the studio?",
+  body: "Lease offer expires soon. <img src='unsafe'> https://invalid.example",
+  createdAt: 1797507000000, state: "pending", intent: "suggest", publishedAt: null,
+};
+const published: typeof post = {
+  ...post, id: "a".repeat(32), bot: "main", title: "Latest article", topic: "article",
+  state: "published", publishedAt: post.createdAt + 5000,
+};
+const view: FeedPostsView = { posts: [post], rules: [] };
+let root: Root | undefined;
+let host: HTMLDivElement;
+let restore: (() => void) | undefined;
+
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount());
+  root = undefined;
+  botsNavStore.set(null);
+  restore?.();
+  restore = undefined;
+});
+
+async function render(request: FeedPostsRequest, account = owner) {
+  if (!restore) {
+    restore = installDom();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    botsNavStore.set(roster);
+  }
+  await act(async () => root!.render(<PrivateFeedPosts owner={account} request={request} />));
+}
+
+function button(label: string) {
+  const match = Array.from(host.querySelectorAll("button")).find(item => (item.getAttribute("aria-label") ?? item.textContent) === label);
+  if (!match) throw new Error(`Missing button ${label}`);
+  return match;
+}
+const click = (label: string) => act(async () => button(label).click());
+const select = (index: number, value: string) => act(async () => {
+  const picker = host.querySelectorAll("select")[index]!;
+  picker.value = value;
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+});
+
+test("hidden pilot leaves no controls, polling or focus requests", async () => {
+  let calls = 0;
+  await render(async () => { calls++; return null; });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(calls).toBe(1);
+  expect(host.childElementCount).toBe(0);
+});
+
+test("review before adding, inert content and distinct author, then confirmed removal", async () => {
+  const changes: FeedPostCommand[] = [];
+  await render(async (_, __, change) => {
+    if (!change) return view;
+    changes.push(change);
+    return { posts: change.action === "approve" ? [{ ...post, state: "published", publishedAt: Date.now() }] : [], rules: [] };
+  });
+  const article = host.querySelector("article")!;
+  expect(article.textContent).toContain("Lumen");
+  expect(article.textContent).toContain("TinyCloud One · Suggestion");
+  expect(article.textContent).toContain(post.body);
+  expect(article.querySelector("img[src='unsafe'], a")).toBeNull();
+  expect(changes).toHaveLength(0);
+  await click("Add to Feed");
+  expect(host.textContent).toContain("Private post");
+  expect(host.textContent).not.toContain("Add to Feed");
+  await click("Remove");
+  await click("Keep");
+  expect(changes).toHaveLength(1);
+  await click("Remove");
+  await click("Remove post");
+  expect(changes).toEqual([{ action: "approve", id: post.id }, { action: "remove", id: post.id }]);
+  expect(host.querySelector("article")).toBeNull();
+});
+
+test("long drafts leave room for the Feed and can only be approved from the full text", async () => {
+  const long = { ...post, body: "A line\n".repeat(8) + "Check the fine print." };
+  await render(async () => ({ ...view, posts: [long] }));
+  expect(host.textContent).not.toContain("Check the fine print.");
+  expect(host.textContent).not.toContain("Add to Feed");
+  await click("Read full draft");
+  expect(host.textContent).toContain(long.body);
+  expect(button("Add to Feed").disabled).toBe(false);
+  await click("Show less");
+  expect(host.textContent).not.toContain("Add to Feed");
+});
+
+test("older pending drafts come first, and dismissing only targets the selected draft", async () => {
+  const changes: FeedPostCommand[] = [];
+  await render(async (_, __, change) => {
+    if (change) changes.push(change);
+    return { posts: change ? [published] : [published, { ...post, intent: "post" }], rules: [] };
+  });
+  expect(host.textContent).toContain("TinyCloud One · Draft");
+  expect(host.textContent).not.toContain(published.title);
+  await click("All 2 private posts");
+  expect(host.textContent).toContain(published.title);
+  await click("Dismiss");
+  expect(changes).toEqual([{ action: "dismiss", id: post.id }]);
+  expect(host.querySelector("article")?.textContent).toContain("Primary");
+});
+
+test("only private assistants have rules, and a mode change requires confirmation for exactly one bot and category", async () => {
+  const changes: FeedPostCommand[] = [];
+  await render(async (_, __, change) => {
+    if (change) changes.push(change);
+    return { ...view, rules: [{ bot: sibling, topic: "article", mode: change ? "auto" : "proactive" }] };
+  });
+  await click("Posting rules");
+  const radios = () => [...host.querySelectorAll<HTMLInputElement>("input[type=radio]")];
+  expect(host.textContent).not.toContain("Non-private");
+  expect(host.querySelector("select")?.value).toBe(sibling);
+  expect(radios()[0]!.checked).toBe(true);
+  await select(1, "article");
+  expect(radios()[2]!.checked).toBe(true);
+  await act(async () => radios()[1]!.click());
+  await select(0, "main");
+  expect(button("Save rule").disabled).toBe(true);
+  await select(0, sibling);
+  expect(radios()[2]!.checked).toBe(true);
+  await act(async () => radios()[1]!.click());
+  expect(changes).toHaveLength(0);
+  await click("Save rule");
+  expect(changes).toEqual([{ action: "set_mode", bot: sibling, topic: "article", mode: "auto" }]);
+  await click("Posting rules");
+  await select(1, "article");
+  expect(radios()[1]!.checked).toBe(true);
+  expect(host.textContent).toContain("assistant chooses the category");
+});
+
+test("a missing or mismatched roster never attributes an unknown author to Main or offers stale controls", async () => {
+  await render(async () => view);
+  await act(async () => botsNavStore.set({ ...roster, bots: roster.bots.slice(0, 1) }));
+  expect(host.querySelector("article")?.textContent).toContain("assistant unavailable");
+  expect(host.textContent).not.toContain("Primary");
+  await act(async () => botsNavStore.set({ ...roster, ownerDid: other }));
+  await click("Posting rules");
+  expect(host.textContent).not.toContain("Lumen");
+  expect(host.querySelector("select")).toBeNull();
+});
+
+test("new chat results arrive on returning to Feed, and a late mutation cannot cross accounts", async () => {
+  let calls = 0;
+  let finish!: (data: FeedPostsView) => void;
+  let writing!: AbortSignal;
+  const request: FeedPostsRequest = async (account, signal, change) => {
+    if (change) {
+      writing = signal;
+      return new Promise(resolve => { finish = resolve; });
+    }
+    calls++;
+    return account === owner && calls > 1 ? view : { posts: [], rules: [] };
+  };
+  await render(request);
+  expect(host.querySelector("article")).toBeNull();
+  await act(async () => botsNavStore.set({ ...roster, chatShown: true }));
+  await act(async () => botsNavStore.set(roster));
+  expect(calls).toBe(2);
+  expect(host.textContent).toContain(post.title);
+  await click("Add to Feed");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(calls).toBe(2);
+  await render(request, other);
+  expect(writing.aborted).toBe(true);
+  await act(async () => finish(view));
+  expect(host.textContent).not.toContain(post.title);
+});
+
+test("an uncertain write disables approval until the user gets a fresh snapshot", async () => {
+  let committed = false;
+  await render(async (_, __, change) => {
+    if (change) { committed = true; throw new Error("private message"); }
+    return committed ? { posts: [published], rules: [] } : view;
+  });
+  await click("Add to Feed");
+  expect(button("Add to Feed").disabled).toBe(true);
+  expect(host.textContent).not.toContain("private message");
+  await click("Refresh private posts");
+  expect(host.textContent).toContain(published.title);
+  expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+test("at either capacity limit, the owner can see what to clear before requesting more posts", async () => {
+  const full = Array.from({ length: 40 }, (_, n) => ({
+    ...(n < 12 ? post : published),
+    id: n.toString(16).padStart(32, "0"),
+  }));
+  await render(async () => ({ posts: full, rules: [] }));
+  expect(host.textContent).toContain("All 40 spaces");
+  await render(async () => ({ posts: full.slice(0, 12), rules: [] }));
+  expect(host.textContent).toContain("12 waiting for review");
+});
+
+test("a stale action keeps the review visible until refresh and does not repeat it", async () => {
+  let stale = false;
+  await render(async (_, __, change) => {
+    if (change) { stale = true; throw new PrivateFeedConflict(); }
+    return stale ? { posts: [], rules: [] } : view;
+  });
+  await click("Dismiss");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Refresh");
+  expect(button("Dismiss").disabled).toBe(true);
+  await click("Refresh private posts");
+  expect(host.querySelector("article")).toBeNull();
+});
+
+test("the owner API validates commands, rejects stale sessions and accepts no secrets from a response", async () => {
+  restore = installDom({ localStorage: undefined });
+  getAppSessionStore().setSession("test-token", 600, "0xABC");
+  const fetchBefore = globalThis.fetch;
+  const calls: RequestInit[] = [];
+  try {
+    globalThis.fetch = (async (url, init) => {
+      expect(String(url)).toEndWith("/api/bots/main/feed-posts");
+      calls.push(init!);
+      if (calls.length === 2) return Response.json({ ...view, token: "hidden" });
+      if (calls.length === 3) getAppSessionStore().setSession("new-token", 600, "0xDEF");
+      return Response.json(view);
+    }) as typeof fetch;
+    const signal = new AbortController().signal;
+    expect(await requestFeedPosts(other, signal)).toBeNull();
+    expect(calls).toHaveLength(0);
+    const command = { action: "approve", id: post.id } as const;
+    expect(await requestFeedPosts(owner, signal, command)).toEqual(view);
+    expect(calls[0]?.method).toBe("PUT");
+    expect(calls[0]?.cache).toBe("no-store");
+    expect(calls[0]?.redirect).toBe("error");
+    expect(new Headers(calls[0]?.headers).get("Authorization")).toBe("Bearer test-token");
+    expect(JSON.parse(String(calls[0]?.body))).toEqual(command);
+    await expect(requestFeedPosts(owner, signal)).rejects.toThrow();
+    expect(await requestFeedPosts(owner, signal)).toBeNull();
+    await expect(requestFeedPosts(other, signal, { action: "approve", id: "bad" })).rejects.toThrow();
+    expect(calls).toHaveLength(3);
+  } finally { globalThis.fetch = fetchBefore; }
+});

@@ -8,12 +8,15 @@ import type { BotAvatar } from "./BotAvatar";
 import type { BotChats } from "./useBotChat";
 
 export interface NavBot {
+  environment?: "regular" | "private";
   key: string;
   name: string;
   face: ComponentProps<typeof BotAvatar>["bot"];
 }
 
 export interface BotsNavState {
+  /** Scope attribution to the current account, even while the shell is switching owners. */
+  ownerDid?: string;
   /** Main first, then oldest first; bots being deleted are left out. */
   bots: readonly NavBot[];
   /** The bot the Chat slot shows. */
