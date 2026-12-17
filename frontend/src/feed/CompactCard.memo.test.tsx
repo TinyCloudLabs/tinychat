@@ -15,6 +15,7 @@ test("a row is the same when everything it shows is: fresh but equal small objec
   expect(sameCompactRow(props(), props({ replies: { count: 2, unread: 1, from: "Roci" } }))).toBe(false);
   expect(sameCompactRow(props(), props({ suggestion: undefined }))).toBe(false);
   expect(sameCompactRow(props(), props({ now: 2 }))).toBe(false);
+  expect(sameCompactRow(props({ why: "Overdue" }), props({ why: "Update from Roci" }))).toBe(false);
   expect(sameCompactRow(props({ priority: 1 }), props())).toBe(false);
   // A new handler is a change too: callers keep one per card (HomeFeedEntries rowOpener).
   expect(sameCompactRow(props(), props({ onOpen: () => {} }))).toBe(false);
@@ -49,5 +50,20 @@ test("a connected agent named like a private bot keeps its own mark and visible 
     expect(host.querySelector("[data-agent-mark]")?.textContent).toBe("T");
     expect(host.querySelector("[data-feed-connection]")?.textContent).toBe("Connected agent");
     expect(host.querySelector("[data-private-cloud-character]")).toBeNull();
+  }
+});
+
+test("why it's here is one plain line in every layout, named for a screen reader only, and part of the row's name", async () => {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  for (const over of [{}, { editorial: true }, { layout: "tile" as const }]) {
+    await act(async () => root!.render(<CompactCard {...props({ ...over, why: "Roci <b>needs</b> your answer" })} />));
+    expect([...host.querySelectorAll("[data-why-here]")].map((line) => line.innerHTML)).toEqual(['<span class="sr-only">Why it\'s here: </span>Roci &lt;b&gt;needs&lt;/b&gt; your answer']);
+    const button = host.querySelector("button")!;
+    expect(button.getAttribute("aria-label") ?? button.textContent).toContain("Why it's here: Roci <b>needs</b> your answer");
+    await act(async () => root!.render(<CompactCard {...props(over)} />));
+    expect(host.querySelector("[data-why-here]")).toBeNull();
   }
 });

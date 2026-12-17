@@ -21,6 +21,8 @@ export interface RankableItem {
   key: string;
   /** Who posted it: an agent's name or source id. Learned rates are kept per agent. */
   agent: string;
+  /** The name the owner sees for that agent, for the reason line only. */
+  agentLabel?: string;
   /** What the card asks for ("ship", "spend", "news"…). Learned rates are kept per type. */
   cardType: string;
   /** "decision", "ask", "update", "page", "incident". */

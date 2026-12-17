@@ -1,7 +1,8 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
-import { act, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
+import { createDefaultFeedPolicy } from "./parse";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
 import { LaterTodayDrawer } from "./LaterTodayDrawer";
@@ -358,4 +359,37 @@ test("TuneFeedSheet shows copy-paste agent onboarding when no Courier agents are
   await act(async () => { curatorTargetBtn.click(); });
   await act(async () => { copyBtn.click(); });
   expect(copiedTexts[2]).toContain("Context Curator (Daily Context Curation only)");
+});
+
+test("Learn my order is off until the owner turns it on, says what it uses, and saves at once", async () => {
+  const policy = createDefaultFeedPolicy("Sample");
+  const onApply = mock(async () => {});
+  let saves = async (_on: boolean) => {};
+  function Sheet({ saved = true, offered = true }: { saved?: boolean; offered?: boolean }) {
+    const [on, setOn] = useState(false);
+    const learnOrder = { on, set: async (next: boolean) => { await saves(next); setOn(next); } };
+    return <TuneFeedSheet open onOpenChange={() => {}} policy={saved ? policy : null} onApply={onApply} learnOrder={offered ? learnOrder : null} />;
+  }
+  const host = await mount(<Sheet />);
+  const toggle = () => host.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+  expect(document.getElementById(toggle().getAttribute("aria-labelledby")!)!.textContent).toBe("Learn my order");
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(document.getElementById(toggle().getAttribute("aria-describedby")!)!.textContent).toBe("Uses your chat allowance to read each new card once. What it learns stays in your space.");
+
+  saves = async () => { throw new Error("offline"); };
+  await act(async () => { toggle().click(); });
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(host.querySelector("[data-learn-order] [role=alert]")!.textContent).toBe("Could not save that. Try again.");
+
+  saves = async () => {};
+  await act(async () => { toggle().click(); });
+  expect(toggle().getAttribute("aria-checked")).toBe("true");
+  expect(host.querySelector("[data-learn-order] [role=alert]")).toBeNull();
+  expect(onApply).not.toHaveBeenCalled();
+  await act(async () => { toggle().click(); });
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+
+  // Nothing to learn from without saved rules, and no switch where the device cannot use the order.
+  expect((await mount(<Sheet saved={false} />)).querySelector("[data-learn-order]")).toBeNull();
+  expect((await mount(<Sheet offered={false} />)).querySelector("[data-learn-order]")).toBeNull();
 });

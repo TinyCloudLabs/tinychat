@@ -72,6 +72,16 @@ describe("pinned top", () => {
   });
 });
 
+describe("the reason line", () => {
+  test("uses the agent's shown name, while learning stays with its id", () => {
+    const named = { agent: "agent-7f3", agentLabel: "Harbor" };
+    const reasons = (items: RankableItem[]) => rankItems(items, { nowMs: START, windowId: "workday" }, null).map((entry) => entry.reason);
+    expect(reasons([item("reply", { ...named, unreadReply: true })])).toEqual(["Harbor replied to you"]);
+    const renamed = habit(12).map((session) => ({ ...session, items: session.items.map((entry) => ({ ...entry, agentLabel: "Someone else" })) }));
+    expect(trainRanker(renamed, START + 13 * DAY)).toEqual(trainRanker(habit(12), START + 13 * DAY));
+  });
+});
+
 describe("logistic regression", () => {
   const examples = Array.from({ length: 80 }, (_, index) => {
     const on = index % 2;

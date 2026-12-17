@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { HomeFeedEntry, HomeFeedSnapshot } from "../feedStoreTypes";
-import { cardContentHash, historyOf, rankerCardKey } from "./history";
+import { cardContentHash, historyOf, rankerCardKey, visitCard } from "./history";
 
 const START = Date.parse("2026-03-02T15:00:00.000Z");
 const MINUTE = 60_000;
@@ -65,4 +65,10 @@ test("the content hash follows what the card says, not when it was posted", () =
   for (const change of [{ title: "b" }, { body: "b" }, { kind: "post" }, { choices: [{ label: "Yes" }] }, { payload: { type: "bug" } }]) {
     expect(cardContentHash({ ...first, ...change } as never)).not.toBe(cardContentHash(first));
   }
+});
+
+test("the same stored card gives the same visit card, so its hash is worked out once", () => {
+  const stored = { ...card("a"), payload: undefined } as never as Parameters<typeof visitCard>[0];
+  expect(visitCard(stored)).toBe(visitCard(stored));
+  expect(visitCard(stored).payload).toEqual({});
 });

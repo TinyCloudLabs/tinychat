@@ -128,6 +128,7 @@ test("HomeFeedEntries drops into scrollable Preview feed from Tune feed, switche
     expect(host.textContent).toContain("Sleep readiness brief");
     expect(host.textContent).not.toContain("Evening 10m breathwork");
     expect(host.querySelector("[data-feed-preview-banner]")).toBeNull();
+    expect(host.querySelector("[data-why-here]")?.textContent).toBe("Why it's here: Morning · Morning brief");
 
     // Open Tune feed, choose Evening, and tap Preview feed.
     const tuneBtn = findButton(host, "Tune feed")!;
@@ -147,6 +148,8 @@ test("HomeFeedEntries drops into scrollable Preview feed from Tune feed, switche
     expect(banner.textContent).toContain("Evening");
     expect(host.textContent).toContain("Evening 10m breathwork");
     expect(host.textContent).not.toContain("Sleep readiness brief");
+    // The line explains the owner's own Feed, not rules they are trying out.
+    expect(host.querySelector("[data-why-here]")).toBeNull();
 
     // Flipping back to Morning directly from the Preview feed banner re-evaluates immediately.
     const bannerMorningChip = host.querySelector<HTMLButtonElement>("[data-banner-window-chip='morning']")!;

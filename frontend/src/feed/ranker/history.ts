@@ -13,13 +13,25 @@ export function rankerCardKey(sourceId: string, cardId: string): string {
   return JSON.stringify([sourceId, cardId]);
 }
 
+type HashedCard = Pick<VisitCard, "kind" | "title" | "body" | "choices" | "payload">;
+const contentHashes = new WeakMap<HashedCard, string>();
 /** Changes when what the card says or asks for changes, so a first look is made again only then. */
-export function cardContentHash(card: Pick<VisitCard, "kind" | "title" | "body" | "choices" | "payload">): string {
+export function cardContentHash(card: HashedCard): string {
+  const known = contentHashes.get(card);
+  if (known) return known;
   const choices = (card.choices ?? []).map((choice) => (choice as { label?: unknown }).label ?? null);
-  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([card.kind, card.payload.type ?? null, card.title, card.body, choices])))).slice(0, 16);
+  const hash = bytesToHex(sha256(utf8ToBytes(JSON.stringify([card.kind, card.payload.type ?? null, card.title, card.body, choices])))).slice(0, 16);
+  contentHashes.set(card, hash);
+  return hash;
 }
 
-const visitCard = (card: StoredCard): VisitCard => ({ ...card, payload: card.payload ?? {} });
+const visitCards = new WeakMap<StoredCard, VisitCard>();
+/** The same object for the same stored card, so what is worked out from it once (its hash) is kept. */
+export function visitCard(card: StoredCard): VisitCard {
+  let known = visitCards.get(card);
+  if (!known) visitCards.set(card, (known = { ...card, payload: card.payload ?? {} }));
+  return known;
+}
 
 export function historyOf(snapshot: Pick<HomeFeedSnapshot, "entries" | "historicalEntries" | "sitrep">): CardHistory[] {
   // "Drop this card" on a board question goes out as an answer; the response and the answer carry the same time.

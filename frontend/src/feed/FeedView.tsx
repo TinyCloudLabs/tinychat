@@ -589,7 +589,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     return source.subscribe(sync);
   }, [tcw, source, adaptiveOn]);
   const learnSetting = useLearnSetting(tcw, adaptiveOn);
-  useLearnedOrder({ tcw, source, policy: feedPolicy.stored, backendUrl, sessionStore, on: learnSetting?.on ?? false });
+  const learned = useLearnedOrder({ tcw, source, policy: feedPolicy.stored, backendUrl, sessionStore, on: learnSetting?.on ?? false });
   const adaptiveConfig: AdaptiveFeedConfig | undefined = useMemo(
     () =>
       adaptiveOn
@@ -616,9 +616,11 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
             onDiscussWithMain: discussWithMain,
             onOpenConnectors: openConnectors,
             onOpenCapture: openCapture,
+            learned,
+            learnOrder: learnSetting,
           }
         : undefined,
-    [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
+    [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture, learned, learnSetting],
   );
   return source
     ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
