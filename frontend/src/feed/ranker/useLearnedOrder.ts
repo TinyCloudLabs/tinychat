@@ -6,7 +6,7 @@ import { feedPolicyDatabase, type StoredFeedPolicy } from "../adaptive/store";
 import type { HomeFeedSource } from "../feedStoreTypes";
 import { chatFirstLooks } from "./firstLook";
 import { historyOf } from "./history";
-import { readCachedLearnedOrder, writeCachedLearnedOrder } from "./learnedCache";
+import { readCachedLearnedOrder, writeCachedLearnSetting, writeCachedLearnedOrder } from "./learnedCache";
 import { learnInWorker } from "./learnRunner";
 import { refreshLearnedOrder, type LearnedOrder } from "./refresh";
 import { readFirstLooks, readLearnSetting } from "./store";
@@ -69,8 +69,13 @@ export function useLearnedOrder({ tcw, source, policy, backendUrl, sessionStore,
       void inBackground(async () => {
         if (controller.signal.aborted || !sameAccount()) return;
         const db = feedPolicyDatabase(tcw);
-        // The owner's space decides, before any card is read: they may have turned this off on another device.
-        if (!(await readLearnSetting(db)) || controller.signal.aborted || !sameAccount()) return;
+        // The owner's space decides, before any card is read: they may have turned this off on another device. Then this
+        // device's copy of the learned order goes at once, not when the Feed next opens.
+        if (!(await readLearnSetting(db))) {
+          if (sameAccount()) writeCachedLearnSetting(tcw, false);
+          return;
+        }
+        if (controller.signal.aborted || !sameAccount()) return;
         const next = await refreshLearnedOrder({
           db,
           history: historyOf(snapshot),

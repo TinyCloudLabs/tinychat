@@ -7,7 +7,7 @@ import { createDefaultFeedPolicy } from "../adaptive/parse";
 import type { StoredFeedPolicy } from "../adaptive/store";
 import type { HomeFeedSnapshot, HomeFeedSource } from "../feedStoreTypes";
 import { learn } from "./learn";
-import { writeCachedLearnedOrder } from "./learnedCache";
+import { readCachedLearnSetting, readCachedLearnedOrder, writeCachedLearnSetting, writeCachedLearnedOrder } from "./learnedCache";
 import type { LearnedOrder } from "./refresh";
 import { firstLookKey, saveFirstLooks } from "./store";
 import { sqliteFeedDatabase } from "@/test/sqliteFeedDatabase.fixture";
@@ -108,6 +108,25 @@ describe("useLearnedOrder", () => {
     const at = fixture({}, { saved: 0 });
     await render(at, true);
     expect(at.queries).toEqual(["SELECT learn_order FROM feed_ml_settings WHERE id = 1"]);
+  });
+
+  test("turned off on another device, the copy on this device goes in the same visit", async () => {
+    open();
+    const at = fixture({}, { saved: 0 });
+    writeCachedLearnSetting(at.tcw, true);
+    writeCachedLearnedOrder(at.tcw, learned(true));
+    await render(at, true);
+    expect(at.queries).toEqual(["SELECT learn_order FROM feed_ml_settings WHERE id = 1"]);
+    expect(readCachedLearnSetting(at.tcw)).toBe(false);
+    expect(readCachedLearnedOrder(at.tcw)).toBeNull();
+  });
+
+  test("still on in the owner's space, the copy on this device stays", async () => {
+    open();
+    const at = fixture();
+    writeCachedLearnSetting(at.tcw, true);
+    await render(at, true);
+    expect(readCachedLearnSetting(at.tcw)).toBe(true);
   });
 
   test("waits for the whole history", async () => {
