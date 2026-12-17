@@ -157,12 +157,14 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Pro
         : pending.length >= 12 && <p className="text-sm text-muted-foreground">12 waiting for review. Add or dismiss one to receive more suggestions.</p>}
       {rulesOpen && <PostingRules bots={bots} rules={view.rules} first={ordered[0]} blocked={blocked} save={refresh} />}
       {!hasMeetingCard && primary && openMeetingDraft && bridge?.getDraft && bridge.setDraft && !blocked && !rulesOpen && (
-        <div className="flex flex-wrap items-center gap-x-3 px-1 text-sm">
-          <span className="text-muted-foreground">Start a draft in Chat with {primary.name}</span>
-          <button type="button" className={quiet} onClick={() => draft(PREP_REQUEST)}>Prepare for a meeting</button>
-          {offerRecap && <button type="button" className={quiet} onClick={() => draft(RECAP_REQUEST)}>
+        <div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-sm">
+          <span className="w-full text-muted-foreground sm:mr-auto sm:w-auto">Start a draft in Chat with {primary.name}</span>
+          <Button type="button" variant="outline" className="w-full rounded-full border-border sm:w-auto" onClick={() => draft(PREP_REQUEST)}>
+            Prepare for a meeting
+          </Button>
+          {offerRecap && <Button type="button" variant="outline" className="w-full rounded-full border-border sm:w-auto" onClick={() => draft(RECAP_REQUEST)}>
             Recap my last meeting{review ? " for review" : " in my Feed"}
-          </button>}
+          </Button>}
         </div>
       )}
       {visible.map(post => <PrivateCard key={post.id} post={post} bot={bots.find(b => b.key === post.bot)} blocked={blocked} save={refresh} />)}
