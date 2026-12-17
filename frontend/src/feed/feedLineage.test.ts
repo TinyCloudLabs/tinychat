@@ -54,3 +54,22 @@ test("an entry outside the index is resolved against the indexed revisions", () 
   const outside = revision("ask", 2, ["later"]);
   expect(lineageIndex([first]).lineageKey(outside)).toBe(entryKey(first));
 });
+
+test("an edited card splits its lineage, and the latest still carries the commented earlier revision", () => {
+  const commented: HomeFeedEntry = { ...revision("ask", 1, []), currentIssuance: false,
+    responses: [{ responseId: "c1", cardId: "ask", revision: 1, issuanceId: "issuance-ask-1", kind: "message", text: "Is Friday too late?", createdAt: "2026-10-28T12:01:30Z", sequence: 1 } as FeedResponse] };
+  const edited: HomeFeedEntry = { ...revision("ask", 2, ["Friday is fine."], { title: "Ship it Friday?" }), currentIssuance: true };
+  const index = lineageIndex([edited, commented]);
+  expect(index.lineageKey(edited)).not.toBe(index.lineageKey(commented));
+  expect(index.revisionsOf(edited)).toEqual([commented, edited]);
+});
+
+test("replies that turn a post with replies into a thread keep one lineage", () => {
+  const post = revision("ask", 1, ["One"]);
+  post.state.card.payload = { ...post.state.card.payload, render: "post" };
+  const thread = revision("ask", 2, ["One", "Two"]);
+  thread.state.card.payload = { ...thread.state.card.payload, render: "thread" };
+  const index = lineageIndex([post, thread]);
+  expect(index.lineageKey(thread)).toBe(entryKey(post));
+  expect(index.replyChain(thread)).toEqual([post, thread]);
+});

@@ -1188,3 +1188,73 @@ test("leaving the feed lets go of a held own-answer draft", async () => {
   await view.unmount();
   expect(isOriginMoveDeferred()).toBe(false);
 });
+
+/**
+ * A plain card the agent edited after the owner commented on revision 1 (a body change: a new lineage). Revision 1 is
+ * kept for its comment (`currentIssuance: false`); revision 2 is the card, and its agent replies to that comment.
+ */
+function editedAfterComment(answered = false) {
+  const older = plain();
+  older.currentIssuance = false;
+  older.responses = [{ responseId: "c1", cardId: "plain-one", revision: 1, issuanceId: "issuance-1", kind: "message", text: "Is Friday too late?", createdAt: "2026-10-28T12:05:00Z", sequence: 1000 }];
+  if (answered) older.state.response = { responseId: "a1", cardId: "plain-one", revision: 1, issuanceId: "issuance-1", kind: "answer", choiceId: "hold", createdAt: "2026-10-28T12:06:00Z", sequence: 1 };
+  const latest = plain();
+  latest.currentIssuance = true;
+  latest.state.card = { ...latest.state.card, revision: 2, issuanceId: "issuance-2", title: answered ? "Plain question, edited" : "Plain question", body: "Choose again: the plan changed.", createdAt: "2026-10-28T12:20:00Z",
+    payload: { render: "thread", replies: [{ text: "Friday is fine.", at: "2026-10-28T12:10:00Z", replyTo: "c1" }] } };
+  latest.view = { sourceId: "agent-one", cardId: "plain-one", revision: 2, issuanceId: "issuance-2" };
+  const store = persistence([latest]);
+  store.durable.historicalEntries = [older];
+  store.archive.push(older);
+  return store;
+}
+const rowsTitled = (host: ParentNode, title: string) => [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].filter((node) => node.textContent?.includes(title));
+const count = (text: string, part: string) => text.split(part).length - 1;
+
+test("an edited card with a comment on its earlier revision shows once, in the feed and on its agent's page, with the comment", async () => {
+  const store = editedAfterComment();
+  restore ??= installDom({});
+  const view = await mount(store.source());
+  await chooseView(view.host, "History");
+  // The unanswered earlier revision is not a second card in History.
+  expect(rowsTitled(view.host, "Plain question")).toHaveLength(1);
+  expect(view.host.querySelector('section[aria-label="History"]')?.textContent ?? "").not.toContain("Plain question");
+  await open(view.host, "Plain question");
+  const thread = comments(view.host)!.textContent!;
+  expect(thread).toContain("Is Friday too late?");
+  expect(thread).toContain("Friday is fine.");
+  // The agent's page lists the card once, and the comment once.
+  await act(async () => view.host.querySelector<HTMLButtonElement>('header button[aria-label^="Agents"]')!.click());
+  const list = view.host.querySelector<HTMLElement>('section[aria-label="Your agents"]')!;
+  await act(async () => [...list.querySelectorAll("button")].find((node) => node.textContent?.includes("Test agent"))!.click());
+  const page = view.host.querySelector<HTMLElement>('section[aria-label="Conversation with Test agent"]')!.textContent!;
+  expect(count(page, "Plain question")).toBe(1);
+  expect(count(page, "Is Friday too late?")).toBe(1);
+  expect(page).toContain("Friday is fine.");
+});
+
+test("an earlier, answered revision in History is read only: no comment box, no options, and a way to the latest version", async () => {
+  const store = editedAfterComment(true);
+  const view = await mount(store.source());
+  await chooseView(view.host, "History");
+  const history = view.host.querySelector<HTMLElement>('section[aria-label="History"]')!;
+  const row = [...history.querySelectorAll<HTMLElement>("li[data-card-key]")].find((node) => node.textContent?.includes("Plain question") && !node.textContent.includes("edited"))!;
+  expect(row).toBeDefined();
+  await act(async () => [...row.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')].filter(live)[0]!.click());
+  const older = card(view.host, "Plain question");
+  expect(older.textContent).toContain("This is an earlier version of this card. Reply on the latest one.");
+  expect(hasButton(older, "Leave a comment for Test agent")).toBe(false);
+  expect(older.querySelector("textarea")).toBeNull();
+  expect([...(older.querySelectorAll<HTMLButtonElement>("fieldset button[aria-pressed]"))].every((node) => node.disabled)).toBe(true);
+  expect(hasButton(older, "Change answer")).toBe(false);
+  // Read only, it still shows the agent's later reply to its comment, and no error.
+  const thread = older.querySelector('section[aria-label="Comments"]')!.textContent!;
+  expect(thread).toContain("Is Friday too late?");
+  expect(thread).toContain("Friday is fine.");
+  expect(older.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => button(older, "Open the latest version").click());
+  const latest = card(view.host, "Plain question, edited");
+  expect(hasButton(latest, "Leave a comment for Test agent")).toBe(true);
+  expect(store.messages).toEqual([]);
+  expect(store.responses).toEqual([]);
+});
