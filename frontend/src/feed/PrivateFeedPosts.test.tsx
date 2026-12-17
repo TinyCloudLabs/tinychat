@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { FeedPostCommand, FeedPostsView } from "@tinyboilerplate/core";
+import { clearMainBotBridge, mainBotBridgeStore, type MainBotBridge } from "@/bots/mainBotBridge";
 import { MAIN_BOT } from "@/bots/BotAvatar";
 import { botsNavStore, type BotsNavState } from "@/bots/botsNav";
 import { getAppSessionStore } from "@/lib/androidSessionStore";
@@ -40,11 +41,12 @@ afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
   botsNavStore.set(null);
+  clearMainBotBridge();
   restore?.();
   restore = undefined;
 });
 
-async function render(request: FeedPostsRequest, account = owner, askForRecap?: (prompt: string) => void) {
+async function render(request: FeedPostsRequest, account = owner, openMeetingDraft?: () => void) {
   if (!restore) {
     restore = installDom();
     host = document.createElement("div");
@@ -52,7 +54,7 @@ async function render(request: FeedPostsRequest, account = owner, askForRecap?: 
     root = createRoot(host);
     botsNavStore.set(roster);
   }
-  await act(async () => root!.render(<PrivateFeedPosts owner={account} request={request} askForRecap={askForRecap} />));
+  await act(async () => root!.render(<PrivateFeedPosts owner={account} request={request} openMeetingDraft={openMeetingDraft} />));
 }
 
 function button(label: string) {
@@ -284,35 +286,73 @@ test("the owner API validates commands, rejects stale sessions and accepts no se
   } finally { globalThis.fetch = fetchBefore; }
 });
 
-test("first meeting recap is explicit, private and routed to this owner’s primary Chat", async () => {
-  const prompts: string[] = [];
-  const ask = (prompt: string) => prompts.push(prompt);
-  const title = "Ask Primary for a private Feed recap of my last meeting";
+function mountChat(account = owner) {
+  let draft = "";
+  mainBotBridgeStore.set({
+    account, asks: {} as MainBotBridge["asks"], working: false,
+    getDraft: () => draft, setDraft: text => { draft = text; },
+    sendMain: () => { throw new Error("never send on click"); },
+  });
+  return () => draft;
+}
+
+const prep = "Prepare for a meeting";
+const recap = "Recap my last meeting in my Feed";
+
+test("prepare a named meeting without posting, saving preferences or overwriting another draft", async () => {
+  let opened = 0;
+  const open = () => { opened++; };
+  const draft = mountChat();
   await render(async () => view);
-  expect(host.textContent).not.toContain(title);
-  await render(async () => view, owner, ask);
-  expect(prompts).toHaveLength(0);
-  await click(title);
-  expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toContain("one private meeting recap");
-  expect(prompts[0]).toContain("source and date");
-  expect(prompts[0]).toContain("access or evidence is missing");
-  expect(prompts[0]).not.toContain(post.body);
-  await render(async () => view, other, ask);
-  expect(host.textContent).not.toContain(title);
+  expect(host.textContent).not.toContain(prep);
+  await render(async () => view, owner, open);
+  expect(draft()).toBe("");
+  expect(host.textContent).toContain("Start a draft in Chat with Primary");
+  await click(prep);
+  const original = draft();
+  expect(original).toContain("related team calls");
+  expect(original).toContain("Keep this in chat");
+  expect(original).toEndWith("meeting with ");
+  expect(original).not.toContain(post.body);
+  expect(opened).toBe(1);
+  await click(recap);
+  expect(opened).toBe(1);
+  expect(draft()).toBe(original);
+  expect(host.textContent).toContain("Finish it in Chat first");
+});
+
+test("recap is an editable request to post, only for this account's private primary Chat", async () => {
+  let opened = 0;
+  const open = () => { opened++; };
+  await render(async () => view, owner, open);
+  expect(host.textContent).not.toContain(recap);
+  await act(async () => { mountChat(other); });
+  expect(host.textContent).not.toContain(prep);
+  expect(host.textContent).not.toContain(recap);
+  let draft!: () => string;
+  await act(async () => { draft = mountChat(); });
+  await click(recap);
+  expect(opened).toBe(1);
+  expect(draft()).toContain("one private meeting recap");
+  expect(draft()).toContain("source and date");
+  expect(draft()).toContain("access or evidence is missing");
+  expect(draft()).not.toContain(post.body);
+  await render(async () => view, other, open);
+  expect(host.textContent).not.toContain(recap);
 });
 
 test("recap shortcut respects the pilot, topic rules, capacity and existing meeting cards", async () => {
   const ask = () => { throw new Error("never send on mount"); };
-  const title = "Ask Primary for a private Feed recap of my last meeting";
+  mountChat();
   await render(async () => null, owner, ask);
   expect(host.childElementCount).toBe(0);
   await render(async () => ({ ...view, rules: [{ bot: "main", topic: "meeting", mode: "off" }] }), owner, ask);
-  expect(host.textContent).not.toContain(title);
+  expect(host.textContent).not.toContain(recap);
+  expect(host.textContent).toContain(prep);
   await render(async () => ({ ...view, rules: [{ bot: "main", topic: "meeting", mode: "ask" }] }), owner, ask);
-  expect(host.textContent).toContain(title + " for review");
+  expect(host.textContent).toContain("Recap my last meeting for review");
   await render(async () => ({ ...view, posts: [{ ...published, topic: "meeting" }] }), owner, ask);
-  expect(host.textContent).not.toContain(title);
+  expect(host.textContent).not.toContain(recap);
   await render(async () => ({ ...view, posts: Array.from({ length: 40 }, (_, i) => ({ ...published, id: String(i).padStart(32, "0") })) }), owner, ask);
-  expect(host.textContent).not.toContain(title);
+  expect(host.textContent).not.toContain(recap);
 });

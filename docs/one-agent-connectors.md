@@ -27,6 +27,14 @@ The assistant can use those sources together only with the owner's permission. T
 | Private Feed | [Posting](../bots/src/feed-posts.ts) and reading are separate. A suggestion, a question and a request to approve an external action have different consequences. A private note never authorizes a send. |
 | Scheduled work | The [scheduled worker](../bots/src/feed-task-runtime.ts) reads Feed summaries and checks the snapshot again. It cannot yet prepare a brief from a future event and transcript, nor does it run an arbitrary chat session on a timer. |
 
+## First use to test now
+
+Start with one conversation and an existing source. In the pilot, a successful meeting import and an available primary private chat can offer two editable drafts before the first meeting card. “Prepare for a meeting” asks who the owner is meeting and keeps the answer in Chat. “Recap my last meeting” asks for one private Feed card under the existing posting rule. Nothing runs on import or on opening a draft. The owner can change the meeting or the destination before sending. A meeting read still needs its own grant.
+
+Compare these shortcuts with simply mentioning a return meeting in Chat. Count the turns to a useful answer, including clarifications and permission prompts. A useful answer names a previous commitment, identifies what changed in a related team discussion, cites both calls by title and date, and suggests a question. If the records don’t support a claim, the assistant should say so. Try namesakes, a missing transcript and expired access. Watch for fabricated calendar access or private notes turning up in connected agent preferences. Use synthetic fixtures for automation and keep pilot measurements free of prompts and names.
+
+Only after the first result, offer “Do this again” and identify the trigger, sources, destination and how to stop it. That is a proposed follow-up. Choosing a Feed priority today changes the order of connected cards. It does not start a job.
+
 ## What to build in order
 
 1. **Start from the data already there.** Offer “Give me your take on my last call” and “What did I promise?” as explicit tasks. Show the sources used, a recommendation, the owner of the next action and any deadline. Let the owner correct it. An uploaded note or selected transcript should work before adding a provider.

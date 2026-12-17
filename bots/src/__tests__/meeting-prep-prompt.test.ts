@@ -10,6 +10,8 @@ const meetings = prompt.split("\n## Meetings\n")[1]?.split("\n## ")[0] ?? "";
 describe("Main's meeting prep instructions", () => {
   test("a return visit in a prep conversation starts a private brief, a passing mention does not", () => {
     expect(meetings).toMatch(/prep conversation.*meeting again.*brief here/i);
+    expect(meetings).toMatch(/repeat meeting.*offer to check prior calls/i);
+    expect(meetings).toMatch(/keep the brief here unless.*private Feed.*suggestions.*direct/i);
     expect(meetings).toMatch(/passing mention.*no lookup/i);
     expect(meetings).toMatch(/prep alone.*no web search, sharing, Feed post or schedule/i);
     expect(prompt).toMatch(/never claim to have checked their calendar/i);
@@ -24,6 +26,7 @@ describe("Main's meeting prep instructions", () => {
 
   test("distinguish sourced commitments from hypotheses and flag gaps", () => {
     expect(meetings).toMatch(/name and date.*exact citation.*each claim/i);
+    expect(meetings).toMatch(/labels can repeat.*title and date/i);
     expect(meetings).toMatch(/separate.*attendees agreed.*team hypotheses/i);
     expect(meetings).toMatch(/missing, partial or conflicting.*uncertain/i);
   });

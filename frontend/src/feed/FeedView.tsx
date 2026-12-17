@@ -451,7 +451,7 @@ function RouterFeedView(props: ComponentProps<typeof FeedView>) {
   const openCapture = useCallback(() => {
     void navigate(PATHS.capture);
   }, [navigate]);
-  return <FeedViewInner {...props} discussWithMain={discussWithMain} openConnectors={openConnectors} openCapture={openCapture} />;
+  return <FeedViewInner {...props} discussWithMain={discussWithMain} openMainChat={() => void navigate(botPath("main"))} openConnectors={openConnectors} openCapture={openCapture} />;
 }
 
 export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
@@ -459,7 +459,7 @@ export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string;
   return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
 }
 
-function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openMainChat, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openMainChat?: () => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
@@ -624,8 +624,8 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
         </FeedTasks>
         <PrivateFeedPosts
           owner={tcw?.did ?? ""}
-          askForRecap={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete)
-            ? discussWithMain : undefined}
+          openMeetingDraft={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete && !c.syncing)
+            ? openMainChat : undefined}
         />
       </>}
       finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
