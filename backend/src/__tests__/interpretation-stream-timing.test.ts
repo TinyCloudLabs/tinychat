@@ -16,7 +16,7 @@ const REQUEST_ID = "0b6f2c1e-9d4a-4e7b-8c3f-2a1d5e6f7a8b";
 // Multibyte on purpose: "思考" is 6 UTF-8 bytes, "é" 2, "🙂" 4.
 const SECRET_A = "SECRET思考é-4630"; // 19 bytes
 const SECRET_B = "🙂🙂"; // 8 bytes
-const SECRET_C = "abc"; // 3 bytes, sent next to a `reasoning` string that must not be counted twice
+const SECRET_C = "qzx"; // 3 bytes, sent next to a `reasoning` string that must not be counted twice
 const SECRET_D = "ignored-twin";
 const REASONING_BYTES = 19 + 8 + 3;
 const INTERP_FIELDS = ["interp_ttfb_ms", "interp_first_ms", "interp_rsn_frames", "interp_rsn_bytes"] as const;
