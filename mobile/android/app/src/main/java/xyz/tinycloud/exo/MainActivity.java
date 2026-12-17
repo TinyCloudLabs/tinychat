@@ -59,6 +59,8 @@ public class MainActivity extends BridgeActivity implements CaptureEngine.Listen
         registerPlugin(ReplicaStorePlugin.class);
         // TC-4554 Android Keystore-sealed backend session bearer storage.
         registerPlugin(SecureSessionPlugin.class);
+        // Phase 0 startup timing bridge (Activity.reportFullyDrawn at exo:feed-first-paint).
+        registerPlugin(PerfMetricsPlugin.class);
         commands = new LaunchCommandStore(this);
         if (savedInstanceState != null) consumedCommandId = savedInstanceState.getString("consumedCommandId");
         consumeIntent(getIntent());

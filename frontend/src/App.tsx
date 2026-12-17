@@ -123,6 +123,7 @@ import { afterFirstPaint } from "./lib/afterFirstPaint";
 import { Button } from "@/components/ui/button";
 import { FeedView, preloadHomeAskBox } from "./feed/FeedView";
 import { markBoot } from "./lib/bootMarks";
+import { afterPaintFrames, markExo } from "./lib/perfMarks";
 import { ChatSlot } from "./bots/ChatSlot";
 import { useBotHistoryDescriptorRenewal } from "./bots/historyAuthorization";
 import { resetEarlierHistory } from "./bots/earlierHistory";
@@ -397,6 +398,9 @@ export function App() {
   const featureInFlight = useInFlightWork(connectorsAsk && state === "ready");
   useEffect(() => { featureInFlightRef.current = featureInFlight; }, [featureInFlight]);
   useEffect(() => { if (tcw) markBoot("tc:tcw_ready"); }, [tcw]);
+  useEffect(() => {
+    if (state !== "booting") markExo("exo:session-settled", { state });
+  }, [state]);
   // A returning session: the Feed's ask box chunk loads while the session restores (code only, FeedView.tsx).
   useEffect(() => { if (sessionStoreRef.current.hasSession()) preloadHomeAskBox().catch(() => {}); }, []);
   const featureAccess = useHomeFeatureAccessState({
@@ -1835,6 +1839,18 @@ export function App() {
       )}
     </Suspense>
   ) : null;
+
+  const signedInShellMounted =
+    !shareToken
+    && !(isShareLinkPath(location.pathname) && !nativeSignInFlow.screenShown)
+    && isReady
+    && Boolean(tcw);
+  useEffect(() => {
+    if (!signedInShellMounted) return;
+    return afterPaintFrames(() => {
+      markExo("exo:shell-paint", { from: "session" });
+    });
+  }, [signedInShellMounted]);
 
   return (
     <HomeFeatureAccessContext.Provider value={featureAccess}>
