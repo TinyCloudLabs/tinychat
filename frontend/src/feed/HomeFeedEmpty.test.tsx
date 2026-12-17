@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { FEED_SKILL_URL } from "./strings";
-import { HomeFeedEntries } from "./HomeFeedEntries";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { saveWelcomeStorySeen } from "./adaptive/FeedWelcomeStory";
 import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 
 let restore: (() => void) | undefined;
@@ -25,13 +26,13 @@ function source(snapshot: HomeFeedSnapshot | "loading"): HomeFeedSource {
     subscribe() { return () => {}; },
   };
 }
-async function mount(snapshot: HomeFeedSnapshot | "loading") {
+async function mount(snapshot: HomeFeedSnapshot | "loading", adaptive?: AdaptiveFeedConfig) {
   restore ??= installDom();
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.add(root);
-  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={source(snapshot)} /></MemoryRouter>));
+  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={source(snapshot)} adaptive={adaptive} /></MemoryRouter>));
   await act(async () => {});
   return host;
 }
@@ -79,4 +80,19 @@ test("the view controls return once the feed has a card", async () => {
 
 test("a feed with only past cards keeps Done reachable", async () => {
   await mount({ ...empty, historicalEntries: [card()] });
+});
+
+test("after onboarding an empty or failed sync offers recovery instead of a meeting brief", async () => {
+  restore = installDom();
+  saveWelcomeStorySeen(true, "empty-sync");
+  const connected = { connected: true, itemCount: 0, lastSyncedAt: null };
+  const host = await mount(empty, { enabled: true, accountKey: "empty-sync", connectorSummaries: [
+    { ...connected, id: "google-meet", name: "Google Meet" },
+    { ...connected, id: "fireflies", name: "Fireflies", syncIncomplete: true, syncing: true },
+  ] });
+  const status = host.querySelector("[data-feed-live-sync-card]")?.textContent;
+  expect(status).toContain("No imports yet");
+  expect(status).toContain("Check sync");
+  expect(status).not.toContain("Ready");
+  expect(status).not.toContain("brief my meetings");
 });

@@ -40,13 +40,13 @@ export function FilesAccess(props: AccessProps) {
   return <ReadAreaAccess {...props} area="files" copy={FILES_ACCESS_STRINGS} />;
 }
 
-export function TelegramAccess(props: Omit<AccessProps, "onSettings">) {
-  return <ReadAreaAccess {...props} area="telegram" copy={TELEGRAM_ACCESS_STRINGS} />;
+export function TelegramAccess({ scopeShown, ...props }: Omit<AccessProps, "onSettings"> & { scopeShown?: boolean }) {
+  return <ReadAreaAccess {...props} area="telegram" copy={TELEGRAM_ACCESS_STRINGS} disclosure={scopeShown ? undefined : TELEGRAM_ACCESS_STRINGS.confirmBody} />;
 }
 
 /** Renders nothing while loading and when the service answers 404 (the feature is not on for this account). */
-function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, onNotNow, chatList = true }: AccessProps & {
-  area: ReadArea; copy: AccessCopy;
+function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, onNotNow, chatList = true, disclosure }: AccessProps & {
+  area: ReadArea; copy: AccessCopy; disclosure?: string;
 }) {
   const id = useId();
   const [saved, setSaved] = useState<ReadSettings | null>(null);
@@ -119,6 +119,7 @@ function ReadAreaAccess({ api, area: AREA, copy: COPY, onSettings, onChanged, on
       <div className="flex flex-col gap-1">
         <h2 id={`${id}-title`} className="text-headline">{COPY.title}</h2>
         {line ? <p className="text-callout text-muted-foreground">{line}</p> : null}
+        {disclosure && state !== "on" ? <p className="text-callout text-muted-foreground">{disclosure}</p> : null}
         {revokePending ? <p role="status" className="text-callout text-muted-foreground">{READ_REVOKE_PENDING(revokePending.endsAt === null ? undefined : dateOf(revokePending.endsAt))}</p> : null}
       </div>
       <div className="flex flex-wrap gap-2">

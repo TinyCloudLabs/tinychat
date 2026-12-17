@@ -192,6 +192,24 @@ test("pending work can settle after unmount without rendering", async () => {
   expect(host.textContent).toBe("");
 });
 
+test("standalone and inline Telegram controls disclose the grant before first approval or renewal", async () => {
+  const api = (telegram: "off" | "ended"): MeetingsAccessApi => ({
+    ...areaApi(),
+    readSettings: async () => ({ ...settings, areas: { ...settings.areas, telegram } }),
+  });
+  const host = await render(<TelegramAccess api={api("off")} />);
+  const checkScope = () => {
+    expect(host.textContent).toContain("separate OpenKey approval");
+    expect(host.textContent).toContain("all Telegram chats collected by TinyCloud Inbox for up to 30 days");
+    expect(host.textContent).toContain("including new chats unless you exclude them");
+    expect(host.textContent).toContain("sends what it reads to the model");
+  };
+  checkScope();
+  await act(async () => mounted!.render(<TelegramAccess api={api("ended")} chatList={false} />));
+  expect(host.textContent).toContain("has ended");
+  checkScope();
+});
+
 test("Telegram exclusions use only the Inbox title picker after consent, independent of AI chat reads", async () => {
   const inbox = service();
   let telegramReads = 0;

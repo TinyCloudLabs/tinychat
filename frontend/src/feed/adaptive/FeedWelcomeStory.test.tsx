@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
+import { CONNECTORS } from "@/lib/connectors/registry";
+import { connectorFeedSummary } from "../connectorFeedStatus";
 import {
   FeedWelcomeStory,
   readWelcomeStorySeen,
@@ -119,6 +121,28 @@ describe("FeedWelcomeStory", () => {
     expect(open).toHaveBeenCalledTimes(1);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click());
     expect(host.textContent).toContain("Ready whenever you add a source");
+  });
+
+  test("a completed queue check never advertises locked or leftover imports as active", async () => {
+    const descriptor = CONNECTORS.find(c => c.id === "fireflies")!;
+    const connection = { connectorId: descriptor.id, status: "connected", itemCount: 2,
+      lastSyncedAt: null, lastSyncStatus: "ok", lastSyncError: null } as const;
+    const pending = { source: descriptor.source, phase: "enabled", pendingCount: 3,
+      ingestBlocked: null, surfaceBlocked: false, lastIngest: null } as const;
+    for (const ingestBlocked of ["secrets-locked", "key-missing", null] as const) {
+      const summary = connectorFeedSummary(descriptor, connection, {
+        featureDark: false, connectors: [{ ...pending, ingestBlocked }],
+      });
+      const host = await mount(<FeedWelcomeStory cardCount={0} connectorSummaries={[summary]}
+        onDismiss={() => {}} onAskPrivateAgent={() => {}} />);
+      expect(host.textContent).toContain("Check sync");
+      expect(host.textContent).not.toContain("Syncing");
+    }
+    // Ignore a stale queue when background notifications are disabled.
+    const stale = connectorFeedSummary(descriptor, connection, { featureDark: true, connectors: [pending] });
+    const host = await mount(<FeedWelcomeStory cardCount={0} connectorSummaries={[stale]}
+      onDismiss={() => {}} onAskPrivateAgent={() => {}} />);
+    expect(host.textContent).toContain("2 imported");
   });
 
   test("Skip to Feed dismisses cleanly without saving routines", async () => {

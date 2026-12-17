@@ -3,8 +3,7 @@ import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
 import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
-import { BotWorkingStatus } from "@/bots/BotWorking";
-import { MAIN_BOT } from "@/bots/BotAvatar";
+import { connectorStatusLabel, type ConnectorFeedSummary } from "./connectorFeedStatus";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
 import { readLocalSeedFile } from "./adaptive/FeedWelcomeStory";
@@ -533,16 +532,7 @@ const NO_ENTRIES: HomeFeedEntry[] = [];
 
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
-export interface ConnectorFeedSummary {
-  statusUnknown?: boolean;
-  syncIncomplete?: boolean;
-  id: string;
-  name: string;
-  connected: boolean;
-  itemCount: number;
-  syncing: boolean;
-  lastSyncedAt: string | null;
-}
+export type { ConnectorFeedSummary } from "./connectorFeedStatus";
 
 export interface AdaptiveFeedConfig {
   enabled?: boolean;
@@ -3111,18 +3101,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       )}
       {snapshot && agentPage === null && adaptiveOn && !feedPreview && bare && (adaptive?.connectorSummaries?.some((c) => c.connected)) && !(welcomeManualOpen || !welcomeSeen) && (() => {
         const connected = (adaptive?.connectorSummaries ?? []).filter((c) => c.connected);
-        const anySyncing = connected.some((c) => c.syncing);
+        const hasImports = connected.some((c) => c.itemCount > 0);
         return (
           <section
             data-feed-live-sync-card=""
             className="mb-5 rounded-[24px] border border-indigo-500/25 bg-white p-5 shadow-xs sm:p-6 dark:border-indigo-400/25 dark:bg-[#111318]"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.07] pb-4 dark:border-white/[0.08]">
-              <BotWorkingStatus
-                bot={MAIN_BOT}
-                size={32}
-                step={anySyncing ? "Syncing your connected tools into your vault…" : "Connected sources ready in your vault"}
-              />
+              <h2 className="text-headline font-medium">Meeting sources</h2>
               {adaptive?.onOpenConnectors ? (
                 <button
                   type="button"
@@ -3146,29 +3132,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                   key={conn.id}
                   className="flex items-center justify-between gap-3 rounded-2xl border border-black/[0.06] bg-[#FAF9F6] px-4 py-2.5 dark:border-white/[0.07] dark:bg-[#151820]"
                 >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-foreground">{conn.name}</p>
-                    <p className="text-[11px] text-muted-foreground">
-                      {conn.syncing
-                        ? "Importing recent activity…"
-                        : conn.itemCount > 0
-                          ? `${conn.itemCount} ${conn.itemCount === 1 ? "meeting" : "meetings"} indexed`
-                          : "Connected and ready"}
-                    </p>
-                  </div>
-                  <span
-                    className={
-                      conn.syncing
-                        ? "shrink-0 rounded-full bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
-                        : "shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
-                    }
-                  >
-                    {conn.syncing ? "Syncing" : "Ready"}
-                  </span>
+                  <p className="text-xs font-semibold text-foreground">{conn.name}</p>
+                  <span className="text-xs text-muted-foreground">{connectorStatusLabel(conn)}</span>
                 </div>
               ))}
             </div>
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]">
+            {hasImports ? <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]">
               <span className="text-xs text-muted-foreground">
                 Your Feed updates automatically as new cards arrive. Want a brief right now?
               </span>
@@ -3183,7 +3152,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               >
                 Ask TrustBot to brief my meetings
               </button>
-            </div>
+            </div> : null}
           </section>
         );
       })()}

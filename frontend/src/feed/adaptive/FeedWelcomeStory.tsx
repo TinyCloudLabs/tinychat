@@ -20,6 +20,7 @@ import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import type { VaultExtractionStatus } from "@/lib/vaultFiles/extractFileText";
 import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
 import { CONNECTORS } from "@/lib/connectors/registry";
+import { connectorStatusLabel, type ConnectorFeedSummary } from "../connectorFeedStatus";
 import { cn } from "@/lib/utils";
 import { PATHS } from "@/shell/routes";
 import { focusRing } from "../cardKit";
@@ -92,16 +93,7 @@ export function saveWelcomeStorySeen(seen: boolean, accountKey?: string | null):
 
 export type WelcomeBeatId = "seed" | "routines";
 
-export interface WelcomeConnectorSummary {
-  statusUnknown?: boolean;
-  syncIncomplete?: boolean;
-  id: string;
-  name: string;
-  connected: boolean;
-  itemCount: number;
-  syncing: boolean;
-  lastSyncedAt: string | null;
-}
+export type WelcomeConnectorSummary = ConnectorFeedSummary;
 
 export interface AttachedSeedFile {
   id?: string;
@@ -367,14 +359,7 @@ export function FeedWelcomeStory({
   };
 
   const renderConnectorAction = (toolId: string, name: string, summary?: WelcomeConnectorSummary) => {
-    let label = "Connect";
-    if (!summary || summary.statusUnknown) label = "Check status";
-    else if (summary.connected) {
-      if (summary.syncing) label = "Syncing…";
-      else if (summary.syncIncomplete) label = "Check sync";
-      else if (summary.itemCount > 0) label = `${summary.itemCount} imported`;
-      else label = "No imports yet";
-    }
+    const label = connectorStatusLabel(summary);
     const action = {
       "data-welcome-connect-tool": toolId,
       "aria-label": `${name} · ${label}`,

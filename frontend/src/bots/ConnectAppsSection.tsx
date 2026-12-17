@@ -4,7 +4,7 @@ import { ArrowRightIcon, BarChart2Icon, ChevronDownIcon, FileTextIcon, GlobeIcon
 
 import { cn } from "@/lib/utils";
 import { BotsRouteMissing, type MainWebSettings } from "./botsApi";
-import { BOTS_STRINGS } from "./botsStrings";
+import { BOTS_STRINGS, READ_MODEL_DISCLOSURE, TELEGRAM_READ_SCOPE } from "./botsStrings";
 import { FeedChatsAccess, FilesAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { changeReadArea, type ReadSettings } from "./trustbotReadGrant";
 import type { ReadArea } from "./trustbotReadAreas";
@@ -179,7 +179,7 @@ export function ConnectAppsSection({
       </div>
 
       <p className="text-meta leading-relaxed text-muted-foreground">
-        Allowing access doesn’t sync an account. Your assistant sends what it reads to the model that answers you.
+        Allowing access doesn’t sync an account. {READ_MODEL_DISCLOSURE}
       </p>
       <div className="flex flex-col gap-1.5">
         {meetings ? (
@@ -344,13 +344,13 @@ export function ConnectAppsSection({
               </button>
               {renderAreaAction("telegram", true)}
             </div>
-            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">With separate OpenKey approval, your assistant can read all Telegram chats collected by TinyCloud Inbox for up to 30 days, including new chats unless you exclude them.</p>
+            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">{TELEGRAM_READ_SCOPE}</p>
             {failedRow === "telegram" ? (
               <p role="alert" className="text-meta text-muted-foreground">{BOTS_STRINGS.errors.failed}</p>
             ) : null}
-            {expanded === "telegram" ? (
+            {expanded === "telegram" && busyRow !== "telegram" ? (
               <div className="rounded-xl border border-border/70 bg-background p-3">
-                <TelegramAccess key={`telegram-${revision}`} api={meetings} onChanged={onReadChanged} />
+                <TelegramAccess key={`telegram-${revision}`} api={meetings} onChanged={onReadChanged} scopeShown />
               </div>
             ) : null}
           </div>

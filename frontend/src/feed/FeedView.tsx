@@ -5,7 +5,8 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
-import { HomeFeedEntries, type AdaptiveFeedConfig, type ConnectorFeedSummary } from "./HomeFeedEntries";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { connectorFeedSummary } from "./connectorFeedStatus";
 import {
   adaptiveFeedEnabled,
   checkFeedOperatorReady,
@@ -480,33 +481,40 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     if (!tcw || !tcw.spaceId) {
       setRegisteredAgents([]);
       setOperatorStatus(null);
-      setSqlConnections(undefined);
       setUploadedFiles([]);
       return;
     }
     let alive = true;
     void inBackground(async () => {
-      const availableConnectors = CONNECTORS.filter((c) => c.status === "available");
-      const [agentsList, operator, vaultFiles, ...connResults] = await Promise.all([
+      const [agentsList, operator, vaultFiles] = await Promise.all([
         listRegisteredFeedAgents(tcw),
         adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
         adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
-        ...availableConnectors.map((c) =>
-          getConnection(tcw, c.id)
-            .then((res) => [c.id, res.ok ? res.data : undefined] as const)
-            .catch(() => [c.id, undefined] as const),
-        ),
       ]);
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
       setUploadedFiles(vaultFiles);
-      const nextConns: Record<string, ConnectorConnection | null | undefined> = {};
-      for (const [id, data] of connResults) nextConns[id] = data;
-      setSqlConnections({ owner: connectionOwner, byId: nextConns });
     }).catch(() => {});
     return () => { alive = false; };
-  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn, connectionOwner]);
+  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  // Refresh import counts when a background run settles while the Feed is open.
+  useEffect(() => {
+    if (!tcw?.spaceId) {
+      setSqlConnections(undefined);
+      return;
+    }
+    let alive = true;
+    void inBackground(async () => {
+      const available = CONNECTORS.filter(c => c.status === "available");
+      const rows = await Promise.all(available.map(async ({ id }) => {
+        const result = await getConnection(tcw, id).catch(() => undefined);
+        return [id, result?.ok ? result.data : undefined] as const;
+      }));
+      if (alive) setSqlConnections({ owner: connectionOwner, byId: Object.fromEntries(rows) });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [tcw, connectionOwner, drainRecord]);
   const handleUploadVaultFile = useCallback(
     async (file: File): Promise<VaultUploadedFileRecord> => {
       if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
@@ -527,27 +535,10 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     },
     [tcw],
   );
-  const connectorSummaries: readonly ConnectorFeedSummary[] = useMemo(() => {
+  const connectorSummaries = useMemo(() => {
     return CONNECTORS.filter((c) => c.status === "available").map((c) => {
       const conn = sqlConnections?.owner === connectionOwner ? sqlConnections.byId[c.id] : undefined;
-      const drainEntry = drainRecord?.connectors.find((entry) => entry.source === c.source);
-      const connected = conn?.status === "connected";
-      const itemCount = conn?.itemCount ?? 0;
-      const lastSyncedAt = conn?.lastSyncedAt ?? null;
-      const syncing =
-        connected &&
-        ((drainEntry?.pendingCount ?? 0) > 0 ||
-          drainEntry?.phase === "loading");
-      return {
-        id: c.id,
-        name: c.name,
-        connected,
-        statusUnknown: conn === undefined,
-        syncIncomplete: conn?.lastSyncStatus === "error" || conn?.lastSyncStatus === "partial",
-        itemCount,
-        syncing,
-        lastSyncedAt,
-      };
+      return connectorFeedSummary(c, conn, drainRecord);
     });
   }, [sqlConnections, connectionOwner, drainRecord]);
   const handleSendToFeedAgent = useCallback(
