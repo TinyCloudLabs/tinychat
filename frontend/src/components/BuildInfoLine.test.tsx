@@ -158,6 +158,17 @@ describe("BuildInfoLine update check and copy interactions", () => {
     expect(reloadButton?.closest("button")).toBe(reloadButton);
   });
 
+  test("desktop inline results and screen reader messages identify the installed channel", async () => {
+    __setUpdateCheckForTests({ check: async () => ({ status: "up-to-date", currentVersion: "0.29.1" }) });
+    const { host } = await mountBuildInfo("tauri");
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="build-info"]')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+    });
+    expect(trigger.textContent).toContain("Up to date on stable");
+    expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe("Up to date on stable");
+  });
+
   test("desktop update available renders version and invokes openDesktopRelease on View release", async () => {
     const opened: string[] = [];
     __setUpdateCheckForTests({

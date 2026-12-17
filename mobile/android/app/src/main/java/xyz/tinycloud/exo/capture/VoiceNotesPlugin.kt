@@ -248,6 +248,10 @@ class VoiceNotesPlugin : Plugin(), CaptureEngine.Listener {
         }
         engine.setAccountState(call.data); null
     }
+    @PluginMethod fun purgeAccount(call: PluginCall) = async(call) {
+        val did = call.getString("did")?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("invalid_argument")
+        JSONObject().put("purged", engine.purgeAccount(did))
+    }
     @PluginMethod fun beginRemoteOp(call: PluginCall) = async(call) {
         val defaults = engine.defaults()
         val stale = defaults.optString("status") != "signed_in" ||

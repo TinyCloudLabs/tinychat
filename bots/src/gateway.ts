@@ -928,7 +928,8 @@ export class Gateway {
    * listed only while the owner's setting for it is on (the secret tools also while a secret is approved, which runs to
    * its date) and checked again on each call. Main's meeting and feed/chat read tools are listed even while their area
    * is off (meeting-reads.ts mainTools): the app offers the owner that access when the bot tries a read, and the call
-   * is refused until it is on. A setting change takes effect at the bot's next call, without restarting its sandbox. Both serve only the tools on their allow-list (tool-policy.ts): tools/list drops any
+   * is refused until it is on. Every call checks current policy. OMP refreshes changed tool lists at the next safe restart.
+   * Both serve only the tools on their allow-list (tool-policy.ts): tools/list drops any
    * other, and tools/call refuses any other name before dispatch.
    */
   async #mcp(botId: string, req: Request, server: "web" | "app"): Promise<Response> {

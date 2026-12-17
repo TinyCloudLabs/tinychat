@@ -52,9 +52,12 @@ function prefixRedirects(text) {
 
 function mergeRedirects(current, generated) {
   const lines = current.trim().split("\n");
-  // Generated rules go before an explicit SPA fallback; without one (Pages' implicit SPA mode), they go last.
-  const fallback = lines.findIndex((line) => /^\/\*\s+\/index\.html\s+200\s*$/.test(line));
-  lines.splice(fallback === -1 ? lines.length : fallback, 0, ...generated.split("\n"));
+  const generatedLines = generated.trim() ? generated.trim().split("\n") : [];
+  // Generated rules go before /agents/* splat and any explicit SPA fallback so neither shadows /agents/abilities/*.md.
+  const insertAt = lines.findIndex(
+    (line) => /^\/agents\/\*\s+/.test(line) || /^\/\*\s+\/index\.html\s+200\s*$/.test(line),
+  );
+  lines.splice(insertAt === -1 ? lines.length : insertAt, 0, ...generatedLines);
   return `${lines.join("\n")}\n`;
 }
 

@@ -14,6 +14,12 @@ export type UpdateCheckOutcome =
   | { readonly status: "store" }
   | { readonly status: "error" };
 
+// Match desktop/src-tauri/src/update_check.rs is_beta_channel. Only the
+// native result tells us which channel the installed binary checked.
+export function desktopUpdateChannel(version: string): "beta" | "stable" {
+  return version.includes("-beta.") ? "beta" : "stable";
+}
+
 interface DesktopUpdatePayload {
   currentVersion: string;
   latestVersion: string;

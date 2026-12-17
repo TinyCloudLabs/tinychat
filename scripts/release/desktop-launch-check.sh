@@ -96,6 +96,7 @@ while [ $((SECONDS - start)) -lt "$budget" ]; do
     if [ "$window" = true ] && [ -n "$line" ]; then
       verdict=ok
       echo "ok: on-screen window '$name'; the page shows: ${line#text}"
+      echo "launch_to_version_line_s=$((SECONDS - start))"
       break
     fi
   else

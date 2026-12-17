@@ -2,9 +2,11 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { captureShareLinkFromLocation } from "./lib/nativeShares/link";
 import { markBoot } from "./lib/bootMarks";
+import { markExo } from "./lib/perfMarks";
 
 // Move share credentials out of the URL before any diagnostics or routes load.
 captureShareLinkFromLocation();
+markExo("exo:boot");
 
 const root = createRoot(document.getElementById("root")!);
 flushSync(() => root.render(<div className="boot-status" role="status">Opening TinyCloud One…</div>));

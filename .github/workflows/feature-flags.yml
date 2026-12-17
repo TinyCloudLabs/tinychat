@@ -1,0 +1,42 @@
+name: Feature flag registry
+
+on:
+  merge_group:
+  pull_request:
+    paths:
+      - wrangler.toml
+      - frontend/.env.production
+      - docker-compose.phala.yml
+      - bots/docker-compose.phala.yml
+      - docs/feature-flags.json
+      - scripts/check-feature-flags.mjs
+      - scripts/__tests__/feature-flags.test.mjs
+      - .github/workflows/feature-flags.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feature-flags-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  registry:
+    name: Feature flag registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Check feature flag registry
+        run: node scripts/check-feature-flags.mjs
+
+      - name: Run feature flag guard tests
+        run: node --test scripts/__tests__/feature-flags.test.mjs

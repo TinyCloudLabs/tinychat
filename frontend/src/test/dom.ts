@@ -1,8 +1,22 @@
 import { Window } from "happy-dom";
 
+type DomAnimation = { finished?: Promise<unknown>; cancel(): void };
+type DomWithAnimation = { Animation?: { prototype?: DomAnimation } };
+const wrappedAnimationCancel = new WeakSet<(...args: never[]) => unknown>();
+
 /** Installs an isolated browser DOM for interaction tests that mount React. */
 export function installDom(storage?: { localStorage?: Storage; sessionStorage?: Storage }) {
   const dom = new Window({ url: "http://localhost/chat/capture" });
+  const animationProto = (dom as unknown as DomWithAnimation).Animation?.prototype;
+  if (animationProto && typeof animationProto.cancel === "function" && !wrappedAnimationCancel.has(animationProto.cancel)) {
+    const cancelAnimation = animationProto.cancel;
+    const guardedCancel = function cancel(this: DomAnimation) {
+      void this.finished?.catch(() => {});
+      return cancelAnimation.call(this);
+    };
+    wrappedAnimationCancel.add(guardedCancel);
+    animationProto.cancel = guardedCancel;
+  }
   Object.assign(dom, { TypeError, Error });
   const target = globalThis as typeof globalThis & Record<string, unknown>;
   const storageByName = { localStorage: storage?.localStorage, sessionStorage: storage?.sessionStorage };
@@ -20,6 +34,7 @@ export function installDom(storage?: { localStorage?: Storage; sessionStorage?: 
   Object.defineProperty(target, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, writable: true, value: true });
   return () => {
     dom.happyDOM.abort();
+    void dom.happyDOM.close().catch(() => {});
     for (const [name, descriptor] of previous) {
       if (descriptor) Object.defineProperty(target, name, descriptor);
       else Reflect.deleteProperty(target, name);

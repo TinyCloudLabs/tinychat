@@ -54,7 +54,7 @@ function makeApis(initialAreas: ReadSettings["areas"], initialWeb: MainWebSettin
   return { meetings, webAccess, getSettings: () => settings, setCalls };
 }
 
-test("shows live connected count and distinct Connect / Authorize / Connected / Off states", async () => {
+test("counts permissions separately from source sync and shows the scope of each grant", async () => {
   restore = installDom();
   const { meetings, webAccess, getSettings } = makeApis(
     { meetings: "on", feed_chats: "ended", telegram: "off" },
@@ -82,8 +82,15 @@ test("shows live connected count and distinct Connect / Authorize / Connected / 
   };
 
   await renderSection();
-  expect(host.querySelector("[data-connect-apps-count]")?.textContent).toBe("2 connected");
+  expect(host.querySelector("[data-connect-apps-count]")?.textContent).toBe("2 allowed");
 
+  expect(host.textContent).toContain("Agent access");
+  expect(host.textContent).toContain("doesn’t sync an account");
+  expect(host.textContent).toContain("Upcoming calendar events aren’t available here");
+  expect(host.textContent).toContain("TinyCloud Inbox");
+  expect(host.textContent).toContain("separate OpenKey approval");
+  expect(host.textContent).toContain("including new chats unless you exclude them");
+  expect(host.textContent).not.toContain("Connected");
   const feedRow = host.querySelector('[data-connect-app-row="feed_chats"]')!;
   const authBtn = feedRow.querySelector<HTMLButtonElement>('[data-connect-action="authorize"]')!;
   expect(authBtn.textContent).toContain("Authorize");
@@ -95,5 +102,56 @@ test("shows live connected count and distinct Connect / Authorize / Connected / 
   await flush();
   await renderSection();
   expect(getSettings().areas.feed_chats).toBe("on");
-  expect(host.querySelector("[data-connect-apps-count]")?.textContent).toBe("3 connected");
+  expect(host.querySelector("[data-connect-apps-count]")?.textContent).toBe("3 allowed");
+});
+
+test("granting access with the Telegram row expanded shows the new picker and only one disclosure", async () => {
+  restore = installDom();
+  const { meetings, getSettings } = makeApis(
+    { meetings: "off", feed_chats: "off", telegram: "off" },
+    { mode: "off", hosts: [], available: true, today: { searches: 0, pages: 0, blocked: 0 } },
+  );
+  const consent = Promise.withResolvers<Awaited<ReturnType<MeetingsAccessApi["signReadGrant"]>>>();
+  meetings.signReadGrant = () => consent.promise;
+  meetings.telegramChatReadAccess = {
+    listChats: async () => [{ id: "inbox:1", title: "Test group" }],
+    readDeniedChatIds: async () => new Set(),
+    setChatDenied: async () => new Set(),
+  };
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const render = () => act(async () => root!.render(
+    <ConnectAppsSection meetings={meetings} readSettings={getSettings()} revision={0} webRevision={0}
+      onReadSettings={() => {}} onReadChanged={() => {}} />,
+  ));
+  await render();
+  const row = host.querySelector('[data-connect-app-row="telegram"]')!;
+  await act(async () => row.querySelector<HTMLButtonElement>("button")!.click());
+  expect(row.textContent?.match(/separate OpenKey approval/g)).toHaveLength(1);
+  await act(async () => row.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+  expect(row.textContent).not.toContain("Test group");
+  await act(async () => consent.resolve({ serialized: "test", siwe: "test", signature: "0x" }));
+  await render();
+  expect(row.textContent).toContain("Test group");
+  expect(row.textContent).toContain("Turn off");
+});
+
+test("an unavailable web service with an enabled policy is not counted as usable", async () => {
+  restore = installDom();
+  const { webAccess } = makeApis(
+    { meetings: "off", feed_chats: "off" },
+    { mode: "any", hosts: [], available: false, today: { searches: 0, pages: 0, blocked: 0 } },
+  );
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(
+    <ConnectAppsSection webAccess={webAccess} readSettings={null} revision={0} webRevision={0}
+      onReadSettings={() => {}} onReadChanged={() => {}} />,
+  ));
+  await flush();
+  expect(host.querySelector("[data-connect-apps-count]")?.textContent).toBe("0 allowed");
+  expect(host.querySelector('[data-connect-app-row="web"]')?.textContent).toContain("Unavailable");
+  expect(host.querySelector('[data-connect-app-row="telegram"]')).toBeNull();
 });

@@ -16,6 +16,59 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.1-beta.7
+
+### Patch Changes
+
+- 3096c31: Add `docs` metadata and Feed guide pointers to TinyCloud One's app manifest without changing capability grants or delegation policy hashes, update `llms.txt` with direct skill URLs, and order `/agents/abilities/*.md` redirects ahead of `/agents/*`.
+
+  Details: TC-4744
+
+## 0.30.1-beta.6
+
+### Patch Changes
+
+- 6286fa1: Add thumbs up and down quality rating controls with optional quick reasons and notes to open Feed cards.
+
+## 0.30.1-beta.5
+
+### Patch Changes
+
+- e171368: Seal web IndexedDB caches and voice-note stores with non-extractable WebCrypto keys, enforce full sign-out and revocation wipes with WebView cache clearing and Clear-Site-Data headers, and add a sign-out confirmation dialog with unsent-work counts.
+
+## 0.30.1-beta.4
+
+### Patch Changes
+
+- e54d2ec: Ensure automatic model-selection timeouts abort their shared health request synchronously using a monotonic deadline.
+
+## 0.30.1-beta.3
+
+### Patch Changes
+
+- 6c80ccf: Improve OpenKey approval card UX with stepped link and confirmation emphasis and paired code-generation paste layout.
+
+## 0.30.1-beta.2
+
+### Patch Changes
+
+- 80f11f7: Store Feed and Library snapshots in the encrypted native SQLCipher replica store on both Android and iOS, migrating existing device snapshots automatically.
+- cf7f558: Add Phase 0 shared `exo:*` startup performance marks, Android `reportFullyDrawn()` bridge, debug-only feed performance fixture (`build:perf-fixture`), Playwright zero-network and RTT web measurement scripts, mobile/iOS performance probes, and opt-in desktop `perf-probe` boot instrumentation with shared budget evaluators.
+
+## 0.30.1-beta.1
+
+### Patch Changes
+
+- 4255001: Agent access shows what your primary assistant can read and explains where meeting notes and Telegram chats come from. Changing Telegram or question permissions refreshes the available tools after the current reply. Start meeting prep or a private recap from the Feed with an editable Chat draft. Choose which cards to prioritize without sharing private notes or file excerpts in your preferences. Switching recipients on Home keeps each draft separate, and Classic Chat replies stay with your primary assistant.
+
+  On Mac, use Check for Updates in Settings or the app menu. The result identifies the stable or beta channel and opens the download page for manual installation.
+
+## 0.30.1-beta.0
+
+### Patch Changes
+
+- 2cdb264: Verify that a newer build is actually live before showing the "New version of TinyCloud One available" reload banner, automatically hide stale update prompts when the page already runs the latest build, and make Reload recover cleanly if a waiting service worker already activated.
+
 ## 0.30.0
 
 ### Minor Changes

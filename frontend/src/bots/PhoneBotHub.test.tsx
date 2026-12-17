@@ -18,7 +18,7 @@ afterEach(async () => {
   restore = undefined;
 });
 
-test("PhoneBotHub renders hero TrustBot, filters sibling bots by search, and triggers Connect apps", async () => {
+test("PhoneBotHub renders hero TrustBot, filters sibling bots by search, and triggers Agent access", async () => {
   restore = installDom();
   const selected: string[] = [];
   let appsOpened = 0;
@@ -60,7 +60,7 @@ test("PhoneBotHub renders hero TrustBot, filters sibling bots by search, and tri
   await act(async () => host.querySelector<HTMLButtonElement>('[data-hub-bot="meet2222222222222222222222222222"]')!.click());
   expect(selected).toEqual(["meet2222222222222222222222222222"]);
 
-  const connectApps = host.querySelector<HTMLButtonElement>('button[aria-label="Connect apps"]')!;
+  const connectApps = host.querySelector<HTMLButtonElement>('button[aria-label="Agent access"]')!;
   const dock = connectApps.parentElement!;
   expect(dock.className).toContain("[html[data-pill]_&]:pb-[var(--tc-bottom-chrome)]");
   expect(dock.className).toContain("[html[data-pill]_&]:border-t-0");

@@ -50,6 +50,7 @@ export {
   verifySession,
   verifyRenewedSession,
   renewalVerifyProof,
+  signOutBackend,
   type VerifyResponse,
   type RenewalVerifyProof,
   type VerifyRenewedSessionBody,

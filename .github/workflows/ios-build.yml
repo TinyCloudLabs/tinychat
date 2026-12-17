@@ -197,6 +197,8 @@ jobs:
           jq -e '(.server.url // null) == null' "$app/capacitor.config.json" >/dev/null || fail "capacitor.config.json has a server.url: a dev server build, not the bundled app"
           if grep -a -q EXO_SMOKE "$app/App"; then fail "the Release binary contains the Debug-only smoke probe"; fi
           if grep -a -q EXO_FRAME_PROBE "$app/App"; then fail "the Release binary contains the CI-only frame probe (TC-3677)"; fi
+          if grep -a -q EXO_PERF "$app/App"; then fail "the Release binary contains the Debug-only perf probe"; fi
+          if [ -e "$app/public/perf" ] || [ -e "$app/public/perf-feed.html" ]; then fail "the Release bundle contains debug perf fixtures"; fi
           # Health spike (TC-525): HealthKit code and entitlements are Debug-only until the App ID has the capability.
           if otool -L "$app/App" | grep -q HealthKit; then fail "the Release binary links HealthKit (mobile/docs/health-spike.md)"; fi
           for key in NSHealthShareUsageDescription NSHealthUpdateUsageDescription; do

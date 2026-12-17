@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bu
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-import type { DesktopMenuActionSource, DesktopMenuState } from "@/lib/desktopMenu";
+import { requestDesktopUpdateCheck, type DesktopMenuActionSource, type DesktopMenuState } from "@/lib/desktopMenu";
 import { __setUpdateCheckForTests, type UpdateCheckOutcome } from "@/lib/updateCheck";
 import { installDom } from "@/test/dom";
 
@@ -112,6 +112,17 @@ describe("DesktopMenuHost", () => {
     await click("new-chat");
     await click("help");
     expect(calls).toEqual([]);
+  });
+
+  test("Settings and the menu share one dialog even when Settings opens before the host loads", async () => {
+    requestDesktopUpdateCheck();
+    const { checks, click } = await mountHost(ALL);
+    expect(dialogCount()).toBe(1);
+    expect(checks).toHaveLength(1);
+    await click("check-updates");
+    await act(async () => requestDesktopUpdateCheck());
+    expect(dialogCount()).toBe(1);
+    expect(checks).toHaveLength(3);
   });
 
   test("Check for Updates… opens one dialog and checks again each time", async () => {

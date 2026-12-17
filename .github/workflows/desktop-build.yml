@@ -298,7 +298,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           features=()
-          if [ "$IPC_SELFTEST" = true ]; then features+=(ipc-selftest); fi
+          if [ "$IPC_SELFTEST" = true ]; then features+=(ipc-selftest perf-probe); fi
           if [ "$SMOKE" = true ]; then features+=(recorder-failpoints); fi
           if [ "${#features[@]}" -gt 0 ]; then feature_args=(--features "$(IFS=,; echo "${features[*]}")"); fi
           bun run --cwd desktop tauri build --no-bundle --config "$TAURI_BUNDLE_CONFIG" "${feature_args[@]}"
@@ -320,12 +320,63 @@ jobs:
             test -z "$(find "$RUNNER_TEMP/st-vault/sessions" -mindepth 1 -print -quit)"
           fi
 
+      - name: Measure desktop boot timings (report-only)
+        if: inputs.ipc-selftest
+        timeout-minutes: 15
+        working-directory: desktop/src-tauri
+        run: |
+          set +e
+          tools="$GITHUB_WORKSPACE/.release-tooling/scripts/release"
+          out="$RUNNER_TEMP/desktop-boot-perf"
+          if ! mkdir -p "$out"; then
+            echo "::warning::Failed to create desktop boot perf output directory $out (report-only)"
+            exit 0
+          fi
+          probe_failed=0
+          for spec in "cold:10" "warm:10" "blackhole:5"; do
+            mode="${spec%%:*}"
+            runs="${spec#*:}"
+            "$tools/desktop-boot-probe.sh" --mode "$mode" --runs "$runs" --wait-mark exo:session-settled --out "$out/$mode.jsonl" target/release/exo-desktop
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::Desktop boot timing probe ($mode) exited with status $rc (report-only)"
+              probe_failed=1
+            fi
+          done
+          budget_args=(--budgets "$tools/desktop-boot-budgets.json" --out "$out/summary.json" --report-only)
+          for mode in cold warm blackhole; do
+            if [ -s "$out/$mode.jsonl" ]; then
+              budget_args+=("--$mode" "$out/$mode.jsonl")
+            fi
+          done
+          if [ "${#budget_args[@]}" -gt 5 ]; then
+            node "$tools/desktop-boot-budget.mjs" "${budget_args[@]}"
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::Desktop boot budget check exited with status $rc (report-only)"
+            fi
+          elif [ "$probe_failed" -ne 0 ]; then
+            echo "::warning::Skipping desktop boot budget check because no probe JSONL output was produced (report-only)"
+          fi
+          exit 0
+
+      - name: Upload desktop boot perf results
+        if: inputs.ipc-selftest && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: exo-desktop-boot-perf-${{ github.sha }}
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/desktop-boot-perf
+
       - name: Ensure shipped release excludes the IPC self-test
         if: ${{ !inputs.ipc-selftest }}
         working-directory: desktop/src-tauri
         run: |
           if grep -aq EXO_IPC_SELFTEST target/release/exo-desktop; then
             echo "::error::Release binary contains the IPC self-test"; exit 1
+          fi
+          if grep -aq EXO_PERF_PROBE target/release/exo-desktop; then
+            echo "::error::Release binary contains the boot perf probe"; exit 1
           fi
 
       - name: Ensure all generated app permissions are committed

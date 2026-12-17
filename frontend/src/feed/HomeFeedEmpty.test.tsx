@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { FEED_SKILL_URL } from "./strings";
-import { saveWelcomeStorySeen } from "./adaptive";
 import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { saveWelcomeStorySeen, withFeedPriorities } from "./adaptive/FeedWelcomeStory";
 import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 
 let restore: (() => void) | undefined;
@@ -83,6 +83,47 @@ test("a feed with only past cards keeps Done reachable", async () => {
   await mount({ ...empty, historicalEntries: [card()] });
 });
 
+test("after onboarding an empty or failed sync offers recovery instead of a meeting brief", async () => {
+  restore = installDom();
+  saveWelcomeStorySeen(true, "empty-sync");
+  const connected = { connected: true, itemCount: 0, lastSyncedAt: null };
+  const host = await mount(empty, { enabled: true, accountKey: "empty-sync", connectorSummaries: [
+    { ...connected, id: "google-meet", name: "Google Meet" },
+    { ...connected, id: "fireflies", name: "Fireflies", syncIncomplete: true, syncing: true },
+  ] });
+  const status = host.querySelector("[data-feed-live-sync-card]")?.textContent;
+  expect(status).toContain("No imports yet");
+  expect(status).toContain("Check sync");
+  expect(status).not.toContain("Ready");
+  expect(status).not.toContain("brief my meetings");
+});
+
+test("editing Feed priorities preserves custom instructions and the owner’s existing onboarding brief", async () => {
+  const saved: string[] = [];
+  const ranked: string[] = [];
+  const shared: string[] = [];
+  const messages: string[] = [];
+  const host = await mount(empty, {
+    enabled: true, accountKey: "priorities", policy: withFeedPriorities(null, ["prep"]),
+    promptText: "Keep editorial cards visible.",
+    onSavePolicy: (policy, text) => { saved.push(text); ranked.push(...policy.windowRules.workday.map(rule => rule.id)); },
+    onSendOnboardingBrief: brief => { shared.push(brief.text); },
+    onDiscussWithMain: text => { messages.push(text); },
+  });
+  const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+  await click("[data-welcome-note-input] + div button");
+  await click("[data-welcome-next]");
+  await click('[data-starter-routine="prep"]');
+  await click('[data-starter-routine="recaps"]');
+  await click("[data-welcome-done]");
+  expect(saved).toEqual(["Keep editorial cards visible."]);
+  expect(ranked).toContain("welcome-recaps");
+  expect(ranked).not.toContain("welcome-prep");
+  expect(shared).toEqual([]);
+  expect(messages).toEqual([]);
+  expect(host.textContent).not.toContain("Connect Calendar");
+});
+
 test("day-1 empty Feed starter copy points only to visible actions below it", async () => {
   restore ??= installDom();
   saveWelcomeStorySeen(true, "day1-starter-test");
@@ -90,6 +131,7 @@ test("day-1 empty Feed starter copy points only to visible actions below it", as
   const starter = host.querySelector("[data-feed-day1-starter]");
   expect(starter).not.toBeNull();
   const text = starter?.textContent ?? "";
-  expect(text).toContain("Drop a file, connect a calendar or call tool, or record a call below to get your first card.");
+  expect(text).toContain("Connect a meeting source, record a call, or choose a file to discuss with TrustBot in Chat.");
   expect(text).not.toContain("ask TrustBot above");
+  expect(text).not.toMatch(/calendar/i);
 });
