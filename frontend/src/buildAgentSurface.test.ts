@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { installAgentSurface } from "../../scripts/build-agent-surface.mjs";
@@ -49,9 +49,7 @@ describe("TinyCloud agent surface", () => {
     expect(readFileSync(join(out, "llms.txt"), "utf8")).toBe("tinycloud one index\n\nagent index");
     expect(readFileSync(join(out, "llms-full.txt"), "utf8")).toBe("agent full text");
     expect(readFileSync(join(out, "agents/abilities/feed"), "utf8")).toBe("feed guide");
-    expect(readFileSync(join(out, "agents/abilities/feed.md"), "utf8")).toBe("feed guide");
-    expect(readFileSync(join(out, "agents/abilities/chat.md"), "utf8")).toBe("meeting guide");
-    expect(readFileSync(join(out, "agents/abilities/setup.md"), "utf8")).toBe("setup guide");
+    expect(existsSync(join(out, "agents/abilities/feed.md"))).toBe(false);
     expect(readFileSync(join(out, ".well-known/mcp.json"), "utf8")).toBe('{"name":"xyz.tinycloud/mcp"}\n');
 
     const catalog = JSON.parse(readFileSync(join(out, ".well-known/ai-catalog.json"), "utf8"));

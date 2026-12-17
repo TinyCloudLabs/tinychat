@@ -16,7 +16,7 @@ function put(root: string, path: string, content: string) {
 }
 
 // The app's _redirects has no `/* /index.html 200` line (TC-3471 relies on Pages' own SPA handling so missing
-// build files return 404). The agent rules must still be added, last, and no fallback line invented.
+// build files return 404). The agent rules must still be added before `/agents/*`, and no fallback line invented.
 test("adds the agent redirects when the app has no explicit SPA fallback", () => {
   const root = mkdtempSync(join(tmpdir(), "tinychat-agent-surface-"));
   roots.push(root);

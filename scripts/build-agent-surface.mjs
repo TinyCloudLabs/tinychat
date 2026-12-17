@@ -7,7 +7,6 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,24 +61,6 @@ function mergeRedirects(current, generated) {
   return `${lines.join("\n")}\n`;
 }
 
-function materializeMarkdownAliases(namespace, rawRedirects) {
-  const root = resolve(namespace);
-  for (const rawLine of rawRedirects.split("\n")) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const match = /^\/([^\s]+)\.md\s+\/([^\s]+)\s+301$/.exec(trimmed);
-    if (!match || match[1] !== match[2]) continue;
-    const sourceFile = resolve(root, match[2]);
-    const mdAlias = resolve(root, `${match[1]}.md`);
-    if (!sourceFile.startsWith(`${root}/`) || !mdAlias.startsWith(`${root}/`)) continue;
-    if (!existsSync(sourceFile) || !statSync(sourceFile).isFile() || existsSync(mdAlias)) continue;
-    const parent = dirname(mdAlias);
-    if (existsSync(parent) && !statSync(parent).isDirectory()) continue;
-    mkdirSync(parent, { recursive: true });
-    cpSync(sourceFile, mdAlias);
-  }
-}
-
 export function installAgentSurface(siteDir, outDir) {
   if (!existsSync(join(siteDir, "llms.txt")) || !existsSync(join(siteDir, "_redirects"))) {
     throw new Error(`${siteDir} is not a built TinyCloud prompts site`);
@@ -93,8 +74,6 @@ export function installAgentSurface(siteDir, outDir) {
   for (const control of ["_headers", "_redirects", "404.html"]) {
     rmSync(join(namespace, control), { force: true });
   }
-  const siteRedirects = readFileSync(join(siteDir, "_redirects"), "utf8");
-  materializeMarkdownAliases(namespace, siteRedirects);
 
   for (const path of ROOT_DISCOVERY) {
     cpSync(join(siteDir, path), join(outDir, path), { recursive: true, force: true });
@@ -146,7 +125,7 @@ export function installAgentSurface(siteDir, outDir) {
   const redirectsPath = join(outDir, "_redirects");
   writeFileSync(
     redirectsPath,
-    mergeRedirects(readFileSync(redirectsPath, "utf8"), prefixRedirects(siteRedirects)),
+    mergeRedirects(readFileSync(redirectsPath, "utf8"), prefixRedirects(readFileSync(join(siteDir, "_redirects"), "utf8"))),
   );
 
   const headersPath = join(outDir, "_headers");
