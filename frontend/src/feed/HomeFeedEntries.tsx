@@ -72,6 +72,8 @@ import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupP
 import { HOME_EMPTY_BODY, HOME_EMPTY_CHAT, HOME_EMPTY_HOW, HOME_EMPTY_TITLE, NAV_LABEL_HOME } from "@/lib/homeStrings";
 import { markFeedFresh } from "@/lib/localFirst/requestLanes";
 import { markBoot } from "@/lib/bootMarks";
+import { afterPaintFrames, markExo } from "@/lib/perfMarks";
+import { reportAndroidFullyDrawn } from "@/lib/androidPerfBridge";
 import { AgentPrompt } from "@/home/AgentPromptCard";
 import { FEED_CARD_LINK_COPY, FEED_SKILL_URL, liveUpdatesOff } from "./strings";
 import { sameData, shareSnapshot } from "./snapshotSharing";
@@ -581,6 +583,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     void LazyFilterPanel.preload().catch(() => {});
   }, []);
   const [snapshot, setSnapshot] = useState<HomeFeedSnapshot | null>(() => source.currentSnapshot?.() ?? null);
+  // Tracks which source provided the first non-empty Feed entries for `exo:feed-first-paint`.
+  const firstPaintSource = useRef<"device-copy" | "network" | null>(snapshot?.entries.length ? "network" : null);
   // The snapshot on screen, for a load to compare against (snapshotSharing.ts).
   const shownSnapshot = useRef<HomeFeedSnapshot | null>(snapshot);
   shownSnapshot.current = snapshot;
@@ -686,12 +690,28 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [agent, setAgent] = useState("");
   // Set by a network load (not the device's earlier copy): only that can say a linked card is missing.
   const [networkLoaded, setNetworkLoaded] = useState(() => snapshot !== null && !snapshot.historyPending);
+  const networkLoadedRef = useRef(networkLoaded);
+  networkLoadedRef.current = networkLoaded;
   useEffect(() => {
     if (networkLoaded || snapshot?.historyPending) markFeedFresh();
   }, [networkLoaded, snapshot?.historyPending]);
   // Boot milestones (lib/bootMarks.ts): the first committed card, and the first network load.
-  useEffect(() => { if (snapshot?.entries.length) markBoot("tc:feed_first_card"); }, [snapshot]);
+  const hasFeedEntries = Boolean(snapshot?.entries.length);
+  useEffect(() => { if (hasFeedEntries) markBoot("tc:feed_first_card"); }, [hasFeedEntries]);
   useEffect(() => { if (networkLoaded) markBoot("tc:feed_network_fresh"); }, [networkLoaded]);
+  useEffect(() => {
+    if (!hasFeedEntries) return;
+    return afterPaintFrames(() => {
+      const from = firstPaintSource.current ?? (networkLoadedRef.current ? "network" : "device-copy");
+      if (markExo("exo:feed-first-paint", { from })) reportAndroidFullyDrawn();
+    });
+  }, [hasFeedEntries]);
+  useEffect(() => {
+    if (!networkLoaded) return;
+    return afterPaintFrames(() => {
+      markExo("exo:feed-fresh-paint");
+    });
+  }, [networkLoaded]);
   const handledVisit = useRef<string | null>(null);
   const [missedVisit, setMissedVisit] = useState<string | null>(null);
   const [outlined, setOutlined] = useState<string | null>(null);
@@ -888,6 +908,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     committed.current.clear();
     activeRef.current = null;
     setNetworkLoaded(warm !== null && !warm.historyPending);
+    if (warm?.entries.length) firstPaintSource.current ??= "network";
     shownSnapshot.current = warm;
     setSnapshot(warm); setActive(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
     setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); ownDrafts.current.clear();
@@ -927,6 +948,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           const shown = shownSnapshot.current;
           const shared = shareSnapshot(shown, next);
           const now = Date.now();
+          if (shared.entries.length) firstPaintSource.current ??= "network";
           if (shared !== shown) { shownSnapshot.current = shared; setSnapshot(shared); setClock(now); }
           else setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
           setNetworkLoaded(!next.historyPending);
@@ -1003,6 +1025,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (!warm) void (source.cached?.() ?? Promise.resolve(null)).then((local) => {
       markBoot("tc:feed_local_copy");
       if (!alive || loaded || !local) return;
+      if (local.entries.length) firstPaintSource.current ??= "device-copy";
       shownSnapshot.current = local;
       setSnapshot(local); setClock(Date.now());
     }).catch(() => {});

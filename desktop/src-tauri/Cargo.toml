@@ -254,6 +254,7 @@ transcription = [
 ]
 ipc-selftest = ["transcription"]
 recorder-failpoints = []
+perf-probe = []
 
 [dev-dependencies]
 ractor = "0.15"
