@@ -58,9 +58,9 @@ public class MainActivity extends BridgeActivity implements CaptureEngine.Listen
         registerPlugin(LocationPlugin.class);
         // TC-2862 native replica storage (flagged off in the web app until the SDK adapter lands).
         registerPlugin(ReplicaStorePlugin.class);
+        registerPlugin(VoiceprintRenewalPlugin.class);
         // TC-4554 Android Keystore-sealed backend session bearer storage.
         registerPlugin(SecureSessionPlugin.class);
-        registerPlugin(VoiceprintRenewalPlugin.class);
         commands = new LaunchCommandStore(this);
         if (savedInstanceState != null) consumedCommandId = savedInstanceState.getString("consumedCommandId");
         consumeIntent(getIntent());
