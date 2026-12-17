@@ -778,4 +778,60 @@ class RecordingLibrary(val root: File, val ops: FileOps = FileOps()) {
         val file = File(quarantine, "$id.failure.json")
         if (file.exists()) { ops.unlink(file, "recovery.clear"); ops.syncDir(quarantine) }
     }
+
+    /** Tombstones and removes all committed recordings, sessions, quarantine items, and outbox rows owned by [did]. */
+    fun purgeAccount(did: String): Int = lock.withLock {
+        if (did.isBlank()) return@withLock 0
+        var purged = 0
+        for (note in list()) {
+            val owner = note.optString("owner").takeUnless { it == "null" || it.isEmpty() } ?: continue
+            if (owner.equals(did, ignoreCase = true)) {
+                delete(note.getString("id"))
+                purged += 1
+            }
+        }
+        val sessionIds = sessions.listFiles().orEmpty()
+            .filter { it.isDirectory && it.name.isNoteId() }
+            .map { it.name }
+        for (id in sessionIds) {
+            val history = try { events(id) } catch (_: Exception) { continue }
+            val sessionOwner = history.lastOrNull { it.optString("e") == "owner" }?.optString("did")
+                ?: history.firstOrNull { it.optString("e") == "session" }?.optString("owner")
+                    ?.takeUnless { it == "null" || it.isEmpty() }
+            if (sessionOwner != null && sessionOwner.equals(did, ignoreCase = true)) {
+                delete(id)
+                purged += 1
+            }
+        }
+        for (dir in quarantine.listFiles().orEmpty().filter { it.isDirectory && it.name.endsWith(".session") }) {
+            val id = dir.name.removeSuffix(".session")
+            if (!id.isNoteId()) continue
+            val journalFile = File(dir, "journal.jsonl")
+            if (!journalFile.isFile) continue
+            val lines = runCatching { journalFile.readLines() }.getOrDefault(emptyList())
+            val parsed = lines.mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
+            val qOwner = parsed.lastOrNull { it.optString("e") == "owner" }?.optString("did")
+                ?: parsed.firstOrNull { it.optString("e") == "session" }?.optString("owner")
+                    ?.takeUnless { it == "null" || it.isEmpty() }
+            if (qOwner != null && qOwner.equals(did, ignoreCase = true)) {
+                ops.write(tombstone(id), byteArrayOf(), false, "purge.tombstone")
+                dir.listFiles()?.forEach { ops.unlink(it, "purge.quarantine") }
+                ops.rmdir(dir, "purge.quarantine")
+                File(quarantine, "$id.failure.json").takeIf { it.exists() }?.let { ops.unlink(it, "purge.quarantine") }
+                gcArtifacts(id)
+                retire(id)
+                purged += 1
+            }
+        }
+        for (file in outbox.listFiles().orEmpty().filter { it.name.endsWith(".json") }) {
+            val entryDid = runCatching { JSONObject(file.readText()).optString("did") }.getOrNull()
+            if (entryDid != null && entryDid.equals(did, ignoreCase = true)) {
+                ops.unlink(file, "purge.outbox")
+            }
+        }
+        ops.syncDir(tombstones)
+        ops.syncDir(quarantine)
+        ops.syncDir(outbox)
+        purged
+    }
 }

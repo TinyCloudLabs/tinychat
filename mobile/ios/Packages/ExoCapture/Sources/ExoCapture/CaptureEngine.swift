@@ -461,13 +461,22 @@ public final class CaptureEngine {
         try value.validateTransition(from: old)
         let preserveTransition = current.status == "transitioning" && value.transitionGen == current.transitionGen
         guard !preserveTransition || value.accountDid == nil else { throw CaptureError.staleTransition }
-        try library.setAccountState(CaptureAccountState(status: preserveTransition ? "transitioning" :
-                                                        (value.accountDid == nil ? "signed_out" : "signed_in"),
-                                                        accountDid: preserveTransition ? current.accountDid : value.accountDid,
+        let status = preserveTransition ? "transitioning" : (value.accountDid == nil ? "signed_out" : "signed_in")
+        let nextAccountDid = preserveTransition ? current.accountDid : value.accountDid
+        var nextRevoked = current.revokedOwnerDid
+        if status == "signed_in", let did = nextAccountDid, !did.isEmpty, let revoked = current.revokedOwnerDid {
+            if revoked.lowercased() != did.lowercased() {
+                _ = try library.purgeAccount(revoked)
+            }
+            nextRevoked = nil
+        }
+        try library.setAccountState(CaptureAccountState(status: status,
+                                                        accountDid: nextAccountDid,
                                                         transitionGen: value.transitionGen,
                                                         options: CaptureOptions(transcriber: value.transcriber,
                                                                                 identifySpeakers: value.identifySpeakers,
-                                                                                uploadAudio: value.uploadAudio ?? false)))
+                                                                                uploadAudio: value.uploadAudio ?? false),
+                                                        revokedOwnerDid: nextRevoked))
         var claimed: [String] = []
         if let did = value.accountDid {
             if var live = info, live.owner == nil {
@@ -488,11 +497,31 @@ public final class CaptureEngine {
         return claimed
     }
 
-    public func setAccountState(status: String, accountDid: String?, transitionGen: Int64) throws {
+    public func setAccountState(status: String, accountDid: String?, transitionGen: Int64, revoked: Bool = false) throws {
         let old = try accountState()
         try checkAccountStateDebugFailure(status: status, previous: old.status)
+        var nextRevoked = old.revokedOwnerDid
+        if status == "signed_out" && revoked {
+            nextRevoked = old.accountDid ?? old.revokedOwnerDid
+        } else if status == "signed_in", let did = accountDid, !did.isEmpty, let existingRevoked = old.revokedOwnerDid {
+            if existingRevoked.lowercased() != did.lowercased() {
+                _ = try library.purgeAccount(existingRevoked)
+            }
+            nextRevoked = nil
+        }
         try library.setAccountState(CaptureAccountState(status: status, accountDid: accountDid,
-                                                        transitionGen: transitionGen, options: old.options))
+                                                        transitionGen: transitionGen, options: old.options,
+                                                        revokedOwnerDid: nextRevoked))
+    }
+
+    public func purgeAccount(_ did: String) throws -> Int {
+        let old = try accountState()
+        if let revoked = old.revokedOwnerDid, revoked.lowercased() == did.lowercased() {
+            try library.setAccountState(CaptureAccountState(status: old.status, accountDid: old.accountDid,
+                                                            transitionGen: old.transitionGen, options: old.options,
+                                                            revokedOwnerDid: nil))
+        }
+        return try library.purgeAccount(did)
     }
 
     private func checkAccountStateDebugFailure(status: String, previous: String) throws {

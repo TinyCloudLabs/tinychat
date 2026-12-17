@@ -21,7 +21,9 @@ import type { LocalTranscript, OutboxEntry, VoiceNoteRecording } from "./voiceNo
 import { RECORDING_NOTE_LOCAL_PREFIX, RECORDING_NOTES_DB, RECORDING_NOTES_STORE, unsyncedStoredNote } from "./voiceNotes/recordingNotes";
 import { isAutomaticRetryableCode } from "./voiceNotes/retryableVoiceNoteErrors";
 import { VOICE_NOTE_PENDING_JOBS_KEY } from "./voiceNotes/sourcePins";
-import { STORES } from "./voiceNotes/web/idb";
+import { STORES, WEB_SEAL_KEY_ID } from "./voiceNotes/web/idb";
+import { unsealVoiceNotesStoreRow } from "./voiceNotes/web/webStore";
+import type { WebSealKeyRecord } from "./localFirst/webSeal";
 
 export const CANONICAL_ORIGIN = "https://tinycloud.one";
 
@@ -379,14 +381,24 @@ export async function countLocalOnlyRecordingWork(env: OriginMoveEnv = {}): Prom
     const storage = env.storage !== undefined ? env.storage : globalThis.localStorage ?? null;
     const saving = new Set<string>();
     const keptHere = new Set<string>();
-    const [voice, held, notes] = factory
+    const [rawVoice, held, notes] = factory
       ? await Promise.all([
         readExisting<unknown>(factory, VOICE_NOTES_DB,
-          [STORES.kv, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
+          [STORES.keys, STORES.kv, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
         readExisting<unknown>(factory, HELD_RESULTS_DB, [HELD_RESULTS_STORE]),
         readExisting<unknown>(factory, RECORDING_NOTES_DB, [RECORDING_NOTES_STORE]),
       ])
       : [NO_ROWS, NO_ROWS, NO_ROWS];
+    const sealRow = (rawVoice.get(STORES.keys) ?? []).find(
+      (k): k is WebSealKeyRecord => !!k && typeof k === "object" && (k as Partial<WebSealKeyRecord>).id === WEB_SEAL_KEY_ID,
+    ) ?? null;
+    const voiceStores = [STORES.kv, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts] as const;
+    const voice = new Map<string, unknown[]>();
+    for (const storeName of voiceStores) {
+      const raws = rawVoice.get(storeName) ?? [];
+      const decoded = await Promise.all(raws.map((row) => unsealVoiceNotesStoreRow(sealRow, storeName, row)));
+      voice.set(storeName, decoded.filter((item): item is unknown => item !== null));
+    }
     const local = storage ? readLocalStorage(storage) : { notes: [], privateJobs: [], uploads: 0 };
 
     const recordings = new Map<string, VoiceNoteRecording>();
@@ -450,6 +462,7 @@ export async function countLocalOnlyRecordingWork(env: OriginMoveEnv = {}): Prom
       else if (owner !== signedIn) otherAccount++;
       else localAudio.push(id);
     }
+    localAudio.sort();
     const space = env.space !== undefined ? env.space : currentStorageAccountSpace();
     return {
       saving: saving.size + local.uploads, localAudio, unclaimed, otherAccount, signedIn: signedIn !== null,

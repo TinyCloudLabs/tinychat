@@ -1,0 +1,233 @@
+import { describe, expect, test } from "bun:test";
+import { isSealedEnvelope } from "@/lib/localFirst/webSeal";
+import { openWebDb, STORES, WEB_SEAL_KEY_ID } from "./idb";
+import { newIdbEnv } from "./testing/idb";
+import { memoryLocks, openWebStore, recordingFromSession } from "./webStore";
+
+const bytesOf = (len: number, seed = 7) => Uint8Array.from({ length: len }, (_, i) => (i * 19 + seed) & 255);
+
+describe("exo-voice-notes sealing, migration, and revocation tombstones", () => {
+  test("stores zero plaintext notes, transcripts, or audio chunks in raw IndexedDB", async () => {
+    const env = newIdbEnv();
+    const locks = memoryLocks();
+    const store = await openWebStore({ env, locks, decodeCheck: null });
+    const owner = "did:pkh:eip155:1:0xAliceSecret";
+    await store.setCaptureDefaults({
+      accountDid: owner,
+      transitionGen: 1,
+      transcriber: "on-device",
+      identifySpeakers: false,
+    });
+    await store.beginSession({
+      id: "note-sealed-1",
+      startedAt: 1000,
+      source: "in_app",
+      owner,
+      transitionGen: 1,
+      options: { transcriber: "on-device", identifySpeakers: false },
+      mimeType: "audio/webm;codecs=opus",
+      input: null,
+      maxDurationMs: 60_000,
+    });
+    const rawAudio = new TextEncoder().encode("SENSITIVE_PCM_MARKER_BYTES");
+    await store.appendChunk("note-sealed-1", rawAudio, { audioMs: 1000, firstAudioAt: 1100 });
+    await store.commitSession("note-sealed-1", (s, size) =>
+      recordingFromSession(s, size, { endedAt: 3000, durationMs: 1000, recovered: false, endedUnexpectedly: false, exitReason: null }),
+    );
+    await store.putTranscript({
+      id: "note-sealed-1",
+      transcript: {
+        version: 1,
+        noteId: "note-sealed-1",
+        transcriber: "on-device",
+        rev: 1,
+        engine: "test",
+        model: null,
+        language: "en",
+        outcome: "transcribed",
+        diarized: false,
+        segments: [{ start: 0, end: 1000, text: "TOP_SECRET_TRANSCRIPT_PHRASE", speaker: null, timing: "exact" }],
+        createdAt: "2026-12-17T00:00:00.000Z",
+      },
+    });
+    store.close();
+
+    const db = await openWebDb(env, "exo-voice-notes");
+    try {
+      const storeNames = [
+        STORES.keys, STORES.kv, STORES.notes, STORES.transcripts, STORES.audioMeta, STORES.audioChunks,
+      ];
+      const dump = await new Promise<Record<string, unknown[]>>((resolve, reject) => {
+        const tx = db.transaction(storeNames, "readonly");
+        const out: Record<string, unknown[]> = {};
+        for (const s of storeNames) {
+          const req = tx.objectStore(s).getAll();
+          req.onsuccess = () => { out[s] = req.result; };
+        }
+        tx.oncomplete = () => resolve(out);
+        tx.onerror = () => reject(tx.error);
+      });
+
+      expect(dump[STORES.keys]).toHaveLength(1);
+      const keyRow = dump[STORES.keys]![0] as { id: string; encKey: CryptoKey; macKey: CryptoKey };
+      expect(keyRow.id).toBe(WEB_SEAL_KEY_ID);
+      expect(keyRow.encKey.extractable).toBe(false);
+      expect(keyRow.macKey.extractable).toBe(false);
+
+      for (const s of [STORES.kv, STORES.notes, STORES.transcripts, STORES.audioMeta, STORES.audioChunks]) {
+        expect(dump[s]!.length).toBeGreaterThan(0);
+        for (const row of dump[s]! as { id?: string; key?: string; payload?: unknown }[]) {
+          expect(isSealedEnvelope(row.payload)).toBe(true);
+          expect(row.id).not.toBe("note-sealed-1");
+          expect(row.key).not.toBe("capture");
+        }
+      }
+      const dumpedText = JSON.stringify(dump);
+      expect(dumpedText).not.toContain("TOP_SECRET_TRANSCRIPT_PHRASE");
+      expect(dumpedText).not.toContain("SENSITIVE_PCM_MARKER_BYTES");
+      expect(dumpedText).not.toContain("0xAliceSecret");
+      expect(dumpedText).not.toContain("note-sealed-1");
+    } finally {
+      db.close();
+    }
+  });
+
+  test("silently migrates a v1 plaintext database without losing unsaved recordings or audio", async () => {
+    const env = newIdbEnv();
+    const audio = bytesOf(64, 3);
+    const owner = "did:pkh:eip155:1:0xLegacyOwner";
+
+    await new Promise<void>((resolve, reject) => {
+      const req = env.factory.open("exo-voice-notes", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        db.createObjectStore("kv", { keyPath: "key" });
+        db.createObjectStore("sessions", { keyPath: "id" });
+        db.createObjectStore("notes", { keyPath: "id" });
+        db.createObjectStore("tombstones", { keyPath: "id" });
+        db.createObjectStore("transcripts", { keyPath: "id" });
+        db.createObjectStore("receipts", { keyPath: "key" });
+        db.createObjectStore("outbox", { keyPath: "entryId" });
+        db.createObjectStore("quarantine", { keyPath: "id" });
+        db.createObjectStore("audioChunks", { keyPath: ["id", "offset"] });
+        db.createObjectStore("audioMeta", { keyPath: "id" });
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(["kv", "notes", "audioMeta", "audioChunks"], "readwrite");
+        tx.objectStore("kv").put({
+          key: "capture",
+          status: "signed_in",
+          defaults: { accountDid: owner, transitionGen: 2, transcriber: "on-device", identifySpeakers: false },
+        });
+        tx.objectStore("notes").put({
+          id: "v1-note",
+          startedAt: 500,
+          durationMs: 2000,
+          mimeType: "audio/webm",
+          sizeBytes: audio.byteLength,
+          version: 2,
+          rev: 1,
+          owner,
+          transitionGen: 2,
+          source: "in_app",
+          options: { transcriber: "on-device", identifySpeakers: false },
+          input: null,
+          spans: [],
+          silencedMs: 0,
+          silencedEvents: 0,
+          noSignalMs: 0,
+          wallMs: 2000,
+          pausedMs: 0,
+          firstAudioAt: 600,
+          captureStoppedAt: 2500,
+          recovered: false,
+          endedUnexpectedly: false,
+          lastHeartbeatAt: 2500,
+          exitReason: null,
+          legacyImport: false,
+          ownerUnknown: false,
+          ledger: {
+            spaceId: null,
+            audio: { state: "pending", rowId: null, at: null },
+            transcript: { state: "pending", outcome: null, reason: null, attempts: 0, nextAttemptAt: null },
+            transcriptSync: { state: "pending", rev: 0, at: null },
+            landed: { state: "none", eventId: null },
+            remote: [],
+          },
+          stt: { state: "waiting_for_model", pack: null, engine: null, segmentsDone: 0, windowsDone: 0, error: null },
+        });
+        tx.objectStore("audioMeta").put({ id: "v1-note", size: audio.byteLength, finalized: true });
+        tx.objectStore("audioChunks").put({ id: "v1-note", offset: 0, bytes: audio.slice().buffer });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => reject(tx.error);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    const store = await openWebStore({ env, locks: memoryLocks(), decodeCheck: null });
+    const listed = await store.listPending();
+    expect(listed.recordings.map((r) => r.id)).toEqual(["v1-note"]);
+    expect((await store.readNoteAudio("v1-note")).bytes).toEqual(audio);
+    store.close();
+
+    const db = await openWebDb(env, "exo-voice-notes");
+    try {
+      const notesRows = await new Promise<unknown[]>((resolve, reject) => {
+        const tx = db.transaction([STORES.notes], "readonly");
+        const req = tx.objectStore(STORES.notes).getAll();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      expect(notesRows).toHaveLength(1);
+      expect((notesRows[0] as { id: string; payload: unknown }).id).not.toBe("v1-note");
+      expect(isSealedEnvelope((notesRows[0] as { payload: unknown }).payload)).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("revocation keeps unsaved audio for same-account return, and tombstones & shreds on different account", async () => {
+    const env = newIdbEnv();
+    const store = await openWebStore({ env, locks: memoryLocks(), decodeCheck: null });
+    const alice = "did:pkh:eip155:1:0xAlice";
+    const bob = "did:pkh:eip155:1:0xBob";
+
+    await store.setAccountState({ status: "signed_in", accountDid: alice, transitionGen: 1 });
+    await store.beginSession({
+      id: "alice-rec",
+      startedAt: 1000,
+      source: "in_app",
+      owner: alice,
+      transitionGen: 1,
+      options: { transcriber: "on-device", identifySpeakers: false },
+      mimeType: "audio/webm",
+      input: null,
+      maxDurationMs: 60_000,
+    });
+    await store.appendChunk("alice-rec", bytesOf(32, 9), { audioMs: 1000, firstAudioAt: 1000 });
+    await store.commitSession("alice-rec", (s, size) =>
+      recordingFromSession(s, size, { endedAt: 2000, durationMs: 1000, recovered: false, endedUnexpectedly: false, exitReason: null }),
+    );
+
+    // Revocation sign-out: Alice's unsaved recording stays sealed if Alice returns next.
+    await store.setAccountState({ status: "signed_out", accountDid: null, transitionGen: 2, revoked: true });
+    await store.setAccountState({ status: "signed_in", accountDid: alice, transitionGen: 3 });
+    expect((await store.listPending()).recordings.map((r) => r.id)).toEqual(["alice-rec"]);
+    expect((await store.readNoteAudio("alice-rec")).bytes).toEqual(bytesOf(32, 9));
+
+    // Revoke Alice again, then Bob signs in -> Alice's recording is tombstoned and shredded.
+    await store.setAccountState({ status: "signed_out", accountDid: null, transitionGen: 4, revoked: true });
+    await store.setAccountState({ status: "signed_in", accountDid: bob, transitionGen: 5 });
+
+    expect(await store.hasTombstone("alice-rec")).toBe(true);
+    expect(await store.audio.size("alice-rec")).toBe(0);
+    expect((await store.listPending()).recordings).toEqual([]);
+
+    // Alice returning afterward sees nothing for alice-rec (tombstoned).
+    await store.setAccountState({ status: "signed_in", accountDid: alice, transitionGen: 6 });
+    expect((await store.listPending()).recordings).toEqual([]);
+    await expect(store.readNoteAudio("alice-rec")).rejects.toMatchObject({ code: "tombstoned" });
+    store.close();
+  });
+});

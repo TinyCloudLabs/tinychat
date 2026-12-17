@@ -81,6 +81,46 @@ export async function clearHeldResultsForSignOut(did: string, env: IdbEnv = brow
     }
   } finally { db.close(); }
 }
+
+export async function countHeldResultsForAccount(did: string, env?: IdbEnv): Promise<number> {
+  if (!did) return 0;
+  try {
+    const targetEnv = env ?? browserIdbEnv();
+    if (typeof targetEnv.factory.databases === "function") {
+      const existing = await targetEnv.factory.databases();
+      if (!existing.some((info) => info.name === HELD_RESULTS_DB)) return 0;
+    } else {
+      const exists = await new Promise<boolean>((resolve) => {
+        let created = false;
+        const req = targetEnv.factory.open(HELD_RESULTS_DB);
+        req.onupgradeneeded = () => {
+          created = true;
+          req.transaction?.abort();
+        };
+        req.onsuccess = () => {
+          req.result.close();
+          resolve(!created);
+        };
+        req.onerror = (event) => {
+          if (created) event.preventDefault();
+          resolve(false);
+        };
+      });
+      if (!exists) return 0;
+    }
+    const db = await openHeldDb(targetEnv);
+    try {
+      const rows = await transact(db, [HELD_RESULTS_STORE], "readonly", (tx) =>
+        request(tx.objectStore(HELD_RESULTS_STORE).getAll()) as Promise<HeldResult[]>,
+      );
+      return (rows ?? []).filter((row) => row.did === did).length;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return 0;
+  }
+}
 export const MAX_HELD_ENTRY_BYTES = 8 * 1024 * 1024;
 export const MAX_HELD_TOTAL_BYTES = 64 * 1024 * 1024;
 export const MAX_HELD_TOTAL_ENTRIES = 200;

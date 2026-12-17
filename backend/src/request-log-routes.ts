@@ -13,6 +13,7 @@ export const REQUEST_LOG_ROUTE_TEMPLATES: readonly string[] = [
   "/api/agent/session/revoked",
   "/api/attestation/self",
   "/api/auth/nonce",
+  "/api/auth/sign-out",
   "/api/auth/verify",
   "/api/auth/verify-renewal",
   "/api/billing/checkout",

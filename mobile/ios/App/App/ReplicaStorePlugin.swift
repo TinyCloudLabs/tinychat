@@ -1,6 +1,7 @@
 import Capacitor
 import Foundation
 import ReplicaStore
+import WebKit
 
 /// TC-2862: the bridge to the device's local TinyCloud copy (`ReplicaStoreCore`), backing sealed
 /// Home projections, sign-out wipe, and native KV sync via frontend/src/lib/replication/nativeReplicaStore.ts.
@@ -17,6 +18,7 @@ public final class ReplicaStorePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "estimate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wipe", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wipeAll", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearWebViewData", returnType: CAPPluginReturnPromise),
     ]
 
     /// SQLite and the Keychain block: keep them off the bridge's thread, one call at a time.
@@ -99,6 +101,26 @@ public final class ReplicaStorePlugin: CAPPlugin, CAPBridgedPlugin {
         run(call) { core in
             try core.wipeAll()
             return [:]
+        }
+    }
+
+    @objc func clearWebViewData(_ call: CAPPluginCall) {
+        let clearWebStorage = call.getBool("clearWebStorage") ?? false
+        DispatchQueue.main.async {
+            var types: Set<String> = [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeFetchCache,
+                WKWebsiteDataTypeCookies,
+                WKWebsiteDataTypeOfflineWebApplicationCache,
+            ]
+            if clearWebStorage {
+                types.insert(WKWebsiteDataTypeLocalStorage)
+                types.insert(WKWebsiteDataTypeSessionStorage)
+            }
+            WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
+                call.resolve(["cleared": true])
+            }
         }
     }
 

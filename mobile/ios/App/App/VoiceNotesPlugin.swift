@@ -15,7 +15,7 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         "pause", "resume", "discard", "setRecordingOptions", "setNoteOptions", "getCaptureDefaults",
         "setCaptureDefaults", "claim", "updateLedger", "localAudioUrl", "localAudioSize", "audioMetadata", "uploadAudio", "cancelAudioUpload", "putTranscript",
         "getTranscript", "listInputs", "selectInput", "listQuarantine",
-        "deleteQuarantined", "listOutbox", "completeOutbox", "setAccountState",
+        "deleteQuarantined", "listOutbox", "completeOutbox", "setAccountState", "purgeAccount",
         "beginRemoteOp", "recordRemoteResult", "retryRecovery", "discardFailedRecording",
         "openSettings"
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
@@ -247,7 +247,18 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         }
         DispatchQueue.global(qos: .userInitiated).async {
             do { try self.capture.setAccountState(status: status, accountDid: call.getString("accountDid"),
-                                                   transitionGen: Int64(gen)); call.resolve() }
+                                                   transitionGen: Int64(gen),
+                                                   revoked: call.getBool("revoked") ?? false); call.resolve() }
+            catch { self.reject(call, error) }
+        }
+    }
+
+    @objc func purgeAccount(_ call: CAPPluginCall) {
+        guard let did = call.getString("did"), !did.isEmpty else {
+            call.reject("did is required", "invalid_argument"); return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do { call.resolve(["purged": try self.capture.purgeAccount(did)]) }
             catch { self.reject(call, error) }
         }
     }

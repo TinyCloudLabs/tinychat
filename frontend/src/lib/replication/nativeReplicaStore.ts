@@ -23,6 +23,16 @@ import { appPlatform, type AppPlatform } from "../platform";
  *   (crypto-shred); `wipeAll` every account's. Values cross the bridge as base64 strings.
  * - `list` sorts by the key's UTF-8 bytes (the node feed's order) after a byte-prefix match, then applies `limit`.
  * - Errors: NOT_OPEN, STORAGE_BUDGET (write over `maxBytes`, rolled back), STORAGE_FULL, CORRUPT, INVALID_ARGUMENT, IO.
+ *
+ * Readiness hooks for Item 2.2 (mobile SQLCipher replica) & Item 2.4 (eager metadata sync):
+ * - Native plugin methods implemented on both iOS (`ReplicaStorePlugin.swift`) and Android (`ReplicaStorePlugin.kt`):
+ *   `open`, `close`, `get`, `getMany`, `list`, `write`, `estimate`, `wipe`, `wipeAll`, and `clearWebViewData`.
+ * - `createNativeReplicaStorage(plugin)` already matches the `ReplicaStorage` KV contract (`get`, `getMany`, `list`,
+ *   `write`, `estimate`, `wipe`, `wipeAll`, `close`) expected by the shared replication layer.
+ * - Remaining wiring once `@tinycloud/replica` 2.1 lands in `js-sdk`:
+ *   1. Pass `createNativeReplicaStorage(plugin)` into `@tinycloud/replica`'s pluggable storage option in `replicationClient.ts`.
+ *   2. Lift the platform check in `replicationFlag.ts` for Android and iOS once the SDK adapter is wired.
+ *   3. Configure eager metadata replication policy on mobile (`REPLICATION_CONTENT_FETCH` stays lazy for large blobs).
  */
 
 export const NATIVE_REPLICA_PLUGIN = "TinyCloudReplicaStore";
@@ -42,6 +52,7 @@ export interface TinyCloudReplicaStorePlugin {
   estimate(): Promise<{ usedBytes: number; freeBytes: number | null }>;
   wipe(options: { account: string }): Promise<void>;
   wipeAll(): Promise<void>;
+  clearWebViewData?(options?: { clearWebStorage?: boolean }): Promise<{ cleared?: boolean }>;
 }
 
 export type ReplicaStorageErrorCode =
@@ -281,6 +292,19 @@ export type NativeReplicaWipeResult = { ok: true; skipped: boolean } | { ok: fal
  * already has, so it is deleted outright: the account's file and secret, then every account's as a guard. Never
  * throws; a shell without the plugin has nothing to delete.
  */
+/** Clear cached WebView HTTP responses, fetch caches, and cookies on native shells; keeps WebStorage by default unless requested. */
+export async function clearNativeWebViewData(
+  options: { clearWebStorage?: boolean; plugin?: TinyCloudReplicaStorePlugin | null } = {},
+): Promise<void> {
+  const target = options.plugin === undefined ? nativeReplicaPlugin() : options.plugin;
+  if (!target?.clearWebViewData) return;
+  try {
+    await target.clearWebViewData({ clearWebStorage: options.clearWebStorage === true });
+  } catch {
+    // Best-effort cache cleanup on sign-out.
+  }
+}
+
 export async function wipeNativeReplicaOnSignOut(
   account: string | null,
   plugin?: TinyCloudReplicaStorePlugin | null,
@@ -294,6 +318,8 @@ export async function wipeNativeReplicaOnSignOut(
       if (account) await target.wipe({ account });
       await target.wipeAll();
     });
+    // Preserve localStorage while the native sign-out pending fence is still needed; HTTP/fetch caches and cookies go immediately.
+    await clearNativeWebViewData({ clearWebStorage: false, plugin: target });
     return { ok: true, skipped: false };
   } catch (caught) {
     return { ok: false, code: storageError(caught).code };

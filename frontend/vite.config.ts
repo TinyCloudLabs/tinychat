@@ -287,6 +287,7 @@ export default defineConfig(({ command, mode }) => {
           "call-prompt.html", "assets/call-prompt-*.js", "assets/call-prompt-*.css",
           // Cloudflare Pages consumes _worker.js as its Worker and returns index.html for /_worker.js.
           "_worker.js",
+          "sign-out-clear.json",
         ],
         // An offline web launch needs the deferred app JS (over Workbox's 2 MiB default) and the SDK WASM.
         maximumFileSizeToCacheInBytes: 24 * 1024 * 1024,
