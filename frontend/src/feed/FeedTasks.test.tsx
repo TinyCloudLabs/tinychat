@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { type FeedTaskCommand, type FeedTasksView } from "@tinyboilerplate/core";
+import { botsNavStore } from "@/bots/botsNav";
 import { AskBox } from "@/bots/AskBox";
 import { installDom } from "@/test/dom";
 import { getAppSessionStore } from "@/lib/androidSessionStore";
@@ -20,6 +21,7 @@ let restore: (() => void) | undefined;
 afterEach(() => {
   if (root) act(() => root?.unmount());
   root = undefined;
+  botsNavStore.set(null);
   restore?.();
   restore = undefined;
 });
@@ -44,6 +46,21 @@ function button(label: string) {
   return match;
 }
 const click = (label: string) => act(async () => button(label).click());
+
+test("briefs use this owner's private Main portrait and drop it when the roster changes accounts", async () => {
+  const roster = {
+    ownerDid: owner, selected: "main", chats: null, chatShown: false,
+    newBot: { enabled: false, counter: null, reason: null, open: () => {} },
+    bots: [{ key: "main", name: "Nova", environment: "private", face: { name: "Nova", colour: "green", shape: "clover" } }],
+  } as const;
+  botsNavStore.set(roster);
+  await render(async () => ({ tasks: [task] }));
+  expect(host.querySelector("article")?.textContent).toContain("Nova");
+  expect(host.querySelector("article .tc-feed-cloud [data-cloud-tint=emerald]")).not.toBeNull();
+  await act(async () => botsNavStore.set({ ...roster, ownerDid: other }));
+  expect(host.querySelector("article")?.textContent).not.toContain("Nova");
+  expect(host.querySelector("article [data-cloud-tint=emerald]")).toBeNull();
+});
 
 test("a missing endpoint keeps the ordinary composer, makes no polling request and offers no scheduling", async () => {
   let calls = 0;

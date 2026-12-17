@@ -11,6 +11,7 @@ import type { Subprocess } from "bun";
 import type { Sandbox, SandboxLauncher } from "./bot";
 import type { SupervisorConfig } from "./config";
 import { isRecord } from "./guards";
+import { isFeedPolicy, type FeedPolicy } from "./feed-posts";
 import { type BotLayout, botRole } from "./layout";
 import { BOT_START, type OciSpec, SANDBOX_SESSION_DIR, sandboxSpec } from "./oci";
 import { MAIN_BOT_NAME } from "./owner";
@@ -668,10 +669,10 @@ export class RunscHost implements SandboxLauncher {
     return response;
   }
 
-  async beginTurn(layout: BotLayout, fromOwner = false): Promise<string[]> {
+  async beginTurn(layout: BotLayout, fromOwner = false): Promise<FeedPolicy | undefined> {
     const response = await this.#gateway("POST", `/bots/${layout.botId}/turn`, { fromOwner });
     const data: unknown = await response.json().catch(() => null);
-    return isRecord(data) && Array.isArray(data.proactive) ? data.proactive : [];
+    return isRecord(data) && isFeedPolicy(data.feedPolicy) ? data.feedPolicy : undefined;
   }
 
   async endTurn(layout: BotLayout): Promise<void> {

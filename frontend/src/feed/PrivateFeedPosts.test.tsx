@@ -18,7 +18,7 @@ const roster: BotsNavState = {
   newBot: { enabled: false, counter: null, reason: null, open: () => {} },
   bots: [
     { key: "main", name: "Primary", face: MAIN_BOT, environment: "private" },
-    { key: sibling, name: "Lumen", face: MAIN_BOT, environment: "private" },
+    { key: sibling, name: "Lumen", face: { name: "Lumen", shape: "bean", colour: "orange" }, environment: "private" },
     { key: "d".repeat(32), name: "Non-private", face: MAIN_BOT, environment: "regular" },
   ],
 };
@@ -84,17 +84,18 @@ test("review before adding, inert content and distinct author, then confirmed re
   });
   const article = host.querySelector("article")!;
   expect(article.textContent).toContain("Lumen");
-  expect(article.textContent).toContain("TinyCloud One · Suggestion");
+  expect(article.textContent).toContain("TinyCloud One · For review");
+  expect(article.querySelector(".tc-feed-cloud [data-cloud-tint=amber][data-cloud-accessory=visor]")).not.toBeNull();
   expect(article.textContent).toContain(post.body);
   expect(article.querySelector("img[src='unsafe'], a")).toBeNull();
   expect(changes).toHaveLength(0);
   await click("Add to Feed");
   expect(host.textContent).toContain("Private post");
   expect(host.textContent).not.toContain("Add to Feed");
-  await click("Remove");
+  await click("Dismiss");
   await click("Keep");
   expect(changes).toHaveLength(1);
-  await click("Remove");
+  await click("Dismiss");
   await click("Remove post");
   expect(changes).toEqual([{ action: "approve", id: post.id }, { action: "remove", id: post.id }]);
   expect(host.querySelector("article")).toBeNull();
@@ -112,17 +113,21 @@ test("long drafts leave room for the Feed and can only be approved from the full
   expect(host.textContent).not.toContain("Add to Feed");
 });
 
-test("older pending drafts come first, and dismissing only targets the selected draft", async () => {
+test("new suggestions are visible before older drafts and cannot approve an action", async () => {
+  const idea = { ...published, intent: "suggest" as const, title: "Decide on the lease" };
   const changes: FeedPostCommand[] = [];
   await render(async (_, __, change) => {
     if (change) changes.push(change);
-    return { posts: change ? [published] : [published, { ...post, intent: "post" }], rules: [] };
+    return { posts: change ? [idea] : [post, idea], rules: [] };
   });
-  expect(host.textContent).toContain("TinyCloud One · Draft");
-  expect(host.textContent).not.toContain(published.title);
-  await click("All 2 private posts");
-  expect(host.textContent).toContain(published.title);
-  await click("Dismiss");
+  const [first, second] = host.querySelectorAll("article");
+  expect(first!.textContent).toContain("TinyCloud One · Suggestion");
+  expect(first!.textContent).toContain(idea.title);
+  expect(first!.querySelectorAll("button")).toHaveLength(1);
+  expect(first!.querySelector("button")!.textContent).toBe("Dismiss");
+  expect(first!.querySelector("[data-cloud-tint=white]")).not.toBeNull();
+  expect(second!.textContent).toContain("For review");
+  await act(async () => second!.querySelector<HTMLButtonElement>("button")!.click());
   expect(changes).toEqual([{ action: "dismiss", id: post.id }]);
   expect(host.querySelector("article")?.textContent).toContain("Primary");
 });
@@ -139,12 +144,12 @@ test("only private assistants have rules, and a mode change requires confirmatio
   expect(host.querySelector("select")?.value).toBe(sibling);
   expect(radios()[0]!.checked).toBe(true);
   await select(1, "article");
-  expect(radios()[2]!.checked).toBe(true);
+  expect(radios()[3]!.checked).toBe(true);
   await act(async () => radios()[1]!.click());
   await select(0, "main");
   expect(button("Save rule").disabled).toBe(true);
   await select(0, sibling);
-  expect(radios()[2]!.checked).toBe(true);
+  expect(radios()[3]!.checked).toBe(true);
   await act(async () => radios()[1]!.click());
   expect(changes).toHaveLength(0);
   await click("Save rule");
@@ -155,11 +160,29 @@ test("only private assistants have rules, and a mode change requires confirmatio
   expect(host.textContent).toContain("assistant chooses the category");
 });
 
+test("resetting a review rule targets only this private assistant and topic", async () => {
+  const changes: FeedPostCommand[] = [];
+  await render(async (_, __, change) => {
+    if (change) changes.push(change);
+    return { ...view, rules: change ? [] : [{ bot: sibling, topic: "conversation", mode: "ask" }] };
+  });
+  await click("Posting rules");
+  const input = (label: string) => [...host.querySelectorAll("fieldset label")].find(node => node.textContent.includes(label))!.querySelector("input")!;
+  expect(input("Review everything").checked).toBe(true);
+  await act(async () => input("Show in my Feed").click());
+  await click("Save rule");
+  expect(changes).toEqual([{ action: "set_mode", bot: sibling, topic: "conversation", mode: "direct" }]);
+  expect(host.textContent).toContain("Add to Feed");
+  await click("Posting rules");
+  expect(input("Show in my Feed").checked).toBe(true);
+});
+
 test("a missing or mismatched roster never attributes an unknown author to Main or offers stale controls", async () => {
   await render(async () => view);
   await act(async () => botsNavStore.set({ ...roster, bots: roster.bots.slice(0, 1) }));
   expect(host.querySelector("article")?.textContent).toContain("assistant unavailable");
   expect(host.textContent).not.toContain("Primary");
+  expect(host.querySelector("[data-private-cloud-character]")).toBeNull();
   await act(async () => botsNavStore.set({ ...roster, ownerDid: other }));
   await click("Posting rules");
   expect(host.textContent).not.toContain("Lumen");
