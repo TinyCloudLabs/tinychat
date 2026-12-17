@@ -18,6 +18,7 @@ import { ShortTime } from "./ShortTime";
 import { COMMENT_COPY, InlineText, UNDO_SECONDS, usePendingSend } from "./cardKit";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
 import { isOwnerAction } from "./ownerActions";
+import { isCardRating } from "./cardRatingNames";
 
 export interface ConversationLine {
   key: string;
@@ -58,7 +59,7 @@ export function plainConversation(entry: HomeFeedEntry, revisions: readonly Home
   let count = 0;
   for (const revision of upTo) {
     for (const message of revision.responses ?? []) {
-      if (message.kind !== "message" || !message.text || isOwnerAction(message) || seen.has(message.responseId)) continue;
+      if (message.kind !== "message" || !message.text || isOwnerAction(message) || isCardRating(message) || seen.has(message.responseId)) continue;
       seen.add(message.responseId);
       lines.push({ key: `me:${message.responseId}`, id: message.responseId, mine: true, text: message.text, at: message.createdAt, who: agent,
         received: !!(revision.responseHandling?.[message.responseId]?.acknowledgement ?? entry.responseHandling?.[message.responseId]?.acknowledgement) });
