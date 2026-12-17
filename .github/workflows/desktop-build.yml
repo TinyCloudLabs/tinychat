@@ -322,23 +322,43 @@ jobs:
 
       - name: Measure desktop boot timings (report-only)
         if: inputs.ipc-selftest
-        continue-on-error: true
         timeout-minutes: 15
         working-directory: desktop/src-tauri
         run: |
+          set +e
           tools="$GITHUB_WORKSPACE/.release-tooling/scripts/release"
           out="$RUNNER_TEMP/desktop-boot-perf"
-          mkdir -p "$out"
-          "$tools/desktop-boot-probe.sh" --mode cold --runs 10 --wait-mark exo:session-settled --out "$out/cold.jsonl" target/release/exo-desktop
-          "$tools/desktop-boot-probe.sh" --mode warm --runs 10 --wait-mark exo:session-settled --out "$out/warm.jsonl" target/release/exo-desktop
-          "$tools/desktop-boot-probe.sh" --mode blackhole --runs 5 --wait-mark exo:session-settled --out "$out/blackhole.jsonl" target/release/exo-desktop
-          node "$tools/desktop-boot-budget.mjs" \
-            --budgets "$tools/desktop-boot-budgets.json" \
-            --cold "$out/cold.jsonl" \
-            --warm "$out/warm.jsonl" \
-            --blackhole "$out/blackhole.jsonl" \
-            --out "$out/summary.json" \
-            --report-only >> "$GITHUB_STEP_SUMMARY"
+          if ! mkdir -p "$out"; then
+            echo "::warning::Failed to create desktop boot perf output directory $out (report-only)"
+            exit 0
+          fi
+          probe_failed=0
+          for spec in "cold:10" "warm:10" "blackhole:5"; do
+            mode="${spec%%:*}"
+            runs="${spec#*:}"
+            "$tools/desktop-boot-probe.sh" --mode "$mode" --runs "$runs" --wait-mark exo:session-settled --out "$out/$mode.jsonl" target/release/exo-desktop
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::Desktop boot timing probe ($mode) exited with status $rc (report-only)"
+              probe_failed=1
+            fi
+          done
+          budget_args=(--budgets "$tools/desktop-boot-budgets.json" --out "$out/summary.json" --report-only)
+          for mode in cold warm blackhole; do
+            if [ -s "$out/$mode.jsonl" ]; then
+              budget_args+=("--$mode" "$out/$mode.jsonl")
+            fi
+          done
+          if [ "${#budget_args[@]}" -gt 5 ]; then
+            node "$tools/desktop-boot-budget.mjs" "${budget_args[@]}"
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::Desktop boot budget check exited with status $rc (report-only)"
+            fi
+          elif [ "$probe_failed" -ne 0 ]; then
+            echo "::warning::Skipping desktop boot budget check because no probe JSONL output was produced (report-only)"
+          fi
+          exit 0
 
       - name: Upload desktop boot perf results
         if: inputs.ipc-selftest && always()
