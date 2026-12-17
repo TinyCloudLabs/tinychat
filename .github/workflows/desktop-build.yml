@@ -124,7 +124,6 @@ jobs:
           APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
           APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}
-          APPLE_DESKTOP_PROVISION_PROFILE: ${{ inputs.sign && secrets.APPLE_DESKTOP_PROVISION_PROFILE || '' }}
         run: scripts/release/desktop-signing.sh check
 
   build:
@@ -277,6 +276,11 @@ jobs:
           smoke_args=()
           if [ "$SMOKE" = true ]; then smoke_args+=(--smoke); fi
           node .release-tooling/scripts/release/desktop-bundle-config.mjs --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/exo-bundle" --ad-hoc-sign "${smoke_args[@]}"
+
+      - name: Test Developer ID profile selection with synthetic credentials
+        if: inputs.ref == '' && !inputs.sign
+        run: |
+          cat .release-tooling/scripts/release/desktop-profile.swift scripts/__tests__/desktop-profile.swift | xcrun swift -DPROFILE_TEST -
 
       - name: Test Rust confinement and desktop library
         working-directory: desktop/src-tauri
@@ -492,7 +496,6 @@ jobs:
           APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
           APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}
-          APPLE_DESKTOP_PROVISION_PROFILE: ${{ inputs.sign && secrets.APPLE_DESKTOP_PROVISION_PROFILE || '' }}
         run: scripts/release/desktop-signing.sh check
 
       - name: Require pinned Xcode
@@ -528,6 +531,7 @@ jobs:
           app=$(scripts/release/desktop-signing.sh unpack "$zip" "$RUNNER_TEMP/exo-app" "$PRODUCT_NAME" "$VERSION" "$SHORT_VERSION" "$BUNDLE_VERSION")
           asset=${PRODUCT_NAME// /-}
           echo "EXO_APP=$app" >> "$GITHUB_ENV"
+          echo "EXO_VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "EXO_DMG=$EXO_SIGNED/${asset}_${VERSION}_aarch64.dmg" >> "$GITHUB_ENV"
           echo "EXO_ZIP=$EXO_SIGNED/${asset}-macos-arm64.app.zip" >> "$GITHUB_ENV"
 
@@ -542,13 +546,25 @@ jobs:
           keychain=$(scripts/release/desktop-signing.sh keychain "$EXO_SECRETS")
           echo "EXO_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
-      # Data Protection Keychain access requires a profile-authorized App ID. No restricted
-      # entitlements on ad-hoc builds; only the trusted release runner prepares the plist.
+      # Written only on the runner that never ran a build script.
+      - name: Write the App Store Connect API key
+        if: inputs.sign
+        env:
+          APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}
+        run: |
+          key=$(scripts/release/desktop-signing.sh write-key "$EXO_SECRETS/private_keys")
+          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      # Only the trusted release runner can request a Developer ID profile. The
+      # same team key is used for notarization; unsigned builds never see it.
       - name: Provision the desktop App ID
         if: inputs.sign
         env:
           APPLE_TEAM_ID: ${{ inputs.sign && secrets.APPLE_TEAM_ID || '' }}
-          APPLE_DESKTOP_PROVISION_PROFILE: ${{ inputs.sign && secrets.APPLE_DESKTOP_PROVISION_PROFILE || '' }}
+          APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_ISSUER: ${{ inputs.sign && secrets.APPLE_API_ISSUER || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ inputs.sign && secrets.APPLE_SIGNING_IDENTITY || '' }}
         run: scripts/release/desktop-signing.sh provision "$EXO_APP" desktop/src-tauri/Entitlements.plist "$EXO_SECRETS"
 
       # Signed: the Developer ID. Dry run: ad-hoc ("-") through the same codesign path. Never ad-hoc when signing.
@@ -560,16 +576,6 @@ jobs:
           entitlements=desktop/src-tauri/Entitlements.plist
           if [ "$SIGN" = true ]; then entitlements="$EXO_SECRETS/Entitlements.plist"; fi
           scripts/release/desktop-signing.sh sign "$EXO_APP" "$entitlements" "$IDENTITY" "${EXO_KEYCHAIN:-}"
-
-      # Written only now, on a runner that never ran a build script.
-      - name: Write the App Store Connect API key
-        if: inputs.sign
-        env:
-          APPLE_API_KEY: ${{ inputs.sign && secrets.APPLE_API_KEY || '' }}
-          APPLE_API_PRIVATE_KEY: ${{ inputs.sign && secrets.APPLE_API_PRIVATE_KEY || '' }}
-        run: |
-          key=$(scripts/release/desktop-signing.sh write-key "$EXO_SECRETS/private_keys")
-          echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
 
       - name: Notarize and staple the app
         if: inputs.sign

@@ -58,11 +58,6 @@ check() {
   [[ $APPLE_API_ISSUER =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
     fail "APPLE_API_ISSUER must be the App Store Connect issuer ID (a UUID)"
   [[ $APPLE_CERTIFICATE =~ ^[A-Za-z0-9+/=[:space:]]+$ ]] || fail "APPLE_CERTIFICATE must be base64 of the Developer ID Application .p12"
-  if [ -z "${APPLE_DESKTOP_PROVISION_PROFILE:-}" ]; then
-    echo "::warning::APPLE_DESKTOP_PROVISION_PROFILE is not configured. This release cannot keep Voiceprints connected across restarts."
-  elif ! [[ $APPLE_DESKTOP_PROVISION_PROFILE =~ ^[A-Za-z0-9+/=[:space:]]+$ ]]; then
-    fail "APPLE_DESKTOP_PROVISION_PROFILE must be base64 of the Developer ID .provisionprofile"
-  fi
   echo "desktop-release secrets present: ${SECRETS[*]}"
 }
 
@@ -164,21 +159,19 @@ keychain() {
 }
 
 provision() {
-  local app=$1 source=$2 dir=${3:?usage: desktop-signing.sh provision <app> <entitlements> <dir>} id profile plist
+  local app=$1 source=$2 dir=${3:?usage: desktop-signing.sh provision <app> <entitlements> <dir>} id profile
   [[ ${APPLE_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]] || fail "APPLE_TEAM_ID must be the 10-character Team ID"
   id="$APPLE_TEAM_ID.$BUNDLE_ID"
   profile="$app/Contents/embedded.provisionprofile"
-  plist="$dir/profile.plist"
   [ ! -e "$profile" ] && [ ! -L "$profile" ] || fail "the build must not supply a provisioning profile"
   cp "$source" "$dir/Entitlements.plist"
-  if [ -z "${APPLE_DESKTOP_PROVISION_PROFILE:-}" ]; then return 0; fi
-  printf '%s' "$APPLE_DESKTOP_PROVISION_PROFILE" | tr -d ' \t\r\n' | base64 --decode >"$dir/desktop.provisionprofile" ||
-    fail "cannot decode APPLE_DESKTOP_PROVISION_PROFILE"
-  security cms -D -i "$dir/desktop.provisionprofile" >"$plist" 2>/dev/null || fail "cannot read the desktop provisioning profile"
-  [ "$(plist_value ProvisionsAllDevices "$plist")" = true ] &&
-    [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$plist")" = "$id" ] &&
-    [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.team-identifier' "$plist")" = "$APPLE_TEAM_ID" ] ||
-    fail "expected a Developer ID profile for $BUNDLE_ID in APPLE_TEAM_ID"
+  # Only the beta channel enables Voiceprints. Stable releases retain their original entitlements.
+  [[ ${EXO_VERSION:?missing validated release version} == *-beta.* ]] || return 0
+  [ -n "${EXO_KEYCHAIN:-}" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ] ||
+    fail "Developer ID signing identity required for Keychain provisioning"
+  security find-certificate -c "$APPLE_SIGNING_IDENTITY" -p "$EXO_KEYCHAIN" |
+    openssl x509 -outform DER >"$dir/developer-id.der" || fail "cannot export the public signing certificate"
+  EXO_SECRETS="$dir" xcrun swift "$here/desktop-profile.swift"
 
   # Claim only our own App ID (the default private access group), never the profile's wildcards.
   /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $id" \

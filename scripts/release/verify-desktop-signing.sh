@@ -43,7 +43,8 @@ if grep -qE 'flags=0x[0-9a-f]+\([^)]*adhoc' <<<"$app_sig"; then fail "app signat
 entitlements=$(codesign -d --entitlements - --xml "$app" 2>/dev/null) || fail "cannot read the app's entitlements"
 require "app entitlements include microphone capture" "$entitlements" "com.apple.security.device.audio-input"
 if grep -qF "com.apple.security.get-task-allow" <<<"$entitlements"; then fail "app carries the debug-only get-task-allow entitlement"; fi
-if [ -s "$app/Contents/embedded.provisionprofile" ]; then
+if [[ ${EXO_VERSION:-} == *-beta.* ]]; then
+  [ -s "$app/Contents/embedded.provisionprofile" ] || fail "signed beta lacks the Keychain provisioning profile"
   app_id=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.application-identifier' /dev/stdin <<<"$entitlements") ||
     fail "missing Keychain App ID entitlement"
   [ "$app_id" = "$team.xyz.tinycloud.exo" ] || fail "wrong Keychain App ID entitlement"

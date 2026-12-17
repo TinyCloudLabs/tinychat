@@ -252,30 +252,33 @@ preflight  [desktop-release; sign: true only; ubuntu]   checkout scripts/release
        └─ sign  [desktop-release when sign: true; dry run otherwise]
              checkout scripts/release + desktop/src-tauri/Entitlements.plist @ workflow_sha only; no bun, cargo, tauri, node
              provenance + secrets again -> unpack (archive digest, bundle id, versions, exec bit, no symlink out of the app)
-             -> temporary keychain -> codesign inside-out (no --deep) -> notarytool + stapler (app)
+             -> temporary keychain -> Developer ID profile (beta) -> codesign inside-out (no --deep) -> notarytool + stapler (app)
              -> hdiutil DMG -> codesign -> notarytool + stapler (DMG) -> verify-desktop-signing.sh
              -> keychain and key deleted -> upload the verified DMG + app
 ```
 
 | Job | Environment | Secrets | Runs project code? |
 |---|---|---|---|
-| `preflight` | `desktop-release` (signed releases only) | 7 required, optional Developer ID profile; presence and shape only | no (`scripts/release` at the workflow commit) |
+| `preflight` | `desktop-release` (signed releases only) | 7 required; presence and shape only | no (`scripts/release` at the workflow commit) |
 | `build` | none | none | yes |
-| `sign` | `desktop-release` when signing | step-scoped: certificate + password and identity (keychain, codesign), profile and team (provision), API key (notarytool), team (verify) | no (`scripts/release` and `Entitlements.plist` at the workflow commit; Apple's tools) |
+| `sign` | `desktop-release` when signing | step-scoped: certificate + password and identity (keychain, codesign), team and API key (beta provisioning), API key (notarytool), team (verify) | no (`scripts/release` and `Entitlements.plist` at the workflow commit; Apple's tools) |
 
 Every secret reference is `${{ inputs.sign && secrets.<NAME> || '' }}`, so CI
 and unsigned releases never resolve one. The entitlements the app is signed with
 start from the workflow commit, not from the built tree.
 
-**Keep Voiceprints connected across restarts.** Set the optional `desktop-release`
-secret `APPLE_DESKTOP_PROVISION_PROFILE` to the base64-encoded Developer ID
-`.provisionprofile` for the signing certificate and explicit App ID
-`<APPLE_TEAM_ID>.xyz.tinycloud.exo`. The signing job embeds the profile and
-adds only that App ID and team to the app's entitlements. This enables the
-[macOS Data Protection Keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
-without a shared Keychain group. A missing profile emits a warning and does not
-block a signed release; a malformed or mismatched profile fails signing.
-Ad-hoc and unprovisioned builds cannot persist Voiceprint renewal credentials.
+**Keep Voiceprints connected across restarts.** Signed betas use the existing
+App Store Connect team key to [reuse](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-profiles)
+or [create](https://developer.apple.com/documentation/appstoreconnectapi/post-v1-profiles)
+a Developer ID profile. No profile secret is needed. The key must have access to
+Certificates, Identifiers & Profiles, and `xyz.tinycloud.exo` must already be an
+explicit Mac-compatible App ID on the team. The job never registers identifiers,
+changes capabilities, replaces certificates or revokes profiles. It checks the
+team, App ID, signing certificate and expiration before embedding the profile.
+Failure stops the beta. Stable releases retain the original entitlements.
+The beta claims only its own App ID and team for the
+[macOS Data Protection Keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains),
+not a shared group. Ad-hoc builds cannot persist Voiceprint renewal credentials.
 There is no fallback to the legacy file Keychain or preferences.
 
 The renewal item requires a device passcode, is not synchronized or backed up,
