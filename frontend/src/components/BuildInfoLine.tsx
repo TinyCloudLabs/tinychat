@@ -8,7 +8,7 @@ import { resolveBuildInfo } from "@/lib/buildInfo";
 import { copyText } from "@/lib/copyText";
 import { PlatformContext } from "@/lib/platform";
 import { applyUpdate } from "@/lib/pwa";
-import { checkForUpdate, openDesktopRelease } from "@/lib/updateCheck";
+import { checkForUpdate, desktopUpdateChannel, openDesktopRelease } from "@/lib/updateCheck";
 import { cn } from "@/lib/utils";
 
 const COPY_DEBOUNCE_MS = 260;
@@ -21,7 +21,7 @@ type Status =
   | { readonly kind: "idle" }
   | { readonly kind: "copied" }
   | { readonly kind: "checking" }
-  | { readonly kind: "up-to-date" }
+  | { readonly kind: "up-to-date"; readonly currentVersion?: string }
   | { readonly kind: "available"; readonly source: "web" }
   | { readonly kind: "available"; readonly source: "desktop"; readonly version: string; readonly tag: string }
   | { readonly kind: "store" }
@@ -36,7 +36,7 @@ function statusAnnouncement(status: Status): string {
     case "checking":
       return "Checking for updates";
     case "up-to-date":
-      return "Up to date";
+      return status.currentVersion ? `Up to date on ${desktopUpdateChannel(status.currentVersion)}` : "Up to date";
     case "available":
       return status.source === "desktop"
         ? `Update available, version ${status.version}`
@@ -133,7 +133,7 @@ export function BuildInfoLine({ className }: { className?: string }) {
           return;
         }
         if (outcome.status === "up-to-date") {
-          finish({ kind: "up-to-date" }, UP_TO_DATE_RESET_MS);
+          finish({ kind: "up-to-date", currentVersion: outcome.currentVersion }, UP_TO_DATE_RESET_MS);
           return;
         }
         if (outcome.status === "store") {
@@ -233,7 +233,7 @@ export function BuildInfoLine({ className }: { className?: string }) {
       : status.kind === "checking"
         ? "Checking for updates…"
         : status.kind === "up-to-date"
-          ? "Up to date"
+          ? statusAnnouncement(status)
           : status.kind === "store"
             ? "Check your app store for updates"
             : status.kind === "error"

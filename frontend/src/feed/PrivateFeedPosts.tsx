@@ -3,6 +3,7 @@ import { ChevronDownIcon, LockKeyholeIcon, RefreshCwIcon, SlidersHorizontalIcon 
 import type { FeedPostCommand, FeedPostsView } from "@tinyboilerplate/core";
 import { PrivateFeedByline } from "./PrivateFeedByline";
 import { type NavBot, useBotsNav } from "@/bots/botsNav";
+import { mainBotBridgeStore, useMainBotBridge } from "@/bots/mainBotBridge";
 import { Button } from "@/components/ui/button";
 import { cardClass, focusRing } from "./cardKit";
 import { requestFeedPosts, type FeedPostsRequest } from "./feedPostsApi";
@@ -32,6 +33,8 @@ const field = `block min-h-11 w-full min-w-0 rounded-xl border border-border bg-
 interface Props {
   owner: string;
   request?: FeedPostsRequest;
+  /** Owner-bound chat handoff. Absent without an imported meeting or Chat. */
+  openMeetingDraft?: () => void;
 }
 
 export function PrivateFeedPosts(props: Props) {
@@ -40,7 +43,11 @@ export function PrivateFeedPosts(props: Props) {
 
 // These are owner-only results, deliberately outside HomeFeedSource. Never merge them into
 // connected cards, their ranking/telemetry, snapshots, action handlers or reply channels.
-function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
+const PREP_REQUEST = "Help me prepare in this chat. Check prior meetings and related team calls for commitments, changes and an open question. Cite each source by title and date. Keep this in chat. I’m meeting with ";
+const RECAP_REQUEST = "Put one private meeting recap in my Feed from my most recent saved meeting. Give the source and date, a decision or open question, and one next step. If access or evidence is missing, tell me here and stop.";
+
+function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Props) {
+  const bridge = useMainBotBridge(owner);
   const nav = useBotsNav();
   const bots = nav?.ownerDid?.toLowerCase() === owner.toLowerCase()
     ? nav.bots.filter(bot => bot.environment === "private") : [];
@@ -113,6 +120,22 @@ function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
   const ordered = [...view.posts].sort((a, b) => (b.publishedAt ?? b.createdAt) - (a.publishedAt ?? a.createdAt));
   const visible = expanded ? ordered : ordered.slice(0, 3);
   const blocked = saving || !!error;
+  const primary = bots.find(bot => bot.key === "main");
+  const mode = view.rules.find(rule => rule.bot === "main" && rule.topic === "meeting")?.mode ?? "direct";
+  const review = mode === "ask" || mode === "proactive";
+  const offerRecap = mode !== "off" && ordered.length < 40 && (!review || pending.length < 12);
+  const hasMeetingCard = ordered.some(post => post.bot === "main" && post.topic === "meeting");
+  // Only fill the owner's mounted private composer. Never enqueue a send, select an
+  // outside agent, or overwrite work that was in progress in Chat or on Home.
+  function draft(prompt: string) {
+    if (!bridge?.getDraft || !bridge.setDraft || bridge !== mainBotBridgeStore.snapshot()) return;
+    if (bridge.getDraft()) {
+      setNotice(`You have a draft with ${primary?.name}. Finish it in Chat first.`);
+      return;
+    }
+    bridge.setDraft(prompt);
+    openMeetingDraft?.();
+  }
   return (
     <section aria-label="Private posts" className="-mt-3 mb-5 min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-x-1 px-1 text-sm sm:gap-x-3">
@@ -133,6 +156,17 @@ function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
       {ordered.length >= 40 ? <p className="text-sm text-muted-foreground">All 40 spaces are full. Remove a post or dismiss a draft to make room.</p>
         : pending.length >= 12 && <p className="text-sm text-muted-foreground">12 waiting for review. Add or dismiss one to receive more suggestions.</p>}
       {rulesOpen && <PostingRules bots={bots} rules={view.rules} first={ordered[0]} blocked={blocked} save={refresh} />}
+      {!hasMeetingCard && primary && openMeetingDraft && bridge?.getDraft && bridge.setDraft && !blocked && !rulesOpen && (
+        <div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-sm">
+          <span className="w-full text-muted-foreground sm:mr-auto sm:w-auto">Start a draft in Chat with {primary.name}</span>
+          <Button type="button" variant="outline" className="w-full rounded-full border-border sm:w-auto" onClick={() => draft(PREP_REQUEST)}>
+            Prepare for a meeting
+          </Button>
+          {offerRecap && <Button type="button" variant="outline" className="w-full rounded-full border-border sm:w-auto" onClick={() => draft(RECAP_REQUEST)}>
+            Recap my last meeting{review ? " for review" : " in my Feed"}
+          </Button>}
+        </div>
+      )}
       {visible.map(post => <PrivateCard key={post.id} post={post} bot={bots.find(b => b.key === post.bot)} blocked={blocked} save={refresh} />)}
       {ordered.length > 3 && <button type="button" className={`${quiet} px-1`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? "Show fewer" : `All ${ordered.length} private posts`}

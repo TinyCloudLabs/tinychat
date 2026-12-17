@@ -202,6 +202,8 @@ const PAGE_LIMIT = 256;
 const MAX_PAGES = 64;
 const MAX_ACTIVITY_COUNT = 256;
 const HOST_TOOLS_TIMEOUT_MS = 5_000;
+/** Bound the wait for a stale sandbox to drain before starting a new turn. */
+const TOOL_REFRESH_TIMEOUT_MS = 30_000;
 /** How long an account erase waits for a request in flight to unwind after its sandbox is stopped. */
 const ERASE_QUIET_MS = 10_000;
 const MESSAGE_BOT = "message_bot";
@@ -431,6 +433,8 @@ export class Bot {
   #busy = false;
   #listing = 0;
   #settled = true;
+  #toolsChanged = false;
+  #waitingForTools = false;
   #idle: Timer | undefined;
   /** This bot holds one BOTS_MAX_RUNNING place: for its sandbox, or for a leftover whose end is unconfirmed. */
   #hasPlace = false;
@@ -517,7 +521,7 @@ export class Bot {
   async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate): Promise<void> {
     // Include journal preparation and wake time. Count only owner messages
     // that actually produce visible text, once, after the draft is saved.
-    const cold = !this.#sandbox;
+    const cold = !this.#sandbox || this.#toolsChanged;
     let firstTextStart = from === "owner" ? performance.now() : undefined;
     if (this.#busy) {
       this.#metrics?.recordError("busy");
@@ -566,7 +570,9 @@ export class Bot {
           this.#metrics?.recordHistoryFull();
           log("history_full", this.layout.botId);
         }
-        this.#busy = false; this.#metrics?.recordError("bot_unavailable"); sink.error("bot_unavailable"); return;
+        this.#busy = false;
+        this.#armIdle();
+        this.#metrics?.recordError("bot_unavailable"); sink.error("bot_unavailable"); return;
       }
     }
     const output = sink;
@@ -587,13 +593,14 @@ export class Bot {
     };
     this.#busy = true;
     this.#clearIdle();
-    let state: "starting" | "working" = this.#sandbox ? "working" : "starting";
+    let state: "starting" | "working" = this.#sandbox && !this.#toolsChanged ? "working" : "starting";
     sink.status(state);
     const heartbeat = setInterval(() => sink.status(state), HEARTBEAT_MS);
     let metered = false;
     try {
       let sandbox: Sandbox;
       try {
+        if (this.#toolsChanged) await this.#waitForTools();
         sandbox = await this.#ensure();
         this.#markUsed();
         await sandbox.refreshEgress();
@@ -751,6 +758,7 @@ export class Bot {
         new ActionStore(this.layout).cancelPending();
         await this.#syncAsks().catch(() => log("asks_setting_push_failed", this.layout.botId));
         await this.#launcher.syncActions?.(this.layout).catch(() => {});
+        if (previous !== enabled) this.#refreshTools();
         log("asks_setting", this.layout.botId, { enabled, stopped });
         return;
       }
@@ -761,6 +769,7 @@ export class Bot {
         await this.#syncAsks().catch(() => {});
         throw error;
       }
+      if (previous !== enabled) this.#refreshTools();
       log("asks_setting", this.layout.botId, { enabled });
     });
     this.#askSaves = saved.catch(() => {});
@@ -775,8 +784,11 @@ export class Bot {
     const setting: ReadsSetting = areas.length > 0 ? { areas, owner } : { areas: [] };
     const saved = this.#readSaves.then(async () => {
       await this.#afterDeletion();
+      // Other read tools stay listed while off to offer access in chat.
+      const telegramChanged = readReads(this.layout).areas.includes("telegram") !== areas.includes("telegram");
       writeReads(this.layout, setting);
       await this.#launcher.pushReads?.(this.layout).catch(() => log("reads_setting_push_failed", this.layout.botId));
+      if (telegramChanged) this.#refreshTools();
       log("reads_setting", this.layout.botId, { areas: areas.length });
     });
     this.#readSaves = saved.catch(() => {});
@@ -1116,7 +1128,10 @@ export class Bot {
       if (this.#retired) throw new Error("bot_retired");
       if (existing && !existsSync(join(this.layout.dataDir, "history.json"))) return undefined;
       return await run(this.#journal());
-    } finally { this.#listing--; }
+    } finally {
+      this.#listing--;
+      if (this.#toolsChanged) this.#armIdle();
+    }
   }
   /**
    * TC-3933: whether this bot has ever had an archive grant: one on record in its journal, an expired one that left a
@@ -1316,6 +1331,7 @@ export class Bot {
       const started = Date.now();
       let sandbox: Sandbox;
       try {
+        this.#toolsChanged = false;
         sandbox = await this.#launcher.launch(this.layout, this.#name);
       } catch (error) {
         this.#releasePlace();
@@ -1379,10 +1395,41 @@ export class Bot {
     this.#idle = undefined;
   }
 
+  // OMP discovers MCP routes once at launch. Retire a stale process at the
+  // next idle boundary, using the normal snapshot and teardown path. The
+  // gateway still checks every call, including during an in-flight reply.
+  #refreshTools(): void {
+    if (!this.#sandbox && !this.#starting) return;
+    this.#toolsChanged = true;
+    this.#armIdle();
+  }
+
+  // Reserve the turn while history or compaction drains. Only a send still
+  // waiting here can let idle teardown proceed while it owns the busy flag.
+  async #waitForTools(): Promise<void> {
+    const { promise, reject } = Promise.withResolvers<never>();
+    const timer = setTimeout(() => reject(new Error("tool refresh timed out")),
+      Math.min(TOOL_REFRESH_TIMEOUT_MS, this.#options.turnTimeoutMs));
+    try {
+      const sandbox = this.#sandbox ?? await Promise.race([this.#starting, promise]);
+      if (!sandbox || this.#sandbox !== sandbox || !this.#toolsChanged) return;
+      this.#waitingForTools = true;
+      this.#armIdle();
+      await Promise.race([sandbox.exited, promise]);
+    } finally {
+      clearTimeout(timer);
+      this.#waitingForTools = false;
+    }
+  }
+
   #armIdle(): void {
     this.#clearIdle();
     const sandbox = this.#sandbox;
-    if (!sandbox || this.#busy || this.#listing > 0 || !this.#settled) return;
+    if (!sandbox || (this.#busy && !this.#waitingForTools) || this.#listing > 0 || !this.#settled) return;
+    if (this.#toolsChanged) {
+      void this.#stop(sandbox);
+      return;
+    }
     this.#idle = setTimeout(() => {
       if (this.#sandbox === sandbox && !this.#busy && this.#listing === 0) void this.#stop(sandbox);
     }, this.#options.idleMs);
