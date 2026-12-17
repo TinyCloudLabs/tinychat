@@ -19,6 +19,7 @@ import { MAIN_BOT } from "@/bots/BotAvatar";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import type { VaultExtractionStatus } from "@/lib/vaultFiles/extractFileText";
 import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
+import { CONNECTORS } from "@/lib/connectors/registry";
 import { cn } from "@/lib/utils";
 import { PATHS } from "@/shell/routes";
 import { focusRing } from "../cardKit";
@@ -92,6 +93,8 @@ export function saveWelcomeStorySeen(seen: boolean, accountKey?: string | null):
 export type WelcomeBeatId = "seed" | "routines";
 
 export interface WelcomeConnectorSummary {
+  statusUnknown?: boolean;
+  syncIncomplete?: boolean;
   id: string;
   name: string;
   connected: boolean;
@@ -143,7 +146,7 @@ const BRAIN_DUMP_IDEAS = [
 ] as const;
 
 const DEFAULT_CONNECTOR_ROWS: ReadonlyArray<{ id: string; name: string; detail: string }> = [
-  { id: "google-meet", name: "Google Meet & Calendar", detail: "Upcoming calls & transcripts" },
+  { id: "google-meet", name: "Google Meet", detail: "Meeting transcripts" },
   { id: "granola", name: "Granola", detail: "Past meeting notes" },
   { id: "fireflies", name: "Fireflies", detail: "Call transcripts" },
 ];
@@ -248,9 +251,9 @@ export function FeedWelcomeStory({
         }
       : null);
 
-  const connectedList = (connectorSummaries ?? []).filter((c) => c.connected);
-  const hasSeed = Boolean(attachedFile || brainDump.trim() || connectedList.length > 0);
-  const seedCount = (attachedFile ? 1 : 0) + (brainDump.trim() ? 1 : 0) + connectedList.length;
+  const imported = (connectorSummaries ?? []).filter((c) => c.connected && c.itemCount > 0);
+  const hasSeed = Boolean(attachedFile || brainDump.trim() || imported.length > 0);
+  const seedCount = (attachedFile ? 1 : 0) + (brainDump.trim() ? 1 : 0) + imported.length;
 
   const commitName = () => {
     const cleaned = nameDraft.trim().slice(0, 24);
@@ -364,53 +367,22 @@ export function FeedWelcomeStory({
   };
 
   const renderConnectorAction = (toolId: string, name: string, summary?: WelcomeConnectorSummary) => {
-    if (summary?.connected) {
-      return (
-        <span className="shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] lg:text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
-          {summary.syncing
-            ? "Syncing…"
-            : summary.itemCount > 0
-              ? `Connected · ${summary.itemCount}`
-              : "Connected"}
-        </span>
-      );
+    let label = "Connect";
+    if (!summary || summary.statusUnknown) label = "Check status";
+    else if (summary.connected) {
+      if (summary.syncing) label = "Syncing…";
+      else if (summary.syncIncomplete) label = "Check sync";
+      else if (summary.itemCount > 0) label = `${summary.itemCount} imported`;
+      else label = "No imports yet";
     }
-    if (onOpenConnectors) {
-      return (
-        <button
-          type="button"
-          data-welcome-connect-tool={toolId}
-          onClick={onOpenConnectors}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] lg:text-[13px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
-        >
-          Connect
-          <ArrowRightIcon aria-hidden className="size-3" />
-        </button>
-      );
-    }
-    if (inRouter) {
-      return (
-        <Link
-          to={PATHS.connectors}
-          data-welcome-connect-tool={toolId}
-          aria-label={`Connect ${name}`}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] lg:text-[13px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
-        >
-          Connect
-          <ArrowRightIcon aria-hidden className="size-3" />
-        </Link>
-      );
-    }
-    return (
-      <a
-        href={PATHS.connectors}
-        data-welcome-connect-tool={toolId}
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] lg:text-[13px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/[0.15] dark:text-indigo-200"
-      >
-        Connect
-        <ArrowRightIcon aria-hidden className="size-3" />
-      </a>
-    );
+    const action = {
+      "data-welcome-connect-tool": toolId,
+      "aria-label": `${name} · ${label}`,
+      className: "inline-flex shrink-0 items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/[0.08] px-2.5 py-1 text-[11px] lg:text-[13px] font-medium text-indigo-700 dark:text-indigo-200",
+      children: <>{label}<ArrowRightIcon aria-hidden className="size-3" /></>,
+    };
+    if (onOpenConnectors) return <button type="button" onClick={onOpenConnectors} {...action} />;
+    return inRouter ? <Link to={PATHS.connectors} {...action} /> : <a href={PATHS.connectors} {...action} />;
   };
 
   const dismiss = (
@@ -649,17 +621,20 @@ export function FeedWelcomeStory({
                 <p className="text-xs lg:text-[15px] font-semibold text-foreground">
                   2. Sync a tool or capture a call
                 </p>
-                <span className="text-[11px] lg:text-[13px] text-muted-foreground">Live vault connectors</span>
+                <span className="text-[11px] lg:text-[13px] text-muted-foreground">Meeting sources</span>
               </div>
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {DEFAULT_CONNECTOR_ROWS.map((row) => {
                   const live = connectorSummaries?.find((c) => c.id === row.id);
+                  // The Feed supplies only the sources enabled in this build.
+                  if (!live && (connectorSummaries || !CONNECTORS.some(c => c.id === row.id && c.status === "available"))) return null;
+                  const hasItems = live?.connected && live.itemCount > 0 && !live.syncIncomplete;
                   return (
                     <div
                       key={row.id}
                       className={cn(
                         "flex items-center justify-between gap-2 rounded-xl border px-3 py-2",
-                        live?.connected
+                        hasItems
                           ? "border-emerald-600/35 bg-emerald-500/[0.06]"
                           : "border-black/[0.08] bg-[#FAF9F6] dark:border-white/[0.08] dark:bg-[#151820]",
                       )}
@@ -669,7 +644,7 @@ export function FeedWelcomeStory({
                           aria-hidden
                           className={cn(
                             "size-3.5 shrink-0",
-                            live?.connected ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground",
+                            hasItems ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground",
                           )}
                         />
                         <div className="min-w-0">
@@ -778,7 +753,7 @@ export function FeedWelcomeStory({
             <div className="min-w-0 flex-1 space-y-1">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] lg:text-[13px] font-medium text-emerald-700 dark:text-emerald-300">
                 <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
-                {hasSeed ? "Personalized from your vault" : "Ready whenever you add a source"}
+                {hasSeed ? "Context added" : "Ready whenever you add a source"}
               </span>
               <h2
                 id="feed-welcome-story-title"
@@ -789,8 +764,8 @@ export function FeedWelcomeStory({
               <p className="text-xs lg:text-sm text-muted-foreground">
                 {attachedFile || brainDump.trim()
                   ? `Ready to analyze ${attachedFile ? attachedFile.name : "your note"} right after saving.`
-                  : connectedList.length > 0
-                    ? `Active on ${connectedList.map((c) => c.name).join(", ")}.`
+                  : imported.length > 0
+                    ? `Imported from ${imported.map((c) => c.name).join(", ")}. Choose Meetings in Agent access to allow reads.`
                     : "Pick starter routines now and drop files or sync accounts whenever you want."}
               </p>
             </div>

@@ -1,6 +1,6 @@
 // Main's read settings, shown in Main's chat sheet next to Web access: Meetings, Feed and chats, and Telegram.
 // Primary areas (Meetings, Feed and chats) are 1-tap toggles backed by a 90-day renewable delegation; Telegram goes
-// directly to OpenKey's consent screen for a separate 7-day grant.
+// directly to OpenKey's consent screen for a separate grant of up to 30 days.
 import { useEffect, useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";

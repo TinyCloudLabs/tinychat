@@ -465,7 +465,11 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
   const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
   const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
-  const [sqlConnections, setSqlConnections] = useState<Record<string, ConnectorConnection | null>>({});
+  const [sqlConnections, setSqlConnections] = useState<{
+    owner: string;
+    byId: Record<string, ConnectorConnection | null | undefined>;
+  }>();
+  const connectionOwner = JSON.stringify([tcw?.did, tcw?.spaceId]);
   const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
   const drainRecord = useSyncExternalStore(
     subscribeBackgroundDrainRecord,
@@ -476,7 +480,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     if (!tcw || !tcw.spaceId) {
       setRegisteredAgents([]);
       setOperatorStatus(null);
-      setSqlConnections({});
+      setSqlConnections(undefined);
       setUploadedFiles([]);
       return;
     }
@@ -489,20 +493,20 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
         adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
         ...availableConnectors.map((c) =>
           getConnection(tcw, c.id)
-            .then((res) => [c.id, res.ok ? res.data : null] as const)
-            .catch(() => [c.id, null] as const),
+            .then((res) => [c.id, res.ok ? res.data : undefined] as const)
+            .catch(() => [c.id, undefined] as const),
         ),
       ]);
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
       setUploadedFiles(vaultFiles);
-      const nextConns: Record<string, ConnectorConnection | null> = {};
+      const nextConns: Record<string, ConnectorConnection | null | undefined> = {};
       for (const [id, data] of connResults) nextConns[id] = data;
-      setSqlConnections(nextConns);
+      setSqlConnections({ owner: connectionOwner, byId: nextConns });
     }).catch(() => {});
     return () => { alive = false; };
-  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn, connectionOwner]);
   const handleUploadVaultFile = useCallback(
     async (file: File): Promise<VaultUploadedFileRecord> => {
       if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
@@ -525,7 +529,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
   );
   const connectorSummaries: readonly ConnectorFeedSummary[] = useMemo(() => {
     return CONNECTORS.filter((c) => c.status === "available").map((c) => {
-      const conn = sqlConnections[c.id];
+      const conn = sqlConnections?.owner === connectionOwner ? sqlConnections.byId[c.id] : undefined;
       const drainEntry = drainRecord?.connectors.find((entry) => entry.source === c.source);
       const connected = conn?.status === "connected";
       const itemCount = conn?.itemCount ?? 0;
@@ -533,18 +537,19 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
       const syncing =
         connected &&
         ((drainEntry?.pendingCount ?? 0) > 0 ||
-          drainEntry?.phase === "loading" ||
-          (!lastSyncedAt && itemCount === 0));
+          drainEntry?.phase === "loading");
       return {
         id: c.id,
         name: c.name,
         connected,
+        statusUnknown: conn === undefined,
+        syncIncomplete: conn?.lastSyncStatus === "error" || conn?.lastSyncStatus === "partial",
         itemCount,
         syncing,
         lastSyncedAt,
       };
     });
-  }, [sqlConnections, drainRecord]);
+  }, [sqlConnections, connectionOwner, drainRecord]);
   const handleSendToFeedAgent = useCallback(
     async (agent: RegisteredFeedAgent, text: string) => {
       if (!tcw) throw new Error("Sign in to message agents");

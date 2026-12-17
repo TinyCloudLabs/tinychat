@@ -65,7 +65,7 @@ describe("FeedWelcomeStory", () => {
 
     // Step 1: Seed your vault shows real connector count + Cloud Companion + recording link
     expect(host.textContent).toContain("Let’s give your vault something to work with.");
-    expect(host.textContent).toContain("Connected · 12");
+    expect(host.textContent).toContain("12 imported");
     expect(host.querySelector('a[href="/chat/connectors"]')).not.toBeNull();
     expect(host.querySelector('a[href="/chat/capture"]')).not.toBeNull();
 
@@ -96,6 +96,29 @@ describe("FeedWelcomeStory", () => {
     expect(onSaveRoutines).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onAskWithSeed).toHaveBeenCalledTimes(1);
+  });
+
+  test("only offers available sources and separates connection, import progress and usable context", async () => {
+    const open = mock(() => {});
+    const empty = { connected: true, syncing: false, itemCount: 0, lastSyncedAt: null };
+    const host = await mount(
+      <FeedWelcomeStory cardCount={0} onDismiss={() => {}} onAskPrivateAgent={() => {}}
+        onOpenConnectors={open}
+        connectorSummaries={[
+          { ...empty, id: "google-meet", name: "Google Meet" },
+          { ...empty, id: "fireflies", name: "Fireflies", syncIncomplete: true },
+        ]}
+      />,
+    );
+    expect(host.textContent).not.toContain("Granola");
+    expect(host.textContent).not.toContain("Calendar");
+    expect(host.textContent).toContain("No imports yet");
+    expect(host.textContent).toContain("Check sync");
+    expect(host.textContent).not.toContain("Continue with 2 sources");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-welcome-connect-tool="fireflies"]')!.click());
+    expect(open).toHaveBeenCalledTimes(1);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click());
+    expect(host.textContent).toContain("Ready whenever you add a source");
   });
 
   test("Skip to Feed dismisses cleanly without saving routines", async () => {

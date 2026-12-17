@@ -534,6 +534,8 @@ const NO_ENTRIES: HomeFeedEntry[] = [];
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
 export interface ConnectorFeedSummary {
+  statusUnknown?: boolean;
+  syncIncomplete?: boolean;
   id: string;
   name: string;
   connected: boolean;

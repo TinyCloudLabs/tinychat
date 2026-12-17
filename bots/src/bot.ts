@@ -431,6 +431,7 @@ export class Bot {
   #busy = false;
   #listing = 0;
   #settled = true;
+  #toolsChanged = false;
   #idle: Timer | undefined;
   /** This bot holds one BOTS_MAX_RUNNING place: for its sandbox, or for a leftover whose end is unconfirmed. */
   #hasPlace = false;
@@ -751,6 +752,7 @@ export class Bot {
         new ActionStore(this.layout).cancelPending();
         await this.#syncAsks().catch(() => log("asks_setting_push_failed", this.layout.botId));
         await this.#launcher.syncActions?.(this.layout).catch(() => {});
+        if (previous !== enabled) this.#refreshTools();
         log("asks_setting", this.layout.botId, { enabled, stopped });
         return;
       }
@@ -761,6 +763,7 @@ export class Bot {
         await this.#syncAsks().catch(() => {});
         throw error;
       }
+      if (previous !== enabled) this.#refreshTools();
       log("asks_setting", this.layout.botId, { enabled });
     });
     this.#askSaves = saved.catch(() => {});
@@ -775,8 +778,11 @@ export class Bot {
     const setting: ReadsSetting = areas.length > 0 ? { areas, owner } : { areas: [] };
     const saved = this.#readSaves.then(async () => {
       await this.#afterDeletion();
+      // Other read tools stay listed while off to offer access in chat.
+      const telegramChanged = readReads(this.layout).areas.includes("telegram") !== areas.includes("telegram");
       writeReads(this.layout, setting);
       await this.#launcher.pushReads?.(this.layout).catch(() => log("reads_setting_push_failed", this.layout.botId));
+      if (telegramChanged) this.#refreshTools();
       log("reads_setting", this.layout.botId, { areas: areas.length });
     });
     this.#readSaves = saved.catch(() => {});
@@ -1316,6 +1322,7 @@ export class Bot {
       const started = Date.now();
       let sandbox: Sandbox;
       try {
+        this.#toolsChanged = false;
         sandbox = await this.#launcher.launch(this.layout, this.#name);
       } catch (error) {
         this.#releasePlace();
@@ -1379,10 +1386,23 @@ export class Bot {
     this.#idle = undefined;
   }
 
+  // OMP discovers MCP routes once at launch. Retire a stale process at the
+  // next idle boundary, using the normal snapshot and teardown path. The
+  // gateway still checks every call, including during an in-flight reply.
+  #refreshTools(): void {
+    if (!this.#sandbox && !this.#starting) return;
+    this.#toolsChanged = true;
+    this.#armIdle();
+  }
+
   #armIdle(): void {
     this.#clearIdle();
     const sandbox = this.#sandbox;
     if (!sandbox || this.#busy || this.#listing > 0 || !this.#settled) return;
+    if (this.#toolsChanged) {
+      void this.#stop(sandbox);
+      return;
+    }
     this.#idle = setTimeout(() => {
       if (this.#sandbox === sandbox && !this.#busy && this.#listing === 0) void this.#stop(sandbox);
     }, this.#options.idleMs);
