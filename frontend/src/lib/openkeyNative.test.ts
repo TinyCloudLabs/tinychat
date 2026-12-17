@@ -3,6 +3,7 @@ import { stubSdkDomGlobals } from "../test/sdkDomGlobals";
 // They cover session/grant state changes, not a physical-device grant exercise.
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { Capacitor } from "@capacitor/core";
 import { OpenKeyNativeError } from "@openkey/sdk-capacitor";
 import { OpenKeyNative as SdkOpenKeyNative } from "@openkey/sdk-capacitor";
 import { UserFacingError } from "./authErrors";
@@ -1177,6 +1178,38 @@ describe("activation on restore (TC-2865)", () => {
     expect(await nativeProjectionStoreFor(boot.tcw)?.read("home-feed"))
       .toEqual({ savedAt: 123, value: ["cached card"] });
     expect(calls).toEqual([`did:pkh:eip155:1:${ADDRESS}`]);
+  });
+
+  test("native restore binds the projection store via nativeReplicaPlugin on both Android and iOS", async () => {
+    const origIsNative = Capacitor.isNativePlatform;
+    const origGetPlatform = Capacitor.getPlatform;
+    const origIsAvailable = Capacitor.isPluginAvailable;
+    try {
+      for (const platform of ["android", "ios"] as const) {
+        resetNativeOpenKeyClientForTests();
+        const { flow } = restoreFlow(KEY);
+        Capacitor.isNativePlatform = () => true;
+        Capacitor.getPlatform = () => platform;
+        Capacitor.isPluginAvailable = (name: string) => name === "TinyCloudReplicaStore";
+        const boot = await restoreNativeAtBoot(config, true, flow.deps);
+        expect(boot.kind).toBe("restored");
+        if (boot.kind !== "restored") return;
+        expect(nativeProjectionStoreFor(boot.tcw)).toBeDefined();
+      }
+      resetNativeOpenKeyClientForTests();
+      const { flow } = restoreFlow(KEY);
+      Capacitor.isNativePlatform = () => false;
+      Capacitor.getPlatform = () => "web";
+      const webBoot = await restoreNativeAtBoot(config, true, flow.deps);
+      expect(webBoot.kind).toBe("restored");
+      if (webBoot.kind === "restored") {
+        expect(nativeProjectionStoreFor(webBoot.tcw)).toBeUndefined();
+      }
+    } finally {
+      Capacitor.isNativePlatform = origIsNative;
+      Capacitor.getPlatform = origGetPlatform;
+      Capacitor.isPluginAvailable = origIsAvailable;
+    }
   });
 
   test("unmarked and stale markers defer activation and record only successful confirmation", async () => {

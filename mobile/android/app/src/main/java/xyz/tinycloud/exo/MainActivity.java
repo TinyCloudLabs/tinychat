@@ -55,7 +55,7 @@ public class MainActivity extends BridgeActivity implements CaptureEngine.Listen
         // TC-524 location spike. Registered in every build, but only the debug manifest declares
         // location permissions and the location foreground service; release cannot capture location.
         registerPlugin(LocationPlugin.class);
-        // TC-2862 native replica storage (flagged off in the web app until the SDK adapter lands).
+        // TC-2862 native SQLCipher replica storage for sealed Home projections and KV sync.
         registerPlugin(ReplicaStorePlugin.class);
         // TC-4554 Android Keystore-sealed backend session bearer storage.
         registerPlugin(SecureSessionPlugin.class);
