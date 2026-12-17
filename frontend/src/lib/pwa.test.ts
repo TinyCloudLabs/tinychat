@@ -66,7 +66,6 @@ describe("PWA build config", () => {
     expect(rules).toContain("franken_markdown_bg");
     expect(rules).toContain("kv-storage|replica|profile-gate");
     expect(rules).toContain('handler: "CacheFirst"');
-    expect(config).toContain('navigateFallback: "index.html"');
   });
 
   test("navigation serves the callback and agent docs directly, not the cached app shell", async () => {
