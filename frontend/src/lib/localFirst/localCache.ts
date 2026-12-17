@@ -12,7 +12,7 @@
  */
 
 import { LAST_PROJECTION_PREFIX } from "../accountSignOutStorage";
-import { nativeProjectionStoreFor, nativeReplicaPlugin } from "../replication/nativeReplicaStore";
+import { nativeProjectionStoreFor, nativeReplicaPlugin, type NativeProjectionStore } from "../replication/nativeReplicaStore";
 
 const DB_NAME = "tinycloud-home-local";
 const STORE_NAME = "entries";
@@ -108,6 +108,25 @@ function forgetProjection(kind: ProjectionKind): void {
   try { globalThis.localStorage?.removeItem(`${LAST_PROJECTION_PREFIX}${kind}`); } catch { /* Nothing to forget. */ }
 }
 
+const projectionWriteGenerations = new WeakMap<NativeProjectionStore, Map<ProjectionKind, number>>();
+const projectionKeyWriteGenerations = new Map<string, number>();
+
+function projectionWriteGen(store: NativeProjectionStore, kind: ProjectionKind, key: string): string {
+  const storeGen = projectionWriteGenerations.get(store)?.get(kind) ?? 0;
+  const keyGen = projectionKeyWriteGenerations.get(key) ?? 0;
+  return `${storeGen}:${keyGen}`;
+}
+
+function bumpProjectionWriteGen(store: NativeProjectionStore, kind: ProjectionKind, key: string): void {
+  let byKind = projectionWriteGenerations.get(store);
+  if (!byKind) {
+    byKind = new Map();
+    projectionWriteGenerations.set(store, byKind);
+  }
+  byKind.set(kind, (byKind.get(kind) ?? 0) + 1);
+  projectionKeyWriteGenerations.set(key, (projectionKeyWriteGenerations.get(key) ?? 0) + 1);
+}
+
 /** Native mobile sessions (iOS and Android) use the encrypted bridge. Existing IndexedDB copies seed upgrades and other platforms. */
 export async function readLocalProjection<T>(
   client: object, kind: ProjectionKind, key: string,
@@ -117,6 +136,7 @@ export async function readLocalProjection<T>(
     const early = takePrefetched<T>(key);
     return (early && await early) ?? readLocal<T>(key);
   }
+  const writeGen = projectionWriteGen(store, kind, key);
   const native = await store.read<T>(kind);
   if (!store.isCurrent()) return null;
   if (native) {
@@ -126,9 +146,13 @@ export async function readLocalProjection<T>(
   }
   const legacy = await readLocal<T>(key);
   if (!store.isCurrent()) return null;
+  if (projectionWriteGen(store, kind, key) !== writeGen) {
+    const latest = await store.read<T>(kind);
+    return store.isCurrent() ? latest : null;
+  }
   if (legacy) {
     void store.write(kind, legacy.value, legacy.savedAt).then((migrated) => {
-      if (migrated && store.isCurrent()) {
+      if (migrated && store.isCurrent() && projectionWriteGen(store, kind, key) === writeGen) {
         forgetProjection(kind);
         return deleteLocal(key);
       }
@@ -145,7 +169,9 @@ export async function writeLocalProjection<T>(
     rememberProjection(kind, key);
     return writeLocal(key, value);
   }
-  if (await store.write(kind, value)) {
+  bumpProjectionWriteGen(store, kind, key);
+  await store.write(kind, value);
+  if (store.isCurrent()) {
     forgetProjection(kind);
     await deleteLocal(key);
   }
@@ -215,4 +241,5 @@ export function clearLocalMarker(key: string): void {
 export function resetLocalCacheForTests(): void {
   database = null;
   prefetched.clear();
+  projectionKeyWriteGenerations.clear();
 }

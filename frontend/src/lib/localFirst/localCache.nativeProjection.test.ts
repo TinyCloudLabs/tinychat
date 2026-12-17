@@ -160,3 +160,89 @@ test("prefetchLocalProjections skips IndexedDB when the native replica plugin is
     expect(opened).toBe(false);
   }
 });
+
+test("concurrent writeLocalProjection during legacy readLocal migration is never overwritten by older IDB copy", async () => {
+  const { plugin } = fakeReplicaPlugin();
+  const client = { did: DID };
+  await writeLocal(FEED_KEY, { cards: ["legacy-stale"] });
+  stored.set(`${LAST_PROJECTION_PREFIX}home-feed`, FEED_KEY);
+  // Reset open handle so the instrumented indexedDB wrapper intercepts the legacy readLocal() call.
+  resetLocalCacheForTests();
+
+  const realIdb = globalThis.indexedDB;
+  let releaseRead!: () => void;
+  const readBlocked = new Promise<void>((resolve) => { releaseRead = resolve; });
+  let resolveReadStarted!: () => void;
+  const readStarted = new Promise<void>((resolve) => { resolveReadStarted = resolve; });
+  let holdReadOnce = true;
+
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    value: {
+      open(name: string, version?: number) {
+        const req = realIdb.open(name, version);
+        return new Proxy(req, {
+          set(target, prop, value) {
+            if (prop === "onsuccess" && typeof value === "function") {
+              target.onsuccess = (ev) => {
+                const db = target.result;
+                const origTx = db.transaction.bind(db);
+                db.transaction = ((names: string | string[], mode?: IDBTransactionMode) => {
+                  const tx = origTx(names, mode);
+                  if (mode === "readonly" && holdReadOnce) {
+                    holdReadOnce = false;
+                    let onCompleteHandler: ((this: IDBTransaction, ev: Event) => void) | null = null;
+                    Object.defineProperty(tx, "oncomplete", {
+                      configurable: true,
+                      get() { return onCompleteHandler; },
+                      set(fn) { onCompleteHandler = fn; },
+                    });
+                    const origComplete = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(tx), "oncomplete");
+                    tx.addEventListener("complete", (ev) => {
+                      resolveReadStarted();
+                      void readBlocked.then(() => {
+                        onCompleteHandler?.call(tx, ev);
+                      });
+                    });
+                    void origComplete;
+                  }
+                  return tx;
+                }) as typeof db.transaction;
+                value.call(target, ev);
+              };
+              return true;
+            }
+            return Reflect.set(target, prop, value);
+          },
+        });
+      },
+    },
+  });
+
+  bindNativeProjectionStore(client, createNativeProjectionStore(plugin, DID, SPACE));
+  const pendingRead = readLocalProjection<{ cards: string[] }>(client, "home-feed", FEED_KEY);
+  await readStarted;
+
+  await writeLocalProjection(client, "home-feed", FEED_KEY, { cards: ["newer-live"] });
+  releaseRead();
+
+  const result = await pendingRead;
+  expect(result?.value.cards).toEqual(["newer-live"]);
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const after = await readLocalProjection<{ cards: string[] }>(client, "home-feed", FEED_KEY);
+  expect(after?.value.cards).toEqual(["newer-live"]);
+});
+
+test("writeLocalProjection removes stale legacy IDB snapshot even when native write declines an oversized entry", async () => {
+  const { plugin } = fakeReplicaPlugin();
+  const client = { did: DID };
+  await writeLocal(FEED_KEY, { cards: ["stale-legacy"] });
+  stored.set(`${LAST_PROJECTION_PREFIX}home-feed`, FEED_KEY);
+
+  bindNativeProjectionStore(client, createNativeProjectionStore(plugin, DID, SPACE));
+  await writeLocalProjection(client, "home-feed", FEED_KEY, { big: "x".repeat(9 * 1024 * 1024) });
+
+  expect(await readLocal(FEED_KEY)).toBeNull();
+  expect(stored.has(`${LAST_PROJECTION_PREFIX}home-feed`)).toBe(false);
+});

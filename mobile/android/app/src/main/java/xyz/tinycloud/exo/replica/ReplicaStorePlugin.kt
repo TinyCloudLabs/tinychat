@@ -12,6 +12,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /** TC-2862 bridge over [ReplicaStoreCore]; see the S1 contract for argument and error semantics. */
 @CapacitorPlugin(name = "TinyCloudReplicaStore")
@@ -38,17 +39,30 @@ class ReplicaStorePlugin : Plugin() {
 
     private class BadArgument(message: String) : Exception(message)
 
+    private fun messageForCode(code: String): String = when (code) {
+        "NOT_OPEN" -> "Replica store is not open"
+        "STORAGE_BUDGET" -> "Replica store budget exceeded"
+        "STORAGE_FULL" -> "Device storage is full"
+        "CORRUPT" -> "Replica store data is unreadable"
+        "INVALID_ARGUMENT" -> "Invalid replica store argument"
+        else -> "Replica store I/O error"
+    }
+
     private fun respond(call: PluginCall, block: () -> JSObject) {
-        executor.execute {
-            try {
-                call.resolve(block())
-            } catch (e: ReplicaStoreException) {
-                call.reject(e.message, e.code)
-            } catch (e: BadArgument) {
-                call.reject(e.message, "INVALID_ARGUMENT")
-            } catch (e: Exception) {
-                call.reject(e.message ?: e.toString(), "IO")
+        try {
+            executor.execute {
+                try {
+                    call.resolve(block())
+                } catch (e: ReplicaStoreException) {
+                    call.reject(messageForCode(e.code), e.code)
+                } catch (e: BadArgument) {
+                    call.reject(e.message ?: messageForCode("INVALID_ARGUMENT"), "INVALID_ARGUMENT")
+                } catch (_: Exception) {
+                    call.reject(messageForCode("IO"), "IO")
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            call.reject(messageForCode("NOT_OPEN"), "NOT_OPEN")
         }
     }
 
