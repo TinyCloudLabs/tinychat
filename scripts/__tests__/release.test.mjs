@@ -938,6 +938,69 @@ console.log(args[1].includes('/git/ref/heads/production') ? ${JSON.stringify(PAG
   assert.doesNotMatch(result.stderr, /Cloudflare Pages build failed/);
 });
 
+test('pages-production-verify waits for a check at minute 23 and still requires every host and the final branch tip', t => {
+  const root = tempDir(t);
+  const success = pagesRun(1, { status: 'completed', conclusion: 'success', output: { summary: PRODUCTION_SUMMARY } });
+  // Only the verifier subprocess sees this clock, fake GitHub CLI and fake web hosts.
+  write(root, 'slow-pages.mjs', `
+import childProcess from 'node:child_process';
+import timers from 'node:timers/promises';
+import { syncBuiltinESMExports } from 'node:module';
+const commit = '${PAGES_COMMIT}';
+const scenario = process.env.PAGES_SCENARIO;
+let elapsed = 0;
+Date.now = () => elapsed;
+timers.setTimeout = async ms => {
+  elapsed += ms;
+  if (elapsed > 31 * 60_000) throw new Error('Unbounded wait');
+};
+childProcess.spawnSync = (command, args) => {
+  if (command !== 'gh') throw new Error('Unexpected command');
+  if (args[1].endsWith('/git/ref/heads/production')) {
+    return { status: 0, stdout: scenario === 'moved' && elapsed > 0 ? 'a'.repeat(40) : commit };
+  }
+  if (!args[1].includes('/commits/' + commit + '/check-runs?')) throw new Error('Unexpected endpoint');
+  const ready = elapsed >= 23 * 60_000 && scenario !== 'timeout';
+  return { status: 0, stdout: JSON.stringify([{ check_runs: ready ? [${JSON.stringify(success)}] : [] }]) };
+};
+syncBuiltinESMExports();
+globalThis.fetch = async url => {
+  const { host, searchParams } = new URL(url);
+  if (searchParams.get('deploy') !== commit) throw new Error('Wrong commit');
+  if (host === 'legacy.invalid' || host === 'home.invalid') {
+    return Response.json({ commit: scenario === 'stale' && host === 'home.invalid' ? 'b'.repeat(40) : commit });
+  }
+  return new Response('<html>production deployment</html>');
+};
+`);
+  const verify = (scenario, ...extra) => run('pages-production-verify.mjs', [
+    '--commit', PAGES_COMMIT, '--url', 'https://production.invalid', '--also-host', 'legacy.invalid', '--also-host', 'home.invalid', ...extra,
+  ], {
+    NODE_OPTIONS: `--import=${join(root, 'slow-pages.mjs')}`, GITHUB_REPOSITORY: 'TinyCloudLabs/tinychat',
+    GITHUB_STEP_SUMMARY: '', PAGES_SCENARIO: scenario,
+  });
+  const delayed = verify('delayed');
+  assert.equal(delayed.status, 0, delayed.stderr);
+  assert.match(delayed.stdout, /legacy\.invalid serves the same commit; home\.invalid serves the same commit/);
+  for (const [result, reason] of [
+    [verify('delayed', '--build-minutes=20'), /No finished Cloudflare Pages check run .* after 20 minutes/],
+    [verify('timeout'), /No finished Cloudflare Pages check run .* after 30 minutes/],
+    [verify('stale'), /These hosts do not serve .* after 5 minutes:\n- home\.invalid serves/],
+    [verify('moved'), /After verifying the web hosts, production points at/],
+  ]) {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, reason);
+    assert.doesNotMatch(result.stdout, /- Web:/);
+  }
+});
+
+test('the web job allows the full Pages wait, sequential live checks and state reporting', () => {
+  const web = jobText(read(repo, '.github/workflows/deploy-production.yml'), 'web');
+  const minutes = Number(web.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]);
+  // The deployment URL, primary domain and two default aliases each get a separate five-minute window.
+  assert.ok(minutes >= 30 + 4 * 5 + 5, 'web job may time out before verification and state reporting finish');
+});
+
 // The `on:` block of a workflow file.
 const triggers = rel => /^on:\n((?:[ \t]+.*\n|\n)*)/m.exec(read(repo, rel))[1];
 
