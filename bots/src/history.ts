@@ -47,11 +47,24 @@ export function matchesHistoryGrant(permission: HistoryPermission | undefined, g
   return permission?.grant?.cid === grant.cid && permission.grant.revision === grant.revision;
 }
 
+// TC-4019 (adapted from Sam Gbafa's #1005). A signed revoke can arrive before its extend.
+// Generations advance one at a time. Bound missed pushes so an implausibly high revision
+// cannot permanently block fresh grants. Legacy journals have no revision to count from.
+const MAX_REVISION_JUMP = 16;
+const MAX_UNTAGGED_REVISION = 1024;
+
 export function updateHistoryPermission(current: HistoryPermission | undefined, validUntil: number,
   grant?: HistoryGrantUpdate, now = Date.now()): HistoryPermission | undefined {
   if (grant?.kind === "revoke") {
     if (!Number.isFinite(validUntil) || validUntil > now) throw new Error("invalid_permission_expiry");
-    if (!matchesHistoryGrant(current, grant) || current?.revoked) return current;
+    const held = current?.grant;
+    if (!held) {
+      if (grant.revision > MAX_UNTAGGED_REVISION) return current;
+    } else {
+      const advance = grant.revision - held.revision;
+      if (advance < 0 || advance > MAX_REVISION_JUMP) return current;
+      if (advance === 0 && (held.cid !== grant.cid || current.revoked)) return current;
+    }
     return { validUntil, grant, revoked: true };
   }
   if (!Number.isFinite(validUntil) || validUntil <= now) throw new Error("invalid_permission_expiry");
@@ -245,8 +258,8 @@ export class HistoryJournal {
     if (!Number.isFinite(expiresAt) || expiresAt > now) throw new Error("invalid_permission_expiry");
     const current = this.permission;
     if (grant?.kind === "revoke") {
-      const next = updateHistoryPermission(current, expiresAt, grant, now);
-      if (next === current) return;
+      // Never create a journal or start retention just because an unknown grant was revoked.
+      if (!current || updateHistoryPermission(current, expiresAt, grant, now) === current) return;
     } else {
       if (grant && current?.grant && !matchesHistoryGrant(current, grant)) return;
       if (current?.revoked || (current?.validUntil ?? 0) > expiresAt) return;
@@ -256,7 +269,8 @@ export class HistoryJournal {
       this.#state.permissionValidUntil = expiresAt;
       this.#state.permissionGrant = grant;
     }
-    if (!this.#state.notice || this.#state.notice.expiresAt !== expiresAt) {
+    // A newer revoke advances the revision barrier without restarting a delivered notice.
+    if (!this.#state.notice || (!current?.revoked && this.#state.notice.expiresAt !== expiresAt)) {
       this.#state.notice = { id: randomBytes(32).toString("hex"), expiresAt, firstAttemptAt: now };
     }
     this.#save();

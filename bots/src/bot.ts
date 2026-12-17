@@ -1130,13 +1130,8 @@ export class Bot {
       if (this.layout.botKey !== undefined && !existsSync(join(this.layout.dataDir, "history.json"))) {
         if (expiry === undefined || grant?.kind === "revoke") {
           const current = this.#grantSeen ?? readHistoryRevocation(this.layout);
-          // A restart can lose the live grant. Record a signed revoke when there is no
-          // active permission to displace and the tag advances any saved revoke.
-          const end = expiry ?? validUntil!;
-          const canRecord = grant?.kind === "revoke" &&
-            (!current || (current.revoked && current.grant && grant.revision > current.grant.revision));
-          const baseline = canRecord ? { validUntil: end, grant } : current;
-          const next = updateHistoryPermission(baseline, end, grant, now);
+          // A restart can lose the live grant. The same revision bounds apply with or without a journal.
+          const next = updateHistoryPermission(current, expiry ?? validUntil!, grant, now);
           if (next?.revoked && next !== current) saveHistoryRevocation(this.layout, next);
           this.#grantSeen = next;
         }
