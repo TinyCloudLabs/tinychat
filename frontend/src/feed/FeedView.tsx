@@ -282,7 +282,7 @@ export function HomeCardView({ card, sample = true, connectedAgent, readBody, st
       {/* One meta line, the compact card's (design round 7), so a card keeps its header row when it opens: the agent's
           mark, its name, its platform's mark, the time, and at the right the status and "Show less". */}
       <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3${stickyHeader ? " sticky top-0 z-10 -mx-4 bg-card/95 px-4 pb-2 pt-4 backdrop-blur cq:-mx-5 cq:px-5" : ""}`}>
-        {agent ? <AgentMark agentKey={agent.key} name={card.author.name} small /> : avatar && <img src={avatar} alt="" className="size-7 shrink-0 rounded-full bg-muted object-cover" />}
+        {agent ? <AgentMark agentKey={agent.key} name={card.author.name} small={!connected} /> : avatar && <img src={avatar} alt="" className="size-7 shrink-0 rounded-full bg-muted object-cover" />}
         <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} ${connected ? "flex-wrap" : ""} gap-1.5 text-meta lg:cq:text-sm text-muted-foreground`}>
           {card.courier
             /* A Courier message (another team's): the Courier mark and its sender as the name, then, smaller, the agent

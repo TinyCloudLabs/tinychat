@@ -169,7 +169,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
     return <button type="button" onClick={onOpen} {...opens}
       className={`flex h-full min-h-[132px] w-full min-w-0 flex-col gap-1.5 p-3.5 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/30 ${ring}`}>
       <span className={`flex min-w-0 items-center gap-2 text-[13px] leading-[18px] text-muted-foreground ${connected ? "w-full flex-wrap" : ""}`}>
-        <AgentMark agentKey={agentKey} name={author} small />
+        <AgentMark agentKey={agentKey} name={author} small={!connected} />
         {courier && <CourierMark />}
         <span className={`min-w-0 truncate font-medium text-foreground/80 ${connected ? "max-w-[70%]" : ""}`}>{courier?.from ?? author}</span>
         {courier?.from && <span className="sr-only">{`via ${courier.via}`}</span>}
@@ -184,7 +184,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
     </button>;
   }
   const hasEnd = !!thumb || !!type || !!due || hasMarks;
-  // The row prints no author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
+  // The row can omit the author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
   const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
     .filter((part): part is string => typeof part === "string" && part.trim() !== "").join(". ");
   if (editorial) {
@@ -197,7 +197,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
         className="flex min-h-11 w-full min-w-0 flex-col gap-2 px-5 py-4 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
       >
         <span className={`flex w-full min-w-0 items-center gap-2 text-[12.5px] leading-[18px] text-muted-foreground ${connected ? "flex-wrap" : ""}`}>
-          <AgentMark agentKey={agentKey} name={author} small />
+          <AgentMark agentKey={agentKey} name={author} small={!connected} />
           {courier && <CourierMark />}
           <span className={`min-w-0 truncate font-semibold text-foreground/85 ${connected ? "max-w-[70%]" : ""}`}>{courier?.from ?? author}</span>
           {courier?.from && <span className="sr-only">{`via ${courier.via}`}</span>}
@@ -226,11 +226,15 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
   }
   return <button type="button" onClick={onOpen} {...opens} aria-label={name}
     className="flex min-h-11 w-full min-w-0 items-start gap-3 px-4 pb-3 pt-3.5 text-left text-card-foreground transition-colors duration-150 active:bg-muted/50 fine:hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none min-[600px]:px-5 min-[600px]:pb-3.5 min-[600px]:pt-4">
-    <span className="-my-[3px] shrink-0"><AgentMark agentKey={agentKey} name={author} small /></span>
+    <span className="-my-[3px] shrink-0"><AgentMark agentKey={agentKey} name={author} small={!connected} /></span>
     <span className="min-w-0 flex-1">
       <span className={textClass}>{doneMark}{text}</span>
       {noteLine}
       {suggestionLine}
+      {connected && <span className="mt-1 flex min-w-0 flex-wrap gap-x-1.5 text-sm">
+        <bdi className="min-w-0 truncate font-medium">{author}</bdi>
+        {origin}
+      </span>}
       {courier && <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-muted-foreground">
         <CourierMark />
         <span className="min-w-0 truncate font-medium text-foreground/80">{courier.from ?? author}</span>

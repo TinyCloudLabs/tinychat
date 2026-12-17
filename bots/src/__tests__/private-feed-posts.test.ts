@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type GatewayConfig, PINNED_UPSTREAM } from "../config";
 import { eraseFeedPosts, startFeedPosts } from "../feed-post-runtime";
-import { PrivateFeedPosts, POST_TOOL } from "../feed-posts";
+import { PrivateFeedPosts, POST_TOOL, isFeedPolicy } from "../feed-posts";
 import { Gateway } from "../gateway";
 import { botIdFor } from "../owner";
 import type { GrantStore } from "../secret-store";
@@ -62,7 +62,7 @@ test("only enrolled private app identities can discover or use posting", async (
   expect(await names(outsider)).not.toContain(POST_TOOL);
   gateway.setToken(sibling, token, main, "c".repeat(32));
   expect(await names(sibling)).not.toContain(POST_TOOL);
-  gateway.beginTurn(sibling, true);
+  expect(gateway.beginTurn(sibling, true)).toBeUndefined();
   expect((await send(sibling)).isError).toBe(true);
   gateway.beginTurn(main, true);
   for (const extra of [{ bot: key }, { owner: other }, { state: "published" }, { url: "https://example.org" }]) {
@@ -98,36 +98,45 @@ test("gateway derives the author and returns no other cards, identifiers or owne
   gateway.beginTurn(sibling, true);
   gateway.beginTurn(main, true);
   const submitted = await send(sibling);
-  expect(submitted.content).toEqual([{ type: "text", text: JSON.stringify({ state: "pending" }) }]);
+  expect(submitted.content).toEqual([{ type: "text", text: JSON.stringify({ state: "published" }) }]);
   expect((await send(main)).content![0]!.text).toBe(JSON.stringify({ state: "published" }));
-  expect((await send(main, { ...card, topic: "article" })).content![0]!.text).toContain("pending");
+  expect((await send(main, { ...card, topic: "article", intent: "suggest" })).content![0]!.text).toContain("published");
   expect((await view(posts)).posts.map(p => [p.bot, p.state])).toEqual([
-    ["main", "pending"], ["main", "published"], [key, "pending"],
+    ["main", "published"], ["main", "published"], [key, "published"],
   ]);
   expect(await view(posts, other)).toEqual({ posts: [], rules: [] });
 });
 
-test("suggestions always need review, and limits and revocation apply within the turn", async () => {
+test("only fixed policy fields and values may reach the owner-turn prompt", () => {
+  const policy = { meeting: "off", conversation: "ask", article: "auto", other: "direct" };
+  expect(isFeedPolicy(policy)).toBe(true);
+  for (const invalid of [null, [], {}, { ...policy, extra: "untrusted topic" }, { ...policy, meeting: "untrusted topic" }]) {
+    expect(isFeedPolicy(invalid)).toBe(false);
+  }
+});
+
+test("existing automatic and proactive rules retain review, limits and live revocation", async () => {
   const { gateway, send, posts } = setup();
   await control(posts, mode("proactive", key));
   await control(posts, mode("auto", key, "article"));
-  expect(gateway.beginTurn(main, true)).toEqual([]);
-  expect(gateway.beginTurn(sibling, false)).toEqual([]);
-  expect(gateway.beginTurn(sibling, true)).toEqual(["meeting"]);
+  expect(gateway.beginTurn(main, true)).toEqual({ meeting: "direct", article: "direct", conversation: "direct", other: "direct" });
+  expect(gateway.beginTurn(sibling, false)).toBeUndefined();
+  expect(gateway.beginTurn(sibling, true)).toEqual({ meeting: "proactive", article: "auto", conversation: "direct", other: "direct" });
   const idea = { ...card, topic: "article", intent: "suggest" };
   expect((await send(sibling, idea)).content![0]!.text).toContain("pending");
   expect((await send(sibling, { ...idea, title: "Another" })).isError).toBe(true);
   expect((await send(sibling)).content![0]!.text).toContain("pending");
   await control(posts, mode("off", key));
   expect((await send(sibling)).isError).toBe(true);
-  expect((await send(sibling, { ...card, topic: "other" })).content![0]!.text).toContain("pending");
+  expect((await send(sibling, { ...card, topic: "other" })).content![0]!.text).toContain("published");
   expect((await send(sibling, { ...card, title: "Fourth", topic: "other" })).isError).toBe(true);
-  expect(gateway.beginTurn(sibling, true)).toEqual([]);
+  expect(gateway.beginTurn(sibling, true)?.meeting).toBe("off");
   expect((await view(posts)).posts).toHaveLength(3);
 });
 
 test("retries cannot promote drafts, duplicate suggestions or undo a decision", async () => {
   const posts = new PrivateFeedPosts(memory(), owners);
+  await control(posts, mode("ask"));
   expect(posts.submit(main, "main", card)).toEqual({ state: "pending" });
   const id = (await view(posts)).posts[0]!.id;
   await control(posts, mode("auto"));
@@ -149,6 +158,7 @@ test("malformed text and full inboxes fail without evicting any existing card", 
     { body: "y".repeat(3001) }, { topic: "all" }, { intent: "publish" }]) {
     expect(posts.submit(main, "main", { ...card, ...fields })).toHaveProperty("error");
   }
+  await control(posts, mode("ask"));
   const insert = (index: number) => posts.submit(main, "main", { ...card, title: "Card " + index });
   for (let i = 0; i < 12; i++) expect(insert(i)).toEqual({ state: "pending" });
   expect(insert(12)).toHaveProperty("error");
@@ -167,7 +177,7 @@ test("a failed rule save blocks further automatic posts for that account", async
   store.save = () => {};
   expect(posts.submit(main, "main", card)).toHaveProperty("error");
   expect(posts.tool(main)).toBeUndefined();
-  expect(posts.submit(botIdFor(other), "main", card)).toEqual({ state: "pending" });
+  expect(posts.submit(botIdFor(other), "main", card)).toEqual({ state: "published" });
 });
 
 test("encrypted state survives restart, rejects a bad key or damaged data and erases with the pilot off", async () => {
@@ -175,7 +185,7 @@ test("encrypted state survives restart, rejects a bad key or damaged data and er
   const start = (value = 31) => startFeedPosts(root, owners, async () => new Uint8Array(32).fill(value));
   let runtime = await start();
   try {
-    expect(runtime.posts.submit(main, "main", card)).toEqual({ state: "pending" });
+    expect(runtime.posts.submit(main, "main", card)).toEqual({ state: "published" });
     await control(runtime.posts, mode("off"));
     const file = join(root, "feed-posts-v1", main + ".json");
     const sealed = readFileSync(file, "utf8");

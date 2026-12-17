@@ -14,7 +14,8 @@ const post = z.object({
 }).strict().refine(value => (value.state === "pending") === (value.publishedAt === null));
 
 export const feedPostCommand = z.union([
-  rule.extend({ action: z.literal("set_mode") }),
+  // "direct" clears an override. The stored rule and response formats stay compatible.
+  rule.extend({ action: z.literal("set_mode"), mode: z.union([mode, z.literal("direct")]) }),
   z.object({ action: z.enum(["approve", "dismiss", "remove"]), id }).strict(),
 ]);
 export const feedPostsView = z.object({

@@ -13,7 +13,7 @@ import { ActionDesk, type ActionLedgerStore, PROPOSE_TOOL } from "./actions-desk
 import { ACTION_ERRORS, type ActionsPush, type NewAction, type SecretCallPayload } from "./actions";
 import { AskDesk, APP_TOOLS } from "./asks-desk";
 import { type AsksPush, type NewRequest, utcMinute } from "./asks";
-import { POST_TOOL, type PrivateFeedPosts } from "./feed-posts";
+import { POST_TOOL, type FeedPolicy, type PrivateFeedPosts } from "./feed-posts";
 import { MeetingDesk } from "./meeting-reads";
 import type { ReadsPush } from "./reads";
 import { type GatewayConfig, PINNED_UPSTREAM } from "./config";
@@ -755,7 +755,7 @@ export class Gateway {
       },
     };
   }
-  beginTurn(botId: string, fromOwner = false): string[] {
+  beginTurn(botId: string, fromOwner = false): FeedPolicy | undefined {
     this.#offers.delete(botId);
     const { promise, resolve } = Promise.withResolvers<void>();
     const key = fromOwner ? this.#feedKeys.get(botId) : undefined;
@@ -763,7 +763,7 @@ export class Gateway {
       started: this.#now(), tokens: 0, calls: 0, pending: 0, ended: false, done: resolve, finished: promise, warned: false,
       ...(key ? { privatePosts: { submitted: 0, suggested: false } } : {}),
     });
-    return key ? this.#privateFeed?.proactiveTopics(this.ownerOf(botId), key) ?? [] : [];
+    return key ? this.#privateFeed?.policy(this.ownerOf(botId), key) : undefined;
   }
 
   async endTurn(botId: string): Promise<void> {

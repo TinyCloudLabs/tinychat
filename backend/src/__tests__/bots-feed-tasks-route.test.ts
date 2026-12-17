@@ -288,6 +288,8 @@ test("owner reviews survive a gateway restart, keep the exact private draft and 
   };
 
   const draft = { topic: "meeting", title: "Test meeting", body: "Review the proposed lease.", intent: "post" } as const;
+  await review({ ...mode, mode: "ask" });
+  gateway = open();
   expect(gateway.submit(botIdFor(owner), "main", draft)).toMatchObject({ state: "pending" });
   gateway = open();
   const pending = await review();
@@ -302,5 +304,11 @@ test("owner reviews survive a gateway restart, keep the exact private draft and 
   gateway = open();
   expect((await review()).posts).toEqual([]);
   expect(gateway.submit(botIdFor(owner), "main", { ...draft, title: "New meeting" })).toMatchObject({ state: "published" });
-  expect(gateway.submit(botIdFor(owner), "main", { ...draft, topic: "article" })).toMatchObject({ state: "pending" });
+  expect(gateway.submit(botIdFor(owner), "main", { ...draft, topic: "article", intent: "suggest" })).toMatchObject({ state: "published" });
+  expect(gateway.submit(botIdFor(owner), "main", { ...draft, title: "Idea", intent: "suggest" })).toMatchObject({ state: "pending" });
+  await review({ ...mode, mode: "direct" });
+  gateway = open();
+  expect((await review()).rules).toEqual([]);
+  expect(gateway.submit(botIdFor(owner), "main", { ...draft, title: "Idea", intent: "suggest" })).toMatchObject({ state: "pending" });
+  expect(gateway.submit(botIdFor(owner), "main", { ...draft, title: "New idea", intent: "suggest" })).toMatchObject({ state: "published" });
 });

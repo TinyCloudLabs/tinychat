@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDownIcon, LockKeyholeIcon, RefreshCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import type { FeedPostCommand, FeedPostsView } from "@tinyboilerplate/core";
-import { BotAvatar } from "@/bots/BotAvatar";
+import { PrivateFeedByline } from "./PrivateFeedByline";
 import { type NavBot, useBotsNav } from "@/bots/botsNav";
 import { Button } from "@/components/ui/button";
 import { cardClass, focusRing } from "./cardKit";
@@ -9,16 +9,17 @@ import { requestFeedPosts, type FeedPostsRequest } from "./feedPostsApi";
 import { PrivateFeedConflict } from "./privateFeedRequest";
 
 type Post = FeedPostsView["posts"][number];
-type Rule = FeedPostsView["rules"][number];
+type Rule = Omit<Extract<FeedPostCommand, { action: "set_mode" }>, "action">;
 type Save = (change: FeedPostCommand) => void;
 
 const topics = {
-  meeting: "Meeting recaps", conversation: "Conversation summaries", article: "Articles", other: "Other",
+  meeting: "Meeting briefs and recaps", conversation: "Conversation summaries", article: "Articles", other: "Other",
 };
 const modes = {
-  ask: ["Ask me", "Review each post before adding it to your Feed."],
-  auto: ["Post automatically", "Allow direct posts in this category. You still review explicit suggestions."],
-  proactive: ["Be proactive", "Look for ideas during chat. You review each suggestion and post."],
+  direct: ["Show in my Feed", "Show requested cards and relevant suggestions right away. Only you can see them."],
+  auto: ["Review suggestions", "Show requested cards right away. Hold suggestions for review."],
+  ask: ["Review everything", "Hold all cards until you add them."],
+  proactive: ["Suggest for review", "Invite ideas during chat. Hold all cards for review."],
   off: ["Off", "Stop new posts and suggestions in this category."],
 };
 const confirmations = {
@@ -107,10 +108,10 @@ function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
   }, [view, error, inChat, refresh]);
 
   if (!view) return null;
-  const pending = view.posts.filter(post => post.state === "pending").sort((a, b) => b.createdAt - a.createdAt);
-  const published = view.posts.filter(post => post.state === "published").sort((a, b) => b.publishedAt! - a.publishedAt!);
-  const ordered = [...pending, ...published];
-  const visible = expanded ? ordered : ordered.slice(0, 1);
+  const pending = view.posts.filter(post => post.state === "pending");
+  // A new recap should never be buried behind an old draft.
+  const ordered = [...view.posts].sort((a, b) => (b.publishedAt ?? b.createdAt) - (a.publishedAt ?? a.createdAt));
+  const visible = expanded ? ordered : ordered.slice(0, 3);
   const blocked = saving || !!error;
   return (
     <section aria-label="Private posts" className="-mt-3 mb-5 min-w-0 space-y-2 [overflow-wrap:anywhere]">
@@ -133,7 +134,7 @@ function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
         : pending.length >= 12 && <p className="text-sm text-muted-foreground">12 waiting for review. Add or dismiss one to receive more suggestions.</p>}
       {rulesOpen && <PostingRules bots={bots} rules={view.rules} first={ordered[0]} blocked={blocked} save={refresh} />}
       {visible.map(post => <PrivateCard key={post.id} post={post} bot={bots.find(b => b.key === post.bot)} blocked={blocked} save={refresh} />)}
-      {ordered.length > 1 && <button type="button" className={`${quiet} px-1`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {ordered.length > 3 && <button type="button" className={`${quiet} px-1`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? "Show fewer" : `All ${ordered.length} private posts`}
         <ChevronDownIcon aria-hidden className={`size-4 ${expanded ? "rotate-180" : ""}`} />
       </button>}
@@ -152,14 +153,11 @@ function PrivateCard({ post, bot, blocked, save }: { post: Post; bot?: NavBot; b
   const date = new Date(post.publishedAt ?? post.createdAt);
   return (
     <article aria-label={post.title} className={cardClass}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-        {bot && <BotAvatar bot={bot.face} decorative motion="off" size={32} />}
-        <bdi className="font-semibold">{bot?.name ?? "One assistant unavailable"}</bdi>
-        <span className="text-muted-foreground">TinyCloud One · {pending ? (post.intent === "suggest" ? "Suggestion" : "Draft") : "Private post"}</span>
+      <PrivateFeedByline bot={bot} kind={pending ? "For review" : post.intent === "suggest" ? "Suggestion" : "Private post"}>
         <time className="text-muted-foreground sm:ml-auto" dateTime={date.toISOString()}>
           {date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
         </time>
-      </div>
+      </PrivateFeedByline>
       <h3 dir="auto" className="mt-2 text-lg font-semibold leading-snug">{post.title}</h3>
       <p dir="auto" className="mt-2 whitespace-pre-wrap text-base leading-relaxed">{clipped ? `${preview}…` : body}</p>
       {preview !== body && <button type="button" className={quiet} aria-expanded={reading} onClick={() => setReading(!reading)}>
@@ -173,11 +171,11 @@ function PrivateCard({ post, bot, blocked, save }: { post: Post; bot?: NavBot; b
             Add to Feed
           </Button>}
         </div> : confirm ? <>
-          <span>Remove this private post?</span>
+          <span>Remove this card from your private Feed?</span>
           <button type="button" className={quiet} onClick={() => setConfirm(false)}>Keep</button>
           <button type="button" className={`${quiet} text-destructive`} disabled={blocked} onClick={() => save({ action: "remove", id: post.id })}>Remove post</button>
         </> : (
-          <button type="button" className={quiet} disabled={blocked} onClick={() => setConfirm(true)}>Remove</button>
+          <button type="button" className={quiet} disabled={blocked} onClick={() => setConfirm(true)}>Dismiss</button>
         )}
       </div>
     </article>
@@ -190,7 +188,7 @@ function PostingRules({ bots, rules, first, blocked, save }: {
   const [agent, setAgent] = useState(() => bots.some(bot => bot.key === first?.bot) ? first!.bot : bots[0]?.key);
   const [topic, setTopic] = useState<Rule["topic"]>(first?.topic ?? "meeting");
   const current = bots.find(bot => bot.key === agent);
-  const modeFor = (key: string) => rules.find(rule => rule.bot === agent && rule.topic === key)?.mode ?? "ask";
+  const modeFor = (key: string) => rules.find(rule => rule.bot === agent && rule.topic === key)?.mode ?? "direct";
 
   return (
     <div className={`${cardClass} space-y-4`}>
@@ -232,7 +230,7 @@ function ModeEditor({ value, blocked, save }: { value: Rule; blocked: boolean; s
           </span>
         </label>
       ))}
-      <p className="mt-2 text-sm text-muted-foreground">The assistant chooses the category. Rules don’t give it access to more data or start a schedule.</p>
+      <p className="mt-2 text-sm text-muted-foreground">The assistant chooses the category. Showing a card never approves an action, shares your data or starts a schedule.</p>
       <div className="mt-4 flex justify-end">
         <Button type="button" className="min-h-11 rounded-full px-5" disabled={blocked || mode === value.mode}
           onClick={() => save({ action: "set_mode", ...value, mode })}>Save rule</Button>

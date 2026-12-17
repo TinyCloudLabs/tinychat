@@ -59,7 +59,7 @@ export const markLetter = (name: string) => (name.match(/[\p{L}\p{N}]/u)?.[0] ??
 
 /** The agent's mark. Its name is always written beside it, so the mark itself is not read out. */
 export function AgentMark({ agentKey, name, small = false }: { agentKey: string; name: string; small?: boolean }) {
-  return <span aria-hidden data-agent-mark className={`inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold text-white ${small ? "size-7 text-xs" : "size-9 text-sm"} ${markColour(agentKey)}`}>{markLetter(name)}</span>;
+  return <span aria-hidden data-agent-mark className={`inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold text-white ${small ? "size-7 text-xs" : "size-9 text-sm motion-safe:transition-transform motion-safe:hover:-translate-y-0.5"} ${markColour(agentKey)}`}>{markLetter(name)}</span>;
 }
 
 /**

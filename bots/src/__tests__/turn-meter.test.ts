@@ -105,7 +105,7 @@ test("a late previous turn settles without deleting the next turn", async () => 
   expect(meterLogs("turn_tokens").map(line => line.tokens)).toEqual([29, 11]);
 });
 
-test.each(["owner", "bot"] as const)("a bot sends turn boundaries and limits proactive suggestions to owner prompts (%s)", async from => {
+test.each(["owner", "bot"] as const)("a bot sends turn boundaries and limits private posting guidance to owner prompts (%s)", async from => {
   const boundaries: string[] = [];
   const prompted = Promise.withResolvers<string>();
   const messages: unknown[] = [];
@@ -124,7 +124,7 @@ test.each(["owner", "bot"] as const)("a bot sends turn boundaries and limits pro
   };
   const botInstance = new Bot(botLayout(bot, { dataRoot: "/d", runRoot: "/r", egressRoot: "/e" }), {
     hasState: () => true, leftover: () => false, launch: async () => sandbox,
-    beginTurn: async (_, isOwner) => { boundaries.push(isOwner ? "owner" : "other"); return ["meeting", "untrusted topic"]; },
+    beginTurn: async (_, isOwner) => { boundaries.push(isOwner ? "owner" : "other"); return { meeting: "direct", article: "ask", other: "off", conversation: "proactive" }; },
     endTurn: async () => { boundaries.push("end"); },
   }, { idleMs: 60_000, turnTimeoutMs: 300_000, maxTurnBytes: 16 }, new RunningLimit(1));
   const running = botInstance.send("hi", { status: () => {}, delta: () => {}, done: () => {}, error: () => {} }, undefined, undefined, from);
@@ -132,7 +132,7 @@ test.each(["owner", "bot"] as const)("a bot sends turn boundaries and limits pro
   const origin = from === "owner" ? "owner" : "other";
   expect(boundaries).toEqual([origin]);
   expect(String(messages[0]).includes("submit_feed_post")).toBe(from === "owner");
-  expect(String(messages[0])).not.toContain("untrusted topic");
+  expect(String(messages[0]).includes("meeting=direct, conversation=proactive, article=ask, other=off")).toBe(from === "owner");
   listener?.({ type: "prompt_result", id, status: "completed", agentInvoked: true, sessionSettled: true });
   await running;
   expect(boundaries).toEqual([origin, "end"]);
