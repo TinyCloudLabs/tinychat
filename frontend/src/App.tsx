@@ -519,6 +519,7 @@ export function App() {
     clearTranscriptDelegationSchedule(storedAddress);
     clearAgentSessionCache();
     clearVaultSecretCache();
+    void import("./lib/health/healthForegroundSync").then((m) => m.clearHealthSyncRuntimeState()).catch(() => {});
     resetNavigationMemory();
     openkeyRef.current = null;
     setNativeSessionActive(false);
@@ -1068,6 +1069,22 @@ export function App() {
       if (listener) void listener.remove();
     };
   }, [state]);
+
+  useEffect(() => {
+    if (state !== "ready" || !tcw || LOCAL_VALIDATION || appPlatform() !== "ios") return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void import("./lib/health/healthForegroundSync")
+      .then(({ startHealthForegroundSync }) => {
+        if (disposed) return;
+        stop = startHealthForegroundSync(tcw);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [state, tcw]);
 
   useEffect(() => {
     if (state !== "ready" || !tcw || LOCAL_VALIDATION) return;

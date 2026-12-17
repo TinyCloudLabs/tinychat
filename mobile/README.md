@@ -89,16 +89,23 @@ Voice notes use the shared Private job flow
   winner is admitted only when it is `transcribed` or carries legacy transcript
   text. A winning `no_speech` row blocks an older transcript duplicate.
 
-## Health (spike, off by default)
+## Apple Health (iOS v1)
 
-A HealthKit / Health Connect prototype (TC-525): a native `Health` plugin
-(`app/src/main/java/xyz/tinycloud/exo/health/`, `App/App/HealthPlugin.swift`), the JS contract
-`frontend/src/lib/health/nativeHealth.ts`, and a development-only card in Connectors that
-shows only in builds with `VITE_EXO_HEALTH_SPIKE=true`. Only Android debug builds declare health
-permissions (`app/src/debug/AndroidManifest.xml`), and only the iOS Debug configuration compiles the
-plugin and carries the HealthKit entitlements (`App/App.entitlements`). Release builds of both apps
-declare and ask for nothing. Findings, store requirements and the recommendation:
-[`docs/health-spike.md`](docs/health-spike.md).
+Read-only foreground HealthKit sync (`App/App/HealthPlugin.swift`, `frontend/src/lib/health/nativeHealth.ts`,
+`frontend/src/lib/health/healthStore.ts`, `frontend/src/lib/health/healthForegroundSync.ts`):
+
+- **Metrics (read-only):** daily steps, sleep (duration plus core/deep/REM stages when reported), heart rate
+  (min/avg/max), resting heart rate, and HRV (SDNN), enabled when the user connects Apple Health in Connectors.
+- **Foreground-only:** syncs when TinyCloud One opens or returns to the foreground and on manual Sync now. No
+  background delivery entitlement or HealthKit write access (`NSHealthUpdateUsageDescription`) is shipped in v1.
+- **Encrypted `:health` space:** daily JSON records live at `sources/healthkit/daily/{YYYY-MM-DD}` inside a lazily
+  provisioned `:health` TinyCloud space (isolated from `:applications/connectors/` and `:biometrics`), encrypted from
+  day one with named key `health/v1`.
+- **Release entitlements & manifest:** `App/App.Release.entitlements` and `App/App.entitlements` declare
+  `com.apple.developer.healthkit` (`true`) and `com.apple.developer.healthkit.access` (`[]`); `App/Info.plist` declares
+  `NSHealthShareUsageDescription`.
+- **Android Health Connect:** deferred to Phase 2 (the Android debug spike stays behind debug manifests). Historical
+  spike notes: [`docs/health-spike.md`](docs/health-spike.md).
 
 ## Location (spike, debug builds only)
 
@@ -612,6 +619,8 @@ uses a required-reason API.
 | Purchase History: same | The plan, its renewal date and storage limits, linked to the account address. |
 | Product Interaction: same | Which feature each backend request used and its credits, keyed by a one-way account hash and sent to Better Stack; AI usage per account for plan limits. |
 | Performance Data: same | Backend request status and duration, keyed by the same hash. |
+| Health: linked, not tracking, App Functionality | Read-only Apple Health daily summaries (sleep stages, heart rate, resting heart rate, HRV) encrypted with `health/v1` and stored in the user's `:health` TinyCloud space. |
+| Fitness: linked, not tracking, App Functionality | Read-only Apple Health daily step counts encrypted with `health/v1` and stored in the user's `:health` TinyCloud space. |
 
 The App Store Connect *App Privacy* answers must say the same. Update both
 whenever a feature sends new data off the device, for example crash reporting

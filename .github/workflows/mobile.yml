@@ -230,7 +230,7 @@ jobs:
           fi
           grep -E 'Signing Identity|entitlements|xcent' "$RUNNER_TEMP/health-build.log" | sort -u | head -20
 
-      - name: "HealthKit spike: authorize, write samples, read 7 days"
+      - name: "HealthKit v1: authorize read-only and read 7 days"
         if: always() && steps.health-build.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 10

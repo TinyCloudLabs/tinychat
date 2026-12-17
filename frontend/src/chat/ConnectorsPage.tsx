@@ -10,11 +10,10 @@ import { PAGE_COLUMN, PageHeader, SettingsGear } from "@/shell/PageHeader";
 const MeetingSourcesFeature = lazy(() => import("@/capture/meetingSources/MeetingSourcesDialog").then((m) => ({ default: m.MeetingSourcesFeature })));
 const MeetingSourcesInline = lazy(() => import("@/capture/meetingSources/MeetingSourcesDialog").then((m) => ({ default: m.MeetingSourcesInline })));
 
-// Health spike (TC-525): development-only, and only in builds with VITE_EXO_HEALTH_SPIKE=true (the rule of
-// healthSpikeEnabled, written out so Vite can inline it: a normal build drops the card's chunk entirely).
-const HealthSpikeSection = import.meta.env.VITE_EXO_HEALTH_SPIKE === "true"
-  ? lazy(() => import("./HealthSpikeSection").then((m) => ({ default: m.HealthSpikeSection })))
-  : null;
+// Apple Health (iOS v1): lazy chunk loaded on ConnectorsPage; renders null outside native iOS.
+const AppleHealthSection = lazy(() =>
+  import("./AppleHealthSection").then((m) => ({ default: m.AppleHealthSection })),
+);
 // TC-524 location spike: a developer card, in the bundle only when the build sets VITE_EXO_LOCATION_SPIKE=true.
 // Vite inlines the flag, so in every other build this is `null` and the chunk is never emitted.
 const LocationSpikeSection =
@@ -49,11 +48,9 @@ export function ConnectorsPage({ tcw, backendUrl, sessionStore }: ConnectorsPage
       )}
       <div className={cn(PAGE_COLUMN, "pb-[max(1.5rem,env(safe-area-inset-bottom))] [html[data-pill]_&]:pb-[calc(var(--tc-bottom-chrome)+1rem)]", ONE_NAV_ENABLED && "pt-4")}>
         <div className={cn("flex flex-col gap-4", !ONE_NAV_ENABLED && "mt-1")}>
-          {HealthSpikeSection && (
-            <Suspense fallback={null}>
-              <HealthSpikeSection tcw={tcw} />
-            </Suspense>
-          )}
+          <Suspense fallback={null}>
+            <AppleHealthSection tcw={tcw} />
+          </Suspense>
           {LocationSpikeSection && (
             <Suspense fallback={null}>
               <LocationSpikeSection tcw={tcw} />

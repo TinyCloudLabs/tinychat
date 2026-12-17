@@ -59,7 +59,7 @@ const KNOWN_SOURCE_META: Record<string, { label: string; connectedNote: string; 
   health: {
     label: "Apple Health / Sleep",
     connectedNote: "Sleep, HR & HRV flowing to TinyCloud",
-    setupNote: "Enable Health sync in iOS/Android settings",
+    setupNote: "Connect Apple Health in Connectors on iOS",
   },
   calendar: {
     label: "Upcoming calendar",

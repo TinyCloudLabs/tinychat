@@ -17,7 +17,7 @@
 set -euo pipefail
 
 BUNDLE_ID=xyz.tinycloud.home
-# mobile/ios/App/App/App.Release.entitlements: share links (TC-3195) and openkey.so passkeys (TC-520).
+# mobile/ios/App/App/App.Release.entitlements: share links (TC-3195), openkey.so passkeys (TC-520), and read-only HealthKit v1.
 ASSOCIATED_DOMAINS=(applinks:tinycloud.one webcredentials:openkey.so)
 SECRETS=(APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_PRIVATE_KEY)
 
@@ -68,7 +68,7 @@ verify_entitlements() {
   local bundle=${1:?usage: verify_entitlements <bundle> <is_app> <actual_json>} is_app=${2:?} actual_raw=${3:?} extra expected_without_kag expected_with_kag actual
   [ -n "${APPLE_TEAM_ID:-}" ] || fail "APPLE_TEAM_ID is required"
   extra='{}'
-  [ "$is_app" = true ] && extra=$(jq -nc '{"com.apple.developer.associated-domains": $ARGS.positional}' --args "${ASSOCIATED_DOMAINS[@]}")
+  [ "$is_app" = true ] && extra=$(jq -nc '{"com.apple.developer.associated-domains": $ARGS.positional, "com.apple.developer.healthkit": true, "com.apple.developer.healthkit.access": []}' --args "${ASSOCIATED_DOMAINS[@]}")
   expected_without_kag=$(jq -ncS --arg team "$APPLE_TEAM_ID" --arg id "$APPLE_TEAM_ID.$bundle" --argjson extra "$extra" \
     '{"application-identifier": $id, "beta-reports-active": true, "com.apple.developer.team-identifier": $team, "get-task-allow": false} + $extra')
   expected_with_kag=$(jq -ncS --arg id "$APPLE_TEAM_ID.$bundle" --argjson base "$expected_without_kag" \

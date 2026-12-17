@@ -56,6 +56,8 @@
 	</dict>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock TinyCloud One with Face ID</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>TinyCloud One reads the steps, sleep, heart rate, resting heart rate, and HRV you allow and saves encrypted daily summaries to your own TinyCloud health space. Health data is never used for advertising or shared with data brokers.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>TinyCloud One records voice notes you start, and saves them to your TinyCloud space.</string>
 	<key>NSSupportsLiveActivities</key>

@@ -18,6 +18,14 @@ import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  HEALTH_RECORD_SCHEMA,
+  healthDailyKvPrefix,
+  healthSpaceIdFromContext,
+  ownerDidFromHealthSpace,
+  validateHealthKeyEnvelope,
+} from "../../frontend/src/lib/health/healthStore";
+export { healthSpaceIdFromContext, ownerDidFromHealthSpace };
+import {
   adaptiveCardBuilder,
   compileCardDsl,
   compileFeedPromptLocal,
@@ -101,6 +109,7 @@ export interface UpcomingMeetingItem {
 export interface HealthDailySnapshot {
   date: string;
   sleepMinutes?: number | null;
+  coreSleepMinutes?: number | null;
   deepSleepMinutes?: number | null;
   remSleepMinutes?: number | null;
   hrvMs?: number | null;
@@ -653,48 +662,97 @@ function loadUpcomingCalendar(tcBin: string, profile: string, space: string): Up
   );
 }
 
-function loadRecentHealthDays(tcBin: string, profile: string, space: string): HealthDailySnapshot[] {
-  // Check graduated dedicated `health/` namespace first, then fall back to legacy `connectors/exo-health/`.
-  const prefixes = [
-    "xyz.tinycloud.tinychat/health/healthkit/daily/",
-    "xyz.tinycloud.tinychat/health/health_connect/daily/",
-    "xyz.tinycloud.tinychat/connectors/exo-health/healthkit/daily/",
-    "xyz.tinycloud.tinychat/connectors/exo-health/health_connect/daily/",
-  ];
+export interface HealthReaderDeps {
+  list?: (space: string, prefix: string) => string[];
+  get?: (space: string, key: string) => unknown;
+  decrypt?: (envelope: unknown) => string | null;
+}
 
-  for (const prefix of prefixes) {
-    const listed = tryTcJson<{ keys: string[] }>(tcBin, profile, [
-      "kv",
-      "list",
-      "--space",
-      space,
-      "--prefix",
-      prefix,
-      "--all",
-    ]);
-    const keys = (listed?.keys ?? []).sort().slice(-7);
-    if (keys.length === 0) continue;
+const ISO_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-    const days: HealthDailySnapshot[] = [];
-    for (const key of keys) {
-      const got = tryTcJson<{ data?: unknown }>(tcBin, profile, ["kv", "get", key, "--space", space]);
-      if (!got?.data) continue;
-      let parsed: unknown = got.data;
-      if (typeof parsed === "string") {
-        try {
-          parsed = JSON.parse(parsed);
-        } catch {
-          continue;
-        }
-      }
-      if (parsed && typeof parsed === "object" && typeof (parsed as HealthDailySnapshot).date === "string") {
-        days.push(parsed as HealthDailySnapshot);
-      }
-    }
-    if (days.length > 0) return days;
+export function loadRecentHealthDays(
+  tcBin: string,
+  profile: string,
+  space: string,
+  deps: HealthReaderDeps = {},
+): HealthDailySnapshot[] {
+  let healthSpace: string;
+  let ownerDid: string;
+  try {
+    healthSpace = healthSpaceIdFromContext(space);
+    ownerDid = ownerDidFromHealthSpace(healthSpace);
+  } catch {
+    return [];
   }
+  const networkId = `urn:tinycloud:encryption:${ownerDid}:default`;
+  const prefix = healthDailyKvPrefix("healthkit");
 
-  return [];
+  const listKeys =
+    deps.list
+    ?? ((targetSpace: string, targetPrefix: string) =>
+      tryTcJson<{ keys: string[] }>(tcBin, profile, [
+        "kv",
+        "list",
+        "--space",
+        targetSpace,
+        "--prefix",
+        targetPrefix,
+        "--all",
+      ])?.keys ?? []);
+
+  const getValue =
+    deps.get
+    ?? ((targetSpace: string, key: string) =>
+      tryTcJson<{ data?: unknown }>(tcBin, profile, ["kv", "get", key, "--space", targetSpace])?.data ?? null);
+
+  const decryptEnvelope =
+    deps.decrypt
+    ?? ((envelope: unknown) => {
+      try {
+        return execFileSync(tcBin, ["--profile", profile, "keys", "decrypt"], {
+          input: JSON.stringify(envelope),
+          encoding: "utf8",
+          stdio: ["pipe", "pipe", "pipe"],
+          maxBuffer: 10 * 1024 * 1024,
+        });
+      } catch {
+        return null;
+      }
+    });
+
+  const keys = listKeys(healthSpace, prefix)
+    .filter((key) => key.startsWith(prefix) && ISO_DATE_KEY_RE.test(key.slice(prefix.length)))
+    .sort()
+    .slice(-7);
+  if (keys.length === 0) return [];
+
+  const days: HealthDailySnapshot[] = [];
+  for (const key of keys) {
+    const raw = getValue(healthSpace, key);
+    if (!raw) continue;
+    const envelope = validateHealthKeyEnvelope(raw, { networkId, ownerDid, spaceId: healthSpace, key });
+    if (!envelope) continue;
+
+    const plaintext = decryptEnvelope(envelope);
+    if (typeof plaintext !== "string" || plaintext.length === 0) continue;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(plaintext) as unknown;
+    } catch {
+      continue;
+    }
+
+    const expectedDate = key.slice(prefix.length);
+    if (!parsed || typeof parsed !== "object") continue;
+    const record = parsed as Record<string, unknown>;
+    if (record.schema !== HEALTH_RECORD_SCHEMA) continue;
+    if (record.date !== expectedDate) continue;
+    if (record.source !== "healthkit") continue;
+
+    days.push(record as unknown as HealthDailySnapshot);
+  }
+  return days;
 }
 
 function loadRecentMeetings(tcBin: string, profile: string, space: string): RecentMeeting[] {
