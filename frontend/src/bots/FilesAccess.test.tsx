@@ -109,7 +109,7 @@ test("ConnectAppsSection displays the Uploaded files row and counts it when back
   const filesRow = container.querySelector('[data-connect-app-row="files"]');
   expect(filesRow).not.toBeNull();
   expect(filesRow!.textContent).toContain("Uploaded files");
-  expect(container.querySelector("[data-connect-apps-count]")?.textContent).toBe("1 connected");
+  expect(container.querySelector("[data-connect-apps-count]")?.textContent).toBe("1 allowed");
 
   const connectBtn = filesRow!.querySelector('[data-connect-action="connect"]') as HTMLButtonElement | null;
   expect(connectBtn).not.toBeNull();
@@ -117,7 +117,7 @@ test("ConnectAppsSection displays the Uploaded files row and counts it when back
   await flush();
 
   expect(setCalls).toEqual([{ area: "files", enabled: true }]);
-  expect(container.querySelector("[data-connect-apps-count]")?.textContent).toBe("2 connected");
+  expect(container.querySelector("[data-connect-apps-count]")?.textContent).toBe("2 allowed");
 });
 
 test("InlineAccessOffer parses and grants a files read_area offer", async () => {

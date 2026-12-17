@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { DesktopUpdateDialog } from "@/components/DesktopUpdateDialog";
 import {
+  registerDesktopUpdateCheck,
+  requestDesktopUpdateCheck,
   subscribeDesktopMenuActions,
   syncDesktopMenuState,
   type DesktopMenuAction,
@@ -35,6 +37,11 @@ export function DesktopMenuHost({ menuState, onOpenSettings, onOpenNewChat, onOp
     });
   }, [sync, settings, newChat, newRecording, helpInApp]);
 
+  useEffect(() => registerDesktopUpdateCheck(() => {
+    setUpdateOpen(true);
+    setCheckSeq(seq => seq + 1);
+  }), []);
+
   // The latest handlers and enablement, read when an action arrives.
   const latest = useRef({ menuState, onOpenSettings, onOpenNewChat, onOpenHelpInApp });
   useEffect(() => {
@@ -45,8 +52,7 @@ export function DesktopMenuHost({ menuState, onOpenSettings, onOpenNewChat, onOp
     const current = latest.current;
     switch (action) {
       case "check-updates":
-        setUpdateOpen(true);
-        setCheckSeq((seq) => seq + 1);
+        requestDesktopUpdateCheck();
         return;
       case "settings":
         if (current.menuState.settings) current.onOpenSettings();

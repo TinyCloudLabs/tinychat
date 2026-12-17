@@ -6,7 +6,7 @@ import { installDom } from "@/test/dom";
 import { BotsRouteMissing } from "./botsApi";
 import { ChatReadAccess } from "./ChatReadAccess";
 import type { ChatReadAccessApi, ChatReadChat } from "./chatReadAccessApi";
-import { FeedChatsAccess, MeetingsAccess, type MeetingsAccessApi } from "./MeetingsAccess";
+import { FeedChatsAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import type { ReadSettings } from "./trustbotReadGrant";
 
 let restore: (() => void) | undefined;
@@ -190,4 +190,64 @@ test("pending work can settle after unmount without rendering", async () => {
   mounted = undefined;
   await act(async () => save.reject(new Error("offline")));
   expect(host.textContent).toBe("");
+});
+
+test("standalone and inline Telegram controls disclose the grant before first approval or renewal", async () => {
+  const api = (telegram: "off" | "ended"): MeetingsAccessApi => ({
+    ...areaApi(),
+    readSettings: async () => ({ ...settings, areas: { ...settings.areas, telegram } }),
+  });
+  const host = await render(<TelegramAccess api={api("off")} />);
+  const checkScope = () => {
+    expect(host.textContent).toContain("separate OpenKey approval");
+    expect(host.textContent).toContain("all Telegram chats collected by TinyCloud Inbox for up to 30 days");
+    expect(host.textContent).toContain("including new chats unless you exclude them");
+    expect(host.textContent).toContain("sends what it reads to the model");
+  };
+  checkScope();
+  await act(async () => mounted!.render(<TelegramAccess api={api("ended")} chatList={false} />));
+  expect(host.textContent).toContain("has ended");
+  checkScope();
+});
+
+test("Telegram exclusions use only the Inbox title picker after consent, independent of AI chat reads", async () => {
+  const inbox = service();
+  let telegramReads = 0;
+  let threadReads = 0;
+  const api: MeetingsAccessApi = {
+    ...areaApi({ ...service(), listChats: async () => { threadReads++; return []; } }),
+    telegramChatReadAccess: {
+      ...inbox, listChats: async () => { telegramReads++; return [{ id: "inbox:123", title: "Test group" }]; },
+    },
+  };
+  const enabled = (on: boolean): ReadSettings => ({
+    ...settings, areas: { ...settings.areas, telegram: on ? "on" : "off" },
+  });
+  const host = await render(<TelegramAccess api={{ ...api, readSettings: async () => enabled(false) }} />);
+  expect(telegramReads).toBe(0);
+  expect(host.textContent).not.toContain("Test group");
+  await act(async () => mounted!.render(<TelegramAccess api={{ ...api, readSettings: async () => enabled(true) }} />));
+  await flush();
+  expect(telegramReads).toBe(1);
+  expect(threadReads).toBe(0);
+  expect(host.textContent).toContain("Test group");
+  expect(host.textContent).toContain("No messages are opened");
+  await click(switches(host)[0]!);
+  expect(await inbox.readDeniedChatIds()).toContain("inbox:123");
+  await act(async () => mounted!.render(<FeedChatsAccess api={api} />));
+  await flush();
+  expect(threadReads).toBe(1);
+  expect(telegramReads).toBe(1);
+  expect(host.textContent).not.toContain("Test group");
+});
+
+test("an allowed Telegram grant with no Inbox titles gives a recovery path", async () => {
+  const api: MeetingsAccessApi = {
+    ...areaApi(),
+    readSettings: async () => ({ ...settings, areas: { ...settings.areas, telegram: "on" } }),
+    telegramChatReadAccess: { ...service(), listChats: async () => [] },
+  };
+  const host = await render(<TelegramAccess api={api} />);
+  expect(host.textContent).toContain("No Telegram chats were returned");
+  expect(switches(host)).toHaveLength(0);
 });

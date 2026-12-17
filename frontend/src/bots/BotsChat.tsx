@@ -96,7 +96,7 @@ export interface BotsChatProps<Bot extends ControllerBot> {
   strip?: ReactNode;
   /** On a phone with multiple bots: switches to the Bot Hub view. */
   onOpenHub?: () => void;
-  /** Incremented by parent to open the Inspector panel (e.g. from Hub's Connect apps button). */
+  /** Incremented by parent to open the Inspector panel (e.g. from Hub's Agent access button). */
   openPanelSignal?: number;
   /** Signed-in account DID (for publishing Main's live controls to Feed's AskBox). */
   account?: string;
@@ -257,7 +257,12 @@ export function BotsChat<Bot extends ControllerBot>({
       await stopStandingArea(area, revokeOwnerRead);
     },
     chatReadAccess: {
-      listChats: async () => (await Promise.all([listThreads(tcw), listTelegramChats(tcw)])).flat(),
+      listChats: () => listThreads(tcw),
+      readDeniedChatIds,
+      setChatDenied,
+    },
+    telegramChatReadAccess: {
+      listChats: () => listTelegramChats(tcw),
       readDeniedChatIds,
       setChatDenied,
     },

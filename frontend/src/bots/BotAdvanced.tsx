@@ -108,7 +108,7 @@ export default function BotAdvanced({ bot, tcw, feedAccess }: Pick<BotPanelProps
           <p><span className="font-medium text-foreground">Feed and chats · {feedAccess ? accessLabel[feedAccess] : "Unknown"}</span><br />
             Only your primary assistant can use this permission to read your Feed in Chat.</p>
         ) : (
-          <p>{primary ? "You direct this assistant in Chat." : "Use this chat for separate work. It doesn’t inherit your primary assistant’s Feed access or schedules."}</p>
+          <p>{primary ? "You direct this assistant in Chat." : "This assistant doesn’t inherit meeting, file, Telegram or Feed reads from your primary assistant. Check Posting rules in your Feed for private cards."}</p>
         )}
         <p>Outside agents can send cards through their own Feed connections, each with its own permissions.</p>
       </section>

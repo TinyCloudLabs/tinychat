@@ -1,11 +1,10 @@
-// Unified "Connect apps" Inspector section (Juice View 4): shows Meetings, Feed & chats, Web access, and Telegram
-// with pastel icon tiles, live connected count, one-tap Connect / Authorize pills, and expandable full controls.
+// Permission settings describe what the primary assistant may use. They do not prove a source is synced.
 import { useEffect, useState } from "react";
 import { ArrowRightIcon, BarChart2Icon, ChevronDownIcon, FileTextIcon, GlobeIcon, MessageSquareIcon, SendIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { BotsRouteMissing, type MainWebSettings } from "./botsApi";
-import { BOTS_STRINGS } from "./botsStrings";
+import { BOTS_STRINGS, READ_MODEL_DISCLOSURE, TELEGRAM_READ_SCOPE } from "./botsStrings";
 import { FeedChatsAccess, FilesAccess, MeetingsAccess, TelegramAccess, type MeetingsAccessApi } from "./MeetingsAccess";
 import { changeReadArea, type ReadSettings } from "./trustbotReadGrant";
 import type { ReadArea } from "./trustbotReadAreas";
@@ -45,6 +44,7 @@ export function ConnectAppsSection({
       setWebSettings(null);
       return;
     }
+    setWebSettings(null);
     const controller = new AbortController();
     webAccess.getMainWeb(controller.signal).then(
       (stored) => {
@@ -78,11 +78,13 @@ export function ConnectAppsSection({
   const hasFiles = Boolean(meetings) && areas?.files !== undefined;
   const hasTelegram = Boolean(meetings) && areas?.telegram !== undefined;
 
-  const connectedCount =
+  const webAllowed = hasWeb && webSettings?.available && webSettings.mode !== "off";
+  const known = (!meetings || areas) && (!hasWeb || webSettings);
+  const allowedCount =
     (areas?.meetings === "on" ? 1 : 0) +
     (areas?.feed_chats === "on" ? 1 : 0) +
     (hasFiles && areas?.files === "on" ? 1 : 0) +
-    (webSettings && webSettings.mode !== "off" ? 1 : 0) +
+    (webAllowed ? 1 : 0) +
     (hasTelegram && areas?.telegram === "on" ? 1 : 0);
 
   const toggleExpand = (row: AppRowKey) => setExpanded((cur) => (cur === row ? null : row));
@@ -105,7 +107,8 @@ export function ConnectAppsSection({
 
   const renderAreaAction = (area: ReadArea, switchStyle = false) => {
     const state = areas?.[area];
-    const busy = busyRow === area;
+    const busy = busyRow !== null;
+    if (!state) return <span className="text-meta text-muted-foreground">Unknown</span>;
     if (state === "on") {
       return (
         <button
@@ -115,7 +118,7 @@ export function ConnectAppsSection({
           className="tap-transparent inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2 py-1 text-meta font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8"
         >
           <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
-          <span>Connected</span>
+          <span>Allowed</span>
           <ChevronDownIcon aria-hidden className={cn("size-3.5 transition-transform", expanded === area && "rotate-180")} />
         </button>
       );
@@ -141,7 +144,7 @@ export function ConnectAppsSection({
           role="switch"
           aria-checked={false}
           aria-label={area === "telegram" ? "Telegram" : "Toggle"}
-          disabled={busy || !areas}
+          disabled={busy}
           onClick={() => void allowArea(area)}
           data-connect-action="switch"
           className="tap-transparent inline-flex min-h-11 items-center gap-1.5 px-1 text-meta font-medium text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:min-h-8"
@@ -156,25 +159,28 @@ export function ConnectAppsSection({
     return (
       <button
         type="button"
-        disabled={busy || !areas}
+        disabled={busy}
         onClick={() => void allowArea(area)}
         data-connect-action="connect"
         className="tap-transparent inline-flex min-h-11 items-center rounded-xl border border-border bg-background px-3 py-1 text-meta font-medium text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 fine:min-h-8 fine:px-2.5"
       >
-        Connect
+        Allow
       </button>
     );
   };
 
   return (
-    <section aria-label="Connect apps" className="flex flex-col gap-3" data-connect-apps="">
+    <section aria-label="Agent access" className="flex flex-col gap-3" data-connect-apps="">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-headline font-medium text-foreground">Connect apps</h2>
+        <h2 className="text-headline font-medium text-foreground">Agent access</h2>
         <span className="text-meta text-muted-foreground" data-connect-apps-count="">
-          {connectedCount} connected
+          {known ? `${allowedCount} allowed` : "Status unknown"}
         </span>
       </div>
 
+      <p className="text-meta leading-relaxed text-muted-foreground">
+        Allowing access doesn’t sync an account. {READ_MODEL_DISCLOSURE}
+      </p>
       <div className="flex flex-col gap-1.5">
         {meetings ? (
           <div className="flex flex-col gap-2" data-connect-app-row="meetings">
@@ -192,6 +198,7 @@ export function ConnectAppsSection({
               </button>
               {renderAreaAction("meetings")}
             </div>
+            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">Saved notes and transcripts. Upcoming calendar events aren’t available here.</p>
             {failedRow === "meetings" ? (
               <p role="alert" className="text-meta text-muted-foreground">{BOTS_STRINGS.errors.failed}</p>
             ) : null}
@@ -219,6 +226,7 @@ export function ConnectAppsSection({
               </button>
               {renderAreaAction("feed_chats")}
             </div>
+            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">Cards and AI chats. For private posts, use Posting rules in your Feed.</p>
             {failedRow === "feed_chats" ? (
               <p role="alert" className="text-meta text-muted-foreground">{BOTS_STRINGS.errors.failed}</p>
             ) : null}
@@ -246,6 +254,7 @@ export function ConnectAppsSection({
               </button>
               {renderAreaAction("files")}
             </div>
+            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">Documents you’ve uploaded to TinyCloud.</p>
             {failedRow === "files" ? (
               <p role="alert" className="text-meta text-muted-foreground">{BOTS_STRINGS.errors.failed}</p>
             ) : null}
@@ -271,7 +280,11 @@ export function ConnectAppsSection({
                 </span>
                 <span className="truncate text-callout font-medium text-foreground">Web access</span>
               </button>
-              {webSettings && webSettings.mode !== "off" ? (
+              {!webSettings || !webSettings.available ? (
+                <button type="button" className="min-h-11 text-meta text-muted-foreground" aria-expanded={expanded === "web"} onClick={() => toggleExpand("web")}>
+                  {webSettings ? "Unavailable" : "Unknown"}
+                </button>
+              ) : webAllowed ? (
                 <button
                   type="button"
                   onClick={() => toggleExpand("web")}
@@ -279,7 +292,7 @@ export function ConnectAppsSection({
                   className="tap-transparent inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2 py-1 text-meta font-medium text-muted-foreground transition-colors hover:bg-surface-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-8"
                 >
                   <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
-                  <span>Connected</span>
+                  <span>{webSettings.mode === "any" ? "Allowed" : "Selected sites"}</span>
                   <ChevronDownIcon aria-hidden className={cn("size-3.5 transition-transform", expanded === "web" && "rotate-180")} />
                 </button>
               ) : (
@@ -331,12 +344,13 @@ export function ConnectAppsSection({
               </button>
               {renderAreaAction("telegram", true)}
             </div>
+            <p className="pl-10 text-meta leading-relaxed text-muted-foreground">{TELEGRAM_READ_SCOPE}</p>
             {failedRow === "telegram" ? (
               <p role="alert" className="text-meta text-muted-foreground">{BOTS_STRINGS.errors.failed}</p>
             ) : null}
-            {expanded === "telegram" ? (
+            {expanded === "telegram" && busyRow !== "telegram" ? (
               <div className="rounded-xl border border-border/70 bg-background p-3">
-                <TelegramAccess key={`telegram-${revision}`} api={meetings} onChanged={onReadChanged} />
+                <TelegramAccess key={`telegram-${revision}`} api={meetings} onChanged={onReadChanged} scopeShown />
               </div>
             ) : null}
           </div>

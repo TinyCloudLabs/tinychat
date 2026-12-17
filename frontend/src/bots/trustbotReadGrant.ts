@@ -38,6 +38,8 @@ export interface ReadAreaApi {
   stopStandingArea?(area: ReadArea): Promise<void>;
   /** Per-chat controls supplied by the owner's settings surface. */
   chatReadAccess?: ChatReadAccessApi;
+  /** Owner-only Inbox titles, separate from AI chat history. */
+  telegramChatReadAccess?: ChatReadAccessApi;
 }
 
 export interface ReadGrant {

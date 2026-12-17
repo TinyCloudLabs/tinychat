@@ -3,6 +3,24 @@
 // hands the web app the actions it must carry out. @tauri-apps/api is imported lazily: it must
 // never enter the web bundle's entry chunk.
 
+// The app mounts one lazy desktop menu host. Let Settings open its existing
+// dialog too, including a click just before the host finishes loading.
+let updateHandler: (() => void) | undefined;
+let updatePending = false;
+export function requestDesktopUpdateCheck(): void {
+  if (updateHandler) updateHandler();
+  else updatePending = true;
+}
+
+export function registerDesktopUpdateCheck(check: () => void): () => void {
+  updateHandler = check;
+  if (updatePending) {
+    updatePending = false;
+    check();
+  }
+  return () => { if (updateHandler === check) updateHandler = undefined; };
+}
+
 /** Which menu items lead somewhere right now. */
 export interface DesktopMenuState {
   settings: boolean;

@@ -16,6 +16,20 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.30.1-beta.1
+
+### Patch Changes
+
+- 4255001: Agent access shows what your primary assistant can read and explains where meeting notes and Telegram chats come from. Changing Telegram or question permissions refreshes the available tools after the current reply. Start meeting prep or a private recap from the Feed with an editable Chat draft. Choose which cards to prioritize without sharing private notes or file excerpts in your preferences. Switching recipients on Home keeps each draft separate, and Classic Chat replies stay with your primary assistant.
+
+  On Mac, use Check for Updates in Settings or the app menu. The result identifies the stable or beta channel and opens the download page for manual installation.
+
+## 0.30.1-beta.0
+
+### Patch Changes
+
+- 2cdb264: Verify that a newer build is actually live before showing the "New version of TinyCloud One available" reload banner, automatically hide stale update prompts when the page already runs the latest build, and make Reload recover cleanly if a waiting service worker already activated.
+
 ## 0.30.0
 
 ### Minor Changes
