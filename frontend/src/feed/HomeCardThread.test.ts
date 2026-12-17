@@ -49,3 +49,33 @@ test("a plain card's conversation: messages and replies with replyTo; only the r
     { key: "me:r5", mine: true, text: "Dropped twice", received: false, replyTo: undefined },
   ]);
 });
+
+function revisionOf(revision: number, replies: unknown[], responses: unknown[] = []): HomeFeedEntry {
+  return {
+    source: { label: "Helper" },
+    state: { card: { revision, createdAt: `2026-11-01T0${revision}:00:00Z`, payload: { replies } } },
+    responses,
+  } as unknown as HomeFeedEntry;
+}
+
+test("an earlier revision's conversation shows the later replies to its own comments, and nothing else from later revisions", () => {
+  const older = revisionOf(1, [], [{ responseId: "c1", kind: "message", text: "Before you ship", createdAt: "2026-11-01T01:30:00Z" }]);
+  const newer = revisionOf(2, [
+    { text: "Noted, holding", at: "2026-11-01T02:10:00Z", replyTo: "c1" },
+    { text: "Unrelated update", at: "2026-11-01T02:20:00Z" },
+    { text: "To someone else", at: "2026-11-01T02:30:00Z", replyTo: "c9" },
+  ]);
+  expect(plainConversation(older, [newer]).map(({ key, mine, text, replyTo }) => ({ key, mine, text, replyTo }))).toEqual([
+    { key: "me:c1", mine: true, text: "Before you ship", replyTo: undefined },
+    { key: "agent:0", mine: false, text: "Noted, holding", replyTo: "me:c1" },
+  ]);
+});
+
+test("the latest revision's conversation keeps comments left on an earlier revision", () => {
+  const older = revisionOf(1, [], [{ responseId: "c1", kind: "message", text: "Before you ship", createdAt: "2026-11-01T01:30:00Z" }]);
+  const newer = revisionOf(2, [{ text: "Noted, holding", at: "2026-11-01T02:10:00Z", replyTo: "c1" }]);
+  expect(plainConversation(newer, [older]).map(({ key, text, replyTo }) => ({ key, text, replyTo }))).toEqual([
+    { key: "me:c1", text: "Before you ship", replyTo: undefined },
+    { key: "agent:0", text: "Noted, holding", replyTo: "me:c1" },
+  ]);
+});

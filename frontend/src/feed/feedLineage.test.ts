@@ -54,3 +54,22 @@ test("an entry outside the index is resolved against the indexed revisions", () 
   const outside = revision("ask", 2, ["later"]);
   expect(lineageIndex([first]).lineageKey(outside)).toBe(entryKey(first));
 });
+
+test("a post that already had replies stays one lineage when a new reply turns it into a thread", () => {
+  const post = revision("post", 1, ["First"]);
+  post.state.card.payload = { ...post.state.card.payload, render: "post" };
+  const thread = revision("post", 2, ["First", "Second"]);
+  thread.state.card.payload = { ...thread.state.card.payload, render: "thread" };
+  const index = lineageIndex([post, thread]);
+  expect(index.lineageKey(thread)).toBe(entryKey(post));
+  expect(index.replyChain(thread)).toEqual([post, thread]);
+});
+
+test("a revision that changes the card splits the lineage, yet the latest still knows the commented earlier revision", () => {
+  const first = revision("ask", 1, []);
+  first.responses = [{ responseId: "comment-1", cardId: "ask", revision: 1, issuanceId: first.state.card.issuanceId, kind: "message", text: "Before you ship", createdAt: "2026-10-28T12:05:00Z", sequence: 1 } as FeedResponse];
+  const changed = revision("ask", 2, [], { title: "Ship it today?" });
+  const index = lineageIndex([changed, first]);
+  expect(index.lineageKey(changed)).not.toBe(index.lineageKey(first));
+  expect(index.revisionsOf(changed)).toEqual([first, changed]);
+});

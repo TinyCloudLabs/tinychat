@@ -23,6 +23,8 @@ export interface AgentLine {
   /** Under the line: who got it, or what came of it. */
   note?: string;
   entry: HomeFeedEntry;
+  /** A conversation line's identity on its card (its comment or reply), so two revisions of a card show it once. */
+  id?: string;
 }
 export interface AgentThread {
   key: string;
@@ -37,7 +39,7 @@ export interface AgentThread {
   profile?: AgentProfile;
 }
 
-function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, agent: string): AgentLine[] {
+function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, agent: string, revisions: readonly HomeFeedEntry[] = []): AgentLine[] {
   const card = entry.state.card;
   const lines: AgentLine[] = [{ at: card.createdAt, side: "card", text: card.title, entry }];
   const answers = entry.responses?.filter((response) => response.kind !== "message") ?? (entry.state.response ? [entry.state.response] : []);
@@ -49,7 +51,7 @@ function linesOf(entry: HomeFeedEntry, context: TypedCardContext | undefined, ag
   });
   if (!context) {
     for (const response of answers) lines.push({ at: response.createdAt, side: "you", text: answerSummary(response.choiceId && (card.choices?.find((choice) => choice.id === response.choiceId)?.label ?? response.choiceId), response.text), note: `Sent to ${agent}`, entry });
-    for (const line of plainConversation(entry)) lines.push({ at: line.at, side: line.mine ? "you" : "agent", text: line.text, ...(line.mine ? { note: line.received ? `${agent} received it` : `Sent to ${agent}` } : {}), entry });
+    for (const line of plainConversation(entry, revisions)) lines.push({ at: line.at, side: line.mine ? "you" : "agent", text: line.text, ...(line.mine ? { note: line.received ? `${agent} received it` : `Sent to ${agent}` } : {}), entry, id: JSON.stringify([entry.source.sourceId, entry.state.card.cardId, line.key]) });
     return [...lines, ...outcomes(answers)];
   }
   const { record, owner } = context;
@@ -75,6 +77,8 @@ export function agentThreads(entries: readonly HomeFeedEntry[], options: {
   key: (entry: HomeFeedEntry, record?: BoardRecord) => string;
   needsYou: (entry: HomeFeedEntry) => boolean;
   unread: (entry: HomeFeedEntry) => number;
+  /** Every stored revision of an entry's card: its conversation spans them (comments on an earlier revision included). */
+  revisionsOf?: (entry: HomeFeedEntry) => readonly HomeFeedEntry[];
 }): AgentThread[] {
   const agents = new Map<string, AgentThread>();
   const profiled = new Map<string, string>();
@@ -83,13 +87,18 @@ export function agentThreads(entries: readonly HomeFeedEntry[], options: {
     const author = options.author(entry, context?.record);
     const key = options.key(entry, context?.record);
     const agent = agents.get(key) ?? agents.set(key, { key, ...author, lines: [], needsYou: 0, unread: 0 }).get(key)!;
-    agent.lines.push(...linesOf(entry, context, author.name));
+    agent.lines.push(...linesOf(entry, context, author.name, options.revisionsOf?.(entry).filter((candidate) => candidate !== entry)));
     if (options.needsYou(entry)) agent.needsYou++;
     agent.unread += options.unread(entry);
     const profile = agentProfile(entry.state.card.payload);
     if (profile && (profiled.get(key) ?? "") <= entry.state.card.createdAt) { agent.profile = profile; profiled.set(key, entry.state.card.createdAt); }
   }
-  for (const agent of agents.values()) agent.lines.sort((a, b) => a.at.localeCompare(b.at));
+  for (const agent of agents.values()) {
+    // Two revisions of one card can both carry a comment or reply: it shows once.
+    const ids = new Set<string>();
+    agent.lines = agent.lines.filter((line) => line.id === undefined || (!ids.has(line.id) && !!ids.add(line.id)));
+    agent.lines.sort((a, b) => a.at.localeCompare(b.at));
+  }
   return [...agents.values()].sort((a, b) => (b.lines.at(-1)?.at ?? "").localeCompare(a.lines.at(-1)?.at ?? ""));
 }
 

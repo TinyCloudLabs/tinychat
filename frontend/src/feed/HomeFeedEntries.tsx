@@ -1155,8 +1155,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   useEffect(() => { if (ruleSources !== null) refreshRules(); }, [ruleSources, ruleTally, refreshRules]);
   const plainAll = useMemo(() => all.filter((entry) => !isTypedPayload(entry)), [all]);
   // In History/Expired a revision that only gained agent replies is shown as its latest revision, once; so is a typed
-  // card its agent closed, and any expired revision superseded by a newer revision of the same card (updated info or revived).
+  // card its agent closed, any expired revision superseded by a newer revision of the same card (updated info or revived),
+  // and an earlier revision of a plain card the owner did not answer, close or snooze: its comments show on the latest
+  // revision's conversation (revisionsOf), so it adds nothing of its own.
   // Grouping by (sourceId, cardId) keeps deduplication linear instead of O(N^2)/O(N^3).
+  /** The owner answered, closed or snoozed this revision itself: it keeps its own place in History. */
+  const ownerKept = useCallback((entry: HomeFeedEntry) => !!entry.state.response || !!entry.responses?.some((response) => response.kind !== "message")
+    || !!closureOf(entry) || !!entry.viewEvents?.some((event) => event.kind === "snoozed") || !!entry.owner?.answers.length
+    || !!entry.owner?.states.some((state) => state.snoozes?.length || state.doneAt || state.dismissedAt), [closureOf]);
   const deduplicatedAll = useMemo(() => {
     const groups = new Map<string, HomeFeedEntry[]>();
     for (const entry of all) {
@@ -1169,13 +1175,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       if (newer === older || newer.state.card.revision <= older.state.card.revision) return false;
       return lineageKey(newer) === lineageKey(older)
         || expired(older)
-        || (isTypedPayload(older) && closesRecord(newer));
+        || (isTypedPayload(older) && closesRecord(newer))
+        || (!isTypedPayload(older) && !ownerKept(older));
     };
     return all.filter((entry) => {
       const peers = groups.get(`${entry.source.sourceId}\0${entry.state.card.cardId}`);
       return !peers || peers.length <= 1 || !peers.some((other) => replaces(other, entry));
     });
-  }, [all, lineageKey, expired]);
+  }, [all, lineageKey, expired, ownerKept]);
   const entries = snoozedOnly || expiredOnly
     ? deduplicatedAll
     : snapshot?.entries ?? NO_ENTRIES;
@@ -1245,7 +1252,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     // A plain card its agent resolved or superseded leaves the same way.
     return ((!!record && isClosed(record)) || !!resolvedOf(entry)) && held !== "closed" && held !== "refused";
   };
-  const inDone = (entry: HomeFeedEntry) => !!closureOf(entry) || agentClosed(entry) || entry.state.card.payload?.sitrepThread !== undefined || !!entry.responses?.length || !!entry.state.response || !!answeredIn(entry) || !!entry.viewEvents?.some((event) => event.kind === "snoozed") || !!entry.owner?.answers.length || !!entry.owner?.claimDecisions.length || !!entry.owner?.threads.length || !!entry.owner?.outboundNotes?.length || !!entry.owner?.heldNotes?.length || !!entry.historicalCommands?.length || !!entry.owner?.states.some((state) => state.notes?.length || state.snoozes?.length || state.doneAt || state.dismissedAt || Object.keys(state.steps).length) || snoozedNow(entry, clock);
+  const inDone = (entry: HomeFeedEntry) => !!closureOf(entry) || agentClosed(entry) || entry.state.card.payload?.sitrepThread !== undefined || !!entry.responses?.some((response) => response.kind !== "message") || !!entry.state.response || !!answeredIn(entry) || !!entry.viewEvents?.some((event) => event.kind === "snoozed") || !!entry.owner?.answers.length || !!entry.owner?.claimDecisions.length || !!entry.owner?.threads.length || !!entry.owner?.outboundNotes?.length || !!entry.owner?.heldNotes?.length || !!entry.historicalCommands?.length || !!entry.owner?.states.some((state) => state.notes?.length || state.snoozes?.length || state.doneAt || state.dismissedAt || Object.keys(state.steps).length) || snoozedNow(entry, clock);
   // A card the owner touched in this view keeps its place until its answer is saved, so an answer counting down stays
   // on screen (out of sight, mounted); once saved it moves to Pending, in every view, and the next card opens in its place.
   const keepsNeeds = (entry: HomeFeedEntry) => sticky.get(lineageKey(entry))?.needs === true && attention(entry);
@@ -2042,6 +2049,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       }}
     />;
   }
+  /** The current revision of an entry's card, if the feed has it. */
+  function latestOf(entry: HomeFeedEntry): HomeFeedEntry | undefined {
+    return (snapshot?.entries ?? []).filter((candidate) => candidate.source.sourceId === entry.source.sourceId && candidate.state.card.cardId === entry.state.card.cardId
+      && candidate.currentIssuance !== false && candidate.state.card.revision > entry.state.card.revision)
+      .sort((a, b) => b.state.card.revision - a.state.card.revision)[0];
+  }
   /** A card open: its header, body, brief, answers, conversation and foot, with the page's refusal lines. */
   function fullCard(entry: HomeFeedEntry, retained = false, lifted = false) {
     const key = lineageKey(entry);
@@ -2069,6 +2082,11 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const isExpired = lapsed(entry);
     const resolution = isTypedPayload(entry) ? undefined : resolutionOf(entry.state.card);
     const resolved = resolvedOf(entry);
+    // An earlier revision of a plain card, a newer one having replaced it (opened from History, a link or an agent's
+    // page): it reads as it was and takes no answer or comment; the latest revision is one tap away. A typed card has
+    // its own (SitrepCard), and a card kept in place for a newer version has the banner above.
+    const superseded = !context && !unsupported && !retained && entry.currentIssuance === false;
+    const latest = superseded ? latestOf(entry) : undefined;
     const waitingOn = isTypedPayload(entry) ? undefined : waitingOnOf(entry.state.card);
     // Draft first, on a plain card: the draft leads; the card's summary (its post line), body and brief follow its options.
     const draft = context || unsupported ? undefined : draftOf(entry.state.card);
@@ -2111,6 +2129,9 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       {retained && <div role={refusedLabel ? "alert" : "status"} className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{refusedLabel
         ? <SeenAfterUndo onSeen={seenUnsent}><NotSent label={refusedLabel} changed={refused.has(key) || unsent?.outcome !== "closed"} {...wordsOf(refusedLabel)} /></SeenAfterUndo>
         : "A newer version of this card arrived. Answer it there; your draft stays here."}</span><button type="button" className={quietClass} onClick={() => release(entry)}>Show the newer version</button></div>}
+      {superseded && <div role="status" data-superseded className="mt-3 flex flex-wrap items-center gap-x-3 text-[13px] text-muted-foreground"><span>{latest
+        ? "This is an earlier version of this card. Answer and comment on the latest one."
+        : "This is an earlier version of this card."}</span>{latest && <button type="button" className={quietClass} onClick={() => openCard(latest)}>Go to the latest version</button>}</div>}
       {!retained && isExpired && <p role="status" className="mt-3 flex flex-wrap items-center gap-x-2 text-[13px] text-muted-foreground">
         <span>{timing.expiresAt ? `This card is now expired · ${shortTime(timing.expiresAt, clock)}` : "This card is now expired."}</span>
         {resolution?.state === "expired" && resolution.reason !== RESOLUTION_WORD.expired && <span>{resolution.reason}</span>}
@@ -2178,7 +2199,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
             </CardDetails></div></>
           : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
-            attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
+            attention={attention(entry)} closed={closed} stale={retained || superseded} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
               below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
@@ -3063,7 +3084,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           <div className="h-3.5 w-3/5 rounded-full bg-muted" />
         </li>)}
       </ul>}
-      {snapshot && agentPage !== null && <LazyAgentView entries={all} page={agentPage} contextFor={contextFor} author={cardAuthor}
+      {snapshot && agentPage !== null && <LazyAgentView entries={deduplicatedAll} revisionsOf={revisionsOf} page={agentPage} contextFor={contextFor} author={cardAuthor}
         agentKey={agentKey} lineageKey={lineageKey} needsYou={(entry) => attention(entry) && !folded(entry)}
         unread={(entry) => repliesOf(entry)?.unread ?? 0} now={clock} onPage={setAgentPage} onOpenCard={openFromAgent} />}
       {snapshot && agentPage === null && previewSampleCards.length > 0 && (
@@ -3436,7 +3457,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       // An expired or resolved post keeps its page, its answers and its thread readable; nothing on it can be sent.
       // An expired post still takes answers and comments; one its agent resolved or replaced takes neither.
       const pageExpired = lapsed(pageEntry);
-      const pageLocked = !!resolvedOf(pageEntry);
+      const pageLocked = !!resolvedOf(pageEntry) || pageEntry.currentIssuance === false;
       const pageExpiresAt = timingOf(pageEntry).expiresAt;
       return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} onSaved={onSaved} onClose={() => setPageKey(null)} stale={pageLocked} expired={pageExpired}
         onRefused={(label) => setRefused((current) => new Map(current).set(lineageKey(pageEntry), label))}
