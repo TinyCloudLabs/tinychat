@@ -118,6 +118,7 @@ function launcher(): SandboxLauncher {
             tool("mcp__web_fetch", "two", { url: `https://www.tides.example:8443/whitby?note=${encodeURIComponent(hidden)}` });
             tool("bash", "three", { command: hidden });
             tool("a_tool_added_later", "four", { text: hidden });
+            tool("mcp__app_submit_feed_post", "five", { topic: "meeting", intent: "suggest", title: hidden, body: hidden });
             say("High tide is at 14:05.");
             emit({ type: "prompt_result", id: command.id, status: "completed", sessionSettled: true });
           }
@@ -149,6 +150,7 @@ test("the reply stream carries each step as a fixed id with a page read's host a
       { step: "read_page", host: "www.tides.example" }, { step: "thinking" },
       { step: "commands" }, { step: "thinking" },
       { step: "tool" }, { step: "thinking" },
+      { step: "feed_post" }, { step: "thinking" },
       // The last message ended: thinking until the turn is done.
       { step: "thinking" },
     ]);

@@ -105,14 +105,15 @@ test("a late previous turn settles without deleting the next turn", async () => 
   expect(meterLogs("turn_tokens").map(line => line.tokens)).toEqual([29, 11]);
 });
 
-test("a bot sends turn boundaries around its prompt", async () => {
+test.each(["owner", "bot"] as const)("a bot sends turn boundaries and limits proactive suggestions to owner prompts (%s)", async from => {
   const boundaries: string[] = [];
   const prompted = Promise.withResolvers<string>();
+  const messages: unknown[] = [];
   let listener: ((frame: Frame) => void) | undefined;
   const sandbox: Sandbox = {
     nextId: () => "prompt-1",
     request: async command => {
-      if (command.type === "prompt") prompted.resolve(command.id as string);
+      if (command.type === "prompt") { messages.push(command.message); prompted.resolve(command.id as string); }
       return { agentInvoked: true };
     },
     onFrame: callback => { listener = callback; return () => { listener = undefined; }; },
@@ -123,13 +124,16 @@ test("a bot sends turn boundaries around its prompt", async () => {
   };
   const botInstance = new Bot(botLayout(bot, { dataRoot: "/d", runRoot: "/r", egressRoot: "/e" }), {
     hasState: () => true, leftover: () => false, launch: async () => sandbox,
-    beginTurn: async () => { boundaries.push("begin"); },
+    beginTurn: async (_, isOwner) => { boundaries.push(isOwner ? "owner" : "other"); return ["meeting", "untrusted topic"]; },
     endTurn: async () => { boundaries.push("end"); },
   }, { idleMs: 60_000, turnTimeoutMs: 300_000, maxTurnBytes: 16 }, new RunningLimit(1));
-  const running = botInstance.send("hi", { status: () => {}, delta: () => {}, done: () => {}, error: () => {} });
+  const running = botInstance.send("hi", { status: () => {}, delta: () => {}, done: () => {}, error: () => {} }, undefined, undefined, from);
   const id = await prompted.promise;
-  expect(boundaries).toEqual(["begin"]);
+  const origin = from === "owner" ? "owner" : "other";
+  expect(boundaries).toEqual([origin]);
+  expect(String(messages[0]).includes("submit_feed_post")).toBe(from === "owner");
+  expect(String(messages[0])).not.toContain("untrusted topic");
   listener?.({ type: "prompt_result", id, status: "completed", agentInvoked: true, sessionSettled: true });
   await running;
-  expect(boundaries).toEqual(["begin", "end"]);
+  expect(boundaries).toEqual([origin, "end"]);
 });

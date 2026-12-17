@@ -36,7 +36,8 @@ import { fileHeldStore, MeetingDesk } from "./meeting-reads";
 import { parseReadsPush } from "./reads";
 import { isRecord } from "./guards";
 import { egressPaths } from "./layout";
-import { BOT_ID } from "./owner";
+import { BOT_ID, isBotKey } from "./owner";
+import { eraseFeedPosts, startFeedPosts } from "./feed-post-runtime";
 import { eraseFeedTasks, feedTaskOwners, privateFeedWorker, startFeedTasks } from "./feed-task-runtime";
 import { nodeSecretReader } from "./secret-node";
 import { secretRoute, SECRETS_ROUTE } from "./secret-routes";
@@ -75,6 +76,7 @@ function startGateway(): { gateway: Gateway; reads: MeetingDesk } {
       ownerStore: cfg.ownersFile ? fileOwnerStore(cfg.ownersFile) : undefined,
       // Which conversations hold the owner's data, beside the budget file; an unreadable file stops the start.
       meetings: reads,
+      privateFeed: feedPosts?.posts,
       actionStore: fileActionLedgerStore(join(dirname(cfg.budgetFile), "actions.json")),
       verifiedFetch: aci ? (botId, url, init, archive) => aci.fetch(botId, url, init, archive) : undefined,
       secrets,
@@ -91,8 +93,13 @@ function startGateway(): { gateway: Gateway; reads: MeetingDesk } {
     process.exit(78);
   }
 }
-const { gateway, reads } = startGateway();
 const feedOwners = feedTaskOwners(process.env);
+let feedPosts: Awaited<ReturnType<typeof startFeedPosts>> | undefined;
+if (feedOwners.size && aci && backendCallSecret) {
+  try { feedPosts = await startFeedPosts(dirname(cfg.budgetFile), feedOwners); }
+  catch { console.error(JSON.stringify({ gateway: "feed_posts", outcome: "unavailable" })); }
+}
+const { gateway, reads } = startGateway();
 let feedTasks: Awaited<ReturnType<typeof startFeedTasks>> | undefined;
 if (feedOwners.size && aci && backendCallSecret) {
   try {
@@ -159,6 +166,13 @@ const control = Bun.serve({
         { headers: { "cache-control": "no-store" } },
       );
     }
+    if (pathname.startsWith("/feed-posts/")) {
+      try {
+        if (feedPosts) return await feedPosts.posts.control(req);
+        const enrolled = feedOwners.has(decodeURIComponent(pathname.slice("/feed-posts/".length)));
+        return new Response(null, { status: enrolled ? 503 : 404 });
+      } catch { return new Response(null, { status: 503 }); }
+    }
     if (pathname.startsWith("/feed-tasks/")) {
       try {
         if (feedTasks) return await feedTasks.scheduler.control(req);
@@ -177,6 +191,7 @@ const control = Bun.serve({
         unlisten,
         forgetReceipts: botId => void aci?.take(botId),
         eraseSealed: secrets ? undefined : botIds => removeSealedFor(cfg.secretGrantsDir!, botIds),
+        erasePosts: owner => feedPosts ? feedPosts.posts.erase(owner) : eraseFeedPosts(dirname(cfg.budgetFile), owner),
         eraseTasks: owner => feedTasks ? feedTasks.scheduler.erase(owner) : eraseFeedTasks(dirname(cfg.budgetFile), owner),
         eraseCourier: owner => courier ? courier.erase(owner) : eraseCourierFiles(dirname(cfg.budgetFile), owner),
       });
@@ -185,8 +200,12 @@ const control = Bun.serve({
     const turnMatch = /^\/bots\/([0-9a-f]{64})\/turn$/.exec(pathname);
     if (turnMatch) {
       const botId = turnMatch[1]!;
-      if (req.method === "POST") gateway.beginTurn(botId);
-      else if (req.method === "DELETE") void gateway.endTurn(botId);
+      if (req.method === "POST") {
+        const input: unknown = await req.json().catch(() => null);
+        const proactive = gateway.beginTurn(botId, isRecord(input) && input.fromOwner === true);
+        return Response.json({ proactive });
+      }
+      if (req.method === "DELETE") void gateway.endTurn(botId);
       else return new Response(null, { status: 405 });
       return new Response(null, { status: 204 });
     }
@@ -278,11 +297,12 @@ const control = Bun.serve({
     if (req.method !== "PUT") return new Response(null, { status: 405 });
     const body: unknown = await req.json().catch(() => null);
     if (!isRecord(body) || typeof body.token !== "string" || !/^[0-9a-f]{64}$/.test(body.token)
+      || (body.botKey !== undefined && (typeof body.botKey !== "string" || !isBotKey(body.botKey)))
       || (body.owner !== undefined && (typeof body.owner !== "string" || !BOT_ID.test(body.owner)))) {
       return new Response(null, { status: 400 });
     }
     listen(botId);
-    gateway.setToken(botId, body.token, body.owner as string | undefined);
+    gateway.setToken(botId, body.token, body.owner as string | undefined, body.botKey as string | undefined);
     return new Response(null, { status: 204 });
   },
 });
@@ -291,6 +311,7 @@ console.log(JSON.stringify({ gateway: "listening", models: cfg.models }));
 
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
+    feedPosts?.stop();
     feedTasks?.stop();
     courier?.stop();
     for (const botId of [...listeners.keys()]) unlisten(botId);

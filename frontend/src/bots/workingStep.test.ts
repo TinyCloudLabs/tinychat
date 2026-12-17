@@ -17,6 +17,7 @@ const LINES: Record<BotStep | "writing", string> = {
   secret: "Using a saved secret…",
   meetings: "Using your meetings…",
   feed: "Using your feed…",
+  feed_post: "Preparing a private Feed card…",
   chats: "Using your chats…",
   telegram: "Using your Telegram chats…",
   bot_message: "Asking another bot…",
@@ -68,12 +69,14 @@ test("the reply stream's step events are read: a known id, and a host only with 
     'event: step\ndata: {"step":"read_page","host":"www.tides.example"}\n\n',
     'event: step\ndata: {"step":"read_page"}\n\n',
     'event: step\ndata: {"step":"commands","host":"tides.example"}\n\n',
+    'event: step\ndata: {"step":"feed_post","host":"private.example","title":"private","state":"published"}\n\n',
     'event: step\ndata: {"step":"thinking"}\n\n',
   ].join(""))).toEqual([
     { type: "step", step: "search" },
     { type: "step", step: "read_page", host: "www.tides.example" },
     { type: "step", step: "read_page" },
     { type: "step", step: "commands" },
+    { type: "step", step: "feed_post" },
     { type: "step", step: "thinking" },
   ]);
 });
