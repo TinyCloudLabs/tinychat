@@ -32,6 +32,8 @@ const field = `block min-h-11 w-full min-w-0 rounded-xl border border-border bg-
 interface Props {
   owner: string;
   request?: FeedPostsRequest;
+  /** Owner-bound chat handoff. Absent without an imported meeting or Chat. */
+  askForRecap?: (prompt: string) => void;
 }
 
 export function PrivateFeedPosts(props: Props) {
@@ -40,7 +42,12 @@ export function PrivateFeedPosts(props: Props) {
 
 // These are owner-only results, deliberately outside HomeFeedSource. Never merge them into
 // connected cards, their ranking/telemetry, snapshots, action handlers or reply channels.
-function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
+const RECAP_REQUEST = "Read my most recent saved meeting and post one private meeting recap to my Feed. "
+  + "Name the source and date. Highlight a decision or open question, then suggest one next step. "
+  + "Only attribute commitments the notes support. If access or evidence is missing, tell me here and stop. "
+  + "Follow my posting rules. Do not send anything externally or schedule a task.";
+
+function OwnerPosts({ owner, request = requestFeedPosts, askForRecap }: Props) {
   const nav = useBotsNav();
   const bots = nav?.ownerDid?.toLowerCase() === owner.toLowerCase()
     ? nav.bots.filter(bot => bot.environment === "private") : [];
@@ -113,6 +120,11 @@ function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
   const ordered = [...view.posts].sort((a, b) => (b.publishedAt ?? b.createdAt) - (a.publishedAt ?? a.createdAt));
   const visible = expanded ? ordered : ordered.slice(0, 3);
   const blocked = saving || !!error;
+  const primary = bots.find(bot => bot.key === "main");
+  const mode = view.rules.find(rule => rule.bot === "main" && rule.topic === "meeting")?.mode ?? "direct";
+  const review = mode === "ask" || mode === "proactive";
+  const offerRecap = mode !== "off" && ordered.length < 40 && (!review || pending.length < 12)
+    && !ordered.some(post => post.bot === "main" && post.topic === "meeting");
   return (
     <section aria-label="Private posts" className="-mt-3 mb-5 min-w-0 space-y-2 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-x-1 px-1 text-sm sm:gap-x-3">
@@ -133,6 +145,11 @@ function OwnerPosts({ owner, request = requestFeedPosts }: Props) {
       {ordered.length >= 40 ? <p className="text-sm text-muted-foreground">All 40 spaces are full. Remove a post or dismiss a draft to make room.</p>
         : pending.length >= 12 && <p className="text-sm text-muted-foreground">12 waiting for review. Add or dismiss one to receive more suggestions.</p>}
       {rulesOpen && <PostingRules bots={bots} rules={view.rules} first={ordered[0]} blocked={blocked} save={refresh} />}
+      {offerRecap && primary && askForRecap && !blocked && !rulesOpen && (
+        <button type="button" className={`${quiet} max-w-full px-1 text-left`} onClick={() => askForRecap(RECAP_REQUEST)}>
+          <span>Ask {primary.name} for a private Feed recap of my last meeting{review ? " for review" : ""}</span>
+        </button>
+      )}
       {visible.map(post => <PrivateCard key={post.id} post={post} bot={bots.find(b => b.key === post.bot)} blocked={blocked} save={refresh} />)}
       {ordered.length > 3 && <button type="button" className={`${quiet} px-1`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? "Show fewer" : `All ${ordered.length} private posts`}

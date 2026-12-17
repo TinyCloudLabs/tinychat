@@ -622,7 +622,11 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
               onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} />
           </Suspense>
         </FeedTasks>
-        <PrivateFeedPosts owner={tcw?.did ?? ""} />
+        <PrivateFeedPosts
+          owner={tcw?.did ?? ""}
+          askForRecap={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete)
+            ? discussWithMain : undefined}
+        />
       </>}
       finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;

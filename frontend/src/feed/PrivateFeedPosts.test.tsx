@@ -44,7 +44,7 @@ afterEach(async () => {
   restore = undefined;
 });
 
-async function render(request: FeedPostsRequest, account = owner) {
+async function render(request: FeedPostsRequest, account = owner, askForRecap?: (prompt: string) => void) {
   if (!restore) {
     restore = installDom();
     host = document.createElement("div");
@@ -52,7 +52,7 @@ async function render(request: FeedPostsRequest, account = owner) {
     root = createRoot(host);
     botsNavStore.set(roster);
   }
-  await act(async () => root!.render(<PrivateFeedPosts owner={account} request={request} />));
+  await act(async () => root!.render(<PrivateFeedPosts owner={account} request={request} askForRecap={askForRecap} />));
 }
 
 function button(label: string) {
@@ -282,4 +282,37 @@ test("the owner API validates commands, rejects stale sessions and accepts no se
     await expect(requestFeedPosts(other, signal, { action: "approve", id: "bad" })).rejects.toThrow();
     expect(calls).toHaveLength(3);
   } finally { globalThis.fetch = fetchBefore; }
+});
+
+test("first meeting recap is explicit, private and routed to this owner’s primary Chat", async () => {
+  const prompts: string[] = [];
+  const ask = (prompt: string) => prompts.push(prompt);
+  const title = "Ask Primary for a private Feed recap of my last meeting";
+  await render(async () => view);
+  expect(host.textContent).not.toContain(title);
+  await render(async () => view, owner, ask);
+  expect(prompts).toHaveLength(0);
+  await click(title);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain("one private meeting recap");
+  expect(prompts[0]).toContain("source and date");
+  expect(prompts[0]).toContain("access or evidence is missing");
+  expect(prompts[0]).not.toContain(post.body);
+  await render(async () => view, other, ask);
+  expect(host.textContent).not.toContain(title);
+});
+
+test("recap shortcut respects the pilot, topic rules, capacity and existing meeting cards", async () => {
+  const ask = () => { throw new Error("never send on mount"); };
+  const title = "Ask Primary for a private Feed recap of my last meeting";
+  await render(async () => null, owner, ask);
+  expect(host.childElementCount).toBe(0);
+  await render(async () => ({ ...view, rules: [{ bot: "main", topic: "meeting", mode: "off" }] }), owner, ask);
+  expect(host.textContent).not.toContain(title);
+  await render(async () => ({ ...view, rules: [{ bot: "main", topic: "meeting", mode: "ask" }] }), owner, ask);
+  expect(host.textContent).toContain(title + " for review");
+  await render(async () => ({ ...view, posts: [{ ...published, topic: "meeting" }] }), owner, ask);
+  expect(host.textContent).not.toContain(title);
+  await render(async () => ({ ...view, posts: Array.from({ length: 40 }, (_, i) => ({ ...published, id: String(i).padStart(32, "0") })) }), owner, ask);
+  expect(host.textContent).not.toContain(title);
 });
