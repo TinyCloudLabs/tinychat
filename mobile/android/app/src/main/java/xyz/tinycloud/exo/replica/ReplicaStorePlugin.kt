@@ -142,15 +142,20 @@ class ReplicaStorePlugin : Plugin() {
         bridge.executeOnMainThread {
             try {
                 bridge?.webView?.clearCache(true)
-                val cookies = CookieManager.getInstance()
-                cookies.removeAllCookies(null)
-                cookies.flush()
                 if (clearWebStorage) {
                     WebStorage.getInstance().deleteAllData()
                 }
-                call.resolve(JSObject().put("cleared", true))
-            } catch (e: Exception) {
-                call.reject(e.message ?: e.toString(), "IO")
+                val cookies = CookieManager.getInstance()
+                cookies.removeAllCookies { _ ->
+                    try {
+                        cookies.flush()
+                        call.resolve(JSObject().put("cleared", true))
+                    } catch (_: Exception) {
+                        call.reject(messageForCode("IO"), "IO")
+                    }
+                }
+            } catch (_: Exception) {
+                call.reject(messageForCode("IO"), "IO")
             }
         }
     }

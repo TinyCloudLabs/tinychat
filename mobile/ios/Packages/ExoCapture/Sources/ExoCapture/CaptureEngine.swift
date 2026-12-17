@@ -498,6 +498,21 @@ public final class CaptureEngine {
     }
 
     public func setAccountState(status: String, accountDid: String?, transitionGen: Int64, revoked: Bool = false) throws {
+        try onEngineQueue {
+            try setAccountStateUnlocked(status: status, accountDid: accountDid, transitionGen: transitionGen, revoked: revoked)
+        }
+    }
+
+    public func setAccountStateAsync(status: String, accountDid: String?, transitionGen: Int64, revoked: Bool = false,
+                                     completion: @escaping (Result<Void, Error>) -> Void) {
+        engineQueue.async { [self] in
+            completion(Result {
+                try setAccountStateUnlocked(status: status, accountDid: accountDid, transitionGen: transitionGen, revoked: revoked)
+            })
+        }
+    }
+
+    private func setAccountStateUnlocked(status: String, accountDid: String?, transitionGen: Int64, revoked: Bool) throws {
         let old = try accountState()
         try checkAccountStateDebugFailure(status: status, previous: old.status)
         var nextRevoked = old.revokedOwnerDid
@@ -514,14 +529,26 @@ public final class CaptureEngine {
                                                         revokedOwnerDid: nextRevoked))
     }
 
+    @discardableResult
     public func purgeAccount(_ did: String) throws -> Int {
+        try onEngineQueue { try purgeAccountUnlocked(did) }
+    }
+
+    public func purgeAccountAsync(_ did: String, completion: @escaping (Result<Int, Error>) -> Void) {
+        engineQueue.async { [self] in
+            completion(Result { try purgeAccountUnlocked(did) })
+        }
+    }
+
+    private func purgeAccountUnlocked(_ did: String) throws -> Int {
+        let purged = try library.purgeAccount(did)
         let old = try accountState()
         if let revoked = old.revokedOwnerDid, revoked.lowercased() == did.lowercased() {
             try library.setAccountState(CaptureAccountState(status: old.status, accountDid: old.accountDid,
                                                             transitionGen: old.transitionGen, options: old.options,
                                                             revokedOwnerDid: nil))
         }
-        return try library.purgeAccount(did)
+        return purged
     }
 
     private func checkAccountStateDebugFailure(status: String, previous: String) throws {

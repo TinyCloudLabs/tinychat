@@ -6,7 +6,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { formatUnsentSummary, type SignOutUnsentInventory } from "@/lib/signOutUnsentInventory";
+import {
+  formatUnsentSummary,
+  sendableSignOutWorkCount,
+  type SignOutUnsentInventory,
+} from "@/lib/signOutUnsentInventory";
 
 export interface SignOutConfirmDialogProps {
   open: boolean;
@@ -32,7 +36,10 @@ export function SignOutConfirmDialog({
   onCancel,
 }: SignOutConfirmDialogProps) {
   const total = inventory?.total ?? 0;
+  const sendable = sendableSignOutWorkCount(inventory);
+  const indeterminate = inventory?.indeterminate === true;
   const hasUnsent = total > 0;
+  const destructive = hasUnsent || indeterminate;
   const busy = loading || sending;
 
   const title = loading
@@ -44,8 +51,10 @@ export function SignOutConfirmDialog({
   const description = loading
     ? "Checking this device for unsent Feed answers, drafts, and recordings."
     : hasUnsent && inventory
-      ? `Waiting on this device: ${formatUnsentSummary(inventory)}. Signing out removes held answers, drafts, and transcripts on this device.`
-      : "This removes this device's copy of your Feed, chats and notes. They stay in your account.";
+      ? `Waiting on this device: ${formatUnsentSummary(inventory)}.${indeterminate ? " Some other local items couldn't be checked." : ""} Signing out removes unsent answers, drafts, voice recordings, and transcripts on this device.`
+      : indeterminate
+        ? "Couldn't finish checking this device for unsent items. Signing out removes unsent answers, drafts, voice recordings, and transcripts on this device, along with this device's copy of your Feed, chats and notes."
+        : "This removes this device's copy of your Feed, chats and notes. They stay in your account.";
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
@@ -56,19 +65,19 @@ export function SignOutConfirmDialog({
         </AlertDialogHeader>
         {sendStatus && <p role="status" className="m-0 text-sm text-muted-foreground">{sendStatus}</p>}
         <div className="flex flex-col gap-2">
-          {hasUnsent && online && (
+          {sendable > 0 && online && (
             <Button type="button" onClick={onSendFirst} disabled={busy} className="min-h-11 w-full">
               {sending ? "Sending…" : "Send first"}
             </Button>
           )}
           <Button
             type="button"
-            variant={hasUnsent ? "destructive" : "default"}
+            variant={destructive ? "destructive" : "default"}
             onClick={onConfirmSignOut}
             disabled={busy}
             className="min-h-11 w-full"
           >
-            {hasUnsent ? "Sign out anyway" : "Sign out"}
+            {destructive ? "Sign out anyway" : "Sign out"}
           </Button>
           <Button type="button" variant="ghost" onClick={onCancel} disabled={busy} className="min-h-11 w-full">
             Cancel

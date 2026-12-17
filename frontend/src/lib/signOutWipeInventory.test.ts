@@ -201,9 +201,91 @@ describe("sign-out localStorage wipe inventory", () => {
       sourceId: "s1", cardId: "c1", revision: 1, issuanceId: "i1", responseId: "r1", choiceId: "go", at: new Date().toISOString(),
     };
     storeMap.set(heldAnswerKey(space, answer), JSON.stringify(answer));
-    const empty = await collectSignOutUnsentInventory({ spaceId: space, did: "did:pkh:eip155:1:0x1", env: newIdbEnv(), storage: makeStorage() });
-    expect(empty.feedAnswers).toBe(1);
-    expect(empty.total).toBe(1);
-    expect(formatUnsentSummary(empty)).toBe("1 unsent Feed answer");
+    storeMap.set(`tinychat.home.answer-unsent.v1:${space}:["s2","c2"]`, JSON.stringify({
+      sourceId: "s2", cardId: "c2", revision: 1, issuanceId: "i2", outcome: "refused", at: new Date().toISOString(),
+    }));
+    const env = newIdbEnv();
+    const bobStore = await openWebStore({ env, locks: memoryLocks(), decodeCheck: null });
+    const bob = "did:pkh:eip155:1:0x2222222222222222222222222222222222222222";
+    await bobStore.setAccountState({ status: "signed_in", accountDid: bob, transitionGen: 1 });
+    await bobStore.beginSession({
+      id: "bob-rec",
+      startedAt: 1000,
+      source: "in_app",
+      owner: bob,
+      transitionGen: 1,
+      options: { transcriber: "on-device", identifySpeakers: false },
+      mimeType: "audio/webm",
+      input: null,
+      maxDurationMs: 60_000,
+    });
+    await bobStore.appendChunk("bob-rec", Uint8Array.of(1, 2, 3), { audioMs: 1000, firstAudioAt: 1000 });
+    await bobStore.commitSession("bob-rec", (s, size) =>
+      recordingFromSession(s, size, { endedAt: 2000, durationMs: 1000, recovered: false, endedUnexpectedly: false, exitReason: null }),
+    );
+    bobStore.close();
+
+    const inv = await collectSignOutUnsentInventory({ spaceId: space, did: "did:pkh:eip155:1:0x1", env, storage: makeStorage() });
+    expect(inv.feedAnswers).toBe(2);
+    expect(inv.voiceRecordings).toBe(0);
+    expect(inv.heldTranscripts).toBe(0);
+    expect(inv.total).toBe(2);
+    expect(inv.indeterminate).toBeUndefined();
+    expect(formatUnsentSummary(inv)).toBe("2 unsent Feed answers");
+
+    // Sets indeterminate when IDB inspection fails instead of misreporting 0.
+    const failingEnv = {
+      factory: {
+        databases: () => Promise.reject(new Error("idb broken")),
+        open: () => { throw new Error("idb broken"); },
+      } as unknown as IDBFactory,
+    };
+    const partial = await collectSignOutUnsentInventory({ spaceId: space, did: "did:pkh:eip155:1:0x1", env: failingEnv, storage: makeStorage() });
+    expect(partial.feedAnswers).toBe(2);
+    expect(partial.indeterminate).toBe(true);
+  });
+
+  test("handleAccountSignInAfterRevocation preserves revoked marker when wipe fails and clears on retry", async () => {
+    const space = "space-retry";
+    const aliceAddr = "0x3333333333333333333333333333333333333333";
+    const alice = `did:pkh:eip155:1:${aliceAddr}`;
+    const bob = "did:pkh:eip155:1:0x4444444444444444444444444444444444444444";
+    const env = newIdbEnv();
+    clearSignedOutAccountStorage("credentials", { space, did: alice, address: aliceAddr });
+    expect(storeMap.has(REVOKED_ACCOUNT_MARKER_KEY)).toBe(true);
+
+    const failed = await handleAccountSignInAfterRevocation(bob, {
+      env,
+      storage: makeStorage(),
+      voiceNotesPlugin: { async purgeAccount() { throw new Error("native busy"); } },
+    });
+    expect(failed).toEqual({ purgedDid: null });
+    expect(storeMap.has(REVOKED_ACCOUNT_MARKER_KEY)).toBe(true);
+
+    const recovered = await handleAccountSignInAfterRevocation(bob, {
+      env,
+      storage: makeStorage(),
+      voiceNotesPlugin: { async purgeAccount() { return { purged: 1 }; } },
+    });
+    expect(recovered).toEqual({ purgedDid: alice });
+    expect(storeMap.has(REVOKED_ACCOUNT_MARKER_KEY)).toBe(false);
+  });
+
+  test("clearNativeWebViewData deletes non-precache Cache Storage entries while preserving precache and WASM caches", async () => {
+    const cacheNames = new Set(["workbox-precache-v2-https://app", "exo-notes-renderer-wasm", "home-api-cache-v1"]);
+    const prevCaches = (globalThis as { caches?: CacheStorage }).caches;
+    Object.defineProperty(globalThis, "caches", {
+      value: {
+        keys: async () => [...cacheNames],
+        delete: async (name: string) => cacheNames.delete(name),
+      },
+      configurable: true,
+    });
+    try {
+      await clearNativeWebViewData({ plugin: null });
+    } finally {
+      Object.defineProperty(globalThis, "caches", { value: prevCaches, configurable: true });
+    }
+    expect([...cacheNames].sort()).toEqual(["exo-notes-renderer-wasm", "workbox-precache-v2-https://app"]);
   });
 });

@@ -11,8 +11,6 @@ import {
   type WebSealKeyRecord,
 } from "@/lib/localFirst/webSeal";
 import { failure, request, STORES, transact, WEB_SEAL_KEY_ID, type IdbEnv } from "./idb";
-import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex } from "@noble/hashes/utils";
 
 /**
  * Where a recording's bytes live. webStore never assumes IndexedDB: the Tauri
@@ -40,13 +38,10 @@ export interface AudioBlobStore {
    * session's progress become durable together or not at all.
    */
   readonly transactional?: {
-    /** Every object store `appendIn` / `putPreparedIn` writes. */
+    /** Every object store `putPreparedIn` writes. */
     readonly stores: readonly string[];
-    appendIn(tx: IDBTransaction, id: string, chunk: Uint8Array): Promise<number>;
-    prepareAppend?(id: string, chunk: Uint8Array): Promise<PreparedAudioAppend>;
-    putPreparedIn?(tx: IDBTransaction, prepared: PreparedAudioAppend): number;
-    deleteIn(tx: IDBTransaction, id: string): void;
-    hashIn(tx: IDBTransaction, id: string): Promise<{ sha256: string; size: number }>;
+    prepareAppend(id: string, chunk: Uint8Array): Promise<PreparedAudioAppend>;
+    putPreparedIn(tx: IDBTransaction, prepared: PreparedAudioAppend): number;
   };
   /** Appends to the end of the recording's bytes; resolves with the new total size once durable. */
   append(id: string, chunk: Uint8Array): Promise<number>;
@@ -130,43 +125,13 @@ export function createIdbAudioBlobStore(
     return prepared.size;
   };
 
-  const appendIn = async (tx: IDBTransaction, id: string, chunk: Uint8Array): Promise<number> => {
-    const meta = (await request(tx.objectStore(STORES.audioMeta).get(id)) as LegacyMetaRow | undefined) ?? { id, size: 0, finalized: false };
-    if (meta.finalized) throw failure("audio_finalized", `Recording ${id} is sealed.`);
-    if (chunk.byteLength === 0) return meta.size;
-    const row: LegacyChunkRow = { id, offset: meta.size, bytes: chunk.slice().buffer };
-    tx.objectStore(STORES.audioChunks).put(row);
-    const size = meta.size + chunk.byteLength;
-    tx.objectStore(STORES.audioMeta).put({ id, size, finalized: false } satisfies LegacyMetaRow);
-    return size;
-  };
-
   const deleteKeysIn = (tx: IDBTransaction, keyId: string) => {
     tx.objectStore(STORES.audioChunks).delete(env.keyRange.bound([keyId, 0], [keyId, Number.MAX_SAFE_INTEGER]));
     tx.objectStore(STORES.audioMeta).delete(keyId);
   };
 
-  const hashIn = (tx: IDBTransaction, id: string): Promise<{ sha256: string; size: number }> => new Promise((resolve, reject) => {
-    const hash = sha256.create();
-    let size = 0;
-    let expectedOffset = 0;
-    const cursor = tx.objectStore(STORES.audioChunks).openCursor(env.keyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]));
-    cursor.onsuccess = () => {
-      const current = cursor.result;
-      if (!current) return resolve({ sha256: bytesToHex(hash.digest()), size });
-      const row = current.value as LegacyChunkRow;
-      if (row.offset !== expectedOffset) return reject(failure("audio_corrupt"));
-      const bytes = new Uint8Array(row.bytes);
-      hash.update(bytes);
-      size += bytes.byteLength;
-      expectedOffset = size;
-      current.continue();
-    };
-    cursor.onerror = () => reject(cursor.error);
-  });
-
   return {
-    transactional: { stores: names, appendIn, prepareAppend, putPreparedIn, deleteIn: deleteKeysIn, hashIn },
+    transactional: { stores: names, prepareAppend, putPreparedIn },
 
     append: (id, chunk) => withWriteLock(async () => {
       const prepared = await prepareAppend(id, chunk);

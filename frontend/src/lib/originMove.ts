@@ -15,7 +15,7 @@ import { UPLOAD_PENDING_STORAGE_KEY, uploadRunner, type UploadState } from "./au
 import { sameTabReturnState } from "./connectors/googleOAuthReturn";
 import { currentStorageAccountSpace } from "./storageStatus";
 import { hasVerifiedSpaceCopy } from "./voiceNotes/audioPlaybackCache";
-import { HELD_RESULTS_DB, HELD_RESULTS_STORE } from "./voiceNotes/heldResults";
+import { readExistingHeldResults } from "./voiceNotes/heldResults";
 import { hasLocalWorkInProgress } from "./voiceNotes/localWork";
 import type { LocalTranscript, OutboxEntry, VoiceNoteRecording } from "./voiceNotes/nativeVoiceNotes";
 import { RECORDING_NOTE_LOCAL_PREFIX, RECORDING_NOTES_DB, RECORDING_NOTES_STORE, unsyncedStoredNote } from "./voiceNotes/recordingNotes";
@@ -243,8 +243,12 @@ export function isOriginMoveDeferred(): boolean {
  */
 async function openExisting(factory: IDBFactory, name: string): Promise<IDBDatabase | null> {
   if (typeof factory.databases === "function") {
-    const known = await factory.databases();
-    if (!known.some((info) => info.name === name)) return null;
+    try {
+      const known = await factory.databases();
+      if (!known.some((info) => info.name === name)) return null;
+    } catch {
+      // Fall through to open/onupgradeneeded abort probe when databases() throws.
+    }
   }
   return new Promise<IDBDatabase | null>((resolve, reject) => {
     let created = false;
@@ -381,14 +385,14 @@ export async function countLocalOnlyRecordingWork(env: OriginMoveEnv = {}): Prom
     const storage = env.storage !== undefined ? env.storage : globalThis.localStorage ?? null;
     const saving = new Set<string>();
     const keptHere = new Set<string>();
-    const [rawVoice, held, notes] = factory
+    const [rawVoice, heldRows, notes] = factory
       ? await Promise.all([
         readExisting<unknown>(factory, VOICE_NOTES_DB,
           [STORES.keys, STORES.kv, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
-        readExisting<unknown>(factory, HELD_RESULTS_DB, [HELD_RESULTS_STORE]),
+        readExistingHeldResults(factory),
         readExisting<unknown>(factory, RECORDING_NOTES_DB, [RECORDING_NOTES_STORE]),
       ])
-      : [NO_ROWS, NO_ROWS, NO_ROWS];
+      : [NO_ROWS, [], NO_ROWS];
     const sealRow = (rawVoice.get(STORES.keys) ?? []).find(
       (k): k is WebSealKeyRecord => !!k && typeof k === "object" && (k as Partial<WebSealKeyRecord>).id === WEB_SEAL_KEY_ID,
     ) ?? null;
@@ -423,8 +427,8 @@ export async function countLocalOnlyRecordingWork(env: OriginMoveEnv = {}): Prom
       const sync = recordings.get(row.id)?.ledger?.transcriptSync;
       if (sync?.state !== "saved" || sync.rev < row.transcript.rev) saving.add(row.id);
     }
-    for (const row of held.get(HELD_RESULTS_STORE) ?? []) {
-      if (row && typeof row === "object" && "sourceId" in row && typeof row.sourceId === "string") saving.add(row.sourceId);
+    for (const row of heldRows) {
+      saving.add(row.sourceId);
     }
     // A v1 database (before account binding) keys notes on `recordingId` and has no `storageId`; its upgrade assigns
     // the recording id as the storage id, so that is the key here too.
@@ -472,6 +476,100 @@ export async function countLocalOnlyRecordingWork(env: OriginMoveEnv = {}): Prom
     console.warn("[originMove] Could not check local recordings; staying on this origin", error);
     return UNKNOWN_WORK;
   }
+}
+
+/**
+ * Counts local voice recordings and unsynced recording work on web belonging strictly to `input.did`
+ * (excluding `exo-held-results`, which `signOutUnsentInventory` counts separately as transcripts).
+ * Throws if IndexedDB cannot be read so callers can present an indeterminate warning rather than 0.
+ */
+export async function countAccountLocalVoiceRecordings(input: {
+  did: string | null;
+  factory?: IDBFactory | null;
+  storage?: Pick<Storage, "length" | "key" | "getItem"> | null;
+}): Promise<number> {
+  if (!input.did) return 0;
+  const normDid = input.did.toLowerCase();
+  const sameAccountDid = (value: unknown): boolean => typeof value === "string" && value.toLowerCase() === normDid;
+  const factory = input.factory !== undefined ? input.factory : typeof indexedDB === "undefined" ? null : indexedDB;
+  const storage = input.storage !== undefined ? input.storage : globalThis.localStorage ?? null;
+
+  const [rawVoice, notes] = factory
+    ? await Promise.all([
+      readExisting<unknown>(factory, VOICE_NOTES_DB,
+        [STORES.keys, STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts]),
+      readExisting<unknown>(factory, RECORDING_NOTES_DB, [RECORDING_NOTES_STORE]),
+    ])
+    : [NO_ROWS, NO_ROWS];
+
+  const sealRow = (rawVoice.get(STORES.keys) ?? []).find(
+    (k): k is WebSealKeyRecord => !!k && typeof k === "object" && (k as Partial<WebSealKeyRecord>).id === WEB_SEAL_KEY_ID,
+  ) ?? null;
+  const voiceStores = [STORES.sessions, STORES.quarantine, STORES.notes, STORES.outbox, STORES.transcripts] as const;
+  const voice = new Map<string, unknown[]>();
+  for (const storeName of voiceStores) {
+    const raws = rawVoice.get(storeName) ?? [];
+    const decoded = await Promise.all(raws.map((row) => unsealVoiceNotesStoreRow(sealRow, storeName, row)));
+    voice.set(storeName, decoded.filter((item): item is unknown => item !== null));
+  }
+
+  const ids = new Set<string>();
+  const ownedNotes = new Map<string, VoiceNoteRecording>();
+  for (const session of (voice.get(STORES.sessions) ?? []) as { id: string; owner?: string | null }[]) {
+    if (sameAccountDid(session.owner)) ids.add(session.id);
+  }
+  for (const parked of (voice.get(STORES.quarantine) ?? []) as { id: string; session?: { owner?: string | null } }[]) {
+    if (sameAccountDid(parked.session?.owner)) ids.add(parked.id);
+  }
+  for (const entry of (voice.get(STORES.outbox) ?? []) as OutboxEntry[]) {
+    if (!sameAccountDid(entry.did)) continue;
+    const at = entry.entryId.indexOf(":");
+    ids.add(at < 0 ? entry.entryId : entry.entryId.slice(0, at));
+  }
+  for (const note of (voice.get(STORES.notes) ?? []) as VoiceNoteRecording[]) {
+    if (!sameAccountDid(note.owner)) continue;
+    ownedNotes.set(note.id, note);
+    if (note.ledger?.audio.state !== "saved" || hasLocalWorkInProgress(note) || !hasVerifiedSpaceCopy(note)) {
+      ids.add(note.id);
+    }
+  }
+  for (const row of (voice.get(STORES.transcripts) ?? []) as { id: string; transcript: LocalTranscript }[]) {
+    if (row.transcript.engine === "assemblyai" || !ownedNotes.has(row.id)) continue;
+    const sync = ownedNotes.get(row.id)?.ledger?.transcriptSync;
+    if (sync?.state !== "saved" || sync.rev < row.transcript.rev) ids.add(row.id);
+  }
+
+  const storedNotes = (notes.get(RECORDING_NOTES_STORE) ?? []).map((value) => {
+    const row = value && typeof value === "object" ? value as { storageId?: unknown; recordingId?: unknown } : {};
+    const key = typeof row.storageId === "string" ? row.storageId : typeof row.recordingId === "string" ? row.recordingId : "";
+    return { value, key };
+  });
+  const localNotes: { value: unknown; key: string }[] = [];
+  let uploads = 0;
+  if (storage) {
+    const uploadPrefix = `${UPLOAD_PENDING_STORAGE_KEY}:`;
+    const jobsPrefix = `${VOICE_NOTE_PENDING_JOBS_KEY}:`;
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key) continue;
+      if (key.startsWith(uploadPrefix)) {
+        if (sameAccountDid(key.slice(uploadPrefix.length)) && isUnsavedUpload(parseJson(storage.getItem(key)))) uploads++;
+      } else if (key.startsWith(RECORDING_NOTE_LOCAL_PREFIX)) {
+        localNotes.push({ value: parseJson(storage.getItem(key)), key: key.slice(RECORDING_NOTE_LOCAL_PREFIX.length) });
+      } else if (key.startsWith(jobsPrefix)) {
+        if (sameAccountDid(key.slice(jobsPrefix.length))) {
+          for (const sourceId of privateJobsInFlight(parseJson(storage.getItem(key)))) ids.add(sourceId);
+        }
+      }
+    }
+  }
+  for (const { value, key } of [...storedNotes, ...localNotes]) {
+    const note = unsyncedStoredNote(value, key);
+    if (note && (sameAccountDid(note.owner) || ownedNotes.has(note.recordingId))) {
+      ids.add(note.recordingId);
+    }
+  }
+  return ids.size + uploads;
 }
 
 export interface OriginMoveOptions {

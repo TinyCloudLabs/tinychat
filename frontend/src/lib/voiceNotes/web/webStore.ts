@@ -1,8 +1,8 @@
 import { claimRecordingNote, deleteSyncedNote, deleteNote as deleteRecordingNote } from "../recordingNotes";
 import { readableError } from "@/lib/readableError";
 import {
-  deleteSealKey,
   ensureSealKey,
+  generateSealKeyRecord,
   hmacHex,
   isSealedEnvelope,
   sealBytes,
@@ -349,8 +349,12 @@ function outboxEntryFor(
     attempts: old?.attempts ?? 0 };
 }
 
+function sameDid(a: string | null | undefined, b: string | null | undefined): boolean {
+  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+}
+
 function sameReceipt(a: RemoteOpReceipt, b: RemoteOpReceipt): boolean {
-  return a.id === b.id && a.did === b.did && a.opId === b.opId && a.provider === b.provider && a.mode === b.mode
+  return a.id === b.id && sameDid(a.did, b.did) && a.opId === b.opId && a.provider === b.provider && a.mode === b.mode
     && a.kind === b.kind && a.fingerprint === b.fingerprint && a.startedAt === b.startedAt;
 }
 
@@ -576,7 +580,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
     (await readOne<CaptureRow>(STORES.kv, "capture")) ?? { key: "capture", ...clone(INITIAL_CAPTURE) };
 
   const ownerMatchesCapture = (row: CaptureRow, owner: string | null | undefined): boolean =>
-    !owner || (row.status === "signed_in" && row.defaults.accountDid === owner);
+    !owner || (row.status === "signed_in" && sameDid(row.defaults.accountDid, owner));
 
   const assertOwnerRow = (row: CaptureRow, owner: string | null | undefined) => {
     if (!ownerMatchesCapture(row, owner)) throw failure("owner_mismatch");
@@ -640,85 +644,110 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
     const kvRows = snap.get(STORES.kv) as KvRow[];
     const tombstones = snap.get(STORES.tombstones) as TombstoneRow[];
 
-    const targetNotes = notes.filter((n) => n.owner === did);
-    const targetSessions = sessions.filter((s) => s.owner === did);
-    const targetQuarantine = quarantineRows.filter((q) => q.session.owner === did);
-    const targetReceipts = receipts.filter((r) => r.receipt.did === did);
-    const targetOutbox = outbox.filter((e) => e.did === did);
+    const targetNotes = notes.filter((n) => sameDid(n.owner, did));
+    const targetSessions = sessions.filter((s) => sameDid(s.owner, did));
+    const targetQuarantine = quarantineRows.filter((q) => sameDid(q.session.owner, did));
+    const targetReceipts = receipts.filter((r) => sameDid(r.receipt.did, did));
+    const targetOutbox = outbox.filter((e) => sameDid(e.did, did));
 
     const targetIds = new Set<string>();
     for (const n of targetNotes) targetIds.add(n.id);
     for (const s of targetSessions) targetIds.add(s.id);
     for (const q of targetQuarantine) targetIds.add(q.id);
 
-    const puts: { store: JsonStoreName; rawKey: string; sealed: SealedRecord }[] = [];
-    const deletes: { store: JsonStoreName; rawKey: string; macKey: string }[] = [];
+    const remainingNotes = notes.filter((n) => !sameDid(n.owner, did));
+    const remainingSessions = sessions.filter((s) => !sameDid(s.owner, did));
+    const remainingQuarantine = quarantineRows.filter((q) => !sameDid(q.session.owner, did));
+    const remainingOutbox = outbox.filter((e) => !sameDid(e.did, did));
+    const remainingReceipts = receipts.filter((r) => !sameDid(r.receipt.did, did));
+    const rotateAll = remainingNotes.length === 0
+      && remainingSessions.length === 0
+      && remainingQuarantine.length === 0
+      && remainingOutbox.length === 0;
 
-    for (const id of targetIds) {
-      const existingTombstone = tombstones.find((t) => t.id === id);
-      const tomb: TombstoneRow = existingTombstone
-        ? { ...existingTombstone, audioPending: true, owner: did, recordingNotePending: true }
-        : { id, at: now(), audioPending: true, owner: did, recordingNotePending: true };
-      puts.push({ store: STORES.tombstones, rawKey: id, sealed: await packRow(STORES.tombstones, id, tomb) });
-      deletes.push(
-        { store: STORES.notes, rawKey: id, macKey: await macFor(STORES.notes, id) },
-        { store: STORES.sessions, rawKey: id, macKey: await macFor(STORES.sessions, id) },
-        { store: STORES.quarantine, rawKey: id, macKey: await macFor(STORES.quarantine, id) },
-        { store: STORES.transcripts, rawKey: id, macKey: await macFor(STORES.transcripts, id) },
+    if (rotateAll) {
+      // Nothing belonging to any account remains: generate freshSeal, pre-seal survivors, and commit
+      // key rotation + clearing all empty stores (including IDB audio stores) in one atomic tx.
+      const freshSeal = await generateSealKeyRecord(WEB_SEAL_KEY_ID);
+      const audioStores = audio.transactional ? audio.transactional.stores.filter((s) => db.objectStoreNames.contains(s)) : [];
+      const audioClearedInTx = audioStores.length > 0;
+      const nextTombstones = new Map<string, TombstoneRow>();
+      for (const existing of tombstones) nextTombstones.set(existing.id, existing);
+      for (const id of targetIds) {
+        const existingTombstone = nextTombstones.get(id);
+        const tomb: TombstoneRow = existingTombstone
+          ? { ...existingTombstone, audioPending: !audioClearedInTx, owner: did, recordingNotePending: true }
+          : { id, at: now(), audioPending: !audioClearedInTx, owner: did, recordingNotePending: true };
+        nextTombstones.set(id, tomb);
+      }
+      const nextKv = kvRows.map((entry) =>
+        entry.key === "capture" && sameDid((entry as CaptureRow).revokedOwnerDid, did)
+          ? ({ ...(entry as CaptureRow), revokedOwnerDid: null } satisfies CaptureRow)
+          : entry,
       );
-    }
-    for (const r of targetReceipts) {
-      deletes.push({ store: STORES.receipts, rawKey: r.key, macKey: await macFor(STORES.receipts, r.key) });
-    }
-    for (const e of targetOutbox) {
-      deletes.push({ store: STORES.outbox, rawKey: e.entryId, macKey: await macFor(STORES.outbox, e.entryId) });
-    }
-
-    const captureRow = kvRows.find((r): r is CaptureRow => r.key === "capture");
-    if (captureRow && captureRow.revokedOwnerDid === did) {
-      const clearedCapture: CaptureRow = { ...captureRow, revokedOwnerDid: null };
-      puts.push({ store: STORES.kv, rawKey: "capture", sealed: await packRow(STORES.kv, "capture", clearedCapture) });
-    }
-
-    if (puts.length > 0 || deletes.length > 0) {
-      const touched = new Set<JsonStoreName>();
-      for (const p of puts) touched.add(p.store);
-      for (const d of deletes) touched.add(d.store);
-      await transact(db, [...touched], "readwrite", (tx) => {
-        for (const d of deletes) {
-          const os = tx.objectStore(d.store);
-          os.delete(d.macKey);
-          os.delete(d.rawKey);
-        }
-        for (const p of puts) {
-          tx.objectStore(p.store).put(p.sealed);
-        }
-      });
-    }
-
-    const remainingNotes = notes.filter((n) => n.owner !== did);
-    const remainingSessions = sessions.filter((s) => s.owner !== did);
-    const remainingQuarantine = quarantineRows.filter((q) => q.session.owner !== did);
-    const remainingOutbox = outbox.filter((e) => e.did !== did);
-    const remainingReceipts = receipts.filter((r) => r.receipt.did !== did);
-    if (remainingNotes.length === 0 && remainingSessions.length === 0 && remainingQuarantine.length === 0 && remainingOutbox.length === 0) {
-      // Nothing belonging to any account remains: rotate the DB seal key and re-seal remaining kv/tombstones.
-      await deleteSealKey(db, STORES.keys, WEB_SEAL_KEY_ID);
-      const freshSeal = await ensureSealKey(db, STORES.keys, WEB_SEAL_KEY_ID);
-      const remainingTombstones = (await readAllRows<TombstoneRow>(STORES.tombstones));
-      const remainingKv = (await readAllRows<KvRow>(STORES.kv));
-      const resealedKv = await Promise.all(remainingKv.map((r) => packRow(STORES.kv, r.key, r, freshSeal)));
-      const resealedTombs = await Promise.all(remainingTombstones.map((t) => packRow(STORES.tombstones, t.id, t, freshSeal)));
-      const resealedReceipts = await Promise.all(remainingReceipts.map((r) => packRow(STORES.receipts, r.key, r, freshSeal)));
-      await transact(db, [STORES.kv, STORES.tombstones, STORES.receipts, STORES.notes, STORES.sessions, STORES.transcripts, STORES.outbox, STORES.quarantine], "readwrite", (tx) => {
-        for (const s of [STORES.kv, STORES.tombstones, STORES.receipts, STORES.notes, STORES.sessions, STORES.transcripts, STORES.outbox, STORES.quarantine]) {
-          tx.objectStore(s).clear();
-        }
+      const [resealedKv, resealedTombs, resealedReceipts] = await Promise.all([
+        Promise.all(nextKv.map((r) => packRow(STORES.kv, r.key, r, freshSeal))),
+        Promise.all([...nextTombstones.values()].map((t) => packRow(STORES.tombstones, t.id, t, freshSeal))),
+        Promise.all(remainingReceipts.map((r) => packRow(STORES.receipts, r.key, r, freshSeal))),
+      ]);
+      const clearStores: string[] = [
+        STORES.kv, STORES.tombstones, STORES.receipts, STORES.notes, STORES.sessions,
+        STORES.transcripts, STORES.outbox, STORES.quarantine,
+        ...audioStores,
+      ];
+      await transact(db, [STORES.keys, ...clearStores], "readwrite", (tx) => {
+        for (const s of clearStores) tx.objectStore(s).clear();
+        tx.objectStore(STORES.keys).put(freshSeal);
         for (const row of resealedKv) tx.objectStore(STORES.kv).put(row);
         for (const row of resealedTombs) tx.objectStore(STORES.tombstones).put(row);
         for (const row of resealedReceipts) tx.objectStore(STORES.receipts).put(row);
       });
       currentSeal = freshSeal;
+    } else {
+      const puts: { store: JsonStoreName; rawKey: string; sealed: SealedRecord }[] = [];
+      const deletes: { store: JsonStoreName; rawKey: string; macKey: string }[] = [];
+
+      for (const id of targetIds) {
+        const existingTombstone = tombstones.find((t) => t.id === id);
+        const tomb: TombstoneRow = existingTombstone
+          ? { ...existingTombstone, audioPending: true, owner: did, recordingNotePending: true }
+          : { id, at: now(), audioPending: true, owner: did, recordingNotePending: true };
+        puts.push({ store: STORES.tombstones, rawKey: id, sealed: await packRow(STORES.tombstones, id, tomb) });
+        deletes.push(
+          { store: STORES.notes, rawKey: id, macKey: await macFor(STORES.notes, id) },
+          { store: STORES.sessions, rawKey: id, macKey: await macFor(STORES.sessions, id) },
+          { store: STORES.quarantine, rawKey: id, macKey: await macFor(STORES.quarantine, id) },
+          { store: STORES.transcripts, rawKey: id, macKey: await macFor(STORES.transcripts, id) },
+        );
+      }
+      for (const r of targetReceipts) {
+        deletes.push({ store: STORES.receipts, rawKey: r.key, macKey: await macFor(STORES.receipts, r.key) });
+      }
+      for (const e of targetOutbox) {
+        deletes.push({ store: STORES.outbox, rawKey: e.entryId, macKey: await macFor(STORES.outbox, e.entryId) });
+      }
+
+      const captureRow = kvRows.find((r): r is CaptureRow => r.key === "capture");
+      if (captureRow && sameDid(captureRow.revokedOwnerDid, did)) {
+        const clearedCapture: CaptureRow = { ...captureRow, revokedOwnerDid: null };
+        puts.push({ store: STORES.kv, rawKey: "capture", sealed: await packRow(STORES.kv, "capture", clearedCapture) });
+      }
+
+      if (puts.length > 0 || deletes.length > 0) {
+        const touched = new Set<JsonStoreName>();
+        for (const p of puts) touched.add(p.store);
+        for (const d of deletes) touched.add(d.store);
+        await transact(db, [...touched], "readwrite", (tx) => {
+          for (const d of deletes) {
+            const os = tx.objectStore(d.store);
+            os.delete(d.macKey);
+            os.delete(d.rawKey);
+          }
+          for (const p of puts) {
+            tx.objectStore(p.store).put(p.sealed);
+          }
+        });
+      }
     }
 
     return {
@@ -764,11 +793,11 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
     async appendChunk(id, bytes, progress) {
       await before("audio:append", id);
       const joint = audio.transactional;
-      if (joint && joint.prepareAppend && joint.putPreparedIn) {
+      if (joint) {
         await withWriteLock(async () => {
           const [row, prepared] = await Promise.all([
             readOne<SessionRecord>(STORES.sessions, id),
-            joint.prepareAppend!(id, bytes),
+            joint.prepareAppend(id, bytes),
           ]);
           if (!row) throw failure("not_found", `Session ${id} is gone.`);
           const bytesNow = prepared.size;
@@ -780,24 +809,9 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
           };
           const sealedSession = await packRow(STORES.sessions, id, nextSession);
           await transact(db, [STORES.sessions, ...joint.stores], "readwrite", async (tx) => {
-            joint.putPreparedIn!(tx, prepared);
+            joint.putPreparedIn(tx, prepared);
             await before("session:progress", id);
             tx.objectStore(STORES.sessions).put(sealedSession);
-          });
-        });
-        return;
-      }
-      if (joint) {
-        await transact(db, [STORES.sessions, ...joint.stores], "readwrite", async (tx) => {
-          const bytesNow = await joint.appendIn(tx, id, bytes);
-          await before("session:progress", id);
-          const row = (await request(tx.objectStore(STORES.sessions).get(id))) as SessionRecord | undefined;
-          if (!row) throw failure("not_found", `Session ${id} is gone.`);
-          const closesWindow = row.decodeWindow === undefined
-            && ((progress.audioMs ?? row.audioMs) >= DECODE_WINDOW_MS || bytesNow >= DECODE_WINDOW_SOFT_BYTES);
-          tx.objectStore(STORES.sessions).put({
-            ...row, ...clone(progress), id, bytes: bytesNow, lastHeartbeatAt: now(),
-            ...(closesWindow ? { decodeWindow: { bytes: bytesNow, audioMs: progress.audioMs ?? row.audioMs } } : {}),
           });
         });
         return;
@@ -1103,7 +1117,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
           if (row.retired) continue;
           if (outboxNow.some((entry) => entry.entryId === `${id}:${receipt.opId}`)) continue;
           if (result?.outcome === "failed") continue;
-          if (result?.handle && outboxNow.some((entry) => entry.did === receipt.did && entry.handle === result.handle)) continue;
+          if (result?.handle && outboxNow.some((entry) => sameDid(entry.did, receipt.did) && entry.handle === result.handle)) continue;
           const stored = note?.ledger?.remote.find((entry) => entry.opId === receipt.opId);
           const entry = outboxEntryFor(receipt, {
             outcome: result?.outcome ?? "unknown", handleExpiresAt: result?.handleExpiresAt ?? undefined,
@@ -1139,7 +1153,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
     async listPending() {
       const [row, notes] = await afterWrites(() => Promise.all([readCapture(), readAllRows<VoiceNoteRecording>(STORES.notes)]));
       return {
-        recordings: clone(notes.filter((note) => !note.owner || (row.status === "signed_in" && note.owner === row.defaults.accountDid))),
+        recordings: clone(notes.filter((note) => !note.owner || (row.status === "signed_in" && sameDid(note.owner, row.defaults.accountDid)))),
       };
     },
 
@@ -1160,7 +1174,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
         if (next.transitionGen < row.defaults.transitionGen) throw failure("stale_transition");
         const sameGeneration = next.transitionGen === row.defaults.transitionGen;
         const effectiveDid = row.status === "signed_in" ? row.defaults.accountDid : null;
-        if (sameGeneration && next.accountDid !== effectiveDid) throw failure("stale_transition");
+        if (sameGeneration && (next.accountDid || effectiveDid ? !sameDid(next.accountDid, effectiveDid) : false)) throw failure("stale_transition");
         if (!sameGeneration) row.status = next.accountDid ? "signed_in" : "signed_out";
         row.defaults = {
           ...next,
@@ -1169,11 +1183,10 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
         };
         let toWipeDid: string | null = null;
         if (next.accountDid && row.revokedOwnerDid) {
-          if (row.revokedOwnerDid.toLowerCase() === next.accountDid.toLowerCase()) {
+          if (sameDid(row.revokedOwnerDid, next.accountDid)) {
             row.revokedOwnerDid = null;
           } else {
             toWipeDid = row.revokedOwnerDid;
-            row.revokedOwnerDid = null;
           }
         }
         await writeOne(STORES.kv, "capture", row);
@@ -1212,7 +1225,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
                 (!local || note.ledger.transcriptSync.rev === local.transcript.rev);
               const activeLocalWork = note.stt?.state === "queued" || note.stt?.state === "running" ||
                 note.ledger?.localAudio?.state === "preparing";
-              if (note.owner && note.owner === previousDid && note.ledger?.audio.state === "saved" && note.ledger.audio.rowId && receipt &&
+              if (note.owner && sameDid(note.owner, previousDid) && note.ledger?.audio.state === "saved" && note.ledger.audio.rowId && receipt &&
                   /^[0-9a-f]{64}$/.test(receipt.sha256) && Number.isSafeInteger(receipt.size) && receipt.size > 0 &&
                   receipt.size === note.sizeBytes && syncedTranscript && !activeLocalWork) {
                 tombstonesToPut.push({
@@ -1232,11 +1245,10 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
 
           let toWipeDid: string | null = null;
           if (next.status === "signed_in" && next.accountDid && row.revokedOwnerDid) {
-            if (row.revokedOwnerDid.toLowerCase() === next.accountDid.toLowerCase()) {
+            if (sameDid(row.revokedOwnerDid, next.accountDid)) {
               row.revokedOwnerDid = null;
             } else {
               toWipeDid = row.revokedOwnerDid;
-              row.revokedOwnerDid = null;
             }
           }
 
@@ -1323,7 +1335,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
 
         let sealedOutbox: SealedRecord | null = null;
         let sealedNote: SealedRecord | null = null;
-        if (tombstoned || !note || note.owner !== receipt.did || row.status !== "signed_in" || row.defaults.accountDid !== receipt.did) {
+        if (tombstoned || !note || !sameDid(note.owner, receipt.did) || row.status !== "signed_in" || !sameDid(row.defaults.accountDid, receipt.did)) {
           if (!outbox.some((e) => e.entryId === key)) {
             const entry = outboxEntryFor(receipt, { outcome: "unknown" }, undefined);
             if (entry) sealedOutbox = await packRow(STORES.outbox, entry.entryId, entry);
@@ -1354,7 +1366,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
         const snap = await readMultipleAll([STORES.notes, STORES.tombstones, STORES.receipts, STORES.outbox]);
         const receipts = snap.get(STORES.receipts) as ReceiptRow[];
         const row = receipts.find((r) => r.key === key);
-        if (!row || row.receipt.did !== did) throw failure("receipt_not_found");
+        if (!row || !sameDid(row.receipt.did, did)) throw failure("receipt_not_found");
         const { receipt } = row;
         const tombstoned = (snap.get(STORES.tombstones) as TombstoneRow[]).some((t) => t.id === id);
         const handle = result.handle ?? result.jobId ?? result.uploadId ?? result.uploadUrl ?? null;
@@ -1386,7 +1398,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
           }
         };
 
-        if (!note || tombstoned || note.owner !== did) {
+        if (!note || tombstoned || !sameDid(note.owner, did)) {
           const old = outbox.find((e) => e.entryId === key);
           const entry = row.retired ? null : outboxEntryFor(receipt, result, old);
           if (entry) outboxPuts.push(await packRow(STORES.outbox, entry.entryId, entry));
@@ -1441,14 +1453,14 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
       const result = await withWriteLock(async () => {
         const { id, did, evidence } = opts;
         const note = await readCheckedNote(id);
-        if (note.owner && note.owner !== did) throw failure("owner_mismatch");
+        if (note.owner && !sameDid(note.owner, did)) throw failure("owner_mismatch");
         if (evidence === "space_row" && (typeof opts.rowId !== "string" || !opts.rowId.trim())) throw failure("row_id_required");
         const legacy = note.version !== 2 || note.ownerUnknown === true || note.legacyImport === true;
         if (legacy && evidence === "signed_out_v2") throw failure("claim_evidence_required");
         if (!legacy && evidence !== "user_choice") throw failure("claim_evidence_invalid");
         const account = await readCapture();
-        if (account.status !== "signed_in" || account.defaults.accountDid !== did) throw failure("owner_mismatch");
-        if (note.owner === did) {
+        if (account.status !== "signed_in" || !sameDid(account.defaults.accountDid, did)) throw failure("owner_mismatch");
+        if (sameDid(note.owner, did)) {
           if (evidence === "space_row" && (note.ledger?.audio.rowId !== opts.rowId || note.ledger.audio.state !== "saved")) {
             note.ledger ??= emptyLedger();
             note.ledger.audio = { state: "saved", rowId: opts.rowId, at: now() };
@@ -1474,7 +1486,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
     updateLedger: ({ id, did, rev, patch }) =>
       withNoteWork(id, () => withWriteLock(async () => {
         const note = await readCheckedNote(id);
-        if (note.owner !== did) throw failure("owner_mismatch");
+        if (!sameDid(note.owner, did)) throw failure("owner_mismatch");
         if (note.rev !== rev) throw failure("rev_conflict");
         note.ledger = { ...note.ledger ?? emptyLedger(), ...clone(patch) };
         note.rev = rev + 1;
@@ -1492,7 +1504,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
     putTranscriptForOwner: ({ id, owner, transcript }) =>
       withWriteLock(async () => {
         const note = await readCheckedNote(id, false);
-        if ((note.owner ?? null) !== owner) throw failure("owner_mismatch");
+        if (owner !== null ? !sameDid(note.owner, owner) : note.owner != null) throw failure("owner_mismatch");
         if (transcript.noteId !== id) throw failure("transcript_note_mismatch");
         await writeOne(STORES.transcripts, id, { id, transcript: clone(transcript) } satisfies TranscriptRow);
         return { transcript: clone(transcript) };
@@ -1515,7 +1527,7 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
       const [account, items] = await Promise.all([readCapture(), readAllRows<QuarantineRow>(STORES.quarantine)]);
       return {
         items: items
-          .filter((row) => !row.session.owner || (account.status === "signed_in" && row.session.owner === account.defaults.accountDid))
+          .filter((row) => !row.session.owner || (account.status === "signed_in" && sameDid(row.session.owner, account.defaults.accountDid)))
           .map(({ id, reason, sizeBytes, session }) => ({ id, reason, sizeBytes, owner: session.owner })),
       };
     }),
@@ -1534,8 +1546,8 @@ export async function openWebStore(options: WebStoreOptions = {}): Promise<WebSt
     listOutbox: ({ did }) => afterWrites(async () => {
       const [row, entries] = await Promise.all([readCapture(), readAllRows<OutboxEntry>(STORES.outbox)]);
       return {
-        entries: row.status === "signed_in" && row.defaults.accountDid === did
-          ? clone(entries.filter((entry) => entry.did === did)) : [],
+        entries: row.status === "signed_in" && sameDid(row.defaults.accountDid, did)
+          ? clone(entries.filter((entry) => sameDid(entry.did, did))) : [],
       };
     }),
 

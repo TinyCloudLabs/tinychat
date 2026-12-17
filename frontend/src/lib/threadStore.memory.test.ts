@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import {
   clearMemory,
+  clearThreadStoreMemoryCaches,
   getMemory,
+  hydrateMemoryCache,
   memoryWriteGen,
+  readMemoryCache,
   resetMemoryToTemplate,
   setMemory,
 } from "./threadStore";
@@ -22,6 +25,7 @@ import {
   storageSaveMessage,
 } from "./storageStatus";
 afterEach(async () => {
+  clearThreadStoreMemoryCaches();
   await __resetStorageStatusForTests();
 });
 
@@ -258,7 +262,8 @@ describe("threadStore memory backup/restore (Layer 3)", () => {
 
       await resetMemoryToTemplate(tcw);
 
-      expect(storage.get("tinychat:memory:did:pkh:test:reset")).toBe(MEMORY_TEMPLATE);
+      expect(readMemoryCache(tcw)).toBe(MEMORY_TEMPLATE);
+      expect(storage.has("tinychat:memory:did:pkh:test:reset")).toBe(false);
     } finally {
       if (originalLocalStorage) {
         (globalThis as { localStorage?: Storage }).localStorage = originalLocalStorage;
@@ -357,5 +362,80 @@ describe("full TinyCloud storage", () => {
 
     expect(isStorageReadOnly()).toBe(true);
     expect(wakes).toBe(0);
+  });
+
+  it("seals memory doc in tinycloud-home-local IDB, migrates legacy localStorage, and shreds on sign-out wipe", async () => {
+    const { IDBFactory } = await import("fake-indexeddb");
+    const {
+      LOCAL_CACHE_DB_NAME,
+      LOCAL_CACHE_DB_VERSION,
+      resetLocalCacheForTests,
+      wipeLocalCacheForAccount,
+    } = await import("./localFirst/localCache");
+
+    const storage = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+    const factory = new IDBFactory();
+    Object.defineProperty(globalThis, "indexedDB", { value: factory, configurable: true, writable: true });
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, v); },
+        removeItem: (k: string) => { storage.delete(k); },
+      },
+    };
+    resetLocalCacheForTests();
+    try {
+      const alice = "did:pkh:eip155:1:0xAbCdEf1234567890AbCdEf1234567890AbCdEf12";
+      const legacySecret = "Legacy plaintext memory secret";
+      storage.set(`tinychat:memory:${alice}`, legacySecret);
+      const db = new FakeSqlDb();
+      const tcw = { did: alice, spaceId: "space-sealed-mem", sql: { db: () => db } } as unknown as TinyCloudWeb;
+
+      // hydrateMemoryCache migrates legacy localStorage -> sealed IDB and removes plaintext localStorage.
+      expect(await hydrateMemoryCache(tcw)).toBe(legacySecret);
+      expect(readMemoryCache(tcw)).toBe(legacySecret);
+      expect(storage.has(`tinychat:memory:${alice}`)).toBe(false);
+
+      // Overwrite with new memory secret and wait for background sealed write.
+      const newSecret = "Sealed memory secret for Alice";
+      await setMemory(tcw, newSecret);
+      await new Promise((r) => setTimeout(r, 40));
+
+      // Verify raw IDB holds zero plaintext.
+      const rawDb = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = factory.open(LOCAL_CACHE_DB_NAME, LOCAL_CACHE_DB_VERSION);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const rawEntries = await new Promise<unknown[]>((resolve, reject) => {
+        const tx = rawDb.transaction("entries", "readonly");
+        const req = tx.objectStore("entries").getAll();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      rawDb.close();
+      expect(rawEntries.length).toBeGreaterThan(0);
+      expect(JSON.stringify(rawEntries)).not.toContain(newSecret);
+      expect(JSON.stringify(rawEntries)).not.toContain(legacySecret);
+      expect(JSON.stringify(rawEntries)).not.toContain(alice.toLowerCase());
+
+      // Cold reload (cleared memory mirror) still hydrates sealed memory via localCache.
+      clearThreadStoreMemoryCaches();
+      expect(readMemoryCache(tcw)).toBeNull();
+      expect(await hydrateMemoryCache(tcw)).toBe(newSecret);
+
+      // Sign-out wipe + clearing memory mirrors shreds sealed memory completely.
+      await wipeLocalCacheForAccount(alice);
+      clearThreadStoreMemoryCaches();
+      expect(await hydrateMemoryCache(tcw)).toBeNull();
+    } finally {
+      resetLocalCacheForTests();
+      clearThreadStoreMemoryCaches();
+      Object.defineProperty(globalThis, "indexedDB", { value: prevIndexedDb, configurable: true, writable: true });
+      if (prevWindow !== undefined) (globalThis as { window?: unknown }).window = prevWindow;
+      else delete (globalThis as { window?: unknown }).window;
+    }
   });
 });

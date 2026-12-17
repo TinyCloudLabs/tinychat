@@ -245,11 +245,12 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
               gen < Double(Int64.max), gen.rounded(.towardZero) == gen else {
             call.reject("status and transitionGen are required", "invalid_argument"); return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
-            do { try self.capture.setAccountState(status: status, accountDid: call.getString("accountDid"),
-                                                   transitionGen: Int64(gen),
-                                                   revoked: call.getBool("revoked") ?? false); call.resolve() }
-            catch { self.reject(call, error) }
+        capture.setAccountStateAsync(status: status, accountDid: call.getString("accountDid"),
+                                     transitionGen: Int64(gen), revoked: call.getBool("revoked") ?? false) { result in
+            switch result {
+            case .success: call.resolve()
+            case .failure(let error): self.reject(call, error)
+            }
         }
     }
 
@@ -257,9 +258,11 @@ public final class VoiceNotesPlugin: CAPPlugin, CAPBridgedPlugin, URLSessionData
         guard let did = call.getString("did"), !did.isEmpty else {
             call.reject("did is required", "invalid_argument"); return
         }
-        DispatchQueue.global(qos: .userInitiated).async {
-            do { call.resolve(["purged": try self.capture.purgeAccount(did)]) }
-            catch { self.reject(call, error) }
+        capture.purgeAccountAsync(did) { result in
+            switch result {
+            case .success(let purged): call.resolve(["purged": purged])
+            case .failure(let error): self.reject(call, error)
+            }
         }
     }
 

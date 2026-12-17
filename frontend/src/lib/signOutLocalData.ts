@@ -6,6 +6,7 @@ import { clearAllHeldAnswers, clearHeldAnswers } from "../feed/answerOutbox";
 import { clearAllPostDrafts, clearPostDrafts } from "../feed/postAnswers";
 import { clearAccountSignOutStorage } from "./accountSignOutStorage";
 import { invalidateLocalCacheEpoch, wipeAllLocalCache, wipeLocalCacheForAccount } from "./localFirst/localCache";
+import { clearThreadStoreMemoryCaches } from "./threadStore";
 import { appPlatform } from "./platform";
 import { clearHeldResultsForSignOut, HELD_RESULTS_DB } from "./voiceNotes/heldResults";
 import { VoiceNotes, type VoiceNotesPlugin } from "./voiceNotes/nativeVoiceNotes";
@@ -91,7 +92,7 @@ async function hasExistingDatabase(name: string, env?: IdbEnv): Promise<boolean>
       const list = await factory.databases();
       return list.some((info) => info.name === name);
     } catch {
-      return false;
+      // Fall through to open/onupgradeneeded abort probe when databases() throws.
     }
   }
   return new Promise<boolean>((resolve) => {
@@ -110,6 +111,7 @@ async function hasExistingDatabase(name: string, env?: IdbEnv): Promise<boolean>
         if (created) event.preventDefault();
         resolve(false);
       };
+      req.onblocked = () => resolve(true);
     } catch {
       resolve(false);
     }
@@ -195,6 +197,7 @@ export async function clearWebSignOutBackstop(options?: {
 /** The account's local storage at sign-out: its persisted session and caches, and, for "everything", its unsent work. */
 export function clearSignedOutAccountStorage(scope: SignOutScope, account: SignedOutAccount): void {
   invalidateLocalCacheEpoch();
+  clearThreadStoreMemoryCaches();
   void (account.did ? wipeLocalCacheForAccount(account.did) : wipeAllLocalCache()).catch(() => undefined);
 
   if (scope === "everything") {
@@ -213,11 +216,18 @@ export function clearSignedOutAccountStorage(scope: SignOutScope, account: Signe
 }
 
 /** Completed transcripts and sealed read caches: crypto-shreds caches on both scopes, and wipes held results on explicit sign-out. */
-export async function clearSignedOutHeldResults(scope: SignOutScope, did: string | null, env?: IdbEnv): Promise<void> {
+export async function clearSignedOutHeldResults(
+  scope: SignOutScope,
+  did: string | null,
+  env?: IdbEnv,
+  options?: { backendUrl?: string | null; clearStorage?: boolean; fetchImpl?: typeof globalThis.fetch; runBackstop?: boolean },
+): Promise<void> {
   await (did ? wipeLocalCacheForAccount(did) : wipeAllLocalCache()).catch(() => undefined);
   if (scope === "everything") {
     if (did) await clearHeldResultsForSignOut(did, env);
-    await clearWebSignOutBackstop().catch(() => undefined);
+    if (options?.runBackstop !== false) {
+      await clearWebSignOutBackstop(options).catch(() => undefined);
+    }
   }
 }
 
@@ -264,20 +274,36 @@ export async function handleAccountSignInAfterRevocation(
     clearPostDrafts(marker.space);
     if (storage) clearSpaceAnswerKeysInStorage(storage, marker.space);
   }
-  clearAccountSignOutStorage(marker.did, marker.address ?? "", storage, { keepUnsentWork: false });
+  clearAccountSignOutStorage(marker.did, marker.address ?? "", storage, { keepUnsentWork: false, targetAccountOnly: true });
 
-  if (await hasExistingDatabase(HELD_RESULTS_DB, options?.env)) {
-    await clearHeldResultsForSignOut(marker.did, options?.env).catch(() => undefined);
+  let allSucceeded = true;
+  try {
+    if (await hasExistingDatabase(HELD_RESULTS_DB, options?.env)) {
+      await clearHeldResultsForSignOut(marker.did, options?.env);
+    }
+  } catch {
+    allSucceeded = false;
   }
-  await wipeExistingWebVoiceNotesAccount(marker.did, options?.env).catch(() => undefined);
+  try {
+    await wipeExistingWebVoiceNotesAccount(marker.did, options?.env);
+  } catch {
+    allSucceeded = false;
+  }
 
   const plugin = options?.voiceNotesPlugin !== undefined
     ? options.voiceNotesPlugin
     : Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("VoiceNotes") ? VoiceNotes : null;
   if (plugin?.purgeAccount) {
-    await plugin.purgeAccount({ did: marker.did }).catch(() => undefined);
+    try {
+      await plugin.purgeAccount({ did: marker.did });
+    } catch {
+      allSucceeded = false;
+    }
   }
 
-  clearRevokedAccountMarker(storage);
-  return { purgedDid: marker.did };
+  if (allSucceeded) {
+    clearRevokedAccountMarker(storage);
+    return { purgedDid: marker.did };
+  }
+  return { purgedDid: null };
 }

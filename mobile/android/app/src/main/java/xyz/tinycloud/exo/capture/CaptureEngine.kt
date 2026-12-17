@@ -463,12 +463,13 @@ class CaptureEngine private constructor(private val context: Context) {
         return claimed
     }
     @Synchronized fun purgeAccount(did: String): Int {
+        val purged = library.purgeAccount(did)
         val current = accountState.read()
         val existingRevoked = current.opt("revokedOwnerDid")?.takeUnless { it == JSONObject.NULL }?.toString()
         if (existingRevoked != null && existingRevoked.equals(did, ignoreCase = true)) {
             accountState.write(JSONObject(current.toString()).put("revokedOwnerDid", JSONObject.NULL))
         }
-        return library.purgeAccount(did)
+        return purged
     }
     @Synchronized fun setRecordingOptions(value: JSONObject) {
         val current = id ?: throw IllegalStateException("not_recording")

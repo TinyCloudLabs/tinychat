@@ -22,16 +22,19 @@ const { SignOutConfirmDialog } = await import("./SignOutConfirmDialog");
 const roots = new Set<Root>();
 let cleanDom: (() => void) | undefined;
 
-afterEach(async () => {
+async function cleanupRendered() {
   for (const root of roots) {
     await act(async () => root.unmount());
   }
   roots.clear();
   cleanDom?.();
   cleanDom = undefined;
-});
+}
+
+afterEach(cleanupRendered);
 
 async function renderDialog(overrides: Partial<SignOutConfirmDialogProps> = {}) {
+  await cleanupRendered();
   cleanDom = installDom();
   const host = document.createElement("div");
   document.body.append(host);
@@ -101,5 +104,43 @@ describe("SignOutConfirmDialog", () => {
     expect(buttons.map((b) => b.textContent)).toEqual(["Sign out anyway", "Cancel"]);
     await act(async () => { buttons[1]!.click(); });
     expect(cancelled).toBe(1);
+  });
+
+  test("hides Send first when only unsendable post drafts exist and names transcripts & voice recordings cleanly", async () => {
+    await renderDialog({
+      online: true,
+      inventory: { feedAnswers: 0, postDrafts: 1, voiceRecordings: 0, heldTranscripts: 1, total: 2 },
+    });
+    const dialog = document.body.querySelector('[data-testid="sign-out-confirm-dialog"]')!;
+    expect(dialog.textContent).toContain("Waiting on this device: 1 post draft and 1 unsaved transcript.");
+    expect(dialog.textContent).toContain("Signing out removes unsent answers, drafts, voice recordings, and transcripts on this device.");
+    expect([...dialog.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Send first", "Sign out anyway", "Cancel"]);
+
+    await renderDialog({
+      online: true,
+      inventory: { feedAnswers: 0, postDrafts: 2, voiceRecordings: 0, heldTranscripts: 0, total: 2 },
+    });
+    const dialogs = [...document.body.querySelectorAll('[data-testid="sign-out-confirm-dialog"]')];
+    const draftsOnly = dialogs[dialogs.length - 1]!;
+    expect([...draftsOnly.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out anyway", "Cancel"]);
+  });
+
+  test("shows indeterminate warning for both zero and non-zero totals and renders sendStatus", async () => {
+    await renderDialog({
+      inventory: { feedAnswers: 0, postDrafts: 0, voiceRecordings: 0, heldTranscripts: 0, total: 0, indeterminate: true },
+      sendStatus: "Couldn't confirm whether everything sent. Try again, or sign out anyway.",
+    });
+    const zeroDialog = document.body.querySelector('[data-testid="sign-out-confirm-dialog"]')!;
+    expect(zeroDialog.textContent).toContain("Sign out?");
+    expect(zeroDialog.textContent).toContain("Couldn't finish checking this device for unsent items.");
+    expect(zeroDialog.querySelector('[role="status"]')?.textContent).toBe("Couldn't confirm whether everything sent. Try again, or sign out anyway.");
+    expect([...zeroDialog.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out anyway", "Cancel"]);
+
+    await renderDialog({
+      inventory: { feedAnswers: 1, postDrafts: 0, voiceRecordings: 0, heldTranscripts: 0, total: 1, indeterminate: true },
+    });
+    const dialogs = [...document.body.querySelectorAll('[data-testid="sign-out-confirm-dialog"]')];
+    const combinedDialog = dialogs[dialogs.length - 1]!;
+    expect(combinedDialog.textContent).toContain("Waiting on this device: 1 unsent Feed answer. Some other local items couldn't be checked.");
   });
 });

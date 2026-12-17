@@ -219,13 +219,14 @@ export function createNativeReplicaStorage(plugin: TinyCloudReplicaStorePlugin):
 
 const PROJECTION_STORE = "home-projections-v1";
 const MAX_PROJECTION_BYTES = 8 * 1024 * 1024;
-type Projection = "home-feed" | "library";
+type Projection = "home-feed" | "library" | "thread-index" | "memory";
 type ProjectionEntry<T> = { savedAt: number; value: T };
 
 export interface NativeProjectionStore {
   isCurrent(): boolean;
   read<T>(kind: Projection): Promise<ProjectionEntry<T> | null>;
   write<T>(kind: Projection, value: T, savedAt?: number): Promise<boolean>;
+  delete(kind: Projection): Promise<boolean>;
 }
 
 let projectionEpoch = 0;
@@ -272,6 +273,10 @@ export function createNativeProjectionStore(
       await handle.write([{ op: "put", store: PROJECTION_STORE, key: key(kind), value: bytes }]);
       return true;
     }, false),
+    delete: (kind: Projection) => useStore(async (handle) => {
+      await handle.write([{ op: "delete", store: PROJECTION_STORE, key: key(kind) }]);
+      return true;
+    }, false),
   };
 }
 
@@ -296,6 +301,18 @@ export type NativeReplicaWipeResult = { ok: true; skipped: boolean } | { ok: fal
 export async function clearNativeWebViewData(
   options: { clearWebStorage?: boolean; plugin?: TinyCloudReplicaStorePlugin | null } = {},
 ): Promise<void> {
+  try {
+    if (typeof caches !== "undefined" && typeof caches.keys === "function") {
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter((name) => !name.startsWith("workbox-precache") && name !== "exo-notes-renderer-wasm")
+          .map((name) => caches.delete(name)),
+      );
+    }
+  } catch {
+    // Cache Storage may be unavailable in restricted WebViews.
+  }
   const target = options.plugin === undefined ? nativeReplicaPlugin() : options.plugin;
   if (!target?.clearWebViewData) return;
   try {

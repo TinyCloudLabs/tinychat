@@ -134,15 +134,39 @@ async function openIfExists(): Promise<{ db: IDBDatabase; owned: boolean } | nul
     }
   }
   const factory = indexedDB;
+  let listed = false;
   if (typeof factory.databases === "function") {
     try {
       const list = await factory.databases();
+      listed = true;
       if (!list.some((info) => info.name === LOCAL_CACHE_DB_NAME)) return null;
     } catch {
-      return null;
+      // Fall through to the open/onupgradeneeded abort probe when databases() throws.
     }
-  } else {
-    return null;
+  }
+  if (!listed) {
+    const exists = await new Promise<boolean>((resolve) => {
+      let created = false;
+      try {
+        const req = factory.open(LOCAL_CACHE_DB_NAME);
+        req.onupgradeneeded = () => {
+          created = true;
+          req.transaction?.abort();
+        };
+        req.onsuccess = () => {
+          req.result.close();
+          resolve(!created);
+        };
+        req.onerror = (event) => {
+          if (created) event.preventDefault();
+          resolve(false);
+        };
+        req.onblocked = () => resolve(true);
+      } catch {
+        resolve(false);
+      }
+    });
+    if (!exists) return null;
   }
   try {
     return { db: await open(), owned: false };
@@ -151,17 +175,31 @@ async function openIfExists(): Promise<{ db: IDBDatabase; owned: boolean } | nul
   }
 }
 
-function parseCacheKey(key: string): { account: string; kind: string; id: string } {
+function normalizeAccount(account: string): string {
+  return account.toLowerCase();
+}
+
+function normalizeCacheKey(key: string): string {
   const first = key.indexOf("\u0000");
-  if (first < 0) return { account: "__global__", kind: "", id: key };
-  const account = key.slice(0, first) || "__global__";
+  if (first < 0) return key;
+  const rawAccount = key.slice(0, first);
+  const account = rawAccount ? normalizeAccount(rawAccount) : "__global__";
+  return `${account}${key.slice(first)}`;
+}
+
+function parseCacheKey(key: string): { account: string; kind: string; id: string; normalizedKey: string } {
+  const first = key.indexOf("\u0000");
+  if (first < 0) return { account: "__global__", kind: "", id: key, normalizedKey: key };
+  const rawAccount = key.slice(0, first);
+  const account = rawAccount ? normalizeAccount(rawAccount) : "__global__";
+  const normalizedKey = `${account}${key.slice(first)}`;
   const second = key.indexOf("\u0000", first + 1);
-  if (second < 0) return { account, kind: key.slice(first + 1), id: "" };
-  return { account, kind: key.slice(first + 1, second), id: key.slice(second + 1) };
+  if (second < 0) return { account, kind: key.slice(first + 1), id: "", normalizedKey };
+  return { account, kind: key.slice(first + 1, second), id: key.slice(second + 1), normalizedKey };
 }
 
 async function accountKeyId(account: string): Promise<string> {
-  return `account:${await sha256Hex(account)}`;
+  return `account:${await sha256Hex(normalizeAccount(account))}`;
 }
 
 async function loadExistingAccountKey(db: IDBDatabase, account: string): Promise<{ keyId: string; seal: WebSealKeyRecord | null }> {
@@ -209,17 +247,17 @@ function run<R>(
 
 /** `account` is the signed-in DID (or space when no DID is known). */
 export function accountCacheKey(account: string, kind: string, id = ""): string {
-  return `${account}\u0000${kind}\u0000${id}`;
+  return `${normalizeAccount(account)}\u0000${kind}\u0000${id}`;
 }
 
 export async function readLocal<T>(key: string): Promise<LocalEntry<T> | null> {
   try {
-    await waitPendingForKey(key);
+    const { account, normalizedKey } = parseCacheKey(key);
+    await waitPendingForKey(normalizedKey);
     const db = await open();
-    const { account } = parseCacheKey(key);
     const { seal } = await loadExistingAccountKey(db, account);
     if (!seal) return null;
-    const macKey = await hmacHex(seal.macKey, `entry:${key}`);
+    const macKey = await hmacHex(seal.macKey, `entry:${normalizedKey}`);
     const row = await run<SealedRow | undefined>(
       db,
       "readonly",
@@ -227,14 +265,14 @@ export async function readLocal<T>(key: string): Promise<LocalEntry<T> | null> {
     );
     if (!row || !isSealedEnvelope(row.payload)) return null;
     const unsealed = await unsealJsonPayload<UnsealedPayload<T>>(seal.encKey, row.payload, CACHE_AAD);
-    if (!unsealed || unsealed.key !== key) return null;
+    if (!unsealed || normalizeCacheKey(unsealed.key) !== normalizedKey) return null;
     return { savedAt: row.savedAt, value: unsealed.value };
   } catch {
     return null;
   }
 }
 
-type ProjectionKind = "home-feed" | "library";
+export type ProjectionKind = "home-feed" | "library" | "thread-index" | "memory";
 
 /** An early read by key: started at boot, taken once by the first readLocalProjection of that same key. */
 const prefetched = new Map<string, Promise<LocalEntry<unknown> | null>>();
@@ -251,10 +289,11 @@ export function prefetchLocalProjections(kinds: readonly ProjectionKind[] = ["ho
   for (const kind of kinds) {
     let key: string | null | undefined;
     try { key = globalThis.localStorage?.getItem(`${LAST_PROJECTION_PREFIX}${kind}`); } catch { key = null; }
-    if (!key || prefetched.has(key)) continue;
-    const read = readLocal<unknown>(key);
-    prefetched.set(key, read);
-    setTimeout(() => { if (prefetched.get(key) === read) prefetched.delete(key); }, PREFETCH_UNUSED_MS);
+    const normalizedKey = key ? normalizeCacheKey(key) : null;
+    if (!normalizedKey || prefetched.has(normalizedKey)) continue;
+    const read = readLocal<unknown>(normalizedKey);
+    prefetched.set(normalizedKey, read);
+    setTimeout(() => { if (prefetched.get(normalizedKey) === read) prefetched.delete(normalizedKey); }, PREFETCH_UNUSED_MS);
   }
 }
 
@@ -295,30 +334,31 @@ function bumpProjectionWriteGen(store: NativeProjectionStore, kind: ProjectionKi
 export async function readLocalProjection<T>(
   client: object, kind: ProjectionKind, key: string,
 ): Promise<LocalEntry<T> | null> {
+  const normalizedKey = normalizeCacheKey(key);
   const store = nativeProjectionStoreFor(client);
   if (!store) {
-    const early = takePrefetched<T>(key);
-    return (early && await early) ?? readLocal<T>(key);
+    const early = takePrefetched<T>(normalizedKey) ?? takePrefetched<T>(key);
+    return (early && await early) ?? readLocal<T>(normalizedKey);
   }
-  const writeGen = projectionWriteGen(store, kind, key);
+  const writeGen = projectionWriteGen(store, kind, normalizedKey);
   const native = await store.read<T>(kind);
   if (!store.isCurrent()) return null;
   if (native) {
     forgetProjection(kind);
-    void deleteLocal(key);
+    void deleteLocal(normalizedKey);
     return native;
   }
-  const legacy = await readLocal<T>(key);
+  const legacy = await readLocal<T>(normalizedKey);
   if (!store.isCurrent()) return null;
-  if (projectionWriteGen(store, kind, key) !== writeGen) {
+  if (projectionWriteGen(store, kind, normalizedKey) !== writeGen) {
     const latest = await store.read<T>(kind);
     return store.isCurrent() ? latest : null;
   }
   if (legacy) {
     void store.write(kind, legacy.value, legacy.savedAt).then((migrated) => {
-      if (migrated && store.isCurrent() && projectionWriteGen(store, kind, key) === writeGen) {
+      if (migrated && store.isCurrent() && projectionWriteGen(store, kind, normalizedKey) === writeGen) {
         forgetProjection(kind);
-        return deleteLocal(key);
+        return deleteLocal(normalizedKey);
       }
     });
   }
@@ -328,28 +368,47 @@ export async function readLocalProjection<T>(
 export async function writeLocalProjection<T>(
   client: object, kind: ProjectionKind, key: string, value: T,
 ): Promise<void> {
+  const normalizedKey = normalizeCacheKey(key);
   const store = nativeProjectionStoreFor(client);
   if (!store) {
-    rememberProjection(kind, key);
-    return writeLocal(key, value);
+    rememberProjection(kind, normalizedKey);
+    return writeLocal(normalizedKey, value);
   }
-  bumpProjectionWriteGen(store, kind, key);
+  bumpProjectionWriteGen(store, kind, normalizedKey);
   await store.write(kind, value);
   if (store.isCurrent()) {
     forgetProjection(kind);
-    await deleteLocal(key);
+    await deleteLocal(normalizedKey);
+  }
+}
+
+export async function deleteLocalProjection(
+  client: object, kind: ProjectionKind, key: string,
+): Promise<void> {
+  const normalizedKey = normalizeCacheKey(key);
+  const store = nativeProjectionStoreFor(client);
+  if (!store) {
+    forgetProjection(kind);
+    return deleteLocal(normalizedKey);
+  }
+  bumpProjectionWriteGen(store, kind, normalizedKey);
+  await store.delete(kind);
+  if (store.isCurrent()) {
+    forgetProjection(kind);
+    await deleteLocal(normalizedKey);
   }
 }
 
 /** Every entry of one kind for an account, keyed by its id. */
 export async function readLocalKind<T>(account: string, kind: string): Promise<Map<string, LocalEntry<T>>> {
-  const prefix = accountCacheKey(account, kind);
+  const normalizedAccount = normalizeAccount(account);
+  const prefix = accountCacheKey(normalizedAccount, kind);
   try {
     await waitPendingForPrefix(prefix);
     const db = await open();
-    const { seal } = await loadExistingAccountKey(db, account);
+    const { seal } = await loadExistingAccountKey(db, normalizedAccount);
     if (!seal) return new Map();
-    const bucket = await hmacHex(seal.macKey, `bucket:${account}\u0000${kind}`);
+    const bucket = await hmacHex(seal.macKey, `bucket:${normalizedAccount}\u0000${kind}`);
     const rows = await run<SealedRow[]>(
       db,
       "readonly",
@@ -360,8 +419,9 @@ export async function readLocalKind<T>(account: string, kind: string): Promise<M
       if (!isSealedEnvelope(row.payload)) continue;
       try {
         const unsealed = await unsealJsonPayload<UnsealedPayload<T>>(seal.encKey, row.payload, CACHE_AAD);
-        if (unsealed && typeof unsealed.key === "string" && unsealed.key.startsWith(prefix)) {
-          out.set(unsealed.key.slice(prefix.length), { savedAt: row.savedAt, value: unsealed.value });
+        const unsealedKey = typeof unsealed?.key === "string" ? normalizeCacheKey(unsealed.key) : "";
+        if (unsealed && unsealedKey.startsWith(prefix)) {
+          out.set(unsealedKey.slice(prefix.length), { savedAt: row.savedAt, value: unsealed.value });
         }
       } catch {
         // Ignore entries unreadable under this key.
@@ -374,20 +434,21 @@ export async function readLocalKind<T>(account: string, kind: string): Promise<M
 }
 
 export function writeLocal<T>(key: string, value: T): Promise<void> {
+  const { account, kind, normalizedKey } = parseCacheKey(key);
   // A newer copy supersedes an early read of the old one.
   prefetched.delete(key);
+  prefetched.delete(normalizedKey);
   const epoch = cacheEpoch;
-  return enqueueKeyOp(key, async () => {
+  return enqueueKeyOp(normalizedKey, async () => {
     try {
       if (epoch !== cacheEpoch) return;
       const db = await open();
-      const { account, kind } = parseCacheKey(key);
       const seal = await ensureAccountKey(db, account);
       const [macKey, accountMac, bucket, payload] = await Promise.all([
-        hmacHex(seal.macKey, `entry:${key}`),
+        hmacHex(seal.macKey, `entry:${normalizedKey}`),
         hmacHex(seal.macKey, `account:${account}`),
         kind ? hmacHex(seal.macKey, `bucket:${account}\u0000${kind}`) : Promise.resolve(""),
-        sealJsonPayload(seal.encKey, { key, value } satisfies UnsealedPayload<T>, CACHE_AAD),
+        sealJsonPayload(seal.encKey, { key: normalizedKey, value } satisfies UnsealedPayload<T>, CACHE_AAD),
       ]);
       if (epoch !== cacheEpoch) return;
       await run(db, "readwrite", (store) => {
@@ -406,16 +467,17 @@ export function writeLocal<T>(key: string, value: T): Promise<void> {
 }
 
 export function deleteLocal(key: string): Promise<void> {
+  const { account, normalizedKey } = parseCacheKey(key);
   prefetched.delete(key);
+  prefetched.delete(normalizedKey);
   const epoch = cacheEpoch;
-  return enqueueKeyOp(key, async () => {
+  return enqueueKeyOp(normalizedKey, async () => {
     try {
       if (epoch !== cacheEpoch) return;
       const db = await open();
-      const { account } = parseCacheKey(key);
       const { seal } = await loadExistingAccountKey(db, account);
       if (!seal || epoch !== cacheEpoch) return;
-      const macKey = await hmacHex(seal.macKey, `entry:${key}`);
+      const macKey = await hmacHex(seal.macKey, `entry:${normalizedKey}`);
       if (epoch !== cacheEpoch) return;
       await run(db, "readwrite", (store) => { store.delete(macKey); });
     } catch {
@@ -434,14 +496,15 @@ export function invalidateLocalCacheEpoch(): void {
 /** Crypto-shred and remove cached rows for one account (used on both explicit sign-out and credential revocation). */
 export async function wipeLocalCacheForAccount(account: string): Promise<void> {
   invalidateLocalCacheEpoch();
-  if (!account) return;
+  const normalizedAccount = normalizeAccount(account);
+  if (!normalizedAccount) return;
   try {
-    await waitPendingForPrefix(`${account}\u0000`);
+    await waitPendingForPrefix(`${normalizedAccount}\u0000`);
     const found = await openIfExists();
     if (!found) return;
     const { db } = found;
-    const { keyId, seal } = await loadExistingAccountKey(db, account);
-    const accountMac = seal ? await hmacHex(seal.macKey, `account:${account}`) : null;
+    const { keyId, seal } = await loadExistingAccountKey(db, normalizedAccount);
+    const accountMac = seal ? await hmacHex(seal.macKey, `account:${normalizedAccount}`) : null;
     sealKeys.delete(keyId);
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([KEYS_STORE, STORE_NAME], "readwrite");

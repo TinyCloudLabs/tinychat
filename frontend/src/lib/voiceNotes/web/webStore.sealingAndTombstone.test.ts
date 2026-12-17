@@ -230,4 +230,60 @@ describe("exo-voice-notes sealing, migration, and revocation tombstones", () => 
     await expect(store.readNoteAudio("alice-rec")).rejects.toMatchObject({ code: "tombstoned" });
     store.close();
   });
+
+  test("single-account wipe atomically rotates seal key, removes mixed-case DIDs, and leaves 0 rows in audioChunks/audioMeta", async () => {
+    const { request, transact } = await import("./idb");
+    const env = newIdbEnv();
+    const store = await openWebStore({ env, locks: memoryLocks(), decodeCheck: null });
+    const mixedAlice = "did:pkh:eip155:1:0xAbCdEf1234567890AbCdEf1234567890AbCdEf12";
+    const lowerAlice = mixedAlice.toLowerCase();
+
+    await store.setAccountState({ status: "signed_in", accountDid: mixedAlice, transitionGen: 1 });
+    await store.beginSession({
+      id: "wipe-atomicity-rec",
+      startedAt: 1000,
+      source: "in_app",
+      owner: mixedAlice,
+      transitionGen: 1,
+      options: { transcriber: "on-device", identifySpeakers: false },
+      mimeType: "audio/webm",
+      input: null,
+      maxDurationMs: 60_000,
+    });
+    await store.appendChunk("wipe-atomicity-rec", bytesOf(64, 7), { audioMs: 1000, firstAudioAt: 1000 });
+    await store.commitSession("wipe-atomicity-rec", (s, size) =>
+      recordingFromSession(s, size, { endedAt: 2000, durationMs: 1000, recovered: false, endedUnexpectedly: false, exitReason: null }),
+    );
+    store.close();
+
+    const dbBefore = await openWebDb(env, "exo-voice-notes");
+    const beforeDump = await transact(dbBefore, [STORES.keys, STORES.audioChunks, STORES.audioMeta], "readonly", async (tx) => ({
+      keyRow: await request(tx.objectStore(STORES.keys).get(WEB_SEAL_KEY_ID)) as { encKey?: CryptoKey } | undefined,
+      chunkCount: (await request(tx.objectStore(STORES.audioChunks).getAll())).length,
+      metaCount: (await request(tx.objectStore(STORES.audioMeta).getAll())).length,
+    }));
+    dbBefore.close();
+    expect(beforeDump.keyRow?.encKey).toBeDefined();
+    expect(beforeDump.chunkCount).toBeGreaterThan(0);
+    expect(beforeDump.metaCount).toBeGreaterThan(0);
+
+    const store2 = await openWebStore({ env, locks: memoryLocks(), decodeCheck: null });
+    await store2.wipeAccountData(lowerAlice);
+    store2.close();
+
+    const dbAfter = await openWebDb(env, "exo-voice-notes");
+    const afterDump = await transact(dbAfter, [STORES.keys, STORES.notes, STORES.audioChunks, STORES.audioMeta], "readonly", async (tx) => ({
+      keyRow: await request(tx.objectStore(STORES.keys).get(WEB_SEAL_KEY_ID)) as { encKey?: CryptoKey } | undefined,
+      notes: await request(tx.objectStore(STORES.notes).getAll()),
+      chunks: await request(tx.objectStore(STORES.audioChunks).getAll()),
+      meta: await request(tx.objectStore(STORES.audioMeta).getAll()),
+    }));
+    dbAfter.close();
+
+    expect(afterDump.keyRow?.encKey).toBeDefined();
+    expect(afterDump.keyRow?.encKey).not.toBe(beforeDump.keyRow?.encKey);
+    expect(afterDump.notes).toEqual([]);
+    expect(afterDump.chunks).toEqual([]);
+    expect(afterDump.meta).toEqual([]);
+  });
 });

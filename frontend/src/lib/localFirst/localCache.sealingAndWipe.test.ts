@@ -148,4 +148,41 @@ describe("localCache sealing and crypto-shredding", () => {
     await pendingWrite;
     expect(await readLocal(key)).toBeNull();
   });
+
+  test("wipeLocalCacheForAccount works when indexedDB.databases is unavailable or throws", async () => {
+    const mixedDid = "did:pkh:eip155:1:0xAbCdEf1234567890AbCdEf1234567890AbCdEf12";
+    const lowerDid = mixedDid.toLowerCase();
+    const key = accountCacheKey(mixedDid, "home-feed");
+    await writeLocal(key, { hello: "mixed-case" });
+    expect((await readLocal<{ hello: string }>(accountCacheKey(lowerDid, "home-feed")))?.value.hello).toBe("mixed-case");
+
+    const origDatabases = (factory as { databases?: unknown }).databases;
+    Object.defineProperty(factory, "databases", { value: undefined, configurable: true });
+    try {
+      await wipeLocalCacheForAccount(lowerDid);
+    } finally {
+      Object.defineProperty(factory, "databases", { value: origDatabases, configurable: true });
+    }
+    expect(await readLocal(key)).toBeNull();
+
+    // Missing DB stays uncreated when indexedDB.databases throws.
+    resetLocalCacheForTests();
+    const emptyFactory = new IDBFactory();
+    const prevIndexedDb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+    Object.defineProperty(globalThis, "indexedDB", { value: emptyFactory, configurable: true, writable: true });
+    Object.defineProperty(emptyFactory, "databases", {
+      value: () => Promise.reject(new Error("databases unavailable")),
+      configurable: true,
+    });
+    try {
+      await wipeLocalCacheForAccount(mixedDid);
+      Object.defineProperty(emptyFactory, "databases", {
+        value: IDBFactory.prototype.databases.bind(emptyFactory),
+        configurable: true,
+      });
+      expect(await emptyFactory.databases()).toHaveLength(0);
+    } finally {
+      Object.defineProperty(globalThis, "indexedDB", { value: prevIndexedDb, configurable: true, writable: true });
+    }
+  });
 });

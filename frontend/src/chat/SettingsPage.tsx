@@ -169,7 +169,8 @@ interface SettingsPageProps {
   spaceId: string | null;
   state: AppState;
   error: string | null;
-  onSignOut: () => void;
+  onSignOut: (options?: { pendingChoice?: "keep" | "save" | "delete" }) => void;
+  isRecordingActive?: () => boolean;
   signingOut: boolean;
   paywallEnabled: boolean;
   /** The server runs the account erase (`GET /api/billing/config`). Off or unknown keeps the earlier delete flow. */
@@ -196,6 +197,7 @@ export function SettingsPage({
   state,
   error,
   onSignOut,
+  isRecordingActive,
   signingOut,
   paywallEnabled,
   accountEraseEnabled = false,
@@ -324,7 +326,21 @@ export function SettingsPage({
   const [signOutChecking, setSignOutChecking] = useState(false);
   const [signOutSending, setSignOutSending] = useState(false);
   const [signOutSendStatus, setSignOutSendStatus] = useState<string | null>(null);
-  const isOnline = typeof navigator === "undefined" || navigator.onLine !== false;
+  const [isOnline, setIsOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
+
+  useEffect(() => {
+    if (!signOutConfirmOpen) return;
+    const syncOnline = () => {
+      setIsOnline(typeof navigator === "undefined" || navigator.onLine !== false);
+    };
+    syncOnline();
+    window.addEventListener("online", syncOnline);
+    window.addEventListener("offline", syncOnline);
+    return () => {
+      window.removeEventListener("online", syncOnline);
+      window.removeEventListener("offline", syncOnline);
+    };
+  }, [signOutConfirmOpen]);
 
   const refreshSignOutInventory = async () => {
     setSignOutChecking(true);
@@ -334,15 +350,26 @@ export function SettingsPage({
       setSignOutInventory(next);
       return next;
     } catch {
-      const empty: SignOutUnsentInventory = { feedAnswers: 0, postDrafts: 0, voiceRecordings: 0, heldTranscripts: 0, total: 0 };
-      setSignOutInventory(empty);
-      return empty;
+      const failed: SignOutUnsentInventory = {
+        feedAnswers: 0,
+        postDrafts: 0,
+        voiceRecordings: 0,
+        heldTranscripts: 0,
+        total: 0,
+        indeterminate: true,
+      };
+      setSignOutInventory(failed);
+      return failed;
     } finally {
       setSignOutChecking(false);
     }
   };
 
   const handleRequestSignOut = () => {
+    if (isRecordingActive?.()) {
+      onSignOut();
+      return;
+    }
     setSignOutSendStatus(null);
     setSignOutConfirmOpen(true);
     void refreshSignOutInventory();
@@ -352,11 +379,17 @@ export function SettingsPage({
     setSignOutSending(true);
     setSignOutSendStatus(null);
     try {
-      const { runStorageRecoveryWork } = await import("@/lib/storageStatus");
-      await runStorageRecoveryWork();
+      const { drainSendableWorkForSignOut, sendableSignOutWorkCount } = await import("@/lib/signOutUnsentInventory");
+      const { hadError } = await drainSendableWorkForSignOut({ tcw, did, spaceId });
       const updated = await refreshSignOutInventory();
-      if (updated.total === 0) {
+      if (updated.indeterminate) {
+        setSignOutSendStatus("Couldn't confirm whether everything sent. Try again, or sign out anyway.");
+      } else if (updated.total === 0) {
         setSignOutSendStatus("Everything is sent.");
+      } else if (sendableSignOutWorkCount(updated) === 0 && updated.postDrafts > 0) {
+        setSignOutSendStatus("Everything sendable is sent. Unfinished post drafts stay on this device until you finish them or sign out.");
+      } else if (hadError || sendableSignOutWorkCount(updated) > 0) {
+        setSignOutSendStatus("Some items couldn't be sent right now. Try again, or sign out anyway.");
       }
     } catch {
       setSignOutSendStatus("Could not send everything right now.");
@@ -367,12 +400,7 @@ export function SettingsPage({
 
   const handleConfirmSignOut = () => {
     setSignOutConfirmOpen(false);
-    if (appPlatform() === "web" && backendUrl) {
-      void import("@tinyboilerplate/client")
-        .then(({ signOutBackend }) => signOutBackend(backendUrl))
-        .catch(() => undefined);
-    }
-    onSignOut();
+    onSignOut({ pendingChoice: "delete" });
   };
 
   const signOutConfirmModal = signOutConfirmOpen ? (
