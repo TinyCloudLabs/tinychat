@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { FEED_SKILL_URL } from "./strings";
-import { HomeFeedEntries } from "./HomeFeedEntries";
+import { saveWelcomeStorySeen } from "./adaptive";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
 import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 
 let restore: (() => void) | undefined;
@@ -12,6 +13,7 @@ const roots = new Set<Root>();
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
+  if (typeof window !== "undefined") window.localStorage?.clear?.();
   restore?.(); restore = undefined;
 });
 
@@ -25,13 +27,13 @@ function source(snapshot: HomeFeedSnapshot | "loading"): HomeFeedSource {
     subscribe() { return () => {}; },
   };
 }
-async function mount(snapshot: HomeFeedSnapshot | "loading") {
+async function mount(snapshot: HomeFeedSnapshot | "loading", adaptive?: AdaptiveFeedConfig) {
   restore ??= installDom();
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.add(root);
-  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={source(snapshot)} /></MemoryRouter>));
+  await act(async () => root.render(<MemoryRouter><HomeFeedEntries source={source(snapshot)} adaptive={adaptive} /></MemoryRouter>));
   await act(async () => {});
   return host;
 }
@@ -79,4 +81,15 @@ test("the view controls return once the feed has a card", async () => {
 
 test("a feed with only past cards keeps Done reachable", async () => {
   await mount({ ...empty, historicalEntries: [card()] });
+});
+
+test("day-1 empty Feed starter copy points only to visible actions below it", async () => {
+  restore ??= installDom();
+  saveWelcomeStorySeen(true, "day1-starter-test");
+  const host = await mount(empty, { enabled: true, accountKey: "day1-starter-test" });
+  const starter = host.querySelector("[data-feed-day1-starter]");
+  expect(starter).not.toBeNull();
+  const text = starter?.textContent ?? "";
+  expect(text).toContain("Drop a file, connect a calendar or call tool, or record a call below to get your first card.");
+  expect(text).not.toContain("ask TrustBot above");
 });

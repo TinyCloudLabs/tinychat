@@ -3205,7 +3205,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                           Your Feed builds itself the moment you bring one thing in.
                         </h2>
                         <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                          Drop a file, connect a calendar or call tool, or ask TrustBot above — your first response starts right away.
+                          Drop a file, connect a calendar or call tool, or record a call below to get your first card.
                         </p>
                       </div>
                     </div>

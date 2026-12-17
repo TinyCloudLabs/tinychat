@@ -57,19 +57,42 @@ export function channelOf(info: Pick<BuildInfoInput, "channel" | "version" | "ap
   return undefined;
 }
 
-/** `Exo 0.6.0-beta.13 (160) · android · dev · xyz.tinycloud.exo.dev · abc1234`. */
-export function formatBuildInfo(info: BuildInfoInput): string {
-  const version = info.version?.trim();
-  const build = info.build?.trim();
+/** Parses a semver-like version string into clean X.Y.Z and an optional numeric prerelease build tag. */
+function parseDisplayVersion(raw?: string): { version?: string; build?: string } {
+  const trimmed = raw?.trim();
+  if (!trimmed) return {};
+  const withoutMeta = trimmed.split("+", 1)[0] ?? trimmed;
+  const dash = withoutMeta.indexOf("-");
+  if (dash <= 0) return { version: withoutMeta };
+  const match = /^(?:[a-zA-Z-]+\.)?(\d+)$/.exec(withoutMeta.slice(dash + 1));
+  return { version: withoutMeta.slice(0, dash), build: match?.[1] };
+}
+
+function formatBuildLine(info: BuildInfoInput, diagnostic: boolean): string {
+  const rawVersion = info.version?.trim();
+  const rawBuild = info.build?.trim();
+  const parsed = diagnostic ? { version: rawVersion, build: undefined } : parseDisplayVersion(rawVersion);
+  const version = parsed.version;
+  const build = rawBuild || parsed.build;
   const head = `${info.product ?? APP_NAME} ${version || "unknown"}${build ? ` (${build})` : ""}`;
   const parts = [head];
   if (info.target?.trim()) parts.push(info.target.trim());
   const channel = channelOf(info);
-  if (channel) parts.push(channel);
+  if (channel && (diagnostic || channel === "dev")) parts.push(channel);
   if (info.appId?.trim()) parts.push(info.appId.trim());
   const commit = info.commit?.trim();
   if (commit) parts.push(commit.length > 7 ? commit.slice(0, 7) : commit);
   return parts.join(" · ");
+}
+
+/** Visible UI build line: omits prerelease tags and beta/stable channel labels (keeps dev). */
+export function formatBuildInfo(info: BuildInfoInput): string {
+  return formatBuildLine(info, false);
+}
+
+/** Raw diagnostic build line: preserves full semver prerelease tags and release channel. */
+export function formatDiagnosticBuildInfo(info: BuildInfoInput): string {
+  return formatBuildLine(info, true);
 }
 
 /** The web/desktop/mobile baseline vite.config.ts bakes into every bundle. */
@@ -82,29 +105,30 @@ export function __setBuildInfoForTests(info: Pick<AppInfo, "version" | "build" |
   appInfoForTests = info;
 }
 
-/**
- * The line for the platform it is shown on. On native the marketing version
- * and channel come from the injected baseline — the bundle's own version is
- * normalized (a TestFlight archive reports 0.6.0 for 0.6.0-beta.13) — and the
- * bundle supplies only what the baseline cannot know: the id and build
- * number, plus fallback values when the baseline is absent (a browser capture
- * running as "ios").
- */
-export async function resolveBuildInfo(platform: AppPlatform): Promise<string> {
-  const base = INJECTED;
+/** Tests only: overrides the injected build baseline. */
+let injectedForTests: { version?: string; commit?: string; build?: string; channel?: string } | null = null;
+export function __setInjectedBuildInfoForTests(
+  info: { version?: string; commit?: string; build?: string; channel?: string } | null,
+): void {
+  injectedForTests = info;
+}
+
+/** Raw build metadata for the running platform, preserving unstripped semver and channel for diagnostics. */
+export async function resolveRawBuildInfo(platform: AppPlatform): Promise<BuildInfoInput> {
+  const base = injectedForTests ?? INJECTED;
   const target = targetLabel(platform);
 
   if (platform === "ios" || platform === "android") {
     const info = appInfoForTests ?? (Capacitor.isNativePlatform() ? await CapacitorApp.getInfo().catch(() => null) : null);
     if (info) {
-      return formatBuildInfo({
+      return {
         version: base.version || info.version,
         build: info.build,
         target,
         appId: info.id,
         commit: base.commit,
         channel: base.channel,
-      });
+      };
     }
   }
 
@@ -113,18 +137,28 @@ export async function resolveBuildInfo(platform: AppPlatform): Promise<string> {
       // Lazy: @tauri-apps/api must never enter the web bundle's main chunk.
       const { getVersion, getIdentifier } = await import("@tauri-apps/api/app");
       const [version, appId] = await Promise.all([getVersion(), getIdentifier()]);
-      return formatBuildInfo({
+      return {
         version: base.version || version,
         build: base.build,
         target,
         appId,
         commit: base.commit,
         channel: base.channel,
-      });
+      };
     } catch {
       // Fall through to the injected baseline.
     }
   }
 
-  return formatBuildInfo({ version: base.version, build: base.build, target, commit: base.commit, channel: base.channel });
+  return { version: base.version, build: base.build, target, commit: base.commit, channel: base.channel };
+}
+
+/** Visible UI build line for the running platform. */
+export async function resolveBuildInfo(platform: AppPlatform): Promise<string> {
+  return formatBuildInfo(await resolveRawBuildInfo(platform));
+}
+
+/** Full diagnostic build line for bug reports, keeping raw version and release channel. */
+export async function resolveDiagnosticBuildInfo(platform: AppPlatform): Promise<string> {
+  return formatDiagnosticBuildInfo(await resolveRawBuildInfo(platform));
 }

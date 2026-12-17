@@ -1,6 +1,6 @@
-// "Get the app" at the sidebar's foot, under the build line: the Mac app and the
-// iPhone beta. A link to the app already running is left out, so the desktop app
-// shows only iPhone and the phone apps show only Mac.
+// "Get the app" at the sidebar's foot, under the build line: the Mac and iPhone
+// apps. A link to the app already running is left out, so the desktop app shows
+// only iPhone and the phone apps show only Mac.
 import { useContext } from "react";
 
 import { openLinkInApp } from "@/feed/inAppLink";
@@ -9,12 +9,12 @@ import { cn } from "@/lib/utils";
 
 /** The latest signed Mac release: its page lists the .dmg. */
 export const MAC_APP_URL = "https://github.com/TinyCloudLabs/tinychat/releases/latest";
-/** The iPhone beta's waiting list. */
+/** The iPhone app link. */
 export const IPHONE_BETA_URL = "https://tinycloud.xyz/beta";
 
 const LINKS: readonly { id: "mac" | "iphone"; label: string; title: string; href: string; hiddenOn: readonly AppPlatform[] }[] = [
   { id: "mac", label: "Mac", title: "Download the Mac app", href: MAC_APP_URL, hiddenOn: ["tauri"] },
-  { id: "iphone", label: "iPhone", title: "Join the iPhone beta", href: IPHONE_BETA_URL, hiddenOn: ["ios", "android"] },
+  { id: "iphone", label: "iPhone", title: "Get the iPhone app", href: IPHONE_BETA_URL, hiddenOn: ["ios", "android"] },
 ];
 
 export function appLinksFor(platform: AppPlatform) {
