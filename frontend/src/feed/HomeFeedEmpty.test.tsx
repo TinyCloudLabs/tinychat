@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { FEED_SKILL_URL } from "./strings";
 import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
-import { saveWelcomeStorySeen } from "./adaptive/FeedWelcomeStory";
+import { saveWelcomeStorySeen, withFeedPriorities } from "./adaptive/FeedWelcomeStory";
 import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 
 let restore: (() => void) | undefined;
@@ -95,4 +95,27 @@ test("after onboarding an empty or failed sync offers recovery instead of a meet
   expect(status).toContain("Check sync");
   expect(status).not.toContain("Ready");
   expect(status).not.toContain("brief my meetings");
+});
+
+test("editing Feed priorities preserves custom instructions and shares only the new preset choices", async () => {
+  const saved: string[] = [];
+  const shared: string[] = [];
+  const messages: string[] = [];
+  const host = await mount(empty, {
+    enabled: true, accountKey: "priorities", policy: withFeedPriorities(null, ["prep"]),
+    promptText: "Keep editorial cards visible.\nPrioritize Feed cards about meeting prep.",
+    onSavePolicy: (_policy, text) => { saved.push(text); },
+    onSendOnboardingBrief: brief => { shared.push(brief.text); },
+    onDiscussWithMain: text => { messages.push(text); },
+  });
+  const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+  await click("[data-welcome-note-input] + div button");
+  await click("[data-welcome-next]");
+  await click('[data-starter-routine="prep"]');
+  await click('[data-starter-routine="recaps"]');
+  await click("[data-welcome-done]");
+  expect(saved).toEqual(["Keep editorial cards visible.\nPrioritize Feed cards about meeting recaps."]);
+  expect(shared).toEqual(["Prioritize Feed cards about meeting recaps."]);
+  expect(messages).toEqual([]);
+  expect(host.textContent).not.toContain("Connect Calendar");
 });

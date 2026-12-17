@@ -6,7 +6,7 @@ import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, Fi
 import { connectorStatusLabel, type ConnectorFeedSummary } from "./connectorFeedStatus";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
-import { readLocalSeedFile } from "./adaptive/FeedWelcomeStory";
+import { readLocalSeedFile, withFeedPriorities } from "./adaptive/FeedWelcomeStory";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView, type CardSurface } from "./FeedView";
@@ -42,7 +42,7 @@ import { FEED_VIEW_MODE_KEY, FEED_VIEW_MODES, readFeedViewMode, saveFeedViewMode
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_KEY, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
-import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, compileFeedPromptLocal, deviceTimeZone, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, localDateStamp, nextWindowBoundaryMs, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, quietWindowInstanceKey, readPausedQuietWindow, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, savePausedQuietWindow, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
+import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, deviceTimeZone, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, localDateStamp, nextWindowBoundaryMs, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, quietWindowInstanceKey, readPausedQuietWindow, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, savePausedQuietWindow, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -2762,17 +2762,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           cardCount={rawMatching.length}
           startCompact={desktop && listed.length > 0 && !welcomeManualOpen}
           connectorSummaries={adaptive?.connectorSummaries}
+          policy={activePolicy}
           uploadedFiles={adaptive?.uploadedFiles}
           onUploadVaultFile={adaptive?.onUploadVaultFile}
           onDeleteVaultFile={adaptive?.onDeleteVaultFile}
           onOpenConnectors={adaptive?.onOpenConnectors}
-          onSaveRoutines={async ({ promptText }) => {
-            const compiled = compileFeedPromptLocal(promptText, effectiveAdaptivePolicy);
+          onSaveRoutines={async ({ routineIds, promptText, previousPriorityText }) => {
+            const compiled = withFeedPriorities(activePolicy, routineIds);
+            const prior = activePrompt.split("\n").filter(line => line !== previousPriorityText).join("\n");
+            const policyPrompt = [prior, routineIds.length && promptText].filter(Boolean).join("\n");
             if (adaptive?.onSavePolicy) {
-              await adaptive.onSavePolicy(compiled, promptText);
+              await adaptive.onSavePolicy(compiled, policyPrompt);
             } else {
               setLocalAdaptivePolicy(compiled);
-              setLocalAdaptivePrompt(promptText);
+              setLocalAdaptivePrompt(policyPrompt);
             }
             if (adaptive?.onSendOnboardingBrief) {
               await adaptive.onSendOnboardingBrief({
@@ -3139,7 +3142,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             </div>
             {hasImports ? <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]">
               <span className="text-xs text-muted-foreground">
-                Your Feed updates automatically as new cards arrive. Want a brief right now?
+                Review decisions and next steps from imported meetings in Chat.
               </span>
               <button
                 type="button"
@@ -3170,20 +3173,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                       <div className="min-w-0 flex-1">
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                           <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
-                          Vault ready · Private to you
+                          Feed setup
                         </span>
                         <h2 id="day1-starter-title" className="mt-2 font-display text-xl font-medium tracking-tight text-foreground sm:text-2xl">
-                          Your Feed builds itself the moment you bring one thing in.
+                          Add a source or choose what to prioritize.
                         </h2>
                         <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                          Drop a file, connect a calendar or call tool, or ask TrustBot above — your first response starts right away.
+                          Connect a meeting source or choose a file to discuss with TrustBot in Chat.
                         </p>
                       </div>
                     </div>
                     <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-black/[0.07] pt-4 dark:border-white/[0.08]">
                       <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90">
                         <FileTextIcon aria-hidden className="size-3.5" />
-                        <span>Drop or choose a file</span>
+                        <span>Choose a file for Chat</span>
                         <input
                           type="file"
                           className="sr-only"
@@ -3220,7 +3223,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                           className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
                         >
                           <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                          <span>Connect Calendar, Granola, or Fireflies</span>
+                          <span>Meeting sources</span>
                         </button>
                       ) : (
                         <Link
@@ -3228,7 +3231,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                           className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
                         >
                           <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                          <span>Connect Calendar, Granola, or Fireflies</span>
+                          <span>Meeting sources</span>
                         </Link>
                       )}
                       {adaptive?.onOpenCapture ? (
@@ -3254,7 +3257,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                         onClick={() => setWelcomeManualOpen(true)}
                         className={`inline-flex min-h-9 cursor-pointer items-center rounded-full px-3 text-xs font-medium text-muted-foreground hover:text-foreground ${focusRing}`}
                       >
-                        Set up routines
+                        Feed preferences
                       </button>
                     </div>
                     {!!adaptive?.uploadedFiles?.length && (

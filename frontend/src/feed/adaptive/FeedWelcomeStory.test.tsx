@@ -5,10 +5,13 @@ import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import { connectorFeedSummary } from "../connectorFeedStatus";
+import { createDefaultFeedPolicy, parseFeedPolicy } from "./parse";
+import { evaluateAdaptiveFeed } from "./engine";
 import {
   FeedWelcomeStory,
   readWelcomeStorySeen,
   saveWelcomeStorySeen,
+  withFeedPriorities,
 } from "./FeedWelcomeStory";
 
 let restoreDom: (() => void) | undefined;
@@ -39,11 +42,11 @@ afterEach(async () => {
 });
 
 describe("FeedWelcomeStory", () => {
-  test("walks through Seed Your Vault (with real file/connector status + note) to Starter Routines and hands off to TrustBot", async () => {
+  test("only the explicit Chat action sends selected notes and file content to TrustBot", async () => {
     const onDismiss = mock(() => {});
     const onAskPrivateAgent = mock(() => {});
-    const onSaveRoutines = mock(async () => {});
-    const onAskWithSeed = mock(() => {});
+    const onSaveRoutines = mock(async (_input: unknown) => {});
+    const onAskWithSeed = mock((_prompt: string) => {});
 
     const host = await mount(
       <FeedWelcomeStory
@@ -65,8 +68,7 @@ describe("FeedWelcomeStory", () => {
       />,
     );
 
-    // Step 1: Seed your vault shows real connector count + Cloud Companion + recording link
-    expect(host.textContent).toContain("Let’s give your vault something to work with.");
+    expect(host.textContent).toContain("Add a source or go straight to Feed preferences.");
     expect(host.textContent).toContain("12 imported");
     expect(host.querySelector('a[href="/chat/connectors"]')).not.toBeNull();
     expect(host.querySelector('a[href="/chat/capture"]')).not.toBeNull();
@@ -83,21 +85,73 @@ describe("FeedWelcomeStory", () => {
     });
     expect(host.textContent).toContain("q3-notes.md");
 
-    // Advance to Step 2: Starter routines
+    const input = host.querySelector<HTMLInputElement>("[data-welcome-note-input]")!;
+    await act(async () => input.nextElementSibling!.querySelector<HTMLButtonElement>("button")!.click());
+    const note = input.value;
     await act(async () => {
       host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click();
     });
     expect(host.querySelector("[data-welcome-panel='routines']")).not.toBeNull();
     expect(host.textContent).toContain("q3-notes.md");
+    expect(host.textContent).toContain("Connected Feed agents can see your priority choices");
+    expect(host.textContent).toContain("your note and an excerpt from q3-notes.md to private Chat");
 
-    // Finish triggers real policy save, marks welcome dismissed, and sends seeded file prompt to TrustBot
     await act(async () => {
-      host.querySelector<HTMLButtonElement>("[data-welcome-done]")!.click();
+      host.querySelector<HTMLButtonElement>("[data-welcome-ask]")!.click();
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(onSaveRoutines).toHaveBeenCalledTimes(1);
+    expect(onSaveRoutines.mock.calls).toEqual([[{
+      routineIds: ["decisions", "follow-ups"],
+      promptText: "Prioritize Feed cards about open decisions, follow-ups.",
+      previousPriorityText: "",
+    }]]);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(onAskWithSeed).toHaveBeenCalledTimes(1);
+    expect(onAskWithSeed.mock.calls[0]![0]).toContain("Runway extends to 16.1 months");
+    expect(onAskWithSeed.mock.calls[0]![0]).toContain(note);
+  });
+
+  test("a saved file is opt-in and saving preferences alone sends nothing to Chat", async () => {
+    const onAsk = mock(() => {});
+    const onSave = mock(async (_input: unknown) => {});
+    const host = await mount(<FeedWelcomeStory onDismiss={() => {}} onAskPrivateAgent={onAsk}
+      onAskWithSeed={onAsk} onSaveRoutines={onSave} uploadedFiles={[{
+        id: "vault123", name: "private.txt", mimeType: "text/plain", sizeBytes: 30,
+        uploadedAt: "2026-12-11T17:30:00Z", extractionStatus: "extracted", extractedChars: 30,
+        truncated: false, excerpt: "private excerpt",
+      }]} />);
+    expect(host.querySelector("[data-welcome-attached-file]")).toBeNull();
+    const picker = host.querySelector<HTMLSelectElement>("select")!;
+    expect(picker.value).toBe("");
+    await act(async () => {
+      picker.value = "vault123";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click());
+    expect(host.textContent).toContain("an excerpt from private.txt");
+    expect(host.textContent).not.toContain("Turn on");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-done]")!.click());
+    expect(onAsk).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(onSave.mock.calls)).not.toContain("private");
+  });
+
+  test("selected priorities boost matching cards without adding recipes or disturbing existing rules and quiet hours", () => {
+    const existing = createDefaultFeedPolicy();
+    existing.windows.find(window => window.id === "evening")!.mode = "quiet";
+    existing.windowRules.workday.push({ id: "prior", label: "Prior rule", match: { topics: ["ops"] }, boost: 12 });
+    const next = parseFeedPolicy(withFeedPriorities(existing, ["prep", "recaps", "decisions", "follow-ups"]))!;
+    expect(next.recipes).toEqual([]);
+    expect(next.windowRules.evening).toEqual([]);
+    expect(next.windowRules.workday).toContainEqual(existing.windowRules.workday[0]!);
+    expect(existing.windowRules.workday).toHaveLength(1);
+    const cards = ["update", "meeting-prep", "meeting-recap", "ask", "task"].map(key => ({
+      key, item: key, sourceId: "test", kind: key, createdAt: "2026-12-11T10:00:00Z",
+      urgency: 1, needsResponse: false, display: { topic: key },
+    }));
+    const ranked = evaluateAdaptiveFeed(cards, next, Date.parse("2026-12-11T11:00:00Z"), { windowOverride: "workday" });
+    expect(ranked.active.at(-1)?.key).toBe("update");
+    expect(ranked.active).toHaveLength(5);
   });
 
   test("only offers available sources and separates connection, import progress and usable context", async () => {
