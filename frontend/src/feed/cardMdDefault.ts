@@ -48,6 +48,24 @@ const update = {
   },
 };
 
+/** The update above after the agent replied to a comment: the same card again, with only the reply added. */
+const reply = {
+  ...update,
+  revision: 2,
+  issuanceId: "weight-2026-11-03-r2",
+  payload: {
+    ...update.payload,
+    render: "thread",
+    replies: [
+      {
+        text: "Before breakfast, like every weigh-in this month.",
+        at: "2026-11-03T08:05:00Z",
+        replyTo: "5b1d3c8e-2f4a-4e7b-9c61-0d8a7f3e2b94",
+      },
+    ],
+  },
+};
+
 /** An update that points at a web page. */
 const link = {
   cardId: "weight-report-2026-11",
@@ -108,6 +126,7 @@ const page = {
 export const CARD_MD_EXAMPLES = [
   { heading: "Decision", card: decision },
   { heading: "Update", card: update },
+  { heading: "The same update with a reply", card: reply },
   { heading: "Update with a link", card: link },
   { heading: "Page", card: page },
 ] as const;
@@ -130,6 +149,18 @@ How cards are made for this Feed. Every agent that posts here reads this before 
 - **Decision**: the owner picks one of two to four. The options go in \`choices\`, as \`{"id", "label"}\` (not \`options\`). Add \`payload.brief\` with the sections Background, Why now, If you don't answer, The options and Recommendation.
 - **Update**: news that needs no answer. \`needsResponse\` is \`false\` and there are no \`choices\`. To point at a web page, set \`payload.render\` to \`link\` and add \`payload.url\`.
 - **Page**: several questions at once, with something to look at. It needs both \`payload.page.image\` (a public \`https://\` image) and \`payload.page.questions\`. Without both, the Feed shows a plain card and none of your questions.
+
+## Replying to a comment
+
+The owner can comment on any card. Answer a comment in that card's thread: publish the same card again with your reply added.
+
+1. Use the next \`revision\` and a new \`issuanceId\`, and change nothing else. Any other change makes it a new version instead of a reply: the thread starts over, and an answer the owner is still sending is dropped.
+2. Add your reply at the end of \`payload.replies\`, as \`{"text", "at", "replyTo"}\`. \`replyTo\` is the comment's \`responseId\`, exactly as you received it. \`at\` is when you replied.
+3. Keep every earlier reply, unchanged and in order. Replies are only ever added.
+4. On a card's first reply, set \`payload.render\` to \`thread\` (from \`post\`, or when it has none). A \`link\` card takes no replies: answer with a new update.
+5. Write \`text\` in plain words. Links are fine; \`**bold**\`, headings and other markdown show as typed.
+
+The Feed shows each reply under the comment it answers, and marks that comment as replied.
 
 ## What publishing checks
 
