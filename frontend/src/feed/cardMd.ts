@@ -195,7 +195,13 @@ export interface SyncCardMdOptions {
 }
 
 /** Per account: the run in flight, and the one run queued behind it that every later call shares. */
-const syncing = new Map<string, { running: Promise<CardMdDelivery[]>; next?: Promise<CardMdDelivery[]> }>();
+interface SyncCardMdEntry {
+  running: Promise<CardMdDelivery[]>;
+  next?: Promise<CardMdDelivery[]>;
+  nextTcw?: TinyCloudWeb;
+  nextOptions?: SyncCardMdOptions;
+}
+const syncing = new Map<string, SyncCardMdEntry>();
 
 async function syncOnce(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise<CardMdDelivery[]> {
   await ensureCardMdSeeded(tcw);
@@ -210,19 +216,21 @@ async function syncOnce(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise
  * each agent's copy (no per-device "already sent" shortcut: a copy can be changed behind this device's back) and
  * writes only the ones that differ. The Feed runs it when it opens and when it changes (a new agent gets it the first
  * time the Feed sees it); Settings runs it after a save. One run per account at a time: calls during a run share one
- * more run after it.
+ * more run after it using the latest caller's options.
  */
 export function syncCardMd(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise<CardMdDelivery[]> {
   const space = tcw.spaceId;
   if (!space) return Promise.reject(new Error(NO_SPACE));
-  const start = (): Promise<CardMdDelivery[]> => {
-    const running = syncOnce(tcw, options);
+  const run = (runTcw: TinyCloudWeb, runOptions?: SyncCardMdOptions): Promise<CardMdDelivery[]> => {
+    const running = syncOnce(runTcw, runOptions);
     syncing.set(space, { running });
     void running.catch(() => {}).finally(() => { if (syncing.get(space)?.running === running && !syncing.get(space)?.next) syncing.delete(space); });
     return running;
   };
   const current = syncing.get(space);
-  if (!current) return start();
-  current.next ??= current.running.catch(() => []).then(start);
+  if (!current) return run(tcw, options);
+  current.nextTcw = tcw;
+  current.nextOptions = options ? { ...options } : undefined;
+  current.next ??= current.running.catch(() => []).then(() => run(current.nextTcw ?? tcw, current.nextOptions));
   return current.next;
 }

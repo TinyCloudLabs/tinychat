@@ -4,6 +4,7 @@ import { clearDismissedSuggestions } from "../feed/ruleDismissedStore";
 import { clearAllHeldAnswers, clearHeldAnswers } from "../feed/answerOutbox";
 import { clearAllPostDrafts, clearPostDrafts } from "../feed/postAnswers";
 import { clearAccountSignOutStorage } from "./accountSignOutStorage";
+import { clearAllFeedSyncChecks } from "./feedSyncCheck";
 import { clearHeldResultsForSignOut } from "./voiceNotes/heldResults";
 import type { IdbEnv } from "./voiceNotes/web/idb";
 
@@ -33,6 +34,7 @@ export function clearSignedOutAccountStorage(scope: SignOutScope, account: Signe
   }
   // Not scoped to an account (agent ids and project names): it goes with every sign-out, an expired session included.
   clearDismissedSuggestions();
+  clearAllFeedSyncChecks();
   if (account.address) clearPersistedSession(account.address);
   if (account.did && account.address) {
     clearAccountSignOutStorage(account.did, account.address, undefined, { keepUnsentWork: scope === "credentials" });

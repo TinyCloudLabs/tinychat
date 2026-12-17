@@ -1,3 +1,8 @@
+import {
+  clearAllFeedSyncChecks,
+  clearFeedPolicyClearPendingForDid,
+  FEED_POLICY_CLEAR_PENDING_PREFIX,
+} from "./feedSyncCheck";
 import { sharedWithMeLocalKey, signOutSharedWithMe } from "./sharedWithMe";
 
 /** The device's copy of an account's feed_policy (feed/adaptive/policyCache.ts): `<prefix><did, lowercase>\0<space>`. */
@@ -22,8 +27,11 @@ export function clearAccountSignOutStorage(
   storage: AccountSignOutStorage | undefined = browserStorage(),
   options: { keepUnsentWork?: boolean } = {},
 ): void {
-  // First, so a shared-list sync still in flight cannot write the copy back.
+  // First, so a shared-list sync still in flight cannot write the copy back, and passive
+  // Feed sync stamps are cleared even when `did`/`address` or localStorage are unavailable.
   signOutSharedWithMe();
+  clearAllFeedSyncChecks();
+  if (did) clearFeedPolicyClearPendingForDid(did);
   if (!storage || !did || !address) return;
   const normalizedDid = did.toLowerCase();
   const encodedDid = encodeURIComponent(did).toLowerCase();
@@ -32,6 +40,7 @@ export function clearAccountSignOutStorage(
   const memoryPrefix = `tinychat:memory:${normalizedDid}`;
   // The device's copy of the account's feed_policy (every space of the account).
   const feedPolicyPrefix = `${FEED_POLICY_CACHE_PREFIX}${normalizedDid}\u0000`;
+  const feedPolicyClearPendingPrefix = `${FEED_POLICY_CLEAR_PENDING_PREFIX}${normalizedDid}\u0000`;
   // This device's copy only; the shared-with-me list itself lives in the account's space.
   const sharedWithMeKey = sharedWithMeLocalKey(did);
 
@@ -42,24 +51,11 @@ export function clearAccountSignOutStorage(
     const normalizedKey = key.toLowerCase();
     const accountExoKey = !options.keepUnsentWork && (normalizedKey.startsWith("exo.") || normalizedKey.startsWith("exo-"))
       && (normalizedKey.includes(normalizedDid) || normalizedKey.includes(encodedDid));
-    if (normalizedKey.startsWith(indexPrefix) || normalizedKey.startsWith(memoryPrefix) || key.startsWith(feedPolicyPrefix) || key.startsWith(LAST_PROJECTION_PREFIX)
+    if (normalizedKey.startsWith(indexPrefix) || normalizedKey.startsWith(memoryPrefix) || key.startsWith(feedPolicyPrefix)
+      || key.startsWith(feedPolicyClearPendingPrefix) || key.startsWith(LAST_PROJECTION_PREFIX)
       || normalizedKey.startsWith(manifestRevisionPrefix) || normalizedKey === sharedWithMeKey || accountExoKey) {
       try { storage.removeItem(key); } catch { /* Keep clearing the remaining account keys. */ }
     }
-  }
-  clearFeedSyncCheckSessionStorage();
-}
-
-function clearFeedSyncCheckSessionStorage(): void {
-  try {
-    const session = typeof window === "undefined" ? undefined : window.sessionStorage;
-    if (!session) return;
-    for (let index = session.length - 1; index >= 0; index--) {
-      const key = session.key(index);
-      if (key?.startsWith("tinychat:feed-sync-check:")) session.removeItem(key);
-    }
-  } catch {
-    /* sessionStorage unavailable */
   }
 }
 

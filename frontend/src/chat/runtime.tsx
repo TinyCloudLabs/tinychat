@@ -916,10 +916,10 @@ export function useChatRuntime(deps: ChatRuntimeDeps): AssistantRuntime {
   const prefetchActive = deps.prefetchActive ?? true;
   useEffect(() => {
     historyPrefetch.setDrainEnabled(prefetchActive);
-    return () => {
-      historyPrefetch.setDrainEnabled(true);
-    };
   }, [prefetchActive]);
+  useEffect(() => () => {
+    historyPrefetch.setDrainEnabled(true);
+  }, []);
 
   // Sidebar freshness + background history prefetch.
   //

@@ -8,18 +8,38 @@ import { createPrefetchQueue } from "./historyPrefetch";
 import { FEED_FIRST_MAX_MS, resetLanesForTests } from "./localFirst/requestLanes";
 import {
   _resetConnectorSchemaMemoForTests,
+  clearDeletedMeetings,
   CONNECTORS_SQL_DB_NAME,
+  deleteGranolaMeeting,
+  deleteSourceMeeting,
   getConnectorStartupSummary,
+  removeGmeetNotes,
   updateSyncState,
 } from "./connectors/connectorStore";
+import {
+  _resetFeedSyncCheckForTests,
+  clearAccountFeedSyncCheck,
+  FEED_SYNC_CHECK_PREFIX,
+  feedSyncCheckAccount,
+  feedSyncCheckKey,
+  markFeedPolicyClearPending,
+  isFeedPolicyClearPending,
+  readFeedSyncCheckedAt,
+  writeFeedSyncCheckedAt,
+} from "./feedSyncCheck";
 import { rememberExistingWebConnectors } from "./rememberWebConnectors";
-import { resolveActiveReplicationPrefixes, startReplicationFill } from "./replication/replicationClient";
+import {
+  resolveActiveReplicationPrefixes,
+  startReplicationFill,
+  stopReplicationFill,
+} from "./replication/replicationClient";
 import { replicationPrefixes, replicationPrefixesForSources } from "./replication/replicationPrefixes";
 import { createHomeFeedSource, HOME_FEED_RESOURCE } from "../feed/feedStore";
-import { saveCardMd, syncCardMd } from "../feed/cardMd";
-import { saveFeedPolicy, syncFeedPolicy, readFeedPolicy } from "../feed/adaptive/store";
+import { readCardMd, saveCardMd, syncCardMd } from "../feed/cardMd";
+import { clearFeedPolicy, saveFeedPolicy, syncFeedPolicy, readFeedPolicy } from "../feed/adaptive/store";
 import { createDefaultFeedPolicy } from "../feed/adaptive/parse";
 import { syncOnboardingBriefToAgents } from "../feed/adaptive/operatorStore";
+import { createRuntimeShim } from "../harness/runtimeShim";
 import { THREADS_SQL_DB_NAME } from "./threadKeys";
 
 function sqliteDb(counter: { invokes: number; sqls: string[] }) {
@@ -67,11 +87,13 @@ async function flush(turns = 30): Promise<void> {
 beforeEach(() => {
   resetLanesForTests();
   _resetConnectorSchemaMemoForTests();
+  _resetFeedSyncCheckForTests();
 });
 
 afterEach(() => {
   resetLanesForTests();
   _resetConnectorSchemaMemoForTests();
+  _resetFeedSyncCheckForTests();
 });
 
 describe("TC-4748 startup request fan-out cleanup", () => {
@@ -362,5 +384,477 @@ describe("TC-4748 startup request fan-out cleanup", () => {
       },
     } as unknown as TinyCloudWeb;
     expect(await resolveActiveReplicationPrefixes(failingTcw)).toEqual(replicationPrefixes());
+
+    // AUTH_UNAUTHORIZED is not-ok so resolveActiveReplicationPrefixes fails safe to full prefixes.
+    const unauthorizedTcw = {
+      did: "did:pkh:eip155:1:0xunauth",
+      spaceId: "space-unauth",
+      sql: {
+        db: () => ({
+          query: async () => ({ ok: false, error: { code: "AUTH_UNAUTHORIZED", message: "unauthorized" } }),
+        }),
+      },
+    } as unknown as TinyCloudWeb;
+    const unauthSummary = await getConnectorStartupSummary(unauthorizedTcw);
+    expect(unauthSummary.ok).toBe(false);
+    expect(await resolveActiveReplicationPrefixes(unauthorizedTcw)).toEqual(replicationPrefixes());
+  });
+
+  test("runtimeShim reopen scenario serves combined getThread UNION ALL query", async () => {
+    const shim = createRuntimeShim({ scenario: "reopen" });
+    const loaded = await getThread(shim.tcw, "saved-thread", undefined, "foreground");
+    expect(loaded).not.toBeNull();
+    expect(loaded?.id).toBe("saved-thread");
+    expect(loaded?.title).toBe("Saved");
+    expect(loaded?.messages).toHaveLength(1);
+    expect((loaded?.messages[0]?.message as { id: string }).id).toBe("old-user");
+  });
+
+  test("syncFeedPolicy overlapping saves A -> B -> C delivers C and passive + clear coalescing never masks clear", async () => {
+    const handles = new Map<string, ReturnType<typeof sqliteDb>>();
+    let blockAgentFirstRead: (() => void) | null = null;
+    const firstReadGate = new Promise<void>((resolve) => { blockAgentFirstRead = resolve; });
+    let blockedOnce = false;
+    const getHandle = (resource: string) => {
+      let existing = handles.get(resource);
+      if (!existing) {
+        existing = sqliteDb({ invokes: 0, sqls: [] });
+        handles.set(resource, existing);
+      }
+      return existing;
+    };
+
+    const resA = feedResourceNames("xyz.tinycloud.tinychat/feed", "agenta");
+    if (!resA.ok) throw new Error("unexpected resource name failure");
+    await initializeFeedDatabases({
+      output: getHandle(resA.data.outputResource).db,
+      responses: getHandle(resA.data.responseResource).db,
+    });
+    const baseAgentDb = getHandle(resA.data.responseResource).db;
+    const gatedAgentDb: FeedDatabase = {
+      ...baseAgentDb,
+      query: async (sql: string, params?: unknown[]) => {
+        if (!blockedOnce && sql.includes("FROM feed_policy")) {
+          blockedOnce = true;
+          await firstReadGate;
+        }
+        return baseAgentDb.query(sql, params);
+      },
+    };
+    const tcw = {
+      did: "did:pkh:eip155:1:0xpolicycoalesce",
+      spaceId: "space-policy-coalesce",
+      sql: {
+        db: (resource: string) => (resource === resA.data.responseResource ? gatedAgentDb : getHandle(resource).db),
+      },
+    } as unknown as TinyCloudWeb;
+    const agents = [{ sourceId: "agenta", responses: resA.data.responseResource }];
+
+    const recA = await saveFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db, createDefaultFeedPolicy("A"), "Prompt A");
+    const runA = syncFeedPolicy(tcw, { agents, record: recA });
+    await flush(5);
+
+    const recB = await saveFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db, createDefaultFeedPolicy("B"), "Prompt B");
+    const runB = syncFeedPolicy(tcw, { agents, record: recB });
+    const recC = await saveFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db, createDefaultFeedPolicy("C"), "Prompt C");
+    const runC = syncFeedPolicy(tcw, { agents, record: recC });
+    expect(runB).toBe(runC);
+
+    blockAgentFirstRead!();
+    await Promise.all([runA, runC]);
+    const agentAfterSave = await readFeedPolicy(baseAgentDb);
+    expect(agentAfterSave?.promptText).toBe("Prompt C");
+
+    // Now test passive skipClearWhenNull coalescing with explicit clear() in both orders.
+    let blockClearGate: (() => void) | null = null;
+    const clearGate = new Promise<void>((resolve) => { blockClearGate = resolve; });
+    let blockedForClear = false;
+    const gatedClearTcw = {
+      did: "did:pkh:eip155:1:0xpolicycoalesce",
+      spaceId: "space-policy-coalesce-clear",
+      sql: {
+        db: (resource: string) => {
+          if (resource !== resA.data.responseResource) return getHandle(resource).db;
+          return {
+            ...baseAgentDb,
+            query: async (sql: string, params?: unknown[]) => {
+              if (!blockedForClear && sql.includes("FROM feed_policy")) {
+                blockedForClear = true;
+                await clearGate;
+              }
+              return baseAgentDb.query(sql, params);
+            },
+          };
+        },
+      },
+    } as unknown as TinyCloudWeb;
+
+    // Seed an in-flight save, then queue explicit clear followed by passive skipClearWhenNull.
+    const inFlight = syncFeedPolicy(gatedClearTcw, { agents, record: recC });
+    await flush(5);
+    await clearFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db);
+    const queuedClear = syncFeedPolicy(gatedClearTcw, { agents, record: null });
+    const coalescedPassive = syncFeedPolicy(gatedClearTcw, { agents, skipClearWhenNull: true });
+    expect(queuedClear).toBe(coalescedPassive);
+    blockClearGate!();
+    await Promise.all([inFlight, coalescedPassive]);
+    expect(await readFeedPolicy(baseAgentDb)).toBeNull();
+
+    // Reverse order: passive skipClearWhenNull queues first, then explicit clear joins -> still clears!
+    let blockReverseGate: (() => void) | null = null;
+    const reverseGate = new Promise<void>((resolve) => { blockReverseGate = resolve; });
+    let blockedReverse = false;
+    const reverseTcw = {
+      did: "did:pkh:eip155:1:0xpolicycoalesce",
+      spaceId: "space-policy-coalesce-reverse",
+      sql: {
+        db: (resource: string) => {
+          if (resource !== resA.data.responseResource) return getHandle(resource).db;
+          return {
+            ...baseAgentDb,
+            query: async (sql: string, params?: unknown[]) => {
+              if (!blockedReverse && sql.includes("FROM feed_policy")) {
+                blockedReverse = true;
+                await reverseGate;
+              }
+              return baseAgentDb.query(sql, params);
+            },
+          };
+        },
+      },
+    } as unknown as TinyCloudWeb;
+    const recD = await saveFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db, createDefaultFeedPolicy("D"), "Prompt D");
+    const inFlight2 = syncFeedPolicy(reverseTcw, { agents, record: recD });
+    await flush(5);
+    await clearFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db);
+    const queuedPassive = syncFeedPolicy(reverseTcw, { agents, skipClearWhenNull: true });
+    const joinedClear = syncFeedPolicy(reverseTcw, { agents, record: null });
+    expect(queuedPassive).toBe(joinedClear);
+    blockReverseGate!();
+    await Promise.all([inFlight2, joinedClear]);
+    expect(await readFeedPolicy(baseAgentDb)).toBeNull();
+  });
+
+  test("syncCardMd queued run uses newer options.agents rather than dropping them", async () => {
+    const handles = new Map<string, ReturnType<typeof sqliteDb>>();
+    let releaseFirst: (() => void) | null = null;
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let blockedOnce = false;
+    const getHandle = (resource: string) => {
+      let existing = handles.get(resource);
+      if (!existing) {
+        existing = sqliteDb({ invokes: 0, sqls: [] });
+        handles.set(resource, existing);
+      }
+      return existing;
+    };
+
+    const resA = feedResourceNames("xyz.tinycloud.tinychat/feed", "agenta");
+    const resB = feedResourceNames("xyz.tinycloud.tinychat/feed", "agentb");
+    if (!resA.ok || !resB.ok) throw new Error("unexpected resource name failure");
+    await initializeFeedDatabases({
+      output: getHandle(resA.data.outputResource).db,
+      responses: getHandle(resA.data.responseResource).db,
+    });
+    await initializeFeedDatabases({
+      output: getHandle(resB.data.outputResource).db,
+      responses: getHandle(resB.data.responseResource).db,
+    });
+    await saveCardMd(getHandle(THREADS_SQL_DB_NAME).db, "Card rules v1");
+
+    const baseA = getHandle(resA.data.responseResource).db;
+    const tcw = {
+      did: "did:pkh:eip155:1:0xcardmdqueue",
+      spaceId: "space-cardmd-queue",
+      sql: {
+        db: (resource: string) => {
+          if (resource === resA.data.responseResource) {
+            return {
+              ...baseA,
+              query: async (sql: string, params?: unknown[]) => {
+                if (!blockedOnce && sql.includes("FROM card_md")) {
+                  blockedOnce = true;
+                  await gate;
+                }
+                return baseA.query(sql, params);
+              },
+            };
+          }
+          return getHandle(resource).db;
+        },
+      },
+    } as unknown as TinyCloudWeb;
+
+    const agentA = [{ sourceId: "agenta", responses: resA.data.responseResource }];
+    const agentsAB = [...agentA, { sourceId: "agentb", responses: resB.data.responseResource }];
+
+    const run1 = syncCardMd(tcw, { agents: agentA });
+    await flush(5);
+    const run2 = syncCardMd(tcw, { agents: agentA });
+    const run3 = syncCardMd(tcw, { agents: agentsAB });
+    expect(run2).toBe(run3);
+
+    releaseFirst!();
+    const [, deliveries] = await Promise.all([run1, run3]);
+    expect(deliveries.map((d) => d.sourceId)).toEqual(["agenta", "agentb"]);
+    expect((await readCardMd(getHandle(resB.data.responseResource).db))?.text).toBe("Card rules v1");
+  });
+
+  test("partial/failed feed_policy clear keeps clear-pending marker until passive sync retry succeeds", async () => {
+    const counters = new Map<string, { invokes: number; sqls: string[] }>();
+    const handles = new Map<string, ReturnType<typeof sqliteDb>>();
+    const getHandle = (resource: string) => {
+      let existing = handles.get(resource);
+      if (!existing) {
+        const counter = { invokes: 0, sqls: [] as string[] };
+        counters.set(resource, counter);
+        existing = sqliteDb(counter);
+        handles.set(resource, existing);
+      }
+      return existing;
+    };
+
+    const resA = feedResourceNames("xyz.tinycloud.tinychat/feed", "agenta");
+    const resB = feedResourceNames("xyz.tinycloud.tinychat/feed", "agentb");
+    if (!resA.ok || !resB.ok) throw new Error("unexpected resource name failure");
+    await initializeFeedDatabases({
+      output: getHandle(resA.data.outputResource).db,
+      responses: getHandle(resA.data.responseResource).db,
+    });
+    await initializeFeedDatabases({
+      output: getHandle(resB.data.outputResource).db,
+      responses: getHandle(resB.data.responseResource).db,
+    });
+
+    let failAgentB = false;
+    const baseB = getHandle(resB.data.responseResource).db;
+    const tcw = {
+      did: "did:pkh:eip155:1:0xclearretry",
+      spaceId: "space-clear-retry",
+      sql: {
+        db: (resource: string) => {
+          if (resource !== resB.data.responseResource) return getHandle(resource).db;
+          return {
+            ...baseB,
+            execute: async (sql: string, params?: unknown[]) => {
+              if (failAgentB && sql.includes("DELETE FROM feed_policy")) {
+                return { ok: false as const, error: { code: "NETWORK_ERROR", message: "unreachable" } };
+              }
+              return baseB.execute(sql, params);
+            },
+          };
+        },
+      },
+    } as unknown as TinyCloudWeb;
+    const agents = [
+      { sourceId: "agenta", responses: resA.data.responseResource },
+      { sourceId: "agentb", responses: resB.data.responseResource },
+    ];
+
+    const saved = await saveFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db, createDefaultFeedPolicy("ClearMe"), "Prompt");
+    await syncFeedPolicy(tcw, { agents, record: saved });
+    expect(await readFeedPolicy(getHandle(resA.data.responseResource).db)).not.toBeNull();
+    expect(await readFeedPolicy(baseB)).not.toBeNull();
+
+    // Clear master while agent B is unreachable: agent A clears, agent B retains stale policy, marker stays set.
+    failAgentB = true;
+    await clearFeedPolicy(getHandle(THREADS_SQL_DB_NAME).db);
+    markFeedPolicyClearPending(tcw);
+    const partial = await syncFeedPolicy(tcw, { agents, record: null });
+    expect(partial).toEqual([
+      { sourceId: "agenta", ok: true },
+      { sourceId: "agentb", ok: false },
+    ]);
+    expect(isFeedPolicyClearPending(tcw)).toBe(true);
+    expect(await readFeedPolicy(getHandle(resA.data.responseResource).db)).toBeNull();
+    expect(await readFeedPolicy(baseB)).not.toBeNull();
+
+    // Agent B recovers: passive sync with skipClearWhenNull: true MUST retry and clear both policy and marker.
+    failAgentB = false;
+    const retried = await syncFeedPolicy(tcw, { agents, skipClearWhenNull: true });
+    expect(retried).toEqual([
+      { sourceId: "agenta", ok: true },
+      { sourceId: "agentb", ok: true },
+    ]);
+    expect(isFeedPolicyClearPending(tcw)).toBe(false);
+    expect(await readFeedPolicy(baseB)).toBeNull();
+
+    // Subsequent passive sync skips agent probes completely.
+    counters.get(resA.data.responseResource)!.invokes = 0;
+    counters.get(resB.data.responseResource)!.invokes = 0;
+    const skipped = await syncFeedPolicy(tcw, { agents, skipClearWhenNull: true });
+    expect(skipped).toEqual([]);
+    expect(counters.get(resA.data.responseResource)!.invokes).toBe(0);
+    expect(counters.get(resB.data.responseResource)!.invokes).toBe(0);
+  });
+
+  test("readFeedSyncCheckedAt drops future timestamps from both memory and sessionStorage and clearAccountFeedSyncCheck scopes by account", () => {
+    const store = new Map<string, string>();
+    const sessionStorage = {
+      get length() { return store.size; },
+      key: (i: number) => [...store.keys()][i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    const originalWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      writable: true,
+      value: { sessionStorage },
+    });
+    try {
+      const now = 1_700_000_000_000;
+      const future = now + 60_000;
+      const keyA = feedSyncCheckKey(feedSyncCheckAccount("did:pkh:eip155:1:0xaaa", "space-a"), "agenta");
+      const keyB = feedSyncCheckKey(feedSyncCheckAccount("did:pkh:eip155:1:0xbbb", "space-b"), "agentb");
+
+      // Future stamp written directly to sessionStorage is treated as absent and dropped.
+      sessionStorage.setItem(`${FEED_SYNC_CHECK_PREFIX}${keyA}`, String(future));
+      expect(readFeedSyncCheckedAt(keyA, now)).toBe(Number.NEGATIVE_INFINITY);
+      expect(store.has(`${FEED_SYNC_CHECK_PREFIX}${keyA}`)).toBe(false);
+
+      // Future stamp written in memory (clock moved back) is also dropped from both memory and sessionStorage.
+      writeFeedSyncCheckedAt(keyA, future);
+      expect(readFeedSyncCheckedAt(keyA, now)).toBe(Number.NEGATIVE_INFINITY);
+      expect(store.has(`${FEED_SYNC_CHECK_PREFIX}${keyA}`)).toBe(false);
+
+      // Valid stamps survive and clearAccountFeedSyncCheck removes only the target account.
+      writeFeedSyncCheckedAt(keyA, now - 1000);
+      writeFeedSyncCheckedAt(keyB, now - 1000);
+      clearAccountFeedSyncCheck("did:pkh:eip155:1:0xaaa", "space-a");
+      expect(readFeedSyncCheckedAt(keyA, now)).toBe(Number.NEGATIVE_INFINITY);
+      expect(readFeedSyncCheckedAt(keyB, now)).toBe(now - 1000);
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: originalWindow,
+      });
+    }
+  });
+
+  test("meeting delete paths invalidate startup summary cache and active replication fill picks up newly connected connectors mid-session", async () => {
+    const counter = { invokes: 0, sqls: [] as string[] };
+    const { sqlite, db } = sqliteDb(counter);
+    for (const { sql } of CONNECTOR_SCHEMA) sqlite.run(sql);
+    const kvData = new Map<string, unknown>();
+    const syncedPrefixes: string[] = [];
+
+    const tcw = {
+      did: "did:pkh:eip155:1:0xsessionfill",
+      spaceId: "space-session-fill",
+      sql: { db: () => db },
+      kv: {
+        get: async (key: string) =>
+          kvData.has(key)
+            ? { ok: true as const, data: { data: kvData.get(key) } }
+            : { ok: false as const, error: { code: "KV_NOT_FOUND", message: "missing" } },
+        put: async (key: string, value: unknown) => {
+          kvData.set(key, value);
+          return { ok: true as const, data: undefined };
+        },
+        delete: async (key: string) => {
+          kvData.delete(key);
+          return { ok: true as const, data: undefined };
+        },
+        list: async ({ prefix }: { prefix: string }) => ({
+          ok: true as const,
+          data: { keys: [...kvData.keys()].filter((k) => k.startsWith(prefix)), cursor: undefined },
+        }),
+      },
+      replication: {
+        sync: async ({ prefix }: { prefix: string }) => { syncedPrefixes.push(prefix); },
+        status: async () => [],
+      },
+    } as unknown as TinyCloudWeb;
+
+    // 1. Start active session on empty space -> 0 kv/sync calls initially.
+    startReplicationFill(tcw, () => true, { firstLoadSettled: async () => {}, startGapMs: 0 });
+    await flush();
+    expect(syncedPrefixes).toEqual([]);
+
+    // 2. Connect Fireflies mid-session -> invalidation triggers re-resolve and fills Fireflies prefixes automatically.
+    await updateSyncState(tcw, {
+      connectorId: "fireflies",
+      status: "connected",
+      lastSyncedAt: "2026-12-17T01:00:00.000Z",
+      lastSyncStatus: "ok",
+      lastSyncError: null,
+      itemCount: 1,
+    });
+    await flush();
+    expect(syncedPrefixes).toEqual(replicationPrefixesForSources(["fireflies"]));
+
+    // 3. Connect Granola mid-session -> syncs ONLY newly active Granola prefixes (no duplicate Fireflies sync).
+    await updateSyncState(tcw, {
+      connectorId: "granola",
+      status: "connected",
+      lastSyncedAt: "2026-12-17T01:05:00.000Z",
+      lastSyncStatus: "ok",
+      lastSyncError: null,
+      itemCount: 1,
+    });
+    await flush();
+    expect(syncedPrefixes).toEqual([
+      ...replicationPrefixesForSources(["fireflies"]),
+      ...replicationPrefixesForSources(["granola"]),
+    ]);
+
+    // 4. Meeting delete paths invalidate the startup summary cache.
+    sqlite.run(
+      `INSERT INTO connector_meeting (id, source, source_id, title, started_at, duration_secs, participants, metadata, created_at, updated_at)
+       VALUES ('g-1', 'granola', 'g-1', 'G1', '2026-12-17T00:00:00.000Z', 30, '[]', '{}', '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')`,
+    );
+    sqlite.run(
+      `INSERT INTO connector_meeting (id, source, source_id, title, started_at, duration_secs, participants, metadata, created_at, updated_at)
+       VALUES ('f-1', 'fireflies', 'f-1', 'F1', '2026-12-17T00:00:00.000Z', 30, '[]', '{}', '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')`,
+    );
+    sqlite.run(
+      `INSERT INTO connector_meeting (id, source, source_id, title, started_at, duration_secs, participants, metadata, created_at, updated_at)
+       VALUES ('gm-1', 'google-meet', 'file-1', 'GM1', '2026-12-17T00:00:00.000Z', 30, '[]', '{}', '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')`,
+    );
+    _resetConnectorSchemaMemoForTests();
+
+    // Populate cache.
+    const s1 = await getConnectorStartupSummary(tcw);
+    expect(s1.ok && s1.data.meetingSources.sort()).toEqual(["fireflies", "google-meet", "granola"]);
+
+    // deleteGranolaMeeting invalidates cache.
+    expect((await deleteGranolaMeeting(tcw, "granola", "g-1")).ok).toBe(true);
+    const s2 = await getConnectorStartupSummary(tcw);
+    expect(s2.ok && s2.data.meetingSources.sort()).toEqual(["fireflies", "google-meet"]);
+
+    // deleteSourceMeeting invalidates cache.
+    expect((await deleteSourceMeeting(tcw, "fireflies", "f-1")).ok).toBe(true);
+    const s3 = await getConnectorStartupSummary(tcw);
+    expect(s3.ok && s3.data.meetingSources).toEqual(["google-meet"]);
+
+    // removeGmeetNotes invalidates cache.
+    expect((await removeGmeetNotes(tcw, "google-meet", "file-1")).ok).toBe(true);
+    const s4 = await getConnectorStartupSummary(tcw);
+    expect(s4.ok && s4.data.meetingSources).toEqual([]);
+
+    // clearDeletedMeetings invalidates cache (triggers a fresh SQL read on next summary call).
+    const invokesBeforeClear = counter.invokes;
+    await getConnectorStartupSummary(tcw);
+    expect(counter.invokes).toBe(invokesBeforeClear); // cache hit
+    expect((await clearDeletedMeetings(tcw, "granola")).ok).toBe(true);
+    await getConnectorStartupSummary(tcw);
+    expect(counter.invokes).toBeGreaterThan(invokesBeforeClear); // cache invalidated
+
+    // 5. After stopReplicationFill(tcw), subsequent connector connects do not trigger sync.
+    stopReplicationFill(tcw);
+    const countAfterStop = syncedPrefixes.length;
+    await updateSyncState(tcw, {
+      connectorId: "google-meet",
+      status: "connected",
+      lastSyncedAt: "2026-12-17T01:10:00.000Z",
+      lastSyncStatus: "ok",
+      lastSyncError: null,
+      itemCount: 1,
+    });
+    await flush();
+    expect(syncedPrefixes).toHaveLength(countAfterStop);
   });
 });

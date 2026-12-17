@@ -14,7 +14,10 @@
 // so existing sessions get exactly what they got before.
 import type { TinyCloudWebConfig } from "@tinyboilerplate/client";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
-import { getConnectorStartupSummary } from "../connectors/connectorStore";
+import {
+  getConnectorStartupSummary,
+  subscribeConnectorStartupSummaryInvalidation,
+} from "../connectors/connectorStore";
 import { noteReplicationCopyPossible } from "./replicationCopyMarker";
 import { isReplicationBindPaused, isReplicationEnabled } from "./replicationFlag";
 import { appFirstLoadSettled, resetAppFirstLoad } from "./replicationFirstLoad";
@@ -127,10 +130,13 @@ export const REPLICATION_FILL_START_GAP_MS = 200;
 export const REPLICATION_FILL_FIRST_LOAD_DEADLINE_MS = 45_000;
 
 const stoppedReplicationFills = new WeakSet<TinyCloudWeb>();
+const activeReplicationFillTeardowns = new WeakMap<TinyCloudWeb, () => void>();
 
 /** Prevent this session's queued application fill from starting after sign-out begins. */
 export function stopReplicationFill(tcw: TinyCloudWeb): void {
   stoppedReplicationFills.add(tcw);
+  activeReplicationFillTeardowns.get(tcw)?.();
+  activeReplicationFillTeardowns.delete(tcw);
 }
 
 /** Test seam. Production uses the app's first-load signal and active-prefix discovery. */
@@ -228,9 +234,139 @@ export function startReplicationFill(
   const canStart = (): boolean =>
     !stoppedReplicationFills.has(tcw) && !terminalGrantRefusals.has(tcw) && clientHasReplication(tcw) && isEnabled();
   if (!canStart()) return;
+  activeReplicationFillTeardowns.get(tcw)?.();
+  activeReplicationFillTeardowns.delete(tcw);
   if (!deps.firstLoadSettled) resetAppFirstLoad(); // a new sign-in/restore waits for ITS first load
   const firstLoadSettled = deps.firstLoadSettled ?? appFirstLoadSettled;
   const startGapMs = deps.startGapMs ?? REPLICATION_FILL_START_GAP_MS;
+
+  const queue: string[] = [];
+  const queuedOrSynced = new Set<string>();
+  let firstLoadDone = false;
+  let probed = false;
+  let draining = false;
+  let refreshing = false;
+  let refreshPending = false;
+  let disposed = false;
+  let unsubscribeInvalidation: (() => void) | null = null;
+
+  const teardown = (): void => {
+    disposed = true;
+    queue.length = 0;
+    unsubscribeInvalidation?.();
+    unsubscribeInvalidation = null;
+    if (activeReplicationFillTeardowns.get(tcw) === teardown) {
+      activeReplicationFillTeardowns.delete(tcw);
+    }
+  };
+
+  const stopForGrantRefusal = async (error: unknown): Promise<void> => {
+    if (!await isNonCompactGrantRefusal(error) || terminalGrantRefusals.has(tcw)) return;
+    terminalGrantRefusals.add(tcw);
+    teardown();
+    console.debug("[replication] stopped for session: compact UCAN required");
+    try {
+      void Promise.resolve(tcw.replication?.close()).catch(() => undefined);
+    } catch {
+      // The grant refusal is terminal even if teardown itself fails.
+    }
+  };
+
+  const syncPrefix = (prefix: string): Promise<unknown> => {
+    if (disposed || !canStart()) return Promise.resolve();
+    try {
+      return Promise.resolve(tcw.replication?.sync({ prefix })).catch(stopForGrantRefusal);
+    } catch (error) {
+      return stopForGrantRefusal(error);
+    }
+  };
+
+  const drainQueue = async (): Promise<void> => {
+    if (draining || disposed || !canStart() || queue.length === 0) return;
+    draining = true;
+    try {
+      while (!disposed && canStart() && queue.length > 0) {
+        // The grant refusal applies to the entire session. Probe one prefix before starting
+        // workers so a rejected grant cannot fan out into several concurrent retries.
+        if (!probed) {
+          const firstPrefix = queue.shift();
+          if (!firstPrefix) break;
+          probed = true;
+          // Same rule as every worker start: never beside the screen's own requests (or in a hidden tab).
+          await whenForegroundIdle();
+          if (disposed || !canStart()) break;
+          // An unsettled first sync must not hold the rest of the fill forever: bound it by the same deadline.
+          let cancelProbeDeadline = (): void => {};
+          const probeDeadline = new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, REPLICATION_FILL_FIRST_LOAD_DEADLINE_MS);
+            cancelProbeDeadline = () => clearTimeout(timer);
+          });
+          await Promise.race([syncPrefix(firstPrefix), probeDeadline]);
+          cancelProbeDeadline();
+          if (disposed || terminalGrantRefusals.has(tcw) || !canStart()) break;
+          if (startGapMs > 0) await sleep(startGapMs);
+          if (queue.length === 0) break;
+        }
+
+        // Once the first sync succeeds, other errors retain the existing bounded fill behavior.
+        let turn: Promise<void> = Promise.resolve();
+        const worker = async (): Promise<void> => {
+          while (!disposed && queue.length > 0) {
+            const prefix = queue.shift()!;
+            let sync: Promise<unknown> | undefined;
+            // Each start also waits for the screen's own requests (and a visible tab):
+            // a kv/sync holds a node DB connection, so it never starts beside them.
+            const slot = turn.then(whenForegroundIdle).then(() => {
+              if (disposed || !canStart()) { queue.length = 0; return undefined; }
+              sync = syncPrefix(prefix);
+              return startGapMs > 0 ? sleep(startGapMs) : Promise.resolve();
+            });
+            turn = slot;
+            await slot;
+            await sync;
+          }
+        };
+        await Promise.all(Array.from({ length: REPLICATION_FILL_POOL_SIZE }, worker));
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
+  const refreshActivePrefixes = async (): Promise<void> => {
+    if (!firstLoadDone || disposed || !canStart()) return;
+    if (refreshing) {
+      refreshPending = true;
+      return;
+    }
+    refreshing = true;
+    try {
+      do {
+        refreshPending = false;
+        const resolved = deps.prefixes
+          ? [...deps.prefixes]
+          : [...await (deps.resolvePrefixes ?? resolveActiveReplicationPrefixes)(tcw)];
+        if (disposed || !canStart()) return;
+        for (const prefix of resolved) {
+          if (!queuedOrSynced.has(prefix)) {
+            queuedOrSynced.add(prefix);
+            queue.push(prefix);
+          }
+        }
+        if (queue.length > 0) await drainQueue();
+      } while (refreshPending && !disposed && canStart());
+    } finally {
+      refreshing = false;
+    }
+  };
+
+  activeReplicationFillTeardowns.set(tcw, teardown);
+  if (!deps.prefixes) {
+    unsubscribeInvalidation = subscribeConnectorStartupSummaryInvalidation(tcw, () => {
+      void refreshActivePrefixes().catch(() => undefined);
+    });
+  }
+
   void (async () => {
     await startupPurgeSettled();
     let cancelDeadline = (): void => {};
@@ -240,70 +376,11 @@ export function startReplicationFill(
     });
     await Promise.race([firstLoadSettled().catch(() => undefined), deadline]);
     cancelDeadline();
-    if (!canStart()) return;
-
-    const queue = deps.prefixes
-      ? [...deps.prefixes]
-      : [...await (deps.resolvePrefixes ?? resolveActiveReplicationPrefixes)(tcw)];
-    if (!canStart() || queue.length === 0) return;
-
-    const stopForGrantRefusal = async (error: unknown): Promise<void> => {
-      if (!await isNonCompactGrantRefusal(error) || terminalGrantRefusals.has(tcw)) return;
-      terminalGrantRefusals.add(tcw);
-      queue.length = 0;
-      console.debug("[replication] stopped for session: compact UCAN required");
-      try {
-        void Promise.resolve(tcw.replication?.close()).catch(() => undefined);
-      } catch {
-        // The grant refusal is terminal even if teardown itself fails.
-      }
-    };
-
-    const syncPrefix = (prefix: string): Promise<unknown> => {
-      if (!canStart()) return Promise.resolve();
-      try {
-        return Promise.resolve(tcw.replication?.sync({ prefix })).catch(stopForGrantRefusal);
-      } catch (error) {
-        return stopForGrantRefusal(error);
-      }
-    };
-
-    // The grant refusal applies to the entire session. Probe one prefix before starting
-    // workers so a rejected grant cannot fan out into several concurrent retries.
-    const firstPrefix = queue.shift();
-    if (firstPrefix) {
-      // Same rule as every worker start: never beside the screen's own requests (or in a hidden tab).
-      await whenForegroundIdle();
-      // An unsettled first sync must not hold the rest of the fill forever: bound it by the same deadline.
-      let cancelProbeDeadline = (): void => {};
-      const probeDeadline = new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, REPLICATION_FILL_FIRST_LOAD_DEADLINE_MS);
-        cancelProbeDeadline = () => clearTimeout(timer);
-      });
-      await Promise.race([syncPrefix(firstPrefix), probeDeadline]);
-      cancelProbeDeadline();
-      if (terminalGrantRefusals.has(tcw)) return;
-      if (startGapMs > 0) await sleep(startGapMs);
+    if (disposed || !canStart()) {
+      teardown();
+      return;
     }
-
-    // Once the first sync succeeds, other errors retain the existing bounded fill behavior.
-    let turn: Promise<void> = Promise.resolve();
-    const worker = async (): Promise<void> => {
-      while (queue.length > 0) {
-        const prefix = queue.shift()!;
-        let sync: Promise<unknown> | undefined;
-        // Each start also waits for the screen's own requests (and a visible tab):
-        // a kv/sync holds a node DB connection, so it never starts beside them.
-        const slot = turn.then(whenForegroundIdle).then(() => {
-          if (!canStart()) { queue.length = 0; return undefined; }
-          sync = syncPrefix(prefix);
-          return startGapMs > 0 ? sleep(startGapMs) : Promise.resolve();
-        });
-        turn = slot;
-        await slot;
-        await sync;
-      }
-    };
-    await Promise.all(Array.from({ length: REPLICATION_FILL_POOL_SIZE }, worker));
+    firstLoadDone = true;
+    await refreshActivePrefixes();
   })().catch(() => undefined);
 }

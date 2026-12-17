@@ -10,6 +10,7 @@ import { HomeFeedEntries, type AdaptiveFeedConfig, type ConnectorFeedSummary } f
 import {
   adaptiveFeedEnabled,
   checkFeedOperatorReady,
+  isFeedPolicyClearPending,
   listRegisteredFeedAgents,
   readCourierHandshake,
   saveCourierHandshake,
@@ -32,6 +33,14 @@ import { safeUrl, selectFeed, type FeedCard } from "./feedData";
 import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
 import { AgentDetails, AgentMark, ConnectedAgentLabel, PlatformName, type AgentProfile } from "./AgentMark";
 import { syncCardMd, type CardMdAgent } from "./cardMd";
+import {
+  clearFeedSyncCheckedAt,
+  feedSyncCheckAccount,
+  feedSyncCheckKey,
+  markFeedSyncCheckedInMemory,
+  readFeedSyncCheckedAt,
+  writeFeedSyncCheckedAt,
+} from "../lib/feedSyncCheck";
 import { inBackground } from "../lib/localFirst/requestLanes";
 import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/useBackgroundDrain";
 import { getConnectorStartupSummary } from "@/lib/connectors/connectorStore";
@@ -78,8 +87,6 @@ function HomeAskBoxSkeleton() {
 
 /** How often this account checks whether its agents need a copy of card.md. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
-const FEED_SYNC_CHECK_PREFIX = "tinychat:feed-sync-check:";
-const cardMdCheckedAt = new Map<string, number>();
 
 function registeredAgentsFromSources(sources: readonly FeedSource[]): RegisteredFeedAgent[] {
   return sources
@@ -97,44 +104,6 @@ function cardMdAgentsFromSources(sources: readonly FeedSource[]): CardMdAgent[] 
     sourceId: item.sourceId,
     responses: item.responses.database,
   }));
-}
-
-function feedSyncCheckKey(account: string, agentKey: string): string {
-  return `${account}\u0000${agentKey}`;
-}
-
-function readFeedSyncCheckedAt(key: string): number {
-  const inMemory = cardMdCheckedAt.get(key);
-  if (inMemory !== undefined) return inMemory;
-  try {
-    const raw = typeof window === "undefined" ? null : window.sessionStorage?.getItem(`${FEED_SYNC_CHECK_PREFIX}${key}`);
-    const parsed = raw ? Number(raw) : Number.NaN;
-    if (Number.isFinite(parsed)) {
-      cardMdCheckedAt.set(key, parsed);
-      return parsed;
-    }
-  } catch {
-    /* sessionStorage unavailable */
-  }
-  return Number.NEGATIVE_INFINITY;
-}
-
-function writeFeedSyncCheckedAt(key: string, at: number): void {
-  cardMdCheckedAt.set(key, at);
-  try {
-    if (typeof window !== "undefined") window.sessionStorage?.setItem(`${FEED_SYNC_CHECK_PREFIX}${key}`, String(at));
-  } catch {
-    /* sessionStorage unavailable */
-  }
-}
-
-function clearFeedSyncCheckedAt(key: string): void {
-  cardMdCheckedAt.delete(key);
-  try {
-    if (typeof window !== "undefined") window.sessionStorage?.removeItem(`${FEED_SYNC_CHECK_PREFIX}${key}`);
-  } catch {
-    /* sessionStorage unavailable */
-  }
 }
 
 // These keys belong to the bundled sample only. A real card's media key is never a web URL.
@@ -521,8 +490,6 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
-  const feedPolicyRef = useRef({ stored: feedPolicy.stored, loaded: feedPolicy.loaded });
-  feedPolicyRef.current = { stored: feedPolicy.stored, loaded: feedPolicy.loaded };
   const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
   const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
   const [sqlConnections, setSqlConnections] = useState<Record<string, ConnectorConnection | null>>({});
@@ -626,7 +593,7 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     if (!tcw || !source) return;
     const did = tcw.did;
     const space = tcw.spaceId;
-    const account = JSON.stringify([did, space]);
+    const account = feedSyncCheckAccount(did, space);
     const sync = () => {
       const liveNow = source.registeredSources?.() ?? null;
       if (liveNow !== null) setRegisteredAgents(registeredAgentsFromSources(liveNow));
@@ -640,22 +607,22 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
           : "*";
         const checkKey = feedSyncCheckKey(account, agentKey);
         const now = Date.now();
-        if (now - readFeedSyncCheckedAt(checkKey) < CARD_MD_SYNC_MS) return;
-        cardMdCheckedAt.set(checkKey, now);
+        const policyClearPending = adaptiveOn && isFeedPolicyClearPending(tcw);
+        if (!policyClearPending && now - readFeedSyncCheckedAt(checkKey, now) < CARD_MD_SYNC_MS) return;
+        markFeedSyncCheckedInMemory(checkKey, now);
         try {
           const cardDeliveries = await syncCardMd(tcw, agents !== undefined ? { agents } : undefined);
           let policyOk = true;
           if (adaptiveOn && tcw.did === did && tcw.spaceId === space) {
             const policyOpts = {
               ...(agents !== undefined ? { agents } : {}),
-              ...(feedPolicyRef.current.loaded ? { record: feedPolicyRef.current.stored } : {}),
               skipClearWhenNull: true,
             };
             const policyDeliveries = await syncFeedPolicy(tcw, policyOpts);
             policyOk = policyDeliveries.every((item) => item.ok);
             await syncOnboardingBriefToAgents(tcw, agents !== undefined ? { agents } : undefined);
           }
-          if (cardDeliveries.every((item) => item.ok) && policyOk) {
+          if (cardDeliveries.every((item) => item.ok) && policyOk && !(adaptiveOn && isFeedPolicyClearPending(tcw))) {
             writeFeedSyncCheckedAt(checkKey, now);
           } else {
             clearFeedSyncCheckedAt(checkKey);

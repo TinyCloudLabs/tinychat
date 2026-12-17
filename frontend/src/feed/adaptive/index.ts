@@ -91,10 +91,13 @@ export {
 } from "./quietPause";
 export {
   clearFeedPolicy,
+  clearFeedPolicyClearPending,
   deliverFeedPolicy,
   FEED_POLICY_SCHEMA,
   feedPolicyDatabase,
   feedPolicyVersion,
+  isFeedPolicyClearPending,
+  markFeedPolicyClearPending,
   readFeedPolicy,
   saveFeedPolicy,
   syncFeedPolicy,

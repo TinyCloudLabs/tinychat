@@ -373,9 +373,40 @@ const startupSummaryCache = new WeakMap<
   TinyCloudWeb,
   { account: string; gen: number; fetchedAt: number; promise: Promise<StoreResult<ConnectorStartupSummary>> }
 >();
+const startupSummaryInvalidationListeners = new WeakMap<TinyCloudWeb, Set<() => void>>();
+
+/**
+ * Subscribe to startup-summary invalidations for a specific `tcw` session (connector connect/sync,
+ * meeting ingest/delete, or purge). Held in a WeakMap keyed by `tcw` so uncleaned sessions never leak.
+ */
+export function subscribeConnectorStartupSummaryInvalidation(
+  tcw: TinyCloudWeb,
+  listener: () => void,
+): () => void {
+  let listeners = startupSummaryInvalidationListeners.get(tcw);
+  if (!listeners) {
+    listeners = new Set();
+    startupSummaryInvalidationListeners.set(tcw, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = startupSummaryInvalidationListeners.get(tcw);
+    current?.delete(listener);
+    if (current && current.size === 0) startupSummaryInvalidationListeners.delete(tcw);
+  };
+}
 
 function invalidateConnectorStartupSummary(tcw: TinyCloudWeb): void {
   startupSummaryCache.delete(tcw);
+  const listeners = startupSummaryInvalidationListeners.get(tcw);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    try {
+      listener();
+    } catch {
+      // Listener errors must never disrupt connector mutations.
+    }
+  }
 }
 
 /** For tests only — clear the per-process memo between cases. */
@@ -463,16 +494,15 @@ function parseConnectionRow(row: unknown[], offset: number): ConnectorConnection
   };
 }
 
-function isUnreadableConnectorError(err: UnderlyingError): { unauthorizedOrMissingDb: boolean; maybeMissingTable: boolean } {
+function classifyConnectorStartupReadError(err: UnderlyingError): { missingDb: boolean; maybeMissingTable: boolean } {
   const code = typeof err.code === "string" ? err.code : "";
   const msg = (err.message ?? "").toLowerCase();
-  const unauthorizedOrMissingDb =
-    code === "AUTH_UNAUTHORIZED"
-    || code === "SQL_DATABASE_NOT_FOUND"
-    || msg.includes("unauthorized")
-    || msg.includes("not authorized");
+  // Only a genuinely absent connectors database means zero connectors/meetings.
+  // Authorization errors (AUTH_UNAUTHORIZED) remain failures so callers like
+  // resolveActiveReplicationPrefixes fail safe to the full prefix list.
+  const missingDb = code === "SQL_DATABASE_NOT_FOUND";
   const maybeMissingTable = code === "SQL_ERROR" || msg.includes("no such table");
-  return { unauthorizedOrMissingDb, maybeMissingTable };
+  return { missingDb, maybeMissingTable };
 }
 
 async function readConnectorStartupSummary(tcw: TinyCloudWeb): Promise<StoreResult<ConnectorStartupSummary>> {
@@ -497,16 +527,16 @@ async function readConnectorStartupSummary(tcw: TinyCloudWeb): Promise<StoreResu
     return { ok: true, data: { connections, meetingSources: [...sources] } };
   }
 
-  const { unauthorizedOrMissingDb, maybeMissingTable } = isUnreadableConnectorError(res.error);
-  if (unauthorizedOrMissingDb) return { ok: true, data: { connections: {}, meetingSources: [] } };
+  const { missingDb, maybeMissingTable } = classifyConnectorStartupReadError(res.error);
+  if (missingDb) return { ok: true, data: { connections: {}, meetingSources: [] } };
   if (!maybeMissingTable) return fail(res.error, "getConnectorStartupSummary", storageScopeFor(tcw));
 
   const probe = await db.query(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connector_state', 'connector_meeting')",
   );
   if (!probe.ok) {
-    const probeClass = isUnreadableConnectorError(probe.error);
-    if (probeClass.unauthorizedOrMissingDb) return { ok: true, data: { connections: {}, meetingSources: [] } };
+    const probeClass = classifyConnectorStartupReadError(probe.error);
+    if (probeClass.missingDb) return { ok: true, data: { connections: {}, meetingSources: [] } };
     return fail(probe.error, "getConnectorStartupSummary probe", storageScopeFor(tcw));
   }
   const existing = new Set(
@@ -947,6 +977,7 @@ async function removeSourceMeetingRows(tcw: TinyCloudWeb, source: DeletableMeeti
   if (!schema.ok) return schema;
   const removed = await store(tcw).execute("DELETE FROM connector_meeting WHERE source = ? AND source_id = ?", [source, sourceId]);
   if (!removed.ok) return fail(removed.error, "removeSourceMeetingRows(sql)", storageScopeFor(tcw));
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: undefined };
 }
 
@@ -977,6 +1008,7 @@ export async function deleteSourceMeeting(tcw: TinyCloudWeb, source: DeletableMe
   if (late.data.unverifiedIds.length) {
     return fail({ code: "COMBINED_MEMBERS_UNKNOWN", message: "combined meeting membership cannot be determined" }, "deleteSourceMeeting(combined-late)", storageScopeFor(tcw));
   }
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: undefined };
 }
 
@@ -997,6 +1029,7 @@ export async function clearDeletedMeetings(tcw: TinyCloudWeb, source: DeletableM
     const removed = await tcw.kv.delete(key);
     if (!removed.ok && removed.error.code !== "KV_NOT_FOUND") return fail(removed.error, "clearDeletedMeetings", storageScopeFor(tcw));
   }
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: undefined };
 }
 
@@ -1513,6 +1546,7 @@ export async function removeGmeetNotes(
     if (!kv.ok && kv.error?.code !== "KV_NOT_FOUND") return fail(kv.error, "removeGmeetNotes(kv)", storageScopeFor(tcw));
     const del = await store(tcw).execute("DELETE FROM connector_meeting WHERE id = ?", [row.id]);
     if (!del.ok) return fail(del.error, "removeGmeetNotes(row)", storageScopeFor(tcw));
+    invalidateConnectorStartupSummary(tcw);
     return { ok: true, data: "deleted" };
   }
   const owned = row.metadata.notes_owned_fields;

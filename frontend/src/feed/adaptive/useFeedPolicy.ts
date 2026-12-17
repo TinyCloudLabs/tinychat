@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { inBackground } from "@/lib/localFirst/requestLanes";
+import { clearAccountFeedSyncCheck } from "@/lib/feedSyncCheck";
 import { adaptiveFeedEnabled } from "./flag";
 import { readCachedFeedPolicy, sameFeedPolicy, writeCachedFeedPolicy } from "./policyCache";
 import {
   clearFeedPolicy,
   feedPolicyDatabase,
+  markFeedPolicyClearPending,
   readFeedPolicy,
   saveFeedPolicy,
   syncFeedPolicy,
@@ -104,6 +106,8 @@ export function useFeedPolicy(tcw: TinyCloudWeb | null, enabled = adaptiveFeedEn
     await clearFeedPolicy(feedPolicyDatabase(tcw));
     setStored(null);
     writeCachedFeedPolicy(tcw, null);
+    markFeedPolicyClearPending(tcw);
+    clearAccountFeedSyncCheck(tcw.did, tcw.spaceId);
     void inBackground(() => syncFeedPolicy(tcw, { record: null })).catch((error: unknown) => {
       console.error("Clearing agent feed_policy copies failed", error);
     });

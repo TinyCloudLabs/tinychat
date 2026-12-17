@@ -1649,10 +1649,11 @@ export function App() {
   }, [isReady]);
   // Keep ChatSlot unmounted on Feed-only landings until the user actually opens Chat
   // (or triggers File > New Chat), preventing hidden Chat runtime mounts and 30-thread
-  // history prefetches while on Feed. When Feed's first load settles with Chat still
-  // unmounted, settle the replication first-load gate so active KV prefixes can sync.
+  // history prefetches while on Feed. When Feed's first load settles (or the user moves to
+  // another non-Chat screen, or `tcw` is swapped) with Chat still unmounted, settle the
+  // replication first-load gate so active KV prefixes can sync without waiting for the deadline.
   useEffect(() => {
-    if (!isReady || !onFeed || chatSlotMounted) return;
+    if (!isReady || chatSlotMounted) return;
     let cancelled = false;
     void afterFeedFirst(() => {
       if (!cancelled) markAppFirstLoadSettled();
@@ -1661,7 +1662,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [isReady, onFeed, chatSlotMounted]);
+  }, [isReady, chatSlotMounted, tcw]);
   // The offline state still HOLDS a session, so its "Try again" re-runs the
   // restore. Only a settled signed-out state (no restorable session) starts the
   // full OpenKey sign-in.

@@ -10,6 +10,12 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import type { FeedDatabase } from "@tinycloud/sdk-services/feed";
+import {
+  clearAccountFeedSyncCheck,
+  clearFeedPolicyClearPending,
+  isFeedPolicyClearPending,
+  markFeedPolicyClearPending,
+} from "../../lib/feedSyncCheck";
 import { storageScopeFor, trackStorageWrites } from "../../lib/storageStatus";
 import { THREADS_SQL_DB_NAME } from "../../lib/threadKeys";
 import { cardMdAgents, type CardMdAgent } from "../cardMd";
@@ -193,22 +199,48 @@ export interface SyncFeedPolicyOptions {
   skipClearWhenNull?: boolean;
 }
 
+export {
+  clearFeedPolicyClearPending,
+  isFeedPolicyClearPending,
+  markFeedPolicyClearPending,
+};
+
 const NO_SPACE = "feed_policy needs a signed-in TinyCloud space";
-const syncing = new Map<string, { running: Promise<FeedPolicyDelivery[]>; next?: Promise<FeedPolicyDelivery[]> }>();
+interface SyncFeedPolicyEntry {
+  running: Promise<FeedPolicyDelivery[]>;
+  next?: Promise<FeedPolicyDelivery[]>;
+  nextTcw?: TinyCloudWeb;
+  nextOptions?: SyncFeedPolicyOptions;
+}
+const syncing = new Map<string, SyncFeedPolicyEntry>();
 
 async function syncOnce(tcw: TinyCloudWeb, options?: SyncFeedPolicyOptions): Promise<FeedPolicyDelivery[]> {
   const record = options && "record" in options ? (options.record ?? null) : await readFeedPolicy(feedPolicyDatabase(tcw));
-  if (!record && options?.skipClearWhenNull) return [];
+  const clearPending = isFeedPolicyClearPending(tcw);
+  if (!record && options?.skipClearWhenNull && !clearPending) return [];
   const agents = options?.agents ?? await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
-  return deliverFeedPolicy(record, agents, (resource) => database(tcw, resource));
+  const deliveries = await deliverFeedPolicy(record, agents, (resource) => database(tcw, resource));
+  const allOk = deliveries.every((item) => item.ok);
+  if (!record) {
+    if (allOk) {
+      clearFeedPolicyClearPending(tcw);
+    } else {
+      // Ensure any agent that missed a clear is retried on the next passive sync.
+      markFeedPolicyClearPending(tcw);
+      clearAccountFeedSyncCheck(tcw.did, tcw.spaceId);
+    }
+  } else if (allOk && clearPending) {
+    clearFeedPolicyClearPending(tcw);
+  }
+  return deliveries;
 }
 
 /** Single-flight per-account sync of `feed_policy` from master `threads` DB to connected agents. */
 export function syncFeedPolicy(tcw: TinyCloudWeb, options?: SyncFeedPolicyOptions): Promise<FeedPolicyDelivery[]> {
   const space = tcw.spaceId;
   if (!space) return Promise.reject(new Error(NO_SPACE));
-  const start = (): Promise<FeedPolicyDelivery[]> => {
-    const running = syncOnce(tcw, options);
+  const run = (runTcw: TinyCloudWeb, runOptions?: SyncFeedPolicyOptions): Promise<FeedPolicyDelivery[]> => {
+    const running = syncOnce(runTcw, runOptions);
     syncing.set(space, { running });
     void running.catch(() => {}).finally(() => {
       if (syncing.get(space)?.running === running && !syncing.get(space)?.next) syncing.delete(space);
@@ -216,7 +248,21 @@ export function syncFeedPolicy(tcw: TinyCloudWeb, options?: SyncFeedPolicyOption
     return running;
   };
   const current = syncing.get(space);
-  if (!current) return start();
-  current.next ??= current.running.catch(() => []).then(start);
+  if (!current) return run(tcw, options);
+  current.nextTcw = tcw;
+  if (!current.next) {
+    current.nextOptions = options ? { ...options } : undefined;
+    current.next = current.running.catch(() => []).then(() => run(current.nextTcw ?? tcw, current.nextOptions));
+  } else {
+    // When multiple calls coalesce behind an in-flight sync, drop any pre-read `record` so the
+    // queued run reads fresh master state from `threads`, and never let a passive
+    // `skipClearWhenNull: true` caller mask an explicit non-skipping clear.
+    const prevSkip = Boolean(current.nextOptions?.skipClearWhenNull);
+    const nextSkip = Boolean(options?.skipClearWhenNull);
+    current.nextOptions = {
+      ...(options?.agents !== undefined ? { agents: options.agents } : {}),
+      skipClearWhenNull: prevSkip && nextSkip,
+    };
+  }
   return current.next;
 }
