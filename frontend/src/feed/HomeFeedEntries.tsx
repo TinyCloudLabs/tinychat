@@ -3459,7 +3459,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                           Add a source or choose what to prioritize.
                         </h2>
                         <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                          Connect a meeting source or choose a file to discuss with TrustBot in Chat.
+                          Connect a meeting source, record a call, or choose a file to discuss with TrustBot in Chat.
                         </p>
                       </div>
                     </div>

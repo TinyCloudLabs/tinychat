@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { BuildInfoLine } from "./BuildInfoLine";
+import { __setInjectedBuildInfoForTests } from "@/lib/buildInfo";
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
 import { __setUpdateCheckForTests, type UpdateCheckOutcome } from "@/lib/updateCheck";
 import { installDom } from "@/test/dom";
@@ -17,6 +18,7 @@ afterEach(async () => {
     await act(async () => root.unmount());
   }
   roots.clear();
+  __setInjectedBuildInfoForTests(null);
   __setUpdateCheckForTests(null);
   clock?.restore();
   clock = undefined;
@@ -232,5 +234,18 @@ describe("BuildInfoLine update check and copy interactions", () => {
 
     await clock.advance(10_000);
     expect(trigger.textContent).toContain("Couldn't check for updates");
+  });
+
+  test("renders clean version and build number without beta or stable channel labels", async () => {
+    __setInjectedBuildInfoForTests({
+      version: "0.30.0-beta.27",
+      commit: "89936d5abcdef",
+      channel: "beta",
+    });
+    const { host } = await mountBuildInfo("web");
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="build-info"]')!;
+    expect(button.textContent).toBe("TinyCloud One 0.30.0 (27) · web · 89936d5");
+    expect(button.textContent).not.toContain("beta");
+    expect(button.textContent).not.toContain("stable");
   });
 });
