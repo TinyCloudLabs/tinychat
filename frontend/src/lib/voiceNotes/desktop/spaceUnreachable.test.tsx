@@ -126,8 +126,8 @@ class FakeBridge implements DesktopBridge {
     const id = String(args.id ?? "");
     let result: unknown = null;
     switch (command) {
-      case "recorder_models_get": result = "QuantizedTinyEn"; break;
-      case "recorder_models_list": result = [{ id: "QuantizedTinyEn", downloaded: true }]; break;
+      case "recorder_models_get": result = "cohere-transcribe-2.0-nano"; break;
+      case "recorder_models_list": result = [{ id: "cohere-transcribe-2.0-nano", downloaded: true }]; break;
       case "recorder_recover": result = { journal: null, stopped: this.stopped, quarantined: [] }; break;
       case "recorder_stopped_list": result = this.stopped.map((entry) => entry.id); break;
       case "recorder_failed_list": result = []; break;
@@ -168,10 +168,8 @@ class FakeWhisper implements DesktopWhisperBridge {
   fail = false;
   starts: string[] = [];
   listeners = new Set<(event: TranscriptionEvent) => void>();
-  async startServer() { return "http://127.0.0.1:0"; }
-  async stopServer() {}
   async onTranscription(cb: (event: TranscriptionEvent) => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
-  async startTranscription(params: { id: string }) {
+  async startLocalStt(params: { id: string }) {
     this.starts.push(params.id);
     queueMicrotask(() => this.emit(this.fail
       ? { type: "failed", session_id: params.id, code: "unknown", error: "fixture failed" }

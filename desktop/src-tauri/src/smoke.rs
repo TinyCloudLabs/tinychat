@@ -4,7 +4,6 @@
 
 use serde::Serialize;
 use tauri::Manager;
-use tauri_plugin_local_stt::LocalSttPluginExt;
 use tauri_plugin_transcription::ListenerPluginExt;
 
 #[derive(Serialize)]
@@ -47,14 +46,15 @@ async fn collect(app: &tauri::AppHandle) -> SmokeReport {
         .map(|_| "root actor alive".to_string())
         .map_err(|e| e.to_string());
 
-    let stt = app.local_stt();
-    let models_dir = stt.models_dir().display().to_string();
-    let default_model_downloaded = stt
-        .is_model_downloaded(&tauri_plugin_local_stt::LocalModel::Whisper(
-            tauri_plugin_local_stt::WhisperModel::QuantizedTinyEn,
-        ))
-        .await
-        .map_err(|e| e.to_string());
+    let models_dir = crate::local::tstt_models_root(app)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|e| format!("error: {e}"));
+    let default_model_downloaded = crate::local::tstt_models_root(app).map(|root| {
+        crate::tstt_models::is_present(
+            &crate::tstt_models::model_dir(&root, &crate::tstt_models::NANO),
+            &crate::tstt_models::NANO,
+        )
+    });
 
     SmokeReport {
         audio_provider_present,

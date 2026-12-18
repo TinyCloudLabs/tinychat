@@ -8,10 +8,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { useAppUnlocked } from "@/lib/appLock";
-import { resolveBuildInfo } from "@/lib/buildInfo";
 import { appPlatform } from "@/lib/platform";
 import { APP_STARTED_AT, FEEDBACK_ORIGIN, onReportBugRequest, screenSensitiveHeld, useOfferAfterScreenshot } from "@/lib/reportBug/config";
-import { osMajor, reportErrors, type RecentErrorLine, type ReportContext, type ReportTrigger } from "@/lib/reportBug/context";
+import { buildReportContext, reportErrors, type RecentErrorLine, type ReportContext, type ReportTrigger } from "@/lib/reportBug/context";
 import { snapshotBytes, type JpegBytes } from "@/lib/reportBug/image";
 import { nativeScreenshotReport } from "@/lib/reportBug/nativeScreenshot";
 import { createOfferPolicy } from "@/lib/reportBug/offerPolicy";
@@ -57,16 +56,14 @@ export default function ReportBugHost({ tcw, screenId, sensitive }: ReportBugHos
 
   const show = useCallback(async (trigger: ReportTrigger, shot: { bytes: JpegBytes; sensitive: boolean } | null) => {
     const now = Date.now();
-    const os = osMajor(platform, navigator.userAgent);
-    const context: ReportContext = {
-      app: await resolveBuildInfo(platform),
+    const context = await buildReportContext({
       platform,
-      ...(os ? { os } : {}),
+      userAgent: navigator.userAgent,
       screen: live.current.screenId,
-      client_time: new Date(now).toISOString(),
+      now,
       online: navigator.onLine,
       trigger,
-    };
+    });
     sentRef.current = false;
     setSheet((previous) => ({
       key: (previous?.key ?? 0) + 1,

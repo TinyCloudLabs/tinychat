@@ -212,6 +212,39 @@ test("a private insertion keeps the connected row mounted and at its reading off
   expect(main.scrollTop).toBe(300);
 });
 
+test("a live revision keeps a private recap in place and new connected cards wait while it has focus", async () => {
+  start();
+  const first = entry("Before recap", 0);
+  const { source } = store([first]);
+  let entries = [first];
+  const listeners = new Set<() => void>();
+  source.load = async () => ({ entries, settings: { defaultSelector: "both" } });
+  source.subscribe = listener => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+  const publish = () => act(async () => { for (const listener of listeners) listener(); });
+  await render(feed(source));
+  const main = host.querySelector("main")!;
+  const recap = host.querySelector<HTMLElement>("[data-personal-update]")!;
+  const button = recap.querySelector("button")!;
+  Object.defineProperty(main, "clientHeight", { value: 500, configurable: true });
+  Object.defineProperties(recap, {
+    offsetHeight: { value: 210, configurable: true },
+    offsetTop: { get: () => host.textContent.includes("Longer reply") ? 520 : 370, configurable: true },
+  });
+  main.scrollTop = 300;
+  await act(async () => button.focus());
+  entries = [{ ...first, state: { ...first.state, card: { ...first.state.card, body: "Longer reply" } } }];
+  await publish();
+  expect(host.textContent).toContain("Longer reply");
+  expect(main.scrollTop).toBe(450);
+  expect(document.activeElement).toBe(button);
+  entries = [entry("New arrival", 0), ...entries];
+  await publish();
+  expect(host.textContent).toContain("1 new update");
+  expect(host.textContent).not.toContain("New arrival");
+  expect(document.activeElement).toBe(button);
+  expect(main.scrollTop).toBe(450);
+});
+
 test("adaptive placement preserves curated order and puts a fresh recap before older items", async () => {
   start();
   const { source } = store([entry("Older", 2000)]);

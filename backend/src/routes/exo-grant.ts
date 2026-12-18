@@ -4,7 +4,7 @@ import { EXO_SYNC_GRANT_KIND } from "@tinyboilerplate/server";
 import type { DelegationStore } from "@tinyboilerplate/server";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { backendDelegationPolicyHash } from "../manifest.js";
-import { evictStoredGrantVerification, parseStoredGrant, verifyTranscriptWriterGrant } from "../delegation-verify.js";
+import { evictStoredGrantVerification, grantDependencies, parseStoredGrant, verifyTranscriptWriterGrant } from "../delegation-verify.js";
 import { activateVerifiedDelegation, DelegationActivationError } from "../portable-delegation.js";
 import { TenantCoordinator } from "../services/calendar-autojoin-store.js";
 import {
@@ -41,7 +41,7 @@ export function createExoGrantRouter(config: ExoGrantRoutesConfig) {
   const router = Router();
   const coordinator = config.coordinator ?? new TenantCoordinator();
   const accepts = new Map<string, number[]>();
-  const deps = { computeDelegationCid: config.node.computeDelegationCid.bind(config.node) };
+  const deps = grantDependencies(config.node);
   const parseOptions = { backendDid: config.backendDid, configuredHost: config.configuredHost, policy: POLICY };
   router.use(config.authMiddleware);
 

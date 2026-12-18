@@ -753,8 +753,8 @@ test("an officer reply cannot inherit an owner's receipt merely by reusing its m
   Object.assign(fixture.owner, { threadResponses: { [JSON.stringify(["ask", "ask-synthetic", messageId])]: "owner-message-response" } });
   const view = await mount(fixture.source);
   const items = [...card(view.host, posted.title).querySelectorAll('[aria-label="Comments"] li')];
-  expect(items.find((item) => item.textContent?.includes("Original owner message"))?.textContent).toContain("Received");
-  expect(items.find((item) => item.textContent?.includes("Separate incoming officer message"))?.textContent).not.toContain("Received");
+  expect(items.find((item) => item.textContent?.includes("Original owner message"))?.textContent).toContain("Seen by SyntheticOfficer");
+  expect(items.find((item) => item.textContent?.includes("Separate incoming officer message"))?.textContent).not.toContain("Seen by SyntheticOfficer");
 });
 
 test("an unresolved original thread destination is held instead of silently resending to the publisher", async () => {

@@ -510,7 +510,7 @@ export async function runPipelineAction(kind: PipelineActionKind, env: PipelineA
               case "note":
                 if (env.input.device === "mac") {
                   const queue = getDesktopWhisperQueue();
-                  if (!queue) return "Whisper is unavailable on this Mac. Try again after opening Capture settings.";
+                  if (!queue) return "Local transcription is unavailable on this computer. Try again after opening Capture settings.";
                   await queue.retry(env.id);
                   return null;
                 }

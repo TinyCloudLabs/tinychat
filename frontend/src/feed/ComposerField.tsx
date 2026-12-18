@@ -5,7 +5,7 @@
 import type { ReactNode, Ref } from "react";
 import { XIcon } from "lucide-react";
 
-export function ComposerField({ value, onValue, label, placeholder, id, name, disabled = false, autoFocus = false, inputRef, onCancel, send }: {
+export function ComposerField({ value, onValue, label, placeholder, id, name, disabled = false, autoFocus = false, invalid = false, describedBy, inputRef, onCancel, send }: {
   value: string;
   onValue: (value: string) => void;
   /** The field's accessible name. */
@@ -15,6 +15,8 @@ export function ComposerField({ value, onValue, label, placeholder, id, name, di
   name?: string;
   disabled?: boolean;
   autoFocus?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
   inputRef?: Ref<HTMLTextAreaElement>;
   /** Shows Cancel inside the field. */
   onCancel?: () => void;
@@ -27,7 +29,10 @@ export function ComposerField({ value, onValue, label, placeholder, id, name, di
     {onCancel && <button type="button" aria-label="Cancel" onClick={onCancel} className="group flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground focus-visible:outline-none fine:m-1 fine:size-9 fine:hover:text-foreground">
       <span className="flex size-7 items-center justify-center rounded-full group-focus-visible:ring-2 group-focus-visible:ring-ring"><XIcon aria-hidden className="size-4" /></span>
     </button>}
-    <textarea ref={inputRef} id={id} name={name} rows={1} autoFocus={autoFocus} aria-label={label} placeholder={placeholder} value={value} disabled={disabled} onInput={(event) => onValue(event.currentTarget.value)}
+    <textarea ref={inputRef} id={id} name={name} rows={1} autoFocus={autoFocus} aria-label={label} placeholder={placeholder} value={value} disabled={disabled}
+      {...(invalid ? { "aria-invalid": true as const } : {})}
+      {...(describedBy ? { "aria-describedby": describedBy } : {})}
+      onInput={(event) => onValue(event.currentTarget.value)}
       className={`block max-h-[13.25rem] min-h-11 min-w-0 flex-1 resize-none bg-transparent py-2.5 text-base leading-6 [field-sizing:content] placeholder:text-muted-foreground focus:outline-none disabled:opacity-60 ${onCancel ? "" : "pl-4"} ${send ? "" : "pr-4"}`} />
     {send && <div className="shrink-0 fine:m-1">{send}</div>}
   </div>;

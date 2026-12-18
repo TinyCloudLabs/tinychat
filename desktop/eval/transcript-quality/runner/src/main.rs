@@ -1,18 +1,15 @@
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use anlg_audio_utils::Source;
-use axum::http::StatusCode;
 use exo_local_transcription::{audio_import::normalize_and_import_at, request::RequestSpec};
-use futures_util::StreamExt;
-use owhisper_client::WhisperCppAdapter;
-use owhisper_interface::{ListenParams, batch_stream::BatchStreamEvent};
 use serde_json::json;
-use transcribe_whisper_local::TranscribeService;
 
 type Result<T, E = Box<dyn Error>> = std::result::Result<T, E>;
+
 fn system_audio_from_spec(fixture: &Path) -> Result<bool> {
     let spec: serde_json::Value = serde_json::from_slice(&fs::read(fixture.join("spec.json"))?)?;
     spec.get("systemAudio")
@@ -22,8 +19,9 @@ fn system_audio_from_spec(fixture: &Path) -> Result<bool> {
 
 fn model_id(model: &Path) -> Result<&'static str> {
     match model.file_name().and_then(|name| name.to_str()) {
-        Some("ggml-small-q8_0.bin") => Ok("QuantizedSmall"),
-        Some("ggml-large-v3-turbo-q8_0.bin") => Ok("QuantizedLargeTurbo"),
+        Some("cohere_2b.q8.tstt") => Ok("cohere-transcribe-2.0"),
+        Some("cohere_nano.q8.tstt") => Ok("cohere-transcribe-2.0-nano"),
+        Some("accurate.q8.tstt") => Ok("parakeet-tdt-110m-en"),
         _ => Err(format!("unsupported --model filename: {}", model.display()).into()),
     }
 }
@@ -82,7 +80,7 @@ impl Args {
             }
         }
         if vocabulary.as_deref() != Some("off") {
-            return Err("--vocabulary off is required (on is not available until E)".into());
+            return Err("--vocabulary off is required".into());
         }
         let input = input.ok_or("required: --input mono|channels")?;
         if input != "mono" && input != "channels" {
@@ -93,7 +91,7 @@ impl Args {
         }
         Ok(Self {
             fixture: PathBuf::from(fixture.ok_or("required: --fixture <directory>")?),
-            model: PathBuf::from(model.ok_or("required: --model <ggml-model.bin>")?),
+            model: PathBuf::from(model.ok_or("required: --model <model.tstt>")?),
             output: PathBuf::from(output.ok_or("required: --output <directory>")?),
             input,
             channels_audio: channels_audio.map(PathBuf::from),
@@ -101,8 +99,7 @@ impl Args {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let args = Args::parse()?;
     let fixture = fs::canonicalize(&args.fixture)?;
     let model = fs::canonicalize(&args.model)?;
@@ -127,22 +124,17 @@ async fn main() -> Result<()> {
             audio.count() as f64 / channels / 16_000.0
         });
 
-    // Mono uses exactly the production importer, including the recorder's MP3
-    // decoding/re-encoding and its segment markers. Keep all scratch state local
-    // to this run; importer deletes the copied session, never the fixture.
     let scratch = tempfile::tempdir()?;
     let selected = if args.input == "mono" {
         import_mono(&source, scratch.path(), system_audio)?
     } else {
-        // BR's stereo copy, or an explicitly supplied stereo fixture pending BR.
-        // Never mistake the raw recorder segment for BR's encoded copy.
         let channels = match args.channels_audio {
             Some(path) => path,
             None => fixture.join("audio.channels.mp3"),
         };
         if !channels.is_file() || channels.metadata()?.len() == 0 {
             return Err(format!(
-                "missing stereo copy {}; pass --channels-audio <stereo-fixture.mp3> until BR",
+                "missing stereo copy {}; pass --channels-audio <stereo-fixture.mp3>",
                 channels.display()
             )
             .into());
@@ -159,28 +151,18 @@ async fn main() -> Result<()> {
         model: request_model,
         keywords,
     } = RequestSpec::production(model_id);
-    let params = ListenParams {
-        languages: languages
-            .iter()
-            .map(|language| language.parse())
-            .collect::<std::result::Result<Vec<_>, _>>()?,
-        model: Some(request_model.clone()),
-        keywords: keywords.clone(),
-        channels: if args.input == "channels" { 2 } else { 1 },
-        ..Default::default()
-    };
+    let language = languages.first().map(String::as_str);
 
-    let service = TranscribeService::builder()
-        .model_path(model.clone())
-        .build()
-        .into_router(|error: String| async move { (StatusCode::INTERNAL_SERVER_ERROR, error) });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}/v1", listener.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(listener, service).await });
+    let cancel = AtomicBool::new(false);
     let started = Instant::now();
-    let result = transcribe(&base, &params, &selected).await;
-    server.abort();
-    let (response, max_sse_gap) = result?;
+    let response = tstt_engine::transcribe_file(
+        &model,
+        &selected,
+        &request_model,
+        language,
+        &cancel,
+        |_| {},
+    )?;
     let elapsed = started.elapsed().as_secs_f64();
 
     fs::create_dir_all(&args.output)?;
@@ -194,52 +176,21 @@ async fn main() -> Result<()> {
             "version": 1,
             "fixture": fixture.display().to_string(),
             "modelPath": model.display().to_string(),
+            "modelId": model_id,
             "input": args.input,
             "systemAudio": system_audio,
             "vocabulary": "off",
             "request": { "languages": languages, "model": request_model, "keywords": keywords },
             "noteDurationSeconds": seconds,
-            "runtime": { "maxSseGapSeconds": max_sse_gap, "realTimeFactor": elapsed / seconds, "elapsedSeconds": elapsed, "peakMemoryBytes": peak_memory_bytes() }
+            "runtime": { "realTimeFactor": elapsed / seconds, "elapsedSeconds": elapsed, "peakMemoryBytes": peak_memory_bytes() }
         }))?,
     )?;
     Ok(())
 }
 
-async fn transcribe(
-    base: &str,
-    params: &ListenParams,
-    audio: &Path,
-) -> Result<(owhisper_interface::batch::Response, f64)> {
-    let mut last_event = Instant::now();
-    let mut stream = WhisperCppAdapter::transcribe_file_streaming(base, params, audio).await?;
-    let mut max_gap: f64 = 0.0;
-    let mut result = None;
-    while let Some(event) = stream.next().await {
-        max_gap = max_gap.max(last_event.elapsed().as_secs_f64());
-        last_event = Instant::now();
-        match event? {
-            BatchStreamEvent::Result { response } => {
-                if result.replace(response).is_some() {
-                    return Err("duplicate final transcription result".into());
-                }
-            }
-            BatchStreamEvent::Error { error_message, .. } => return Err(error_message.into()),
-            BatchStreamEvent::Progress { .. }
-            | BatchStreamEvent::Segment { .. }
-            | BatchStreamEvent::Terminal { .. } => {}
-        }
-    }
-    Ok((
-        result.ok_or("transcription stream ended without a result")?,
-        max_gap,
-    ))
-}
-
 #[cfg(unix)]
 fn peak_memory_bytes() -> Option<u64> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // getrusage initializes the entire struct on success. Linux reports KiB;
-    // macOS reports bytes.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
         return None;
     }
@@ -264,16 +215,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn supported_models_match_desktop_whisper_ids() {
+    fn supported_models_match_desktop_tstt_ids() {
         assert_eq!(
-            model_id(Path::new("/models/ggml-small-q8_0.bin")).unwrap(),
-            "QuantizedSmall"
+            model_id(Path::new("/models/cohere_2b.q8.tstt")).unwrap(),
+            "cohere-transcribe-2.0"
         );
         assert_eq!(
-            model_id(Path::new("/models/ggml-large-v3-turbo-q8_0.bin")).unwrap(),
-            "QuantizedLargeTurbo"
+            model_id(Path::new("/models/cohere_nano.q8.tstt")).unwrap(),
+            "cohere-transcribe-2.0-nano"
         );
-        assert!(model_id(Path::new("/models/ggml-medium.bin")).is_err());
+        assert_eq!(
+            model_id(Path::new("/models/accurate.q8.tstt")).unwrap(),
+            "parakeet-tdt-110m-en"
+        );
+        assert!(model_id(Path::new("/models/ggml-small-q8_0.bin")).is_err());
     }
 
     #[test]

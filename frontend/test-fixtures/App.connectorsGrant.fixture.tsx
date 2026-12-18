@@ -10,6 +10,7 @@ import { validateManifest } from "@tinycloud/sdk-core";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { installDom } from "@/test/dom";
 import { PlatformContext } from "@/lib/platform";
+import { appFirstLoadSettled, resetAppFirstLoad } from "@/lib/replication/replicationFirstLoad";
 import { __resetStorageStatusForTests } from "@/lib/storageStatus";
 
 const ADDRESS = "0x00000000000000000000000000000000000000a1";
@@ -396,7 +397,13 @@ test("opening Connectors asks once: Continue signs the single sign-in manifest, 
   await navigate("/chat/connectors");
   expect(prompt("connectors")?.textContent).toContain("Allow Connectors");
   expect(mounted).not.toContain("ConnectorsPage");
+  // Simulate startReplicationFill resetting the first-load gate right before the tcw swap:
+  // App's afterFeedFirst effect must re-run on the new tcw and settle the gate without stalling.
+  resetAppFirstLoad();
+  let settledAfterSwap = false;
+  void appFirstLoadSettled().then(() => { settledAfterSwap = true; });
   await clickInPrompt("connectors", "Continue");
+  expect(settledAfterSwap).toBe(true);
   expect(reauthInstances).toBe(1);
   expect(reauthConfig!.manifest).toEqual(expectedSignInManifest());
   expect(persistedSessions).toEqual([{ tag: "re-authorised session" }]);
@@ -590,7 +597,7 @@ test("an old full web session remembers a connected source and keeps its backgro
   const queries: string[] = [];
   restored.sql = { db: () => ({ query: async (sql: string) => {
     queries.push(sql);
-    return { ok: true, data: { rows: [["fireflies", "connected", null, null, null, 0]] } };
+    return { ok: true, data: { rows: [["c", "fireflies", "connected", null, null, null, 0]] } };
   } }) } as unknown as TinyCloudWeb["sql"];
   localStorage.setItem(REVISION_KEY, "4");
   localStorage.setItem(APP_SESSION_KEY, JSON.stringify({ token: "bearer", expiresAt: Date.now() + 60_000, address: ADDRESS }));
@@ -599,7 +606,7 @@ test("an old full web session remembers a connected source and keeps its backgro
   expect(JSON.parse(localStorage.getItem(FEATURES_KEY)!)).toEqual(["connectors"]);
   const connectionReads = queries.filter((sql) => sql.includes("FROM connector_state"));
   expect(connectionReads).toHaveLength(1);
-  expect(connectionReads[0]).toStartWith("SELECT connector_id");
+  expect(connectionReads[0]).toStartWith("SELECT 'c', connector_id");
   for (const lane of CONNECTORS_LANES) expect(mounted).toContain(lane);
 });
 

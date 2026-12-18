@@ -156,11 +156,11 @@ test("an explicit resend from Home keeps the id of the message it resends", asyn
   expect(JSON.parse(f.values.get(key)!.text)).toEqual({ kind: "ask", id: record.id, at: T1, text: "Sending this again.", resendOf: original });
 });
 
-test("a note the sitrep UI would refuse is not written through: a secret, over 1000 characters, another card's, a bad or traversing id, an author field, or saved as an answer", async () => {
+test("a note the sitrep UI would refuse is not written through: a secret, over 2500 characters, another card's, a bad or traversing id, an author field, or saved as an answer", async () => {
   const { f, record, card } = await mirrored("ask");
   const refused = [
     await message(f, card, { type: "sitrep.thread", version: 1, data: homeNote("ask", record.id, `The code is ${PRIVATE} ghp_${"a".repeat(36)}`) }),
-    await message(f, card, { type: "sitrep.thread", version: 1, data: homeNote("ask", record.id, "x".repeat(1001)) }),
+    await message(f, card, { type: "sitrep.thread", version: 1, data: homeNote("ask", record.id, "x".repeat(2501)) }),
     await message(f, card, { type: "sitrep.thread", version: 1, data: homeNote("ask", "another-card", "Wrong card") }),
     await message(f, card, { type: "sitrep.thread", version: 1, data: homeNote("ask", record.id, "Bad id", { messageId: `${compactStamp(T0)}-${NONCE}` }) }),
     await message(f, card, { type: "sitrep.thread", version: 1, data: homeNote("ask", record.id, "Traversal", { messageId: `../../answers/${record.id}/${compactStamp(T1)}-${NONCE}` }) }),

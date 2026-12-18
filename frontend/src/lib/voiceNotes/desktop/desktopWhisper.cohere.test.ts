@@ -36,8 +36,8 @@ type Emit = (event: TranscriptionEvent) => void;
 
 /** One real queue job with `model` selected and on disk; `answer` plays the native side's events. */
 async function run(model: string, {
-  localSttBridge = true, onDisk = true, channels, answer,
-}: { localSttBridge?: boolean; onDisk?: boolean; channels?: 1 | 2; answer?: (id: string, emit: Emit) => void } = {}) {
+  onDisk = true, channels, answer,
+}: { onDisk?: boolean; channels?: 1 | 2; answer?: (id: string, emit: Emit) => void } = {}) {
   const calls: string[] = [];
   const started: unknown[] = [];
   const updates: NoteSttState[] = [];
@@ -61,16 +61,11 @@ async function run(model: string, {
   const emit: Emit = (event) => listener(event);
   const play = answer ?? ((id: string) => emit({ type: "completed", session_id: id, mode: "direct", response: response(120) }));
   const whisper: DesktopWhisperBridge = {
-    startServer: async (server) => { calls.push(`startServer:${server}`); return "http://127.0.0.1:0"; },
-    stopServer: async () => { calls.push("stopServer"); },
     stopTranscription: async () => {},
     onTranscription: async (cb) => { listener = cb; return () => {}; },
-    startTranscription: async (params) => { calls.push("startTranscription"); started.push(params); play(params.id, emit); },
-    ...(localSttBridge ? {
-      startLocalStt: async (params: { id: string; stageId: string; model: InProcessLocalSttModel }) => {
-        calls.push("startLocalStt"); started.push(params); play(params.id, emit);
-      },
-    } : {}),
+    startLocalStt: async (params: { id: string; stageId: string; model: InProcessLocalSttModel }) => {
+      calls.push("startLocalStt"); started.push(params); play(params.id, emit);
+    },
   };
   const queue = createDesktopWhisperQueue({ store, files, whisper, captureLive: () => false, nameCallSpeakers: async (_note, transcript) => transcript });
   try {
@@ -163,15 +158,6 @@ describe("Cohere Transcribe in the after-stop queue", () => {
     expect(job?.model).toBe("missing");
     expect(calls).not.toContain("startLocalStt");
     expect(calls).not.toContain("recorder_whisper_stage_audio");
-  });
-
-  test("a bridge without startLocalStt waits for a Whisper model before staging and starts nothing", async () => {
-    const { job, calls } = await run(COHERE_NANO, { localSttBridge: false });
-    expect(job?.state).toBe("waiting_for_model");
-    expect(job?.error).toBe("unavailable: this app cannot run Cohere Transcribe; select a Whisper model in Capture settings");
-    expect(calls).not.toContain("recorder_whisper_stage_audio");
-    expect(calls).not.toContain("startTranscription");
-    expect(calls.some((call) => call.startsWith("startServer"))).toBe(false);
   });
 });
 

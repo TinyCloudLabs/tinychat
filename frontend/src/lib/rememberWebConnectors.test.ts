@@ -14,11 +14,11 @@ function fixture(covered: boolean, state: "connected" | "disconnected" | "empty"
   const reads: unknown[][] = [];
   const tcw = {
     hasPermissions: () => covered,
-    sql: { db: () => ({ query: async (sql: string, params: unknown[]) => {
+    sql: { db: () => ({ query: async (sql: string, params: unknown[] = []) => {
       reads.push([sql, params]);
       if (state === "throw") throw new Error("unreachable");
       if (state === "error") return { ok: false, error: { code: "NETWORK_ERROR", message: "unreachable" } };
-      return { ok: true, data: { rows: state === "empty" ? [] : [[params[0], state, null, null, null, 0]] } };
+      return { ok: true, data: { rows: state === "empty" ? [] : [["c", "fireflies", state, null, null, null, 0]] } };
     } }) },
   } as unknown as TinyCloudWeb;
   return { store, tcw, reads };
@@ -30,11 +30,10 @@ test("a covering old web session with a connected source remembers Connectors in
   store.setItem(`xyz.tinycloud.tinychat:home-features:${ADDRESS}`, JSON.stringify(["recording"]));
   await rememberExistingWebConnectors(store, tcw, ADDRESS);
   expect(readHomeFeatures(store, ADDRESS)).toEqual(["connectors"]);
-  expect(reads).toHaveLength(2); // schema probe, then the connector row
-  expect(reads[1][0]).toStartWith("SELECT connector_id");
-  expect(reads[1][1]).toEqual(["fireflies"]);
+  expect(reads).toHaveLength(1); // single coalesced startup query
+  expect(reads[0][0]).toContain("FROM connector_state");
   await rememberExistingWebConnectors(store, tcw, ADDRESS);
-  expect(reads).toHaveLength(2);
+  expect(reads).toHaveLength(1);
 });
 
 for (const state of ["empty", "disconnected", "error", "throw"] as const) {
@@ -42,8 +41,7 @@ for (const state of ["empty", "disconnected", "error", "throw"] as const) {
     const { store, tcw, reads } = fixture(true, state);
     await rememberExistingWebConnectors(store, tcw, ADDRESS);
     expect(readHomeFeatures(store, ADDRESS)).toEqual([]);
-    // empty: the probe finds no table for each of 3 connectors; disconnected: probe + row for each; error/throw: stop at the first probe.
-    expect(reads).toHaveLength(state === "empty" ? 3 : state === "disconnected" ? 6 : 1);
+    expect(reads).toHaveLength(1);
   });
 }
 

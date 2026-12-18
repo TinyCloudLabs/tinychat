@@ -1,6 +1,6 @@
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { assertKvResult, isKvMissingKeyResult } from "@tinyboilerplate/server";
-import { EXO_JOBS_PREFIX, parseStoredGrant } from "../delegation-verify.js";
+import { EXO_JOBS_PREFIX, grantDependencies, parseStoredGrant } from "../delegation-verify.js";
 import { activateVerifiedDelegation } from "../portable-delegation.js";
 import { storedDelegationMatchesBackend } from "../routes/delegations.js";
 import {
@@ -200,7 +200,7 @@ export type OwnerGrantOpener = ((owner: string) => Promise<ExoActivatedGrant | n
  */
 export function createOwnerGrantOpener(config: OwnerGrantOpenerConfig): OwnerGrantOpener {
   const now = config.now ?? Date.now;
-  const deps = { computeDelegationCid: config.node.computeDelegationCid.bind(config.node) };
+  const deps = grantDependencies(config.node);
   const openOnce = async (owner: string): Promise<ExoActivatedGrant | null> => {
     try {
       const address = normalizeOwner(owner);

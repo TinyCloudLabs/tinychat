@@ -4,7 +4,7 @@ import { DelegationStore, TRANSCRIPT_WRITER_GRANT_KIND, verifySIWE } from "@tiny
 import { APP_ID } from "@tinyboilerplate/core";
 import { makePkhSpaceId } from "@tinycloud/sdk-core";
 import { activateVerifiedDelegation } from "../portable-delegation.js";
-import { parseStoredGrant, verifyTranscriptWriterGrant, verificationCacheKey, type GrantResult } from "../delegation-verify.js";
+import { grantDependencies, parseStoredGrant, verifyTranscriptWriterGrant, verificationCacheKey, type GrantResult } from "../delegation-verify.js";
 import { makeSignedTranscriptGrant, type SignedTranscriptGrant, type TranscriptAtt } from "./helpers/transcript-grant.js";
 
 function verify(grant: SignedTranscriptGrant, address = grant.address, now?: number) {
@@ -227,6 +227,77 @@ describe("signed transcript grant verifier", () => {
     }
     const foreign = await makeSignedTranscriptGrant({ host: "https://tee.node.tinycloud.xyz" });
     await expectCode(foreign, "untrusted_host");
+  });
+
+  it("accepts a grant made on a node the owner's location record names, and activates it there", async () => {
+    const grant = await makeSignedTranscriptGrant({ host: "https://personal-node.example" });
+    const lookups: Array<{ permissions: unknown; noEntryHost: string }> = [];
+    const resolveRegisteredDelegationHost = mock(async (permissions: unknown, noEntryHost: string) => {
+      lookups.push({ permissions, noEntryHost });
+      return "https://personal-node.example/";
+    });
+    const result = await verifyTranscriptWriterGrant({
+      serialized: grant.serialized, siwe: grant.siwe, signature: grant.signature,
+      address: grant.address, backendDid: grant.backendDid, configuredHost: grant.configuredHost,
+    }, { computeDelegationCid: grant.computeDelegationCid, resolveRegisteredDelegationHost } as never);
+    const verified = assertSuccess(result);
+    expect(verified.host).toBe("https://personal-node.example");
+    expect(lookups).toEqual([{
+      permissions: verified.resources.map(({ service, space, path, actions }) => ({ service, space, path, actions })),
+      noEntryHost: grant.configuredHost,
+    }]);
+    const hosts: unknown[] = [];
+    const node = { useDelegation: mock(async (dto: Record<string, unknown>) => { hosts.push(dto.host); return { kv: {}, sql: {} }; }) } as unknown as TinyCloudNode;
+    await activateVerifiedDelegation(node, verified, { host: grant.configuredHost });
+    expect(hosts).toEqual(["https://personal-node.example", "https://personal-node.example"]);
+  });
+
+  it("refuses a grant made on another node when the owner has no record or the record lists no node for the space", async () => {
+    const grant = await makeSignedTranscriptGrant({ host: "https://personal-node.example" });
+    const unlisted = Object.assign(new Error("No usable TinyCloud host is registered"), { code: "node_not_found", verdict: { status: "registered" } });
+    for (const resolveRegisteredDelegationHost of [async () => undefined, async () => { throw unlisted; }]) {
+      assertFailure(await verifyTranscriptWriterGrant({
+        serialized: grant.serialized, siwe: grant.siwe, signature: grant.signature,
+        address: grant.address, backendDid: grant.backendDid, configuredHost: grant.configuredHost,
+      }, { computeDelegationCid: grant.computeDelegationCid, resolveRegisteredDelegationHost } as never), "untrusted_host");
+    }
+    for (const host of ["https://personal-node.example/path", "https://user:pass@personal-node.example", "ftp://personal-node.example"]) {
+      const resolveRegisteredDelegationHost = mock(async () => "https://personal-node.example");
+      const odd = await makeSignedTranscriptGrant({ host });
+      assertFailure(await verifyTranscriptWriterGrant({
+        serialized: odd.serialized, siwe: odd.siwe, signature: odd.signature,
+        address: odd.address, backendDid: odd.backendDid, configuredHost: odd.configuredHost,
+      }, { computeDelegationCid: odd.computeDelegationCid, resolveRegisteredDelegationHost } as never), "untrusted_host");
+      expect(resolveRegisteredDelegationHost).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps a stored grant for another node when the registry cannot be read", async () => {
+    const grant = await makeSignedTranscriptGrant({ host: "https://personal-node.example" });
+    const outage = Object.assign(new Error("registry unavailable"), { code: "registry_unavailable" });
+    const deps = { computeDelegationCid: grant.computeDelegationCid, resolveRegisteredDelegationHost: async () => { throw outage; } } as never;
+    // A thrown error, not a failed result: callers remove a stored grant only on a failed result.
+    await expect(parseStoredGrant(grant.address, grant.envelope, { backendDid: grant.backendDid, configuredHost: grant.configuredHost }, deps)).rejects.toBe(outage);
+  });
+
+  it("reads no record for a grant made on the configured node", async () => {
+    const grant = await makeSignedTranscriptGrant();
+    const resolveRegisteredDelegationHost = mock(async () => "https://personal-node.example");
+    const verified = assertSuccess(await verifyTranscriptWriterGrant({
+      serialized: grant.serialized, siwe: grant.siwe, signature: grant.signature,
+      address: grant.address, backendDid: grant.backendDid, configuredHost: grant.configuredHost,
+    }, { computeDelegationCid: grant.computeDelegationCid, resolveRegisteredDelegationHost } as never));
+    expect(verified.host).toBeUndefined();
+    expect(resolveRegisteredDelegationHost).not.toHaveBeenCalled();
+  });
+
+  it("grantDependencies reads the owner's record through the node", async () => {
+    const resolveRegisteredDelegationHost = mock(async () => "https://personal-node.example");
+    const node = { computeDelegationCid: (authorization: string) => `cid:${authorization}`, resolveRegisteredDelegationHost };
+    const deps = grantDependencies(node as never);
+    expect(deps.computeDelegationCid("a")).toBe("cid:a");
+    expect(await deps.resolveRegisteredDelegationHost?.([], "https://node.example")).toBe("https://personal-node.example");
+    expect(grantDependencies({ computeDelegationCid: () => "x" } as never).resolveRegisteredDelegationHost).toBeUndefined();
   });
 
   it("persists signed envelope through a fresh store and rejects tampered persisted material", async () => {

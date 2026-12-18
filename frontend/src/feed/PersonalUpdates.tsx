@@ -32,20 +32,22 @@ export const STREAM_ROWS = "li[data-card-key], li[data-personal-update]";
 interface AnchorProps {
   root: RefObject<HTMLElement | null>;
   personal: string;
-  connectedCount: number;
+  snapshotAnchor: RefObject<unknown>;
   mode: string;
 }
 interface Anchor { row: HTMLElement; top: number }
 
 /**
  * A private refresh does not commit a HomeFeedSnapshot. Measure before React changes
- * the list so a new post above the reading line (or a connected arrival above a
- * private post) doesn't move the reader. Never hold a stale private slot on screen.
+ * the list so a new post above the reading line
+ * doesn't move the reader. Never hold a stale private slot on screen.
  */
 export class PersonalStreamAnchor extends Component<AnchorProps, object, Anchor | null> {
   getSnapshotBeforeUpdate(previous: AnchorProps): Anchor | null {
-    const { personal, connectedCount, mode } = this.props;
-    if (previous.mode !== mode || (previous.personal === personal && (!personal || previous.connectedCount === connectedCount))) return null;
+    const { personal, mode, snapshotAnchor } = this.props;
+    // Home already measured a connected update in this commit. Its lineage
+    // anchor covers both kinds of row, so never compensate the same change twice.
+    if (snapshotAnchor.current || previous.mode !== mode || previous.personal === personal) return null;
     const root = this.props.root.current;
     if (!root || root.scrollTop <= 0 || !root.clientHeight) return null;
     const focused = root.ownerDocument.activeElement?.closest<HTMLElement>(STREAM_ROWS);

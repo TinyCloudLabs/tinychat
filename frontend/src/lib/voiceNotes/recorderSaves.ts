@@ -392,7 +392,7 @@ async function recordRowId(
   checkActive: () => void,
 ): Promise<void> {
   let fresh = recording;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     checkActive();
     const patch = { audio: { ...(fresh.ledger?.audio ?? { state: "pending" as const, rowId: null, at: null }), rowId } };
     try {
@@ -591,27 +591,36 @@ export async function saveNoteForAccount(tcw: TinyCloudWeb, ctx: AccountContext,
     const receipt = saved.data.verifiedInSpace;
     const patch = { audio: { state: "saved" as const, rowId: saved.data.id, at: Date.now(),
       ...(receipt ? { verifiedInSpace: receipt } : {}) } };
-    let fresh = recording;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const readCurrent = async () => (await withVoiceNoteSaveDeadline(`native listPending id=${recording.id}`, () => VoiceNotes.listPending())).recordings.find((note) => note.id === recording.id);
+    const hasSavedAudio = (note: VoiceNoteRecording) => note.ledger?.audio.state === "saved"
+      && (!receipt || (note.ledger.audio.verifiedInSpace?.sha256 === receipt.sha256 && note.ledger.audio.verifiedInSpace.size === receipt.size));
+    const storeError = () => failedOutcome(Object.assign(new Error(`Could not update ${deviceName()}'s saved-note status`), { code: "STORE_ERROR" }));
+    const savedResult = (): SaveOutcome => {
+      enforceAudioCacheAfterSave(recording.id);
+      return { kind: "saved", audio: null, cleanupError: null, noteSyncError: saved.data.noteSyncError };
+    };
+    const latest = await readCurrent();
+    checkActive();
+    if (latest) {
+      if (latest.owner !== ctx.did || isLegacyNote(latest)) return storeError();
+      if (hasSavedAudio(latest)) return savedResult();
+    }
+    let fresh = latest ?? recording;
+    for (let attempt = 0; attempt < 4; attempt++) {
       check();
       try {
         await withVoiceNoteSaveDeadline(`native updateLedger id=${recording.id}`, () => VoiceNotes.updateLedger({ id: recording.id, did: ctx.did, rev: fresh.rev ?? 0, patch }));
-        enforceAudioCacheAfterSave(recording.id);
-        return { kind: "saved", audio: null, cleanupError: null, noteSyncError: saved.data.noteSyncError };
+        return savedResult();
       } catch (caught) {
         if (errorCode(caught) !== "rev_conflict") throw caught;
         check();
-        const current = (await withVoiceNoteSaveDeadline(`native listPending id=${recording.id}`, () => VoiceNotes.listPending())).recordings.find((note) => note.id === recording.id);
+        const current = await readCurrent();
         if (!current || current.owner !== ctx.did || isLegacyNote(current)) throw caught;
-        if (current.ledger?.audio.state === "saved"
-          && (!receipt || (current.ledger.audio.verifiedInSpace?.sha256 === receipt.sha256
-            && current.ledger.audio.verifiedInSpace.size === receipt.size))) {
-          enforceAudioCacheAfterSave(recording.id); return { kind: "saved", audio: null, cleanupError: null,
-          noteSyncError: saved.data.noteSyncError }; }
+        if (hasSavedAudio(current)) return savedResult();
         fresh = current;
       }
     }
-    return failedOutcome(Object.assign(new Error(`Could not update ${deviceName()}'s saved-note status`), { code: "STORE_ERROR" }));
+    return storeError();
   } catch (caught) {
     return isDiscarded(recording.id)
       ? { kind: "discarded", cleanupError: await deleteDiscarded(recording.id) }

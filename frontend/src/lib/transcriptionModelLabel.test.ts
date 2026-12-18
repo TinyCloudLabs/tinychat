@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { transcriptionModelLabel } from "./transcriptionModelLabel";
 import {
-  LOCAL_APPLE_SPEECH_MODEL, LOCAL_COHERE_2B_MODEL, LOCAL_COHERE_NANO_MODEL, LOCAL_PARAKEET_MODEL, LOCAL_WHISPER_MODELS,
+  LOCAL_APPLE_SPEECH_MODEL, LOCAL_COHERE_2B_MODEL, LOCAL_COHERE_NANO_MODEL, LOCAL_DESKTOP_MODELS, LOCAL_PARAKEET_110M_MODEL,
 } from "@/lib/localTranscriber";
 
 describe("transcriptionModelLabel", () => {
@@ -48,33 +48,9 @@ describe("transcriptionModelLabel", () => {
     expect(transcriptionModelLabel("__proto__")).toBe("__proto__");
   });
 
-  test("names each local model with the desktop's native display name, the one its recorder caption shows", () => {
-    const native: Record<string, string> = {
-      QuantizedTinyEn: "Whisper Tiny (English)",
-      QuantizedTiny: "Whisper Tiny (Multilingual)",
-      QuantizedBaseEn: "Whisper Base (English)",
-      QuantizedBase: "Whisper Base (Multilingual)",
-      QuantizedSmallEn: "Whisper Small (English)",
-      QuantizedSmall: "Whisper Small (Multilingual)",
-      QuantizedLargeTurbo: "Whisper Large Turbo (Multilingual)",
-    };
-    for (const model of LOCAL_WHISPER_MODELS) {
-      expect(transcriptionModelLabel(model.id)).toBe(native[model.id]);
-    }
-  });
-
-  // Picker wording that differs from the saved label today. The picker is not changed by this PR; when the picker
-  // is fixed, its label matches the saved label and this test fails, so the entry must be removed.
-  const PICKER_WORDING_DRIFT: Record<string, string> = {
-    QuantizedTiny: "Whisper Tiny (multilingual)",
-    QuantizedBase: "Whisper Base (multilingual)",
-    QuantizedSmall: "Whisper Small (multilingual)",
-    QuantizedLargeTurbo: "Whisper Large Turbo",
-  };
-
-  test("each local model's picker label equals its saved label, except the known wording drift", () => {
-    for (const model of LOCAL_WHISPER_MODELS) {
-      expect(model.label).toBe(PICKER_WORDING_DRIFT[model.id] ?? transcriptionModelLabel(model.id));
+  test("each desktop local model's picker label equals its saved label", () => {
+    for (const model of LOCAL_DESKTOP_MODELS) {
+      expect(transcriptionModelLabel(model.id)).toBe(model.label);
     }
   });
 
@@ -90,8 +66,8 @@ describe("transcriptionModelLabel", () => {
     expect(transcriptionModelLabel(LOCAL_COHERE_2B_MODEL.id)).toBe(LOCAL_COHERE_2B_MODEL.label);
   });
 
-  test("names Parakeet on the Mac (the Soniqo model id the desktop records) as its settings row does", () => {
+  test("names Parakeet TDT 110M on desktop as its settings row does, and preserves historical Soniqo label", () => {
     expect(transcriptionModelLabel("soniqo-parakeet-batch")).toBe("Parakeet TDT 0.6B v3");
-    expect(transcriptionModelLabel(LOCAL_PARAKEET_MODEL.id)).toBe(LOCAL_PARAKEET_MODEL.label);
+    expect(transcriptionModelLabel(LOCAL_PARAKEET_110M_MODEL.id)).toBe(LOCAL_PARAKEET_110M_MODEL.label);
   });
 });

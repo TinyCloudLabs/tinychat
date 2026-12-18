@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import type { FeedDatabase } from "@tinycloud/sdk-services/feed";
-import { cardMdAgents, cardMdVersion, deliverCardMd, readCardMd, saveCardMd, seedCardMd } from "./cardMd";
+import { cardMdAgents, cardMdVersion, deliverCardMd, PRIOR_DEFAULT_VERSIONS, readCardMd, saveCardMd, seedCardMd, upgradeDefaultCardMd } from "./cardMd";
 import { CARD_MD_DEFAULT } from "./cardMdDefault";
 
 /** A FeedDatabase over a real in-memory SQLite, answering in the node's shape (columns plus row arrays). */
@@ -134,4 +134,35 @@ test("one agent's failed write doesn't stop the others", async () => {
   ]);
   expect(await readCardMd(database("xyz.tinycloud.tinychat/feed/feed_responses_a"))).toEqual(record);
   expect(await readCardMd(database("xyz.tinycloud.tinychat/feed/feed_responses_d"))).toEqual(record);
+});
+
+test("upgradeDefaultCardMd upgrades untouched prior defaults and preserves custom, cleared, and mismatched rows", async () => {
+  expect(PRIOR_DEFAULT_VERSIONS.has("ce089aab8391")).toBe(true);
+
+  const priorText = "# old default card.md";
+  const priorHash = cardMdVersion(priorText);
+  const priorDb = sqliteFeedDatabase();
+  await saveCardMd(priorDb, priorText, at);
+  const upgraded = await upgradeDefaultCardMd(priorDb, new Date("2026-12-17T10:00:00.000Z"), new Set([priorHash]));
+  expect(upgraded?.text).toBe(CARD_MD_DEFAULT);
+  expect(upgraded?.version).toBe(cardMdVersion(CARD_MD_DEFAULT));
+
+  // Customized card.md stays untouched.
+  const customDb = sqliteFeedDatabase();
+  await saveCardMd(customDb, "Keep it concise.", at);
+  const keptCustom = await upgradeDefaultCardMd(customDb, new Date("2026-12-17T10:00:00.000Z"), new Set([priorHash]));
+  expect(keptCustom?.text).toBe("Keep it concise.");
+
+  // Intentionally cleared card.md stays empty.
+  const clearedDb = sqliteFeedDatabase();
+  await saveCardMd(clearedDb, "", at);
+  const keptCleared = await upgradeDefaultCardMd(clearedDb, new Date("2026-12-17T10:00:00.000Z"), new Set([priorHash]));
+  expect(keptCleared?.text).toBe("");
+
+  // Mismatched hash/text is never overwritten even if version matches a prior hash.
+  const tamperedDb = sqliteFeedDatabase();
+  await saveCardMd(tamperedDb, priorText, at);
+  await tamperedDb.execute("UPDATE card_md SET text = 'Owner edited offline' WHERE id = 1");
+  const keptTampered = await upgradeDefaultCardMd(tamperedDb, new Date("2026-12-17T10:00:00.000Z"), new Set([priorHash]));
+  expect(keptTampered?.text).toBe("Owner edited offline");
 });

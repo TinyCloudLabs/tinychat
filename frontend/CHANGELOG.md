@@ -16,6 +16,48 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.31.0-beta.12
+
+### Patch Changes
+
+- 61d288d: Add first-class in-thread agent reply rendering and revision linkage (`payload.replies` deduplication across revisions, 2,500-character comment composer limit with live counter, typed card reply badges, Revision Strip jump/highlight, unified `card.md` updates, and 48-hour fallback expiry on plain updates without an explicit expiry).
+
+## 0.31.0-beta.11
+
+### Patch Changes
+
+- b900bf2: Align empty-Feed starter copy with visible actions, display a clean version and build number in the visible build line while keeping raw version and channel metadata in bug-report diagnostics, and update the iPhone app link label.
+
+## 0.31.0-beta.10
+
+### Patch Changes
+
+- 1021db4: Keep your place in the Feed while you read. A brief stays open when new cards arrive, the card you are reading holds its position as replies and updates land, and new cards wait behind a "new updates" pill until you scroll back to the top or tap it.
+
+  Details: TC-4739
+
+- b694a1b: Reduce cold and warm startup node request fan-out by combining `getThread` into a single SQL query, deferring Chat mounting and background history prefetch until Chat opens, deduplicating `feed_agents` and `connector_state` startup reads, and syncing only active KV replica prefixes.
+
+## 0.31.0-beta.9
+
+### Minor Changes
+
+- bdb1a89: Unify desktop local transcription on `tstt` and Apple Speech: add Cohere Transcribe 2.0 (2B, `>= 12 GB` RAM) and Parakeet TDT 110M (English) alongside Cohere Transcribe 2.0 Nano, and remove the `whisper.cpp` runtime and MLX helper.
+
+## 0.30.1-beta.8
+
+### Patch Changes
+
+- c2d3110: Keep voice-note save status updates reliable when local transcription updates the ledger concurrently with audio upload completion.
+
+## 0.30.1-beta.7
+
+### Patch Changes
+
+- 3096c31: Add `docs` metadata and Feed guide pointers to TinyCloud One's app manifest without changing capability grants or delegation policy hashes, update `llms.txt` with direct skill URLs, and order `/agents/abilities/*.md` redirects ahead of `/agents/*`.
+
+  Details: TC-4744
+
 ## 0.30.1-beta.6
 
 ### Patch Changes
