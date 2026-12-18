@@ -4,6 +4,7 @@ import { Capacitor } from "@capacitor/core";
 import { clearDismissedSuggestions } from "../feed/ruleDismissedStore";
 import { clearAllHeldAnswers, clearHeldAnswers } from "../feed/answerOutbox";
 import { clearAllPostDrafts, clearPostDrafts } from "../feed/postAnswers";
+import { disconnectVoiceprints } from "./speakerNaming/voiceprintSession";
 import { clearAccountSignOutStorage } from "./accountSignOutStorage";
 import { clearAllFeedSyncChecks } from "./feedSyncCheck";
 import { invalidateLocalCacheEpoch, wipeAllLocalCache, wipeLocalCacheForAccount } from "./localFirst/localCache";
@@ -210,6 +211,8 @@ export function clearSignedOutAccountStorage(scope: SignOutScope, account: Signe
     setRevokedAccountMarker(account);
     void markExistingWebVoiceNotesRevoked(account.did).catch(() => undefined);
   }
+  // Renewal is a credential, never part of the unsent work kept after expiry.
+  void disconnectVoiceprints();
   // Not scoped to an account (agent ids and project names): it goes with every sign-out, an expired session included.
   clearDismissedSuggestions();
   clearAllFeedSyncChecks();

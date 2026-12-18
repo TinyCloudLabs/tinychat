@@ -19,6 +19,7 @@ pub(super) struct Callback {
     pub port: u16,
     pub path: &'static str,
     provider: &'static str,
+    expected_issuer: Option<&'static str>,
 }
 
 impl Callback {
@@ -26,6 +27,7 @@ impl Callback {
         port: 49173,
         path: "/oauth/voiceprints",
         provider: "OpenKey",
+        expected_issuer: Some("https://api.openkey.so/api/auth"),
     };
 
     pub fn google(port: u16) -> Self {
@@ -33,6 +35,7 @@ impl Callback {
             port,
             path: "/oauth/google",
             provider: "Google",
+            expected_issuer: None,
         }
     }
 
@@ -163,6 +166,7 @@ fn handle_request(
     let mut code = None;
     let mut returned_state = None;
     let mut error = None;
+    let mut issuer_seen = false;
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
             "code" if code.is_none() && !value.is_empty() && value.len() <= 2048 => {
@@ -170,6 +174,13 @@ fn handle_request(
             }
             "state" if returned_state.is_none() => returned_state = Some(value.into_owned()),
             "error" if error.is_none() && !value.is_empty() => error = Some(value.into_owned()),
+            "iss" if callback.expected_issuer.is_some() => {
+                if issuer_seen || callback.expected_issuer != Some(value.as_ref()) {
+                    respond(stream, 400, "Invalid sign-in return");
+                    return None;
+                }
+                issuer_seen = true;
+            }
             "code" | "state" | "error" => {
                 respond(stream, 400, "Invalid sign-in return");
                 return None;
@@ -373,6 +384,13 @@ mod tests {
 
     #[test]
     fn voiceprint_return_is_isolated_and_never_echoes_the_code() {
+        check_voiceprint_return("code=private-code&state=expectedstate123456");
+        check_voiceprint_return(
+            "code=private-code&state=expectedstate123456&iss=https%3A%2F%2Fapi.openkey.so%2Fapi%2Fauth",
+        );
+    }
+
+    fn check_voiceprint_return(query: &str) {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
         socket.set_nonblocking(true).unwrap();
@@ -389,12 +407,14 @@ mod tests {
                 Duration::from_secs(2),
             )
         });
-        let query = "code=private-code&state=expectedstate123456";
         assert!(request(port, query).starts_with("HTTP/1.1 404"));
         for invalid in [
             "code=private-code&state=anotherstate123456",
             "code=private-code&state=expectedstate123456&state=expectedstate123456",
             "code=private-code&state=expectedstate123456&error=access_denied",
+            "code=private-code&state=expectedstate123456&iss=https://api.openkey.so/api/auth/",
+            "code=private-code&state=expectedstate123456&iss=",
+            "code=private-code&state=expectedstate123456&iss=https://api.openkey.so/api/auth&%69ss=https://api.openkey.so/api/auth",
         ] {
             assert!(request_at(port, callback.path, invalid).starts_with("HTTP/1.1 400"));
         }

@@ -1,0 +1,168 @@
+// Trusted signing runner only. Neither the App ID nor the certificate comes from the build artifact.
+import CryptoKit
+import Foundation
+
+private let bundleID = "xyz.tinycloud.exo"
+private let direct = "MAC_APP_DIRECT"
+struct ProvisionError: Error { let message: String; init(_ message: String) { self.message = message } }
+
+private func base64url(_ data: Data) -> String {
+    data.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+}
+
+// The bearer is never passed on a command line or sent to a redirect target.
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+struct Connect {
+    let signer: P256.Signing.PrivateKey
+    let keyID: String
+    let issuer: String
+    private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+
+    func token() throws -> String {
+        let now = Int(Date().timeIntervalSince1970)
+        let header = try JSONSerialization.data(withJSONObject: ["alg":"ES256", "typ":"JWT", "kid":keyID])
+        let claims = try JSONSerialization.data(withJSONObject: ["iss":issuer, "aud":"appstoreconnect-v1", "iat":now, "exp":now + 120])
+        let input = base64url(header) + "." + base64url(claims)
+        return try input + "." + base64url(signer.signature(for: Data(input.utf8)).rawRepresentation)
+    }
+
+    func request(_ path: String, _ query: [URLQueryItem], _ body: Data?) async throws -> Data {
+        var url = URLComponents(string: "https://api.appstoreconnect.apple.com")!
+        url.path = "/v1/" + path
+        if !query.isEmpty { url.queryItems = query }
+        var request = URLRequest(url: url.url!, timeoutInterval: 30)
+        request.setValue("Bearer " + (try token()), forHTTPHeaderField: "Authorization")
+        if let body {
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == (body == nil ? 200 : 201) else {
+            throw ProvisionError("Apple returned HTTP \(status) for \(request.httpMethod ?? "GET") \(path). Check the team key's Certificates, Identifiers & Profiles access.")
+        }
+        return data
+    }
+}
+
+private struct Resource: Decodable {
+    struct Attributes: Decodable {
+        let identifier, platform, certificateType, certificateContent, profileType, profileState, profileContent: String?
+    }
+    let id: String
+    let attributes: Attributes
+}
+private struct Page: Decodable {
+    struct Links: Decodable { let next: String? }
+    let data: [Resource]
+    let links: Links
+}
+private struct Created: Decodable { let data: Resource }
+
+struct Provisioner {
+    let team: String
+    let certificate: Data
+    let request: (String, [URLQueryItem], Data?) async throws -> Data
+    let decodeCMS: (Data) throws -> Data
+
+    private func list(_ path: String, _ filters: [URLQueryItem] = []) async throws -> [Resource] {
+        var result: [Resource] = []
+        let query = filters + [URLQueryItem(name: "limit", value: "200")]
+        var items = query
+        while true {
+            let page = try JSONDecoder().decode(Page.self, from: await request(path, items, nil))
+            result.append(contentsOf: page.data)
+            guard let next = page.links.next else { return result }
+            // Never follow an arbitrary URL with the team bearer.
+            guard let cursor = URLComponents(string: next)?.queryItems?.first(where: { $0.name == "cursor" }),
+                  cursor.value != nil, !items.contains(cursor) else { throw ProvisionError("Invalid Apple pagination cursor") }
+            items = query + [cursor]
+        }
+    }
+
+    private func matching(_ profile: Resource) throws -> Data? {
+        let a = profile.attributes
+        guard a.profileType == direct, a.profileState == "ACTIVE" else { return nil }
+        guard let content = a.profileContent, let bytes = Data(base64Encoded: content) else {
+            throw ProvisionError("Apple did not return Developer ID profile content")
+        }
+        let plist = try PropertyListSerialization.propertyList(from: decodeCMS(bytes), format: nil) as? [String: Any]
+        guard let expiration = plist?["ExpirationDate"] as? Date, expiration > Date(),
+              plist?["ProvisionsAllDevices"] as? Bool == true,
+              let certs = plist?["DeveloperCertificates"] as? [Data], certs.contains(certificate),
+              let entitlements = plist?["Entitlements"] as? [String: Any],
+              entitlements["com.apple.application-identifier"] as? String == "\(team).\(bundleID)",
+              entitlements["com.apple.developer.team-identifier"] as? String == team else { return nil }
+        return bytes
+    }
+
+    func resolve() async throws -> Data {
+        let bundles = try await list("bundleIds", [.init(name: "filter[identifier]", value: bundleID)])
+        let mac = bundles.filter { $0.attributes.identifier == bundleID && ["MAC_OS", "UNIVERSAL"].contains($0.attributes.platform) }
+        guard mac.count == 1 else { throw ProvisionError("Expected one existing Mac-compatible Apple App ID for \(bundleID). No registration was changed.") }
+        let id = mac[0].id
+        for profile in try await list("bundleIds/\(id)/profiles") {
+            if let bytes = try matching(profile) { return bytes }
+        }
+        let types = ["DEVELOPER_ID_APPLICATION", "DEVELOPER_ID_APPLICATION_G2"]
+        let certificates = try await list("certificates", [.init(name: "filter[certificateType]", value: types.joined(separator: ","))])
+        guard let cert = certificates.first(where: { c in
+            guard let type = c.attributes.certificateType, types.contains(type), let content = c.attributes.certificateContent else { return false }
+            return Data(base64Encoded: content) == certificate
+        }) else { throw ProvisionError("No Developer ID Application certificate matches the imported signing identity") }
+        // The only write: issue a profile for these existing resources. Never edit capabilities or revoke profiles.
+        let body = try JSONSerialization.data(withJSONObject: ["data": [
+            "type": "profiles", "attributes": ["name": "TinyCloud One Mac \(cert.id) \(UUID().uuidString)", "profileType": direct],
+            "relationships": ["bundleId": ["data": ["type": "bundleIds", "id": id]],
+                              "certificates": ["data": [["type": "certificates", "id": cert.id]]]]
+        ]])
+        let created = try JSONDecoder().decode(Created.self, from: await request("profiles", [], body))
+        guard let bytes = try matching(created.data) else { throw ProvisionError("Issued profile does not authorize this team, Mac App ID and certificate") }
+        return bytes
+    }
+}
+
+private enum DesktopProfile {
+    static func run() async {
+        let env = ProcessInfo.processInfo.environment
+        guard let team = env["APPLE_TEAM_ID"], let keyID = env["APPLE_API_KEY"], let issuer = env["APPLE_API_ISSUER"],
+              let keyPath = env["APPLE_API_KEY_PATH"], let dir = env["EXO_SECRETS"] else { exit(64) }
+        do {
+            let key = try P256.Signing.PrivateKey(pemRepresentation: String(contentsOfFile: keyPath, encoding: .utf8))
+            let api = Connect(signer: key, keyID: keyID, issuer: issuer)
+            let cert = try Data(contentsOf: URL(fileURLWithPath: dir + "/developer-id.der"))
+            let file = URL(fileURLWithPath: dir + "/desktop.provisionprofile")
+            let provisioner = Provisioner(team: team, certificate: cert, request: api.request) { content in
+                try content.write(to: file, options: .atomic)
+                let decoder = Process(), pipe = Pipe()
+                decoder.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+                decoder.arguments = ["cms", "-D", "-i", file.path]
+                decoder.standardOutput = pipe
+                try decoder.run()
+                let plist = pipe.fileHandleForReading.readDataToEndOfFile()
+                decoder.waitUntilExit()
+                guard decoder.terminationStatus == 0 else { throw ProvisionError("Could not decode Apple provisioning profile") }
+                return plist
+            }
+            // The final CMS decoded above is the exact file to embed. On error
+            // the caller exits before moving anything into the application.
+            _ = try await provisioner.resolve()
+        } catch {
+            let reason = (error as? ProvisionError)?.message ?? "Could not obtain a verified Mac Developer ID profile from Apple"
+            print("::error::\(reason)")
+            exit(1)
+        }
+    }
+}
+
+#if !PROFILE_TEST
+await DesktopProfile.run()
+#endif

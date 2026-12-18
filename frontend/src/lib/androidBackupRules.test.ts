@@ -113,7 +113,8 @@ describe("Android backup rules (Option 5A)", () => {
     expect(readFileSync(join(java, "capture/CaptureEngine.kt"), "utf8")).toContain('File(context.filesDir, "voice-notes")');
     expect(readFileSync(join(java, "stt/ModelStore.kt"), "utf8")).toContain('File(context.applicationContext.filesDir, "models")');
     expect(readFileSync(join(java, "location/LocationQueue.java"), "utf8")).toContain('new File(context.getFilesDir(), "location")');
-    expect(readFileSync(join(java, "session/SecureSessionPlugin.kt"), "utf8")).toContain("context.noBackupFilesDir");
+    // The backend session and voiceprint renewal use separate slots under this shared no-backup root.
+    expect(readFileSync(join(java, "session/SecureSessionStore.kt"), "utf8")).toContain("context.noBackupFilesDir");
     expect(readFileSync(join(java, "replica/ReplicaStorePlugin.kt"), "utf8")).toContain("context.noBackupFilesDir");
     expect(readFileSync(join(java, "replica/SecretStore.kt"), "utf8")).toContain("context.noBackupFilesDir");
   });

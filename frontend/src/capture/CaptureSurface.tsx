@@ -61,6 +61,7 @@ import { speakerNameSuggestionsEnabled } from "@/lib/speakerNaming/namingFeature
 import { createNamingRunner } from "@/lib/speakerNaming/namingRunner";
 import type { VoiceprintMatcher } from "@/lib/speakerNaming/voiceprintCascade";
 import { voiceprintNamingEnabled } from "@/lib/speakerNaming/voiceprintFeature";
+import { connectVoiceprints } from "@/lib/speakerNaming/voiceprintAuth";
 import { VoiceprintInviteButton } from "./library/VoiceprintInviteButton";
 import { VoiceprintInviteContext, type VoiceprintInviteActions } from "./library/SpeakerLabel";
 import { createPeerVoiceprintInvite, formatVoiceprintShareMessage, resolveOpenKeyApiOrigin } from "@/lib/speakerNaming/voiceprintDelegationStore";
@@ -152,8 +153,7 @@ function CaptureSurfaceBody({ tcw, backendUrl, sessionStore, active, screen, mee
     if (!voiceprintNamingEnabled() || !openkeyHost) return undefined;
     const apiOrigin = resolveOpenKeyApiOrigin(openkeyHost);
     return {
-      // Load browser OAuth only when the user requests it.
-      connect: async () => (await import("@/lib/speakerNaming/voiceprintAuth")).connectVoiceprints(tcw, apiOrigin),
+      connect: () => connectVoiceprints(tcw, apiOrigin),
       createInviteForName: async (name: string) => {
         const created = await createPeerVoiceprintInvite({
           tcw,

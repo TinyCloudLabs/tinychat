@@ -5,8 +5,11 @@ import Security
 /// backed up, synced to iCloud Keychain or moved to another device (`ThisDeviceOnly`, not synchronizable; D-S9).
 public struct KeychainSecretStore: SecretStore {
     public static let service = "xyz.tinycloud.replica"
+    private let serviceName: String
 
-    public init() {}
+    public init() { self.init(service: Self.service) }
+
+    init(service: String) { serviceName = service }
 
     public func load(_ id: String) throws -> Data? {
         var query = baseQuery(id)
@@ -15,8 +18,8 @@ public struct KeychainSecretStore: SecretStore {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw Self.error("read", status) }
-        return result as? Data
+        guard status == errSecSuccess, let data = result as? Data else { throw Self.error("read", status) }
+        return data
     }
 
     public func save(_ id: String, _ secret: Data) throws {
@@ -36,7 +39,7 @@ public struct KeychainSecretStore: SecretStore {
 
     public func deleteAll() throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: Self.service]
+                                    kSecAttrService as String: serviceName]
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.error("delete", status) }
     }
@@ -44,7 +47,7 @@ public struct KeychainSecretStore: SecretStore {
     /// How many account secrets exist (the simulator smoke checks a sign-out leaves none).
     public func count() -> Int {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: Self.service,
+                                    kSecAttrService as String: serviceName,
                                     kSecReturnAttributes as String: true,
                                     kSecMatchLimit as String: kSecMatchLimitAll]
         var result: CFTypeRef?
@@ -54,7 +57,7 @@ public struct KeychainSecretStore: SecretStore {
 
     private func baseQuery(_ id: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: Self.service,
+         kSecAttrService as String: serviceName,
          kSecAttrAccount as String: id]
     }
 

@@ -6,6 +6,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -20,6 +21,12 @@ import javax.crypto.spec.GCMParameterSpec
 
 class SecureSessionException(val code: String, message: String, cause: Throwable? = null) :
     Exception(message, cause)
+
+/** Chosen only by native code. Each plugin gets one logical name, Keystore key and no-backup directory. */
+enum class SessionSlot(val key: String, val alias: String, val directory: String) {
+    BACKEND("xyz.tinycloud.tinychat:session", "tinycloud_session_bearer_v1", "tinycloud-secure-session"),
+    VOICEPRINT_RENEWAL("xyz.tinycloud.tinychat:voiceprint-renewal", "tinycloud_voiceprint_renewal_v1", "tinycloud-voiceprint-renewal"),
+}
 
 /**
  * AEAD sealing primitive for [SecureSessionCore]. Production uses an Android Keystore
@@ -46,9 +53,8 @@ interface SessionCipherProvider {
  * Uses StrongBox when available and usable, falling back to TEE on [ProviderException].
  * Never user-authentication-bound so session restore/renewal runs without OS lock prompts.
  */
-class AndroidKeystoreCipherProvider(private val context: Context) : SessionCipherProvider {
+class AndroidKeystoreCipherProvider(private val context: Context, private val slot: SessionSlot) : SessionCipherProvider {
     companion object {
-        const val ALIAS = "tinycloud_session_bearer_v1"
         private const val PROVIDER = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val TAG_BITS = 128
@@ -65,13 +71,16 @@ class AndroidKeystoreCipherProvider(private val context: Context) : SessionCiphe
     private fun masterKey(create: Boolean): SecretKey? {
         val ks = loadKeyStore()
         try {
-            (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+            (ks.getKey(slot.alias, null) as? SecretKey)?.let { return it }
         } catch (e: ProviderException) {
             throw SecureSessionException("UNAVAILABLE", "Android Keystore temporarily unavailable", e)
         } catch (e: GeneralSecurityException) {
-            // Key entry unreadable/permanently invalidated: fail closed on read, regenerate on write.
+            // Never replace a renewal key on a lookup error: that could destroy a valid rotating grant.
+            if (slot == SessionSlot.VOICEPRINT_RENEWAL) {
+                throw SecureSessionException("UNAVAILABLE", "Could not access Keystore key", e)
+            }
             if (!create) return null
-            runCatching { ks.deleteEntry(ALIAS) }
+            runCatching { ks.deleteEntry(slot.alias) }
         }
         if (!create) return null
 
@@ -93,7 +102,7 @@ class AndroidKeystoreCipherProvider(private val context: Context) : SessionCiphe
 
     private fun generate(strongBox: Boolean): SecretKey {
         val spec = KeyGenParameterSpec.Builder(
-            ALIAS,
+            slot.alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -148,83 +157,98 @@ class AndroidKeystoreCipherProvider(private val context: Context) : SessionCiphe
  * - Stores sealed blobs (`version(1) || iv(12) || ciphertext+tag`) in `noBackupFilesDir`,
  *   which Android excludes from both cloud backup and device transfer.
  * - Binds AAD to the logical key name; writes atomically via `.tmp` + rename.
- * - Deletes definitively corrupt/unopenable blobs and returns `null` (fail closed), while
- *   propagating `UNAVAILABLE` on transient Keystore/IO errors without deleting the blob.
+ * - The backend bearer discards invalid blobs. For renewal, only a missing file is absence;
+ *   an inaccessible or unauthenticated record is an error and stays intact until cleared or replaced.
  */
 class SecureSessionCore(
     private val dir: File,
     private val cipher: SessionCipherProvider,
+    private val slot: SessionSlot = SessionSlot.BACKEND,
 ) {
+    constructor(context: Context, slot: SessionSlot) : this(
+        File(requireNotNull(context.noBackupFilesDir), slot.directory),
+        AndroidKeystoreCipherProvider(context, slot),
+        slot,
+    )
+
     companion object {
-        val ALLOWED_KEYS: Set<String> = setOf("xyz.tinycloud.tinychat:session")
         const val MAX_VALUE_BYTES = 16_384
         private const val FORMAT_VERSION: Byte = 1
         private const val IV_LEN = 12
         private const val MIN_CT_LEN = 16
     }
 
-    private val lock = Any()
+    private val aad = slot.key.toByteArray(Charsets.UTF_8)
+    private val target = run {
+        val digest = MessageDigest.getInstance("SHA-256").digest(aad)
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        File(dir, "$hex.bin")
+    }
+    private val temp = File(dir, "${target.name}.tmp")
 
-    private fun validateKey(key: String): String {
-        if (!ALLOWED_KEYS.contains(key)) {
+    private fun validateKey(key: String) {
+        if (key != slot.key) {
             throw SecureSessionException("INVALID_KEY", "Key is not allowed in secure session storage")
         }
-        return key
     }
 
-    private fun fileFor(key: String): File {
-        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
-        val hex = digest.joinToString("") { "%02x".format(it) }
-        return File(dir, "$hex.bin")
+    private fun ensureDirectory() {
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            throw SecureSessionException("UNAVAILABLE", "Could not create secure session directory")
+        }
     }
 
-    fun get(key: String): String? = synchronized(lock) {
-        val validKey = validateKey(key)
-        val target = fileFor(validKey)
-        if (!target.isFile) return null
+    // File.exists() alone also returns false on I/O errors or inaccessible directories.
+    private fun absent(file: File): Boolean {
+        if (file.exists()) return false
+        val entries = dir.list() ?: throw SecureSessionException("UNAVAILABLE", "Could not access secure session directory")
+        return file.name !in entries
+    }
+
+    private fun unreadable(): String? {
+        if (slot == SessionSlot.VOICEPRINT_RENEWAL) {
+            throw SecureSessionException("UNAVAILABLE", "Could not open sealed renewal")
+        }
+        target.delete()
+        return null
+    }
+
+    fun get(key: String): String? = synchronized(slot) {
+        validateKey(key)
+        ensureDirectory()
+        if (absent(target)) return null
         val blob = try {
             target.readBytes()
         } catch (e: IOException) {
             throw SecureSessionException("UNAVAILABLE", "Could not read sealed session", e)
         }
-        if (blob.size < 1 + IV_LEN + MIN_CT_LEN || blob[0] != FORMAT_VERSION) {
-            target.delete()
-            return null
-        }
+        if (blob.size !in (1 + IV_LEN + MIN_CT_LEN)..(1 + IV_LEN + MIN_CT_LEN + MAX_VALUE_BYTES) ||
+            blob[0] != FORMAT_VERSION
+        ) return unreadable()
         val iv = blob.copyOfRange(1, 1 + IV_LEN)
         val ct = blob.copyOfRange(1 + IV_LEN, blob.size)
-        val aad = validKey.toByteArray(Charsets.UTF_8)
-        val plaintext = cipher.decrypt(iv, ct, aad)
-        if (plaintext == null) {
-            target.delete()
-            return null
-        }
+        val plaintext = cipher.decrypt(iv, ct, aad) ?: return unreadable()
         return String(plaintext, Charsets.UTF_8)
     }
 
-    fun set(key: String, value: String) = synchronized(lock) {
-        val validKey = validateKey(key)
+    fun set(key: String, value: String) = synchronized(slot) {
+        validateKey(key)
         val plaintext = value.toByteArray(Charsets.UTF_8)
-        if (plaintext.isEmpty() || plaintext.size > MAX_VALUE_BYTES) {
-            throw SecureSessionException("VALUE_TOO_LARGE", "Session value is empty or exceeds size limit")
+        if ((plaintext.isEmpty() && slot == SessionSlot.BACKEND) || plaintext.size > MAX_VALUE_BYTES) {
+            throw SecureSessionException("VALUE_TOO_LARGE", "Invalid session value size")
         }
-        val aad = validKey.toByteArray(Charsets.UTF_8)
         val (iv, ct) = cipher.encrypt(plaintext, aad)
         if (iv.size != IV_LEN) {
             throw SecureSessionException("UNAVAILABLE", "Unexpected GCM IV length")
         }
-        val blob = ByteArray(1 + IV_LEN + ct.size)
-        blob[0] = FORMAT_VERSION
-        System.arraycopy(iv, 0, blob, 1, IV_LEN)
-        System.arraycopy(ct, 0, blob, 1 + IV_LEN, ct.size)
-
-        if (!dir.exists() && !dir.mkdirs()) {
-            throw SecureSessionException("UNAVAILABLE", "Could not create secure session directory")
-        }
-        val target = fileFor(validKey)
-        val temp = File(dir, "${target.name}.tmp")
+        ensureDirectory()
         try {
-            temp.writeBytes(blob)
+            FileOutputStream(temp).use {
+                it.write(FORMAT_VERSION.toInt())
+                it.write(iv)
+                it.write(ct)
+                it.fd.sync()
+            }
             if (!temp.renameTo(target)) {
                 temp.delete()
                 throw SecureSessionException("UNAVAILABLE", "Could not commit sealed session")
@@ -237,12 +261,12 @@ class SecureSessionCore(
         }
     }
 
-    fun remove(key: String) = synchronized(lock) {
-        val validKey = validateKey(key)
-        val target = fileFor(validKey)
-        val temp = File(dir, "${target.name}.tmp")
-        temp.delete()
-        if (target.exists() && !target.delete()) {
+    fun remove(key: String) = synchronized(slot) {
+        validateKey(key)
+        ensureDirectory()
+        val removed = target.delete() || absent(target)
+        val tempRemoved = temp.delete() || absent(temp)
+        if (!removed || !tempRemoved) {
             throw SecureSessionException("UNAVAILABLE", "Could not remove sealed session")
         }
     }

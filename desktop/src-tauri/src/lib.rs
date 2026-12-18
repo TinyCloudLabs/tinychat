@@ -30,6 +30,8 @@ mod privacy_policy;
 mod trustbot_models;
 mod update_check;
 mod voiceprint_oauth;
+#[cfg(target_os = "macos")]
+mod voiceprint_renewal;
 // Release-profile library tests validate probe names without putting the
 // self-test in the ordinary shipped binary.
 #[cfg(all(
@@ -101,6 +103,12 @@ pub fn run() {
         app_menu::desktop_menu_take_pending_action,
         trustbot_models::trustbot_local_models_probe,
         trustbot_models::trustbot_provider_probe,
+        #[cfg(target_os = "macos")]
+        voiceprint_renewal::voiceprint_renewal_read,
+        #[cfg(target_os = "macos")]
+        voiceprint_renewal::voiceprint_renewal_write,
+        #[cfg(target_os = "macos")]
+        voiceprint_renewal::voiceprint_renewal_clear,
     ]);
     #[cfg(not(feature = "transcription"))]
     let builder = builder.setup(|app| {
@@ -225,6 +233,12 @@ pub fn run() {
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
             call_prompt::call_prompt_open,
+            #[cfg(target_os = "macos")]
+            voiceprint_renewal::voiceprint_renewal_read,
+            #[cfg(target_os = "macos")]
+            voiceprint_renewal::voiceprint_renewal_write,
+            #[cfg(target_os = "macos")]
+            voiceprint_renewal::voiceprint_renewal_clear,
         ]);
         // Debug builds add a diagnostic that lets the webview verify the
         // native wiring in one invoke before any recording is attempted.
@@ -304,6 +318,12 @@ pub fn run() {
             call_prompt::call_prompt_dismiss,
             call_prompt::call_prompt_stop,
             call_prompt::call_prompt_open,
+            #[cfg(target_os = "macos")]
+            voiceprint_renewal::voiceprint_renewal_read,
+            #[cfg(target_os = "macos")]
+            voiceprint_renewal::voiceprint_renewal_write,
+            #[cfg(target_os = "macos")]
+            voiceprint_renewal::voiceprint_renewal_clear,
             smoke::exo_desktop_smoke,
             dev_log::append_dev_log,
             dev_log::debug_logging_enabled,

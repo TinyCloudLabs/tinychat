@@ -5,7 +5,6 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
-import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -22,8 +21,7 @@ class SecureSessionPlugin : Plugin() {
     }
 
     override fun load() {
-        val dir = File(context.noBackupFilesDir, "tinycloud-secure-session")
-        core = SecureSessionCore(dir, AndroidKeystoreCipherProvider(context))
+        core = SecureSessionCore(context, SessionSlot.BACKEND)
     }
 
     override fun handleOnDestroy() {
