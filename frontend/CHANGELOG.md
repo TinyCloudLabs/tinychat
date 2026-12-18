@@ -16,6 +16,25 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.31.1
+
+### Patch Changes
+
+- 8e938bf: Auto-dismiss feed post pages immediately on Send with the shared Send now / Undo pill, open answered posts in Pending as post pages, clean up live update slots after sending, and keep desktop cards open when posting a comment.
+- 7d09598: Keep the Feed scroll position steady while reading by inserting new and updated cards below the next card with New and Updated badges, collapsing History by default behind a toggle with an End of feed cue, and adding a toolbar Refresh button to re-sort from the top.
+- f3a576f: Allow an additional private assistant to read saved meeting details, notes and transcripts when you ask in chat. Turn access on or off for each bot under Agent access. Your existing Meetings permission must also be active.
+- fa01867: Update the pinned TinyCloud and OpenKey SDKs, and open connector keys without a separate vault unlock:
+  - `@openkey/sdk`: 0.13.0-beta.5 -> 0.13.0-beta.10
+  - `@tinycloud/node-sdk`: 3.23.0 -> 3.32.0
+  - `@tinycloud/node-sdk-wasm`: 1.8.0 -> 2.0.0
+  - `@tinycloud/replica`: 0.4.14 -> 0.6.1
+  - `@tinycloud/sdk-core`: 3.23.0 -> 3.32.0
+  - `@tinycloud/sdk-services`: 3.23.0 -> 3.32.0
+  - `@tinycloud/web-sdk`: 3.23.0 -> 3.32.0
+  - `@tinycloud/web-sdk-wasm`: 1.8.0 -> 2.0.1
+
+  The vault is ready as soon as you sign in, so connector keys are available once the session holds their grant. Asking for that grant is the only step left.
+
 ## 0.31.1-beta.3
 
 ### Patch Changes
