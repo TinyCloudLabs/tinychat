@@ -2,10 +2,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "
 import { mkdtempSync, rmSync } from "node:fs";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
+import { connectorGrant } from "./connectorGrant.fixture";
 import {
   clearVaultSecretCache,
   deleteConnectorKey,
   getConnectorKey,
+  isSecretsUnlocked,
   resetVaultSecretCacheForTests,
   saveConnectorKey,
 } from "./connectorSecrets";
@@ -119,6 +121,34 @@ describe("vault secret cache", () => {
 
   test("a tcw with no identity bypasses the cache", async () => {
     const v = fakeVault(undefined, { [slot(LOC)]: VALUE });
+    await getConnectorKey(v.tcw, LOC);
+    await getConnectorKey(v.tcw, LOC);
+    expect(v.gets()).toBe(2);
+  });
+
+  test("a session that loses the connector keys' grant reads from the vault and drops what was cached", async () => {
+    const v = fakeVault("did:pkh:eip155:1:0xaaa", { [slot(LOC)]: VALUE });
+    const grant = connectorGrant(true);
+    Object.assign(v.tcw, grant.fields);
+    await getConnectorKey(v.tcw, LOC);
+    await getConnectorKey(v.tcw, LOC);
+    expect(v.gets()).toBe(1);
+
+    grant.held = false;
+    await getConnectorKey(v.tcw, LOC);
+    await getConnectorKey(v.tcw, LOC);
+    expect(v.gets()).toBe(3);
+
+    // The value cached before the grant lapsed is gone: holding the grant again starts from the vault.
+    grant.held = true;
+    await getConnectorKey(v.tcw, LOC);
+    expect(v.gets()).toBe(4);
+  });
+
+  test("a tcw whose session is gone counts as lacking the grant and bypasses the cache", async () => {
+    const v = fakeVault("did:pkh:eip155:1:0xaaa", { [slot(LOC)]: VALUE });
+    Object.assign(v.tcw, { ...connectorGrant(true).fields, session: () => null });
+    expect(isSecretsUnlocked(v.tcw)).toBe(false);
     await getConnectorKey(v.tcw, LOC);
     await getConnectorKey(v.tcw, LOC);
     expect(v.gets()).toBe(2);
