@@ -30,7 +30,7 @@ const signedFor = (call: UpstreamCall): { owner: string; bot: string } | undefin
 const ownerDid = `did:pkh:eip155:1:${owner.toLowerCase()}`;
 
 /** The real router on a local port, with real session tokens, a registry over a fake store, and a recording stand-in for the bots service. */
-async function setup(upstream: Upstream = () => Response.json({}), extra: Partial<BotsConfig> = {}, paidLimiter?: RequestHandler, rule: { capMode?: CapMode; planOf?: (address: string) => Promise<PlanName | undefined>; onDeleting?: (address: string, key: string) => void } = {}) {
+async function setup(upstream: Upstream = () => Response.json({}), extra: Partial<BotsConfig> = {}, paidLimiter?: RequestHandler, rule: { historyEnabled?: boolean; capMode?: CapMode; planOf?: (address: string) => Promise<PlanName | undefined>; onDeleting?: (address: string, key: string) => void } = {}) {
   const seen: UpstreamCall[] = [];
   const fetchImpl = (async (input, init) => {
     const call = { method: init?.method ?? "GET", url: String(input), headers: new Headers(init?.headers), body: typeof init?.body === "string" ? init.body : undefined };
@@ -102,6 +102,67 @@ describe("creating a bot", () => {
       expect(run.seen[0]!.headers.get("x-tinycloud-owner")).toBeNull();
       expect((await (await fetch(run.base, { headers })).json()).bots).toEqual([main, bot]);
     } finally { await run.close(); }
+  });
+});
+
+describe("private history at creation", () => {
+  const wanted = { name: "Research", shape: "sprout", colour: "teal" };
+
+  test("the owner sees the choice on the new bot alone, and no permission is sent to the service", async () => {
+    const run = await setup(undefined, {}, undefined, { historyEnabled: true });
+    try {
+      const headers = await run.headersFor(owner);
+      const roster = async () => (await fetch(run.base, { headers })).json();
+      expect((await roster()).canArchiveHistory).toBe(true);
+      const enrolled = { ...main, ...wanted, key: "1".repeat(32), archiveHistory: true };
+      const created = await fetch(run.base, { method: "POST", headers, body: JSON.stringify({ ...wanted, archiveHistory: true }) });
+      expect(created.status).toBe(201);
+      expect(await created.json()).toEqual({ bot: enrolled });
+      const plain = { ...main, ...wanted, name: "Notes", key: "2".repeat(32) };
+      const other = await fetch(run.base, { method: "POST", headers, body: JSON.stringify({ ...wanted, name: plain.name }) });
+      expect(await other.json()).toEqual({ bot: plain });
+      expect((await roster()).bots).toEqual([main, enrolled, plain]);
+      expect((await (await fetch(run.base, { headers: await run.headersFor(stranger) })).json()).bots).toEqual([main]);
+
+      const edit = (key: string, body: object) => fetch(run.base + "/" + key, { method: "PATCH", headers, body: JSON.stringify(body) });
+      expect((await edit(plain.key, { archiveHistory: true })).status).toBe(400);
+      expect((await edit(plain.key, { archiveHistory: true, name: "Writing" })).status).toBe(200);
+      expect((await edit(enrolled.key, { archiveHistory: false, name: "Reading" })).status).toBe(200);
+      expect((await roster()).bots).toEqual([main, { ...enrolled, name: "Reading" }, { ...plain, name: "Writing" }]);
+      expect(run.seen.map(call => [call.method, call.url, JSON.parse(call.body!)])).toEqual([
+        ["PUT", "http://bots.test/v1/bots/" + enrolled.key, { state: "active", seq: 2 }],
+        ["PUT", "http://bots.test/v1/bots/" + plain.key, { state: "active", seq: 3 }],
+      ]);
+    } finally { await run.close(); }
+  });
+
+  test("an archive choice other than true or omission is invalid", async () => {
+    const run = await setup(undefined, {}, undefined, { historyEnabled: true });
+    try {
+      const headers = await run.headersFor(owner);
+      for (const archiveHistory of [false, null, 1, "true", [], {}]) {
+        const response = await fetch(run.base, { method: "POST", headers, body: JSON.stringify({ ...wanted, archiveHistory }) });
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "invalid" });
+      }
+      expect((await run.registry.read(owner)).bots).toEqual([main]);
+      expect(run.seen).toHaveLength(0);
+    } finally { await run.close(); }
+  });
+
+  test("unavailable private history is neither offered nor silently discarded on creation", async () => {
+    for (const [historyEnabled, environment] of [[false, "private"], [true, "regular"]] as const) {
+      const run = await setup(undefined, { environment }, undefined, { historyEnabled });
+      try {
+        const headers = await run.headersFor(owner);
+        expect(await (await fetch(run.base, { headers })).json()).not.toHaveProperty("canArchiveHistory");
+        const response = await fetch(run.base, { method: "POST", headers, body: JSON.stringify({ ...wanted, archiveHistory: true }) });
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({ error: "bots_unavailable" });
+        expect((await run.registry.read(owner)).bots).toEqual([main]);
+        expect(run.seen).toHaveLength(0);
+      } finally { await run.close(); }
+    }
   });
 });
 

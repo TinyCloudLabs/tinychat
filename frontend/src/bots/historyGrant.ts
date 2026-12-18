@@ -6,6 +6,7 @@ import { serializePortableDelegation, toPortableDelegation } from "../lib/agentD
 import { BOT_GRANT_MAX_LIFETIME_MS, sessionAuthorityEnd } from "./botGrantLifetime";
 
 import { botHistoryDirectory, SIBLING_BOT_KEY } from "./botHistoryPath";
+import { isCurrentHistorySession } from "./botHistoryKey";
 
 export class BotHistoryApprovalNeeded extends Error {
   constructor() {
@@ -27,10 +28,20 @@ function grantLifetime(siwe: string, bearer: string | null): number {
 
 const base = import.meta.env.VITE_BACKEND_URL || `${globalThis.location?.protocol ?? "http:"}//localhost:3014`;
 const currentSession = () => getAppSessionStore();
-let active: { owner: string; token: string; untilByBot: Map<string, number>; mainPending?: Promise<void> } | undefined;
+interface GrantCache {
+  owner: string;
+  token: string;
+  sessionKey: string | undefined;
+  untilByBot: Map<string, number>;
+  mainPending?: Promise<void>;
+  siblingPending: Map<string, Promise<void>>;
+}
+let active: GrantCache | undefined;
 
-function grantCache(owner: string, token: string) {
-  if (active?.owner !== owner || active.token !== token) active = { owner, token, untilByBot: new Map() };
+function grantCache(owner: string, token: string, sessionKey: string | undefined) {
+  if (active?.owner !== owner || active.token !== token || active.sessionKey !== sessionKey) {
+    active = { owner, token, sessionKey, untilByBot: new Map(), siblingPending: new Map() };
+  }
   return active;
 }
 export async function ensureBotHistoryGrant(tcw: TinyCloudWeb): Promise<void> {
@@ -38,7 +49,7 @@ export async function ensureBotHistoryGrant(tcw: TinyCloudWeb): Promise<void> {
   const token = sessions.getToken();
   const address = sessions.getAddress()?.toLowerCase();
   if (!token || !address) throw new Error("history_signed_out");
-  const cached = grantCache(address, token);
+  const cached = grantCache(address, token, tcw.session()?.sessionKey);
   if ((cached.untilByBot.get("main") ?? 0) > Date.now()) return;
   cached.mainPending ??= renewMainGrant(tcw, token, address).then((until) => {
     if (until !== undefined) cached.untilByBot.set("main", until);
@@ -74,10 +85,11 @@ async function renewMainGrant(tcw: TinyCloudWeb, token: string, address: string)
 }
 
 /** Mints from the active session's existing authority. Also used by the opt-in restored-session QA runner. */
-export async function mintSiblingHistoryGrant(tcw: TinyCloudWeb, backendDid: string, address: string, botKey: string) {
+export async function mintSiblingHistoryGrant(tcw: TinyCloudWeb, backendDid: string, address: string, botKey: string, checkSession?: () => void) {
   if (!SIBLING_BOT_KEY.test(botKey)) throw new Error("history_bot_key_invalid");
   if (!/^did:pkh:eip155:1:0x[a-fA-F0-9]{40}$/.test(backendDid)) throw new Error("history_signer_invalid");
   const permissions = grantPermissions(await botHistoryDirectory(address, botKey));
+  checkSession?.();
   const session = tcw.session();
   if (!session || session.address.toLowerCase() !== address.toLowerCase() || session.chainId !== 1) {
     throw new Error("history_session_missing");
@@ -96,30 +108,49 @@ export async function mintSiblingHistoryGrant(tcw: TinyCloudWeb, backendDid: str
   return { envelope: { serialized: await serializePortableDelegation(portable), siwe: session.siwe, signature: session.signature }, lifetime };
 }
 
-/** The caller supplies a sibling key from the roster. S4 owns when to invoke this. */
+/** Only coalesce concurrent opens/sends for the same owner, session and bot. */
 export async function ensureSiblingHistoryGrant(tcw: TinyCloudWeb, botKey: string): Promise<void> {
   if (!SIBLING_BOT_KEY.test(botKey)) throw new Error("history_bot_key_invalid");
   const sessions = currentSession();
   const token = sessions.getToken();
   const address = sessions.getAddress()?.toLowerCase();
   if (!token || !address) throw new Error("history_signed_out");
-  const cached = grantCache(address, token).untilByBot;
-  if ((cached.get(botKey) ?? 0) > Date.now()) return;
+  const session = tcw.session();
+  if (!session || session.address.toLowerCase() !== address || session.chainId !== 1) throw new Error("history_session_missing");
+  const cached = grantCache(address, token, session.sessionKey);
+  if ((cached.untilByBot.get(botKey) ?? 0) > Date.now()) return;
+  const pending = cached.siblingPending.get(botKey);
+  if (pending) return pending;
+  const checkSession = () => {
+    const current = currentSession();
+    if (current.getToken() !== token || current.getAddress()?.toLowerCase() !== address || !isCurrentHistorySession(tcw, session)) {
+      throw new Error("history_session_changed");
+    }
+  };
+  const request = renewSiblingGrant(tcw, token, address, botKey, checkSession).then((until) => {
+    checkSession();
+    cached.untilByBot.set(botKey, until);
+  }).finally(() => cached.siblingPending.delete(botKey));
+  cached.siblingPending.set(botKey, request);
+  return request;
+}
+
+async function renewSiblingGrant(tcw: TinyCloudWeb, token: string, address: string, botKey: string, checkSession: () => void) {
   const headers = { authorization: `Bearer ${token}`, [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE };
   const status = await fetch(`${base}/api/bots/history/status`, { headers, cache: "no-store", signal: AbortSignal.timeout(10_000) });
   if (status.status === 401) throw new Error("history_signed_out");
   if (!status.ok) throw new Error("history_unavailable");
   const { backendDid } = await status.json() as { backendDid: string };
-  const { envelope, lifetime } = await mintSiblingHistoryGrant(tcw, backendDid, address, botKey);
-  const latest = currentSession();
-  if (latest.getToken() !== token || latest.getAddress()?.toLowerCase() !== address) throw new Error("history_session_changed");
+  checkSession();
+  const { envelope, lifetime } = await mintSiblingHistoryGrant(tcw, backendDid, address, botKey, checkSession);
+  checkSession();
   const accepted = await fetch(`${base}/api/bots/${botKey}/history/grant`, {
     method: "POST", headers: { ...headers, "content-type": "application/json" },
     body: JSON.stringify(envelope), signal: AbortSignal.timeout(10_000),
   });
   if (accepted.status === 401) throw new Error("history_signed_out");
   if (!accepted.ok) throw new Error("history_grant_unavailable");
-  cached.set(botKey, Date.now() + Math.min(lifetime / 2, 3_600_000));
+  return Date.now() + Math.min(lifetime / 2, 3_600_000);
 }
 
 export async function botHistoryEnabled(): Promise<boolean> {

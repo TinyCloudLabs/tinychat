@@ -242,6 +242,11 @@ export const BOT_ACTIVITY_STRINGS = {
 export const CREATE_BOT_STRINGS = {
   title: "New bot",
   name: "Name your bot",
+  saveHistory: "Save chat history in TinyCloud",
+  saveHistoryHelp: "Save an encrypted copy in your space from the first approved chat onward. OpenKey may ask for approval.",
+  created: "Bot created",
+  historyUnconfirmed: (name: string) => `${name} is ready, but we couldn’t confirm that chat history will be saved in TinyCloud.`,
+  openChat: "Open chat",
   shape: "Shape",
   colour: "Colour",
   cancel: "Cancel",
@@ -286,7 +291,7 @@ export const BOT_MANAGE_STRINGS = {
   saving: "Saving…",
   saveFailed: "Couldn't save your changes. Try again.",
   deleteTitle: (name: string) => `Delete ${name}?`,
-  deleteBody: "Its history stays in your space.",
+  deleteBody: "Any chat history already saved in your TinyCloud space will stay there.",
   deleting: "Deleting…",
   deleteFailed: "Couldn't delete your bot. Try again.",
 } as const;

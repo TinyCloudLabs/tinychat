@@ -1040,7 +1040,8 @@ async function main() {
     botsConfig.listForTurn = turnListHook(botsRegistry);
     botsConfig.nameForTurn = turnNameHook(botsRegistry);
   }
-  if (botsConfig && botHistory && botsRegistry && process.env.BOTS_HISTORY_ENABLED === "true") {
+  const historyEnabled = !!(botsConfig && botHistory && botsRegistry && process.env.BOTS_HISTORY_ENABLED === "true");
+  if (historyEnabled) {
     app.use("/api/bots/history", createBotHistoryRouter(botHistory, botsConfig, authMiddleware));
     // Before /api/bots, so the other bots' history routes are answered here; each key is checked against the owner's record.
     app.use("/api/bots/:key/history", createSiblingHistoryRouter(botHistory, botsConfig, authMiddleware, botsRegistry));
@@ -1102,7 +1103,7 @@ async function main() {
   }
   app.use("/api/bots/main/courier", createBotsCourierRouter({ config: botsConfig, auth: authMiddleware }));
   app.use("/api/bots", createBotsRouter({
-    config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter, registry: botsRegistry,
+    config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter, registry: botsRegistry, historyEnabled,
     // Read only when bots are configured: with bots off no route uses it, and startup calls nothing it does not need.
     ...(botsConfig ? { capMode: capModeFromEnv(process.env) } : {}),
     planOf: async address => planFor((await resolveTier(address)).tier),

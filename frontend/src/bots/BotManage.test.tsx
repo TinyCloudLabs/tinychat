@@ -118,6 +118,7 @@ test("Edit sends only what changed, and a name another bot has is refused before
   const { host, calls } = await render(RESEARCH);
   await act(async () => labelled(host, "Edit")!.click());
   const dialog = document.body.querySelector("[data-edit-bot-dialog]")!;
+  expect(dialog.querySelector('input[type="checkbox"]')).toBeNull();
   const save = () => labelled(dialog, "Save")!;
   expect(save().disabled).toBe(true);
 
@@ -148,6 +149,7 @@ test("New bot starts with Classic White and lets the owner pick Cobalt", async (
     />,
   ));
   const white = host.querySelector<HTMLInputElement>('input[aria-label="Classic White"]')!;
+  expect(host.querySelector('input[type="checkbox"]')).toBeNull();
   const cobalt = host.querySelector<HTMLInputElement>('input[aria-label="Cobalt"]')!;
   expect(white.checked).toBe(true);
   expect(host.querySelector("[data-cloud-tint]")?.getAttribute("data-cloud-tint")).toBe("white");
@@ -155,6 +157,70 @@ test("New bot starts with Classic White and lets the owner pick Cobalt", async (
   expect(cobalt.checked).toBe(true);
   expect(white.checked).toBe(false);
   expect(host.querySelector("[data-cloud-tint]")?.getAttribute("data-cloud-tint")).toBe("cobalt");
+});
+
+async function newBotForm(acknowledge = true) {
+  restore = installDom();
+  stopSize = initSizeClass(window);
+  const host = document.createElement("div");
+  document.body.append(host);
+  mounted = createRoot(host);
+  const created: CreateBotInput[] = [];
+  const opened: string[] = [];
+  const show = (available: boolean, canPrivate = true) => act(async () => mounted!.render(
+    <CreateBotDialog open historyAvailable={available} onOpenChange={() => {}}
+      roster={{ bots: [], deleted: [], limits: null, capMode: "flat3", canCreate: { private: canPrivate, regular: !canPrivate } }}
+      onCreate={async (input) => {
+        created.push(input);
+        const { name, colour, shape } = input;
+        return { key: RESEARCH, name, colour, shape, state: "active", environment: "private",
+          createdAt: "2026-11-18T23:00:00.000Z", ...(acknowledge && input.archiveHistory ? { archiveHistory: true } : {}) };
+      }}
+      onCreated={bot => opened.push(bot.key)} />,
+  ));
+  await show(true);
+  await typeName(field(host), "Research");
+  const checkbox = () => host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  const submit = () => act(async () => { host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  return { host, created, opened, checkbox, show, submit };
+}
+
+test.each([false, true])("new private bot saves history only on an explicit choice (checked %j)", async (optIn) => {
+  const { created, opened, checkbox, submit } = await newBotForm();
+  const box = checkbox()!;
+  expect(box.checked).toBe(false);
+  expect(document.getElementById(box.getAttribute("aria-labelledby")!)?.textContent).toBe("Save chat history in TinyCloud");
+  expect(document.getElementById(box.getAttribute("aria-describedby")!)?.textContent).toContain("OpenKey");
+  if (optIn) await act(async () => box.click());
+  await submit();
+  expect(created).toEqual([{ name: "Research", shape: "pebble", colour: "slate", ...(optIn ? { archiveHistory: true } : {}) }]);
+  expect(opened).toEqual([RESEARCH]);
+});
+
+test("a hidden or unavailable history choice cannot carry into creation", async () => {
+  const { created, checkbox, show, submit } = await newBotForm();
+  await act(async () => checkbox()!.click());
+  await show(false);
+  expect(checkbox()).toBeNull();
+  await show(true);
+  expect(checkbox()!.checked).toBe(false);
+  await show(true, false);
+  expect(checkbox()).toBeNull();
+  await submit();
+  expect(created).toEqual([{ name: "Research", shape: "pebble", colour: "slate" }]);
+});
+
+test("an unacknowledged history choice opens the created bot without offering duplicate creation", async () => {
+  const { host, created, opened, checkbox, submit } = await newBotForm(false);
+  await act(async () => checkbox()!.click());
+  await submit();
+  expect(host.textContent).toContain("Bot created");
+  expect(host.textContent).toContain("couldn’t confirm that chat history will be saved");
+  expect(host.querySelector("form")).toBeNull();
+  expect(labelled(host, "Create")).toBeUndefined();
+  await act(async () => labelled(host, "Open chat")!.click());
+  expect(opened).toEqual([RESEARCH]);
+  expect(created).toHaveLength(1);
 });
 
 test("Classic White previews on the current bot and saves only its neutral roster color", async () => {

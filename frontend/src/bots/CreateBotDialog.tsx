@@ -20,6 +20,7 @@ interface CreateBotDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   roster: BotRoster;
+  historyAvailable?: boolean;
   onCreate: (input: CreateBotInput) => Promise<RosterBot>;
   onCreated?: (bot: RosterBot) => void;
 }
@@ -28,12 +29,15 @@ export function CreateBotDialog({ open, ...props }: CreateBotDialogProps) {
   return open ? <CreateBotForm {...props} /> : null;
 }
 
-function CreateBotForm({ onOpenChange, roster, onCreate, onCreated }: Omit<CreateBotDialogProps, "open">) {
+function CreateBotForm({ onOpenChange, roster, historyAvailable, onCreate, onCreated }: Omit<CreateBotDialogProps, "open">) {
   const formId = useId();
   const { size } = useSizeClass();
   const [name, setName] = useState("");
   const [shape, setShape] = useState<ShapeId>("pebble");
   const [colour, setColour] = useState<ColourId>(DEFAULT_BOT_COLOUR);
+  const showHistory = historyAvailable === true && roster.canCreate.private;
+  const saveHistory = useRef<HTMLInputElement>(null);
+  const [unconfirmed, setUnconfirmed] = useState<RosterBot | null>(null);
   const [creating, setCreating] = useState(false);
   const [serverError, setServerError] = useState("");
   const submitting = useRef(false);
@@ -48,15 +52,21 @@ function CreateBotForm({ onOpenChange, roster, onCreate, onCreated }: Omit<Creat
   const disabled = capped || !trimmed || Boolean(nameError) || creating;
   const error = serverError || (capped && max !== undefined ? capCopy.atLimit(max, hasOtherBot, mainName) : nameError);
 
+  function finish(bot: RosterBot) {
+    onOpenChange(false);
+    onCreated?.(bot);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled || submitting.current) return;
     submitting.current = true;
+    const archiveHistory = showHistory && saveHistory.current?.checked === true;
     setCreating(true);
     setServerError("");
     let bot: RosterBot;
     try {
-      bot = await onCreate({ name: trimmed, shape, colour });
+      bot = await onCreate({ name: trimmed, shape, colour, ...(archiveHistory ? { archiveHistory: true } : {}) });
     } catch (cause) {
       // Keep the draft open and restore the form controls in finally.
       if (cause instanceof BotHistoryApprovalNeeded) return;
@@ -69,9 +79,19 @@ function CreateBotForm({ onOpenChange, roster, onCreate, onCreated }: Omit<Creat
       submitting.current = false;
       setCreating(false);
     }
-    onOpenChange(false);
-    onCreated?.(bot);
+    if (archiveHistory && bot.archiveHistory !== true) setUnconfirmed(bot);
+    else finish(bot);
   }
+
+  // An older server may have created the bot without acknowledging the history choice.
+  if (unconfirmed) return (
+    <ResponsiveSheet open onOpenChange={onOpenChange} title={copy.created}
+      footer={<Button type="button" onClick={() => finish(unconfirmed)}>{copy.openChat}</Button>}>
+      <ResponsiveSheetBody className="px-4 pb-5 pt-2">
+        <p role="status" className="text-callout">{copy.historyUnconfirmed(unconfirmed.name)}</p>
+      </ResponsiveSheetBody>
+    </ResponsiveSheet>
+  );
 
   return (
     <ResponsiveSheet
@@ -107,6 +127,17 @@ function CreateBotForm({ onOpenChange, roster, onCreate, onCreated }: Omit<Creat
             />
             <div id={`${formId}-error`} role="status" className="text-sm text-muted-foreground empty:hidden">{error}</div>
           </div>
+          {showHistory && (
+            <label className="flex min-h-11 cursor-pointer items-start gap-3">
+              <input ref={saveHistory} type="checkbox" autoComplete="off" disabled={creating}
+                aria-labelledby={`${formId}-history`} aria-describedby={`${formId}-history-help`}
+                className="mt-1 size-4 shrink-0 accent-primary" />
+              <span className="space-y-1">
+                <span id={`${formId}-history`} className="block text-body font-medium">{copy.saveHistory}</span>
+                <span id={`${formId}-history-help`} className="block text-callout text-muted-foreground">{copy.saveHistoryHelp}</span>
+              </span>
+            </label>
+          )}
           <fieldset disabled={creating} className="min-w-0">
             <legend className="mb-2 text-meta font-medium text-muted-foreground">Accessory</legend>
             <div className="grid grid-cols-3 gap-2">

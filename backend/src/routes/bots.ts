@@ -528,6 +528,8 @@ const BOT_UNAVAILABLE = { code: "bot_unavailable", message: "This bot can't be r
 
 export function createBotsRouter(opts: {
   config?: BotsConfig; authMiddleware: RequestHandler; paidLimiter?: RequestHandler; registry?: BotsRegistry; capMode?: CapMode;
+  /** The backend mounted the private bot history routes. This only exposes the creation option. */
+  historyEnabled?: boolean;
   /** The plan of an account, for the per-plan limit rule. */
   planOf?: (address: string) => Promise<PlanName | undefined>;
   /** Called once a bot is recorded as being deleted, to have the deletion carried out. It does not wait for it. */
@@ -546,6 +548,7 @@ export function createBotsRouter(opts: {
   };
   const router = Router();
   const { config } = opts;
+  const canArchiveHistory = opts.historyEnabled === true && config?.environment !== "regular";
   router.use(opts.authMiddleware);
 
   const enabledFor = (req: Request): boolean => Boolean(config && req.user && config.accountAllowed(req.user.address));
@@ -573,7 +576,8 @@ export function createBotsRouter(opts: {
     if (!registry) { res.status(404).json({ error: "not_found" }); return; }
     try {
       const row = await registry.read(address);
-      res.json({ bots: orderedBots(row).map(publicBot), deleted: row.deleted.map(publicDeleted), ...botCaps(capMode, await accountPlan(address), row) });
+      res.json({ bots: orderedBots(row).map(publicBot), deleted: row.deleted.map(publicDeleted), ...botCaps(capMode, await accountPlan(address), row),
+        ...(canArchiveHistory ? { canArchiveHistory: true } : {}) });
     } catch {
       res.status(503).json({ error: "bots_unavailable" });
     }
@@ -785,10 +789,12 @@ export function createBotsRouter(opts: {
     const address = gate(req, res);
     if (!address) return;
     if (!registry) { res.status(404).json({ error: "not_found" }); return; }
+    const archiveHistory: unknown = req.body?.archiveHistory;
+    if (archiveHistory === true && !canArchiveHistory) { res.status(503).json({ error: "bots_unavailable" }); return; }
     try {
       const { limits } = botCaps(capMode, await accountPlan(address), await registry.read(address));
       if (!limits) { res.status(503).json({ error: "bots_unavailable" }); return; }
-      const created = await registry.create(address, { name: req.body?.name, shape: req.body?.shape, colour: req.body?.colour }, limits.private.max);
+      const created = await registry.create(address, { name: req.body?.name, shape: req.body?.shape, colour: req.body?.colour, archiveHistory }, limits.private.max);
       if (!created.ok) {
         const status = created.error === "name_taken" || created.error === "bot_limit" ? 409 : 400;
         res.status(status).json(created.error === "bot_limit" ? { error: "bot_limit", environment: "private" } : { error: created.error });
@@ -796,7 +802,7 @@ export function createBotsRouter(opts: {
       }
       // If this fails the bot still exists; a message to it announces it again.
       await announce(address, created.bot.key, "active", created.seq);
-      res.status(201).json({ bot: created.bot });
+      res.status(201).json({ bot: publicBot(created.bot) });
     } catch {
       res.status(503).json({ error: "bots_unavailable" });
     }

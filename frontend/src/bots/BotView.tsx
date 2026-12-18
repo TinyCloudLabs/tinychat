@@ -64,6 +64,8 @@ export interface ViewBot {
   name: string;
   /** Runs where Main runs today: the view says so under the pill. */
   private: boolean;
+  /** Creation preference only. The stored copy also requires active history access. */
+  archiveHistory?: true;
   /** Where a private bot's model runs (TC-4558). Absent: TinyCloud's hosted confidential model. */
   runtime?: BotRuntime;
   face: ComponentProps<typeof BotAvatar>["bot"];
