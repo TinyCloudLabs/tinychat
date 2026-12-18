@@ -82,6 +82,23 @@ export async function seedCardMd(db: FeedDatabase, now: Date = new Date()): Prom
 const TABLE_PROBE = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'card_md'";
 const INSERT_IF_MISSING = "INSERT OR IGNORE INTO card_md (id, text, version, updated_at) VALUES (1, ?, ?, ?)";
 
+export const PRIOR_DEFAULT_VERSIONS: ReadonlySet<string> = new Set(["ce089aab8391"]);
+
+/**
+ * Upgrades an untouched prior default `card.md` row to the current bundled default when its stored text and version
+ * both match a retired default hash. Owner-edited or cleared rows are left untouched.
+ */
+export async function upgradeDefaultCardMd(
+  db: FeedDatabase,
+  now: Date = new Date(),
+  priorVersions: ReadonlySet<string> = PRIOR_DEFAULT_VERSIONS,
+): Promise<CardMd | null> {
+  const stored = await readCardMd(db);
+  if (!stored) return null;
+  if (!priorVersions.has(stored.version) || cardMdVersion(stored.text) !== stored.version) return stored;
+  return saveCardMd(db, CARD_MD_DEFAULT, now);
+}
+
 /**
  * One-time move of the owner's card.md from the feed namespace (`LEGACY_CARD_MD_RESOURCE`) to the master table.
  * Where the master has no row: an old row is copied over with its text as it is, its version recomputed from that text
@@ -114,6 +131,7 @@ export async function migrateCardMd(master: FeedDatabase, legacy: FeedDatabase, 
     stored = await readCardMd(master);
   }
   if (!stored) return false;
+  await upgradeDefaultCardMd(master, now);
   if (legacyTable) unwrap(await legacy.execute("DELETE FROM card_md WHERE id = 1"));
   return true;
 }
@@ -205,7 +223,7 @@ const syncing = new Map<string, SyncCardMdEntry>();
 
 async function syncOnce(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise<CardMdDelivery[]> {
   await ensureCardMdSeeded(tcw);
-  const record = await readCardMd(cardMdDatabase(tcw));
+  const record = await upgradeDefaultCardMd(cardMdDatabase(tcw));
   if (!record) return [];
   const agents = options?.agents ?? await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
   return deliverCardMd(record, agents, (resource) => database(tcw, resource));

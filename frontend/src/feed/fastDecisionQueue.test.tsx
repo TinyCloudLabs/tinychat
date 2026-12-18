@@ -237,6 +237,7 @@ describe("Feed fast decision queue", () => {
   });
 
   test("supports desktop keyboard triage (j/k, Enter, 1-4, Shift+1..4, u, a) and ignores text inputs", async () => {
+    setSystemTime(new Date("2026-10-28T13:00:00Z"));
     const feed = createStore([
       makeEntry("alpha", "First decision?", { priority: 0 }),
       makeEntry("bravo", "Second decision?", { priority: 1 }),

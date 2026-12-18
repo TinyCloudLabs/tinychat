@@ -81,3 +81,13 @@ test("a card that draws all of its data has no count in its foot and no list in 
   await act(async () => data.click());
   expect(panel!.querySelector('[aria-label="Card data"] pre')?.textContent).toContain('"cardId": "trip"');
 });
+
+test("payload.replies with id, revisedCard, and revision leave zero unshown fields", async () => {
+  const { closedLabel, closedText, panel } = await openDetails(source({
+    summary: "Hold a seat?",
+    replies: [{ id: "reply-1", text: "Held 08:15 direct.", at: "2026-11-13T12:00:00.000Z", replyTo: "comment-1", revisedCard: true, revision: 2 }],
+  }));
+  expect(closedLabel).toBe(null);
+  expect(closedText?.trim()).toBe("Details");
+  expect(panel!.querySelector('[aria-label="Not shown on the card"]')).toBe(null);
+});
