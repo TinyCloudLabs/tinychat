@@ -85,14 +85,16 @@ export function connectorSecretsPermissions(address: string, chainId = 1): Permi
 }
 
 /**
- * True only when the session answers that it lacks the connector keys' grant. A session without that check (tests'
- * fakes) or one that holds it (an older sign-in that carried it, or an approval this session) is covered. Never prompts.
+ * True when the session answers that it lacks the connector keys' grant, or when there is no session. A tcw without
+ * that check (tests' fakes) or a session that holds the grant (an older sign-in that carried it, or an approval this
+ * session) is covered. Never prompts.
  */
 export function connectorSecretsGrantMissing(tcw: SecretsTcw): boolean {
   if (typeof tcw.hasPermissions !== "function" || typeof tcw.session !== "function") return false;
   try {
     const session = tcw.session();
-    return session ? tcw.hasPermissions(connectorSecretsPermissions(session.address, session.chainId ?? 1)) === false : false;
+    if (!session) return true;
+    return tcw.hasPermissions(connectorSecretsPermissions(session.address, session.chainId ?? 1)) === false;
   } catch {
     return false;
   }
@@ -276,6 +278,11 @@ function sessionIdentity(tcw: SecretsTcw): string | null {
 function cacheKeyFor(tcw: SecretsTcw, descriptor: SecretLocation): string | null {
   const identity = sessionIdentity(tcw);
   if (identity === null) return null;
+  // Without the connector keys' grant nothing cached may answer: every read goes to the node, which refuses it.
+  if (connectorSecretsGrantMissing(tcw)) {
+    clearVaultSecretCache();
+    return null;
+  }
   if (cacheBinding && (cacheBinding.tcw !== tcw || cacheBinding.identity !== identity)) {
     clearVaultSecretCache();
   }
