@@ -84,12 +84,18 @@ async function mount(feed: HomeFeedSource, linked?: FeedCardLink): Promise<HTMLE
 }
 
 const history = (host: HTMLElement) => host.querySelector<HTMLElement>('section[aria-label="History"]')!;
+const historyToggle = (host: HTMLElement) => history(host).querySelector<HTMLButtonElement>("button[data-history-toggle]");
 const historyRows = (host: HTMLElement) => history(host).querySelectorAll("li[data-card-key]");
 const more = (host: HTMLElement) => history(host).querySelector<HTMLButtonElement>("button[data-history-more]");
 
-test("History mounts one page, counts every card, and Show more mounts the next page", async () => {
+test("History starts collapsed by default with its total count and End of feed cue, expands on click, and Show more mounts older pages", async () => {
   const host = await mount(source(Array.from({ length: 60 }, (_, index) => done(index))));
+  expect(host.querySelector('[data-feed-end]')?.textContent).toContain("End of feed");
   expect(history(host).querySelector("h2")?.textContent).toContain("60");
+  expect(historyToggle(host)?.getAttribute("aria-expanded")).toBe("false");
+  expect(historyRows(host)).toHaveLength(0);
+  await act(async () => historyToggle(host)!.click());
+  expect(historyToggle(host)?.getAttribute("aria-expanded")).toBe("true");
   expect(historyRows(host)).toHaveLength(HISTORY_PAGE_SIZE);
   expect(host.textContent).toContain("Done 0 post");
   expect(host.textContent).not.toContain("Done 59 post");
@@ -102,8 +108,9 @@ test("History mounts one page, counts every card, and Show more mounts the next 
   expect(host.textContent).toContain("Done 59 post");
 });
 
-test("a linked History card past the first page is mounted and opened", async () => {
+test("a linked History card past the first page auto-expands History, is mounted, and is opened", async () => {
   const host = await mount(source(Array.from({ length: 60 }, (_, index) => done(index))), { cardId: "done-050", visit: "visit-1" } as FeedCardLink);
+  expect(historyToggle(host)?.getAttribute("aria-expanded")).toBe("true");
   const row = history(host).querySelector<HTMLElement>('li[data-card-key*="done-050"]');
   expect(row).not.toBeNull();
   expect(historyRows(host).length).toBeGreaterThanOrEqual(51);

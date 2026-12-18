@@ -15,6 +15,7 @@ import { AskDesk, APP_TOOLS } from "./asks-desk";
 import { type AsksPush, type NewRequest, utcMinute } from "./asks";
 import { POST_TOOL, type FeedPolicy, type PrivateFeedPosts } from "./feed-posts";
 import { MeetingDesk } from "./meeting-reads";
+import { isMeetingTool, MEETING_TURN_HEADER, NO_MEETING_READ, type SiblingMeetingTurn, validMeetingTurn } from "./sibling-meetings";
 import type { ReadsPush } from "./reads";
 import { type GatewayConfig, PINNED_UPSTREAM } from "./config";
 import type { GuardDeps } from "./fetch-guard";
@@ -22,7 +23,7 @@ import { isRecord } from "./guards";
 import { createProvider, DEFAULT_PROVIDER, type InferenceProvider } from "./providers/index";
 import type { UpstreamRequest } from "./providers/types";
 import { courierBotId } from "./courier/bot-id";
-import { bearerMatches, botIdFor, OWNER_DID } from "./owner";
+import { bearerMatches, botIdFor, OWNER_DID, sameSecret } from "./owner";
 import { PLACEHOLDER, SECRET_TOOLS } from "./secret-call";
 import type { WriteMethod } from "./secret-catalog";
 import type { SecretGrants } from "./secret-grants";
@@ -362,6 +363,7 @@ export function fileOwnerStore(path: string): OwnerStore {
 
 interface TurnMeter {
   privatePosts?: { submitted: number; suggested: boolean };
+  meetings?: SiblingMeetingTurn;
   started: number;
   tokens: number;
   calls: number;
@@ -478,7 +480,10 @@ export class Gateway {
   setToken(botId: string, token: string, ownerId: string = botId, botKey = "main"): void {
     // Registration is repeated before every turn, even for an already-warm sandbox.
     const previous = this.#turns.get(botId);
-    if (previous) delete previous.privatePosts;
+    if (previous) {
+      delete previous.privatePosts;
+      delete previous.meetings;
+    }
     this.#feedKeys.delete(botId);
     if (this.#privateFeed?.identifies(botId, ownerId, botKey) && (this.#owners.get(botId) ?? ownerId) === ownerId) {
       this.#feedKeys.set(botId, botKey);
@@ -500,6 +505,8 @@ export class Gateway {
    * gives the setting again at the next launch. The day's counts stay: stopping and starting must not reset them.
    */
   dropToken(botId: string): void {
+    const turn = this.#turns.get(botId);
+    if (turn) delete turn.meetings;
     this.#tokens.delete(botId);
     this.#feedKeys.delete(botId);
     this.#policy.delete(botId);
@@ -593,6 +600,10 @@ export class Gateway {
 
   /** The owner's read setting and the conversation it applies to. False when it names another bot's owner. */
   setReads(botId: string, push: ReadsPush): boolean {
+    // Older supervisors cannot attest to a fresh launch. Preserve a known sibling's hold.
+    if (!push.siblingState && this.ownerOf(botId) !== botId) {
+      return this.#meetings.push(botId, { ...push, siblingState: "retained" });
+    }
     return this.#meetings.push(botId, push);
   }
 
@@ -758,13 +769,14 @@ export class Gateway {
       },
     };
   }
-  beginTurn(botId: string, fromOwner = false): FeedPolicy | undefined {
+  beginTurn(botId: string, fromOwner = false, meetings?: unknown): FeedPolicy | undefined {
     this.#offers.delete(botId);
     const { promise, resolve } = Promise.withResolvers<void>();
     const key = fromOwner ? this.#feedKeys.get(botId) : undefined;
     this.#turns.set(botId, {
       started: this.#now(), tokens: 0, calls: 0, pending: 0, ended: false, done: resolve, finished: promise, warned: false,
       ...(key ? { privatePosts: { submitted: 0, suggested: false } } : {}),
+      ...(fromOwner && this.#tokens.has(botId) && validMeetingTurn(meetings, botId, this.ownerOf(botId)) ? { meetings } : {}),
     });
     return key ? this.#privateFeed?.policy(this.ownerOf(botId), key) : undefined;
   }
@@ -984,6 +996,12 @@ export class Gateway {
         const name = params.name;
         if (!toolAllowed(server, name)) return Response.json(rpcFailure(id, -32602, "Unknown tool"));
         const args = isRecord(params.arguments) ? params.arguments : {};
+        const sibling = this.ownerOf(botId) !== botId;
+        // A private Feed submission still has its own owner-turn and topic checks. Outside calls cannot carry
+        // private meeting content out of the conversation, including after a gateway restart.
+        if (sibling && this.#meetings.held(botId) && (server === "web" || name === "call_with_secret" || name === "propose_action")) {
+          return Response.json(rpcResult(id, toolText("Outside calls are unavailable after reading private meetings.", true)));
+        }
         if (server === "app") {
           if (name === POST_TOOL) {
             const key = this.#feedKeys.get(botId);
@@ -1004,6 +1022,18 @@ export class Gateway {
             return Response.json(rpcResult(id, toolText(JSON.stringify(result))));
           }
           if (this.#meetings.handles(name)) {
+            if (sibling) {
+              const scope = openedIn?.meetings;
+              const denied = () => Response.json(rpcResult(id, toolText(NO_MEETING_READ.text, true)));
+              if (!scope || !openedIn || !isMeetingTool(name) || !isRecord(params.arguments)
+                || !sameSecret(req.headers.get(MEETING_TURN_HEADER) ?? "", scope.nonce)) return denied();
+              const active = () => this.#turns.get(botId) === openedIn && !openedIn.ended && openedIn.meetings === scope
+                && this.#now() - openedIn.started <= 15 * 60_000 && !req.signal.aborted;
+              const result = await this.#meetings.siblingMeeting(botId, name, args, scope, active);
+              if (!active()) return denied();
+              if (!result.isError) this.#asks.markOutside(botId);
+              return Response.json(rpcResult(id, result));
+            }
             const result = await this.#meetings.call(botId, name, args);
             // A read's result is outside text: a question Main asks from now on may have been shaped by it.
             if (!result.isError) this.#asks.markOutside(botId);

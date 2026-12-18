@@ -125,6 +125,9 @@ test("a resolved card shows its reason and link as plain text, and its options a
   ]);
   const host = await mount(feed.source);
   const history = host.querySelector<HTMLElement>('section[aria-label="History"]');
+  const historyToggle = history?.querySelector<HTMLButtonElement>('button[data-history-toggle][aria-expanded="false"]');
+  expect(historyToggle).not.toBeNull();
+  await act(async () => historyToggle!.click());
   expect(history?.querySelector('[data-card-key*="merged"]')).not.toBeNull();
   await openCard(host, "merged");
   const row = rowOf(host, "merged")!;

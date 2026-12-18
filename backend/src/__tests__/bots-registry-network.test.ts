@@ -12,7 +12,7 @@ import express from "express";
 import { TinyCloudNode } from "@tinycloud/node-sdk";
 import { createCsrfMiddleware, issueSessionToken } from "@tinyboilerplate/server";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { BotsRegistry, type RegistryKv } from "../bots-registry.js";
+import { BOTS_REGISTRY_KEY_PREFIX, BotsRegistry, type RegistryKv } from "../bots-registry.js";
 import { createAuthMiddleware } from "../middleware/auth.js";
 import { botsFromEnv, createBotsRouter } from "../routes/bots.js";
 import { BackendStorageLane } from "../services/backend-storage-lane.js";
@@ -36,7 +36,16 @@ test.skipIf(!host)("real TinyCloud: an owner's record is created once, creates a
   globalThis.fetch = guard.fetch;
   const registry = await emptyLocationRegistry();
   cleanups.push(registry.close);
-  const backend = new TinyCloudNode({ privateKey: generatePrivateKey(), host, prefix: "bots-registry-test", includeAccountRegistryPermissions: false, tinycloudRegistryUrl: registry.url });
+  // Without a manifest the SDK signs only for its own app folder. Exercise the exact roster
+  // prefix used by the backend, without access to chat history, transcripts or other backend keys.
+  const backend = new TinyCloudNode({
+    privateKey: generatePrivateKey(), host, prefix: "bots-registry-test", includeAccountRegistryPermissions: false,
+    tinycloudRegistryUrl: registry.url,
+    manifest: {
+      manifest_version: 1, app_id: "xyz.tinycloud.tinychat.bots-registry-fixture", name: "Bots registry fixture", defaults: false,
+      permissions: [{ service: "tinycloud.kv", path: BOTS_REGISTRY_KEY_PREFIX, space: "applications", skipPrefix: true, actions: ["get", "put"] }],
+    },
+  });
   await backend.signIn();
   await backend.hostOwnedSpace("bots-registry-test");
   // As in the backend's startup: reads go straight to the node, writes through the one storage lane.
@@ -62,6 +71,17 @@ test.skipIf(!host)("real TinyCloud: an owner's record is created once, creates a
   expect(after.seq).toBe(3);
   expect(await a.admit(owner, "main", created[0]!)).toEqual({ admitted: true });
   expect(await a.listForTurn(owner, "main")).toHaveLength(2);
+
+  // Two backend processes must see the same owner choice. A stale enable cannot undo a later stop.
+  const target = created[0]!;
+  const permission = await a.setMeetingReads(owner, target, true, 0);
+  if (typeof permission === "string") throw new Error("could not save meeting access");
+  expect(await b.meetingPermission(owner, target)).toEqual(permission);
+  expect(await b.meetingPermission(owner, created[1]!)).toEqual({ allowed: false, revision: 0 });
+  const denied = await b.setMeetingReads(owner, target, false, permission.revision);
+  expect(denied).toMatchObject({ allowed: false });
+  expect(await a.setMeetingReads(owner, target, true, permission.revision)).toBe("conflict");
+  expect(await a.meetingPermission(owner, target)).toEqual(denied);
 
   // 2. The routes, over the same real record store, with a stand-in for the bots service.
   const sessionKey = generatePrivateKey();
@@ -104,7 +124,7 @@ test.skipIf(!host)("real TinyCloud: an owner's record is created once, creates a
     expect([refused.status, await refused.json()]).toEqual([409, { error: "bot_limit", environment: "private" }]);
 
     const full = await (await fetch(base, { headers })).json();
-    expect(full.bots.map((bot: { name: string }) => bot.name)).toEqual(["Main", "Research", "Notes"]);
+    expect(full.bots.map((bot: { name: string }) => bot.name)).toEqual(["TrustBot", "Research", "Notes"]);
     expect(full.limits.private).toEqual({ max: 3, used: 3 });
     expect(full.canCreate.private).toBe(false);
 

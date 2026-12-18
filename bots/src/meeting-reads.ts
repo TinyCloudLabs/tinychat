@@ -1,11 +1,9 @@
-// The gateway's side of TrustBot's reads of owner data: the `app` MCP server's read tools (four meeting tools, and
-// four feed and chat tools), offered to Main always and answered only while the owner's setting for that area is on,
-// and the web pause that follows a read. Each call is signed to the backend, which checks the owner's grant to
-// TrustBot's read identity again before it reads anything. The gateway holds no grant and no data.
+// The gateway's side of private reads. Each call is signed to the backend, which checks the owner's grant
+// again before reading. The gateway holds no grant and no meeting content between calls.
 //
-// The pause: once a result from any area reaches Main's conversation, web search and page fetch are refused in that
-// conversation. The mark is saved (bot id to conversation id) before the result is returned, and a result whose mark
-// cannot be saved is not returned. A new conversation id from the supervisor (the conversation was cleared) ends it.
+// Sibling meetings use an explicit owner-turn scope and a separate backend route, never Main's read setting.
+// The hold for outbound messages is saved (bot id to conversation id) before returning a result. A result whose mark
+// cannot be saved is not returned. Siblings require a fresh sandbox without a saved snapshot to end the hold.
 // Log lines carry the tool, the outcome and counts, never arguments or results.
 // Details: TC-3792, TC-3794
 
@@ -21,6 +19,7 @@ import { MEETING_TOOL_NAMES, MEETING_TOOLS, type MeetingToolName } from "./meeti
 import { TELEGRAM_ERRORS, TELEGRAM_TOOL_NAMES, TELEGRAM_TOOLS, type TelegramTool } from "./telegram-tools";
 import { botIdFor, BOT_ID } from "./owner";
 import type { ReadArea, ReadsPush } from "./reads";
+import { isMeetingTool, NO_MEETING_READ, type SiblingMeetingTurn } from "./sibling-meetings";
 import { signedCallHeader } from "./signed-call";
 import { toolText, untrustedRecord } from "./web";
 import type { PrimaryReadArea } from "./access-offers";
@@ -120,6 +119,12 @@ export interface MeetingDeskOptions {
 
 /** `unanswered`: no response, or a server error, so the backend may not have recorded the attempt. */
 type Answer = { ok: true; text: string } | { ok: false; error: ReadError; unanswered?: true };
+type CourierRead = { peer: string; setting: ReadsPush };
+type ReadSource = {
+  courier?: CourierRead;
+  scheduledOwner?: string;
+  sibling?: { scope: SiblingMeetingTurn; current: () => boolean };
+};
 /** `source` marks a Courier turn's refusal, which the gateway and the backend count apart from Main's. */
 type RefusalReport = {
   owner: string; area: ReadArea; tool: ReadToolName; outcome: "off" | "budget" | "busy" | "unavailable"; source?: "courier";
@@ -155,6 +160,8 @@ export class MeetingDesk {
   /** The supervisor's push. Refused (false) unless the owner it names is this Main's owner. */
   push(botId: string, push: ReadsPush): boolean {
     if (push.owner !== undefined && botIdFor(push.owner) !== botId) return false;
+    // Drop the old mark durably so it cannot return on the next warm turn or gateway restart.
+    if (push.siblingState === "fresh" && this.#marks.has(botId) && !this.#mark(botId, undefined)) return false;
     this.#erased.delete(botId);
     this.#settings.set(botId, push);
     return true;
@@ -215,29 +222,37 @@ export class MeetingDesk {
   held(botId: string): boolean {
     const mark = this.#marks.get(botId);
     if (mark === undefined) return false;
-    const current = this.#settings.get(botId)?.conversation;
-    return current === undefined || current === mark;
+    const current = this.#settings.get(botId);
+    // A missing or damaged id file can rotate the id while the sandbox still has the meeting text.
+    return !current || current.siblingState === "retained" || current.conversation === mark;
   }
 
   /** One fixed tool for scheduled reviews. No chat, body, payload, identifier or action enters the model context. */
   async scheduledFeed(owner: string): Promise<string> {
-    const answer = await this.#call(botIdFor(owner), "list_feed_cards", { limit: 20 }, undefined, owner);
+    const answer = await this.#call(botIdFor(owner), "list_feed_cards", { limit: 20 }, { scheduledOwner: owner });
     if (answer.isError || !answer.content[0]?.text) throw new Error("feed_unavailable");
     return answer.content[0].text;
   }
 
   /** A separate, signed search with no conversation or interactive selection. */
   async scheduledMeetings(owner: string, query: string): Promise<string | null> {
-    const answer = await this.#call(botIdFor(owner), "tinycloud_search_transcripts", { query }, undefined, owner);
+    const answer = await this.#call(botIdFor(owner), "tinycloud_search_transcripts", { query }, { scheduledOwner: owner });
     if (answer.isError || !answer.content[0]) throw new Error("meetings_unavailable");
     return answer.content[0].text || null;
   }
 
-  async call(botId: string, name: ReadToolName, args: Record<string, unknown>, courier?: { peer: string; setting: ReadsPush }) {
-    return this.#call(botId, name, args, courier);
+  async call(botId: string, name: ReadToolName, args: Record<string, unknown>, courier?: CourierRead) {
+    return this.#call(botId, name, args, { courier });
   }
 
-  async #call(botId: string, name: ReadToolName, args: Record<string, unknown>, courier?: { peer: string; setting: ReadsPush }, scheduledOwner?: string) {
+  /** Recheck this precise turn and conversation before contacting the backend and before releasing any text. */
+  async siblingMeeting(botId: string, name: MeetingToolName, args: Record<string, unknown>, scope: SiblingMeetingTurn, active: () => boolean) {
+    const current = () => active() && this.#settings.get(botId)?.conversation === scope.conversation;
+    if (!isMeetingTool(name) || !this.#options.store || !current()) return toolText(NO_MEETING_READ.text, true);
+    return this.#call(botId, name, args, { sibling: { scope, current } });
+  }
+
+  async #call(botId: string, name: ReadToolName, args: Record<string, unknown>, { courier, scheduledOwner, sibling }: ReadSource) {
     const area = areaOf(name);
     const errors = AREA_TOOLS[area].errors;
     const log = (outcome: string) => console.log(JSON.stringify(courier
@@ -245,6 +260,7 @@ export class MeetingDesk {
       : { gateway: "reads", bot: botId.slice(0, 12), tool: name, outcome }));
     const refuse = (error: ReadError, outcome: string = error) => {
       log(outcome);
+      if (sibling) return toolText(NO_MEETING_READ.text, true);
       if (scheduledOwner && (error === "off" || error === "ended")) throw new FeedAccessEnded();
       if (!courier && (area === "meetings" || area === "feed_chats" || area === "files") && (error === "off" || error === "ended")) {
         this.#onRefusal?.(botId, area, error);
@@ -252,14 +268,16 @@ export class MeetingDesk {
       return toolText(errors[error] ?? errors.unavailable, true);
     };
     const meetingPrep = !!scheduledOwner && name === "tinycloud_search_transcripts";
-    const setting: ReadsPush | undefined = scheduledOwner
-      ? { areas: meetingPrep ? ["meetings"] : name === "list_feed_cards" ? ["feed_chats"] : [], owner: scheduledOwner, conversation: "" }
-      : courier?.setting ?? this.#settings.get(botId);
+    const setting: ReadsPush | undefined = sibling
+      ? { areas: ["meetings"], owner: sibling.scope.owner, conversation: sibling.scope.conversation }
+      : scheduledOwner
+        ? { areas: meetingPrep ? ["meetings"] : name === "list_feed_cards" ? ["feed_chats"] : [], owner: scheduledOwner, conversation: "" }
+        : courier?.setting ?? this.#settings.get(botId);
     if (courier && (!setting?.owner || botIdFor(setting.owner) !== botId || !CONVERSATION_ID.test(setting.conversation))) return refuse("off");
     // The backend's read audit covers meetings and feed_chats; Telegram reads use their own grant and are not audited.
     const refuseLocally = (outcome: RefusalReport["outcome"]) => {
       const secret = this.#options.backendCallSecret;
-      if (this.#options.forwardRefusals && area !== "telegram" && setting?.owner && secret) {
+      if (!sibling && this.#options.forwardRefusals && area !== "telegram" && setting?.owner && secret) {
         void this.#forwardRefusal(botId, secret, {
           owner: setting.owner, area, tool: name, outcome, ...(courier ? { source: "courier" as const } : {}),
         });
@@ -281,9 +299,9 @@ export class MeetingDesk {
     this.#today.set(botId, { day, count: used + 1 });
     if (courier) this.#courierToday.set(botId, { day, count: courierUsed + 1 });
     try {
-      const answer = await this.#ask(setting.owner, name, args, meetingPrep);
+      const answer = await this.#ask(setting.owner, name, args, sibling?.scope ?? (meetingPrep ? "scheduled" : undefined));
       // The account was erased while the read ran: its answer reaches no one and leaves no mark.
-      if (this.#erased.has(botId)) return refuseLocally("unavailable");
+      if (this.#erased.has(botId) || (sibling && !sibling.current())) return refuseLocally("unavailable");
       if (!answer.ok) return answer.unanswered ? refuseLocally("unavailable") : refuse(answer.error);
       if (scheduledOwner) {
         // This isolated review cannot access web, ask, action or secret tools. It never joins Main's conversation.
@@ -307,7 +325,7 @@ export class MeetingDesk {
         log("ok");
         return toolText(untrustedRecord("feed card", JSON.stringify({ partial: data.partial, cards })));
       }
-      // Main's conversation is marked before the result reaches it; a mark that cannot be kept withholds the result.
+      // The conversation is marked before the result reaches it. A mark that cannot be kept withholds the result.
       // A Courier turn has no action, ask or secret tool, so nothing consults a mark for it: it adds none.
       if (!courier && this.#marks.get(botId) !== setting.conversation && !this.#mark(botId, setting.conversation)) return refuse("unavailable", "held_store");
       log("ok");
@@ -317,9 +335,10 @@ export class MeetingDesk {
     }
   }
 
-  #mark(botId: string, conversation: string): boolean {
+  #mark(botId: string, conversation: string | undefined): boolean {
     const before = this.#marks.get(botId);
-    this.#marks.set(botId, conversation);
+    if (conversation === undefined) this.#marks.delete(botId);
+    else this.#marks.set(botId, conversation);
     try {
       this.#options.store?.save(Object.fromEntries(this.#marks));
       return true;
@@ -363,12 +382,14 @@ export class MeetingDesk {
     console.log(JSON.stringify({ gateway: courier ? "courier" : "reads", outcome: "audit_forward_failed" }));
   }
 
-  async #ask(owner: string, name: ReadToolName, args: Record<string, unknown>, meetingPrep: boolean): Promise<Answer> {
-    const path = `${BACKEND_PATH}${name}`;
-    // Older backends reject a request without args instead of treating it as a Main search.
-    const body = JSON.stringify(meetingPrep ? { scheduledMeetingQuery: args.query } : { args });
+  async #ask(owner: string, name: ReadToolName, args: Record<string, unknown>, source?: SiblingMeetingTurn | "scheduled"): Promise<Answer> {
+    const sibling = source === "scheduled" ? undefined : source;
+    const path = sibling ? `/api/internal/bots/${sibling.key}/reads/${name}` : `${BACKEND_PATH}${name}`;
+    // Older backends reject a scheduled search without args instead of treating it as a Main search.
+    const body = JSON.stringify(sibling ? { conversation: sibling.conversation, revision: sibling.revision, args }
+      : source === "scheduled" ? { scheduledMeetingQuery: args.query } : { args });
     const authorization = signedCallHeader(this.#options.backendCallSecret!, {
-      direction: "to-backend", environment: "private", owner, bot: "main", method: "POST", path, body,
+      direction: "to-backend", environment: "private", owner, bot: sibling?.key ?? "main", method: "POST", path, body,
     });
     try {
       const response = await this.#fetch(`${this.#options.backendOrigin}${path}`, {
@@ -383,7 +404,7 @@ export class MeetingDesk {
       if (typeof bytes === "string") return { ok: false, error: "unavailable" };
       const answer: unknown = JSON.parse(new TextDecoder().decode(bytes));
       if (!isRecord(answer)) return { ok: false, error: "unavailable" };
-      if (answer.ok === true && typeof answer.text === "string") return { ok: true, text: answer.text };
+      if (response.status === 200 && answer.ok === true && typeof answer.text === "string") return { ok: true, text: answer.text };
       const error = answer.error === "off" || answer.error === "ended" || answer.error === "not_found" || answer.error === "denied" || answer.error === "not_ready" || answer.error === "invalid" ? answer.error : "unavailable";
       return { ok: false, error };
     } catch {

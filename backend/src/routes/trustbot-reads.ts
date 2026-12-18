@@ -290,7 +290,7 @@ function grantAuditOutcome(error: unknown): ReadOutcome {
 }
 
 /** The text the model reads: the summary and one cited projection of the result, as meeting chat gives it. */
-function toolText(result: { text?: unknown; data?: unknown }): string {
+export function meetingToolText(result: { text?: unknown; data?: unknown }): string {
   const summary = typeof result.text === "string" ? result.text : "";
   const raw = result.data && typeof result.data === "object" && !Array.isArray(result.data) ? result.data as Record<string, unknown> : undefined;
   const typed = parseMeetingToolData(raw);
@@ -541,7 +541,7 @@ export function createTrustBotReadsInternalRouter(
       if (result.status === 200 && body.result) {
         // A scheduled search must still be authorized when the last async storage read completes.
         if (prepQuery) await grants.access(address, "meetings");
-        const text = prepQuery ? scheduledExcerpts(body.result.data, prepQuery) : toolText(body.result);
+        const text = prepQuery ? scheduledExcerpts(body.result.data, prepQuery) : meetingToolText(body.result);
         await answer(200, { ok: true, text }, "ok");
         return;
       }

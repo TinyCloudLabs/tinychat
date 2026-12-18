@@ -178,6 +178,8 @@ async function mount(source: HomeFeedSource) {
   await act(async () => root.render(<FeedViewEntries realEntries={[]} source={source} />));
   const pending = host.querySelector<HTMLButtonElement>('section[aria-label="Pending"] > button[aria-expanded="false"]');
   if (pending) await act(async () => pending.click());
+  const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+  if (historyToggle) await act(async () => historyToggle.click());
   for (;;) {
     const next = [...host.querySelectorAll<HTMLElement>("li[data-card-key]")]
       .filter((item) => !item.querySelector("article") && !item.closest("[inert]"))

@@ -20,6 +20,9 @@ export interface RegistryKv {
 export type BotEnvironment = "private" | "regular";
 export type BotState = "active" | "suspended" | "deleting";
 
+/** An owner choice only. The meeting delegation stays in the backend's read service. */
+export interface MeetingPermission { allowed: boolean; revision: number }
+
 export interface Bot {
   key: string;
   name: string;
@@ -30,6 +33,7 @@ export interface Bot {
   createdAt: string;
   /** Requested at creation for a private sibling. The owner still grants access separately for this bot. */
   archiveHistory?: true;
+  meetingReads?: MeetingPermission;
   /** Deleting only: when the owner asked for the deletion. */
   deletingSince?: string;
   /** Deleting only: no permission to save history is accepted for this bot any more. Set before its stored one is removed. */
@@ -121,6 +125,13 @@ function parseBot(raw: unknown): Bot {
   // A bot's deletion bookkeeping must fit its state: all of it only while it is being deleted, and never on Main.
   if (state !== "deleting") {
     if (deletingSince !== undefined || grantClosed !== undefined || revoke !== undefined) throw new RegistryUnavailable("bot");
+    const permission = field(raw, "meetingReads");
+    if (permission !== undefined) {
+      if (key === MAIN_BOT_KEY || environment !== "private" || !permission || typeof permission !== "object") throw new RegistryUnavailable("meetingReads");
+      const { allowed, revision } = permission as Partial<MeetingPermission>;
+      if (typeof allowed !== "boolean" || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision <= 0) throw new RegistryUnavailable("meetingReads");
+      return { ...bot, meetingReads: { allowed, revision } };
+    }
     return bot;
   }
   if (key === MAIN_BOT_KEY || typeof deletingSince !== "string" || (grantClosed !== undefined && grantClosed !== true)) throw new RegistryUnavailable("bot");
@@ -171,6 +182,10 @@ export class BotsRegistry {
     this.#newKey = deps.newKey ?? (() => randomBytes(16).toString("hex"));
   }
 
+  async #stored(key: string) {
+    return readVersionedKv(await this.#kv.get(key, { source: "network", maxResponseBytes: MAX_RECORD_RESPONSE_BYTES }), key);
+  }
+
   /**
    * Read, decide, write, under compare-and-set. `step` always sees the record read in this attempt. An owner with no
    * record yet is shown one that holds only Main, and that first write goes through the same conditional path as any
@@ -179,7 +194,7 @@ export class BotsRegistry {
   async #mutate<T>(address: string, step: (current: OwnerBots) => Decision<T>): Promise<{ result: T; row: OwnerBots }> {
     const key = registryKey(address);
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-      const found = readVersionedKv(await this.#kv.get(key, { source: "network", maxResponseBytes: MAX_RECORD_RESPONSE_BYTES }), key);
+      const found = await this.#stored(key);
       const main: Bot = { key: MAIN_BOT_KEY, name: MAIN_BOT_NAME, shape: "pebble", colour: "slate", environment: "private", state: "active", createdAt: this.#now().toISOString() };
       const current: OwnerBots = found === undefined ? { v: 1, seq: 0, bots: [main], deleted: [] } : parseOwnerBots(found.value);
       const { result, next } = step(current);
@@ -197,6 +212,31 @@ export class BotsRegistry {
   /** The owner's record, created with Main in it on the first call. */
   async read(address: string): Promise<OwnerBots> {
     return (await this.#mutate(address, () => ({ result: undefined }))).row;
+  }
+
+  /** Never create a roster on an internal read for an unknown or erased account. */
+  async meetingPermission(address: string, key: string): Promise<MeetingPermission | undefined> {
+    if (!BOT_KEY.test(key)) return;
+    const stored = await this.#stored(registryKey(address));
+    if (!stored) return;
+    const bot = parseOwnerBots(stored.value).bots.find(candidate => candidate.key === key);
+    if (!bot || bot.environment !== "private" || bot.state !== "active") return;
+    return bot.meetingReads ?? { allowed: false, revision: 0 };
+  }
+
+  /** One conditional roster write. Old clients and new bots have no permission until the owner opts in.
+   * Use the roster sequence for new revisions so even a dropped field can never replay a previous allowance. */
+  async setMeetingReads(address: string, key: string, allowed: boolean, expectedRevision: number): Promise<MeetingPermission | "conflict" | "not_found"> {
+    return (await this.#mutate<MeetingPermission | "conflict" | "not_found">(address, current => {
+      const bot = current.bots.find(item => item.key === key);
+      if (!BOT_KEY.test(key) || !bot || bot.environment !== "private" || bot.state !== "active") return { result: "not_found" };
+      const previous = bot.meetingReads ?? { allowed: false, revision: 0 };
+      if (previous.revision !== expectedRevision) return { result: "conflict" };
+      if (previous.allowed === allowed) return { result: previous };
+      const permission = { allowed, revision: current.seq + 1 };
+      const bots = current.bots.map(item => item === bot ? { ...bot, meetingReads: permission } : item);
+      return { result: permission, next: { bots, deleted: current.deleted } };
+    })).result;
   }
 
   /** Creates a private bot. `privateLimit` is how many private bots this owner may have, Main included. */
@@ -284,6 +324,7 @@ export class BotsRegistry {
       if (bot.state === "deleting") return { result: { ok: true, bot } };
       if (current.bots.filter(other => other.state === "deleting").length >= BOT_DELETING_MAX) return { result: { ok: false, error: "delete_limit" } };
       const changed: Bot = { ...bot, state: "deleting", deletingSince: this.#now().toISOString() };
+      delete changed.meetingReads;
       return { result: { ok: true, bot: changed }, next: { bots: current.bots.map(other => (other.key === key ? changed : other)), deleted: current.deleted } };
     });
     return result.ok ? { ok: true, bot: result.bot, seq: row.seq } : result;

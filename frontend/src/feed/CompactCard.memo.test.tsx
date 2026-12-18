@@ -18,6 +18,8 @@ test("a row is the same when everything it shows is: fresh but equal small objec
   expect(sameCompactRow(props({ priority: 1 }), props())).toBe(false);
   // A new handler is a change too: callers keep one per card (HomeFeedEntries rowOpener).
   expect(sameCompactRow(props(), props({ onOpen: () => {} }))).toBe(false);
+  expect(sameCompactRow(props(), props({ arrival: "new" }))).toBe(false);
+  expect(sameCompactRow(props({ arrival: "new" }), props({ arrival: "updated" }))).toBe(false);
 });
 
 let restore: (() => void) | undefined;
@@ -84,4 +86,17 @@ test("a connected card's suggested response opens the row for review", async () 
   expect(suggestion.className).not.toMatch(/rounded|border|bg-/);
   await act(async () => suggestion.click());
   expect(opened).toBe(1);
+});
+
+test("CompactCard renders New and Updated arrival badges across row, editorial, and tile layouts", async () => {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  for (const layoutProps of [{}, { editorial: true }, { layout: "tile" as const }]) {
+    await act(async () => root!.render(<CompactCard {...props({ ...layoutProps, arrival: "new" })} />));
+    expect(host.querySelector('[data-arrival-badge="new"]')?.textContent).toBe("New");
+    await act(async () => root!.render(<CompactCard {...props({ ...layoutProps, arrival: "updated" })} />));
+    expect(host.querySelector('[data-arrival-badge="updated"]')?.textContent).toBe("Updated");
+  }
 });

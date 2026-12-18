@@ -58,7 +58,8 @@ import {
   type VaultUploadedFileRecord,
 } from "@/lib/vaultFiles/vaultFileStore";
 import { PATHS } from "@/shell/routes";
-import { CourierMark, StatusMark, TypeLabel } from "./CompactCard";
+import { ArrivalBadge, CourierMark, StatusMark, TypeLabel } from "./CompactCard";
+import type { ArrivalKind } from "./sessionOrder";
 import { ShortTime } from "./ShortTime";
 import { FeedLink, LinkSheetHost } from "./FeedLink";
 
@@ -264,12 +265,14 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
  */
 export type CardSurface = "default" | "surface" | "reflection" | "bleed";
 
-export function HomeCardView({ card, sample = true, connectedAgent, readBody, status, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
+export function HomeCardView({ card, sample = true, connectedAgent, readBody, status, arrival, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
   card: FeedCard;
   sample?: boolean;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
   /** The card's one status word ("Needs you", "Done"). */
   status?: string;
+  /** Live arrival marker ("new" or "updated") when inserted mid-session. */
+  arrival?: ArrivalKind;
   /** Opens everything between the person and the card's agent. */
   onAuthor?: () => void;
   /** The acting agent: its mark and, when it reported one, its platform. Tapping its name shows what it is. */
@@ -344,6 +347,7 @@ export function HomeCardView({ card, sample = true, connectedAgent, readBody, st
               </div>}
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
             {sample && <span className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">{FEED_STRINGS.provenance}</span>}
+            {arrival && <ArrivalBadge kind={arrival} />}
             {/* The same status mark as the compact card, so a card keeps its status look when it opens. */}
             {status && status !== "Information" && <span data-status className="flex shrink-0 items-center"><StatusMark status={status} /></span>}
             {seenControl}

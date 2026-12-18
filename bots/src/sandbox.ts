@@ -20,6 +20,7 @@ import { COPY_FAILURES, type CopyFailure, hasSnapshot, STATE_INODES_PER_MB } fro
 import { readWebPolicy } from "./web-policy";
 import { syncAsks } from "./asks";
 import { readsPush } from "./reads";
+import { readSiblingMeeting, type SiblingMeetingTurn } from "./sibling-meetings";
 import { type AccessOffer, parseAccessOffers } from "./access-offers";
 import { syncActions } from "./actions";
 import { type GatewayTelemetry, type GatewayTelemetryResult, type LatencySummary, RollingLatency } from "./telemetry";
@@ -477,10 +478,12 @@ export class RunscHost implements SandboxLauncher {
         if (!(await this.cleanupEgress(layout))) return "gateway_cleanup_pending" as const;
       })());
     try {
+      // Restoring also creates an empty snapshot on first use. Check before the restore.
+      const fresh = !!layout.botKey && !this.hasState(layout);
       await this.#mountState(layout);
       restored = true;
       await this.#pushWeb(layout);
-      await this.pushReads(layout);
+      await this.pushReads(layout, fresh);
       await this.syncAsks(layout);
       await register();
       const spec = sandboxSpec(this.#baseSpec, {
@@ -533,6 +536,7 @@ export class RunscHost implements SandboxLauncher {
         request: (command, timeoutMs) => rpc.request(command, timeoutMs),
         onFrame: listener => rpc.onFrame(listener),
         onHostToolCall: handle => rpc.onHostToolCall(handle),
+        readMeeting: (nonce, name, args, signal) => readSiblingMeeting(layout.socketPath, token, nonce, name, args, signal),
         exited,
         refreshEgress: async () => {
           await this.#pushWeb(layout);
@@ -669,8 +673,8 @@ export class RunscHost implements SandboxLauncher {
     return response;
   }
 
-  async beginTurn(layout: BotLayout, fromOwner = false): Promise<FeedPolicy | undefined> {
-    const response = await this.#gateway("POST", `/bots/${layout.botId}/turn`, { fromOwner });
+  async beginTurn(layout: BotLayout, fromOwner = false, meetings?: SiblingMeetingTurn): Promise<FeedPolicy | undefined> {
+    const response = await this.#gateway("POST", `/bots/${layout.botId}/turn`, { fromOwner, meetings });
     const data: unknown = await response.json().catch(() => null);
     return isRecord(data) && isFeedPolicy(data.feedPolicy) ? data.feedPolicy : undefined;
   }
@@ -698,8 +702,8 @@ export class RunscHost implements SandboxLauncher {
    * Gives the gateway the owner's read setting and the bot's conversation id, before the bot's token is registered
    * and on every message, so each read is checked against the current setting and a fresh conversation is known.
    */
-  async pushReads(layout: BotLayout): Promise<void> {
-    await this.#gateway("PUT", `/bots/${layout.botId}/reads`, readsPush(layout));
+  async pushReads(layout: BotLayout, fresh = false): Promise<void> {
+    await this.#gateway("PUT", `/bots/${layout.botId}/reads`, readsPush(layout, fresh));
   }
 
   /** Whether the bot's current conversation holds owner data it read (meeting-reads.ts). */

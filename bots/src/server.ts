@@ -9,6 +9,7 @@ import { INVALID_HOSTS, parseWebPolicy, type WebPolicy } from "./web-policy";
 import { type AnswerInput, type AnswerResult, type AskReply, type AskRequest, parseAnswerInput } from "./asks";
 import { type ActionReply, type ActionRequest, type ActionResult, type ApproveResult, parseApproveInput } from "./actions";
 import { parseAreas, type ReadArea, type ReadsSetting } from "./reads";
+import { isMeetingRevision } from "./sibling-meetings";
 import { isRecord } from "./guards";
 import { ANNOUNCED_STATES, type AnnouncedState, type BotState, OwnerBotLimit } from "./manifest";
 import { legacyOwnerHeaderAccepted } from "./config";
@@ -57,7 +58,7 @@ export interface BotApi {
    * `AppSource` is only ever this service's own composed reply. `date`, the owner's local date and time zone, is put on
    * the owner's own turns only.
    */
-  send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from?: "owner" | "bot" | AppSource, date?: OwnerDate, requireHistory?: boolean): Promise<void>;
+  send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from?: "owner" | "bot" | AppSource, date?: OwnerDate, requireHistory?: boolean, meetingReadRevision?: number): Promise<void>;
   /** The name the owner sees, for the prompt's wording at the next sandbox start; never a source of trust. */
   setName?(botName: string): void;
   list(): Promise<ListedMessage[]>;
@@ -565,7 +566,11 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       }
       // A malformed date or time zone is dropped; the turn runs without it.
       const date = ownerDateFrom(isRecord(body) ? body.clientContext : undefined);
-      return eventStream(sink => bot.send(text, sink, owner, messenger, "owner", date, requireHistory), onSlowReaderDrop);
+      // Only a signed owner message may name a sibling's current policy. Neither the message text nor a
+      // legacy owner header, app reply or message_bot delivery conveys access.
+      const revision = signed && environment === "private" && key !== MAIN_KEY && isRecord(body)
+        && isMeetingRevision(body.meetingReadRevision) ? body.meetingReadRevision : undefined;
+      return eventStream(sink => bot.send(text, sink, owner, messenger, "owner", date, requireHistory, revision), onSlowReaderDrop);
     }
     if (req.method === "GET") {
       try {

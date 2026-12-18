@@ -198,8 +198,10 @@ function foldedStep(host: ParentNode, askTitle: string): HTMLElement {
   if (!section) throw new Error("Folded approval step is missing from its question");
   return section;
 }
-/** History, the island's third tab: answered, replaced and closed cards, each opened in place. */
+/** History, the island's third section: answered, replaced and closed cards, expanded and opened in place. */
 async function showHistory(transport: Transport, host: ParentNode) {
+  const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+  if (historyToggle) await click(transport, historyToggle);
   for (let row = closedRow(host); row; row = closedRow(host)) await click(transport, row);
 }
 

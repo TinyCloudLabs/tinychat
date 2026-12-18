@@ -241,6 +241,9 @@ test("Acknowledge all: a card whose write failed comes back with the sentence th
   expect(feed.writes.map((write) => write.cardId).sort()).toEqual(["ship-one", "ship-three"]);
   expect(visible(host, "ship-two")).toBe(true);
   expect(host.textContent).toContain("That didn't reach the agent.");
+  const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+  if (historyToggle) await act(async () => historyToggle.click());
+  expect(rowOf(host, "ship-one")?.closest('section[aria-label="History"]')).not.toBeNull();
   expect(rowOf(host, "ship-one")?.closest('section[aria-label="Updates"]')).toBeNull();
 });
 
