@@ -24,6 +24,8 @@ export interface BotsConfig {
   postTimeoutMs: number;
   fetchImpl?: typeof fetch;
   onTurnFinished?: () => void;
+  /** Recover an enrolled sibling's existing grant after the supervisor restarts before the first turn. */
+  restoreHistory?: (address: string, key: string) => Promise<boolean>;
   /** Current owner-scoped admission for an outgoing turn, supplied by the registry. */
   listForTurn?: (ownerDid: string, sourceKey: string) => Promise<string[]>;
   /** The name the owner sees for the bot a turn goes to, supplied by the registry; it only words the bot's prompt. */
@@ -528,7 +530,7 @@ const BOT_UNAVAILABLE = { code: "bot_unavailable", message: "This bot can't be r
 
 export function createBotsRouter(opts: {
   config?: BotsConfig; authMiddleware: RequestHandler; paidLimiter?: RequestHandler; registry?: BotsRegistry; capMode?: CapMode;
-  /** The backend mounted the private bot history routes. This only exposes the creation option. */
+  /** The backend mounted the private bot history routes. */
   historyEnabled?: boolean;
   /** Checked only for an owner message to a private bot with an explicit Meetings permission. */
   meetingsAvailable?: (address: string) => Promise<boolean>;
@@ -879,7 +881,7 @@ export function createBotsRouter(opts: {
   });
 
   // One turn: the owner's text goes to the bot `key` names, and the service's events stream back.
-  const sendMessage = async (req: Request, res: Response, address: string, key: string, seq?: number, meetingsRevision?: number): Promise<void> => {
+  const sendMessage = async (req: Request, res: Response, address: string, key: string, seq?: number, requireHistory = false, meetingsRevision?: number): Promise<void> => {
     // An owner's decision on a question from Main goes to Main as `appReply`: only the request's id is taken from the
     // browser. The text Main receives is composed by the service from what it stored; any `text` sent with it is not forwarded.
     const rawReply: unknown = req.body?.appReply;
@@ -919,18 +921,33 @@ export function createBotsRouter(opts: {
     if (!appReply) open();
 
     try {
-      const url = `${config!.serviceUrl}/v1/bots/${key}/messages`;
+      const url = `${config!.serviceUrl}/v1/bots/${key}/messages${requireHistory ? "/with-history" : ""}`;
       const [turn, canRead] = await Promise.all([
         botTurnBody(config!, address, key, typeof text === "string" ? text : "", appReply, req.body?.clientContext, continuation),
         meetingsRevision && opts.meetingsAvailable?.(address).catch(() => false),
       ]);
       const body = JSON.stringify(canRead ? { ...turn, meetingReadRevision: meetingsRevision } : turn);
-      const upstream = await callBot(address, key, seq, () => (config!.fetchImpl ?? fetch)(url, {
+      const dispatch = () => callBot(address, key, seq, () => (config!.fetchImpl ?? fetch)(url, {
         method: "POST",
         headers: botsServiceHeaders(config!, botOwnerDid(address), "POST", url, body),
         body,
         signal: controller.signal,
       }));
+      let upstream = await dispatch();
+      // A 428 means the supervisor has not started the turn. Never retry a timeout, interrupted
+      // stream or other ambiguous response. Sign the retry afresh, with the original owner and key.
+      if (requireHistory && upstream.status === 428) {
+        await upstream.body?.cancel();
+        controller.signal.throwIfAborted();
+        const restored = await config!.restoreHistory?.(address, key);
+        controller.signal.throwIfAborted();
+        if (restored) upstream = await dispatch();
+        if (upstream.status === 428) {
+          if (restored) await upstream.body?.cancel();
+          res.write('event: error\ndata: {"code":"history_unavailable"}\n\n');
+          return;
+        }
+      }
       // A decision that cannot be delivered (not decided, already delivered, not this owner's) is a plain 409, before any stream is opened.
       if (appReply && upstream.status === 409) {
         await upstream.body?.cancel();
@@ -1016,9 +1033,11 @@ export function createBotsRouter(opts: {
     const own = await ownBot(res, address, req.params.key);
     if (!own) return;
     if (own.bot.state !== "active") { res.status(409).json({ error: "bot_not_active", state: own.bot.state }); return; }
+    // The roster is authoritative even for an older client unaware of archive enrollment.
+    if (own.bot.archiveHistory && !canArchiveHistory) { res.status(503).json({ error: "history_unavailable" }); return; }
     // Neither the browser's body nor bot-to-bot dispatch may assert a permission revision.
     const revision = own.bot.environment === "private" && own.bot.meetingReads?.allowed ? own.bot.meetingReads.revision : undefined;
-    await sendMessage(req, res, address, own.bot.key, own.seq, revision);
+    await sendMessage(req, res, address, own.bot.key, own.seq, own.bot.archiveHistory, revision);
   });
 
   // Renames or restyles a bot, Main included. Only the name, the shape and the colour are taken from the request.

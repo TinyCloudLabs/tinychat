@@ -88,3 +88,12 @@ test("an unreachable bot fails with its code, and the backend's own wording is n
   expect(String((failure as Error).message)).not.toContain("isn't available");
   await expect(recorder(() => new Response("upstream", { status: 502 })).api.send(KEY, "x", () => {})).rejects.toMatchObject({ code: "failed" });
 });
+
+test("an enrolled bot reports that history is unavailable before sending", async () => {
+  const stream = recorder(() => new Response('event: error\ndata: {"code":"history_unavailable"}\n\n'));
+  const events: MainEvent[] = [];
+  await stream.api.send(KEY, "ping", event => events.push(event));
+  expect(events).toEqual([{ type: "error", code: "history_unavailable" }]);
+  const disabled = recorder(() => Response.json({ error: "history_unavailable" }, { status: 503 }));
+  await expect(disabled.api.send(KEY, "ping", () => {})).rejects.toMatchObject({ code: "history_unavailable" });
+});

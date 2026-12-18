@@ -419,7 +419,9 @@ export class BotsRegistry {
 }
 
 export type AdmissionRefusal = "unknown_source" | "unknown_target" | "same_bot" | "source_not_active" | "target_not_active" | "different_environment" | "unavailable";
-export type Admission = { admitted: true } | { admitted: false; reason: AdmissionRefusal };
+// An older relay accepts only literal true. A separate verdict makes it refuse an archived target
+// instead of silently dropping a new condition attached to an ordinary approval.
+export type Admission = { admitted: true | "with_history" } | { admitted: false; reason: AdmissionRefusal };
 
 /**
  * May `sourceKey` message `targetKey`? Both are looked up in this one owner's record. `callerEnvironment` is the
@@ -435,7 +437,7 @@ export function admission(row: OwnerBots, sourceKey: string, targetKey: string, 
   if (source.state !== "active") return { admitted: false, reason: "source_not_active" };
   if (target.state !== "active") return { admitted: false, reason: "target_not_active" };
   if (source.environment !== target.environment) return { admitted: false, reason: "different_environment" };
-  return { admitted: true };
+  return { admitted: target.archiveHistory ? "with_history" : true };
 }
 
 /** An owner's bots in the order they are listed: Main first, then oldest first. */

@@ -293,6 +293,50 @@ describe("sending a message to a bot other than Main", () => {
     } finally { await run.close(); }
   });
 
+  test("a legacy client cannot bypass history and an enrolled turn recovers once on a pre-dispatch 428", async () => {
+    const restored: string[][] = [];
+    let sends = 0;
+    const run = await setup(call => {
+      if (call.method !== "POST") return service(call);
+      return ++sends === 1 ? new Response(null, { status: 428 }) : sse(stream);
+    }, { restoreHistory: async (address, key) => { restored.push([address.toLowerCase(), key]); return true; } },
+    undefined, { historyEnabled: true });
+    try {
+      const headers = await run.headersFor(owner);
+      expect((await fetch(run.base, { method: "POST", headers, body: JSON.stringify({ ...wanted, archiveHistory: true }) })).status).toBe(201);
+      for (const body of [{ text: "first" }, { text: "next", archiveHistory: false }]) {
+        const response = await fetch(`${run.base}/${KEY}/messages`, { method: "POST", headers, body: JSON.stringify(body) });
+        expect(await response.text()).toBe(stream);
+      }
+      expect(restored).toEqual([[owner.toLowerCase(), KEY]]);
+      const attempts = run.seen.filter(call => call.method === "POST");
+      expect(attempts.map(call => JSON.parse(call.body!))).toEqual([{ text: "first" }, { text: "first" }, { text: "next" }]);
+      expect(new Set(attempts.map(call => call.headers.get("authorization"))).size).toBe(3);
+      for (const call of attempts) {
+        expect(call.url).toBe(`http://bots.test/v1/bots/${KEY}/messages/with-history`);
+        expect(signedFor(call)).toEqual({ owner: ownerDid, bot: KEY });
+      }
+    } finally { await run.close(); }
+  });
+
+  test("never falls back to local-only chat, retries ambiguous responses or loops on stale permission", async () => {
+    for (const [status, restored, expected] of [[428, false, 1], [428, true, 2], [503, true, 1]] as const) {
+      let checks = 0;
+      const run = await setup(call => call.method === "POST" ? new Response(null, { status }) : service(call),
+        { restoreHistory: async () => { checks++; return restored; } }, undefined, { historyEnabled: true });
+      try {
+        const headers = await run.headersFor(owner);
+        expect((await fetch(run.base, { method: "POST", headers, body: JSON.stringify({ ...wanted, archiveHistory: true }) })).status).toBe(201);
+        const response = await fetch(`${run.base}/${KEY}/messages`, { method: "POST", headers, body: JSON.stringify({ text: "ping" }) });
+        expect(await response.text()).toContain(status === 428 ? "history_unavailable" : "bot_unavailable");
+        expect(checks).toBe(status === 428 ? 1 : 0);
+        const attempts = run.seen.filter(call => call.method === "POST");
+        expect(attempts).toHaveLength(expected);
+        expect(attempts.every(call => call.url.endsWith("/messages/with-history"))).toBe(true);
+      } finally { await run.close(); }
+    }
+  });
+
   const SUSPENDED = "5".repeat(32);
   const DELETING = "d".repeat(32);
   /** Puts a record straight into the store: Main, one suspended bot and one that is being deleted. */

@@ -21,7 +21,7 @@ const REFUSALS = [
   "unknown_source", "unknown_target", "same_bot", "source_not_active",
   "target_not_active", "different_environment", "unavailable",
 ] as const;
-type Admission = { admitted: true } | { admitted: false; reason: (typeof REFUSALS)[number] };
+type Admission = { admitted: true | "with_history" } | { admitted: false; reason: (typeof REFUSALS)[number] };
 export type BotAdmission = (owner: string, sourceKey: string, targetKey: string) => Promise<Admission>;
 const REFUSED: Admission = { admitted: false, reason: "unavailable" };
 
@@ -34,7 +34,8 @@ async function readVerdict(response: Response): Promise<Admission> {
   if (typeof bytes === "string") return REFUSED;
   const decision: unknown = JSON.parse(new TextDecoder().decode(bytes));
   if (!isRecord(decision)) return REFUSED;
-  if (decision.admitted === true) return { admitted: true };
+  // Preserve the target's archive requirement on both hops. Older relays refuse this verdict.
+  if (decision.admitted === true || decision.admitted === "with_history") return { admitted: decision.admitted };
   const reason = REFUSALS.find(allowed => decision.reason === allowed);
   return decision.admitted === false && reason ? { admitted: false, reason } : REFUSED;
 }

@@ -118,7 +118,7 @@ export default function BotAdvanced({ bot, tcw, feedAccess }: Pick<BotPanelProps
           <p>{bot.archiveHistory
             ? "Saving to your TinyCloud space was selected at setup. New messages need an active history permission to sync."
             : "Saving to your TinyCloud space wasn’t selected at setup."}</p>
-          <p>This bot can resume recent work after it sleeps. Its working files and conversation can expire.</p>
+          <p>This bot can resume recent work after it sleeps. Its workspace can expire or be lost if the server is replaced. Saving chat history keeps a copy of the conversation, separate from the bot’s working files.</p>
         </section>
       )}
       {primary && bot.private && tcw?.did ? (

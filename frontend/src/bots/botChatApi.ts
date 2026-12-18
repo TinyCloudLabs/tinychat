@@ -146,6 +146,7 @@ export function createBotChatApi({ baseUrl, getToken, fetch: fetchImpl = (input,
       if (!response.ok) {
         const code = fields(await response.json().catch(() => null)).error;
         if (response.status === 409 && code === "no_reply") throw new BotsNoReply();
+        if (response.status === 503 && code === "history_unavailable") throw new BotsError("history_unavailable");
         throw new BotsError(code === "bot_unavailable" ? "bot_unavailable" : "failed");
       }
       if (!response.body) throw new BotsError("failed");
