@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import express from "express";
-import { feedPostsView } from "@tinyboilerplate/core";
+import { feedPostsView, feedTaskAcceptV2 } from "@tinyboilerplate/core";
 import { createCsrfMiddleware, issueSessionToken } from "@tinyboilerplate/server";
 import { createApp } from "../../../bots/src/server";
 import { PrivateFeedPosts } from "../../../bots/src/feed-posts";
@@ -67,13 +67,14 @@ async function setup(
     rmSync(dir, { recursive: true, force: true });
   });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/bots/main/${resource}`;
-  const send = async (body?: unknown, options: { address?: string; query?: string; csrf?: boolean; signal?: AbortSignal } = {}) => {
+  const send = async (body?: unknown, options: { address?: string; query?: string; csrf?: boolean; signal?: AbortSignal; mixed?: boolean } = {}) => {
     const { token } = await issueSessionToken(options.address ?? address, key);
     return fetch(url + (options.query ?? ""), {
       method: body === undefined ? "GET" : "PUT", signal: options.signal,
       headers: {
         authorization: `Bearer ${token}`, "content-type": "application/json",
         "x-tinycloud-owner": `did:pkh:eip155:1:${other}`,
+        ...(options.mixed ? { accept: feedTaskAcceptV2 } : {}),
         ...(options.csrf === false ? {} : { "X-Requested-With": "XMLHttpRequest" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -96,6 +97,47 @@ test("Main Feed schedules use only the authenticated owner, without forwarding a
     { method: "GET", path, body: null, auth: null },
     ...commands.map(body => ({ method: "PUT", path, body, auth: null })),
   ]);
+});
+
+test("the owner route preserves an explicit meeting topic in both directions and rejects ambiguous changes", async () => {
+  const meetingQuery = "Orchard rollout";
+  const mixed = { tasks: [...view.tasks, { ...view.tasks[0], id: "b".repeat(32), meetingQuery }] };
+  const { calls, send } = await setup(() => Response.json(mixed));
+  const create = { action: "create", ...task, id: "b".repeat(32), meetingQuery };
+  expect(await (await send({ ...create, meetingQuery: "  Orchard rollout " }, { mixed: true })).json()).toEqual(mixed);
+  expect((await send(create)).status).toBe(400);
+  for (const body of [
+    { ...create, meetingQuery: " " }, { ...create, meetingQuery: "x" }, { ...create, meetingQuery: "x".repeat(81) },
+    { ...create, meetingQuery: "x\ny" }, { ...create, meetingQuery: null }, { ...create, meetingQuery: "名".repeat(80), prompt: "x".repeat(220) },
+    { action: "resume", id: task.id, meetingQuery },
+  ]) expect((await send(body, { mixed: true })).status).toBe(400);
+  expect(calls.map(call => call.body)).toEqual([create]);
+  expect(calls[0]?.path).toStartWith("/feed-tasks/v2/");
+  expect(await (await send()).json()).toEqual(view);
+});
+
+test("legacy lists and commands stay Feed-only without bypassing the shared limit or mutating meeting jobs", async () => {
+  const owner = "did:pkh:eip155:1:" + address.toLowerCase();
+  const dir = mkdtempSync(join(tmpdir(), "tc-task-version-"));
+  cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+  const worker = new FeedTaskScheduler(sealedGrantStore(dir, new Uint8Array(32).fill(17)), new Set([owner]), {
+    async run() { throw new Error("not due"); },
+  });
+  const { send } = await setup(request => worker.control(request));
+  const mixed = { mixed: true };
+  const create = { action: "create", ...task };
+  const prep = { ...create, id: "b".repeat(32), meetingQuery: "Orchard rollout" };
+  expect((await send(create)).status).toBe(200);
+  expect((await send(prep, mixed)).status).toBe(200);
+  expect(await (await send(undefined, mixed)).json()).toMatchObject({ tasks: [{ id: task.id }, { id: prep.id, meetingQuery: prep.meetingQuery }] });
+  expect(await (await send()).json()).toMatchObject({ tasks: [{ id: task.id }] });
+  for (const action of ["pause", "resume", "remove"]) expect((await send({ action, id: prep.id })).status).toBe(400);
+  expect((await send({ ...create, id: prep.id })).status).toBe(400);
+  expect(await (await send({ action: "pause", id: task.id })).json()).toMatchObject({ tasks: [{ state: "paused" }] });
+  for (const prefix of ["a", "d", "e"]) expect((await send({ ...create, id: prefix.repeat(32) })).status).toBe(200);
+  expect((await send({ ...create, id: "f".repeat(32) })).status).toBe(400);
+  expect((await send({ action: "remove", id: prep.id }, mixed)).status).toBe(200);
+  expect((await send({ ...create, id: "f".repeat(32) })).status).toBe(200);
 });
 
 test("rejects account, CSRF, scope, invalid input and erase violations before the private gateway", async () => {

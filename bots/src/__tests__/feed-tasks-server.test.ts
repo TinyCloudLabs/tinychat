@@ -47,6 +47,8 @@ test("only signed, allowed, private Main calls reach the Feed scheduling socket"
   expect((await app(request({ method: "POST" }))).status).toBe(404);
   const wrongBody = request({ method: "PUT", body: "{}" });
   expect((await app(new Request(wrongBody.url, { method: "PUT", body: "{ }", headers: wrongBody.headers }))).status).toBe(401);
+  const old = request();
+  expect((await app(new Request(old.url + "/v2", old))).status).toBe(401);
   expect(calls).toHaveLength(0);
   expect((await setup("regular").app(request({ environment: "regular" }))).status).toBe(404);
   expect((await setup("private", false).app(request())).status).toBe(404);

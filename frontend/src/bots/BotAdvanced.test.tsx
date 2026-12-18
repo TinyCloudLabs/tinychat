@@ -102,6 +102,19 @@ test("Advanced reads only on expansion, shows the saved Feed prompt and schedule
   expect(host.textContent).not.toContain(task.prompt);
 });
 
+test("Advanced distinguishes meeting prep from Feed reviews without exposing either result", async () => {
+  const prep = { ...task, id: "b".repeat(32), meetingQuery: "Atlas rollout", prompt: "Find open questions", state: "access", nextAt: null };
+  respond = async () => Response.json({ tasks: [prep, { ...task, state: "access", nextAt: null }] });
+  await render();
+  await click();
+  const [meeting, feed] = host.querySelectorAll("li");
+  expect(meeting?.textContent).toContain("Meeting prep · Atlas rollout");
+  expect(meeting?.textContent).toContain("Needs Meetings access");
+  expect(meeting?.textContent).not.toContain("Feed and chats");
+  expect(feed?.textContent).toContain("Needs Feed and chats access");
+  expect(host.textContent).not.toContain(task.result.text);
+});
+
 test("additional and regular assistants cannot read the primary assistant’s Feed settings", async () => {
   for (const [key, confidential] of [["additional", true], ["second", false], ["main", false]] as const) {
     await render(key, confidential);

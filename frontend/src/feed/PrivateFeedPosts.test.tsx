@@ -472,6 +472,7 @@ test("the owner API validates commands, rejects stale sessions and accepts no se
     expect(await requestFeedPosts(owner, signal)).toBeNull();
     await expect(requestFeedPosts(other, signal, { action: "approve", id: "bad" })).rejects.toThrow();
     expect(calls).toHaveLength(3);
+    for (const call of calls) expect(new Headers(call.headers).has("Accept")).toBe(false);
   } finally { globalThis.fetch = fetchBefore; }
 });
 

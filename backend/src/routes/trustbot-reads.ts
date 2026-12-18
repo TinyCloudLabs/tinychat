@@ -10,6 +10,7 @@
 // Details: TC-3792, TC-3794
 
 import express, { Router, type Request, type RequestHandler } from "express";
+import { scheduledMeetingQuery } from "@tinyboilerplate/core";
 import { NonceGuard, verifyCall } from "../bots-signed-call.js";
 import { createMcpMeetingTools } from "../mcp-meetings/dispatch.js";
 import { compactLegacyMeetingResult } from "../transcripts/legacy-meeting-projection.js";
@@ -299,6 +300,39 @@ function toolText(result: { text?: unknown; data?: unknown }): string {
   return summary && data ? `${summary}\n\nTool data:\n${data}` : summary || data;
 }
 
+// Keep the signed, tool-free review independent of chat formatting, participant lists,
+// storage IDs and discovery timestamps. Only exact topic matches may leave the backend.
+function scheduledExcerpts(data: unknown, query: string): string {
+  const typed = parseMeetingToolData(data);
+  if (!typed) throw new Error("invalid_meeting_evidence");
+  if (typed.outcomes.some(row => row.state === "access_denied" || row.body.state === "access_denied")) {
+    throw new ReadGrantRefused("rejected");
+  }
+  const meetingPrep = [];
+  const phrase = query.replace(/\s+/gu, " ").toLowerCase();
+  for (const row of typed.outcomes) {
+    if (row.state === "unavailable" || row.state === "not_read" ||
+      ["unavailable", "timeout", "cancelled"].includes(row.body.state)) throw new Error("incomplete_meeting_search");
+    const { startedAt, title } = row.meeting;
+    if (row.state !== "read" || row.source === "exo-voice-note" || row.coverage.purpose !== "topic" || row.search.state !== "matched" ||
+      !startedAt || !(Date.parse(startedAt) < Date.now())) continue;
+    const excerpts: string[] = [];
+    for (const item of row.evidence) {
+      if (item.kind === "metadata") continue;
+      const text = item.text.replace(/\s+/gu, " ").trim();
+      const index = text.toLowerCase().indexOf(phrase);
+      if (index < 0) continue;
+      const start = Math.max(0, Math.min(index - 140, text.length - 420));
+      const excerpt = text.slice(start, start + 420);
+      if (!excerpts.includes(excerpt)) excerpts.push(excerpt);
+      if (excerpts.length === 2) break;
+    }
+    if (excerpts.length) meetingPrep.push({ title: title?.slice(0, 160) || "Untitled meeting", date: new Date(startedAt).toISOString().slice(0, 10), excerpts });
+    if (meetingPrep.length === 4) break;
+  }
+  return JSON.stringify({ meetingPrep });
+}
+
 export function createTrustBotReadsInternalRouter(
   { grants, telegramGrants, config, callSecret, audit }: Pick<TrustBotReadsOptions, "grants" | "telegramGrants" | "config" | "callSecret" | "audit">,
 ) {
@@ -385,9 +419,15 @@ export function createTrustBotReadsInternalRouter(
     const settle = async (outcome: ReadOutcome) => {
       if (id !== undefined) await audit!.settle(id, outcome);
     };
+    let prepQuery: string | undefined;
     const answer = async (status: number, body: ToolAnswer, outcome: ReadOutcome) => {
       try { await settle(outcome); }
       catch { res.status(200).json({ ok: false, error: "unavailable" }); return; }
+      // A stop can land while recording either scheduled search, before inference or publication.
+      if (body.ok && prepQuery && id !== undefined) {
+        try { await grants.access(address, "meetings"); }
+        catch (error) { res.status(200).json(refusal(error)); return; }
+      }
       res.status(status).json(body);
     };
     if (!config.accountAllowed(address)) {
@@ -398,7 +438,14 @@ export function createTrustBotReadsInternalRouter(
     const feedChat = isFeedChatTool(tool) ? tool : undefined;
     const vaultFile = isVaultFileTool(tool) ? tool : undefined;
     let args: unknown;
-    try { args = (JSON.parse(bytesOf(req).toString("utf8")) as { args?: unknown }).args; } catch { args = undefined; }
+    try {
+      const envelope = JSON.parse(bytesOf(req).toString("utf8")) as Record<string, unknown>;
+      if (!("scheduledMeetingQuery" in envelope)) args = envelope.args;
+      else if (config.environment !== "regular" && tool === "tinycloud_search_transcripts" && Object.keys(envelope).length === 1) {
+        prepQuery = scheduledMeetingQuery.parse(envelope.scheduledMeetingQuery);
+        args = { query: prepQuery, sort: "newest", to: new Date().toISOString().slice(0, 10) };
+      }
+    } catch { args = undefined; }
     if (!args || typeof args !== "object" || Array.isArray(args)) { await answer(400, { ok: false, error: "invalid" }, "error"); return; }
     // Checked before the tool runs, so a refusal answers with the owner's setting rather than a failed read.
     try {
@@ -488,20 +535,28 @@ export function createTrustBotReadsInternalRouter(
     }
     const owner = claims.owner;
     try {
-      const result = await tools.run({ name: tool, args: args as Record<string, unknown>, owner, roomId: TRUSTBOT_ROOM });
+      const result = await tools.run({ name: tool, args: args as Record<string, unknown>, owner,
+        ...(prepQuery ? { context: { retrievalMode: "range" as const, scheduledBefore: Date.now() } } : { roomId: TRUSTBOT_ROOM }) });
       const body = result.body as { result?: { text?: unknown; data?: unknown }; error?: unknown; code?: unknown };
-      if (result.status === 200 && body.result) { await answer(200, { ok: true, text: toolText(body.result) }, "ok"); return; }
+      if (result.status === 200 && body.result) {
+        // A scheduled search must still be authorized when the last async storage read completes.
+        if (prepQuery) await grants.access(address, "meetings");
+        const text = prepQuery ? scheduledExcerpts(body.result.data, prepQuery) : toolText(body.result);
+        await answer(200, { ok: true, text }, "ok");
+        return;
+      }
       const code = typeof body.error === "string" ? body.error : typeof body.code === "string" ? body.code : "tool_failed";
       if (GRANT_ENDED.has(code) || GRANT_REFUSED.has(code)) {
         grants.forgetActivation(address);
-        await answer(200, { ok: false, error: GRANT_ENDED.has(code) ? "ended" : "unavailable" },
+        await answer(200, { ok: false, error: prepQuery || GRANT_ENDED.has(code) ? "ended" : "unavailable" },
           code === "delegation_expired" ? "expired" : code === "delegation_revoked" ? "revoked" :
           code === "delegation_required" ? "no_grant" : "unavailable");
         return;
       }
       await answer(200, { ok: false, error: result.status >= 500 ? "unavailable" : "invalid", code: /^[a-z0-9_]{1,64}$/.test(code) ? code : "tool_failed" },
         result.status === 404 ? "not_found" : code === "mcp_unavailable" ? "unavailable" : "error");
-    } catch {
+    } catch (error) {
+      if (error instanceof ReadGrantRefused) { await answer(200, refusal(error), grantAuditOutcome(error)); return; }
       await answer(200, { ok: false, error: "unavailable" }, "error");
     }
   });

@@ -226,6 +226,13 @@ export class MeetingDesk {
     return answer.content[0].text;
   }
 
+  /** A separate, signed search with no conversation or interactive selection. */
+  async scheduledMeetings(owner: string, query: string): Promise<string | null> {
+    const answer = await this.#call(botIdFor(owner), "tinycloud_search_transcripts", { query }, undefined, owner);
+    if (answer.isError || !answer.content[0]) throw new Error("meetings_unavailable");
+    return answer.content[0].text || null;
+  }
+
   async call(botId: string, name: ReadToolName, args: Record<string, unknown>, courier?: { peer: string; setting: ReadsPush }) {
     return this.#call(botId, name, args, courier);
   }
@@ -244,8 +251,9 @@ export class MeetingDesk {
       }
       return toolText(errors[error] ?? errors.unavailable, true);
     };
+    const meetingPrep = !!scheduledOwner && name === "tinycloud_search_transcripts";
     const setting: ReadsPush | undefined = scheduledOwner
-      ? { areas: ["feed_chats"], owner: scheduledOwner, conversation: "" }
+      ? { areas: meetingPrep ? ["meetings"] : name === "list_feed_cards" ? ["feed_chats"] : [], owner: scheduledOwner, conversation: "" }
       : courier?.setting ?? this.#settings.get(botId);
     if (courier && (!setting?.owner || botIdFor(setting.owner) !== botId || !CONVERSATION_ID.test(setting.conversation))) return refuse("off");
     // The backend's read audit covers meetings and feed_chats; Telegram reads use their own grant and are not audited.
@@ -273,13 +281,26 @@ export class MeetingDesk {
     this.#today.set(botId, { day, count: used + 1 });
     if (courier) this.#courierToday.set(botId, { day, count: courierUsed + 1 });
     try {
-      const answer = await this.#ask(setting.owner, name, args);
+      const answer = await this.#ask(setting.owner, name, args, meetingPrep);
       // The account was erased while the read ran: its answer reaches no one and leaves no mark.
       if (this.#erased.has(botId)) return refuseLocally("unavailable");
       if (!answer.ok) return answer.unanswered ? refuseLocally("unavailable") : refuse(answer.error);
       if (scheduledOwner) {
         // This isolated review cannot access web, ask, action or secret tools. It never joins Main's conversation.
         const data: unknown = JSON.parse(answer.text);
+        if (meetingPrep) {
+          if (!isRecord(data) || !Array.isArray(data.meetingPrep) || data.meetingPrep.length > 4) return refuse("unavailable");
+          const meetings = [];
+          for (const item of data.meetingPrep) {
+            if (!isRecord(item) || typeof item.title !== "string" || item.title.length > 160 ||
+              typeof item.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(item.date) ||
+              !Array.isArray(item.excerpts) || !item.excerpts.length || item.excerpts.length > 2 ||
+              !item.excerpts.every(text => typeof text === "string" && text.length > 0 && text.length <= 420)) return refuse("unavailable");
+            meetings.push({ title: item.title, date: item.date, excerpts: item.excerpts });
+          }
+          log("ok");
+          return toolText(meetings.length ? untrustedRecord("meeting", JSON.stringify({ topic: args.query, meetings })) : "");
+        }
         if (!isRecord(data) || !Array.isArray(data.cards) || typeof data.partial !== "boolean") return refuse("unavailable");
         const cards = data.cards.slice(0, 20).map(({ agent_label, title, created_at, needs_response, urgency, kind }) =>
           ({ agent_label, title, created_at, needs_response, urgency, kind }));
@@ -342,9 +363,10 @@ export class MeetingDesk {
     console.log(JSON.stringify({ gateway: courier ? "courier" : "reads", outcome: "audit_forward_failed" }));
   }
 
-  async #ask(owner: string, name: ReadToolName, args: Record<string, unknown>): Promise<Answer> {
+  async #ask(owner: string, name: ReadToolName, args: Record<string, unknown>, meetingPrep: boolean): Promise<Answer> {
     const path = `${BACKEND_PATH}${name}`;
-    const body = JSON.stringify({ args });
+    // Older backends reject a request without args instead of treating it as a Main search.
+    const body = JSON.stringify(meetingPrep ? { scheduledMeetingQuery: args.query } : { args });
     const authorization = signedCallHeader(this.#options.backendCallSecret!, {
       direction: "to-backend", environment: "private", owner, bot: "main", method: "POST", path, body,
     });

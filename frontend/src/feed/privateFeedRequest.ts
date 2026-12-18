@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { feedTaskAcceptV2 } from "@tinyboilerplate/core";
 import { withDeadline } from "@/lib/abortTimeout";
 import { getAppSessionStore } from "@/lib/androidSessionStore";
 
@@ -26,6 +27,8 @@ export function privateFeedRequest<Command, View>(
       headers: {
         Authorization: `Bearer ${token}`,
         [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE,
+        // Both task reads and writes return the schedule list. Older clients only understand Feed reviews.
+        ...(resource === "feed-tasks" ? { Accept: feedTaskAcceptV2 } : {}),
         ...(change ? { "Content-Type": "application/json" } : {}),
       },
       body: change ? JSON.stringify(command.parse(change)) : undefined,

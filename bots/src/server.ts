@@ -37,8 +37,10 @@ const ALLOWED: Record<Operation, readonly BotState[]> = {
   history: ["active", "suspended", "deleting"],
 };
 
+const isFeedControl = (rest: string) => rest === "/feed-tasks" || rest === "/feed-tasks/v2" || rest === "/feed-posts";
+
 function operationOf(rest: string, method: string): Operation | undefined {
-  if (rest === "/feed-tasks" || rest === "/feed-posts") return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
+  if (isFeedControl(rest)) return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
   if (rest.startsWith("/courier/")) return "read";
   if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest)) return "read";
   if (rest === "/messages/with-history") return method === "POST" ? "turn" : undefined;
@@ -370,7 +372,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     catch { return new Response(null, { status: 503 }); }
     if (!state || state === "removed") return new Response(null, { status: 404 });
     if (!ALLOWED[operation].includes(state)) return Response.json({ error: "bot_state", state }, { status: 409 });
-    if (rest === "/feed-tasks" || rest === "/feed-posts") {
+    if (isFeedControl(rest)) {
       if (!signed) return new Response(null, { status: 401 });
       if (environment !== "private" || key !== MAIN_KEY || !options.feedTasksControlSocket) return new Response(null, { status: 404 });
       if (url.search) return new Response(null, { status: 400 });

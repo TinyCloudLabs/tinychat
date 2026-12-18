@@ -175,7 +175,11 @@ export async function readMeeting(reader: TranscriptReader, args: ReadMeetingArg
 async function aggregate(reader: TranscriptReader, args: MeetingFilters & { meetingRef?: string; sort?: SortOrder }, request: EvidenceRequest, operation: "search" | "actions", context: RetrievalContext) {
   if (args.meetingRef) return formatMeetingResult(operation, [await readMeetingEvidence(reader, args.meetingRef, request, context)]);
   const discovered = await discoverMeetings(reader, { ...args, limit: 12 }, context);
-  const rows = discovered.rows.filter((row, index, all) => all.findIndex(other => other.source === row.source && other.meetingRef === row.meetingRef) === index);
+  const rows = discovered.rows.filter((row, index, all) => {
+    if (context.scheduledBefore !== undefined && (row.source === "exo-voice-note" || !row.startedAt ||
+      !(Date.parse(row.startedAt) < context.scheduledBefore))) return false;
+    return all.findIndex(other => other.source === row.source && other.meetingRef === row.meetingRef) === index;
+  });
   const outcomes: MeetingOutcome[] = rows.map(row => unattemptedOutcome(row, request, "budget"));
   const siblings = new AbortController();
   const childContext = { ...context, signal: context.signal ? AbortSignal.any([context.signal, siblings.signal]) : siblings.signal };

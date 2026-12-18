@@ -21,20 +21,25 @@ export function feedTaskOwners(env: Record<string, string | undefined>) {
 }
 
 export function privateFeedWorker(
-  gateway: Pick<Gateway, "feedBrief">, reads: Pick<MeetingDesk, "scheduledFeed">,
+  gateway: Pick<Gateway, "feedBrief">, reads: Pick<MeetingDesk, "scheduledFeed" | "scheduledMeetings">,
   now = Date.now,
 ): FeedTaskWorker {
   return {
     async run(owner, task, signal) {
       // The backend verifies the owner's actual grant on each query, including every agent's database.
-      const cards = await reads.scheduledFeed(owner);
+      const { meetingQuery } = task;
+      const read = () => meetingQuery === undefined
+        ? reads.scheduledFeed(owner) : reads.scheduledMeetings(owner, meetingQuery);
+      const evidence = await read();
       signal.throwIfAborted();
       const time = new Intl.DateTimeFormat("en-US", { timeZone: task.zone, dateStyle: "full", timeStyle: "short" }).format(now());
-      const text = await gateway.feedBrief(owner, `Local date and time: ${time} (${task.zone}).\nAssignment: ${task.prompt}`, cards, signal);
+      const text = evidence === null ? "No matching excerpts found in the recent saved meetings checked."
+        : await gateway.feedBrief(owner, `Local date and time: ${time} (${task.zone}).\nAssignment: ${task.prompt}`,
+          evidence, signal, meetingQuery === undefined ? "feed" : "meetings");
       // Verify through the node again, including standing reads. A local status flag can't prove
       // the data is still readable. Discard changed snapshots as well and retry with fresh input.
       signal.throwIfAborted();
-      if (cards !== await reads.scheduledFeed(owner)) throw new Error("feed_changed");
+      if (evidence !== await read()) throw new Error("feed_changed");
       return text;
     },
   };

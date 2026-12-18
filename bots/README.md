@@ -78,14 +78,23 @@ access and assignments. Refresh the snapshot by reopening Advanced.
   schedule. The gateway derives a separate key with HKDF from dstack material. The backend
   proxies instructions and results in memory. The owner sees a private result in the Feed.
   It is never inserted into a connected agent’s card or response database.
-- **Reads.** Scheduled runs use the existing signed Main read route and the owner's active
-  Feed and chats delegation. The scheduler calls only `list_feed_cards`, at most 20 cards.
-  It checks again before saving the result. Losing access pauses the task. Changing the
-  summary during inference discards the result and counts as a transient failure. The
-  delegation itself can cover chats, even though a scheduled brief never queries them.
+- **Feed review.** Existing schedules and new ones without an explicit topic call only
+  `list_feed_cards` for up to 20 summaries under the owner's Feed and chats permission.
+  Mentioning meetings in an assignment never changes this source.
+- **Meeting prep.** Selecting this option and confirming a topic creates a separate schedule.
+  It requires the owner's existing Meetings permission and uses the signed Main read route
+  for `tinycloud_search_transcripts`. The search considers up to 12 recent candidates,
+  skips voice notes and undated or future meetings, and sends at most two matching excerpts
+  per meeting from four meetings, plus titles and dates. The topic is a literal phrase in
+  saved content. The search does not consult the calendar, chats or cards. If no excerpts
+  match, the result says so without calling a model.
+- **Access.** Both modes repeat the read before saving the result. Changed evidence discards
+  the new result and counts as a transient failure. Losing access during a run pauses the
+  task until the owner resumes it and clears that meeting task's previous result. Removing
+  a schedule deletes its stored result even between runs.
 - **Execution.** The gateway runs an isolated, tool-free request to the pinned verified
   inference service, with Main’s token and read limits. Inputs are the local time, assignment
-  and selected card summary fields. It skips OMP, chat history and interactive transcripts.
+  and evidence from the chosen source. It skips OMP, chat history and interactive transcripts.
   It cannot answer cards, post as another agent, send messages, or call a web tool.
 - **Recovery.** The clock checks every 15 seconds. One run per owner and four total can be
   active. Missed intervals collapse into one run. A restart can repeat inference after a
@@ -96,20 +105,27 @@ access and assignments. Refresh the snapshot by reopening Advanced.
 
 ### Canary and rollback
 
-1. Deploy compatible backend, private bots and frontend builds with an empty
-   `BOTS_FEED_TASK_ACCOUNTS` list. Confirm a signed-in nonparticipant sees no schedule controls.
+1. Deploy the backend, private bots and frontend in that order. On a new deployment start with an
+   empty `BOTS_FEED_TASK_ACCOUNTS` list. Confirm a signed-in nonparticipant sees no schedule controls.
+   The mixed list requires `Accept: application/vnd.tinycloud.feed-tasks.v2+json` on GET and PUT.
+   Older clients see and manage only Feed reviews. Both kinds count toward the same five-job limit.
 2. On a private test deployment, use an explicit comma-separated list of pilot addresses
    in that variable. Wildcards in this list grant nothing. Participants must also be eligible
    under `BOTS_TEST_ACCOUNTS`. Verify shared service signing, `BOTS_BACKEND_CALL_SECRET`,
    verified inference, dstack and backend `TRUSTBOT_READS_ENABLED` before testing. The owner
-   must separately authorize Feed and chats. Enabling the pilot creates no delegation.
+   must separately authorize the source they choose. Enabling the pilot creates no delegation.
 3. With synthetic cards, schedule a one-time review a few minutes ahead. Close One, restart
    the gateway with its state intact, then check for one timestamped result after reopening.
    Confirm no connected agent received it. Repeat with access revoked during inference,
    then with a pause and a removal. Confirm no new result becomes visible in each case.
-4. To stop the pilot, clear the pilot list and redeploy the gateway. This stops execution
+4. Repeat with a meeting topic found in a prior call and a team transcript. Check both
+   sources and revoke Meetings during a run. Confirm a Feed review still works.
+5. To stop the pilot, clear the pilot list and redeploy the gateway. This stops execution
    and hides controls but preserves sealed records. Re-enrollment can run a missed review.
-   Remove assignments first when permanent removal is intended.
+   Remove assignments first when permanent removal is intended. Before downgrading to a
+   Feed-only gateway, have owners remove meeting schedules or keep the compatible gateway.
+   An older gateway refuses a version 2 owner record, including the owner's Feed jobs.
+   Removing the last meeting schedule restores version 1 for any remaining Feed jobs.
 
 ## Courier gateway (TC-4058)
 
