@@ -97,7 +97,7 @@ function checkRelease(root, { since, mergeGroup = false } = {}) {
     // In the merge queue nothing is merged yet: main (or a pull request ahead in the queue) carries a change the
     // Release workflow has not released as a beta, and merging this group would leave main unable to release stable.
     const recover = mergeGroup
-      ? 'This merge queue group puts the Release stable PR together with that change, so it must not merge. Wait for the Release workflow to release the change as a beta and refresh the Release stable PR (it does after every push to main), then queue the PR again; queue pull requests that add a changeset after the stable release.'
+      ? 'This merge queue group puts the Release stable PR together with changes it was not reviewed with, so it must not merge. Wait for the Release workflow to release them as a beta and refresh the Release stable PR (it does after every push to main), then queue the PR again; queue pull requests that add a changeset after the stable release.'
       : `If the Release stable PR is already merged, open a PR that sets .changeset/pre.json back to {"mode": "pre", "tag": "${PRE_TAG}"} (\`bunx changeset pre enter ${PRE_TAG}\`), deletes ${STABLE_PLAN} and adds an empty changeset; otherwise wait for the Release workflow to refresh the PR (it does after every push to main).`;
     const fresh = changesets.filter(changeset => !changeset.admitted && changeset.releases?.length).map(changeset => changeset.file);
     if (fresh.length) {
