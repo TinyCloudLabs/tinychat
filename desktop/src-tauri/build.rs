@@ -13,6 +13,18 @@ fn main() {
     println!("cargo:rustc-env=EXO_PTX_UPLOAD_ORIGIN={origin}");
     println!("cargo:rerun-if-env-changed=VITE_EXO_PTX_UPLOAD_ORIGIN");
     println!("cargo:rerun-if-changed=../../frontend/.env.production");
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/voiceprint_keychain.m");
+        cc::Build::new()
+            .file("src/voiceprint_keychain.m")
+            .flag("-fobjc-arc")
+            .compile("voiceprint_keychain");
+        for framework in ["Foundation", "Security", "LocalAuthentication"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
+
     // The anarlog swift-lib crates emit `-Wl,-rpath,<swift toolchain>` via
     // `cargo:rustc-link-arg`, but Cargo only applies rustc-link-arg to the
     // emitting package's own targets — the final `exo-desktop` binary/test
@@ -54,17 +66,6 @@ fn main() {
             config["bundle"]["externalBin"] = serde_json::Value::Null;
             config["bundle"]["resources"] = serde_json::Value::Null;
             std::env::set_var("TAURI_CONFIG", config.to_string());
-        }
-    }
-
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        println!("cargo:rerun-if-changed=src/voiceprint_keychain.m");
-        cc::Build::new()
-            .file("src/voiceprint_keychain.m")
-            .flag("-fobjc-arc")
-            .compile("voiceprint_keychain");
-        for framework in ["Foundation", "Security", "LocalAuthentication"] {
-            println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
 
