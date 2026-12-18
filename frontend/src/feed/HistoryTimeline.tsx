@@ -1,5 +1,10 @@
+import type { FeedResponse } from "@tinycloud/sdk-services/feed";
 import { answerHandling } from "./AnswerSteps";
+import { plainConversation } from "./CardConversation";
+import { isCardRating } from "./cardRatingNames";
+import { cardRatingReasonLabel, parseCardRating } from "./cardRating";
 import type { HomeFeedEntry } from "./feedStoreTypes";
+import { isOwnerAction } from "./ownerActions";
 import { shortTime } from "./ShortTime";
 import { cn } from "@/lib/utils";
 
@@ -66,40 +71,111 @@ export function joinHistory(...groups: readonly (readonly HistoryItem[])[]): His
   return items.map((item, index) => ({ ...item, tone: item.tone === "failed" ? item.tone : index === items.length - 1 ? "current" as const : "done" as const }));
 }
 
+/** Formats one `feed.rating` v1 message as a card history timeline step. */
+export function cardRatingHistoryItem(response: FeedResponse): HistoryItem {
+  const parsed = parseCardRating(response);
+  const title = parsed?.vote === "up"
+    ? "Marked good card"
+    : parsed?.vote === "down"
+      ? "Marked bad card"
+      : parsed?.vote === "clear"
+        ? "Cleared card rating"
+        : "Rated card";
+  const reasonLabel = parsed?.reason ? (cardRatingReasonLabel(parsed.reason) ?? parsed.reason) : undefined;
+  const detail = [reasonLabel ? `[${reasonLabel}]` : undefined, parsed?.note].filter(Boolean).join(" ");
+  return {
+    key: `rating-${response.responseId}`,
+    at: response.createdAt,
+    title,
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/** Formats all `feed.rating` v1 responses in a list as timeline steps. */
+export function cardRatingHistoryItems(responses: readonly FeedResponse[]): HistoryItem[] {
+  return responses.filter(isCardRating).map(cardRatingHistoryItem);
+}
+
 /**
  * The history of a plain card, oldest first: when it was posted and seen, each answer, follow-up and comment you
  * saved, when the agent received each one and how it turned out, and each time you snoozed it. The latest step is
  * marked current, unless it failed.
  */
-export function historyFromEntry(entry: HomeFeedEntry): HistoryItem[] {
-  const items: HistoryItem[] = [{ key: "posted", at: entry.state.card.createdAt, title: "Posted" }];
+export function historyFromEntry(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[] = []): HistoryItem[] {
+  const byRevision = new Map<string, HomeFeedEntry>();
+  for (const candidate of [...revisions, entry]) {
+    if (candidate.state.card.revision > entry.state.card.revision) continue;
+    byRevision.set(`${candidate.state.card.revision}:${candidate.state.card.issuanceId}`, candidate);
+  }
+  const upTo = [...byRevision.values()].sort((a, b) => a.state.card.revision - b.state.card.revision);
+  const earliest = upTo[0] ?? entry;
+  const agent = entry.source?.label;
+  const items: HistoryItem[] = [{ key: "posted", at: earliest.state.card.createdAt, title: "Posted" }];
   // You opened the card (Monica: your action, worded like "You answered").
-  if (entry.view.seenAt) items.push({ key: "seen", at: entry.view.seenAt, title: "You opened it" });
+  const seenAt = upTo.map((rev) => rev.view.seenAt).filter((at): at is string => Boolean(at)).sort()[0];
+  if (seenAt) items.push({ key: "seen", at: seenAt, title: "You opened it" });
 
-  const responses = entry.responses ?? (entry.state.response ? [entry.state.response] : []);
-  for (const response of responses) {
-    const choice = response.choiceId ? entry.state.card.choices?.find((option) => option.id === response.choiceId)?.label ?? response.choiceId : undefined;
-    const said = [choice, response.text].filter(Boolean).join("\n");
-    const title = response.kind === "message" ? "You commented" : response.kind === "followup" ? "Follow-up" : "You answered";
-    items.push({ key: `response-${response.responseId}`, at: response.createdAt, title, ...(said ? { detail: said } : {}) });
+  const seenResponses = new Set<string>();
+  const seenSnoozes = new Set<string>();
+  for (const rev of upTo) {
+    const responses = rev.responses ?? (rev.state.response ? [rev.state.response] : []);
+    for (const response of responses) {
+      if (isOwnerAction(response) || seenResponses.has(response.responseId)) continue;
+      seenResponses.add(response.responseId);
+      if (isCardRating(response)) {
+        items.push(cardRatingHistoryItem(response));
+        continue;
+      }
+      const choices = rev.state.card.choices ?? entry.state.card.choices;
+      const choice = response.choiceId ? choices?.find((option) => option.id === response.choiceId)?.label ?? response.choiceId : undefined;
+      const said = [choice, response.text].filter(Boolean).join("\n");
+      const title = response.kind === "message" ? "You commented" : response.kind === "followup" ? "Follow-up" : "You answered";
+      items.push({ key: `response-${response.responseId}`, at: response.createdAt, title, ...(said ? { detail: said } : {}) });
 
-    const { acknowledgement, outcome } = answerHandling(entry, response.responseId);
-    if (acknowledgement) items.push({ key: `received-${response.responseId}`, at: acknowledgement.createdAt, title: "Received" });
-    if (outcome) {
-      const message = outcome.detail?.message;
-      items.push({
-        key: `outcome-${response.responseId}`,
-        at: outcome.createdAt,
-        title: outcome.phase === "failed" ? "Failed" : "Done",
-        ...(typeof message === "string" && message ? { detail: message } : {}),
-        ...(outcome.phase === "failed" ? { tone: "failed" as const } : {}),
-      });
+      const revHandling = answerHandling(rev, response.responseId);
+      const latestHandling = answerHandling(entry, response.responseId);
+      const acknowledgement = revHandling.acknowledgement ?? latestHandling.acknowledgement;
+      const outcome = revHandling.outcome ?? latestHandling.outcome;
+      if (acknowledgement && (response.kind !== "message" || acknowledgement.detail?.kind !== "delivery")) {
+        items.push({
+          key: `received-${response.responseId}`,
+          at: acknowledgement.createdAt,
+          title: response.kind === "message" && agent ? `Seen by ${agent}` : "Received",
+        });
+      }
+      if (outcome) {
+        const message = outcome.detail?.message;
+        items.push({
+          key: `outcome-${response.responseId}`,
+          at: outcome.createdAt,
+          title: outcome.phase === "failed" ? "Failed" : "Done",
+          ...(typeof message === "string" && message ? { detail: message } : {}),
+          ...(outcome.phase === "failed" ? { tone: "failed" as const } : {}),
+        });
+      }
+    }
+
+    for (const event of rev.viewEvents ?? []) {
+      if (event.kind !== "snoozed") continue;
+      const snoozeKey = `${event.sequence}:${event.createdAt}`;
+      if (seenSnoozes.has(snoozeKey)) continue;
+      seenSnoozes.add(snoozeKey);
+      items.push({ key: `snoozed-${event.sequence}`, at: event.createdAt, title: event.snoozedUntil ? `Snoozed until ${shortTime(event.snoozedUntil)}` : "Snoozed" });
     }
   }
 
-  for (const event of entry.viewEvents ?? []) {
-    if (event.kind !== "snoozed") continue;
-    items.push({ key: `snoozed-${event.sequence}`, at: event.createdAt, title: event.snoozedUntil ? `Snoozed until ${shortTime(event.snoozedUntil)}` : "Snoozed" });
+  for (const line of plainConversation(entry, revisions)) {
+    if (line.mine) continue;
+    if (line.divider) {
+      items.push({ key: line.key, at: line.at, title: line.text });
+    } else {
+      items.push({
+        key: line.key,
+        at: line.at,
+        title: agent ? `${agent} replied` : "Replied",
+        detail: line.text,
+      });
+    }
   }
 
   // Sorting is stable, so steps saved at the same moment keep the order above (an answer before its receipt).

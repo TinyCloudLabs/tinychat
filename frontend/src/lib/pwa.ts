@@ -84,9 +84,24 @@ let installEvent: BeforeInstallPromptEvent | null = null;
 let waitingWorker: ServiceWorker | null = null;
 let activeRegistration: ServiceWorkerRegistration | null = null;
 let inFlightWebCheck: Promise<WebUpdateCheckResult> | null = null;
+let updatePromptSource: "none" | "sw" | "version" = "none";
+let relevanceCheckSeq = 0;
+let lastReverifyAt = 0;
+
+const REVERIFY_MIN_GAP_MS = 5_000;
+const APPLY_UPDATE_FALLBACK_MS = 2_000;
+const SW_INSTALL_WAIT_MS = 4000;
+const VERSION_FETCH_TIMEOUT_MS = 8000;
+
+let reloadFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let reloadTriggered = false;
+const defaultReloadPage = () => window.location.reload();
+let reloadPage: () => void = defaultReloadPage;
 
 function setState(patch: Partial<PwaState>) {
-  state = { ...state, ...patch };
+  const next = { ...state, ...patch };
+  if (next.updateReady === state.updateReady && next.canInstall === state.canInstall) return;
+  state = next;
   for (const listener of listeners) listener();
 }
 
@@ -97,6 +112,80 @@ export function subscribePwa(listener: () => void): () => void {
 
 export function getPwaState(): PwaState {
   return state;
+}
+
+/** Test helper: override page reload behavior inside `applyUpdate()`. */
+export function __setPwaReloadForTests(fn: (() => void) | null): void {
+  reloadPage = fn ?? defaultReloadPage;
+}
+
+function clearUpdateReady(): void {
+  waitingWorker = null;
+  updatePromptSource = "none";
+  setState({ updateReady: false });
+}
+
+function triggerReloadOnce(): void {
+  if (reloadTriggered) return;
+  reloadTriggered = true;
+  if (reloadFallbackTimer !== null) {
+    clearTimeout(reloadFallbackTimer);
+    reloadFallbackTimer = null;
+  }
+  reloadPage();
+}
+
+function currentBuildCommit(): string | null {
+  return (typeof __EXO_BUILD_INFO__ === "object" && __EXO_BUILD_INFO__?.commit?.trim()) || null;
+}
+
+async function fetchVersionCommit(
+  fetchImpl: typeof globalThis.fetch,
+  timeoutMs: number,
+): Promise<{ ok: true; commit: string | null } | { ok: false }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(timeoutMs)
+      : controller.signal;
+    const response = await fetchImpl("/version.json", {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) return { ok: false };
+    const body: unknown = await response.json();
+    if (!body || typeof body !== "object" || Array.isArray(body) || !("commit" in body)) {
+      return { ok: false };
+    }
+    const raw = (body as { commit: unknown }).commit;
+    if (raw === null) return { ok: true, commit: null };
+    if (typeof raw !== "string") return { ok: false };
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 64 || !/^[0-9a-zA-Z._-]+$/.test(trimmed)) {
+      return { ok: false };
+    }
+    return { ok: true, commit: trimmed };
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type BuildFreshness = "up_to_date" | "behind" | "unknown";
+
+async function checkBuildFreshness(
+  commit: string | null,
+  fetchImpl: typeof globalThis.fetch | undefined,
+  timeoutMs: number,
+): Promise<BuildFreshness> {
+  if (!commit || typeof fetchImpl !== "function") return "unknown";
+  const version = await fetchVersionCommit(fetchImpl, timeoutMs);
+  if (!version.ok || !version.commit) return "unknown";
+  return version.commit === commit ? "up_to_date" : "behind";
 }
 
 /** Running as an installed app (standalone window or iOS home screen). */
@@ -125,12 +214,26 @@ let reloading = false;
 
 /** "Reload": let the waiting worker take over, then reload into the new version. */
 export function applyUpdate(): void {
-  const worker = waitingWorker;
+  const swContainer = typeof navigator !== "undefined" ? navigator.serviceWorker : undefined;
+  const candidate = activeRegistration?.waiting ?? waitingWorker;
+  const worker = candidate && candidate.state === "installed" ? candidate : null;
   reloading = true;
-  if (!worker) {
-    window.location.reload();
+  if (!worker || !swContainer?.controller) {
+    triggerReloadOnce();
     return;
   }
+  const onWorkerStateChange = () => {
+    if (worker.state === "redundant" || worker.state === "activated") {
+      worker.removeEventListener("statechange", onWorkerStateChange);
+      triggerReloadOnce();
+    }
+  };
+  worker.addEventListener("statechange", onWorkerStateChange);
+  if (reloadFallbackTimer !== null) clearTimeout(reloadFallbackTimer);
+  reloadFallbackTimer = setTimeout(() => {
+    worker.removeEventListener("statechange", onWorkerStateChange);
+    triggerReloadOnce();
+  }, APPLY_UPDATE_FALLBACK_MS);
   // Workbox's generated worker (skipWaiting: false) listens for exactly this.
   worker.postMessage({ type: "SKIP_WAITING" });
 }
@@ -142,41 +245,176 @@ const UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 /** Coming back to the page checks too, at most this often. */
 const FOCUS_UPDATE_MIN_GAP_MS = 5 * 60 * 1000;
 
-function watchForUpdates(registration: ServiceWorkerRegistration) {
+export interface WatchForUpdatesOptions {
+  serviceWorker?: Pick<ServiceWorkerContainer, "controller" | "addEventListener" | "removeEventListener">;
+  fetch?: typeof globalThis.fetch;
+  commit?: string | null;
+  versionTimeoutMs?: number;
+  /** Set false in unit tests to skip interval/visibility listeners. */
+  timers?: boolean;
+}
+
+export function watchForUpdates(
+  registration: ServiceWorkerRegistration,
+  options?: WatchForUpdatesOptions,
+): () => void {
   activeRegistration = registration;
-  const offerUpdate = (worker: ServiceWorker | null) => {
-    // No controller = the first install, not an update: nothing to reload into.
-    if (!worker || !navigator.serviceWorker.controller) return;
-    waitingWorker = worker;
-    setState({ updateReady: true });
+  const swContainer = options?.serviceWorker ?? (typeof navigator !== "undefined" ? navigator.serviceWorker : undefined);
+  const commit = options?.commit !== undefined ? options.commit : currentBuildCommit();
+  const fetchImpl = options?.fetch ?? globalThis.fetch;
+  const timeoutMs = options?.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
+  const watchedWorkers = new WeakSet<ServiceWorker>();
+  const workerCleanups: Array<() => void> = [];
+  let disposed = false;
+
+  const reverifyUpdateRelevance = async (
+    reason: "visible" | "check" | "controllerchange" | "redundant" | "activated",
+  ) => {
+    if (disposed) return;
+    const seq = ++relevanceCheckSeq;
+    lastReverifyAt = Date.now();
+    const freshness = await checkBuildFreshness(commit, fetchImpl, timeoutMs);
+    if (disposed || seq !== relevanceCheckSeq) return;
+    const currentWaiting =
+      registration.waiting && registration.waiting.state === "installed" ? registration.waiting : null;
+    if (freshness === "up_to_date") {
+      clearUpdateReady();
+      return;
+    }
+    if (freshness === "behind") {
+      waitingWorker = currentWaiting;
+      updatePromptSource = "version";
+      setState({ updateReady: true });
+      return;
+    }
+    if (currentWaiting && Boolean(swContainer?.controller)) {
+      waitingWorker = currentWaiting;
+    } else if (reason === "redundant" && updatePromptSource === "sw") {
+      clearUpdateReady();
+    }
   };
-  offerUpdate(registration.waiting);
-  registration.addEventListener("updatefound", () => {
+
+  const watchWorkerState = (worker: ServiceWorker) => {
+    if (watchedWorkers.has(worker)) return;
+    watchedWorkers.add(worker);
+    const onStateChange = () => {
+      if (disposed) return;
+      if (worker.state === "installed") return;
+      if (waitingWorker === worker) waitingWorker = null;
+      if (worker.state === "redundant") {
+        void reverifyUpdateRelevance("redundant");
+      } else if (worker.state === "activated" && state.updateReady) {
+        void reverifyUpdateRelevance("activated");
+      }
+    };
+    worker.addEventListener("statechange", onStateChange);
+    workerCleanups.push(() => worker.removeEventListener("statechange", onStateChange));
+  };
+
+  const verifyAndOffer = async (worker: ServiceWorker | null) => {
+    // No controller = the first install, not an update: nothing to reload into.
+    if (disposed || !worker || !swContainer?.controller || worker.state !== "installed") return;
+    watchWorkerState(worker);
+    const seq = ++relevanceCheckSeq;
+    const freshness = await checkBuildFreshness(commit, fetchImpl, timeoutMs);
+    if (disposed || seq !== relevanceCheckSeq) return;
+    const stillWaiting =
+      registration.waiting === worker && worker.state === "installed" && Boolean(swContainer?.controller);
+    if (freshness === "up_to_date") {
+      clearUpdateReady();
+      return;
+    }
+    if (freshness === "behind") {
+      const currentWaiting =
+        registration.waiting && registration.waiting.state === "installed" ? registration.waiting : null;
+      waitingWorker = stillWaiting ? worker : currentWaiting;
+      updatePromptSource = "version";
+      setState({ updateReady: true });
+      return;
+    }
+    if (stillWaiting) {
+      waitingWorker = worker;
+      updatePromptSource = "sw";
+      setState({ updateReady: true });
+    } else if (waitingWorker === worker) {
+      waitingWorker = null;
+    }
+  };
+
+  void verifyAndOffer(registration.waiting);
+
+  const onUpdateFound = () => {
     const installing = registration.installing;
     if (!installing) return;
-    installing.addEventListener("statechange", () => {
-      if (installing.state === "installed") offerUpdate(registration.waiting ?? installing);
-    });
-  });
+    const onInstallingStateChange = () => {
+      if (disposed) return;
+      if (installing.state === "installed") {
+        void verifyAndOffer(registration.waiting ?? installing);
+      }
+    };
+    installing.addEventListener("statechange", onInstallingStateChange);
+    workerCleanups.push(() => installing.removeEventListener("statechange", onInstallingStateChange));
+  };
+  registration.addEventListener("updatefound", onUpdateFound);
 
   // Only a reload the user asked for. The first install's clientsClaim also
   // fires controllerchange, and must not reload the page.
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (reloading) window.location.reload();
-  });
-
-  let lastCheck = Date.now();
-  const check = () => {
-    if (!navigator.onLine) return;
-    lastCheck = Date.now();
-    registration.update().catch(() => {
-      // Offline or a deploy in flight: the next check retries.
-    });
+  const onControllerChange = () => {
+    if (disposed) return;
+    if (reloading) {
+      triggerReloadOnce();
+      return;
+    }
+    waitingWorker =
+      registration.waiting && registration.waiting.state === "installed" ? registration.waiting : null;
+    if (state.updateReady) {
+      void reverifyUpdateRelevance("controllerchange");
+    }
   };
-  window.setInterval(check, UPDATE_INTERVAL_MS);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && Date.now() - lastCheck > FOCUS_UPDATE_MIN_GAP_MS) check();
-  });
+  swContainer?.addEventListener("controllerchange", onControllerChange);
+
+  let intervalId: ReturnType<typeof setInterval> | null = null;
+  let onVisibilityChange: (() => void) | null = null;
+
+  if (options?.timers !== false) {
+    let lastCheck = Date.now();
+    const check = () => {
+      if (!navigator.onLine) return;
+      lastCheck = Date.now();
+      registration
+        .update()
+        .then(() => {
+          if (disposed) return;
+          if (registration.waiting) {
+            void verifyAndOffer(registration.waiting);
+          } else if (state.updateReady) {
+            void reverifyUpdateRelevance("check");
+          }
+        })
+        .catch(() => {
+          // Offline or a deploy in flight: the next check retries.
+        });
+    };
+    intervalId = setInterval(check, UPDATE_INTERVAL_MS);
+    onVisibilityChange = () => {
+      if (disposed || document.visibilityState !== "visible") return;
+      if (state.updateReady && navigator.onLine && Date.now() - lastReverifyAt > REVERIFY_MIN_GAP_MS) {
+        void reverifyUpdateRelevance("visible");
+      }
+      if (Date.now() - lastCheck > FOCUS_UPDATE_MIN_GAP_MS) check();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+
+  return () => {
+    disposed = true;
+    registration.removeEventListener("updatefound", onUpdateFound);
+    swContainer?.removeEventListener("controllerchange", onControllerChange);
+    if (intervalId !== null) clearInterval(intervalId);
+    if (onVisibilityChange) document.removeEventListener("visibilitychange", onVisibilityChange);
+    for (const cleanup of workerCleanups) cleanup();
+    if (activeRegistration === registration) activeRegistration = null;
+  };
 }
 
 export interface StaleChunkWatch {
@@ -196,20 +434,19 @@ export interface StaleChunkWatch {
  */
 export function watchStaleChunks(watch: StaleChunkWatch = {}): () => void {
   const target = watch.target ?? window;
-  const commit = watch.commit !== undefined ? watch.commit
-    : typeof __EXO_BUILD_INFO__ === "object" && __EXO_BUILD_INFO__?.commit?.trim() || null;
+  const commit = watch.commit !== undefined ? watch.commit : currentBuildCommit();
   const fetchImpl = watch.fetch ?? globalThis.fetch;
   let checking = false;
   const onError = () => {
     if (!commit || checking || state.updateReady || typeof fetchImpl !== "function") return;
     checking = true;
-    void fetchImpl("/version.json", { cache: "no-store", credentials: "omit" })
-      .then(async (response) => {
-        const body: unknown = response.ok ? await response.json() : null;
-        const deployed = body && typeof body === "object" && "commit" in body && typeof body.commit === "string" ? body.commit : null;
-        if (deployed && deployed !== commit) setState({ updateReady: true });
+    void fetchVersionCommit(fetchImpl, VERSION_FETCH_TIMEOUT_MS)
+      .then((version) => {
+        if (version.ok && version.commit && version.commit !== commit) {
+          updatePromptSource = "version";
+          setState({ updateReady: true });
+        }
       })
-      .catch(() => { /* Not JSON (no version.json here) or offline: nothing to offer. */ })
       .finally(() => { checking = false; });
   };
   target.addEventListener("vite:preloadError", onError);
@@ -244,7 +481,9 @@ export function setupPwa(env: ServiceWorkerEnvironment): ServiceWorkerDecision {
   const register = () => {
     navigator.serviceWorker
       .register(url, { scope: "/", updateViaCache: "none" })
-      .then(watchForUpdates)
+      .then((registration) => {
+        watchForUpdates(registration);
+      })
       .catch((error: unknown) => {
         console.warn("[exo] service worker registration failed", error);
       });
@@ -271,9 +510,6 @@ export interface CheckForWebUpdateOptions {
   swInstallTimeoutMs?: number;
   versionTimeoutMs?: number;
 }
-
-const SW_INSTALL_WAIT_MS = 4000;
-const VERSION_FETCH_TIMEOUT_MS = 8000;
 
 function currentServiceWorkerEnv(): ServiceWorkerEnvironment {
   const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
@@ -314,48 +550,37 @@ function waitForInstalledWorker(
   });
 }
 
-async function fetchVersionCommit(
-  fetchImpl: typeof globalThis.fetch,
-  timeoutMs: number,
-): Promise<{ ok: true; commit: string | null } | { ok: false }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const signal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(timeoutMs)
-      : controller.signal;
-    const response = await fetchImpl("/version.json", {
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-      signal,
-    });
-    if (!response.ok) return { ok: false };
-    const body: unknown = await response.json();
-    if (!body || typeof body !== "object" || Array.isArray(body) || !("commit" in body)) {
-      return { ok: false };
-    }
-    const raw = (body as { commit: unknown }).commit;
-    if (raw === null) return { ok: true, commit: null };
-    if (typeof raw !== "string") return { ok: false };
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 64 || !/^[0-9a-zA-Z._-]+$/.test(trimmed)) {
-      return { ok: false };
-    }
-    return { ok: true, commit: trimmed };
-  } catch {
-    return { ok: false };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function runWebUpdateCheck(options: CheckForWebUpdateOptions): Promise<WebUpdateCheckResult> {
   const env = options.env ?? currentServiceWorkerEnv();
   const decision = serviceWorkerDecision(env);
   if (decision === "skip:tauri" || decision === "skip:capacitor") return "unsupported";
   const online = options.online ?? (typeof navigator !== "undefined" ? navigator.onLine !== false : true);
   if (!online) return "offline";
+
+  const commit = options.commit !== undefined ? options.commit : currentBuildCommit();
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const versionTimeoutMs = options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
+
+  const confirmWaitingWorker = async (foundWaiting: ServiceWorker): Promise<WebUpdateCheckResult> => {
+    const freshness = await checkBuildFreshness(commit, fetchImpl, versionTimeoutMs);
+    if (freshness === "up_to_date") {
+      clearUpdateReady();
+      return "up_to_date";
+    }
+    if (freshness === "behind") {
+      waitingWorker = foundWaiting.state === "installed" ? foundWaiting : null;
+      updatePromptSource = "version";
+      setState({ updateReady: true });
+      return "update_available";
+    }
+    if (foundWaiting.state === "installed") {
+      waitingWorker = foundWaiting;
+      updatePromptSource = "sw";
+      setState({ updateReady: true });
+      return "update_available";
+    }
+    return "up_to_date";
+  };
 
   let swChecked = false;
   let swFailed = false;
@@ -372,17 +597,13 @@ async function runWebUpdateCheck(options: CheckForWebUpdateOptions): Promise<Web
     }
     if (reg) {
       if (reg.waiting && controller) {
-        waitingWorker = reg.waiting;
-        setState({ updateReady: true });
-        return "update_available";
+        return await confirmWaitingWorker(reg.waiting);
       }
       try {
         await reg.update();
         swChecked = true;
         if (reg.waiting && controller) {
-          waitingWorker = reg.waiting;
-          setState({ updateReady: true });
-          return "update_available";
+          return await confirmWaitingWorker(reg.waiting);
         }
         if (reg.installing && controller) {
           const installed = await waitForInstalledWorker(
@@ -391,9 +612,7 @@ async function runWebUpdateCheck(options: CheckForWebUpdateOptions): Promise<Web
             options.swInstallTimeoutMs ?? SW_INSTALL_WAIT_MS,
           );
           if (installed) {
-            waitingWorker = installed;
-            setState({ updateReady: true });
-            return "update_available";
+            return await confirmWaitingWorker(installed);
           }
         }
       } catch {
@@ -402,17 +621,16 @@ async function runWebUpdateCheck(options: CheckForWebUpdateOptions): Promise<Web
     }
   }
 
-  const commit =
-    options.commit !== undefined
-      ? options.commit
-      : typeof __EXO_BUILD_INFO__ === "object" && __EXO_BUILD_INFO__?.commit?.trim() || null;
-  const fetchImpl = options.fetch ?? globalThis.fetch;
   if (commit && typeof fetchImpl === "function") {
-    const version = await fetchVersionCommit(fetchImpl, options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS);
+    const version = await fetchVersionCommit(fetchImpl, versionTimeoutMs);
     if (version.ok) {
       if (version.commit && version.commit !== commit) {
+        updatePromptSource = "version";
         setState({ updateReady: true });
         return "update_available";
+      }
+      if (version.commit === commit && state.updateReady) {
+        clearUpdateReady();
       }
       return "up_to_date";
     }
@@ -437,10 +655,19 @@ export function checkForWebUpdate(options?: CheckForWebUpdateOptions): Promise<W
 
 /** Test helper: clear module-level PWA update state between test cases. */
 export function __resetPwaForTests(): void {
+  if (reloadFallbackTimer !== null) {
+    clearTimeout(reloadFallbackTimer);
+    reloadFallbackTimer = null;
+  }
   state = { updateReady: false, canInstall: false };
   installEvent = null;
   waitingWorker = null;
   activeRegistration = null;
   inFlightWebCheck = null;
   reloading = false;
+  reloadTriggered = false;
+  relevanceCheckSeq = 0;
+  lastReverifyAt = 0;
+  updatePromptSource = "none";
+  reloadPage = defaultReloadPage;
 }

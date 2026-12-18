@@ -13,7 +13,8 @@ import { sessionAuthorityEnd } from "./botGrantLifetime";
 
 export { BOT_HISTORY_KEY_PATH };
 
-/** Longest lifetime for the bot-history key approval and signed descriptor: 30 days (TC-4601). */
+/** The descriptor and requested session window can last 30 days. The SDK
+ * independently caps a secret-key approval at 7 days (TC-4601). */
 export const BOT_HISTORY_KEY_MAX_MS = 30 * 86_400_000;
 
 export interface BotHistoryKeyDescriptorPayload {

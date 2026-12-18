@@ -11,3 +11,9 @@ The hosted TinyCloud connector (MCP) handles the requests and results it passes
 in readable form. An app or agent you approve receives what it reads and can
 keep a copy.
 Security and trust model: https://docs.tinycloud.xyz/concepts/security-and-trust
+
+## Agent entry points
+- App manifest: https://api.tinycloud.chat/api/manifest
+- TinyCloud One Feed skill: https://agents.tinycloud.xyz/skills/feed.md
+- TinyCloud One Chat skill: https://agents.tinycloud.xyz/skills/chat.md
+- Full agent skills index: https://agents.tinycloud.xyz/llms.txt

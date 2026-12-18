@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
+import { LOCAL_COHERE_2B_MODEL, LOCAL_COHERE_NANO_MODEL, LOCAL_PARAKEET_110M_MODEL } from "@/lib/localTranscriber";
 import {
   getDesktopCaptureExtras,
   readCallNamesState,
@@ -19,22 +19,26 @@ describe("getDesktopCaptureExtras", () => {
 });
 
 describe("the fake", () => {
-  test("lists every Whisper model with the sizes the app quotes", async () => {
+  test("lists desktop tstt models with the pinned sizes the app quotes", async () => {
     const { extras } = createFakeDesktopCaptureExtras({
-      downloaded: ["QuantizedLargeTurbo"],
-      selected: "QuantizedLargeTurbo",
+      downloaded: ["cohere-transcribe-2.0"],
+      selected: "cohere-transcribe-2.0",
     });
     const models = await extras.models.list();
-    expect(models.map((m) => m.id)).toEqual(LOCAL_WHISPER_MODELS.map((m) => m.id));
-    const turbo = models.find((m) => m.id === "QuantizedLargeTurbo");
-    expect(turbo).toMatchObject({ sizeBytes: 874_000_000, downloaded: true, selected: true });
+    expect(models.map((m) => m.id)).toEqual([
+      LOCAL_COHERE_2B_MODEL.id,
+      LOCAL_COHERE_NANO_MODEL.id,
+      LOCAL_PARAKEET_110M_MODEL.id,
+    ]);
+    const twoB = models.find((m) => m.id === "cohere-transcribe-2.0");
+    expect(twoB).toMatchObject({ sizeBytes: 2_146_686_844, downloaded: true, selected: true });
     expect(models.filter((m) => m.downloaded)).toHaveLength(1);
-    expect(await extras.models.get()).toBe("QuantizedLargeTurbo");
+    expect(await extras.models.get()).toBe("cohere-transcribe-2.0");
   });
 
   test("select rejects a model that is not downloaded", async () => {
     const { extras } = createFakeDesktopCaptureExtras();
-    await expect(extras.models.select("QuantizedTiny")).rejects.toThrow(
+    await expect(extras.models.select("cohere-transcribe-2.0-nano")).rejects.toThrow(
       "not downloaded",
     );
   });
@@ -43,28 +47,28 @@ describe("the fake", () => {
     const fake = createFakeDesktopCaptureExtras();
     const seen: number[] = [];
     const off = fake.extras.models.onProgress((p) => seen.push(p.fraction));
-    const done = fake.extras.models.download("QuantizedSmall");
-    fake.emitProgress("QuantizedSmall", 0.4);
+    const done = fake.extras.models.download("cohere-transcribe-2.0-nano");
+    fake.emitProgress("cohere-transcribe-2.0-nano", 0.4);
     off();
-    fake.emitProgress("QuantizedSmall", 0.8);
-    fake.finishDownload("QuantizedSmall");
+    fake.emitProgress("cohere-transcribe-2.0-nano", 0.8);
+    fake.finishDownload("cohere-transcribe-2.0-nano");
     await done;
     expect(seen).toEqual([0.4]);
-    expect((await fake.extras.models.list()).find((m) => m.id === "QuantizedSmall")).toMatchObject({
+    expect((await fake.extras.models.list()).find((m) => m.id === "cohere-transcribe-2.0-nano")).toMatchObject({
       downloaded: true,
       downloading: false,
       progress: null,
     });
-    await fake.extras.models.select("QuantizedSmall");
-    expect(await fake.extras.models.get()).toBe("QuantizedSmall");
+    await fake.extras.models.select("cohere-transcribe-2.0-nano");
+    expect(await fake.extras.models.get()).toBe("cohere-transcribe-2.0-nano");
   });
 
   test("a download can fail, and an unknown one cannot be settled", async () => {
     const fake = createFakeDesktopCaptureExtras();
-    const done = fake.extras.models.download("QuantizedBase");
-    fake.failDownload("QuantizedBase", "Network lost");
+    const done = fake.extras.models.download("parakeet-tdt-110m-en");
+    fake.failDownload("parakeet-tdt-110m-en", "Network lost");
     await expect(done).rejects.toThrow("Network lost");
-    expect(() => fake.finishDownload("QuantizedBase")).toThrow("No download in flight");
+    expect(() => fake.finishDownload("parakeet-tdt-110m-en")).toThrow("No download in flight");
   });
 
   test("failNext fails one call, once", async () => {
@@ -82,36 +86,36 @@ describe("the fake, downloads", () => {
     (await fake.extras.models.list()).find((m) => m.id === id);
 
   test("list reports a download in flight and its progress", async () => {
-    const fake = createFakeDesktopCaptureExtras({ downloading: { QuantizedBase: 0.25 } });
-    expect(await row(fake, "QuantizedBase")).toMatchObject({
+    const fake = createFakeDesktopCaptureExtras({ downloading: { "parakeet-tdt-110m-en": 0.25 } });
+    expect(await row(fake, "parakeet-tdt-110m-en")).toMatchObject({
       downloaded: false,
       downloading: true,
       progress: 0.25,
     });
-    fake.emitProgress("QuantizedBase", 0.5);
-    expect((await row(fake, "QuantizedBase"))?.progress).toBe(0.5);
+    fake.emitProgress("parakeet-tdt-110m-en", 0.5);
+    expect((await row(fake, "parakeet-tdt-110m-en"))?.progress).toBe(0.5);
   });
 
   test("an external download ends with a terminal event, and only then is the model on disk", async () => {
     const fake = createFakeDesktopCaptureExtras();
     const events: string[] = [];
     fake.extras.models.onProgress((p) => events.push(`${p.id}:${p.status}`));
-    fake.startExternalDownload("QuantizedBase", 0.1);
-    expect((await row(fake, "QuantizedBase"))?.downloading).toBe(true);
-    fake.finishDownload("QuantizedBase");
-    expect(events).toEqual(["QuantizedBase:done"]);
-    expect(await row(fake, "QuantizedBase")).toMatchObject({ downloaded: true, downloading: false });
+    fake.startExternalDownload("parakeet-tdt-110m-en", 0.1);
+    expect((await row(fake, "parakeet-tdt-110m-en"))?.downloading).toBe(true);
+    fake.finishDownload("parakeet-tdt-110m-en");
+    expect(events).toEqual(["parakeet-tdt-110m-en:done"]);
+    expect(await row(fake, "parakeet-tdt-110m-en")).toMatchObject({ downloaded: true, downloading: false });
   });
 
   test("failDownload emits an error event carrying the message, then rejects download()", async () => {
     const fake = createFakeDesktopCaptureExtras();
     const events: { status: string; error?: string }[] = [];
     fake.extras.models.onProgress((p) => events.push({ status: p.status, error: p.error }));
-    const done = fake.extras.models.download("QuantizedSmall");
-    fake.failDownload("QuantizedSmall", "Disk full");
+    const done = fake.extras.models.download("cohere-transcribe-2.0-nano");
+    fake.failDownload("cohere-transcribe-2.0-nano", "Disk full");
     await expect(done).rejects.toThrow("Disk full");
     expect(events).toEqual([{ status: "error", error: "Disk full" }]);
-    expect(await row(fake, "QuantizedSmall")).toMatchObject({ downloaded: false, downloading: false });
+    expect(await row(fake, "cohere-transcribe-2.0-nano")).toMatchObject({ downloaded: false, downloading: false });
   });
 });
 

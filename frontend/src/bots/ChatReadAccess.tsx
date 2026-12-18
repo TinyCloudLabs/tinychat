@@ -4,7 +4,7 @@ import type { ChatReadAccessApi, ChatReadChat } from "./chatReadAccessApi";
 import { CHAT_READ_ACCESS_STRINGS as COPY } from "./chatReadAccessStrings";
 
 /** Chat exclusions can be changed even while the enclosing read area is off. */
-export function ChatReadAccess({ api }: { api: ChatReadAccessApi }) {
+export function ChatReadAccess({ api, telegram = false }: { api: ChatReadAccessApi; telegram?: boolean }) {
   const id = useId();
   const [loaded, setLoaded] = useState<{ api: ChatReadAccessApi; chats: ChatReadChat[]; denied: Set<string> } | null>(null);
   const [loadFailed, setLoadFailed] = useState<ChatReadAccessApi | null>(null);
@@ -47,15 +47,19 @@ export function ChatReadAccess({ api }: { api: ChatReadAccessApi }) {
   return (
     <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3 border-l border-border pl-4">
       <div className="flex flex-col gap-1">
-        <h3 id={`${id}-title`} className="text-headline">{COPY.heading}</h3>
-        <p className="text-callout text-muted-foreground">{COPY.description}</p>
+        <h3 id={`${id}-title`} className="text-headline">{telegram ? "Telegram chats in Inbox" : COPY.heading}</h3>
+        <p className="text-callout text-muted-foreground">{telegram
+          ? "Recent titles from TinyCloud Inbox. No messages are opened. Turn off individual chats here. To block every chat, turn off Telegram access."
+          : COPY.description}</p>
       </div>
       {loadFailed === api ? (
         <p role="alert" className="text-callout text-muted-foreground">{COPY.loadError}</p>
       ) : !ready ? (
         <p role="status" className="text-callout text-muted-foreground">{COPY.loading}</p>
       ) : ready.chats.length === 0 ? (
-        <p className="text-callout text-muted-foreground">{COPY.empty}</p>
+        <p className="text-callout text-muted-foreground">{telegram
+          ? "No Telegram chats were returned. Check that Inbox is collecting chats and that your permission is current."
+          : COPY.empty}</p>
       ) : (
         <ul className="flex flex-col gap-1">
           {ready.chats.map((chat, index) => {

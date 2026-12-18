@@ -880,7 +880,6 @@ pub async fn recorder_start(
         },
     );
     if let Err(error) = saved {
-        super::live_transcript::release_unattached_whisper(&app, &live).await;
         return Err(error);
     }
     app.state::<Engine>().0.lock().layout = layout;
@@ -1433,7 +1432,6 @@ pub async fn recorder_resume(app: tauri::AppHandle) -> Result<CaptureStatus, Str
         },
     );
     if let Err(error) = saved {
-        super::live_transcript::release_unattached_whisper(&app, &live).await;
         return Err(error);
     }
     super::live_transcript::resume_segment(&app, &segment_id, previous.recorded_ms, &live);

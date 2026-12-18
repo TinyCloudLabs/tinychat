@@ -11,6 +11,7 @@ import type { Subprocess } from "bun";
 import type { Sandbox, SandboxLauncher } from "./bot";
 import type { SupervisorConfig } from "./config";
 import { isRecord } from "./guards";
+import { isFeedPolicy, type FeedPolicy } from "./feed-posts";
 import { type BotLayout, botRole } from "./layout";
 import { BOT_START, type OciSpec, SANDBOX_SESSION_DIR, sandboxSpec } from "./oci";
 import { MAIN_BOT_NAME } from "./owner";
@@ -441,7 +442,7 @@ export class RunscHost implements SandboxLauncher {
     let registering: Promise<void> | undefined;
     const register = () => {
       if (stopping || teardown) return Promise.reject(new Error("sandbox stopping"));
-      return registering ??= this.#registerEgress(layout.botId, token, layout.ownerId).finally(() => { registering = undefined; });
+      return registering ??= this.#registerEgress(layout.botId, token, layout.ownerId, layout.botKey).finally(() => { registering = undefined; });
     };
     // Set once the tmpfs holds the restored state; only then is it saved. A failed restore leaves the snapshot as
     // it was.
@@ -668,8 +669,10 @@ export class RunscHost implements SandboxLauncher {
     return response;
   }
 
-  async beginTurn(layout: BotLayout): Promise<void> {
-    await this.#gateway("POST", `/bots/${layout.botId}/turn`);
+  async beginTurn(layout: BotLayout, fromOwner = false): Promise<FeedPolicy | undefined> {
+    const response = await this.#gateway("POST", `/bots/${layout.botId}/turn`, { fromOwner });
+    const data: unknown = await response.json().catch(() => null);
+    return isRecord(data) && isFeedPolicy(data.feedPolicy) ? data.feedPolicy : undefined;
   }
 
   async endTurn(layout: BotLayout): Promise<void> {
@@ -776,12 +779,12 @@ export class RunscHost implements SandboxLauncher {
     return { ok: body.ok, text: body.text };
   }
 
-  async #registerEgress(botId: string, token: string, owner: string): Promise<void> {
+  async #registerEgress(botId: string, token: string, owner: string, botKey?: string): Promise<void> {
     const response = await fetch(`http://gateway/bots/${botId}`, {
       unix: join(this.#cfg.egressRoot, "control.sock"),
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token, owner }),
+      body: JSON.stringify({ token, owner, botKey }),
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) throw new Error(`gateway PUT failed: ${response.status}`);

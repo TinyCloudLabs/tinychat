@@ -2,12 +2,11 @@ import { Link } from "react-router-dom";
 import { PATHS } from "@/shell/routes";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence } from "motion/react";
-import { ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
-import { BotWorkingStatus } from "@/bots/BotWorking";
-import { MAIN_BOT } from "@/bots/BotAvatar";
+import { ArrowUpIcon, ArrowUpDownIcon, CalendarIcon, CheckIcon, ChevronRightIcon, EyeIcon, FileTextIcon, InfoIcon, LayoutGridIcon, MicIcon, Rows3Icon, SlidersHorizontalIcon, SparklesIcon, StretchHorizontalIcon, TriangleAlertIcon } from "lucide-react";
+import { connectorStatusLabel, type ConnectorFeedSummary } from "./connectorFeedStatus";
 import { PrivateCloudCharacter } from "@/home/PrivateCloudCharacter";
 import type { VaultUploadedFileMeta, VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
-import { readLocalSeedFile } from "./adaptive/FeedWelcomeStory";
+import { readLocalSeedFile, withFeedPriorities } from "./adaptive/FeedWelcomeStory";
 import type { FeedResponse, FeedResponsePayload, NewFeedMessage, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 import type { BoardRecord } from "@tinyboilerplate/core/feed/sitrep";
 import { HomeCardView, type CardSurface } from "./FeedView";
@@ -30,6 +29,8 @@ import { batchApprovalOf, choiceEdit, draftOf, editedTextProblem, RESOLUTION_WOR
 import { REASON_MESSAGE_TYPE, RULE_MESSAGE_TYPE, RULES_LINK_PARAM } from "./feedRuleNames";
 import type { FeedRuleRecord } from "./feedRules";
 import { actionClass, CardDetails, footActionClass } from "./CardActions";
+import { CardRatingController, useCardRatingSlots } from "./CardRatingBar";
+import { isCardRating } from "./cardRatingNames";
 import { isOwnerAction, ownerClosure } from "./ownerActions";
 import { MemoCompactCard, type Replies } from "./CompactCard";
 import { cardLead } from "./cardLead";
@@ -43,7 +44,7 @@ import { FEED_VIEW_MODE_KEY, FEED_VIEW_MODES, readFeedViewMode, saveFeedViewMode
 import { compareNeedsKeys, deadlineSortMs, DEFAULT_FEED_SORT, FEED_SORT_KEY, feedSortLabel, feedSortOptions, readFeedSort, saveFeedSort, type FeedSortBy } from "./feedSort";
 import type { CourierPeersApi } from "@/bots/courier/courierPeersApi";
 import type { CourierThreadsApi } from "@/bots/courier/courierThreadsApi";
-import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, compileFeedPromptLocal, deviceTimeZone, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, localDateStamp, nextWindowBoundaryMs, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, quietWindowInstanceKey, readPausedQuietWindow, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, savePausedQuietWindow, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
+import { activeTimeWindow, adaptiveFeedEnabled, buildCalmFloorCard, buildPreviewSampleCards, deviceTimeZone, evaluateAdaptiveFeed, FeedOnboardingSheet, LaterTodayDrawer, localDateStamp, nextWindowBoundaryMs, parseAdaptiveBlocks, parseCardDisplay, parsePolicyProposal, PolicyProposalBlockView, quietWindowInstanceKey, readPausedQuietWindow, readUnmarkedSeen, readWelcomeStorySeen, saveOnboardingCardDismissed, savePausedQuietWindow, saveUnmarkedSeen, saveWelcomeStorySeen, SeenIndicator, TuneFeedSheet, type CourierHandshakeRecord, type CuratorMode, type FeedCompilerComplete, type FeedOnboardingBrief, type FeedOperatorStatus, type FeedPolicyV1, type FeedPreviewRequest, type LaterTodayItem } from "./adaptive";
 import { AdaptiveBlocks, type TimerLogEvent } from "./blocks";
 import { digitShortcut, hasDisallowedModifier, isEditableTarget, isInteractiveControl } from "./feedKeyboard";
 import { SEEN_DWELL_MS, SEEN_THRESHOLDS, visibleEnoughToSee } from "./expandedSeen";
@@ -59,7 +60,7 @@ import { CardWaitContext, useAnnounceWait, type CardWait, type WaitReport } from
 import { OptionsToggle } from "./OptionsToggle";
 import { SendPills, type PillItem } from "./SendPills";
 import { HeldDrafts } from "./heldDrafts";
-import { BriefButton, LazyBriefSheet } from "./BriefButton";
+import { BriefButton, BriefSheetHost, LazyBriefSheet } from "./BriefButton";
 import { FeedLink } from "./FeedLink";
 import { openHtmlInApp, plainClick } from "./inAppLink";
 import { briefOf, isSafeKvKey } from "./brief";
@@ -68,10 +69,12 @@ import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAn
 import { PostPreview } from "./PostPreview";
 import { lazyTab } from "@/shell/lazyTab";
 import { labPageOf, postStatus } from "./postAnswers";
-import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
+import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, isHttpsUrl, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
 import { HOME_EMPTY_BODY, HOME_EMPTY_CHAT, HOME_EMPTY_HOW, HOME_EMPTY_TITLE, NAV_LABEL_HOME } from "@/lib/homeStrings";
 import { markFeedFresh } from "@/lib/localFirst/requestLanes";
 import { markBoot } from "@/lib/bootMarks";
+import { afterPaintFrames, markExo } from "@/lib/perfMarks";
+import { reportAndroidFullyDrawn } from "@/lib/androidPerfBridge";
 import { AgentPrompt } from "@/home/AgentPromptCard";
 import { FEED_CARD_LINK_COPY, FEED_SKILL_URL, liveUpdatesOff } from "./strings";
 import { sameData, shareSnapshot } from "./snapshotSharing";
@@ -83,11 +86,64 @@ import { entryKey as keyOf, isTypedPayload, lineageIndex, newestByLineage } from
 
 /** How long "Sent to <agent>" stays once an answer's held write has landed. */
 const SENT_NOTE_MS = 1400;
+/** Safety TTL (48h from createdAt) applied to plain `kind: "update"` cards omitting `payload.expiresAt` (TC-4741). */
+const PLAIN_UPDATE_FALLBACK_TTL_MS = 48 * 60 * 60 * 1000;
 /** A load that changes nothing still moves the clock once it is this far behind, so relative times stay current. */
 const CLOCK_STALE_MS = 60_000;
 /** The pill's words while a send is written (TC-3299), and the screen-reader line every wait ends with. */
 const SENDING_COPY = "Sending…";
 const UNDO_AVAILABLE = "Undo is available until then.";
+/**
+ * Live updates while the owner reads (TC-4739): past this far down the Feed, a scroll counts as reading, and new cards
+ * wait behind the "new updates" pill. Back up to `RELEASE_AT_PX` or less, they show.
+ */
+const READING_AT_PX = 48;
+const RELEASE_AT_PX = 24;
+/** Long enough for the list's boxes to take a background update's places before a tap may morph them again. */
+const QUIET_MORPH_MS = 120;
+
+/** The identity of a card across its revisions. */
+const cardIdOf = (entry: HomeFeedEntry) => `${entry.source.sourceId}\0${entry.state.card.cardId}`;
+
+/**
+ * A load without the cards the screen has not shown yet (TC-4739). Cards already on screen still take their new
+ * revisions (a reply, a status), and older historical backfill passes through quietly at the bottom without moving
+ * the reader's spot or incrementing the top pill; only unseen live entries that would push the list down wait.
+ */
+function holdBack(shown: HomeFeedSnapshot | null, next: HomeFeedSnapshot): { snapshot: HomeFeedSnapshot; count: number } {
+  if (!shown) return { snapshot: next, count: 0 };
+  const known = new Set([...shown.entries, ...(shown.historicalEntries ?? [])].map(cardIdOf));
+  const arrived = new Set<string>();
+  const entries = next.entries.filter((entry) => {
+    if (known.has(cardIdOf(entry))) return true;
+    arrived.add(cardIdOf(entry));
+    return false;
+  });
+  if (!arrived.size) return { snapshot: next, count: 0 };
+  const historicalEntries = next.historicalEntries?.filter((entry) => !arrived.has(cardIdOf(entry)));
+  return {
+    snapshot: { ...next, entries, ...(historicalEntries ? { historicalEntries } : {}) },
+    count: arrived.size,
+  };
+}
+
+type ScrollAnchor = { key: string; offset: number };
+const lineageNodes = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>("[data-lineage-key]")];
+
+/** The card the owner is reading: the focused one while in view, else an open one in view, else the first in view. */
+function captureAnchor(root: HTMLElement, opened?: ReadonlySet<string>): ScrollAnchor | null {
+  const inView = (node: HTMLElement) => {
+    const top = topInScroller(node, root);
+    return !node.hidden && top + node.offsetHeight > root.scrollTop && top < root.scrollTop + root.clientHeight;
+  };
+  const focus = document.activeElement;
+  const focused = focus instanceof HTMLElement && root.contains(focus) ? focus.closest<HTMLElement>("[data-lineage-key]") : null;
+  const nodes = lineageNodes(root);
+  const open = opened?.size ? nodes.find((node) => !!node.dataset.lineageKey && opened.has(node.dataset.lineageKey) && inView(node)) : undefined;
+  const node = (focused && inView(focused) ? focused : undefined) ?? open ?? nodes.find(inView);
+  const key = node?.dataset.lineageKey;
+  return node && key ? { key, offset: topInScroller(node, root) - root.scrollTop } : null;
+}
 
 const LazyAgentView = lazyTab("your agents", () => import("./AgentView").then((module) => module.AgentView));
 const LazyFilterPanel = lazyTab("Filter", () => import("./FilterPanel").then((module) => module.FilterPanel));
@@ -167,7 +223,7 @@ const isoField = (value: unknown) => typeof value === "string" && !Number.isNaN(
  * past it, the card leaves the feed for History, marked expired. `deadline`: when an answer is due. `priority`: 0
  * (highest) to 5. Plain cards carry them in `payload`; typed cards' records carry deadline and expiry.
  */
-function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadline?: string; expiresAt?: string; priority?: number } {
+function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadline?: string; expiresAt?: string; priority?: number; implicitExpiry?: boolean } {
   const payload = entry.state.card.payload ?? {};
   const record = context?.record as { deadline?: unknown; expiresAt?: unknown } | undefined;
   const priority = typeof payload.priority === "number" && Number.isInteger(payload.priority) && payload.priority >= 0 && payload.priority <= 5 ? payload.priority : undefined;
@@ -180,17 +236,35 @@ function cardTiming(entry: HomeFeedEntry, context?: TypedCardContext): { deadlin
   const clampedApprovalExpiry = recordExpiresAt && payloadExpiresAt
     ? (Date.parse(recordExpiresAt) <= Date.parse(payloadExpiresAt) ? recordExpiresAt : payloadExpiresAt)
     : recordExpiresAt ?? payloadExpiresAt;
+  const createdAtMs = Date.parse(entry.state.card.createdAt);
+  const isPlainUpdateFallback =
+    !context &&
+    payload.sitrep === undefined &&
+    payload.sitrepThread === undefined &&
+    entry.state.card.kind === "update" &&
+    !entry.state.card.needsResponse &&
+    payload.expiresAt === undefined &&
+    Number.isFinite(createdAtMs);
   const expiresAt = context && (context.record.kind === "ask" || context.record.kind === "task")
     ? projected != null && Number.isFinite(projected) ? new Date(projected).toISOString() : undefined
-    : context ? (context.record.kind === "approval" ? clampedApprovalExpiry : recordExpiresAt ?? payloadExpiresAt) : payloadExpiresAt;
-  return { ...(deadline ? { deadline } : {}), ...(expiresAt ? { expiresAt } : {}), ...(priority !== undefined ? { priority } : {}) };
+    : context
+      ? (context.record.kind === "approval" ? clampedApprovalExpiry : recordExpiresAt ?? payloadExpiresAt)
+      : payloadExpiresAt ?? (isPlainUpdateFallback ? new Date(createdAtMs + PLAIN_UPDATE_FALLBACK_TTL_MS).toISOString() : undefined);
+  const implicitExpiry = !payloadExpiresAt && isPlainUpdateFallback;
+  return {
+    ...(deadline ? { deadline } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(implicitExpiry ? { implicitExpiry } : {}),
+  };
 }
-/** An agent's link, as it was posted: one that looks like a secret or an approval link (an OpenKey one-tap link, a code in its query) is not shown, as the board would not have written it. */
+/** An agent's link, as it was posted: links carrying secrets, bearer tokens/query codes, OpenKey one-tap fragments, or Share read fragments are not shown, while normal consent and delegation URLs pass through. */
 const clean = (url: string): boolean => findSecrets(url).length === 0;
 function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
   const card = entry.state.card;
   const payload = card.payload ?? {};
-  const render = ["post", "image", "thread", "article", "link"].includes(String(payload.render)) ? payload.render as FeedCard["render"] : "post";
+  const rawRender = ["post", "image", "thread", "article", "link"].includes(String(payload.render)) ? payload.render as FeedCard["render"] : "post";
+  const render: FeedCard["render"] = rawRender === "link" && card.kind !== "update" ? "post" : rawRender;
   const source = payload.source;
   // A typed card's source line is in its Details (SitrepCard), not on its face.
   const sourceRecord = !context && source && typeof source === "object" ? source as Record<string, unknown> : undefined;
@@ -199,7 +273,7 @@ function cardView(entry: HomeFeedEntry, context?: TypedCardContext): FeedCard {
     title: card.title, lead: { text: context?.record.kind === "ship" ? "" : card.body, ...(typeof payload.image === "string" ? { image: payload.image } : {}) },
     // Replies on a plain card render in its conversation, not in the body.
     ...(typeof payload.body === "string" ? { body: payload.body } : {}),
-    ...(typeof payload.url === "string" && clean(payload.url) ? { url: payload.url } : {}),
+    ...(isHttpsUrl(payload.url) && clean(payload.url) ? { url: payload.url } : {}),
     ...(sourceRecord && typeof sourceRecord.label === "string" ? { source: {
       label: sourceRecord.label,
       ...(safeUrl(sourceRecord.url) && clean(sourceRecord.url) ? { url: sourceRecord.url } : {}),
@@ -260,8 +334,28 @@ function hasBlockingOverlay(): boolean {
 }
 
 /** The card's facts and history, in Details. */
-function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: HomeFeedEntry; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string }) {
-  const historyEntry = useHistoryEntry(entry);
+function CardFacts({ entry, target, revisions, ratingResponses, reference, cardId, priority, rankReason }: { entry: HomeFeedEntry; target?: HomeFeedEntry; revisions?: readonly HomeFeedEntry[]; ratingResponses?: readonly FeedResponse[]; reference: ReactNode; cardId?: string; priority?: number; rankReason?: string }) {
+  const activeTarget = target ?? entry;
+  const historyTarget = useHistoryEntry(activeTarget);
+  const stripActions = (candidate: HomeFeedEntry, loaded?: HomeFeedEntry) => ({
+    ...(loaded ?? candidate),
+    responses: (loaded?.responses ?? candidate.responses ?? []).filter((response) => !isOwnerAction(response)),
+  });
+  const baseHistoryEntry = activeTarget === entry
+    ? stripActions(entry, historyTarget)
+    : stripActions(entry);
+  const cleanRevisions = [
+    ...(revisions ?? []).map((rev) => stripActions(rev)),
+    ...(activeTarget !== entry ? [stripActions(activeTarget, historyTarget)] : []),
+  ];
+  const existingResponseIds = new Set([
+    ...baseHistoryEntry.responses.map((response) => response.responseId),
+    ...cleanRevisions.flatMap((rev) => rev.responses.map((response) => response.responseId)),
+  ]);
+  const extraRatings = (ratingResponses ?? []).filter((response) => isCardRating(response) && !existingResponseIds.has(response.responseId));
+  const historyEntry = extraRatings.length
+    ? { ...baseHistoryEntry, responses: [...baseHistoryEntry.responses, ...extraRatings] }
+    : baseHistoryEntry;
   const agent = entry.state.card.payload?.agent;
   const job = agent && typeof agent === "object" && typeof (agent as Record<string, unknown>).job === "string" ? (agent as Record<string, string>).job : undefined;
   const rows: [string, ReactNode][] = [
@@ -278,7 +372,7 @@ function CardFacts({ entry, reference, cardId, priority, rankReason }: { entry: 
   ];
   return <>
     <dl>{rows.map(([term, value]) => <div key={term} className="flex items-baseline justify-between gap-4 border-t border-border py-2 first:border-t-0 first:pt-0"><dt className="shrink-0 text-muted-foreground">{term}</dt><dd className="min-w-0 text-right">{value}</dd></div>)}</dl>
-    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry({ ...historyEntry, responses: (entry.responses ?? []).filter((response) => !isOwnerAction(response)) })} /></section>
+    <section aria-label="Card history" className="mt-4"><p className="mb-2 text-xs font-medium text-muted-foreground">History</p><HistoryTimeline items={historyFromEntry(historyEntry, cleanRevisions)} /></section>
   </>;
 }
 
@@ -299,8 +393,9 @@ const reasonSent = (entry: HomeFeedEntry) => entry.responses?.find((response) =>
  * An untyped card's answer, conversation and foot. A decision: one tap on an option, or "Your own answer", sent after
  * the 5 s undo window and held in the outbox until it lands. An update: nothing to answer; it is acknowledged.
  */
-function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, foot }: {
-  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean;
+function AnswerForm({ entry, drafts, draftKey, answered, revisions, seenAt, ratingResponses, source, now, attention, closed, reference, priority, rankReason, adaptiveQuiet = false, stale = false, expired = false, resolved = false, draftFirst, onRefused, onSaved, onRated, foot }: {
+  entry: HomeFeedEntry; source: HomeFeedSource; now: number; attention: boolean; reference: ReactNode; priority?: number; rankReason?: string; adaptiveQuiet?: boolean; seenAt?: string;
+  ratingResponses?: readonly FeedResponse[];
   /**
    * "Your own answer" drafts by card lineage (`draftKey`), owned by the feed: a card folded with "Show less" (it
    * unmounts) keeps what was typed, and a new source (another owner) starts empty.
@@ -333,6 +428,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   /** An answer whose countdown ended after the card was replaced: nothing was written. */
   onRefused: (label: string) => void;
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
+  onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
   foot: FootActions;
 }) {
   const locked = stale || resolved;
@@ -353,7 +449,13 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const [later, setLater] = useState(false);
   const [commenting, setCommenting] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [highlightedReplyKey, setHighlightedReplyKey] = useState<string | null>(null);
+  const formRootRef = useRef<HTMLDivElement>(null);
+  const highlightTimerRef = useRef<number | null>(null);
   const countdown = usePendingSend({ stale: locked, onRefused });
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+  }, []);
   const wait = useContext(CardWaitContext);
   const pendingResponse = useRef<{ key: string; response: NewFeedResponse } | null>(null);
   const pendingMessage = useRef<{ text: string; message: NewFeedMessage } | null>(null);
@@ -464,16 +566,50 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
   const timingLine = [
     timing.deadline && `Due ${shortTime(timing.deadline, now)}`,
     // Expired: the banner above says when. Answered or closed past its expiry: no "until" a time already gone.
-    !expired && timing.expiresAt && !((saved || closed) && Date.parse(timing.expiresAt) <= now) && `Matters until ${shortTime(timing.expiresAt, now)}`,
+    !expired && timing.expiresAt && !timing.implicitExpiry && !((saved || closed) && Date.parse(timing.expiresAt) <= now) && `Matters until ${shortTime(timing.expiresAt, now)}`,
     !adaptiveQuiet && timing.priority !== undefined && `Priority P${timing.priority}`,
   ].filter(Boolean).join(" · ");
   const quietFootBtn = adaptiveQuiet
     ? "inline-flex min-h-9 max-w-full items-center rounded-lg px-1.5 text-left text-[12px] font-medium text-[var(--af-ink-meta)] transition-colors hover:text-[var(--af-ink-primary)] disabled:opacity-50"
     : footActionClass;
-  const thread = <CardConversation lines={plainConversation(entry, revisions)} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
+  const conversationLines = plainConversation(entry, revisions);
+  const showRevisionStrip = !saved && !closed && !locked && !expired && card.revision > 1;
+  const stripReply = showRevisionStrip ? (() => {
+    const prior = revisions.filter((candidate) => candidate.state.card.revision < card.revision).sort((a, b) => a.state.card.revision - b.state.card.revision);
+    const prev = prior.at(-1);
+    const prevKeys = prev ? new Set(plainConversation(prev, prior).map((line) => line.key)) : new Set<string>();
+    return [...conversationLines].reverse().find((line) =>
+      !line.mine
+      && !line.divider
+      && !!line.replyTo
+      && !!line.revisedCard
+      && !prevKeys.has(line.key)
+      && conversationLines.some((c) => c.mine && c.key === line.replyTo),
+    );
+  })() : undefined;
+  function revealReply(replyKey: string) {
+    setHighlightedReplyKey(replyKey);
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    window.requestAnimationFrame(() => {
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(replyKey) : replyKey.replace(/"/g, '\\"');
+      const targetEl = formRootRef.current?.querySelector<HTMLElement>(`[data-reply-key="${escaped}"]`);
+      targetEl?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    });
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedReplyKey((current) => (current === replyKey ? null : current));
+      highlightTimerRef.current = null;
+    }, 1500);
+  }
+  const thread = <CardConversation lines={conversationLines} to={source.sendMessage && !locked ? entry.source.label : undefined} stale={locked} disabled={locked}
+    {...(seenAt ? { seenAt } : {})} highlightedReplyKey={highlightedReplyKey}
     onSend={message} onResend={(line) => message(line.text)} {...(info ? { composer: { open: commenting, onOpenChange: setCommenting } } : {})} />;
   const laterWord = info ? "Show me later" : "Ask me later";
-  return <div className={adaptiveQuiet ? "mt-3 space-y-3" : "mt-4 space-y-4"}>
+  const cardRating = useCardRatingSlots({ entry, responses: ratingResponses ?? entry.responses ?? [], source, compactFooter: adaptiveQuiet, onRated });
+  return <div ref={formRootRef} className={adaptiveQuiet ? "mt-3 space-y-3" : "mt-4 space-y-4"}>
+    {stripReply && <div data-revision-strip="" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-border bg-muted/50 px-3 py-2 text-[13px] text-muted-foreground">
+      <span>Seen by {entry.source.label} · Updated after your comment</span>
+      <button type="button" onClick={() => revealReply(stripReply.key)} className={quietClass}>See reply</button>
+    </div>}
     {draftFirst?.block}
     {timingLine && !draftFirst && <p className="text-xs text-muted-foreground">{timingLine}</p>}
     {!info && saved && !asking && <ResponseStatus entry={target} focusOnMount={justSaved} />}
@@ -501,7 +637,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
     {/* The card's foot, one row, Details alone in the bottom-right corner: a decision has Ask me later and Drop this
         card; an update has Acknowledge and Show me later, then Comment beside Details. Drop, Acknowledge and the later
         times take the card away with the undo bar at the bottom. */}
-    <div className={adaptiveQuiet ? "border-t border-[var(--af-border-subtle)] pt-2" : "border-t border-border pt-2"}><CardDetails compactFooter={adaptiveQuiet} card={entry.state.card} agent={entry.source.label} publisher={entry.source}
+    <div className={adaptiveQuiet ? "border-t border-[var(--af-border-subtle)] pt-2" : "border-t border-border pt-2"}><CardDetails compactFooter={adaptiveQuiet} card={entry.state.card} agent={entry.source.label} publisher={entry.source} rating={cardRating.rating} ratingBelow={cardRating.ratingBelow}
       close={closed || locked || expired ? undefined : info ? { kind: "acknowledge", onTap: () => foot.onClose("acknowledge") } : attention ? { kind: "drop", onTap: () => foot.onClose("drop") } : undefined}
       actions={<>
         {!locked && !setupChoice && !info && saved && !asking && <button type="button" className={quietFootBtn} onClick={() => setFollowup(true)}>Change answer</button>}
@@ -509,7 +645,7 @@ function AnswerForm({ entry, drafts, draftKey, answered, revisions, source, now,
         {!locked && !expired && (foot.wake ?? ((info ? !closed : attention) && <button type="button" aria-expanded={later} onClick={() => setLater(!later)} className={quietFootBtn}>{laterWord}</button>))}
       </>}
       secondary={!locked && info && source.sendMessage ? <button type="button" aria-expanded={commenting} onClick={() => setCommenting(!commenting)} className={quietFootBtn}>Comment</button> : undefined}>
-      <CardFacts entry={target} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} />
+      <CardFacts entry={entry} target={target} revisions={revisions} reference={reference} {...(priority !== undefined ? { priority } : {})} {...(rankReason ? { rankReason } : {})} {...(ratingResponses ? { ratingResponses } : {})} />
     </CardDetails></div>
     {!locked && !expired && later && <section aria-label={laterWord} className="space-y-2 rounded-xl border border-border p-3 text-sm"><p className="font-medium">{info ? "Show me again" : "Ask me again"}</p>
       <div className="flex flex-wrap gap-2">{snoozePresets(now).slice(0, 3).map((preset) => <button key={preset.id} type="button" onClick={() => { setLater(false); foot.onLater(preset.until); }} className={actionClass}>{preset.label}</button>)}</div>
@@ -533,14 +669,7 @@ const NO_ENTRIES: HomeFeedEntry[] = [];
 
 type Row = { kind: "card"; item: HomeFeedEntry; retained?: boolean; expiredRetained?: boolean } | { kind: "group"; name: string; items: HomeFeedEntry[] };
 
-export interface ConnectorFeedSummary {
-  id: string;
-  name: string;
-  connected: boolean;
-  itemCount: number;
-  syncing: boolean;
-  lastSyncedAt: string | null;
-}
+export type { ConnectorFeedSummary } from "./connectorFeedStatus";
 
 export interface AdaptiveFeedConfig {
   enabled?: boolean;
@@ -581,6 +710,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     void LazyFilterPanel.preload().catch(() => {});
   }, []);
   const [snapshot, setSnapshot] = useState<HomeFeedSnapshot | null>(() => source.currentSnapshot?.() ?? null);
+  // Tracks which source provided the first non-empty Feed entries for `exo:feed-first-paint`.
+  const firstPaintSource = useRef<"device-copy" | "network" | null>(snapshot?.entries.length ? "network" : null);
   // The snapshot on screen, for a load to compare against (snapshotSharing.ts).
   const shownSnapshot = useRef<HomeFeedSnapshot | null>(snapshot);
   shownSnapshot.current = snapshot;
@@ -686,12 +817,28 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const [agent, setAgent] = useState("");
   // Set by a network load (not the device's earlier copy): only that can say a linked card is missing.
   const [networkLoaded, setNetworkLoaded] = useState(() => snapshot !== null && !snapshot.historyPending);
+  const networkLoadedRef = useRef(networkLoaded);
+  networkLoadedRef.current = networkLoaded;
   useEffect(() => {
     if (networkLoaded || snapshot?.historyPending) markFeedFresh();
   }, [networkLoaded, snapshot?.historyPending]);
   // Boot milestones (lib/bootMarks.ts): the first committed card, and the first network load.
-  useEffect(() => { if (snapshot?.entries.length) markBoot("tc:feed_first_card"); }, [snapshot]);
+  const hasFeedEntries = Boolean(snapshot?.entries.length);
+  useEffect(() => { if (hasFeedEntries) markBoot("tc:feed_first_card"); }, [hasFeedEntries]);
   useEffect(() => { if (networkLoaded) markBoot("tc:feed_network_fresh"); }, [networkLoaded]);
+  useEffect(() => {
+    if (!hasFeedEntries) return;
+    return afterPaintFrames(() => {
+      const from = firstPaintSource.current ?? (networkLoadedRef.current ? "network" : "device-copy");
+      if (markExo("exo:feed-first-paint", { from })) reportAndroidFullyDrawn();
+    });
+  }, [hasFeedEntries]);
+  useEffect(() => {
+    if (!networkLoaded) return;
+    return afterPaintFrames(() => {
+      markExo("exo:feed-fresh-paint");
+    });
+  }, [networkLoaded]);
   const handledVisit = useRef<string | null>(null);
   const [missedVisit, setMissedVisit] = useState<string | null>(null);
   const [outlined, setOutlined] = useState<string | null>(null);
@@ -751,6 +898,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const root = mainRef.current;
     if (!root || !feedShown) return;
     root.scrollTop = scrollBySource.get(source) ?? 0;
+    scrolledRef.current = root.scrollTop > READING_AT_PX;
     const remember = () => {
       if (!root.closest("[hidden],[inert]")) scrollBySource.set(source, root.scrollTop);
     };
@@ -760,6 +908,105 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       root.removeEventListener("scroll", remember);
     };
   }, [source, feedShown]);
+  // Live updates while the owner reads (TC-4739). A background load never moves the card they are on: new cards wait
+  // behind a pill while they read a brief, an open/focused card, or down the list, and updates keep their card put.
+  const [heldCount, setHeldCount] = useState(0);
+  const heldRef = useRef(0);
+  const [quietMorph, setQuietMorph] = useState(false);
+  const quietTimerRef = useRef<number | undefined>(undefined);
+  const briefOpenRef = useRef(false);
+  const overlayOpenRef = useRef(false);
+  const scrolledRef = useRef(false);
+  const anchorRef = useRef<ScrollAnchor | null>(null);
+  const slotRef = useRef<{ lineage: string; index: number } | null>(null);
+  const openedRef = useRef(opened);
+  openedRef.current = opened;
+  const heldPillRef = useRef<HTMLButtonElement>(null);
+  const feedTopRef = useRef<HTMLDivElement>(null);
+  const focusFeedTopRef = useRef(false);
+  const startQuietMorph = useCallback(() => {
+    window.clearTimeout(quietTimerRef.current);
+    setQuietMorph(true);
+    quietTimerRef.current = window.setTimeout(() => {
+      quietTimerRef.current = undefined;
+      setQuietMorph(false);
+    }, QUIET_MORPH_MS);
+  }, []);
+  useEffect(() => () => window.clearTimeout(quietTimerRef.current), []);
+  /** Shows the held cards immediately from the buffered snapshot or a fresh load; `anchor` keeps the card in place. */
+  const releaseRef = useRef<(anchor: boolean) => void>(() => {});
+  const readingNow = useCallback((): boolean => {
+    const root = mainRef.current;
+    if (!root) return false;
+    if (briefOpenRef.current || overlayOpenRef.current || openedRef.current.size > 0) return true;
+    const focus = document.activeElement;
+    if (focus instanceof HTMLElement && root.contains(focus) && !!focus.closest("[data-lineage-key]")) return true;
+    if (root.scrollTop <= RELEASE_AT_PX) return false;
+    return scrolledRef.current;
+  }, []);
+  const releaseHeld = useCallback((anchor: boolean) => {
+    if (!heldRef.current) return;
+    releaseRef.current(anchor);
+  }, []);
+  useEffect(() => {
+    const root = mainRef.current;
+    if (!root || !feedShown) return;
+    scrolledRef.current = root.scrollTop > READING_AT_PX;
+    const onScroll = () => {
+      if (root.scrollTop > READING_AT_PX) scrolledRef.current = true;
+      else if (root.scrollTop <= RELEASE_AT_PX) {
+        scrolledRef.current = false;
+        if (!readingNow()) releaseHeld(false);
+      }
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (!heldRef.current) return;
+      const target = event.target;
+      const fromCard = target instanceof HTMLElement && !!target.closest("[data-lineage-key]");
+      if (!fromCard && target !== heldPillRef.current) return;
+      const next = event.relatedTarget;
+      if (next instanceof HTMLElement && (next === heldPillRef.current || (root.contains(next) && !!next.closest("[data-lineage-key]")))) return;
+      if (root.scrollTop <= RELEASE_AT_PX && !briefOpenRef.current && !openedRef.current.size && !overlayOpenRef.current) {
+        scrolledRef.current = false;
+        releaseHeld(false);
+      }
+    };
+    root.addEventListener("scroll", onScroll, { passive: true });
+    root.addEventListener("focusout", onFocusOut);
+    return () => {
+      root.removeEventListener("scroll", onScroll);
+      root.removeEventListener("focusout", onFocusOut);
+    };
+  }, [source, feedShown, readingNow, releaseHeld]);
+  const onBriefOpenChange = useCallback((open: boolean) => {
+    briefOpenRef.current = open;
+    if (!open) releaseHeld(true);
+  }, [releaseHeld]);
+  const showHeld = () => {
+    const root = mainRef.current;
+    if (root) root.scrollTop = 0;
+    scrolledRef.current = false;
+    focusFeedTopRef.current = true;
+    releaseHeld(false);
+    (needsHeading.current ?? feedTopRef.current)?.focus({ preventScroll: true });
+  };
+  // A background update's commit: the card being read goes back to where it was before the paint, and pill activation keeps focus at the top.
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    const root = mainRef.current;
+    anchorRef.current = null;
+    if (anchor && root) {
+      const node = lineageNodes(root).find((item) => item.dataset.lineageKey === anchor.key);
+      if (node) {
+        const delta = topInScroller(node, root) - root.scrollTop - anchor.offset;
+        if (delta) root.scrollTop += delta;
+      }
+    }
+    if (focusFeedTopRef.current) {
+      focusFeedTopRef.current = false;
+      (needsHeading.current ?? feedTopRef.current)?.focus({ preventScroll: true });
+    }
+  });
   const headerRef = useRef<HTMLElement>(null);
   // The card to bring into view once the list has laid out: one just opened (to just under the sticky heading), or one just folded from its foot.
   const scrollTo = useRef<{ key: string; fold: boolean } | null>(null);
@@ -885,51 +1132,90 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     let flushAgain = false;
     let transientRetries = 0;
     let retryTimer: number | undefined;
+    // Which loads are the owner's (their own action, a retry) and which only follow the live stream (TC-4739).
+    let asked = false;
+    let releasing = false;
+    let anchorRelease = false;
+    let heldSnapshot: HomeFeedSnapshot | null = null;
+    heldRef.current = 0;
+    setHeldCount(0);
     committed.current.clear();
     activeRef.current = null;
     setNetworkLoaded(warm !== null && !warm.historyPending);
+    if (warm?.entries.length) firstPaintSource.current ??= "network";
     shownSnapshot.current = warm;
     setSnapshot(warm); setActive(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
     setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); ownDrafts.current.clear();
-    const refresh = async () => {
+    const reconcileSnapshot = (loadedSnapshot: HomeFeedSnapshot): HomeFeedSnapshot => {
+      if (!committed.current.size && !savedActions.current.size) return loadedSnapshot;
+      const reconcile = (stored: HomeFeedEntry): HomeFeedEntry => {
+        const key = keyOf(stored);
+        const actions = savedActions.current.get(key);
+        const missing = actions?.filter((action) => !stored.responses?.some((response) => response.responseId === action.responseId));
+        if (actions && !missing?.length) savedActions.current.delete(key);
+        const entry = missing?.length ? { ...stored, responses: [...(stored.responses ?? []), ...missing] } : stored;
+        const local = committed.current.get(key);
+        if (!local) return entry;
+        if (entry.state.response && entry.state.response.sequence >= local.sequence) {
+          committed.current.delete(keyOf(entry));
+          return entry;
+        }
+        return { ...entry, state: { ...entry.state, response: local, acknowledgement: null, outcome: null } };
+      };
+      return {
+        ...loadedSnapshot,
+        entries: loadedSnapshot.entries.map(reconcile),
+        focusedEntry: loadedSnapshot.focusedEntry && reconcile(loadedSnapshot.focusedEntry),
+        relatedEntries: loadedSnapshot.relatedEntries?.map(reconcile),
+        historicalEntries: loadedSnapshot.historicalEntries?.map(reconcile),
+      };
+    };
+    const applySnapshot = (candidate: HomeFeedSnapshot, options: { background: boolean; showAll: boolean; keepAnchor: boolean }) => {
+      // A load that changed nothing keeps the snapshot on screen (no render), and one that changed some cards keeps
+      // the other cards' objects, so the memos and caches keyed on them still hold. The clock moves with a change
+      // (everything is recomputed then anyway) or by its own timer, and at most a minute behind for "5m ago" times.
+      const shown = shownSnapshot.current;
+      const shared = shareSnapshot(shown, candidate);
+      const now = Date.now();
+      if (shared.entries.length) firstPaintSource.current ??= "network";
+      if (shared !== shown) {
+        // A change the owner did not ask for keeps the card they are reading in place, and slides nothing.
+        const root = mainRef.current;
+        const shouldAnchor = options.showAll
+          ? options.keepAnchor
+          : options.background && !!root && (root.scrollTop > RELEASE_AT_PX || readingNow());
+        if (shouldAnchor && shown && root) anchorRef.current = captureAnchor(root, openedRef.current);
+        if (options.background || options.showAll) startQuietMorph();
+        shownSnapshot.current = shared; setSnapshot(shared); setClock(now);
+      } else {
+        setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
+      }
+      setNetworkLoaded(!candidate.historyPending);
+    };
+    const refresh = async (live = false) => {
+      if (!live) asked = true;
       if (running) { dirty = true; return; }
       running = true;
       do {
         dirty = false;
+        const background = !asked;
+        asked = false;
+        const showAll = releasing;
+        const keepAnchor = anchorRelease;
+        releasing = false;
+        anchorRelease = false;
         try {
           const loadedSnapshot = await source.load(activeRef.current ?? undefined, { feed: true });
           if (!alive) return;
-          const reconcile = (stored: HomeFeedEntry): HomeFeedEntry => {
-            const key = keyOf(stored);
-            const actions = savedActions.current.get(key);
-            const missing = actions?.filter((action) => !stored.responses?.some((response) => response.responseId === action.responseId));
-            if (actions && !missing?.length) savedActions.current.delete(key);
-            const entry = missing?.length ? { ...stored, responses: [...(stored.responses ?? []), ...missing] } : stored;
-            const local = committed.current.get(key);
-            if (!local) return entry;
-            if (entry.state.response && entry.state.response.sequence >= local.sequence) {
-              committed.current.delete(keyOf(entry));
-              return entry;
-            }
-            return { ...entry, state: { ...entry.state, response: local, acknowledgement: null, outcome: null } };
-          };
-          const next = committed.current.size || savedActions.current.size ? {
-            ...loadedSnapshot,
-            entries: loadedSnapshot.entries.map(reconcile),
-            focusedEntry: loadedSnapshot.focusedEntry && reconcile(loadedSnapshot.focusedEntry),
-            relatedEntries: loadedSnapshot.relatedEntries?.map(reconcile),
-            historicalEntries: loadedSnapshot.historicalEntries?.map(reconcile),
-          } : loadedSnapshot;
+          const next = reconcileSnapshot(loadedSnapshot);
+          const wasLoaded = loaded;
           loaded = true;
-          // A load that changed nothing keeps the snapshot on screen (no render), and one that changed some cards keeps
-          // the other cards' objects, so the memos and caches keyed on them still hold. The clock moves with a change
-          // (everything is recomputed then anyway) or by its own timer, and at most a minute behind for "5m ago" times.
-          const shown = shownSnapshot.current;
-          const shared = shareSnapshot(shown, next);
-          const now = Date.now();
-          if (shared !== shown) { shownSnapshot.current = shared; setSnapshot(shared); setClock(now); }
-          else setClock((current) => now - current >= CLOCK_STALE_MS ? now : current);
-          setNetworkLoaded(!next.historyPending);
+          // While the owner reads, cards new to the screen wait for the pill (TC-4739).
+          const held = wasLoaded && !showAll && readingNow() ? holdBack(shownSnapshot.current, next) : { snapshot: next, count: 0 };
+          heldSnapshot = held.count > 0 ? next : null;
+          heldRef.current = held.count;
+          setHeldCount(held.count);
+          applySnapshot(held.snapshot, { background, showAll, keepAnchor });
           transientRetries = 0;
           window.clearTimeout(retryTimer);
           retryTimer = undefined;
@@ -969,14 +1255,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       flushing = true;
       void source.flushHeldAnswers().then((outcomes) => {
         if (!alive || !outcomes.length) return;
+        const answerOutcomes = outcomes.filter((outcome) => outcome.kind !== "rating");
         const outcomeKey = (outcome: HeldAnswerOutcome) => JSON.stringify([outcome.sourceId, outcome.cardId]);
-        const kept = outcomes.filter((outcome) => outcome.outcome !== "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
-        const lost = outcomes.filter((outcome) => outcome.outcome === "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
+        const kept = answerOutcomes.filter((outcome) => outcome.outcome !== "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
+        const lost = answerOutcomes.filter((outcome) => outcome.outcome === "disconnected").map((outcome) => [outcomeKey(outcome), outcome] as const);
         // A later flush (back online) adds to what this launch already showed; the first starts from empty maps.
         if (kept.length) setHeldOutcomes((current) => new Map([...current, ...kept]));
         if (lost.length) setLostAnswers((current) => new Map([...current, ...lost]));
         // A replaced card's answer stays on screen with its refusal, as when a countdown is refused.
-        const replaced = outcomes.find((outcome) => outcome.answered)?.answered;
+        const replaced = answerOutcomes.find((outcome) => outcome.answered)?.answered;
         if (replaced) setActive(replaced);
         void refresh();
       }).catch(() => { /* Held answers stay held for the next flush (back online) or the next launch. */ }).finally(() => {
@@ -996,6 +1283,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const onOnline = () => { if (loaded) flushHeld(); };
     window.addEventListener("online", onOnline);
     refreshRef.current = () => { void refresh(); };
+    releaseRef.current = (anchor) => {
+      if (!alive || !heldRef.current) return;
+      if (heldSnapshot) {
+        const buffered = heldSnapshot;
+        heldSnapshot = null;
+        heldRef.current = 0;
+        setHeldCount(0);
+        applySnapshot(reconcileSnapshot(buffered), { background: false, showAll: true, keepAnchor: anchor });
+        return;
+      }
+      releasing = true;
+      anchorRelease ||= anchor;
+      void refresh();
+    };
     // The device's last copy of the feed shows at once; the network load below
     // replaces it, reading every agent the copy names beside the registry. The
     // live-update stream opens beside it, and its first ready compares the
@@ -1003,18 +1304,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     if (!warm) void (source.cached?.() ?? Promise.resolve(null)).then((local) => {
       markBoot("tc:feed_local_copy");
       if (!alive || loaded || !local) return;
+      if (local.entries.length) firstPaintSource.current ??= "device-copy";
       shownSnapshot.current = local;
       setSnapshot(local); setClock(Date.now());
     }).catch(() => {});
-    const unsubscribe = source.subscribe(refreshRef.current);
+    const unsubscribe = source.subscribe(() => { void refresh(true); });
     if (!warm) void refresh();
     else {
       if (warm.connectionError) setError(liveUpdatesOff(navigator.onLine !== false));
       markFeedFresh();
       flush();
     }
-    return () => { alive = false; window.clearTimeout(retryTimer); unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; };
-  }, [source]);
+    return () => { alive = false; window.clearTimeout(retryTimer); unsubscribe(); window.removeEventListener("online", onOnline); refreshRef.current = () => {}; releaseRef.current = () => {}; };
+  }, [source, readingNow, startQuietMorph]);
 
   // Revisions, reply chains and lineage keys per card, indexed once per snapshot (feedLineage.ts). The card being worked
   // on joins only when it is not already one of the snapshot's own entries (indexing the same object twice changes
@@ -1264,7 +1566,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   };
   const showsPending = !snoozedOnly && !expiredOnly;
   const visible = (entry: HomeFeedEntry) => matchesFilters(entry) && !undoBar.hidden(lineageKey(entry));
-  const expiredCount = deduplicatedAll.filter((entry) => visible(entry) && expired(entry)).length;
+  const isDecisionLike = (entry: HomeFeedEntry) => {
+    const record = contextFor(entry)?.record;
+    if (record) return record.kind === "ask" || record.kind === "task" || record.kind === "approval";
+    return entry.state.card.needsResponse;
+  };
+  const expiredCount = deduplicatedAll.filter((entry) => visible(entry) && expired(entry) && isDecisionLike(entry)).length;
   // A card whose answer was held when the page closed keeps its place this session, so its "sent" or "not sent" line shows.
   const heldHere = (entry: HomeFeedEntry) => heldOutcomes.has(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]));
   const heldUnsent = (entry: HomeFeedEntry) => {
@@ -1276,7 +1583,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const pendingKeys = new Set(pendingEntries.map(keyOf));
     const rawMatching = entries.filter((entry) => {
       if (!visible(entry) || pendingKeys.has(keyOf(entry))) return false;
-      if (expiredOnly) return expired(entry);
+      if (expiredOnly) return expired(entry) && isDecisionLike(entry);
       // A snoozed card is out of every view until its time comes, except the Filter's "Snoozed" list.
       if (snoozedOnly) return snoozedNow(entry, clock) && !expired(entry);
       // Dropped, acknowledged, expired, or closed by its agent: out of the default live stream (unless carrying an unsent held answer).
@@ -1452,6 +1759,12 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     return [...priority.priority, ...priority.rest];
   }, [contextFor, sortBy]);
   const groupedRows = useMemo(() => rowsOf(matching), [matching, rowsOf]);
+  /** The list with `kept` back in the slot its card last had (TC-4739), or at the top when it had none. */
+  const keptInSlot = (current: HomeFeedEntry, kept: Row): Row[] => {
+    const slot = slotRef.current;
+    const at = slot && slot.lineage === lineageKey(current) ? Math.min(slot.index, groupedRows.length) : 0;
+    return [...groupedRows.slice(0, at), kept, ...groupedRows.slice(at)];
+  };
   let rows = groupedRows;
   let selected = openSelected;
   let promotedFromLineage: string | null = null;
@@ -1476,10 +1789,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       rows = groupedRows.slice();
       rows[successor] = { kind: "card", item: current, retained: true };
     }
-    else if (retainsExpired(current)) {
-      rows = [{ kind: "card", item: current, expiredRetained: true }, ...groupedRows];
-    }
-    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = [{ kind: "card", item: current, retained: true }, ...groupedRows];
+    else if (retainsExpired(current)) rows = keptInSlot(current, { kind: "card", item: current, expiredRetained: true });
+    else if (!entries.some((entry) => keyOf(entry) === selectedRowKey) && !undoBar.hidden(lineageKey(current))) rows = keptInSlot(current, { kind: "card", item: current, retained: true });
+  }
+  // Where the card being worked on sat, so a card kept for the owner stays in its slot instead of jumping to the top.
+  if (selected) {
+    const lineage = lineageKey(selected);
+    const index = rows.findIndex((row) => row.kind === "card" && lineageKey(row.item) === lineage);
+    if (index >= 0) slotRef.current = { lineage, index };
   }
   const selectedKey = selected ? keyOf(selected) : null;
   const selectedLineage = selected ? lineageKey(selected) : null;
@@ -1716,6 +2033,22 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     setActive((current) => current && keyOf(current) === key ? update(current) : current);
     refreshRef.current();
   }, [source]);
+  const onRated = useCallback((entry: HomeFeedEntry, saved: FeedResponse) => {
+    if (currentSource.current !== source) return;
+    const key = keyOf(entry);
+    const prior = savedActions.current.get(key) ?? [];
+    if (!prior.some((item) => item.responseId === saved.responseId)) {
+      savedActions.current.set(key, [...prior, saved]);
+    }
+    const append = (candidate: HomeFeedEntry): HomeFeedEntry => {
+      const existing = candidate.responses ?? [];
+      if (existing.some((item) => item.responseId === saved.responseId)) return candidate;
+      return { ...candidate, responses: [...existing, saved] };
+    };
+    setSnapshot((current) => updateSnapshotEntry(current, key, append));
+    setActive((current) => current && keyOf(current) === key ? append(current) : current);
+    refreshRef.current();
+  }, [source]);
   /** Every change of what the list shows: answers still counting down are sent now (the owner chose them). */
   function leaveView() {
     for (const send of [...pendingSends.current]) send();
@@ -1728,8 +2061,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   function openFromAgent(entry: HomeFeedEntry) {
     leaveView();
     setAgent(""); setKind(""); setTaskType(""); setProject(""); setPriorityMax("");
-    const isExp = expired(entry);
-    const isSnz = !isExp && snoozedNow(entry, clock);
+    const isExp = expired(entry) && isDecisionLike(entry);
+    const isSnz = !expired(entry) && snoozedNow(entry, clock);
     setExpiredOnly(isExp);
     setSnoozedOnly(isSnz);
     openCard(entry);
@@ -1921,11 +2254,18 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   }
   /** The agent's replies on a card, and how many came after the owner last opened it. */
   function repliesOf(entry: HomeFeedEntry): Replies | undefined {
-    const context = contextFor(entry);
-    if (context) return undefined;
-    const theirs = plainConversation(entry, revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))).filter((line) => !line.mine);
-    if (!theirs.length) return undefined;
     const seenAt = entry.view.seenAt ?? reads.at(keyOf(entry));
+    const context = contextFor(entry);
+    if (context) {
+      const officer = context.owner.threads.filter(
+        (item): item is Extract<typeof item, { side: "officer" }> =>
+          item.kind === context.record.kind && item.id === context.record.id && item.side === "officer",
+      );
+      if (!officer.length) return undefined;
+      return { count: officer.length, unread: officer.filter((item) => !seenAt || item.at > seenAt).length, from: officer.at(-1)?.from ?? entry.source.label };
+    }
+    const theirs = plainConversation(entry, revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))).filter((line) => !line.mine && !line.divider);
+    if (!theirs.length) return undefined;
     return { count: theirs.length, unread: theirs.filter((line) => !seenAt || line.at > seenAt).length, from: entry.source.label };
   }
   /** How many options a folded card that still needs an answer offers: its record's, else its plain choices. 0: none to show. */
@@ -1994,7 +2334,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     const text = postOf(entry) ?? entry.state.card.title;
     const line = describe(entry);
     const suggestion = suggestedPreviewOf(entry);
-    return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} editorial={adaptiveOn} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
+    return <MemoCompactCard layout={viewMode === "cards" ? "tile" : "row"} editorial={adaptiveOn} connectedAgent={entry.connectedAgent} agentKey={agentKey(entry, context?.record)} author={author} platform={agentProfile(entry.state.card.payload)?.platform}
       text={text} now={clock} onOpen={rowOpener(entry)} controls={openCardId(lineageKey(entry))}
       {...(line !== text ? { note: line } : {})}
       {...(suggestion ? { suggestion } : {})}
@@ -2045,6 +2385,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   /** A card open: its header, body, brief, answers, conversation and foot, with the page's refusal lines. */
   function fullCard(entry: HomeFeedEntry, retained = false, lifted = false) {
     const key = lineageKey(entry);
+    const lineageResponses = replyChain(entry).flatMap((candidate) => candidate.responses ?? []);
     const held = heldOutcomes.get(JSON.stringify([entry.source.sourceId, entry.state.card.cardId]));
     const unsent = held && (held.outcome === "replaced" || held.outcome === "closed" || held.outcome === "refused") ? held : undefined;
     // Said in the owner's own words when they wrote them, so they can say it again; an option by its label.
@@ -2103,7 +2444,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     // Any touch or focus inside an open card engages it, in every view: a card being answered stays bound to its exact
     // issuance (retained in place when a changed revision arrives mid-countdown, so the countdown is refused, never
     // written to the old identity).
-    return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={draft ? { ...displayCard, lead: { ...displayCard.lead, text: "" } } : displayCard} sample={false} readBody={source.readBody} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
+    return <CardWaitContext.Provider value={waitFor(key, author.name)}><div className="min-w-0 [container-type:inline-size]" onPointerDownCapture={() => engage(entry)} onFocusCapture={() => engage(entry)}><HomeCardView card={draft ? { ...displayCard, lead: { ...displayCard.lead, text: "" } } : displayCard} sample={false} readBody={source.readBody} connectedAgent={entry.connectedAgent} agent={{ key: agentKey(entry, context?.record), profile: agentProfile(entry.state.card.payload) }}
       {...(unsupported ? {} : { onAuthor: () => { leaveView(); setPanel(null); setAgentPage(agentKey(entry, context?.record)); mainRef.current?.scrollTo({ top: 0 }); } })}
       {...(post && !draft ? { post } : {})}
       {...(options > 0 && !draft ? { afterPost: <OptionsToggle count={options} post={postOf(entry) ?? entry.state.card.title} open controls={openCardId(key)} onToggle={() => fold(entry)} /> } : {})}
@@ -2169,20 +2510,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       })()}
       {context
         ? <SitrepCard key={key} entry={entry} record={context.record} records={context.records} entries={context.entries} owner={context.owner} projection={context.projection} source={source} now={clock} expanded stale={retained} expired={isExpired} reference={typedReference}
-          onRefused={onRefused} onSaved={onSaved} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
+          ratingResponses={lineageResponses} onRefused={onRefused} onSaved={onSaved} onRated={onRated} onOwnerSaved={() => refreshRef.current()} onSnoozed={(until) => snoozedTyped(entry, until)}
           onNavigate={(next) => openCard(next)}
           {...(!isExpired && attention(entry) && !retained ? { close: { kind: "drop" as const, onTap: () => closeCard(entry, "drop") } } : !isExpired && canAcknowledge(entry, retained) ? { close: { kind: "acknowledge" as const, onTap: () => closeCard(entry, "acknowledge") } } : {})} {...(wake ? { extra: wake } : {})} />
         : unsupported
           ? <><p role="status" className="mt-3.5 text-sm text-muted-foreground">Open Details to see this card's content, exactly as {author.name} sent it.</p>
-            <div className="mt-3 border-t border-border pt-2"><CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source}>
-              <CardFacts entry={entry} reference={plainReference} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
-            </CardDetails></div></>
-          : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} source={source} now={clock}
+            <div className="mt-3 border-t border-border pt-2"><CardRatingController key={key} entry={entry} responses={lineageResponses} source={source} onRated={onRated}>{({ rating, ratingBelow }) => <CardDetails card={entry.state.card} typed={{}} agent={author.name} publisher={entry.source} rating={rating} ratingBelow={ratingBelow}>
+              <CardFacts entry={entry} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} reference={plainReference} ratingResponses={lineageResponses} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})} />
+            </CardDetails>}</CardRatingController></div></>
+          : <AnswerForm key={key} drafts={ownDrafts.current} draftKey={key} entry={entry} answered={answeredIn(entry)} onRefused={onRefused} revisions={revisionsOf(entry).filter((candidate) => keyOf(candidate) !== keyOf(entry))} {...((entry.view.seenAt ?? reads.at(entryKey)) ? { seenAt: entry.view.seenAt ?? reads.at(entryKey) } : {})} ratingResponses={lineageResponses} source={source} now={clock}
             attention={attention(entry)} closed={closed} stale={retained} expired={isExpired} resolved={!!resolved} adaptiveQuiet={adaptiveBlocksList.length > 0 && !attention(entry)} reference={plainReference}
             {...(draft ? { draftFirst: {
               block: <LazyDraftBlock draft={draft} />,
               below: <div className="space-y-3">{post && <p data-card-post className="whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty]">{post}</p>}{leadBelow && <CardBody text={leadBelow} className="text-sm leading-relaxed" />}{brief && <BriefButton brief={brief} readBody={source.readBody} />}<ReportLink entry={entry} readBody={source.readBody} /></div>,
-            } } : {})} onSaved={onSaved} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
+            } } : {})} onSaved={onSaved} onRated={onRated} {...(priority !== undefined ? { priority } : {})} {...(adaptiveRankByKey.get(keyOf(entry))?.reason ? { rankReason: adaptiveRankByKey.get(keyOf(entry))!.reason } : {})}
             foot={{ onClose: (kind) => closeCard(entry, kind), onLater: (until) => askLater(entry, until), ...(wake ? { wake } : {}) }} />}
       {/* The foot of a long card: fold it from where reading stopped. */}
       {collapse && !retained && single && <button type="button" aria-expanded aria-label="Show less" onClick={() => fold(entry, true)} className={`${footActionClass} mt-3 -ml-1.5`}>Show less</button>}
@@ -2228,7 +2569,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           ? ` overflow-hidden rounded-[24px] sm:rounded-[28px]${viewMode === "cards" && openHere ? " col-span-full" : ""}`
           : ` rounded-2xl border border-border bg-card${viewMode === "cards" && openHere ? " col-span-full" : ""}`
         : "";
-    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
+    return <MorphItem key={key} hidden={waiting} contentKey={page ? "post" : openHere ? "full" : "compact"} data-card-key={keyOf(entry)} data-lineage-key={key} {...(itemSurface !== "default" ? { "data-card-surface": itemSurface } : {})} {...(kbFocused ? { "data-kb-focused": "" } : {})} {...(focusing && !openHere ? { "data-dim": "" } : {})} className={`min-w-0 scroll-mt-16${single ? ` ${FOCUS_DIM_CLASS}` : ""}${single && openHere && !page ? ` ${OPEN_STAGGER_CLASS}` : ""}${outlined === key ? " shadow-[inset_0_0_0_2px_hsl(var(--ring))]" : kbFocused ? " shadow-[inset_0_0_0_2px_hsl(var(--ring)/0.6)]" : ""}${boxedClass}`}>
       {page ? postCard(entry) : openHere
         // Hidden, not removed, while its answer waits: the card keeps its place and its props, so the wait can still be refused or sent.
         ? <div id={openCardId(key)} hidden={waiting} inert={waiting}>{fullCard(entry, retained)}</div>
@@ -2247,14 +2588,17 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   function renderList(list: Row[]) {
     const out: ReactNode[] = [];
     let run: ReactNode[] = [];
+    // A run is named by the group above it, not by its place or its first card: a card arriving above keeps every run,
+    // and the card the owner is in, mounted (TC-4739).
+    let after = "start";
     const flush = () => {
       if (!run.length) return;
-      out.push(<li key={`rows-${out.length}`} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
+      out.push(<li key={`rows-${after}`} className="min-w-0"><ul className={viewMode === "cards" ? (adaptiveOn ? "grid grid-cols-1 gap-3 min-[560px]:grid-cols-2" : "grid grid-cols-1 gap-2 min-[560px]:grid-cols-2") : viewMode === "expanded" ? (adaptiveOn ? "space-y-4" : "space-y-3") : (adaptiveOn ? "space-y-2.5" : "-mx-3 divide-y divide-border border-y border-border bg-card sm:-mx-6 lg:-mx-8")}>{run}</ul></li>);
       run = [];
     };
     for (const row of list) {
       if (asRow(row)) run.push(renderRow(row));
-      else { flush(); out.push(renderRow(row)); }
+      else { flush(); out.push(renderRow(row)); after = `group-${row.name}`; }
     }
     flush();
     return out;
@@ -2311,6 +2655,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
   const liftedCards = lift ? [...new Map(shown.filter((entry) => isOpen(entry) && !labPageOf(entry) && !retainedKeys.has(lineageKey(entry))).map((entry) => [lineageKey(entry), entry] as const)).values()] : [];
   const liftedShown = liftedCards.find((entry) => lineageKey(entry) === frontLiftedRef.current && !waits.has(lineageKey(entry)))
     ?? liftedCards.find((entry) => !waits.has(lineageKey(entry)));
+  const overlayOpen = Boolean(liftedShown || pageEntry);
+  overlayOpenRef.current = overlayOpen;
+  const engaged = opened.size > 0 || overlayOpen || agentPage !== null;
+  const wasEngagedRef = useRef(false);
+  useEffect(() => {
+    const wasEngaged = wasEngagedRef.current;
+    wasEngagedRef.current = engaged;
+    if (!wasEngaged || engaged) return;
+    const root = mainRef.current;
+    if (!root || briefOpenRef.current || root.scrollTop > RELEASE_AT_PX) return;
+    scrolledRef.current = false;
+    releaseHeld(false);
+  }, [engaged, releaseHeld]);
+  const showHeldPill = heldCount > 0 && agentPage === null && !pageEntry && !liftedShown;
   const needsEntries = needsRows.flatMap((row) => row.kind === "card" ? [row.item] : row.items).filter((entry) => attention(entry) && !folded(entry));
   const remainingNeedsCount = needsEntries.filter((entry) => !waits.has(lineageKey(entry)) && !undoBar.hidden(lineageKey(entry))).length;
   autoAdvanceRef.current = {
@@ -2601,8 +2959,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
     </section>;
   };
   return <PendingSendContext.Provider value={pendingSends.current}><MotionFeatures><main ref={mainRef} className="h-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain bg-background text-foreground [overflow-anchor:none]" aria-label={NAV_LABEL_HOME} onKeyDown={escapeFolds}>
+    {/* One brief sheet for every card (TC-4739): a live update that remounts a card never closes the brief over it. */}
+    <BriefSheetHost onOpenChange={onBriefOpenChange}>
     <div className="mx-auto w-full max-w-[672px] min-w-0 px-3 pb-[calc(var(--tc-bottom-chrome)+2rem)] pt-5 sm:px-6 lg:max-w-[848px] lg:px-8 lg:pt-10 xl:max-w-[920px]">
-    <MorphConfig>
+    <MorphConfig quiet={quietMorph}>
     <VisitReads.Provider value={reads}>
       {/* One header for every state, phone and desktop (briefs/feed-lab/design/toprow). "Feed" with the Agents pill on
           its line, the summary, then one row: the island (Needs you · Updates · History, the stream's map), Sort, and
@@ -2761,8 +3121,21 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
             setSnoozedOnly={setSnoozedOnly} setExpiredOnly={setExpiredOnly} clearFilters={clearFilters} viewMode={viewMode} setViewMode={setViewMode} />}
         </div>}
       </FloatingHeader>
+      {/* Cards that arrived while the owner read (TC-4739): one tap goes up to them, as does scrolling to the top. */}
+      <div aria-live="polite" className="pointer-events-none sticky z-[8] flex h-0 items-start justify-center" style={{ top: STREAM_STICKY_TOP }}>
+        {showHeldPill && <button
+          ref={heldPillRef}
+          type="button"
+          onClick={showHeld}
+          className="pointer-events-auto mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full bg-foreground px-4 py-2 text-sm font-medium text-background shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background fine:min-h-10"
+        >
+          <ArrowUpIcon aria-hidden="true" className="size-4 shrink-0" />
+          <span>{heldCount === 1 ? "1 new update" : `${heldCount} new updates`}</span>
+        </button>}
+      </div>
       <SendPills items={pills} />
       <div inert={!!pageEntry || !!liftedShown}>
+      <div ref={feedTopRef} tabIndex={-1} className="outline-none" />
       {ask}
       {finishSetup}
       {adaptiveOn && !feedPreview && agentPage === null && snapshot && (welcomeManualOpen || (!welcomeSeen && (bare || Boolean(adaptive?.accountKey)))) && (
@@ -2770,27 +3143,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
           cardCount={rawMatching.length}
           startCompact={desktop && listed.length > 0 && !welcomeManualOpen}
           connectorSummaries={adaptive?.connectorSummaries}
+          policy={activePolicy}
           uploadedFiles={adaptive?.uploadedFiles}
           onUploadVaultFile={adaptive?.onUploadVaultFile}
           onDeleteVaultFile={adaptive?.onDeleteVaultFile}
           onOpenConnectors={adaptive?.onOpenConnectors}
-          onSaveRoutines={async ({ promptText }) => {
-            const compiled = compileFeedPromptLocal(promptText, effectiveAdaptivePolicy);
+          onSaveRoutines={async (ids) => {
+            // Ranking is part of the synced policy. Preserve the owner's existing
+            // instructions and separate ideal-feed brief, including its recipients.
+            const compiled = withFeedPriorities(activePolicy, ids);
             if (adaptive?.onSavePolicy) {
-              await adaptive.onSavePolicy(compiled, promptText);
+              await adaptive.onSavePolicy(compiled, activePrompt);
             } else {
               setLocalAdaptivePolicy(compiled);
-              setLocalAdaptivePrompt(promptText);
-            }
-            if (adaptive?.onSendOnboardingBrief) {
-              await adaptive.onSendOnboardingBrief({
-                id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `brief-${Date.now()}`,
-                text: promptText,
-                inputMode: "text",
-                targetMode: "private_agent",
-                roles: ["curator"],
-                createdAt: new Date().toISOString(),
-              });
             }
             setSortBy("adaptive");
           }}
@@ -3064,7 +3429,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         </li>)}
       </ul>}
       {snapshot && agentPage !== null && <LazyAgentView entries={all} page={agentPage} contextFor={contextFor} author={cardAuthor}
-        agentKey={agentKey} lineageKey={lineageKey} needsYou={(entry) => attention(entry) && !folded(entry)}
+        agentKey={agentKey} lineageKey={lineageKey} revisionsOf={(candidate) => revisionsOf(candidate).filter((other) => keyOf(other) !== keyOf(candidate))} needsYou={(entry) => attention(entry) && !folded(entry)}
         unread={(entry) => repliesOf(entry)?.unread ?? 0} now={clock} onPage={setAgentPage} onOpenCard={openFromAgent} />}
       {snapshot && agentPage === null && previewSampleCards.length > 0 && (
         <div data-preview-sample-slots="" className="mb-5 space-y-4">
@@ -3109,18 +3474,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       )}
       {snapshot && agentPage === null && adaptiveOn && !feedPreview && bare && (adaptive?.connectorSummaries?.some((c) => c.connected)) && !(welcomeManualOpen || !welcomeSeen) && (() => {
         const connected = (adaptive?.connectorSummaries ?? []).filter((c) => c.connected);
-        const anySyncing = connected.some((c) => c.syncing);
+        const hasImports = connected.some((c) => c.itemCount > 0);
         return (
           <section
             data-feed-live-sync-card=""
             className="mb-5 rounded-[24px] border border-indigo-500/25 bg-white p-5 shadow-xs sm:p-6 dark:border-indigo-400/25 dark:bg-[#111318]"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.07] pb-4 dark:border-white/[0.08]">
-              <BotWorkingStatus
-                bot={MAIN_BOT}
-                size={32}
-                step={anySyncing ? "Syncing your connected tools into your vault…" : "Connected sources ready in your vault"}
-              />
+              <h2 className="text-headline font-medium">Meeting sources</h2>
               {adaptive?.onOpenConnectors ? (
                 <button
                   type="button"
@@ -3144,31 +3505,14 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                   key={conn.id}
                   className="flex items-center justify-between gap-3 rounded-2xl border border-black/[0.06] bg-[#FAF9F6] px-4 py-2.5 dark:border-white/[0.07] dark:bg-[#151820]"
                 >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-foreground">{conn.name}</p>
-                    <p className="text-[11px] text-muted-foreground">
-                      {conn.syncing
-                        ? "Importing recent activity…"
-                        : conn.itemCount > 0
-                          ? `${conn.itemCount} ${conn.itemCount === 1 ? "meeting" : "meetings"} indexed`
-                          : "Connected and ready"}
-                    </p>
-                  </div>
-                  <span
-                    className={
-                      conn.syncing
-                        ? "shrink-0 rounded-full bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300"
-                        : "shrink-0 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
-                    }
-                  >
-                    {conn.syncing ? "Syncing" : "Ready"}
-                  </span>
+                  <p className="text-xs font-semibold text-foreground">{conn.name}</p>
+                  <span className="text-xs text-muted-foreground">{connectorStatusLabel(conn)}</span>
                 </div>
               ))}
             </div>
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]">
+            {hasImports ? <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.07] pt-3.5 dark:border-white/[0.08]">
               <span className="text-xs text-muted-foreground">
-                Your Feed updates automatically as new cards arrive. Want a brief right now?
+                Review decisions and next steps from imported meetings in Chat.
               </span>
               <button
                 type="button"
@@ -3181,7 +3525,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
               >
                 Ask TrustBot to brief my meetings
               </button>
-            </div>
+            </div> : null}
           </section>
         );
       })()}
@@ -3199,20 +3543,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                       <div className="min-w-0 flex-1">
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                           <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" />
-                          Vault ready · Private to you
+                          Feed setup
                         </span>
                         <h2 id="day1-starter-title" className="mt-2 font-display text-xl font-medium tracking-tight text-foreground sm:text-2xl">
-                          Your Feed builds itself the moment you bring one thing in.
+                          Add a source or choose what to prioritize.
                         </h2>
                         <p className="mt-1 text-xs leading-relaxed text-muted-foreground sm:text-sm">
-                          Drop a file, connect a calendar or call tool, or ask TrustBot above — your first response starts right away.
+                          Connect a meeting source, record a call, or choose a file to discuss with TrustBot in Chat.
                         </p>
                       </div>
                     </div>
                     <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-black/[0.07] pt-4 dark:border-white/[0.08]">
                       <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full bg-foreground px-4 text-xs font-semibold text-background transition-opacity hover:opacity-90">
                         <FileTextIcon aria-hidden className="size-3.5" />
-                        <span>Drop or choose a file</span>
+                        <span>Choose a file for Chat</span>
                         <input
                           type="file"
                           className="sr-only"
@@ -3249,7 +3593,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                           className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
                         >
                           <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                          <span>Connect Calendar, Granola, or Fireflies</span>
+                          <span>Meeting sources</span>
                         </button>
                       ) : (
                         <Link
@@ -3257,7 +3601,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                           className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#FAF9F6] px-3.5 text-xs font-medium text-foreground hover:border-indigo-500/45 dark:border-white/[0.09] dark:bg-[#151820] ${focusRing}`}
                         >
                           <CalendarIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                          <span>Connect Calendar, Granola, or Fireflies</span>
+                          <span>Meeting sources</span>
                         </Link>
                       )}
                       {adaptive?.onOpenCapture ? (
@@ -3283,7 +3627,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
                         onClick={() => setWelcomeManualOpen(true)}
                         className={`inline-flex min-h-9 cursor-pointer items-center rounded-full px-3 text-xs font-medium text-muted-foreground hover:text-foreground ${focusRing}`}
                       >
-                        Set up routines
+                        Feed preferences
                       </button>
                     </div>
                     {!!adaptive?.uploadedFiles?.length && (
@@ -3438,14 +3782,15 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
       const pageExpired = lapsed(pageEntry);
       const pageLocked = !!resolvedOf(pageEntry);
       const pageExpiresAt = timingOf(pageEntry).expiresAt;
-      return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} onSaved={onSaved} onClose={() => setPageKey(null)} stale={pageLocked} expired={pageExpired}
+      return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} ratingResponses={replyChain(pageEntry).flatMap((candidate) => candidate.responses ?? [])} onSaved={onSaved} onRated={onRated} onClose={() => setPageKey(null)} stale={pageLocked} expired={pageExpired}
         onRefused={(label) => setRefused((current) => new Map(current).set(lineageKey(pageEntry), label))}
-        card={(children) => <HomeCardView plain card={cardView(pageEntry)} sample={false} readBody={source.readBody} agent={{ key: agentKey(pageEntry), profile: agentProfile(pageEntry.state.card.payload) }} {...(status ? { status } : {})}>{children}</HomeCardView>}
+        card={(children) => <HomeCardView plain card={cardView(pageEntry)} sample={false} readBody={source.readBody} connectedAgent={pageEntry.connectedAgent} agent={{ key: agentKey(pageEntry), profile: agentProfile(pageEntry.state.card.payload) }} {...(status ? { status } : {})}>{children}</HomeCardView>}
         status={<>
           {pageExpired && <p role="status" className="text-[13px] text-muted-foreground">{pageExpiresAt ? `This card is now expired · ${shortTime(pageExpiresAt, clock)}` : "This card is now expired."}</p>}
           {(answeredIn(pageEntry) ?? pageEntry).state.response && <ResponseStatus entry={answeredIn(pageEntry) ?? pageEntry} focusOnMount={false} />}
         </>}
         footer={<CardConversation lines={plainConversation(pageEntry, revisionsOf(pageEntry).filter((candidate) => keyOf(candidate) !== keyOf(pageEntry)))} to={source.sendMessage && !pageLocked ? pageEntry.source.label : undefined} stale={pageLocked} disabled={pageLocked}
+          {...((pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry))) ? { seenAt: pageEntry.view.seenAt ?? reads.at(keyOf(pageEntry)) } : {})}
           onSend={async (text) => {
             if (!source.sendMessage) return false;
             const card = pageEntry.state.card;
@@ -3534,5 +3879,6 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive }: 
         }}
       />
     )}
+    </BriefSheetHost>
   </main></MotionFeatures></PendingSendContext.Provider>;
 }

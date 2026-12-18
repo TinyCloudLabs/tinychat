@@ -1,11 +1,12 @@
 // Gateway-only sealed peer state. Public records never contain portable delegations or pending authority.
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { dlopen, FFIType } from "bun:ffi";
+import { lockStateDir } from "../state-lock";
 import type { CourierLibraryStore, PairedPeer, PairPending } from "./lib-adapter";
 import { isRecord } from "../guards";
 import { sealedGrantStore } from "../secret-store";
+import { courierHost } from "./host";
 
 export interface CourierPeer {
   handle: string;
@@ -51,9 +52,6 @@ const OWNER = /^did:pkh:eip155:1:0x[a-fA-F0-9]{40}$/;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const time = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const artifact = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 64 * 1024;
-const LOCK_EXCLUSIVE = 2;
-const LOCK_NONBLOCKING = 4;
-const COURIER_HOST = "https://node.tinycloud.xyz";
 
 function syncDir(path: string) {
   const handle = openSync(path, "r");
@@ -123,30 +121,9 @@ function isRetiredReference(value: unknown): value is RetiredCourierPeer {
 
 interface PeerRecord { v: 1; handle: string; peer?: CourierPeer; runtime?: PairedPeer; pending?: PendingPairing; cleanup?: RetiredCourierPeer; retired?: boolean; used?: Array<{ cid: string; expiresAt: number }> }
 
-/**
- * One gateway per state dir. The check-and-set, used-CID ledger and SDK queues are in-process, so a second writer on the
- * same directory is refused at start rather than allowed to race them. flock is released by the kernel if the process dies.
- */
-function lockStateDir(dir: string): number {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = openSync(join(dir, ".writer.lock"), constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-  try {
-    const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
-      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-    });
-    try {
-      if (libc.symbols.flock(lock, LOCK_EXCLUSIVE | LOCK_NONBLOCKING) !== 0) throw new Error("courier_state_locked");
-    } finally { libc.close(); }
-    return lock;
-  } catch (error) {
-    closeSync(lock);
-    throw error;
-  }
-}
-
 export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: () => number = Date.now): CourierPeerStore {
   if (sealKey.length !== 32) throw new Error("invalid_courier_seal_key");
-  let lock: number | undefined = lockStateDir(dir);
+  let lock: number | undefined = lockStateDir(dir, "courier_state_locked");
   const sdkQueues = new Map<string, Promise<void>>();
   function records(owner: string) {
     if (!OWNER.test(owner)) throw new Error("invalid_courier_owner");
@@ -245,7 +222,7 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     },
     async transaction(scope, operation) {
       const owner = scope.ownerDid.toLowerCase();
-      if (!OWNER.test(owner) || !DID.test(scope.courierDid) || scope.host !== COURIER_HOST
+      if (!OWNER.test(owner) || !DID.test(scope.courierDid) || scope.host !== courierHost()
         || scope.spaceId.toLowerCase() !== `tinycloud:${owner.slice(4)}:agents`) throw new Error("invalid_courier_scope");
       const { binding, tenant, sdkDir, sdkStore } = tenantOf(owner, scope.courierDid, scope.spaceId, scope.host);
       return sdkSerial(owner, async () => {
@@ -282,7 +259,7 @@ export function createCourierPeerStore(dir: string, sealKey: Uint8Array, now: ()
     async sdkRecords(owner, courierDid) {
       const lower = owner.toLowerCase();
       if (!OWNER.test(lower) || !DID.test(courierDid)) throw new Error("invalid_courier_scope");
-      const { binding, tenant, sdkDir, sdkStore } = tenantOf(lower, courierDid, `tinycloud:${lower.slice(4)}:agents`, COURIER_HOST);
+      const { binding, tenant, sdkDir, sdkStore } = tenantOf(lower, courierDid, `tinycloud:${lower.slice(4)}:agents`, courierHost());
       return sdkSerial(lower, async () => {
         const loaded = sdkStore.load();
         const files = existsSync(sdkDir) ? readdirSync(sdkDir).filter(name => name.endsWith(".json")) : [];

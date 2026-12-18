@@ -1,7 +1,9 @@
-// Two text rules every board record follows: nothing that looks like a secret or an approval/OAuth
-// link may be posted, and every Linear issue number (TC-123) gets its link (Sam: "when u tell me
-// numbers you have to give me links or context"). The one exception to the first rule is the `url`
-// of an approval record, and only for an allowlisted consent page (approvalUrlKind).
+// Two text rules every board record follows: nothing that looks like a real secret, bearer URL,
+// query secret/code, Share fragment, or unslotted OpenKey one-tap link may be posted (normal links
+// and consent/delegation pages without secret query parameters pass through), and every Linear
+// issue number (TC-123) gets its link (Sam: "when u tell me numbers you have to give me links or
+// context"). The one exception to the first rule is the `url` of an approval record, and only for
+// an allowlisted consent or request page (approvalUrlKind).
 
 export interface SecretFinding {
   /** Dotted path of the offending field, e.g. "links.0.url". */
@@ -28,13 +30,16 @@ const PATTERNS: ReadonlyArray<[reason: string, pattern: RegExp]> = [
   // `(?:\b|_)`: GITHUB_TOKEN=… and OPENAI_API_KEY=… have no word boundary before the keyword (the underscore is a word character).
   ["a credential assignment", /(?:\b|_)(?:api[_-]?key|secret|passw(?:or)?d|token|client[_-]?secret)\s*[:=]\s*["']?[^\s"']{8,}/i],
   ["a URL with a password in it (scheme://user:password@host)", /:\/\/[^/\s:@]+:[^/\s@]+@/],
-  // Approval, OAuth and share links carry authority in the URL itself.
+  // Links that are themselves the bearer secret: whoever holds the URL can post or read with it.
+  ["a Slack webhook URL", /\bhooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9_/-]{8,}/i],
+  ["a Discord webhook URL", /\b(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9_-]{8,}/i],
+  ["a Telegram bot token URL", /\bapi\.telegram\.org\/(?:file\/)?bot\d+:[A-Za-z0-9_-]{20,}/i],
+  ["a signed storage URL", /[?&#]x-goog-signature=/i],
+  // URL query secrets, unslotted OpenKey one-tap bearer links, and Share fragments carry read/bearer authority.
   ["a URL carrying a code or token", /[?&#](?:code|token|access_token|id_token|refresh_token|client_secret|api_key|apikey|key|password|user_code|sig|signature|x-amz-signature)=/i],
-  ["an OpenKey device approval link", /\bopenkey\.so\/device\b/i],
   // OpenKey's one-tap approval link carries its bearer key in the fragment, which none of the patterns above see. No card field may hold one.
   ["an OpenKey one-tap approval link", /\bopenkey\.so\/a\/[A-Za-z0-9]/i],
   ["a Share link (its fragment is the read authority)", /#(?:tc1=|v=\d+&p=|v=\d+&(?:[^#\s&]+&)*k=|k=[^#\s&]+&(?:[^#\s&]+&)*v=\d+)/],
-  ["an OAuth/approval URL", /\bhttps?:\/\/[^\s]*\/(?:oauth2?|authorize|login\/device|device\/approve|consent)\b/i],
 ];
 
 // What a browser opens is the parsed URL, not the text it was written as: `:443`, `/./`, backslashes, a fullwidth or
@@ -73,17 +78,68 @@ function isOneTapLink(href: string): boolean {
 
 function textReason(text: string): string | undefined {
   for (const [reason, pattern] of PATTERNS) if (pattern.test(text)) return reason;
-  return consentUrlIn(text) ? "an approval or consent link" : undefined;
+  return undefined;
 }
 
-/** Every string in the record that looks like a secret or an approval link, by field path. */
+const HTML_NAMED_ENTITIES: Record<string, string> = {
+  amp: "&", sol: "/", colon: ":", period: ".", num: "#", quest: "?", equals: "=", percnt: "%", lt: "<", gt: ">", quot: '"', apos: "'",
+};
+const DECODE_ROUNDS_MAX = 4;
+
+/** One round of the decodings a browser or a redirect applies to a link: HTML character references and %XX escapes. */
+function decodeOnce(text: string): string {
+  const unentitied = text.replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));?/gi, (whole, hex?: string, dec?: string, name?: string) => {
+    if (hex || dec) {
+      const code = hex ? Number.parseInt(hex, 16) : Number.parseInt(dec!, 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return name ? (HTML_NAMED_ENTITIES[name.toLowerCase()] ?? whole) : whole;
+  });
+  return unentitied.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    }
+  });
+}
+
+/**
+ * `text` and each distinct decoded form of it, so percent-encoded URLs and HTML character references are scanned in
+ * decoded form. Bounded rounds.
+ */
+function decodedLayers(text: string): string[] {
+  const layers = [text];
+  let current = text;
+  for (let round = 0; round < DECODE_ROUNDS_MAX; round++) {
+    const next = decodeOnce(current);
+    if (next === current) break;
+    layers.push(next);
+    current = next;
+  }
+  return layers;
+}
+
+/** True only for well-formed https:// URLs. */
+export function isHttpsUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/** Every string in the record that looks like a real secret, bearer URL, or unslotted one-tap link, by field path. */
 export function findSecrets(value: unknown, path = ""): SecretFinding[] {
   if (typeof value === "string") {
-    const reason = textReason(value);
-    if (reason) return [{ path: path || "(value)", reason }];
-    for (const href of parsedLinks(value)) {
-      const parsed = textReason(href) ?? (isOneTapLink(href) ? "an OpenKey one-tap approval link" : undefined);
-      if (parsed) return [{ path: path || "(value)", reason: parsed }];
+    for (const layer of decodedLayers(value)) {
+      const reason = textReason(layer);
+      if (reason) return [{ path: path || "(value)", reason }];
+      for (const href of parsedLinks(layer)) {
+        const parsed = textReason(href) ?? (isOneTapLink(href) ? "an OpenKey one-tap approval link" : undefined);
+        if (parsed) return [{ path: path || "(value)", reason: parsed }];
+      }
     }
     return [];
   }
@@ -98,8 +154,7 @@ const URL_IN_TEXT = /https?:\/\/[^\s<>"'`]+/gi;
 
 /**
  * Whether `text` names an OpenKey or Secret Manager consent page, with or without a query or fragment
- * added. approvalUrlKind alone is not enough for text: it ignores the query on these pages, and the
- * approval exemption is for exact URLs only, so the base (query and fragment cleared) is checked too.
+ * added. Kept exported for consent-page URL classification; `findSecrets` does not reject bare consent links.
  */
 export function consentUrlIn(text: string): boolean {
   for (const match of text.matchAll(URL_IN_TEXT)) {
@@ -260,15 +315,15 @@ export const REDACTED = "[link removed]";
 
 /**
  * `text` with whatever findSecrets would refuse taken out, for words shown to the owner from a card nobody checked
- * (a connected agent's): a whole word that holds a secret or an approval link (a one-tap link carries its key after the
- * path, so the word goes, not only the matched part), then any match that spans words. Text with nothing in it comes
- * back as it was. If something still matches, nothing of the text is kept.
+ * (a connected agent's): a whole word that holds a secret or bearer link (a one-tap link carries its key after the
+ * path, so the word goes, not only the matched part), then any match that spans words. Non-secret links (including
+ * /device and /delegate pages) stay intact. Text with nothing in it comes back as it was. If something still matches,
+ * nothing of the text is kept.
  */
 export function redactSecrets(text: string): string {
   if (!findSecrets(text).length) return text;
   let out = text.split(/(\s+)/).map((part) => (part.trim() && findSecrets(part).length ? REDACTED : part)).join("");
   for (const [, pattern] of PATTERNS) out = out.replace(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`), REDACTED);
-  out = out.replace(URL_IN_TEXT, (url) => (consentUrlIn(url) ? REDACTED : url));
   return findSecrets(out).length ? REDACTED : out;
 }
 

@@ -65,7 +65,7 @@ export const MODE_STOPS: readonly ModeStop[] = [
     },
     explanations: {
       phone: () => COPY.localPhoneExplanation,
-      desktop: ({ modelName }) => COPY.localDesktopExplanation(modelName),
+      desktop: ({ modelName }) => COPY.localDesktopNamedExplanation(modelName),
       web: explain(COPY.localWebExplanation),
     },
     privacyDots: 4,

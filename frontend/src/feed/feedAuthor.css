@@ -1,0 +1,16 @@
+/* Move the whole portrait gently, without running a character animation loop
+   for every SVG in the list or moving the card's text. */
+@keyframes tc-feed-float {
+  0%, 100% { transform: translateY(0); }
+  45% { transform: translateY(-3px) rotate(-3deg); }
+  70% { transform: translateY(-1px) rotate(1deg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tc-feed-cloud {
+    animation: tc-feed-float 6s ease-in-out infinite;
+  }
+  article:nth-of-type(even) .tc-feed-cloud {
+    animation-delay: -2s;
+  }
+}

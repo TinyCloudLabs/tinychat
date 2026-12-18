@@ -8,7 +8,7 @@ import type { DesktopBridge } from "./desktopVoiceNotes";
 import { createDesktopWhisperQueue, whisperJobNeedsModel, type DesktopWhisperBridge } from "./desktopWhisper";
 import { whisperJobMeta } from "@/capture/library/DesktopWhisperStatus";
 
-const MODEL = "QuantizedSmall";
+const MODEL = "cohere-transcribe-2.0-nano";
 const response = {
   metadata: { duration: 60, channels: 1, timing_source: "synthetic_text" },
   results: { channels: [{ alternatives: [{ transcript: "hello", confidence: 1,
@@ -40,11 +40,9 @@ function world(initial: Partial<NoteSttState> | null = null) {
   let listener: (event: TranscriptionEvent) => void = () => {};
   const starts: string[] = [];
   const whisper: DesktopWhisperBridge = {
-    startServer: async () => "http://127.0.0.1:0",
-    stopServer: async () => {},
     stopTranscription: async () => {},
     onTranscription: async (cb) => { listener = cb; return () => {}; },
-    startTranscription: async (params) => {
+    startLocalStt: async (params) => {
       starts.push(params.id);
       listener({ type: "completed", session_id: params.id, mode: "direct", response });
     },

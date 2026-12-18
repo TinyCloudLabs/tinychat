@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { BuildInfoLine } from "./BuildInfoLine";
+import { __setInjectedBuildInfoForTests } from "@/lib/buildInfo";
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
 import { __setUpdateCheckForTests, type UpdateCheckOutcome } from "@/lib/updateCheck";
 import { installDom } from "@/test/dom";
@@ -17,6 +18,7 @@ afterEach(async () => {
     await act(async () => root.unmount());
   }
   roots.clear();
+  __setInjectedBuildInfoForTests(null);
   __setUpdateCheckForTests(null);
   clock?.restore();
   clock = undefined;
@@ -156,6 +158,17 @@ describe("BuildInfoLine update check and copy interactions", () => {
     expect(reloadButton?.closest("button")).toBe(reloadButton);
   });
 
+  test("desktop inline results and screen reader messages identify the installed channel", async () => {
+    __setUpdateCheckForTests({ check: async () => ({ status: "up-to-date", currentVersion: "0.29.1" }) });
+    const { host } = await mountBuildInfo("tauri");
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="build-info"]')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+    });
+    expect(trigger.textContent).toContain("Up to date on stable");
+    expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe("Up to date on stable");
+  });
+
   test("desktop update available renders version and invokes openDesktopRelease on View release", async () => {
     const opened: string[] = [];
     __setUpdateCheckForTests({
@@ -221,5 +234,18 @@ describe("BuildInfoLine update check and copy interactions", () => {
 
     await clock.advance(10_000);
     expect(trigger.textContent).toContain("Couldn't check for updates");
+  });
+
+  test("renders clean version and build number without beta or stable channel labels", async () => {
+    __setInjectedBuildInfoForTests({
+      version: "0.30.0-beta.27",
+      commit: "89936d5abcdef",
+      channel: "beta",
+    });
+    const { host } = await mountBuildInfo("web");
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="build-info"]')!;
+    expect(button.textContent).toBe("TinyCloud One 0.30.0 (27) · web · 89936d5");
+    expect(button.textContent).not.toContain("beta");
+    expect(button.textContent).not.toContain("stable");
   });
 });

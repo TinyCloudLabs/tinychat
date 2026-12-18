@@ -16,12 +16,11 @@ name: Desktop build (TinyCloud One)
 # Cache: GitHub-owned actions/cache stores Cargo downloads and compiler artifacts keyed by Cargo.lock, rustc version,
 # and the Apple Silicon target. PR, tag and release builds restore; only main CI builds may save. Only compilation directories are cached:
 # Tauri bundles (including ad-hoc-signed .app and .dmg outputs) are excluded. SwiftPM's repository cache
-# (mlx-swift, speech-swift, WhisperKit clones, and exo-cohere-asr's packages, which desktop/src-tauri/build.rs builds
-# with xcodebuild) is separate, keyed on Cargo.lock and desktop/cohere-asr/Package.swift.
+# (Apple Speech / CoreML clones) is separate, keyed on Cargo.lock.
 #
 # Jobs. The Developer ID certificate and the App Store Connect key are never on a runner that runs project or
 # third-party build code (bun install and its postinstall scripts, the Vite build, cargo and every crate's build
-# script, whisper.cpp/MLX/SwiftPM builds, the tauri CLI from node_modules):
+# script, tstt/SwiftPM builds, the tauri CLI from node_modules):
 # - preflight (sign: true only; `desktop-release` environment, ubuntu): checks out only scripts/release at the
 #   workflow commit; scripts/release/desktop-signing.sh re-checks provenance (main's desktop-release.yml dispatched on
 #   main, the workflow commit and the release commit on freshly fetched main, an exo-desktop tag at the release commit)
@@ -150,7 +149,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       SAVE_CACHE: ${{ github.ref == 'refs/heads/main' && inputs.ref == '' && !inputs.sign }}
       SAVE_RUST_CACHE: ${{ github.ref == 'refs/heads/main' && inputs.ref == '' && !inputs.sign }}
-    # Cold builds compile whisper.cpp, MLX and ~1,100 crates on 3 vCPUs.
+    # Cold builds compile SwiftPM and ~1,000 crates on 3 vCPUs.
     timeout-minutes: 150
     outputs:
       version: ${{ steps.bundle.outputs.version }}
@@ -267,7 +266,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/Library/Caches/org.swift.swiftpm
-          key: swiftpm-macos-arm64-${{ hashFiles('desktop/src-tauri/Cargo.lock', 'desktop/cohere-asr/Package.swift') }}
+          key: swiftpm-macos-arm64-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
           restore-keys: swiftpm-macos-arm64-
 
       - name: Install JS deps
@@ -308,7 +307,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           features=()
-          if [ "$IPC_SELFTEST" = true ]; then features+=(ipc-selftest); fi
+          if [ "$IPC_SELFTEST" = true ]; then features+=(ipc-selftest perf-probe); fi
           if [ "$SMOKE" = true ]; then features+=(recorder-failpoints); fi
           if [ "${#features[@]}" -gt 0 ]; then feature_args=(--features "$(IFS=,; echo "${features[*]}")"); fi
           bun run --cwd desktop tauri build --no-bundle --config "$TAURI_BUNDLE_CONFIG" "${feature_args[@]}"
@@ -330,12 +329,63 @@ jobs:
             test -z "$(find "$RUNNER_TEMP/st-vault/sessions" -mindepth 1 -print -quit)"
           fi
 
+      - name: Measure desktop boot timings (report-only)
+        if: inputs.ipc-selftest
+        timeout-minutes: 15
+        working-directory: desktop/src-tauri
+        run: |
+          set +e
+          tools="$GITHUB_WORKSPACE/.release-tooling/scripts/release"
+          out="$RUNNER_TEMP/desktop-boot-perf"
+          if ! mkdir -p "$out"; then
+            echo "::warning::Failed to create desktop boot perf output directory $out (report-only)"
+            exit 0
+          fi
+          probe_failed=0
+          for spec in "cold:10" "warm:10" "blackhole:5"; do
+            mode="${spec%%:*}"
+            runs="${spec#*:}"
+            "$tools/desktop-boot-probe.sh" --mode "$mode" --runs "$runs" --wait-mark exo:session-settled --out "$out/$mode.jsonl" target/release/exo-desktop
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::Desktop boot timing probe ($mode) exited with status $rc (report-only)"
+              probe_failed=1
+            fi
+          done
+          budget_args=(--budgets "$tools/desktop-boot-budgets.json" --out "$out/summary.json" --report-only)
+          for mode in cold warm blackhole; do
+            if [ -s "$out/$mode.jsonl" ]; then
+              budget_args+=("--$mode" "$out/$mode.jsonl")
+            fi
+          done
+          if [ "${#budget_args[@]}" -gt 5 ]; then
+            node "$tools/desktop-boot-budget.mjs" "${budget_args[@]}"
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::Desktop boot budget check exited with status $rc (report-only)"
+            fi
+          elif [ "$probe_failed" -ne 0 ]; then
+            echo "::warning::Skipping desktop boot budget check because no probe JSONL output was produced (report-only)"
+          fi
+          exit 0
+
+      - name: Upload desktop boot perf results
+        if: inputs.ipc-selftest && always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: exo-desktop-boot-perf-${{ github.sha }}
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/desktop-boot-perf
+
       - name: Ensure shipped release excludes the IPC self-test
         if: ${{ !inputs.ipc-selftest }}
         working-directory: desktop/src-tauri
         run: |
           if grep -aq EXO_IPC_SELFTEST target/release/exo-desktop; then
             echo "::error::Release binary contains the IPC self-test"; exit 1
+          fi
+          if grep -aq EXO_PERF_PROBE target/release/exo-desktop; then
+            echo "::error::Release binary contains the boot perf probe"; exit 1
           fi
 
       - name: Ensure all generated app permissions are committed

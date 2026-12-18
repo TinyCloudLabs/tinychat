@@ -19,6 +19,8 @@ export interface VerifiedTranscriptWriter {
   policy: GrantPolicy;
   resources: Array<{ service: string; space: string; path: string; actions: string[] }>;
   expiresAt: Date;
+  /** The node the owner's location record names for a grant made on another node; activation uses it instead of the configured node. */
+  host?: string;
 }
 export type GrantResult = { ok: true; verified: VerifiedTranscriptWriter } | { ok: false; code: string };
 export interface GrantInput {
@@ -37,6 +39,17 @@ export interface GrantInput {
 }
 export interface GrantDependencies {
   computeDelegationCid: TinyCloudNode["computeDelegationCid"];
+  /** Reads the owner's location record. Without it, a grant made on another node is refused. */
+  resolveRegisteredDelegationHost?: TinyCloudNode["resolveRegisteredDelegationHost"];
+}
+/** Grant checks backed by `node`: CIDs, and the owner's location record for a grant made on another node. */
+export function grantDependencies(node: Pick<TinyCloudNode, "computeDelegationCid"> & Partial<Pick<TinyCloudNode, "resolveRegisteredDelegationHost">>): GrantDependencies {
+  return {
+    computeDelegationCid: authorization => node.computeDelegationCid(authorization),
+    ...(node.resolveRegisteredDelegationHost
+      ? { resolveRegisteredDelegationHost: (permissions, noEntryHost) => node.resolveRegisteredDelegationHost!(permissions, noEntryHost) }
+      : {}),
+  };
 }
 const failure = (code: string): GrantResult => ({ ok: false, code });
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -88,7 +101,9 @@ export async function verifyTranscriptWriterGrant(input: GrantInput, deps: Grant
   try { bundle = JSON.parse(input.serialized); } catch { return failure("unsupported_bundle_shape"); }
   if (!isRecord(bundle) || bundle.format === "tinycloud.delegation-bundle" || Array.isArray(bundle.delegations)) return failure("unsupported_bundle_shape");
   // A grant minted under the node's other production name (tee.node.tinycloud.xyz before TC-2923) is for the same node.
-  if (bundle.host !== undefined && (typeof bundle.host !== "string" || !sameTinyCloudNode(bundle.host, input.configuredHost))) return failure("untrusted_host");
+  // A grant made on another node is accepted below only when the owner's location record lists a node for its spaces.
+  if (bundle.host !== undefined && (typeof bundle.host !== "string" || (!sameTinyCloudNode(bundle.host, input.configuredHost) && !isNodeOrigin(bundle.host)))) return failure("untrusted_host");
+  const otherNode = typeof bundle.host === "string" && !sameTinyCloudNode(bundle.host, input.configuredHost);
   const header = bundle.delegationHeader;
   if (!isRecord(header) || typeof header.Authorization !== "string") return failure("unsupported_delegation_format");
   const authorization = header.Authorization;
@@ -148,7 +163,45 @@ export async function verifyTranscriptWriterGrant(input: GrantInput, deps: Grant
   const maxLifetimeMs = 90 * 86_400_000;
   if (payload.exp * 1000 > Math.min(sessionExpiry, now + maxLifetimeMs + 300_000)) return failure("expiry_too_long");
   if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || payload.nbf * 1000 > now + 60_000)) return failure("not_yet_valid");
-  return { ok: true, verified: { cid: bundle.cid, authorization, ownerAddress: session.address.toLowerCase(), chainId: session.chainId, spaceId, sessionDid, backendDid: input.backendDid, policy, resources, expiresAt: new Date(payload.exp * 1000) } };
+  let host: string | undefined;
+  if (otherNode) {
+    host = await recordedGrantHost(resources, input.configuredHost, deps);
+    if (host === undefined) return failure("untrusted_host");
+  }
+  return { ok: true, verified: { cid: bundle.cid, authorization, ownerAddress: session.address.toLowerCase(), chainId: session.chainId, spaceId, sessionDid, backendDid: input.backendDid, policy, resources, expiresAt: new Date(payload.exp * 1000), ...(host === undefined ? {} : { host }) } };
+}
+
+/** An http(s) origin with nothing after it. */
+function isNodeOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password &&
+      value.replace(/\/$/, "") === url.origin;
+  } catch { return false; }
+}
+
+/**
+ * The node the owner's location record names for the grant's spaces, or undefined when the owner has no record
+ * or the record lists no node for them. A registry that cannot be read throws, so a stored grant is kept for a retry.
+ */
+async function recordedGrantHost(resources: VerifiedTranscriptWriter["resources"], configuredHost: string, deps: GrantDependencies): Promise<string | undefined> {
+  if (!deps.resolveRegisteredDelegationHost) return undefined;
+  let registered: string | undefined;
+  try {
+    registered = await deps.resolveRegisteredDelegationHost(
+      resources.map(resource => ({ service: resource.service, space: resource.space, path: resource.path, actions: [...resource.actions] })),
+      configuredHost,
+    );
+  } catch (error) {
+    if (isUnlistedSpace(error)) return undefined;
+    throw error;
+  }
+  return registered === undefined ? undefined : new URL(registered).origin;
+}
+
+/** The owner's record exists but lists no node for the space (sdk-core `NodeNotFoundError` for a registered owner). */
+function isUnlistedSpace(error: unknown): boolean {
+  return isRecord(error) && error.code === "node_not_found" && isRecord(error.verdict) && error.verdict.status === "registered";
 }
 
 export async function parseStoredGrant(address: string, envelope: string, options: { backendDid: string; configuredHost: string; now?: number; policy?: GrantPolicy }, deps: GrantDependencies): Promise<GrantResult> {

@@ -1,9 +1,10 @@
 // Home's "What do you want done?" box (layout C on the mockups branch): shows the active agent chip
 // (defaults to @TrustBot; clicking switches between TrustBot, sibling bots, and connected Feed agents
 // like your onboarded Feed Operator, or opens TrustBot's chat when no other agents are connected).
-import { useCallback, useEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent } from "react";
-import { ArrowUpIcon, CheckIcon, ChevronDownIcon } from "lucide-react";
+import { useCallback, useContext, useEffect, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent } from "react";
+import { ArrowUpIcon, CalendarClockIcon, CheckIcon, ChevronDownIcon } from "lucide-react";
 
+import { FeedTaskComposer } from "@/feed/feedTaskComposer";
 import { AgentMark } from "@/feed/AgentMark";
 import { cn } from "@/lib/utils";
 import { BotAvatar, MAIN_BOT } from "./BotAvatar";
@@ -53,7 +54,7 @@ export function sendOnEnter(event: KeyboardEvent<HTMLTextAreaElement>, send: () 
 export function useDraft(
   onSend: (text: string) => void,
   blocked: boolean,
-  controlled?: { draft?: string; onDraftChange?: (text: string) => void },
+  controlled?: { draft?: string; onDraftChange?: (text: string) => void; clearOnSend?: boolean },
 ) {
   const [localDraft, setLocalDraft] = useState("");
   const draft = controlled?.draft !== undefined ? controlled.draft : localDraft;
@@ -68,7 +69,7 @@ export function useDraft(
   const send = () => {
     if (!ready) return;
     onSend(draft.trim());
-    setDraft("");
+    if (controlled?.clearOnSend !== false) setDraft("");
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -84,6 +85,8 @@ interface AskBoxProps {
   onOpenMain: () => void;
   draft?: string;
   onDraftChange?: (text: string) => void;
+  /** Feed agents clear only the submitted draft after delivery is confirmed. */
+  clearOnSend?: boolean;
   /** Optional selectable agents (bots + connected Feed agents). When > 1, clicking the chip opens a picker. */
   agents?: readonly AskAgentOption[];
   selectedAgentId?: string;
@@ -98,12 +101,14 @@ export function AskBox({
   onOpenMain,
   draft: controlledDraft,
   onDraftChange,
+  clearOnSend,
   agents,
   selectedAgentId,
   onSelectAgent,
   statusNotice = null,
 }: AskBoxProps) {
-  const { draft, setDraft, ready, send, submit } = useDraft(onSend, working, { draft: controlledDraft, onDraftChange });
+  const { draft, setDraft, ready, send, submit } = useDraft(onSend, working, { draft: controlledDraft, onDraftChange, clearOnSend });
+  const copyToSchedule = useContext(FeedTaskComposer);
   const [menuOpen, setMenuOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
 
@@ -146,6 +151,7 @@ export function AskBox({
         <label className="block">
           <span className="sr-only">{placeholder}</span>
           <textarea
+            key={selectedAgentId}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => sendOnEnter(event, send)}
@@ -157,7 +163,7 @@ export function AskBox({
         </label>
         <div className="-ml-2 flex items-center gap-2">
           {hasPicker && activeAgent ? (
-            <div ref={pickerRef} className="relative">
+            <div ref={pickerRef} className="relative min-w-0">
               <button
                 type="button"
                 data-ask-agent-picker=""
@@ -165,7 +171,7 @@ export function AskBox({
                 aria-expanded={menuOpen}
                 aria-label={`Select agent (currently ${activeAgent.handle})`}
                 onClick={() => setMenuOpen((open) => !open)}
-                className="tap-transparent flex h-[var(--tc-control-height)] shrink-0 items-center gap-1.5 rounded-full bg-surface-2 pl-1.5 pr-2.5 text-meta font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="tap-transparent flex h-[var(--tc-control-height)] max-w-full shrink-0 items-center gap-1.5 rounded-full bg-surface-2 pl-1.5 pr-2.5 text-meta font-medium text-foreground ring-1 ring-inset ring-border transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {activeAgent.kind === "bot" ? (
                   <BotAvatar bot={activeAgent.bot ?? MAIN_BOT} size={30} decorative />
@@ -277,6 +283,14 @@ export function AskBox({
             </button>
           )}
           <span className="ml-auto" />
+          {copyToSchedule && selectedAgentId === "bot:main" && draft.trim() && (
+            <button type="button" aria-label="Copy this draft to a scheduled brief" title="Schedule a brief"
+              onClick={() => copyToSchedule(draft)}
+              className="flex size-11 shrink-0 items-center justify-center gap-1.5 rounded-full text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring sm:w-auto sm:px-3">
+              <CalendarClockIcon aria-hidden className="size-5" />
+              <span className="hidden sm:inline">Use draft for brief</span>
+            </button>
+          )}
           <SendButton label={BOTS_STRINGS.send} disabled={!ready} />
         </div>
       </form>

@@ -8,7 +8,7 @@
 //   <MorphConfig>                                    one around every list of cards (and anything between them)
 //     <ul>…<MorphItem key={key} contentKey={open ? "full" : "compact"} data-card-key={key}>…</MorphItem>…</ul>
 //   </MorphConfig>
-import { type ReactNode, type Ref, useRef } from "react";
+import { createContext, type ReactNode, type Ref, useContext, useRef } from "react";
 import { AnimatePresence, LayoutGroup, LazyMotion, MotionConfig, type Transition, m, useIsPresent, useReducedMotion } from "motion/react";
 
 import { cn } from "@/lib/utils";
@@ -23,6 +23,12 @@ const INSTANT: Transition = { duration: 0 };
  */
 const FADE_IN: Transition = { duration: 0.14, delay: 0, ease: "easeOut" };
 const FADE_OUT: Transition = { duration: 0.1, ease: "easeIn" };
+
+/**
+ * True for a render the owner did not cause (a live update landing while they read, TC-4739): boxes take their new
+ * places at once, so nothing slides under the reader. Their own taps still morph.
+ */
+const QuietLayout = createContext(false);
 
 /** motion's animation features (motionFeatures.ts), fetched once Home has rendered. */
 const loadMotionFeatures = () => import("./motionFeatures").then((module) => module.default);
@@ -41,9 +47,10 @@ export function MotionFeatures({ children }: { children: ReactNode }) {
  *   further down slide to their new places instead of jumping.
  * - `MotionConfig reducedMotion="user"`: with the system's reduce-motion setting on, boxes jump and only fades
  *   remain. MorphItem already does this on its own; this covers anything else animated inside the lists.
+ * - `quiet`: this render came from a background update, not the owner, so boxes move without a slide.
  */
-export function MorphConfig({ children }: { children: ReactNode }) {
-  return <MotionConfig reducedMotion="user"><LayoutGroup>{children}</LayoutGroup></MotionConfig>;
+export function MorphConfig({ children, quiet = false }: { children: ReactNode; quiet?: boolean }) {
+  return <MotionConfig reducedMotion="user"><QuietLayout.Provider value={quiet}><LayoutGroup>{children}</LayoutGroup></QuietLayout.Provider></MotionConfig>;
 }
 
 export type MorphItemProps = {
@@ -67,14 +74,15 @@ export type MorphItemProps = {
  */
 export function MorphItem({ contentKey, children, className, ...attributes }: MorphItemProps) {
   const reduce = useReducedMotion();
+  const quiet = useContext(QuietLayout);
   const ref = useRef<HTMLLIElement>(null);
-  return <m.li ref={ref} {...attributes} layout transition={{ layout: reduce ? INSTANT : LAYOUT_TWEEN }}
+  return <m.li ref={ref} {...attributes} layout transition={{ layout: reduce || quiet ? INSTANT : LAYOUT_TWEEN }}
     onLayoutAnimationStart={() => ref.current?.setAttribute("data-morphing", "")}
     onLayoutAnimationComplete={() => ref.current?.removeAttribute("data-morphing")}
     // `relative`: the leaving content is positioned against the item while it fades.
     className={cn("relative data-[morphing]:overflow-clip", className)}>
     <AnimatePresence initial={false} mode="popLayout">
-      <MorphContent key={contentKey} reduce={!!reduce}>{children}</MorphContent>
+      <MorphContent key={contentKey} reduce={!!reduce} still={quiet}>{children}</MorphContent>
     </AnimatePresence>
   </m.li>;
 }
@@ -84,10 +92,10 @@ export function MorphItem({ contentKey, children, className, ...attributes }: Mo
  * it. Content on its way out takes no taps or focus and is hidden from screen readers (`inert`). With reduced
  * motion it leaves at once, so it never sits over the cards below; the new content still fades in.
  */
-function MorphContent({ children, reduce, ref }: { children: ReactNode; reduce: boolean; ref?: Ref<HTMLDivElement> }) {
+function MorphContent({ children, reduce, still, ref }: { children: ReactNode; reduce: boolean; still: boolean; ref?: Ref<HTMLDivElement> }) {
   const present = useIsPresent();
   return <m.div ref={ref} layout="position" inert={!present}
-    transition={{ layout: reduce ? INSTANT : LAYOUT_TWEEN }}
+    transition={{ layout: reduce || still ? INSTANT : LAYOUT_TWEEN }}
     initial={{ opacity: 0 }} animate={{ opacity: 1, transition: FADE_IN }} exit={{ opacity: 0, transition: reduce ? INSTANT : FADE_OUT }}>
     {children}
   </m.div>;

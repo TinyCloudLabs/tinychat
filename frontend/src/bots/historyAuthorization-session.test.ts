@@ -77,3 +77,27 @@ test("sign-out during connect aborts before installing a signer or asking for pe
   await expect(authorizeBotHistory(f.client, connect, enabled, options)).rejects.toThrow("history_owner_changed");
   expect(f.counts()).toEqual({ approvals: 0, networks: 0, signers: 0 });
 });
+
+test("restoring an existing key grant skips OpenKey and the approval indicator", async () => {
+  const f = await fixture();
+  let active = false;
+  let waits = 0;
+  Object.assign(f.client, {
+    hasPermissions: () => active,
+    permissionsReady: async () => { waits++; await Promise.resolve(); active = true; },
+  });
+  const approvals: boolean[] = [];
+  const opts = { ...options, onApproval: (waiting: boolean) => approvals.push(waiting) };
+  await authorizeBotHistory(f.client, f.connect, enabled, opts);
+  await authorizeBotHistory(f.client, f.connect, enabled, opts);
+  expect(waits).toBe(1);
+  expect(approvals).toEqual([]);
+  expect(f.counts()).toEqual({ approvals: 0, networks: 0, signers: 0 });
+});
+
+test("changing sessions while saved grants are being restored never opens OpenKey", async () => {
+  const f = await fixture();
+  f.client.permissionsReady = async () => { f.node.session = undefined; };
+  await expect(authorizeBotHistory(f.client, f.connect, enabled, options)).rejects.toThrow("history_authority_missing");
+  expect(f.counts()).toEqual({ approvals: 0, networks: 0, signers: 0 });
+});

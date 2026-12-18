@@ -38,3 +38,16 @@ test("the memoized row draws exactly what CompactCard draws, and follows a chang
   expect(memo.textContent).toContain("Changed");
   await act(async () => plainRoot.unmount());
 });
+
+test("a connected agent named like a private bot keeps its own mark and visible origin in every layout", async () => {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  for (const style of [{}, { editorial: true }, { layout: "tile" as const }]) {
+    await act(async () => root!.render(<MemoCompactCard {...props({ ...style, author: "TrustBot", connectedAgent: true, courier: undefined })} />));
+    expect(host.querySelector("[data-agent-mark]")?.textContent).toBe("T");
+    expect(host.querySelector("[data-feed-connection]")?.textContent).toBe("Connected agent");
+    expect(host.querySelector("[data-private-cloud-character]")).toBeNull();
+  }
+});

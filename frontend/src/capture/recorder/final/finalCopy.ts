@@ -116,12 +116,12 @@ export const FINAL_COPY = {
   needsApp: "needs the app",
   inThisBrowser: "in this browser",
   get onThisPhone() { return `on ${captureDeviceName()}`; },
-  onThisMac: "on this Mac",
+  onThisMac: "on this computer",
   sealedEnclave: "sealed enclave",
   identifySpeakers: "Identify speakers",
   notSupported: "Not supported",
   speakerTurns: "Labels each speaker's turns",
-  whisperUnavailable: "Get Whisper for this Mac",
+  whisperUnavailable: "Get a local model for this computer",
   modelUnavailable: "Get the on-device model",
   modelTryAgain: "Try again",
   speechGet: "Get speech from iOS",
@@ -144,15 +144,13 @@ export const FINAL_COPY = {
     skipExplanation:
       "Saves the recording without a transcript. Audio follows your Upload audio to TinyCloud setting.",
     localPhoneCaption: "Nothing leaves it; a little slower.",
-    localDesktopCaption: "On this Mac, after you stop.",
+    localDesktopCaption: "On this computer, after you stop.",
     get localPhoneExplanation() { return `${captureDeviceName().replace(/^t/, "T")} transcribes it after you stop. Nothing leaves it.`; },
     /** The same, naming the iPhone's chosen local model ("Apple Speech", "Parakeet TDT 0.6B v3"). */
     localPhoneNamedExplanation: (label: string) => `${label} transcribes it on ${captureDeviceName()} after you stop. Nothing leaves it.`,
-    localDesktopExplanation: (model: string) =>
-      `Whisper ${model} transcribes on this Mac after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.`,
-    /** The same, for a model whose label names its engine ("Parakeet TDT 0.6B v3"). */
+    /** Local desktop transcription explanation naming the active model ("Cohere Transcribe 2.0", "Apple Speech", etc.). */
     localDesktopNamedExplanation: (label: string) =>
-      `${label} transcribes on this Mac after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.`,
+      `${label} transcribes on this computer after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.`,
     localWebExplanation:
       "Runs on your phone or Mac in the TinyCloud One app. Not available in the browser.",
     localWebAvailableCaption: "Nothing leaves this browser; runs after you stop.",

@@ -1,14 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type JSX, type ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import type { SessionStore } from "@tinyboilerplate/client";
+import type { FeedSource } from "@tinycloud/sdk-services/feed";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
+import { isHttpsUrl } from "@tinyboilerplate/core/feed/sitrep";
 import { CardBody, cardClass, CardTextContext, cardTime, chipClass, COMMENT_COPY, focusRing, InlineText, quietClass } from "./cardKit";
 import { MessageCircleIcon } from "lucide-react";
 import { homeFeedSourceFor } from "./feedStore";
-import { HomeFeedEntries, type AdaptiveFeedConfig, type ConnectorFeedSummary } from "./HomeFeedEntries";
+import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
+import { connectorFeedSummary } from "./connectorFeedStatus";
 import {
   adaptiveFeedEnabled,
   checkFeedOperatorReady,
+  isFeedPolicyClearPending,
   listRegisteredFeedAgents,
   readCourierHandshake,
   saveCourierHandshake,
@@ -22,16 +26,26 @@ import {
 } from "./adaptive";
 import { botPath } from "@/bots/botPath";
 import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
+import { FeedTasks } from "./FeedTasks";
+import { PrivateFeedPosts } from "./PrivateFeedPosts";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
-import { safeUrl, selectFeed, type FeedCard } from "./feedData";
+import { selectFeed, type FeedCard } from "./feedData";
 import { FEED_SKILL_URL, FEED_STRINGS } from "./strings";
-import { AgentDetails, AgentMark, PlatformName, type AgentProfile } from "./AgentMark";
-import { syncCardMd } from "./cardMd";
+import { AgentDetails, AgentMark, ConnectedAgentLabel, PlatformName, type AgentProfile } from "./AgentMark";
+import { syncCardMd, type CardMdAgent } from "./cardMd";
+import {
+  clearFeedSyncCheckedAt,
+  feedSyncCheckAccount,
+  feedSyncCheckKey,
+  markFeedSyncCheckedInMemory,
+  readFeedSyncCheckedAt,
+  writeFeedSyncCheckedAt,
+} from "../lib/feedSyncCheck";
 import { inBackground } from "../lib/localFirst/requestLanes";
 import { readBackgroundDrainRecord, subscribeBackgroundDrainRecord } from "@/chat/useBackgroundDrain";
-import { getConnection } from "@/lib/connectors/connectorStore";
+import { getConnectorStartupSummary } from "@/lib/connectors/connectorStore";
 import { CONNECTORS } from "@/lib/connectors/registry";
 import type { ConnectorConnection } from "@/lib/connectors/types";
 import {
@@ -75,7 +89,24 @@ function HomeAskBoxSkeleton() {
 
 /** How often this account checks whether its agents need a copy of card.md. */
 const CARD_MD_SYNC_MS = 5 * 60_000;
-const cardMdCheckedAt = new Map<string, number>();
+
+function registeredAgentsFromSources(sources: readonly FeedSource[]): RegisteredFeedAgent[] {
+  return sources
+    .map((item) => ({
+      agentId: item.sourceId,
+      label: item.label || item.sourceId,
+      outputResource: item.output.database,
+      responseResource: item.responses.database,
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+function cardMdAgentsFromSources(sources: readonly FeedSource[]): CardMdAgent[] {
+  return sources.map((item) => ({
+    sourceId: item.sourceId,
+    responses: item.responses.database,
+  }));
+}
 
 // These keys belong to the bundled sample only. A real card's media key is never a web URL.
 const sampleAssets: Record<string, string> = {
@@ -211,7 +242,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
       ))}
       {expanded && card.render === "article" && card.body && (sample || readBody) && <ArticleBody body={card.body} readBody={readBody ?? readArticleBody} />}
       {card.render === "link" && card.url && <div className="mt-1 min-w-0">
-        {safeUrl(card.url)
+        {isHttpsUrl(card.url)
           ? <FeedLink className="inline-flex min-h-11 max-w-full items-center break-all text-sm underline underline-offset-[3px]" href={card.url}>{FEED_STRINGS.openLink}</FeedLink>
           : <span className="mt-2 block break-all text-sm text-muted-foreground">{card.url}</span>}
       </div>}
@@ -231,7 +262,7 @@ export function FeedCardView({ card, sample = true, readBody, now, chip, comment
  */
 export type CardSurface = "default" | "surface" | "reflection" | "bleed";
 
-export function HomeCardView({ card, sample = true, readBody, status, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
+export function HomeCardView({ card, sample = true, connectedAgent, readBody, status, onAuthor, agent, seenControl, collapse, post, afterPost, plain = false, inline = false, stickyHeader = false, surface = "default", children }: {
   card: FeedCard;
   sample?: boolean;
   readBody?: (key: string, signal: AbortSignal) => Promise<string>;
@@ -241,6 +272,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
   onAuthor?: () => void;
   /** The acting agent: its mark and, when it reported one, its platform. Tapping its name shows what it is. */
   agent?: { key: string; profile?: AgentProfile };
+  connectedAgent?: boolean;
   /** Optional toggleable seen indicator control shown in the card header meta cluster. */
   seenControl?: ReactNode;
   /** A card opened in place from a list: its "Show less" control, at the top right beside the status. */
@@ -262,7 +294,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
 }): JSX.Element {
   const [about, setAbout] = useState(false);
   const avatar = sample && card.author.avatar ? sampleAssets[card.author.avatar] : undefined;
-  const platform = agent?.profile?.platform;
+  const connected = connectedAgent && !sample && !card.courier;
+  const platform = !connected && agent?.profile?.platform;
   const adaptiveSurface = surface !== "default";
   const articleClass = plain
     ? "min-w-0 text-foreground [overflow-wrap:anywhere]"
@@ -278,8 +311,8 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
       {/* One meta line, the compact card's (design round 7), so a card keeps its header row when it opens: the agent's
           mark, its name, its platform's mark, the time, and at the right the status and "Show less". */}
       <div className={`flex min-w-0 ${card.courier ? "items-start" : "items-center"} gap-3${stickyHeader ? " sticky top-0 z-10 -mx-4 bg-card/95 px-4 pb-2 pt-4 backdrop-blur cq:-mx-5 cq:px-5" : ""}`}>
-        {agent ? <AgentMark agentKey={agent.key} name={card.author.name} small /> : avatar && <img src={avatar} alt="" className="size-7 shrink-0 rounded-full bg-muted object-cover" />}
-        <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} gap-1.5 text-meta lg:cq:text-sm text-muted-foreground`}>
+        {agent ? <AgentMark agentKey={agent.key} name={card.author.name} small={!connected} /> : avatar && <img src={avatar} alt="" className="size-7 shrink-0 rounded-full bg-muted object-cover" />}
+        <div className={`flex min-h-6 min-w-0 flex-1 ${card.courier ? "items-start" : "items-center"} ${connected ? "flex-wrap" : ""} gap-1.5 text-meta lg:cq:text-sm text-muted-foreground`}>
           {card.courier
             /* A Courier message (another team's): the Courier mark and its sender as the name, then, smaller, the agent
                that relayed it ("via …") and the time; the line wraps, a long sender too, before anything is cut. */
@@ -295,7 +328,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
                 <span className="shrink-0 before:mr-1 before:content-['·']"><ShortTime at={card.at} day className="tabular-nums" /></span>
               </span>
             </span>
-            : <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+            : <div className={connected ? "contents" : "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1"}>
                 <span data-agent-line className="flex min-w-0 max-w-full shrink-0 items-center gap-1.5">
                   {/* The name's own box is 44px tall on touch, pulled back by its negative margin so the line stays 24px (critique #8, QA cb784d4). */}
                   {onAuthor
@@ -303,6 +336,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
                     : <span className={`max-w-full shrink-0 truncate text-foreground ${adaptiveSurface ? "font-medium" : "font-semibold"}`}>{card.author.name}</span>}
                   {platform && <span className="flex min-w-0 shrink items-center"><PlatformName platform={platform} logoOnly /></span>}
                 </span>
+                {connected && <ConnectedAgentLabel />}
                 {/* Who a typed card came through ("Holden (through Rocinante)") is in Details; here it was a stub ("via…"). */}
                 <p className="flex shrink-0 items-center gap-1.5 cq:before:content-['·']"><ShortTime at={card.at} day className="shrink-0 tabular-nums" /></p>
               </div>}
@@ -315,7 +349,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
           </span>
         </div>
       </div>
-      {agent && about && <div className="mt-3"><AgentDetails name={card.author.name} via={card.author.via} profile={agent.profile} onOpen={onAuthor} /></div>}
+      {agent && about && <div className="mt-3"><AgentDetails connectedAgent={connected} name={card.author.name} via={card.author.via} profile={agent.profile} onOpen={onAuthor} /></div>}
       {post && <p data-card-post className="mt-3 whitespace-pre-wrap break-words text-[15px] leading-[22px] [text-wrap:pretty] cq:text-base cq:leading-6 lg:cq:text-[17px] lg:cq:leading-7">{post}</p>}
       {afterPost}
       {/* The card's task type, at the top right of its content, beside the title's first line (as on the row). */}
@@ -336,7 +370,7 @@ export function HomeCardView({ card, sample = true, readBody, status, onAuthor, 
         {card.body && (sample || readBody) && <ArticleBody body={card.body} readBody={readBody ?? readArticleBody} />}
       </div>}
       {card.render === "link" && card.url && <div className="mt-3 min-w-0">
-        {safeUrl(card.url)
+        {isHttpsUrl(card.url)
           ? <FeedLink className="mt-2 inline-flex min-h-8 max-w-full items-center break-all text-sm font-medium underline underline-offset-4" href={card.url}>{FEED_STRINGS.openLink}</FeedLink>
           : <span className="mt-2 block break-all text-sm text-muted-foreground">{card.url}</span>}
       </div>}
@@ -445,7 +479,7 @@ function RouterFeedView(props: ComponentProps<typeof FeedView>) {
   const openCapture = useCallback(() => {
     void navigate(PATHS.capture);
   }, [navigate]);
-  return <FeedViewInner {...props} discussWithMain={discussWithMain} openConnectors={openConnectors} openCapture={openCapture} />;
+  return <FeedViewInner {...props} discussWithMain={discussWithMain} openMainChat={() => void navigate(botPath("main"))} openConnectors={openConnectors} openCapture={openCapture} />;
 }
 
 export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
@@ -453,14 +487,18 @@ export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string;
   return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
 }
 
-function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openMainChat, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openMainChat?: () => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
   const feedPolicy = useFeedPolicy(tcw, adaptiveOn);
   const [registeredAgents, setRegisteredAgents] = useState<RegisteredFeedAgent[]>([]);
   const [operatorStatus, setOperatorStatus] = useState<FeedOperatorStatus | null>(null);
-  const [sqlConnections, setSqlConnections] = useState<Record<string, ConnectorConnection | null>>({});
+  const [sqlConnections, setSqlConnections] = useState<{
+    owner: string;
+    byId: Record<string, ConnectorConnection | null | undefined>;
+  }>();
+  const connectionOwner = JSON.stringify([tcw?.did, tcw?.spaceId]);
   const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
   const drainRecord = useSyncExternalStore(
     subscribeBackgroundDrainRecord,
@@ -471,33 +509,45 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     if (!tcw || !tcw.spaceId) {
       setRegisteredAgents([]);
       setOperatorStatus(null);
-      setSqlConnections({});
       setUploadedFiles([]);
       return;
     }
     let alive = true;
     void inBackground(async () => {
-      const availableConnectors = CONNECTORS.filter((c) => c.status === "available");
-      const [agentsList, operator, vaultFiles, ...connResults] = await Promise.all([
-        listRegisteredFeedAgents(tcw),
+      const liveSources = source?.registeredSources?.() ?? null;
+      const [agentsList, operator, vaultFiles] = await Promise.all([
+        liveSources !== null
+          ? Promise.resolve(registeredAgentsFromSources(liveSources))
+          : listRegisteredFeedAgents(tcw),
         adaptiveOn ? checkFeedOperatorReady(tcw).catch(() => null) : Promise.resolve(null),
         adaptiveOn ? listVaultFiles(tcw).catch(() => [] as VaultUploadedFileMeta[]) : Promise.resolve([] as VaultUploadedFileMeta[]),
-        ...availableConnectors.map((c) =>
-          getConnection(tcw, c.id)
-            .then((res) => [c.id, res.ok ? res.data : null] as const)
-            .catch(() => [c.id, null] as const),
-        ),
       ]);
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
       setUploadedFiles(vaultFiles);
-      const nextConns: Record<string, ConnectorConnection | null> = {};
-      for (const [id, data] of connResults) nextConns[id] = data;
-      setSqlConnections(nextConns);
     }).catch(() => {});
     return () => { alive = false; };
-  }, [tcw, tcw?.did, tcw?.spaceId, adaptiveOn]);
+  }, [tcw, tcw?.did, tcw?.spaceId, source, adaptiveOn]);
+  // Refresh import counts when a background run settles while the Feed is open.
+  useEffect(() => {
+    if (!tcw?.spaceId) {
+      setSqlConnections(undefined);
+      return;
+    }
+    let alive = true;
+    void inBackground(async () => {
+      const available = CONNECTORS.filter((c) => c.status === "available");
+      const connSummary = await getConnectorStartupSummary(tcw).catch(() => ({ ok: false as const }));
+      if (!alive) return;
+      const byId: Record<string, ConnectorConnection | null | undefined> = {};
+      for (const { id } of available) {
+        byId[id] = connSummary.ok ? (connSummary.data.connections[id] ?? null) : undefined;
+      }
+      setSqlConnections({ owner: connectionOwner, byId });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [tcw, connectionOwner, drainRecord]);
   const handleUploadVaultFile = useCallback(
     async (file: File): Promise<VaultUploadedFileRecord> => {
       if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
@@ -518,28 +568,12 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     },
     [tcw],
   );
-  const connectorSummaries: readonly ConnectorFeedSummary[] = useMemo(() => {
+  const connectorSummaries = useMemo(() => {
     return CONNECTORS.filter((c) => c.status === "available").map((c) => {
-      const conn = sqlConnections[c.id];
-      const drainEntry = drainRecord?.connectors.find((entry) => entry.source === c.source);
-      const connected = conn?.status === "connected";
-      const itemCount = conn?.itemCount ?? 0;
-      const lastSyncedAt = conn?.lastSyncedAt ?? null;
-      const syncing =
-        connected &&
-        ((drainEntry?.pendingCount ?? 0) > 0 ||
-          drainEntry?.phase === "loading" ||
-          (!lastSyncedAt && itemCount === 0));
-      return {
-        id: c.id,
-        name: c.name,
-        connected,
-        itemCount,
-        syncing,
-        lastSyncedAt,
-      };
+      const conn = sqlConnections?.owner === connectionOwner ? sqlConnections.byId[c.id] : undefined;
+      return connectorFeedSummary(c, conn, drainRecord);
     });
-  }, [sqlConnections, drainRecord]);
+  }, [sqlConnections, connectionOwner, drainRecord]);
   const handleSendToFeedAgent = useCallback(
     async (agent: RegisteredFeedAgent, text: string) => {
       if (!tcw) throw new Error("Sign in to message agents");
@@ -561,22 +595,45 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     if (!tcw || !source) return;
     const did = tcw.did;
     const space = tcw.spaceId;
-    const account = JSON.stringify([did, space]);
+    const account = feedSyncCheckAccount(did, space);
     const sync = () => {
-      const now = Date.now();
-      if (now - (cardMdCheckedAt.get(account) ?? Number.NEGATIVE_INFINITY) < CARD_MD_SYNC_MS) return;
-      cardMdCheckedAt.set(account, now);
+      const liveNow = source.registeredSources?.() ?? null;
+      if (liveNow !== null) setRegisteredAgents(registeredAgentsFromSources(liveNow));
       void inBackground(async () => {
-        if (tcw.did === did && tcw.spaceId === space) await syncCardMd(tcw);
-      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
-      if (adaptiveOn) {
-        void inBackground(async () => {
-          if (tcw.did === did && tcw.spaceId === space) {
-            await syncFeedPolicy(tcw);
-            await syncOnboardingBriefToAgents(tcw);
+        if (tcw.did !== did || tcw.spaceId !== space) return;
+        const liveSources = source.registeredSources?.() ?? null;
+        if (liveSources !== null) setRegisteredAgents(registeredAgentsFromSources(liveSources));
+        const agents = liveSources !== null ? cardMdAgentsFromSources(liveSources) : undefined;
+        const agentKey = liveSources !== null
+          ? liveSources.map((item) => item.sourceId).sort().join(",")
+          : "*";
+        const checkKey = feedSyncCheckKey(account, agentKey);
+        const now = Date.now();
+        const policyClearPending = adaptiveOn && isFeedPolicyClearPending(tcw);
+        if (!policyClearPending && now - readFeedSyncCheckedAt(checkKey, now) < CARD_MD_SYNC_MS) return;
+        markFeedSyncCheckedInMemory(checkKey, now);
+        try {
+          const cardDeliveries = await syncCardMd(tcw, agents !== undefined ? { agents } : undefined);
+          let policyOk = true;
+          if (adaptiveOn && tcw.did === did && tcw.spaceId === space) {
+            const policyOpts = {
+              ...(agents !== undefined ? { agents } : {}),
+              skipClearWhenNull: true,
+            };
+            const policyDeliveries = await syncFeedPolicy(tcw, policyOpts);
+            policyOk = policyDeliveries.every((item) => item.ok);
+            await syncOnboardingBriefToAgents(tcw, agents !== undefined ? { agents } : undefined);
           }
-        }).catch((error: unknown) => console.error("Syncing feed_policy failed", error));
-      }
+          if (cardDeliveries.every((item) => item.ok) && policyOk && !(adaptiveOn && isFeedPolicyClearPending(tcw))) {
+            writeFeedSyncCheckedAt(checkKey, now);
+          } else {
+            clearFeedSyncCheckedAt(checkKey);
+          }
+        } catch (error: unknown) {
+          clearFeedSyncCheckedAt(checkKey);
+          console.error("Giving agents card.md failed", error);
+        }
+      }).catch((error: unknown) => console.error("Giving agents card.md failed", error));
     };
     sync();
     return source.subscribe(sync);
@@ -612,6 +669,21 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
   );
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig} ask={<Suspense fallback={<HomeAskBoxSkeleton />}><HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />} feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel} onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} /></Suspense>} finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
+      ask={<>
+        <FeedTasks owner={tcw?.did ?? ""}>
+          <Suspense fallback={<HomeAskBoxSkeleton />}>
+            <HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />}
+              feedAgents={registeredAgents} activeFeedAgentId={activeOperatorId} activeFeedAgentLabel={activeOperatorLabel}
+              onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} />
+          </Suspense>
+        </FeedTasks>
+        <PrivateFeedPosts
+          owner={tcw?.did ?? ""}
+          openMeetingDraft={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete && !c.syncing)
+            ? openMainChat : undefined}
+        />
+      </>}
+      finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

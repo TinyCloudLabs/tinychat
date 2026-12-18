@@ -137,9 +137,9 @@ function Settings({
   );
 }
 
-const LARGE_TURBO: FakeDesktopCaptureExtrasOptions = {
-  downloaded: ["QuantizedLargeTurbo"],
-  selected: "QuantizedLargeTurbo",
+const COHERE_2B: FakeDesktopCaptureExtrasOptions = {
+  downloaded: ["cohere-transcribe-2.0"],
+  selected: "cohere-transcribe-2.0",
   systemAudio: true,
 };
 
@@ -171,45 +171,45 @@ export const captureSettingsScreens: HarnessScreen[] = [
     <Settings
       variant="app"
       fake={{
-        downloaded: ["QuantizedTinyEn"],
-        selected: "QuantizedTinyEn",
-        downloading: { QuantizedSmall: 0.4 },
+        downloaded: ["cohere-transcribe-2.0-nano"],
+        selected: "cohere-transcribe-2.0-nano",
+        downloading: { "cohere-transcribe-2.0": 0.4 },
       }}
     />
   ), { readyWhen: ".cs-progress" }),
-  screen("app-selected", () => <Settings variant="app" fake={LARGE_TURBO} />),
+  screen("app-selected", () => <Settings variant="app" fake={COHERE_2B} />),
   screen("app-error", () => (
     <Settings
       variant="app"
-      fake={LARGE_TURBO}
+      fake={COHERE_2B}
       initialDownloads={{
-        QuantizedSmall: { status: "error", message: "The network dropped" },
+        "cohere-transcribe-2.0-nano": { status: "error", message: "The network dropped" },
       }}
     />
   )),
-  // Parakeet next to the Whisper models: selected and on disk; and on offer, downloading, beside a Whisper model.
+  // Parakeet 110M alongside Cohere: selected and on disk; and downloading.
   screen("app-parakeet", () => (
-    <Settings variant="app" fake={{ parakeet: true, downloaded: ["QuantizedTinyEn", "soniqo-parakeet-batch"],
-      selected: "soniqo-parakeet-batch", systemAudio: true }} />
+    <Settings variant="app" fake={{ downloaded: ["cohere-transcribe-2.0-nano", "parakeet-tdt-110m-en"],
+      selected: "parakeet-tdt-110m-en", systemAudio: true }} />
   )),
   screen("app-parakeet-downloading", () => (
-    <Settings variant="app" fake={{ parakeet: true, downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn",
-      downloading: { "soniqo-parakeet-batch": 0.63 } }} />
+    <Settings variant="app" fake={{ downloaded: ["cohere-transcribe-2.0-nano"], selected: "cohere-transcribe-2.0-nano",
+      downloading: { "parakeet-tdt-110m-en": 0.63 } }} />
   ), { readyWhen: ".cs-progress" }),
   screen("app-unavailable", () => <Settings variant="app" noExtras />, {
     readyWhen: "[data-testid=settings-unavailable]",
   }),
   // Names in the call needs the Mac's audio: the names row is nested in that row, here on and waiting for macOS.
   screen("app-call-names", () => (
-    <Settings variant="app" fake={{ ...LARGE_TURBO, callNames: { enabled: true, permission: "missing" } }} />
+    <Settings variant="app" fake={{ ...COHERE_2B, callNames: { enabled: true, permission: "missing" } }} />
   ), { readyWhen: "[data-testid=switch-system-audio] ~ div [data-testid=call-names-open-settings]" }),
   // Both off: the nested row with nothing else on it.
   screen("app-call-names-off", () => (
-    <Settings variant="app" fake={{ ...LARGE_TURBO, systemAudio: false, callNames: {} }} />
+    <Settings variant="app" fake={{ ...COHERE_2B, systemAudio: false, callNames: {} }} />
   ), { readyWhen: "[data-testid=switch-system-audio] ~ div [data-testid=switch-call-names]" }),
   // Offer to record when a call starts: the first row of Meetings, on (its default), beside the other switches.
   screen("app-call-prompt", () => (
-    <Settings variant="app" fake={{ ...LARGE_TURBO, callNames: {}, callPrompt: {} }} />
+    <Settings variant="app" fake={{ ...COHERE_2B, callNames: {}, callPrompt: {} }} />
   ), { readyWhen: "[data-testid=switch-call-prompt][aria-checked=true]", scrollTo: "#cs-meet-h" }),
   screen("web", () => <Settings variant="microphone-only" />),
   screen(
@@ -219,8 +219,9 @@ export const captureSettingsScreens: HarnessScreen[] = [
         variant="app"
         interactive
         fake={{
-          downloaded: ["QuantizedTinyEn", "QuantizedBaseEn"],
-          selected: "QuantizedTinyEn",
+          appleSpeech: true,
+          downloaded: ["apple-speech", "cohere-transcribe-2.0-nano"],
+          selected: "apple-speech",
         }}
       />
     ),

@@ -1,8 +1,9 @@
-import { assertAgentGrant, DEFAULT_HOST, parseGrantPayload, siweTimes, type GrantPayload } from "@tinycloud/courier";
+import { assertAgentGrant, parseGrantPayload, siweTimes, type GrantPayload } from "@tinycloud/courier";
 import { TinyCloudNode } from "@tinycloud/node-sdk";
 import { isRecord } from "../guards";
 import { botIdFor, OWNER_DID } from "../owner";
 import { sealedGrantStore } from "../secret-store";
+import { courierHost } from "./host";
 import { courierIdentity, type CourierIdentity } from "./identity";
 export interface CourierGrant {
   raw: unknown;
@@ -45,15 +46,16 @@ export async function verifyCourierGrant(owner: string, grant: CourierGrant): Pr
   const expectedSpace = `tinycloud:${owner.slice(4)}:agents`;
   if (`did:pkh:eip155:${payload.chainId}:${payload.address}`.toLowerCase() !== owner
     || payload.spaceId.toLowerCase() !== expectedSpace) throw new Error("Courier owner or space mismatch");
+  const host = courierHost();
   const node = new TinyCloudNode({
-    host: DEFAULT_HOST, tinycloudFallbackHosts: [DEFAULT_HOST], autoDiscoverLocalNode: false,
+    host, tinycloudFallbackHosts: [host], autoDiscoverLocalNode: false,
     enablePublicSpace: false, autoBootstrapAccount: false, includeAccountRegistryPermissions: false,
   });
   await identity.signer.restoreSession(node, {
     delegationHeader: payload.delegationHeader, delegationCid: payload.delegationCid,
     spaceId: payload.spaceId, verificationMethod: payload.verificationMethod,
     address: payload.address, chainId: payload.chainId, siwe: payload.siwe,
-    signature: payload.signature, expiresAt: new Date(expiresAt).toISOString(), tinycloudHosts: [DEFAULT_HOST],
+    signature: payload.signature, expiresAt: new Date(expiresAt).toISOString(), tinycloudHosts: [host],
   });
   assertAgentGrant(node.getVerifiedSessionCapabilities(), times);
   const restored = node.restorableSession;

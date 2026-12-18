@@ -13,7 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { getDesktopUpdate, restartToUpdate, subscribeDesktopUpdate } from "@/lib/desktopUpdate";
-import { checkForUpdate, openDesktopRelease, type UpdateCheckOutcome } from "@/lib/updateCheck";
+import { checkForUpdate, desktopUpdateChannel, openDesktopRelease, type UpdateCheckOutcome } from "@/lib/updateCheck";
 
 /** A check that has not answered by then shows the check error. */
 export const CHECK_TIMEOUT_MS = 10_000;
@@ -36,9 +36,10 @@ export function viewForOutcome(outcome: UpdateCheckOutcome): DesktopUpdateView {
 }
 
 export function upToDateMessage(currentVersion?: string): string {
-  return currentVersion
-    ? `TinyCloud One v${currentVersion} is the latest version.`
-    : "TinyCloud One is the latest version.";
+  if (!currentVersion) return "No newer Mac release was found.";
+  return desktopUpdateChannel(currentVersion) === "beta"
+    ? `TinyCloud One v${currentVersion} is up to date on the beta channel.`
+    : `TinyCloud One v${currentVersion} is up to date on the stable channel. This check excludes beta releases.`;
 }
 
 export function updateAvailableMessage(version: string, currentVersion?: string): string {
@@ -52,7 +53,7 @@ const RETRY_MESSAGE = "Check your internet connection and try again.";
 export interface DesktopUpdateDialogViewProps {
   open: boolean;
   view: DesktopUpdateView;
-  /** The download page is opening: Download Update and Try Again wait for it. */
+  /** The download page is opening: Open download page and Try Again wait for it. */
   opening?: boolean;
   onClose: () => void;
   onDownload: (tag: string) => void;
@@ -99,7 +100,7 @@ export function DesktopUpdateDialogView({ open, view, opening = false, onClose, 
       actions = (
         <>
           <Button type="button" variant="outline" onClick={onClose}>Not Now</Button>
-          <Button type="button" disabled={opening} onClick={() => onDownload(view.tag)}>Download Update</Button>
+          <Button type="button" disabled={opening} onClick={() => onDownload(view.tag)}>Open download page</Button>
         </>
       );
       break;

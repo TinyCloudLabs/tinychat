@@ -14,6 +14,7 @@ import type {
 import type { PreparedRecipient, SamState, SitrepMessageDelivery, SitrepOwnerData, SitrepHeldNote } from "@tinyboilerplate/core/feed/sitrep";
 import type { OwnerAction } from "./ownerActions";
 import type { FeedRuleRecord } from "./feedRules";
+import type { FeedCardRatingPayloadData } from "./cardRating";
 
 export interface HomeFeedViewEvent {
   sequence: number;
@@ -42,6 +43,8 @@ export interface HomeHistoricalCommand {
 
 export interface HomeFeedEntry {
   source: FeedSource;
+  /** This card came through a registered Feed delegation. Presentation only, never evidence of current access. */
+  connectedAgent?: true;
   state: FeedCardState;
   view: FeedOwnerView;
   responses?: FeedResponse[];
@@ -81,6 +84,8 @@ export interface HomeFeedSnapshot {
 export interface HeldAnswerOutcome {
   sourceId: string;
   cardId: string;
+  /** Absent or "answer": an answer outcome shown on the card; "rating": a replayed card rating that refreshes the feed silently. */
+  kind?: "answer" | "rating";
   /**
    * "sent": sent now, with its original responseId. Not sent: "replaced", a newer revision changed
    * the request; "closed", the agent closed, ended or expired it; "refused", the feed rejected it;
@@ -107,6 +112,11 @@ export interface HomeFeedSaveOptions {
   hold?: boolean;
 }
 
+export interface HomeFeedRatingOptions extends HomeFeedSaveOptions {
+  responseId?: string;
+  createdAt?: string;
+}
+
 /** Owner-session persistence boundary; notifications invalidate durable reads. */
 export interface HomeFeedLoadOptions {
   /** The Feed shows this snapshot and reloads on `subscribe`: live-update catch-up compares against it. */
@@ -117,6 +127,8 @@ export interface HomeFeedSource {
   load(focused?: HomeFeedEntry, options?: HomeFeedLoadOptions): Promise<HomeFeedSnapshot>;
   /** The session's last network snapshot, available synchronously on tab return. */
   currentSnapshot?: () => HomeFeedSnapshot | null;
+  /** The validated `feed_agents` sources from the latest live registry read, or null before the first read. */
+  registeredSources?: () => readonly FeedSource[] | null;
   /** Load the server snapshot before the initial local cache read, so a prior miss cannot mask a new answer. */
   cached?: () => Promise<HomeFeedSnapshot | null>;
   saveResponse(entry: HomeFeedEntry, response: NewFeedResponse, payload?: FeedResponsePayload, options?: HomeFeedSaveOptions): Promise<FeedResponse>;
@@ -126,6 +138,8 @@ export interface HomeFeedSource {
    * a `message` with the agreed header and private payload (see ownerActions.ts).
    */
   sendOwnerAction?(entry: HomeFeedEntry, action: OwnerAction, options?: HomeFeedSaveOptions): Promise<FeedResponse>;
+  /** Sends an owner card quality rating (`feed.rating` v1) bound to this exact card identity. */
+  sendCardRating?(entry: HomeFeedEntry, rating: FeedCardRatingPayloadData, options?: HomeFeedRatingOptions): Promise<FeedResponse>;
   /**
    * Hands back every answer not sent at a launch whose owner has not yet seen it (kept across launches until
    * dismissUnsentAnswer), beside this launch's own: "Not sent" never depends on the page that ran the flush.

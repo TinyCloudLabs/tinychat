@@ -1,5 +1,73 @@
 # @tinychat/backend
 
+## 0.18.1-beta.2
+
+### Patch Changes
+
+- d9d052d: Accept delegations for spaces hosted on another TinyCloud node when the owner's signed location record lists that node for the space, and read and write the space there. Delegations for the configured node work as before. The Courier node is now set with `COURIER_HOST` (default https://node.tinycloud.xyz) for both the backend and the bots gateway.
+
+## 0.18.1-beta.1
+
+### Patch Changes
+
+- 3096c31: Add `docs` metadata and Feed guide pointers to TinyCloud One's app manifest without changing capability grants or delegation policy hashes, update `llms.txt` with direct skill URLs, and order `/agents/abilities/*.md` redirects ahead of `/agents/*`.
+
+  Details: TC-4744
+
+## 0.18.1-beta.0
+
+### Patch Changes
+
+- e171368: Seal web IndexedDB caches and voice-note stores with non-extractable WebCrypto keys, enforce full sign-out and revocation wipes with WebView cache clearing and Clear-Site-Data headers, and add a sign-out confirmation dialog with unsent-work counts.
+
+## 0.18.0
+
+### Minor Changes
+
+- f3d89d9: Web search in chat is off until you turn it on with the globe button next to the model. `/api/agent/chat` offers web search only to a request with `webSearch: true`. A reply's "Enclave verified" mark stays after a reload.
+
+  Details: TC-1441
+
+- c13b007: Add TinyCloud Vault document uploader (PDF, DOCX, XLSX, Markdown, CSV, TXT, JSON) stored under the disjoint xyz.tinycloud.tinychat/threads/uploads/ KV prefix and wire TrustBot files read-only access controls, tools, and contextual offers.
+
+### Patch Changes
+
+- 8fa4f2f: Update Debian's shadow packages and exclude the frontend build toolchain from the backend image. Check image changes with the deployment scanner on pull requests.
+- fc59252: Use Classic White for new TrustBots and as the starting color when creating an agent. Existing agents keep their saved colors.
+- a952fde: Private assistants in the Feed pilot now put requested cards and suggestions directly in your private Feed by default. Change the rule per assistant and topic. Existing drafts stay in review. See a larger avatar beside the latest chat reply and a gently animated cloud on private Feed cards.
+- c24fa22: Pilot users can schedule a private TrustBot Feed brief once, daily or on weekdays. The latest result appears in the Feed with its instructions, next run, and controls to pause or remove the task.
+
+  Feed cards from registered outside agents show a Connected agent label. Open the author details to see where replies go. Assistant details in Chat now include an Advanced view of the managed role and, where available, Feed access, instructions and scheduled briefs.
+
+- e5ffbc5: Private Feed pilot participants can ask a private One assistant for a meeting recap, conversation summary or article card in chat. Review drafts in the Feed and choose a posting rule per assistant and category. Suggestions always wait for review. This feature is off by default.
+- 5bd95b0: Reduce redundant KV polling across bots, Courier, adaptive onboarding, and TrustBot standing-read sweeps by gating frontend timers on page visibility, backing off onboarding probes, pausing background thread-list polling inside open threads, and caching settled owner sweep metadata between periodic full scans.
+- 2c8c75f: Offer sign-in when a chat session expires and keep unsent text for the returning owner. Avoid a repeated history check on first send. Report aggregate time to first reply text separately for sleeping and awake bots.
+- f3d89d9: Private by default. TrustBot's calls to TinyCloud's hosted model are attested with history on or off. `/api/chat` and `/api/agent/chat` send `allow_fallbacks: false`. Summaries, speaker naming, memory and compaction use receipt-verified replies. Hosted AssemblyAI takes an `X-TinyCloud-NonPrivate-OptIn` header (logged when missing, required with `REQUIRE_NON_PRIVATE_OPT_IN_HEADER=true`) and can be turned off with `ALLOW_NON_PRIVATE_TRANSCRIPTION=false`. Where Private transcription suggests Powerful, it says what Powerful does with the audio. A first recording on a Mac with no local model waits for the model, then transcribes on the Mac. Android keeps app data out of Google cloud backup while allowing local phone-to-phone transfer of voice recordings on Android 12+.
+
+  Details: TC-1441
+
+- d0ac849: TrustBot lists and reads the owner's uploaded vault files.
+
+## 0.18.0-beta.9
+
+### Patch Changes
+
+- a952fde: Private assistants in the Feed pilot now put requested cards and suggestions directly in your private Feed by default. Change the rule per assistant and topic. Existing drafts stay in review. See a larger avatar beside the latest chat reply and a gently animated cloud on private Feed cards.
+
+## 0.18.0-beta.8
+
+### Patch Changes
+
+- e5ffbc5: Private Feed pilot participants can ask a private One assistant for a meeting recap, conversation summary or article card in chat. Review drafts in the Feed and choose a posting rule per assistant and category. Suggestions always wait for review. This feature is off by default.
+
+## 0.18.0-beta.7
+
+### Patch Changes
+
+- c24fa22: Pilot users can schedule a private TrustBot Feed brief once, daily or on weekdays. The latest result appears in the Feed with its instructions, next run, and controls to pause or remove the task.
+
+  Feed cards from registered outside agents show a Connected agent label. Open the author details to see where replies go. Assistant details in Chat now include an Advanced view of the managed role and, where available, Feed access, instructions and scheduled briefs.
+
 ## 0.18.0-beta.6
 
 ### Patch Changes

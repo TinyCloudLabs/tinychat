@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { DownloadIcon, RefreshCwIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,10 @@ export function PwaPrompts() {
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [installDismissed, setInstallDismissed] = useState(installSnoozed);
   const signedIn = useSignedIn();
+
+  useEffect(() => {
+    if (!updateReady) setUpdateDismissed(false);
+  }, [updateReady]);
 
   // "Later" hides this version's offer for this session; a newer download offers again.
   if (desktopUpdate && desktopUpdate.version !== desktopUpdateDismissed) {

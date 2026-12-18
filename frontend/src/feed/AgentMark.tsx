@@ -59,7 +59,7 @@ export const markLetter = (name: string) => (name.match(/[\p{L}\p{N}]/u)?.[0] ??
 
 /** The agent's mark. Its name is always written beside it, so the mark itself is not read out. */
 export function AgentMark({ agentKey, name, small = false }: { agentKey: string; name: string; small?: boolean }) {
-  return <span aria-hidden data-agent-mark className={`inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold text-white ${small ? "size-7 text-xs" : "size-9 text-sm"} ${markColour(agentKey)}`}>{markLetter(name)}</span>;
+  return <span aria-hidden data-agent-mark className={`inline-flex shrink-0 select-none items-center justify-center rounded-full font-semibold text-white ${small ? "size-7 text-xs" : "size-9 text-sm motion-safe:transition-transform motion-safe:hover:-translate-y-0.5"} ${markColour(agentKey)}`}>{markLetter(name)}</span>;
 }
 
 /**
@@ -77,19 +77,25 @@ export function PlatformName({ platform, chip = false }: { platform: Platform; c
  * them, and what its connection lets it do. A fact the page does not have is left out. Home records neither when an
  * agent was connected nor when its access ends, and an agent is disconnected outside Home, so neither shows here.
  */
-export function AgentDetails({ name, via, profile, onOpen }: { name: string; via?: string; profile?: AgentProfile; onOpen?: () => void }) {
+export function AgentDetails({ name, via, profile, connectedAgent, onOpen }: { name: string; via?: string; profile?: AgentProfile; connectedAgent?: boolean; onOpen?: () => void }) {
   const rows: [string, ReactNode][] = [];
   if (profile?.job) rows.push(["Working on", profile.job]);
-  if (profile?.platform) rows.push(["What it is", <PlatformName platform={profile.platform} />]);
-  if (profile?.model) rows.push(["Model", profile.model]);
-  if (profile?.runsOn) rows.push(["Runs on", profile.runsOn]);
+  if (profile?.platform) rows.push([connectedAgent ? "Reported app" : "What it is", <PlatformName platform={profile.platform} />]);
+  if (profile?.model) rows.push([connectedAgent ? "Reported model" : "Model", profile.model]);
+  if (profile?.runsOn) rows.push([connectedAgent ? "Reported host" : "Runs on", profile.runsOn]);
   if (via) rows.push(["Posts through", via]);
-  rows.push(["It can", via ? `Reach you on cards ${via} posts, and read your answers to them` : `Post cards to your ${SCREEN_NAME} and read your answers to them`]);
+  if (!connectedAgent) rows.push(["It can", via ? `Reach you on cards ${via} posts, and read your answers to them` : `Post cards to your ${SCREEN_NAME} and read your answers to them`]);
   return <section aria-label={`About ${name}`} className="space-y-2 rounded-xl bg-muted/50 p-3 text-sm">
+    {connectedAgent && <p>This card came through a separate Feed connection. Replies go back to that agent. Your TinyCloud One assistants work in Chat with their own permissions.</p>}
     <dl>{rows.map(([term, value]) => <div key={term} className="flex items-baseline justify-between gap-4 border-t border-border py-2 first:border-t-0 first:pt-0">
       <dt className="shrink-0 text-muted-foreground">{term}</dt><dd className="min-w-0 break-words text-right">{value}</dd>
     </div>)}</dl>
     {!profile && <p className="text-xs text-muted-foreground">{name} has not said what it is or where it runs.</p>}
     {onOpen && <button type="button" onClick={onOpen} className="min-h-11 rounded-lg border border-border bg-background px-3 fine:min-h-10">Open conversation</button>}
   </section>;
+}
+
+/** Identifies the route into Feed, independent of the displayed author or the agent's reported platform. */
+export function ConnectedAgentLabel() {
+  return <span data-feed-connection className="text-muted-foreground">Connected agent</span>;
 }

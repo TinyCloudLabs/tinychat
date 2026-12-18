@@ -388,4 +388,46 @@ final class ReplicaStoreCoreTests: XCTestCase {
         let hex = okm.withUnsafeBytes { Data($0) }.map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(hex, "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
     }
+
+    func testReplicaStorePerf1000Rows() throws {
+        let core = makeCore()
+        try core.open(account: alice)
+        let ops = (0..<1000).map { index in
+            ReplicaOp.put(store: "entries", key: String(format: "k/%04d", index), value: "payload-\(index)")
+        }
+        let writeStart = Date().timeIntervalSinceReferenceDate
+        try core.write(ops)
+        let writeMs = (Date().timeIntervalSinceReferenceDate - writeStart) * 1000.0
+
+        let listStart = Date().timeIntervalSinceReferenceDate
+        let listed = try core.list(store: "entries")
+        let listMs = (Date().timeIntervalSinceReferenceDate - listStart) * 1000.0
+        XCTAssertEqual(listed.count, 1000)
+
+        let keys = (0..<50).map { String(format: "k/%04d", ($0 * 17) % 1000) }
+        let getManyStart = Date().timeIntervalSinceReferenceDate
+        let values = try core.getMany(store: "entries", keys: keys)
+        let getManyMs = (Date().timeIntervalSinceReferenceDate - getManyStart) * 1000.0
+        XCTAssertEqual(values.compactMap { $0 }.count, 50)
+
+        core.close()
+        let reopenStart = Date().timeIntervalSinceReferenceDate
+        try core.open(account: alice)
+        let reopened = try core.list(store: "entries")
+        let openListMs = (Date().timeIntervalSinceReferenceDate - reopenStart) * 1000.0
+        XCTAssertEqual(reopened.count, 1000)
+
+        let summary: [String: Any] = [
+            "rows": 1000,
+            "writeMs": (writeMs * 100.0).rounded() / 100.0,
+            "listMs": (listMs * 100.0).rounded() / 100.0,
+            "getMany50Ms": (getManyMs * 100.0).rounded() / 100.0,
+            "openListMs": (openListMs * 100.0).rounded() / 100.0,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            print("EXO_REPLICA_PERF \(json)")
+            fflush(stdout)
+        }
+    }
 }

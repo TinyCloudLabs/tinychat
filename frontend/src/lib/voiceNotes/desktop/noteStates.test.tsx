@@ -26,9 +26,10 @@ import type { TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
 import { CONNECTORS_SQL_DB_NAME } from "@/lib/connectors/connectorStore";
 import { PlatformContext } from "@/lib/platform";
 import { installDom } from "@/test/dom";
-import { currentAccountGeneration } from "../accountContext";
+import { captureAccountContext, currentAccountGeneration, isAccountContextCurrent } from "../accountContext";
 import { __resetCaptureEngineForTests, __setInstalledEngineForTests } from "../captureEngine";
 import { installVoiceNotesEngine, VoiceNotes, type LocalTranscript, type VoiceNoteRecording } from "../nativeVoiceNotes";
+import { __resetOnDeviceTranscriberForTests, syncOnDeviceTranscript } from "../onDeviceTranscriber";
 import { pendingStore } from "../recorderSaves";
 import { useNotePipeline, type NotePipelineSource } from "../useNotePipeline";
 import { createVoiceNotePipeline } from "../voiceNotePipeline";
@@ -42,7 +43,7 @@ import { registerDesktopWhisperQueue, type DesktopWhisperBridge } from "./deskto
 
 const NODE_DOWN = { code: "NODE_NOT_RESPONDING", message: "The place your data is stored isn't responding right now. Please try again." };
 const SPOKEN = "Book the venue for Friday";
-const MODEL = "QuantizedTinyEn";
+const MODEL = "cohere-transcribe-2.0-nano";
 const SLOW = 30_000;
 const TIMING = { retryDelaysMs: [], saveRetryDelaysMs: [25], drainProbeBackoffMs: 25, drainProbeTimeoutMs: 500 };
 
@@ -183,10 +184,8 @@ class FakeWhisper implements DesktopWhisperBridge {
   serverScope = {};
   starts: string[] = [];
   listeners = new Set<(event: TranscriptionEvent) => void>();
-  async startServer() { return "http://127.0.0.1:0"; }
-  async stopServer() {}
   async onTranscription(cb: (event: TranscriptionEvent) => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
-  async startTranscription(params: { id: string }) { this.starts.push(params.id); }
+  async startLocalStt(params: { id: string }) { this.starts.push(params.id); }
   async stopTranscription(id: string) { this.emit({ type: "stopped", session_id: id } as TranscriptionEvent); }
   progress(id: string, fraction: number) {
     this.emit({ type: "progress", session_id: id, event: { type: "progress", percentage: fraction } } as unknown as TranscriptionEvent);
@@ -279,6 +278,18 @@ async function openPage(world: World) {
   const pipeline = createVoiceNotePipeline(world.space.tcw, TIMING);
   const recorder = createVoiceNoteRecorderController({ tcw: world.space.tcw, available: true, transcriber: null, pipeline, onDeviceReady: () => true });
   const detach = recorder.attach();
+  let closed = false;
+  const syncWhisperDone = (id: string) => {
+    if (closed || !pipeline.isAccepting()) return;
+    const account = captureAccountContext(world.space.tcw);
+    void VoiceNotes.listPending().then(({ recordings }) => {
+      if (closed || !pipeline.isAccepting() || !isAccountContextCurrent(account, world.space.tcw)) return;
+      const recording = recordings.find((note) => note.id === id);
+      if (recording) return syncOnDeviceTranscript(world.space.tcw, recording, account);
+    }).catch(() => undefined);
+  };
+  const unsubscribeWhisperDone = engine.whisper?.onDone(syncWhisperDone);
+  const unsubscribeWhisperFailed = engine.whisper?.onFailed(syncWhisperDone);
   // The app's save pass when it opens (PendingVoiceNotesSaver): not awaited, as the app does not.
   const ctx = { did: world.space.did, spaceId: world.space.did, generation: currentAccountGeneration() };
   void booted.then(() => pipeline.reconcileAll(ctx, "reconcile")).catch(() => undefined);
@@ -287,6 +298,9 @@ async function openPage(world: World) {
   const root: Root = createRoot(host);
   return { engine, pipeline, recorder, detach, host, root, booted,
     async close() {
+      closed = true;
+      unsubscribeWhisperDone?.();
+      unsubscribeWhisperFailed?.();
       await act(async () => root.unmount());
       host.remove();
       detach(); pipeline.cancelAll(); engine.dispose();
@@ -389,6 +403,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (current) await current.page.close();
   current = null;
+  await __resetOnDeviceTranscriberForTests();
   __resetCaptureEngineForTests();
   cleanDom?.();
 });

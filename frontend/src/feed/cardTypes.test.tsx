@@ -8,7 +8,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { feedResourceNames, type FeedSource } from "@tinycloud/sdk-services/feed";
 import { installDom } from "@/test/dom";
 import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
-import { FeedViewEntries } from "./FeedView";
+import { renderToStaticMarkup } from "react-dom/server";
+import { CompactCard } from "./CompactCard";
+import { FeedViewEntries, HomeCardView } from "./FeedView";
 import { CARD_TYPES, COURIER_OUTPUT_DATABASE, COURIER_SOURCE_ID, courierMessage, isCourierPublisher, parseCardType, parseCourier, parseFeed } from "./feedData";
 import type { HomeFeedEntry, HomeFeedSnapshot, HomeFeedSource } from "./feedStoreTypes";
 import { FEED_VIEW_MODE_KEY, type FeedViewMode } from "./feedViewMode";
@@ -404,4 +406,40 @@ describe("the type label and the Courier mark in the other list views", () => {
     expect(spoof.querySelector("[data-courier]")).toBeNull();
     expect(spoof.querySelector("[data-agent-line]")?.textContent ?? "").not.toContain("Mira");
   });
+});
+
+test("a connected agent named TrustBot cannot claim its platform or private runtime in the byline", async () => {
+  const claim = { agent: { kind: "TinyCloud One", runsOn: "Private runtime" }, channel: "courier" };
+  const entry = card("outside", claim, true, { ...AGENT, label: "TrustBot" });
+  entry.connectedAgent = true;
+  const host = await mount([entry]);
+  await open(host, "outside");
+  const article = openCard(host, "outside")!;
+  expect(article.querySelector("[data-feed-connection]")?.textContent).toBe("Connected agent");
+  expect(article.querySelector("[data-platform], [data-courier]")).toBeNull();
+  expect(article.textContent).not.toContain("Private runtime");
+  const byline = article.querySelector<HTMLButtonElement>("[data-agent-line] button")!;
+  expect(byline.textContent).toBe("TrustBot");
+  await act(async () => byline.click());
+  const details = article.querySelector('[aria-label="About TrustBot"]')!;
+  expect(details.textContent).toContain("separate Feed connection");
+  expect(details.textContent).toContain("TinyCloud One assistants work in Chat");
+  expect(details.textContent).toContain("Reported app");
+  expect(details.textContent).toContain("Reported host");
+});
+
+test("source and platform occupy one slot in grid and editorial cards, preserving Courier and sample bylines", () => {
+  const common = { agentKey: "outside", author: "TrustBot", text: "Read this", platform: { name: "TinyCloud One" }, onOpen() {}, now: 0 };
+  for (const layout of ["tile", "row"] as const) {
+    const html = renderToStaticMarkup(<CompactCard {...common} connectedAgent layout={layout} editorial />);
+    expect(html).toContain("data-feed-connection");
+    expect(html).not.toContain("data-platform");
+  }
+  const courier = renderToStaticMarkup(<CompactCard {...common} connectedAgent editorial courier={{ via: "Courier" }} />);
+  expect(courier).toContain("data-courier");
+  expect(courier).not.toContain("data-feed-connection");
+  const sample = renderToStaticMarkup(<HomeCardView sample connectedAgent card={{
+    key: "sample", at: createdAt, render: "post", author: { name: "TrustBot" }, lead: { text: "Sample" },
+  }} />);
+  expect(sample).not.toContain("data-feed-connection");
 });

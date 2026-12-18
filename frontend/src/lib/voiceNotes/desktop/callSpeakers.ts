@@ -280,9 +280,18 @@ const remoteLine = (segment: Segment) => segment.channel === 1 && segment.speake
 const ownLine = (segment: Segment) => segment.channel === 0 && segment.timing === "engine"
   && Number.isFinite(segment.start) && Number.isFinite(segment.end) && segment.end > segment.start;
 
-/** Whether `assignCallSpeakers` could name any of these lines: the Whisper route, with remote lines it has times for. */
+/** Local engines whose VAD/chunk timestamps are real engine times (excludes legacy estimated Soniqo Parakeet 0.6B). */
+const TIMED_CALL_SPEAKER_ENGINES: ReadonlySet<LocalTranscript["engine"]> = new Set([
+  "cohere-transcribe-2.0",
+  "cohere-transcribe-2.0-nano",
+  "parakeet-tdt-110m-en",
+  "apple-speech",
+  "whispercpp",
+]);
+
+/** Whether `assignCallSpeakers` could name any of these lines: a timed local route with remote lines it has times for. */
 export function mayNameCallSpeakers(segments: LocalTranscript["segments"], engine: LocalTranscript["engine"]): boolean {
-  return engine === "whispercpp" && segments.some(remoteLine);
+  return TIMED_CALL_SPEAKER_ENGINES.has(engine) && segments.some(remoteLine);
 }
 
 /** The delay where `remote` (marker time) best covers `lines` (audio time), within `[from, to)`. */
@@ -323,7 +332,7 @@ export function assignCallSpeakers(input: {
 }): CallSpeakersResult {
   const rules = input.rules ?? CALL_SPEAKER_RULES;
   const unchanged: CallSpeakersResult = { segments: input.segments, assigned: 0, delaysMs: [] };
-  if (input.engine !== "whispercpp") return unchanged;
+  if (!TIMED_CALL_SPEAKER_ENGINES.has(input.engine)) return unchanged;
   const timeline = parseSpeakingTimeline(input.timeline);
   if (timeline === null || timeline.people.size === 0) return unchanged;
   const userIds = new Set([...input.roster?.self ?? [], ...(timeline.self === null ? [] : [timeline.self])]);

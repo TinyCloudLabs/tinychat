@@ -42,9 +42,10 @@ import { withAbortTimeout } from "./abortTimeout";
 import { durableKeyReady, writeDurableKey } from "./durableKeys";
 import { manifestCarriesBundle, sameTinyCloudNode } from "@tinyboilerplate/core";
 import {
-  bindNativeProjectionStore, createNativeProjectionStore, nativeReplicaPlugin, wipeNativeReplicaOnSignOut,
+  bindNativeProjectionStore, clearNativeWebViewData, createNativeProjectionStore, nativeReplicaPlugin, wipeNativeReplicaOnSignOut,
   type TinyCloudReplicaStorePlugin,
 } from "./replication/nativeReplicaStore";
+export { clearNativeWebViewData };
 import APP_MANIFEST from "../../../manifest.json";
 
 // ── Grant lifetime (TC-4601) ─────────────────────────────────────────
@@ -1069,7 +1070,7 @@ export async function installNativeSession(
     throw new NativeHandoffRetryError(restored.error?.message ?? "TinyCloud session restore failed");
   }
   const tcw = restored.tcw as TinyCloudWeb;
-  const plugin = d.replicaPlugin ? d.replicaPlugin() : appPlatform() === "ios" ? nativeReplicaPlugin() : null;
+  const plugin = d.replicaPlugin ? d.replicaPlugin() : nativeReplicaPlugin();
   if (plugin) {
     const did = `did:pkh:eip155:${chainId}:${address.toLowerCase()}`;
     bindNativeProjectionStore(tcw, createNativeProjectionStore(plugin, did, spaceId));

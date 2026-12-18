@@ -7,7 +7,13 @@ import { createRoot } from "react-dom/client";
 
 import * as connectorStore from "@/lib/connectors/connectorStore";
 import { publishGmeetMeetingCount, resetGmeetMeetingCountsForTests } from "@/lib/connectors/gmeetLiveCount";
-import { _resetGmeetSyncSingleFlightForTests } from "@/lib/connectors/gmeetSync";
+import { __setInjectedBuildInfoForTests } from "@/lib/buildInfo";
+import {
+  _resetGmeetSyncSingleFlightForTests,
+  syncGoogleMeet,
+  type GmeetSyncClient,
+  type GmeetSyncStore,
+} from "@/lib/connectors/gmeetSync";
 import { installDom } from "@/test/dom";
 import { makeFakeTinyCloud } from "../../../test/connectors/fake-tinycloud";
 import { useGmeetRowStatus, type GmeetRowStatus } from "./useGmeetRowStatus";
@@ -19,7 +25,10 @@ beforeEach(() => {
   _resetGmeetSyncSingleFlightForTests();
   resetGmeetMeetingCountsForTests();
 });
-afterEach(() => uninstall());
+afterEach(() => {
+  __setInjectedBuildInfoForTests(null);
+  uninstall();
+});
 
 describe("useGmeetRowStatus", () => {
   test("an interrupted Notes sync and the live count are read for the mounted account only", async () => {
@@ -59,6 +68,47 @@ describe("useGmeetRowStatus", () => {
     await render(alice.tcw);
     await settle();
     expect(status.interrupted).toBe("A Notes sync was interrupted at 11/26. Sync now resumes it.");
+    await act(async () => { root.unmount(); });
+  });
+
+  test("getLog preserves full diagnostic build provenance", async () => {
+    __setInjectedBuildInfoForTests({
+      version: "0.30.0-beta.27",
+      commit: "89936d5abcdef",
+      channel: "beta",
+    });
+    const ok = <T,>(data: T): connectorStore.StoreResult<T> => ({ ok: true, data });
+    const client: GmeetSyncClient = {
+      delayMs: 0,
+      pace: async () => {},
+      listConferenceRecords: async () => ({ ok: true, data: [] }),
+      listParticipants: async () => ({ ok: true, data: [] }),
+      listTranscripts: async () => ({ ok: true, data: [] }),
+      listTranscriptEntries: async () => ({ ok: true, data: [] }),
+    };
+    const store: GmeetSyncStore = {
+      isMeetingDeleted: async () => ok(false),
+      deleteSourceMeeting: async () => ok(undefined),
+      getConnection: async () => ok(null),
+      putTranscriptBody: async () => ok(undefined),
+      upsertMeeting: async () => ok({ id: "x", inserted: true, createdAt: "t" }),
+      updateSyncState: async () => ok(undefined),
+      countMeetings: async () => ok(0),
+    };
+    const alice = makeFakeTinyCloud({ did: "did:example:alice-build" });
+    await syncGoogleMeet({ client, store, tcw: alice.tcw });
+
+    let status!: GmeetRowStatus;
+    function Probe({ tcw }: { tcw: TinyCloudWeb }) {
+      status = useGmeetRowStatus(tcw, { connected: true });
+      return null;
+    }
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => { root.render(createElement(Probe, { tcw: alice.tcw })); });
+    await act(async () => { for (let i = 0; i < 200; i++) await Promise.resolve(); });
+
+    expect(status.hasLog).toBe(true);
+    expect(status.getLog()?.build).toBe("TinyCloud One 0.30.0-beta.27 · web · beta · 89936d5");
     await act(async () => { root.unmount(); });
   });
 });

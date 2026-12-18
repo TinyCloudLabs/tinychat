@@ -208,7 +208,7 @@ describe("DesktopUpdateDialog", () => {
     checks[0]!.resolve({ status: "up-to-date", currentVersion: "0.29.0" });
     await settle();
     expect(title()).toBe("You're up to date");
-    expect(dialogText()).toContain("TinyCloud One v0.29.0 is the latest version.");
+    expect(dialogText()).toContain("TinyCloud One v0.29.0 is up to date on the stable channel. This check excludes beta releases.");
     expect(buttonLabels()).toEqual(["OK"]);
     await click("OK");
     expect(closes).toEqual([false]);
@@ -216,11 +216,20 @@ describe("DesktopUpdateDialog", () => {
     await render({ open: true, checkSeq: 2 });
     checks[1]!.resolve({ status: "up-to-date" });
     await settle();
-    expect(dialogText()).toContain("TinyCloud One is the latest version.");
+    expect(dialogText()).toContain("No newer Mac release was found.");
     expect(dialogText()).not.toMatch(/ v\d/);
   });
 
-  test("update available: both versions, and Download Update opens the page and closes", async () => {
+  test("the installed beta is identified separately from the stable channel", async () => {
+    const { checks } = fakeUpdates();
+    await mount();
+    checks[0]!.resolve({ status: "up-to-date", currentVersion: "0.30.0-beta.22" });
+    await settle();
+    expect(dialogText()).toContain("v0.30.0-beta.22 is up to date on the beta channel");
+    expect(dialogText()).not.toContain("excludes beta");
+  });
+
+  test("update available: both versions, and Open download page opens the page and closes", async () => {
     const { checks, opens } = fakeUpdates();
     const { closes } = await mount();
     checks[0]!.resolve({ status: "available", source: "desktop", version: "0.30.0", tag: "desktop-v0.30.0", currentVersion: "0.29.0" });
@@ -228,12 +237,12 @@ describe("DesktopUpdateDialog", () => {
     expect(title()).toBe("Update available");
     expect(dialogText()).toContain(
       "TinyCloud One v0.30.0 is available (you're on v0.29.0). Opens the download page in your browser.");
-    expect(buttonLabels()).toEqual(["Not Now", "Download Update"]);
+    expect(buttonLabels()).toEqual(["Not Now", "Open download page"]);
     expect(button("Not Now").className).toContain("border");
 
-    await click("Download Update");
+    await click("Open download page");
     expect(opens.map((open) => open.tag)).toEqual(["desktop-v0.30.0"]);
-    expect(button("Download Update").disabled).toBe(true);
+    expect(button("Open download page").disabled).toBe(true);
     opens[0]!.answer.resolve();
     await settle();
     expect(closes).toEqual([false]);
@@ -287,7 +296,7 @@ describe("DesktopUpdateDialog", () => {
     const { closes } = await mount();
     checks[0]!.resolve({ status: "available", source: "desktop", version: "0.30.0", tag: "desktop-v0.30.0", currentVersion: "0.29.0" });
     await settle();
-    await click("Download Update");
+    await click("Open download page");
     opens[0]!.answer.reject(new Error("no browser"));
     await settle();
     expect(title()).toBe("Couldn't open the download page");

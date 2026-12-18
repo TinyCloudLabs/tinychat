@@ -16,9 +16,9 @@ import {
   type WhisperModelInfo,
 } from "@/lib/voiceNotes/desktopCaptureExtras";
 import { onOpenCaptureSettings, openCaptureSettings } from "./openCaptureSettings";
-import { localDesktopCaption, localDesktopExplanation, NO_DESKTOP_WHISPER, useDesktopWhisper, whisperModelName, type DesktopWhisperState } from "./useDesktopWhisper";
+import { localDesktopCaption, localDesktopExplanation, NO_DESKTOP_WHISPER, useDesktopWhisper, type DesktopWhisperState } from "./useDesktopWhisper";
 
-const LABEL = "Whisper Large Turbo (Multilingual)";
+const LABEL = "Cohere Transcribe 2.0";
 const caps: CaptureCapabilities = {
   nativeShortcuts: false, presentRecorder: false, openSettings: false, micDeniedPresentation: false,
   background: true, localTranscription: false, desktopWhisper: false, offlineRecorder: true, nativeFileUpload: true,
@@ -43,11 +43,12 @@ function fakeExtras() {
   return { state, extras, emit: (p: DownloadProgress) => listeners.forEach((l) => l(p)), listeners };
 }
 
-describe("Whisper copy", () => {
-  test("names the model without repeating Whisper", () => {
-    expect(whisperModelName(LABEL)).toBe("Large Turbo (Multilingual)");
-    expect(localDesktopCaption(LABEL)).toBe("Whisper Large Turbo (Multilingual) on this Mac, after you stop.");
-    expect(localDesktopExplanation(LABEL)).toContain("Large Turbo (Multilingual)");
+describe("Local desktop copy", () => {
+  test("names the selected local model cleanly", () => {
+    expect(localDesktopCaption(LABEL)).toBe("Cohere Transcribe 2.0 on this computer, after you stop.");
+    expect(localDesktopExplanation(LABEL)).toBe(
+      "Cohere Transcribe 2.0 transcribes on this computer after you stop, and nothing leaves the machine. Change the model in ⚙︎ Settings.",
+    );
     expect(localDesktopExplanation(null)).toContain("⚙︎");
   });
 });

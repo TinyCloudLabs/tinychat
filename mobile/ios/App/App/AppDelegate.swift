@@ -6,8 +6,14 @@ import UserNotifications
 class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
 
     var window: UIWindow?
+    #if DEBUG
+    static var didFinishLaunchingEpochMs: Double = 0
+    #endif
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        #if DEBUG
+        Self.didFinishLaunchingEpochMs = Date().timeIntervalSince1970 * 1000.0
+        #endif
         AppLifecycleHooks.didFinishLaunching(application, options: launchOptions)
         #if DEBUG
         // TC-524 location spike (Debug only). iOS relaunches a terminated app in the background, with no scene and no

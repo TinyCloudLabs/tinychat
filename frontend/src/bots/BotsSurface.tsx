@@ -74,10 +74,11 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
     const reason = enabled ? null : copy.atLimit(limit.max, roster.bots.some((bot) => bot.key !== "main"), mainName) || null;
     return { enabled, counter: copy.count(limit.used, limit.max), reason, open: openCreate };
   }, [roster, openCreate]);
-  const navBots = useMemo(() => viewable.map((bot) => ({ key: bot.key, name: bot.name, face: faceOf(bot) })), [viewable]);
+  const navBots = useMemo(() => viewable.map((bot) => ({ key: bot.key, name: bot.name, face: faceOf(bot), environment: bot.environment })), [viewable]);
+  const ownerDid = tcw.did;
   useEffect(() => {
-    botsNavStore.set({ bots: navBots, selected, chatShown: active, chats, newBot });
-  }, [navBots, selected, active, chats, newBot]);
+    botsNavStore.set({ ownerDid, bots: navBots, selected, chatShown: active, chats, newBot });
+  }, [ownerDid, navBots, selected, active, chats, newBot]);
   useEffect(() => () => botsNavStore.set(null), []);
 
   const phone = navKindFor(useSizeClass()) === "tabbar";

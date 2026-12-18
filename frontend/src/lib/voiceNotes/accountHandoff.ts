@@ -27,8 +27,12 @@ export function withCaptureDeadline<T>(operation: Promise<T>, ms = 10_000): Prom
 }
 
 /** A failed handoff never authorizes a credential clear. */
-export async function handoffBeforeCredentialClear(did: string | null, pipeline: VoiceNotePipeline | null,
-  timeoutMs = 10_000): Promise<{
+export async function handoffBeforeCredentialClear(
+  did: string | null,
+  pipeline: VoiceNotePipeline | null,
+  timeoutMs = 10_000,
+  options?: { revoked?: boolean },
+): Promise<{
   ok: boolean; failClosed: boolean; message: string | null;
 }> {
   if (!did) return { ok: true, failClosed: false, message: null };
@@ -53,7 +57,7 @@ export async function handoffBeforeCredentialClear(did: string | null, pipeline:
   try { if (pipeline) await withCaptureDeadline(pipeline.quiescent(5_000), Math.min(5_000, timeoutMs)); }
   catch { /* generation still bars new work */ }
   try {
-    await withCaptureDeadline(VoiceNotes.setAccountState({ status: "signed_out", accountDid: null, transitionGen: gen + 1 }), timeoutMs);
+    await withCaptureDeadline(VoiceNotes.setAccountState({ status: "signed_out", accountDid: null, transitionGen: gen + 1, ...(options?.revoked ? { revoked: true } : {}) }), timeoutMs);
     remember(gen + 1);
     return { ok: true, failClosed: false, message: null };
   } catch {

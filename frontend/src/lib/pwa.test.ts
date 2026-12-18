@@ -66,7 +66,6 @@ describe("PWA build config", () => {
     expect(rules).toContain("franken_markdown_bg");
     expect(rules).toContain("kv-storage|replica|profile-gate");
     expect(rules).toContain('handler: "CacheFirst"');
-    expect(config).toContain('navigateFallback: "index.html"');
   });
 
   test("navigation serves the callback and agent docs directly, not the cached app shell", async () => {
@@ -85,6 +84,10 @@ describe("PWA build config", () => {
 
   test("the 7.7 MB notes renderer WASM is not precached: it is fetched on first Preview, never at install", () => {
     expect(config).toMatch(/globIgnores: \[[^\]]*"\*\*\/franken_markdown_bg\*\.wasm"[^\]]*\]/);
+  });
+
+  test("Cloudflare Pages _worker.js is excluded from precaching", () => {
+    expect(config).toMatch(/globIgnores: \[[^\]]*"_worker\.js"[^\]]*\]/);
   });
 
   test("the TinyCloud SDK's WASM (a separate asset, TC-2882) is precached: an offline launch can't start the SDK without it", () => {

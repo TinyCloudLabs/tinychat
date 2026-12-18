@@ -1,5 +1,11 @@
 {
   "$comment": "Policy for scripts/release/audit-artifact.mjs on the production web build (frontend/dist). reviewedMatches name public values by sha256 of the exact match, never the value. Each was found verbatim in the installed library named in its reason.",
+  "pinnedFiles": {
+    "models/titanet-large.onnx.part0": "2c1daaaf668694c1cf90e5997f56135f91c77d824e9309a1034f1374eececab4",
+    "models/titanet-large.onnx.part1": "517c448e7b39cf72e66cb9e1648541d255bf1c01118538949cf69b8217d3870c",
+    "models/titanet-large.onnx.part2": "cdf177e8e9774a2c458a91a384cec09d85db702fb50815d6ac93d9d61322f807",
+    "models/titanet-large.onnx.part3": "1e5bd3a49b522326839a57917a9451177fbe4edb3789e0129a3770a228b35e30"
+  },
   "allowedExtensions": [
     ".css",
     ".html",

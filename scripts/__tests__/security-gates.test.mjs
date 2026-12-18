@@ -139,3 +139,24 @@ test("audit-artifact: fails on sourcemaps, unlisted types, links and unreviewed 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("audit-artifact: model exceptions require exact bytes and path and never skip scanning", () => {
+  const root = mkdtempSync(join(tmpdir(), "audit-model-"));
+  try {
+    const part = "model.onnx.part0";
+    const policy = { allowedExtensions: [], pinnedFiles: { [part]: sha256("weights") } };
+    writeFileSync(join(root, part), "weights");
+    assert.deepEqual(auditArtifact(root, policy).problems, []);
+    writeFileSync(join(root, "other.part0"), "weights");
+    writeFileSync(join(root, part), "changed");
+    const problems = auditArtifact(root, policy).problems;
+    assert.ok(problems.includes(`${part}: unexpected file digest`));
+    assert.ok(problems.includes("other.part0: file type not on the allow-list"));
+    const code = "//# sourceMappingURL=hidden.map";
+    writeFileSync(join(root, part), code);
+    policy.pinnedFiles[part] = sha256(code);
+    assert.ok(auditArtifact(root, policy).problems.includes(`${part}: sourceMappingURL`));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

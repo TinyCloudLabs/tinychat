@@ -3243,7 +3243,7 @@ export function voiceNoteTranscriberFor(
       const desktopQueue = getDesktopWhisperQueue();
       if (!desktopQueue) return "unavailable";
       try { await desktopQueue.rerun({ id: sourceId, rev, baseRev: commit.rev, baseHash: commit.hash }); }
-      catch (error) { return `Could not start Whisper transcription: ${readableError(error)}`; }
+      catch (error) { return `Could not start local transcription: ${readableError(error)}`; }
       return null;
     },
     noteSaved(recording, audio) {

@@ -7,7 +7,9 @@ import { installDom } from "@/test/dom";
 import { CaptureSettings } from "./CaptureSettings";
 
 const APPLE_SPEECH = "apple-speech";
-const PARAKEET = "soniqo-parakeet-batch";
+const COHERE_2B = "cohere-transcribe-2.0";
+const COHERE_NANO = "cohere-transcribe-2.0-nano";
+const PARAKEET = "parakeet-tdt-110m-en";
 
 let root: Root | null = null;
 let restoreDom: (() => void) | null = null;
@@ -35,19 +37,20 @@ async function open(options: FakeDesktopCaptureExtrasOptions) {
 }
 
 describe("CaptureSettings, Apple Speech", () => {
-  test("renders generic heading and orders Apple Speech first, then Parakeet, then Whisper, with Built-in size", async () => {
-    const { section, row } = await open({ downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
-    expect(section().querySelector("#cs-model-h")?.textContent).toBe("Local model on this Mac");
+  test("renders generic heading and orders Apple Speech first ahead of Cohere and Parakeet, with Built-in size", async () => {
+    const { section, row } = await open({ downloaded: [COHERE_NANO], selected: COHERE_NANO });
+    expect(section().querySelector("#cs-model-h")?.textContent).toBe("Local model on this computer");
     const available = [...section().querySelectorAll<HTMLElement>('[role="group"] [data-model]')].map((el) => el.dataset.model);
-    expect(available.slice(0, 3)).toEqual([APPLE_SPEECH, PARAKEET, "QuantizedTiny"]);
+    expect(available).toEqual([APPLE_SPEECH, COHERE_2B, PARAKEET]);
     expect(row()?.closest('[role="group"]')?.getAttribute("aria-label")).toBe("Available to download");
     expect(row()?.querySelector(".cs-name")?.textContent).toBe("Apple Speech");
     expect(row()?.querySelector("small")?.textContent).toBe("Built-in");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-inGet");
+    expect(row()?.querySelector(".cs-sub")?.textContent).toBe("English only");
+    expect(row()?.textContent).toBe("Apple SpeechEnglish onlyBuilt-inGet");
   });
 
   test("Get installs Apple Speech assets with progress, promotes to radio, and selects cleanly", async () => {
-    const { fake, row } = await open({ downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
+    const { fake, row } = await open({ downloaded: [COHERE_NANO], selected: COHERE_NANO });
     await act(async () => row()!.querySelector<HTMLButtonElement>(`[data-testid="get-${APPLE_SPEECH}"]`)!.click());
     expect(fake.calls).toContain(`models.download:${APPLE_SPEECH}`);
     await act(async () => fake.emitProgress(APPLE_SPEECH, 0.5));
@@ -55,28 +58,28 @@ describe("CaptureSettings, Apple Speech", () => {
     await act(async () => fake.finishDownload(APPLE_SPEECH));
     await settle();
     const radio = row()?.querySelector<HTMLElement>('[role="radio"]');
-    expect(radio?.closest('[role="radiogroup"]')?.querySelector('[data-model="QuantizedTinyEn"]')).not.toBeNull();
+    expect(radio?.closest('[role="radiogroup"]')?.querySelector(`[data-model="${COHERE_NANO}"]`)).not.toBeNull();
     expect(radio?.getAttribute("aria-checked")).toBe("false");
     await act(async () => radio!.click());
     await settle();
     expect(fake.calls).toContain(`models.select:${APPLE_SPEECH}`);
     expect(row()?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
     expect(row()?.querySelector("small")?.textContent).toBe("Built-in");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-in");
+    expect(row()?.textContent).toBe("Apple SpeechEnglish onlyBuilt-in");
   });
 
   test("when selected and installed, it is the checked radio first in the radiogroup with Built-in label", async () => {
-    const { section, row } = await open({ downloaded: [APPLE_SPEECH, PARAKEET, "QuantizedTinyEn"], selected: APPLE_SPEECH });
+    const { section, row } = await open({ downloaded: [APPLE_SPEECH, COHERE_NANO, PARAKEET], selected: APPLE_SPEECH });
     const radios = [...section().querySelectorAll<HTMLElement>('[role="radiogroup"] [data-model]')].map((el) => el.dataset.model);
-    expect(radios).toEqual([APPLE_SPEECH, PARAKEET, "QuantizedTinyEn"]);
+    expect(radios).toEqual([APPLE_SPEECH, COHERE_NANO, PARAKEET]);
     expect(row()?.querySelector('[role="radio"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(row()?.textContent).toBe("Apple SpeechBuilt-in");
+    expect(row()?.textContent).toBe("Apple SpeechEnglish onlyBuilt-in");
   });
 
   test("when unavailable, Apple Speech is hidden from the picker", async () => {
-    const { section, row } = await open({ appleSpeech: false, downloaded: ["QuantizedTinyEn"], selected: "QuantizedTinyEn" });
+    const { section, row } = await open({ appleSpeech: false, downloaded: [COHERE_NANO], selected: COHERE_NANO });
     expect(row()).toBeNull();
     const available = [...section().querySelectorAll<HTMLElement>('[role="group"] [data-model]')].map((el) => el.dataset.model);
-    expect(available[0]).toBe(PARAKEET);
+    expect(available).toEqual([COHERE_2B, PARAKEET]);
   });
 });

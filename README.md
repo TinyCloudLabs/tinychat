@@ -174,6 +174,9 @@ duration + 44 bytes) and miss the PTX byte cap.
 
 ## Releases
 
+For a PR handoff, follow [From PR to verified deployment](docs/deployment.md#from-pr-to-verified-deployment).
+Run `node scripts/release/status.mjs --pr 1374` with an authenticated GitHub CLI to compare a PR with current production.
+
 Versions and changelogs are managed with [Changesets](https://changesets.dev)
 v3, following the same beta/stable model as `TinyCloudLabs/js-sdk`. Nothing in
 this repo is ever published to npm.

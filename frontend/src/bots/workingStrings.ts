@@ -22,6 +22,7 @@ export const WORKING_STRINGS = {
     secret: "Using a saved secret…",
     meetings: "Using your meetings…",
     feed: "Using your feed…",
+    feed_post: "Preparing a private Feed card…",
     chats: "Using your chats…",
     telegram: "Using your Telegram chats…",
     bot_message: "Asking another bot…",

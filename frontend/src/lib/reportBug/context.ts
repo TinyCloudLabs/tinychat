@@ -1,10 +1,11 @@
+import { resolveDiagnosticBuildInfo } from "@/lib/buildInfo";
 import type { AppPlatform } from "@/lib/platform";
 
 export type ReportTrigger = "screenshot" | "menu";
 
 /** The app facts a report carries; the person sees each of them under "See what we send". */
 export interface ReportContext {
-  /** The build line (buildInfo.ts). */
+  /** Full diagnostic build line (raw version and release channel, buildInfo.ts). */
   app: string;
   platform: AppPlatform;
   /** The OS major version, phones only. */
@@ -14,6 +15,31 @@ export interface ReportContext {
   client_time: string;
   online: boolean;
   trigger: ReportTrigger;
+}
+
+export interface BuildReportContextInput {
+  platform: AppPlatform;
+  userAgent: string;
+  screen: string;
+  now: number;
+  online: boolean;
+  trigger: ReportTrigger;
+  resolveApp?: (platform: AppPlatform) => Promise<string>;
+}
+
+/** Builds bug-report context with the full diagnostic build line (raw semver and channel). */
+export async function buildReportContext(input: BuildReportContextInput): Promise<ReportContext> {
+  const os = osMajor(input.platform, input.userAgent);
+  const app = await (input.resolveApp ?? resolveDiagnosticBuildInfo)(input.platform);
+  return {
+    app,
+    platform: input.platform,
+    ...(os ? { os } : {}),
+    screen: input.screen,
+    client_time: new Date(input.now).toISOString(),
+    online: input.online,
+    trigger: input.trigger,
+  };
 }
 
 /** iOS and Android major version from the WebView's user agent; undefined elsewhere. */

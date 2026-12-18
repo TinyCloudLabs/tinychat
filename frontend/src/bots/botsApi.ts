@@ -36,7 +36,7 @@ export interface BotActivity {
 
 /** What a bot is doing, as the service names it: one of a fixed set, never a tool's arguments or what it returned. */
 export const BOT_STEPS = [
-  "thinking", "search", "read_page", "commands", "files", "request", "secret", "meetings", "feed", "chats", "telegram", "bot_message", "tool",
+  "thinking", "search", "read_page", "commands", "files", "request", "secret", "meetings", "feed", "feed_post", "chats", "telegram", "bot_message", "tool",
 ] as const;
 export type BotStep = (typeof BOT_STEPS)[number];
 

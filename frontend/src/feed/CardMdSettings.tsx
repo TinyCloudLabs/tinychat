@@ -6,6 +6,7 @@ import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/ui/section-card";
 import { cardMdDatabase, ensureCardMdSeeded, readCardMd, saveCardMd, syncCardMd, type CardMd } from "./cardMd";
+import { clearAccountFeedSyncCheck } from "@/lib/feedSyncCheck";
 import { CARD_MD_DEFAULT } from "./cardMdDefault";
 import { CARD_MD_STRINGS } from "./strings";
 
@@ -55,7 +56,14 @@ export function CardMdSettings({ tcw }: { tcw: TinyCloudWeb }) {
       setLoad({ state: "ready", stored: saved });
       setText(saved.text);
       // Agents a failed write missed get it the next time the Feed opens.
-      void syncCardMd(tcw).catch((error: unknown) => console.error("Giving agents card.md failed", error));
+      void syncCardMd(tcw)
+        .then((deliveries) => {
+          if (deliveries.some((item) => !item.ok)) clearAccountFeedSyncCheck(tcw.did, tcw.spaceId);
+        })
+        .catch((error: unknown) => {
+          clearAccountFeedSyncCheck(tcw.did, tcw.spaceId);
+          console.error("Giving agents card.md failed", error);
+        });
     } catch (error) {
       console.error("Saving card.md failed", error);
       setSaveFailed(true);

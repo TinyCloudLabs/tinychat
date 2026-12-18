@@ -36,7 +36,7 @@ const BACKGROUND_CONCURRENCY = 1;
 /** A foreground call stops holding background work after this long, answered or not. */
 export const FOREGROUND_COUNT_MAX_MS = 20_000;
 /** The longest startup work waits for the Feed's first network load. */
-export const FEED_FIRST_MAX_MS = 3_000;
+export const FEED_FIRST_MAX_MS = 10_000;
 
 interface QueuedWork {
   work: () => Promise<unknown>;

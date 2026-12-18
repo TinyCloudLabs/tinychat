@@ -1,11 +1,18 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
 import { installDom } from "@/test/dom";
+import { __resetStorageStatusForTests, endStorageAccountSession } from "@/lib/storageStatus";
+import * as sheet from "../components/ui/responsive-sheet";
 import type { BotsApi } from "./botsApi";
 import { BotsError } from "./botsApi";
 import { HomeAskBox } from "./HomeAskBox";
+import { MAIN_BOT } from "./BotAvatar";
+import { botsNavStore } from "./botsNav";
+import { readPendingMainDraft, setPendingMainDraft } from "./mainBotBridge";
 
 let restore: (() => void) | undefined;
 let mounted: Root | undefined;
@@ -13,9 +20,24 @@ let mounted: Root | undefined;
 afterEach(() => {
   if (mounted) act(() => mounted!.unmount());
   mounted = undefined;
+  botsNavStore.set(null);
+  __resetStorageStatusForTests();
   restore?.();
   restore = undefined;
 });
+
+async function typeDraft(box: HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    box.focus();
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+    box.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true }));
+  });
+}
+
+async function pickAgent(host: HTMLElement, id: string) {
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-ask-agent-picker]")!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>(`[data-ask-agent-option="${id}"]`)!.click());
+}
 
 function api(status: () => Promise<{ enabled: boolean }>, messages: BotsApi["listMainMessages"] = async () => []): BotsApi {
   return {
@@ -114,6 +136,7 @@ test("clicking the agent chip switches to a connected Feed agent (e.g. @Sugiyama
   const picker = host.querySelector<HTMLButtonElement>("[data-ask-agent-picker]")!;
   expect(picker).not.toBeNull();
   expect(picker.textContent).toContain("@TrustBot");
+  await typeDraft(host.querySelector("textarea")!, "Only for Main");
 
   await act(async () => picker.click());
   const menu = host.querySelector("[data-ask-agent-menu]")!;
@@ -127,14 +150,8 @@ test("clicking the agent chip switches to a connected Feed agent (e.g. @Sugiyama
   expect(host.querySelector("textarea")?.getAttribute("placeholder")).toBe("Message @Sugiyama…");
 
   const box = host.querySelector<HTMLTextAreaElement>("textarea")!;
-  await act(async () => {
-    box.focus();
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(
-      box,
-      "Wire in my Google Calendar for morning meetings.",
-    );
-    box.dispatchEvent(new KeyboardEvent("keyup", { key: "a", bubbles: true }));
-  });
+  expect(box.value).toBe("");
+  await typeDraft(box, "Wire in my Google Calendar for morning meetings.");
   await act(async () => {
     host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
   });
@@ -145,6 +162,146 @@ test("clicking the agent chip switches to a connected Feed agent (e.g. @Sugiyama
     { agentId: "sugiyama", text: "Wire in my Google Calendar for morning meetings." },
   ]);
   expect(host.querySelector('[data-ask-status="ok"]')?.textContent).toContain("Sent to @Sugiyama");
+  expect(box.value).toBe("");
+  await pickAgent(host, "bot:main");
+  expect(host.querySelector("textarea")?.value).toBe("Only for Main");
+});
+
+const agent = { agentId: "example", label: "Example", outputResource: "out", responseResource: "in" };
+
+async function draftHome(send: (text: string) => Promise<void>) {
+  restore = installDom();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  mounted = root;
+  const account = "did:key:example";
+  const client = api(async () => ({ enabled: true }));
+  const show = async (did = account, spaceId = "test") => {
+    const tcw = { did, spaceId } as unknown as TinyCloudWeb;
+    await act(async () => root.render(
+      <MemoryRouter>
+        <HomeAskBox api={client} tcw={tcw} feedAgents={[agent]} onSendToFeedAgent={(_, text) => send(text)} />
+      </MemoryRouter>,
+    ));
+  };
+  const leave = () => act(async () => root.render(null));
+  const field = () => host.querySelector("textarea")!;
+  const submit = () => act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  window.localStorage.setItem(`tinychat:home-ask-agent:v1:${account}`, "feed:example");
+  return { host, account, show, leave, field, submit };
+}
+
+test("a remembered Feed agent never inherits a Main draft or clears newer edits after returning Home", async () => {
+  const delivery = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  const { host, account, show, leave, field, submit } = await draftHome(async text => {
+    sent.push(text);
+    await delivery.promise;
+  });
+  setPendingMainDraft(account, "Private draft");
+  await show();
+  expect(host.querySelector("[data-ask-agent-picker]")?.textContent).toContain("@Example");
+  expect(field().value).toBe("");
+  await typeDraft(field(), "For Example");
+  await submit();
+  await leave();
+  await show();
+  expect(field().value).toBe("For Example");
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await typeDraft(field(), "Another thought");
+  await pickAgent(host, "bot:main");
+  expect(field().value).toBe("Private draft");
+  await act(async () => delivery.resolve());
+  expect(readPendingMainDraft(account)).toBe("Private draft");
+  expect(host.querySelector("[data-ask-status]")).toBeNull();
+  await pickAgent(host, "feed:example");
+  expect(field().value).toBe("Another thought");
+  expect(sent).toEqual(["For Example"]);
+});
+
+test("delivery while away from Home retains failed drafts and clears a successful retry", async () => {
+  let delivery = Promise.withResolvers<void>();
+  const { show, leave, field, submit } = await draftHome(() => delivery.promise);
+  await show();
+  await typeDraft(field(), "Retry this");
+  await submit();
+  await leave();
+  await act(async () => delivery.reject(new Error("offline")));
+  await show();
+  expect(field().value).toBe("Retry this");
+  delivery = Promise.withResolvers<void>();
+  await submit();
+  await leave();
+  await act(async () => delivery.resolve());
+  await show();
+  expect(field().value).toBe("");
+});
+
+test("Feed and sibling drafts survive navigation only within the same account, space and session", async () => {
+  const { account, host, show, leave, field } = await draftHome(async () => {});
+  botsNavStore.set({
+    ownerDid: account,
+    bots: [{ key: "example", name: "Sibling", face: MAIN_BOT }],
+    selected: "main", chatShown: false, chats: null,
+    newBot: { enabled: false, counter: null, reason: null, open: () => {} },
+  });
+  await show();
+  await typeDraft(field(), "For the Feed agent");
+  await pickAgent(host, "bot:example");
+  expect(field().value).toBe("");
+  await typeDraft(field(), "For the sibling");
+  await pickAgent(host, "bot:main");
+  await leave();
+  await show(account, "another-space");
+  await pickAgent(host, "bot:example");
+  expect(field().value).toBe("");
+  await pickAgent(host, "feed:example");
+  expect(field().value).toBe("");
+  await show("did:key:other");
+  await pickAgent(host, "feed:example");
+  expect(field().value).toBe("");
+  await show();
+  expect(field().value).toBe("For the Feed agent");
+  await pickAgent(host, "bot:example");
+  expect(field().value).toBe("For the sibling");
+  await leave();
+  endStorageAccountSession();
+  await show();
+  expect(field().value).toBe("");
+  await pickAgent(host, "feed:example");
+  expect(field().value).toBe("");
+});
+
+test("Classic Chat always sends to Main when the Feed composer has a different recipient", async () => {
+  // Keep the dialog body inline since Radix portals do not attach in happy-dom.
+  const dialog = spyOn(sheet, "ResponsiveSheet").mockImplementation(({ open, children, footer }) =>
+    open ? <div role="dialog">{children}{footer}</div> : <></>);
+  try {
+    const sentToMain: string[] = [];
+    const sentToFeed: string[] = [];
+    const client = api(async () => ({ enabled: true }));
+    client.sendToMain = async (text) => { sentToMain.push(text); };
+    const host = await render(client);
+    await act(async () => mounted!.render(
+      <HomeAskBox api={client} feedAgents={[agent]}
+        onSendToFeedAgent={async (_, text) => { sentToFeed.push(text); throw new Error("offline"); }} />,
+    ));
+    await typeDraft(host.querySelector("textarea")!, "Private message");
+    await pickAgent(host, "feed:example");
+    await typeDraft(host.querySelector("textarea")!, "Try again later");
+    await act(async () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(host.querySelector("textarea")?.value).toBe("Try again later");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-ask-agent-picker]")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+    expect(host.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value).toBe("Private message");
+    await act(async () => host.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!.click());
+    expect(sentToMain).toEqual(["Private message"]);
+    expect(sentToFeed).toEqual(["Try again later"]);
+    expect(host.querySelector("textarea")?.value).toBe("Try again later");
+  } finally {
+    dialog.mockRestore();
+  }
 });
 
 test("Main's first read starts beside the status check, and the box still waits for both", async () => {

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { includesPullRequest, inspectProduction, pagesSource } from '../release/status.mjs';
 import assert from 'node:assert/strict';
 import { explainUnservedHost, hostServesCommit } from '../release/lib.mjs';
 
@@ -46,4 +47,71 @@ test('without a production host redirects are still followed, as for the product
   let init;
   await hostServesCommit('tinycloud.one', COMMIT, async (_url, requestInit) => { init = requestInit; return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }); });
   assert.equal(init.redirect, undefined);
+});
+
+const SOURCE = 'b'.repeat(40);
+const TREE = 'c'.repeat(40);
+const previous = 'd'.repeat(40);
+const deploy = { sha: COMMIT, tree: { sha: TREE }, parents: [{ sha: previous }, { sha: SOURCE }] };
+const source = { sha: SOURCE, tree: { sha: TREE } };
+function fixture({ revision = SOURCE, stale, move, redirectFrom } = {}) {
+  let reads = 0;
+  return {
+    expect: SOURCE,
+    github(path) {
+      if (path === 'git/ref/heads/production') return { object: { sha: move && reads++ ? previous : COMMIT } };
+      if (path === 'git/commits/' + COMMIT) return deploy;
+      if (path === 'git/commits/' + SOURCE) return source;
+      throw new Error('Unexpected request');
+    },
+    async probe(url, options) {
+      assert.equal(options.redirect === 'manual' || options.redirect === 'error', true);
+      const host = new URL(url).hostname;
+      if (host === 'api.tinycloud.chat') return Response.json({ backendRevision: revision, backendVersion: '0.1.1' });
+      if (host === redirectFrom) return Response.redirect('https://tinycloud.one/version.json');
+      return Response.json({ commit: host === stale ? previous : COMMIT });
+    },
+  };
+}
+
+test('status checks the source tree, three live domains and backend, excluding the previous deployment', async () => {
+  const rows = await inspectProduction(fixture());
+  assert.deepEqual(rows.map(row => row.name), ['Web source', 'tinycloud.one', 'tinycloud.chat', 'home.tinycloud.xyz', 'Backend']);
+  assert.ok(rows.every(row => row.ok));
+  assert.equal(pagesSource(deploy, source), SOURCE);
+  assert.throws(() => pagesSource(deploy, { ...source, sha: previous }));
+  assert.throws(() => pagesSource(deploy, { ...source, tree: { sha: previous } }));
+  assert.throws(() => pagesSource({ ...deploy, parents: [] }, source));
+});
+
+test('status fails for stale hosts, stale backend, changing production or a redirect on the canonical host', async () => {
+  for (const [options, name] of [
+    [{ stale: 'tinycloud.chat' }, 'tinycloud.chat'], [{ revision: previous }, 'Backend'],
+    [{ move: true }, 'Production branch'], [{ redirectFrom: 'tinycloud.one' }, 'tinycloud.one'],
+  ]) {
+    const rows = await inspectProduction(fixture(options));
+    assert.deepEqual(rows.filter(row => !row.ok).map(row => row.name), [name]);
+  }
+  assert.ok((await inspectProduction(fixture({ redirectFrom: 'tinycloud.chat' }))).every(row => row.ok));
+});
+
+test('partial rollout verifies only the selected surface and rejects malformed expectations', async () => {
+  const backend = await inspectProduction({ ...fixture({ stale: 'tinycloud.one' }), target: 'backend' });
+  assert.equal(backend.length, 1);
+  assert.ok(backend[0].ok);
+  const web = await inspectProduction({ ...fixture({ revision: previous }), target: 'web', expect: previous });
+  assert.deepEqual(web.filter(row => !row.ok).map(row => row.name), ['Web source', 'tinycloud.one', 'tinycloud.chat', 'home.tinycloud.xyz']);
+  await assert.rejects(inspectProduction({ expect: 'main' }), /full commit/);
+  await assert.rejects(inspectProduction({ target: 'invalid' }), /--target/);
+});
+
+test('a draft, an unlanded stack or a divergent PR cannot pass a release check', () => {
+  const pr = { merged: true, base: { ref: 'main' }, merge_commit_sha: previous };
+  const included = () => ({ status: 'ahead', merge_base_commit: { sha: previous } });
+  assert.equal(includesPullRequest(pr, SOURCE, included), true);
+  assert.equal(includesPullRequest(pr, previous), true);
+  assert.equal(includesPullRequest({ ...pr, merged: false }, SOURCE, included), false);
+  assert.equal(includesPullRequest({ ...pr, base: { ref: 'feature' } }, SOURCE, included), false);
+  assert.equal(includesPullRequest(pr, SOURCE, () => ({ ...included(), status: 'diverged' })), false);
+  assert.equal(includesPullRequest(pr, SOURCE, () => ({ status: 'ahead' })), false);
 });

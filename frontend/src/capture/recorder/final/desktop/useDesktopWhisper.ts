@@ -3,36 +3,26 @@ import { captureCapabilities, subscribeCaptureCapabilities } from "@/lib/voiceNo
 import { getDesktopCaptureExtras } from "@/lib/voiceNotes/desktopCaptureExtras";
 import { FINAL_COPY } from "../finalCopy";
 
-/** What the Local stop needs of the Mac's Whisper: whether a downloaded model is selected, and its name. */
+/** What the Local stop needs of desktop local transcription: whether a downloaded model is selected, and its name. */
 export interface DesktopWhisperState {
   ready: boolean;
-  /** The selected model's label ("Whisper Large Turbo"); null until it is read, or when none is selected. */
+  /** The selected model's label ("Cohere Transcribe 2.0", "Apple Speech"); null until read, or when none is selected. */
   modelLabel: string | null;
 }
 
 export const NO_DESKTOP_WHISPER: DesktopWhisperState = { ready: false, modelLabel: null };
 
-/** The model's name without the leading "Whisper ", for copy that already says Whisper. */
-export function whisperModelName(label: string): string {
-  return label.replace(/^Whisper\s+/, "");
-}
-
-/** Engines whose label already names the engine ("Parakeet TDT 0.6B v3", "Apple Speech"). */
-const isWhisperLabel = (label: string): boolean => /^Whisper\b/.test(label);
-
 export const localDesktopCaption = (modelLabel: string | null): string =>
   modelLabel
-    ? isWhisperLabel(modelLabel) ? `Whisper ${whisperModelName(modelLabel)} on this Mac, after you stop.`
-      : `${modelLabel} on this Mac, after you stop.`
+    ? `${modelLabel} on this computer, after you stop.`
     : FINAL_COPY.modes.localDesktopCaption;
 
 export const LOCAL_DESKTOP_NO_MODEL_EXPLANATION =
-  "Transcribes on this Mac after you stop, and nothing leaves the machine. Get a model in ⚙︎ Settings.";
+  "Transcribes on this computer after you stop, and nothing leaves the machine. Get a model in ⚙︎ Settings.";
 
 export const localDesktopExplanation = (modelLabel: string | null): string =>
   modelLabel
-    ? isWhisperLabel(modelLabel) ? FINAL_COPY.modes.localDesktopExplanation(whisperModelName(modelLabel))
-      : FINAL_COPY.modes.localDesktopNamedExplanation(modelLabel)
+    ? FINAL_COPY.modes.localDesktopNamedExplanation(modelLabel)
     : LOCAL_DESKTOP_NO_MODEL_EXPLANATION;
 
 async function readSelectedLabel(): Promise<string | null> {

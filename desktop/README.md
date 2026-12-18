@@ -21,13 +21,8 @@ bun install                 # repo root
 bun run dev:desktop         # = tauri dev (transcription enabled by default)
 ```
 
-Prereqs: Rust stable, Bun 1.3.9, and full Xcode (not just the Command Line
-Tools) with the Metal Toolchain component installed
-(`xcodebuild -downloadComponent MetalToolchain`) — the local transcription
-engine compiles whisper.cpp/MLX Metal shaders and SwiftPM packages. TinyCloud One desktop
-is macOS-only (Apple Silicon, macOS 14.2+), because the default `transcription`
-feature targets Core Audio process taps and Metal; CI builds macOS only.
-Use `cargo check --no-default-features` to check the shell on other platforms.
+Prereqs: Rust stable, Bun 1.3.9, and Xcode on macOS (for Apple Speech and Core Audio SwiftPM packages). TinyCloud One desktop targets macOS 14.2+ (Apple Silicon and Intel) and Linux for `tstt` local transcription; the default `transcription` feature enables Core Audio process taps on macOS.
+Use `cargo check --no-default-features` to check the shell without native audio capture.
 
 Build notes:
 
@@ -40,19 +35,15 @@ Build notes:
   when run under `desktop/src-tauri` (the tauri CLI does).
 - `[profile.release.build-override] strip = "none"` works around macOS 27
   rejecting stripped proc-macro dylibs (rust-lang/rust#157750).
-- On Apple Silicon, `src-tauri/build.rs` runs `cohere-asr/build-helper.sh`,
-  which builds the Cohere Transcribe 2.0 helper (`exo-cohere-asr`, MLX) with
-  xcodebuild and stages it in `src-tauri/bin/` and MLX's shaders in
-  `src-tauri/resources/mlx-swift_Cmlx.bundle` (both git-ignored).
-  `src-tauri/tauri.macos.conf.json` bundles them as
-  `Contents/MacOS/exo-cohere-asr` and `Contents/Resources/mlx-swift_Cmlx.bundle`.
-  `cohere-asr/build-helper.sh --test` runs the helper's unit tests. See
-  `cohere-asr/PROVENANCE.md` and `cohere-asr/THIRD_PARTY_NOTICES.md`.
+- Local downloadable models (`Cohere Transcribe 2.0`, `Cohere Transcribe 2.0 Nano`,
+  and `Parakeet TDT 110M (English)`) compile and run in-process through
+  `desktop/tstt-engine` (`third_party/tstt`, C99 with runtime ARM64/x86 SIMD
+  dispatch) alongside OS-native Apple Speech (`SpeechAnalyzer` on macOS 26+).
 
 `bun run build:desktop` produces installers with local transcription enabled
 (builds the frontend first with production env: `VITE_BACKEND_URL=https://api.tinycloud.chat`).
 
-## Desktop recorder and local Whisper
+## Desktop recorder and local transcription
 
 The shared recorder is the desktop recording flow. It writes crash-recoverable
 segments under TinyCloud One's app-data vault, imports them into a mono 16 kHz, 64 kbps
@@ -61,38 +52,29 @@ System audio setting defaults on: enabled segments mix microphone and system
 audio; disabled segments record the microphone alone. Pause releases the mic.
 
 The `transcription` Cargo feature is enabled by default. It supplies the
-anarlog MIT transcription, local-stt, settings and audio-actual plugins.
-`tauri-plugin-transcription` records segments and runs batch Whisper after a
-note stops. `tauri-plugin-local-stt` manages model downloads and the local
-Whisper server. The shared server lease gives recording priority over Whisper
-jobs. The frontend stores the note and transcript through the shared recorder
-store and upload path; the desktop-only cloud capture uploader was retired.
+anarlog MIT transcription, settings and audio-actual plugins together with
+`desktop/tstt-engine`. `tauri-plugin-transcription` records segments and runs
+OS-native Apple Speech on macOS 26+. Downloadable local models (`Cohere Transcribe 2.0`
+on `>= 12 GiB` RAM, `Cohere Transcribe 2.0 Nano`, and `Parakeet TDT 110M (English)`)
+download into `models/tstt/` under TinyCloud One's app-data dir with pinned
+SHA-256 verification and run in-process through `tstt-engine`.
 
 The webview gets only the commands it needs through
 `src-tauri/capabilities-transcription/transcription.json`. The capture and
-file commands are declared in `build.rs`. Native recorder state and its model
-download listener start on the first recorder command; a corrupt settings
-file returns an error from the command instead of blocking app launch.
-
-Whisper models download into `models/stt/` under TinyCloud One's app-data dir. The
-vendored model downloader retries and resumes partial downloads and checks
-size and CRC32 before installation. The vendored Whisper transcription code
-reports work during receive, decode, VAD and inference, so long quiet notes do
-not look stalled. Its supported maximum is eight hours.
+file commands are declared in `build.rs`. Native recorder state starts on the
+first recorder command; a corrupt settings file returns an error from the
+command instead of blocking app launch.
 
 The webview cannot invoke the transcription plugin's `start_capture` or
 `start_transcription`, nor the retired local capture/transcription commands.
-It also lacks plugin device/state/model-download grants. The main capability
-enumerates core APIs without menu or tray, and denies `core:image:from_path`,
-so an icon path cannot read an arbitrary local file. Native recorder capture
-reserves fresh session folders beneath the current vault's `sessions/`
-directory, rejecting symlinks and collisions before any batch-only capture.
-On-device transcription takes identifiers, not a webview-selected audio path
-or URL: native code resolves regular audio without following symlinks, starts
-its own in-process Whisper server, validates the loopback URL, and forces the
-Whisper provider. The upstream server start/stop grants remain for the
-recorder's existing model lease; TC-927 will replace them with a native
-lifetime lease to close the same-host stale-port race.
+It also lacks plugin device/state grants. The main capability enumerates core
+APIs without menu or tray, and denies `core:image:from_path`, so an icon path
+cannot read an arbitrary local file. Native recorder capture reserves fresh
+session folders beneath the current vault's `sessions/` directory, rejecting
+symlinks and collisions before any batch-only capture. On-device transcription
+takes identifiers, not a webview-selected audio path or URL: native code
+resolves regular audio without following symlinks and runs Apple Speech or
+in-process `tstt-engine` directly with SHA-256 weight verification.
 
 `EXO_IPC_SELFTEST=1 bun run dev:desktop` probes the real webview ACL in
 debug builds. macOS CI runs `cargo test --release --lib --locked`, launches a

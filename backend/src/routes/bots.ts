@@ -6,6 +6,7 @@
 import { botsConnectFetch, validateBotsConnectHost } from "../bots-transport";
 import { type Environment, signedCallHeader } from "../bots-signed-call";
 import { Router } from "express";
+import { feedPostCommand, feedPostsView, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
 import type { Request, RequestHandler, Response } from "express";
 import { botCaps, CAP_MODE, type CapMode, type PlanName } from "../bot-caps";
 import { isBotActivityRecord } from "../bot-history.js";
@@ -618,6 +619,68 @@ export function createBotsRouter(opts: {
     if (!body) { res.status(400).json({ error: "invalid", message: WEB_INVALID_MESSAGE }); return; }
     await sendWeb(res, callWeb(address, { method: "PUT", body: JSON.stringify(body) }));
   });
+
+  // Private Feed controls belong to the authenticated owner. Keep each write inside the erase barrier
+  // until the service answers even if the browser disconnects before receiving the result.
+  const feedControl = (resource: "feed-tasks" | "feed-posts") => async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    if (!req.user) { res.status(401).json({ error: "unauthenticated" }); return; }
+    if (!config || !enabledFor(req) || config.environment === "regular") { res.status(404).json({ error: "not_found" }); return; }
+    if ((req.method !== "GET" && req.method !== "PUT") || req.url.includes("?")) { res.status(400).json({ error: "invalid" }); return; }
+    const command = resource === "feed-posts" ? feedPostCommand : feedTaskCommand;
+    const change = req.method === "PUT" ? command.safeParse(req.body) : undefined;
+    if (change && !change.success) { res.status(400).json({ error: "invalid" }); return; }
+    const address = req.user.address;
+    const ran = await withBotsCallGate(config, address, async () => {
+      const input = change?.data;
+      // The registry binds each rule to a private assistant of this owner. An old post can still
+      // be dismissed or removed after its author is deleted, without reopening that bot.
+      if (input?.action === "set_mode") {
+        if (!registry) { res.status(404).json({ error: "not_found" }); return; }
+        try {
+          const bot = (await registry.read(address)).bots.find(candidate => candidate.key === input.bot);
+          if (!bot || bot.environment !== "private" || bot.state !== "active") {
+            res.status(409).json({ error: "conflict" });
+            return;
+          }
+        } catch {
+          res.status(503).json({ error: "bots_unavailable" });
+          return;
+        }
+      }
+      const url = `${config.serviceUrl}/v1/bots/main/${resource}`;
+      const body = input ? JSON.stringify(input) : undefined;
+      try {
+        const response = await (config.fetchImpl ?? fetch)(url, {
+          method: req.method, headers: botsServiceHeaders(config, botOwnerDid(address), req.method, url, body),
+          body, redirect: "error", signal: AbortSignal.timeout(12_000),
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          if (resource === "feed-posts" && response.status === 409) {
+            res.status(409).json({ error: "conflict" });
+            return;
+          }
+          if (response.status === 404 || response.status === 400) {
+            res.status(response.status).json({ error: response.status === 404 ? "not_found" : "invalid" });
+            return;
+          }
+          throw new Error("upstream");
+        }
+        const view = resource === "feed-posts" ? feedPostsView : feedTasksView;
+        res.json(view.parse(await response.json()));
+      } catch {
+        res.status(502).json({ error: UNAVAILABLE.code, message: UNAVAILABLE.message });
+      }
+    });
+    if (!ran) res.status(503).json({ error: "account_erasing" });
+  };
+  const feedTasks = feedControl("feed-tasks");
+  const feedPosts = feedControl("feed-posts");
+  router.get("/main/feed-posts", feedPosts);
+  router.put("/main/feed-posts", feedPosts);
+  router.get("/main/feed-tasks", feedTasks);
+  router.put("/main/feed-tasks", feedTasks);
 
   // Questions from Main (on until the owner turns them off). The service holds the setting and the requests; this proxies them
   // with the owner taken from the session, and rebuilds each answer from the contract fields. A service that does not
