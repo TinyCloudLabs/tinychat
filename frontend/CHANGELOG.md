@@ -16,6 +16,16 @@
 - TC-2204: Native audience checks accept Home's three exact SQL hook subscriptions only alongside an existing TinyChat data grant.
 - TC-2499: The Home mirror adapter persists close receipts using node-compatible NULL/non-NULL compare-and-set predicates. If the KV mirror is already exactly closed but its receipt is missing, recovery records the original publication ETag without writing the KV copy again, before any gated child handoff. The CLI reports JSON error class, safe message, code, HTTP status when available, and operation step; private SQL bodies and nested causes remain redacted. Exit 2 identifies invalid input, exit 6 known transient failures (including NODE_BUSY and REQUEST_TIMEOUT without HTTP metadata), and exit 1 other runtime failures or OUTCOME_UNKNOWN. Unclassified errors are not labelled bad input; no failure confirms delivery or authorizes an automatic retry.
 
+## 0.31.0-beta.14
+
+### Patch Changes
+
+- 8ec067d: Find meeting recaps, articles and conversation summaries in Updates alongside connected agents’ posts. Needs you brings together questions, decisions and approval requests. Bot portraits and names identify the sender. Existing posting rules and held posts stay in place.
+
+  See where an answer goes and whether the agent received it or finished the work. Unavailable actions explain what happened. Saving a file to the vault leaves sending an excerpt to Chat up to you.
+
+  On phones, the chat follows the visible screen when the keyboard opens. The latest reply stays above the composer unless you’ve scrolled back to read older messages.
+
 ## 0.31.0-beta.13
 
 ### Patch Changes
