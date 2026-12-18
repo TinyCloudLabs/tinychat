@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require a successful build or an intentional non-native PR skip
+      - name: Require a successful build or an intentional non-native PR or merge-queue skip
         env:
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
@@ -62,6 +62,6 @@ jobs:
           [[ "$CHANGES" == success ]]
           case "$NATIVE:$EVENT" in
             true:*) [[ "$BUILD" == success ]] ;;
-            false:pull_request) [[ "$BUILD" == skipped ]] ;;
+            false:pull_request|false:merge_group) [[ "$BUILD" == skipped ]] ;;
             *) exit 1 ;;
           esac
