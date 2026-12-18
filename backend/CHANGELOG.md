@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.2-beta.0
+
+### Patch Changes
+
+- f3a576f: Allow an additional private assistant to read saved meeting details, notes and transcripts when you ask in chat. Turn access on or off for each bot under Agent access. Your existing Meetings permission must also be active.
+
 ## 0.18.1
 
 ### Patch Changes
