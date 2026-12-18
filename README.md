@@ -27,12 +27,13 @@ contact sheet.
 
 `mobile.yml`, `desktop.yml`, `transcript-eval.yml` and `frontend.yml` always report
 their aggregate checks: **Mobile checks**, **Desktop checks**, **Metal checks** and
-**WebKit checks**. A skipped native job is accepted only on a pull request whose
-input detector succeeded and found no matching paths. Failed, cancelled or
+**WebKit checks**. A skipped native job is accepted only on a pull request or
+merge-queue entry whose input detector succeeded and found no matching paths. Failed, cancelled or
 unexpectedly skipped builds fail the aggregate check; existing job names remain
 unchanged.
 
-`.github/workflows/native-changes.yml` compares the whole PR with its merge base,
+`.github/workflows/native-changes.yml` compares the whole PR with its merge base
+(a merge-queue entry with the queue's base commit),
 including deleted files and both sides of renames. Native inputs include all of
 `mobile/`, `desktop/`, `ios/`, `android/`, `frontend/`, `packages/`, `patches/`,
 `scripts/`, `test/`, `.github/`, `agent-skills/` and `agent-setup/`. Every root-level
@@ -48,14 +49,15 @@ Swift/Rust-only, backend-source-only and documentation-only PRs skip WebKit.
 Run the real-git input fixtures with
 `python3 .github/scripts/test-native-changes.py`; PR input jobs run them too.
 
-All macOS checks run without path selection on `merge_group`, every push to
-`main` or `release/**`, and the repository's `exo-desktop@*`,
+Merge-queue entries select macOS work with the same rules, so an entry with no
+native input leaves the shared macOS runners to releases; the full frontend suite
+still runs there because it is a required check. All macOS checks run without path
+selection on every push to `main` or `release/**`, and the repository's `exo-desktop@*`,
 `@tinychat/frontend@*` and `@tinychat/backend@*` release tags. Signing and release
 publication remain in their existing workflows. These four CI workflows cancel
 superseded PR runs and superseded pushes to `main`, grouped by workflow and PR/ref.
 Manual, scheduled, tag, release-branch and merge-queue runs stay independent and
-are not cancelled. Main currently has no merge queue; enabling one is a
-repository-admin decision. The latest main push still runs the full checks.
+are not cancelled. The latest main push still runs the full checks.
 
 ## Local TLS
 

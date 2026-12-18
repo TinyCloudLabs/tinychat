@@ -429,7 +429,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require successful WebKit checks or an intentional unrelated PR skip
+      - name: Require successful WebKit checks or an intentional unrelated PR or merge-queue skip
         env:
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.webkit-paths.result }}
@@ -439,7 +439,7 @@ jobs:
           [[ "$CHANGES" == success ]]
           case "$FRONTEND:$EVENT" in
             true:*) [[ "$WEBKIT" == success ]] ;;
-            false:pull_request) [[ "$WEBKIT" == skipped ]] ;;
+            false:pull_request|false:merge_group) [[ "$WEBKIT" == skipped ]] ;;
             *) exit 1 ;;
           esac
 

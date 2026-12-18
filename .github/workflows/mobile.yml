@@ -436,7 +436,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require successful builds or an intentional non-native PR skip
+      - name: Require successful builds or an intentional non-native PR or merge-queue skip
         env:
           EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
@@ -452,12 +452,12 @@ jobs:
           [[ "$CHANGES" == success && "$IOS_CHANGES" == success ]]
           case "$NATIVE:$EVENT" in
             true:*) native_expected=success ;;
-            false:pull_request) native_expected=skipped ;;
+            false:pull_request|false:merge_group) native_expected=skipped ;;
             *) exit 1 ;;
           esac
           case "$IOS_INPUTS:$EVENT" in
             true:*) ios_expected=success ;;
-            false:pull_request) ios_expected=skipped ;;
+            false:pull_request|false:merge_group) ios_expected=skipped ;;
             *) exit 1 ;;
           esac
           [[ "$ANDROID" == "$native_expected" && "$SMOKE_SCRIPT" == "$native_expected" ]]

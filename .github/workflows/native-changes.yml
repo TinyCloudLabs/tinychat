@@ -1,6 +1,7 @@
 name: Native build inputs
 
-# Shared by the native CI callers; releases and merge queues never select paths.
+# Shared by the native CI callers. Pull requests and merge-queue entries select
+# macOS work by path; pushes, tags and releases never select paths.
 on:
   workflow_call:
     inputs:
@@ -26,7 +27,7 @@ jobs:
       frontend: ${{ steps.diff.outputs.frontend }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -39,12 +40,12 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           COMPONENT: ${{ inputs.component }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           component=${COMPONENT:-native}
           case "$component" in native|desktop|mobile|metal|webkit) ;; *) exit 1 ;; esac
-          if [[ "$EVENT" != pull_request ]]; then
+          if [[ "$EVENT" != pull_request && "$EVENT" != merge_group ]]; then
             printf 'native=true\nfrontend=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -98,5 +99,8 @@ jobs:
                 native=true ;;
             esac
           done < "$RUNNER_TEMP/native-paths"
+          # A merge-queue entry selects only macOS work by path; the required frontend
+          # suite keeps running in full there.
+          if [[ "$EVENT" == merge_group ]]; then frontend=true; fi
           printf 'native=%s\nfrontend=%s\n' "$native" "$frontend" >> "$GITHUB_OUTPUT"
           printf '%s inputs: %s; frontend/WebKit inputs: %s\n' "$component" "$native" "$frontend" >> "$GITHUB_STEP_SUMMARY"
