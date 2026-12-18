@@ -31,11 +31,14 @@ describe("the tile's Stop, loaded on first use", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => undefined);
     try {
       const calls: string[] = [];
+      const failure = new TypeError("Failed to fetch dynamically imported module: /assets/stopShortcut-x.js");
       const unwatch = watchStopRequestsLater(() => ({ state: { phase: "recording" }, stop: () => calls.push("stop") }),
-        () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/stopShortcut-x.js")));
-      await settle();
+        () => Promise.reject(failure));
+      // The loader already queued its rejection handler. A timer would also capture unrelated background warnings.
+      await Promise.resolve();
       expect(calls).toEqual([]);
       expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith("[recordShortcut] Could not listen for Stop recording", failure);
       expect(() => unwatch()).not.toThrow();
     } finally {
       warn.mockRestore();
