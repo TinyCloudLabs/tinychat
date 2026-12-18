@@ -28,6 +28,8 @@ export interface Bot {
   environment: BotEnvironment;
   state: BotState;
   createdAt: string;
+  /** Requested at creation for a private sibling. The owner still grants access separately for this bot. */
+  archiveHistory?: true;
   /** Deleting only: when the owner asked for the deletion. */
   deletingSince?: string;
   /** Deleting only: no permission to save history is accepted for this bot any more. Set before its stored one is removed. */
@@ -39,7 +41,7 @@ export interface DeletedBot { key: string; name: string; revoke?: { cid: string 
 export interface OwnerBots { v: 1; seq: number; bots: Bot[]; deleted: DeletedBot[] }
 
 /** `seq` is the counter of the write that stored the bot: the service is told the bot's state under it. */
-export type CreateResult = { ok: true; bot: Bot; seq: number } | { ok: false; error: "invalid_name" | "invalid_shape" | "invalid_colour" | "name_taken" | "bot_limit" };
+export type CreateResult = { ok: true; bot: Bot; seq: number } | { ok: false; error: "invalid" | "invalid_name" | "invalid_shape" | "invalid_colour" | "name_taken" | "bot_limit" };
 export type UpdateResult = { ok: true; bot: Bot } | { ok: false; error: "invalid" | "invalid_name" | "invalid_shape" | "invalid_colour" | "name_taken" | "bot_deleting" | "not_found" };
 /** `seq` is the counter of the record that holds the bot as being deleted. */
 export type DeleteResult = { ok: true; bot: Bot; seq: number } | { ok: false; error: "main_fixed" | "delete_limit" | "not_found" };
@@ -105,21 +107,24 @@ function parseBot(raw: unknown): Bot {
   const environment = field(raw, "environment");
   const state = field(raw, "state");
   const createdAt = field(raw, "createdAt");
+  const archiveHistory = field(raw, "archiveHistory");
   const deletingSince = field(raw, "deletingSince");
   const grantClosed = field(raw, "grantClosed");
   const revoke = parseRevoke(field(raw, "revoke"));
   if (typeof key !== "string" || (key !== MAIN_BOT_KEY && !BOT_KEY.test(key))
     || typeof name !== "string" || typeof shape !== "string" || typeof colour !== "string"
     || (environment !== "private" && environment !== "regular")
+    || (archiveHistory !== undefined && (archiveHistory !== true || key === MAIN_BOT_KEY || environment !== "private"))
     || (state !== "active" && state !== "suspended" && state !== "deleting")
     || typeof createdAt !== "string") throw new RegistryUnavailable("bot");
+  const bot: Bot = { key, name, shape, colour, environment, state, createdAt, ...(archiveHistory ? { archiveHistory } : {}) };
   // A bot's deletion bookkeeping must fit its state: all of it only while it is being deleted, and never on Main.
   if (state !== "deleting") {
     if (deletingSince !== undefined || grantClosed !== undefined || revoke !== undefined) throw new RegistryUnavailable("bot");
-    return { key, name, shape, colour, environment, state, createdAt };
+    return bot;
   }
   if (key === MAIN_BOT_KEY || typeof deletingSince !== "string" || (grantClosed !== undefined && grantClosed !== true)) throw new RegistryUnavailable("bot");
-  return { key, name, shape, colour, environment, state, createdAt, deletingSince, ...(grantClosed ? { grantClosed: true as const } : {}), ...(revoke ? { revoke } : {}) };
+  return { ...bot, deletingSince, ...(grantClosed ? { grantClosed: true as const } : {}), ...(revoke ? { revoke } : {}) };
 }
 
 function parseDeleted(raw: unknown): DeletedBot {
@@ -195,10 +200,11 @@ export class BotsRegistry {
   }
 
   /** Creates a private bot. `privateLimit` is how many private bots this owner may have, Main included. */
-  async create(address: string, input: { name?: unknown; shape?: unknown; colour?: unknown }, privateLimit: number): Promise<CreateResult> {
+  async create(address: string, input: { name?: unknown; shape?: unknown; colour?: unknown; archiveHistory?: unknown }, privateLimit: number): Promise<CreateResult> {
     const name = checkedName(input.name);
     if (name === undefined) return { ok: false, error: "invalid_name" };
-    const { shape, colour } = input;
+    const { shape, colour, archiveHistory } = input;
+    if (archiveHistory !== undefined && archiveHistory !== true) return { ok: false, error: "invalid" };
     if (!isBotShape(shape)) return { ok: false, error: "invalid_shape" };
     if (!isBotColour(colour)) return { ok: false, error: "invalid_colour" };
     const { result, row } = await this.#mutate<{ ok: true; bot: Bot } | Extract<CreateResult, { ok: false }>>(address, current => {
@@ -212,7 +218,7 @@ export class BotsRegistry {
         if (tries >= MAX_ATTEMPTS) throw new RegistryUnavailable("key");
         key = this.#newKey();
       }
-      const bot: Bot = { key, name, shape, colour, environment: "private", state: "active", createdAt: this.#now().toISOString() };
+      const bot: Bot = { key, name, shape, colour, environment: "private", state: "active", createdAt: this.#now().toISOString(), ...(archiveHistory ? { archiveHistory } : {}) };
       return { result: { ok: true, bot }, next: { bots: [...current.bots, bot], deleted: current.deleted } };
     });
     return result.ok ? { ok: true, bot: result.bot, seq: row.seq } : result;
@@ -327,8 +333,7 @@ export class BotsRegistry {
     await this.#mutate<undefined>(address, current => {
       if (!current.bots.some(bot => bot.key === key && bot.revoke) && !current.deleted.some(entry => entry.key === key && entry.revoke)) return { result: undefined };
       const bots = current.bots.map((bot): Bot => (bot.key !== key ? bot : {
-        key: bot.key, name: bot.name, shape: bot.shape, colour: bot.colour, environment: bot.environment, state: bot.state, createdAt: bot.createdAt,
-        ...(bot.deletingSince !== undefined ? { deletingSince: bot.deletingSince } : {}),
+        ...publicBot(bot),
         ...(bot.grantClosed ? { grantClosed: true as const } : {}),
       }));
       const deleted = current.deleted.map((entry): DeletedBot => (entry.key === key ? { key: entry.key, name: entry.name } : entry));
@@ -373,7 +378,9 @@ export class BotsRegistry {
 }
 
 export type AdmissionRefusal = "unknown_source" | "unknown_target" | "same_bot" | "source_not_active" | "target_not_active" | "different_environment" | "unavailable";
-export type Admission = { admitted: true } | { admitted: false; reason: AdmissionRefusal };
+// An older relay accepts only literal true. A separate verdict makes it refuse an archived target
+// instead of silently dropping a new condition attached to an ordinary approval.
+export type Admission = { admitted: true | "with_history" } | { admitted: false; reason: AdmissionRefusal };
 
 /**
  * May `sourceKey` message `targetKey`? Both are looked up in this one owner's record. `callerEnvironment` is the
@@ -389,7 +396,7 @@ export function admission(row: OwnerBots, sourceKey: string, targetKey: string, 
   if (source.state !== "active") return { admitted: false, reason: "source_not_active" };
   if (target.state !== "active") return { admitted: false, reason: "target_not_active" };
   if (source.environment !== target.environment) return { admitted: false, reason: "different_environment" };
-  return { admitted: true };
+  return { admitted: target.archiveHistory ? "with_history" : true };
 }
 
 /** An owner's bots in the order they are listed: Main first, then oldest first. */
@@ -427,6 +434,7 @@ export function turnNameHook(registry: BotsRegistry): (ownerDid: string, key: st
 export function publicBot(bot: Bot): Omit<Bot, "grantClosed" | "revoke"> {
   return {
     key: bot.key, name: bot.name, shape: bot.shape, colour: bot.colour, environment: bot.environment, state: bot.state, createdAt: bot.createdAt,
+    ...(bot.archiveHistory ? { archiveHistory: bot.archiveHistory } : {}),
     ...(bot.deletingSince !== undefined ? { deletingSince: bot.deletingSince } : {}),
   };
 }

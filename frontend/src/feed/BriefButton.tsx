@@ -1,10 +1,48 @@
-import { useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { FileTextIcon } from "lucide-react";
 import { lazyTab } from "@/shell/lazyTab";
 import type { Brief } from "./brief";
 
 /** The brief's sheet and its reader, in a chunk of their own: boot never needs them (TC-2882). */
 export const LazyBriefSheet = lazyTab("the brief", () => import("./BriefSheet").then((module) => module.BriefSheet));
+
+type ReadBody = (key: string, signal: AbortSignal) => Promise<string>;
+type BriefHost = { show: (brief: Brief, readBody: ReadBody | undefined, trigger: HTMLElement) => void; trigger: HTMLElement | null };
+
+const BriefHostContext = createContext<BriefHost | null>(null);
+
+/** Whether any part of `node` is inside the window, so moving focus back to it needs no scroll. */
+function inView(node: HTMLElement): boolean {
+  const box = node.getBoundingClientRect();
+  return box.bottom > 0 && box.top < window.innerHeight && box.right > 0 && box.left < window.innerWidth;
+}
+
+/**
+ * One brief sheet for a whole list of cards (TC-4739). The sheet is hosted here, not inside the card that opened it,
+ * so a newer revision of that card, a re-sort or a card arriving above it never unmounts the sheet while the owner
+ * reads. On close, focus goes back to "Read the brief" without scrolling the list when that button is on screen;
+ * when that button is off screen or left the list meanwhile, focus does not jump back to it and the list does not move.
+ */
+export function BriefSheetHost({ children, onOpenChange }: { children: ReactNode; onOpenChange?: (open: boolean) => void }) {
+  const [shown, setShown] = useState<{ brief: Brief; readBody?: ReadBody; trigger: HTMLElement } | null>(null);
+  const [open, setOpen] = useState(false);
+  const change = useCallback((next: boolean) => { setOpen(next); onOpenChange?.(next); }, [onOpenChange]);
+  const show = useCallback((brief: Brief, readBody: ReadBody | undefined, trigger: HTMLElement) => {
+    setShown({ brief, ...(readBody ? { readBody } : {}), trigger });
+    change(true);
+  }, [change]);
+  const trigger = open ? shown?.trigger ?? null : null;
+  const host = useMemo(() => ({ show, trigger }), [show, trigger]);
+  return <BriefHostContext.Provider value={host}>
+    {children}
+    {shown && <LazyBriefSheet brief={shown.brief} readBody={shown.readBody} open={open} onOpenChange={change}
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        const back = shown.trigger;
+        if (back.isConnected && inView(back)) back.focus({ preventScroll: true });
+      }} />}
+  </BriefHostContext.Provider>;
+}
 
 /** "Read the brief": a quiet control on an open card that opens its brief in a sheet. */
 export function BriefButton({
@@ -13,21 +51,25 @@ export function BriefButton({
   className = "",
 }: {
   brief: Brief;
-  readBody?: (key: string, signal: AbortSignal) => Promise<string>;
+  readBody?: ReadBody;
   className?: string;
 }) {
+  const host = useContext(BriefHostContext);
   const [open, setOpen] = useState(false);
+  const [button, setButton] = useState<HTMLButtonElement | null>(null);
+  const expanded = host ? host.trigger !== null && host.trigger === button : open;
   return <>
     <button
+      ref={setButton}
       type="button"
       aria-haspopup="dialog"
-      aria-expanded={open}
-      onClick={() => setOpen(true)}
+      aria-expanded={expanded}
+      onClick={(event) => host ? host.show(brief, readBody, event.currentTarget) : setOpen(true)}
       className={`inline-flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 text-sm text-foreground transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:bg-surface-2 fine:min-h-10 ${className}`}
     >
       <FileTextIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       Read the brief
     </button>
-    <LazyBriefSheet brief={brief} readBody={readBody} open={open} onOpenChange={setOpen} />
+    {!host && <LazyBriefSheet brief={brief} readBody={readBody} open={open} onOpenChange={setOpen} />}
   </>;
 }

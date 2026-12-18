@@ -7478,7 +7478,7 @@ test("C:F1 IDB acknowledged hold quota refuses claim and keeps pending PTX until
   const h=harness({pending,jobs:[job("completed")],result:{...TRANSCRIPT,segments:[{id:"s",speaker_id:"channel_0",channel:0,start:0,end:1,text:"synthetic-original"}],text:"synthetic-original"}});
   const originalPut=C_IDBObjectStore.prototype.put; let refuse=true,refusals=0;
   C_IDBObjectStore.prototype.put=function(...args:Parameters<typeof originalPut>){
-    if(this.name==="held"&&refuse){refusals++;throw new DOMException("synthetic quota","QuotaExceededError");}
+    if((this.name==="held"||this.name==="held_sealed")&&refuse){refusals++;throw new DOMException("synthetic quota","QuotaExceededError");}
     return originalPut.apply(this,args);
   };
   const originalKv=c.tcw.kv.put.bind(c.tcw.kv); let bodyRefuse=true;
@@ -7734,10 +7734,14 @@ for(const status of ["signed_out","transitioning"] as const){
         // TC-2785 Naomi ruling: hide the public read; retain exact durable identity for A's return.
         expect(await held.readHeld("rec-1")).toBeNull();
         const { request, transact } = await import("./web/idb");
-        const database = await request(c.env.factory.open("exo-held-results", 2));
-        const retained = await transact(database, ["held"], "readonly", (tx) => request(tx.objectStore("held").get([c.tcw.did,"rec-1"])));
-        expect(retained).toMatchObject({holdId:receipt.holdId,provider:{transcriptionId:ID},hash:await transcriptHash(c.input().transcript.sentences)});
+        const { HELD_RESULTS_DB_VERSION, HELD_SEALED_STORE, readExistingHeldResults } = await import("./heldResults");
+        const database = await request(c.env.factory.open("exo-held-results", HELD_RESULTS_DB_VERSION));
+        const rawSealed = await transact(database, [HELD_SEALED_STORE], "readonly", (tx) => request(tx.objectStore(HELD_SEALED_STORE).getAll()));
         database.close();
+        expect(rawSealed).toHaveLength(1);
+        expect(JSON.stringify(rawSealed)).not.toContain("synthetic-original");
+        const retained = (await readExistingHeldResults(c.env.factory)).find((row) => row.did === c.tcw.did && row.sourceId === "rec-1");
+        expect(retained).toMatchObject({holdId:receipt.holdId,provider:{transcriptionId:ID},hash:await transcriptHash(c.input().transcript.sentences)});
         expect(await readTranscriptCommit(c.tcw,"rec-1")).toEqual(canonicalBefore);
         expect(h.creates).toEqual([]);expect(h.removed).toEqual([]);
         await fake.plugin.setAccountState({status:"signed_in",accountDid:c.tcw.did,transitionGen:3});
@@ -7747,7 +7751,7 @@ for(const status of ["signed_out","transitioning"] as const){
           expect(h.removed).toEqual([ID]);
         }else await held.discard(c.tcw,"rec-1",receipt.holdId,operation);
         expect(await held.readHeld("rec-1")).toBeNull();
-      }finally{c.unmount();}
+      }finally{__setVoiceNotesForTests(originalVoiceNotes,{available:null});c.unmount();}
     });
   }
 }
@@ -7903,13 +7907,26 @@ describe("C:R3 EP1 real locked held recovery", () => {
         },
       };
       const scheduled: { callback: () => void; delay: number }[] = [];
-      const make = (held: typeof first) => createVoiceNoteTranscriber({ cloud: h.cloud, held,
-        consent: { get: () => true, set: () => {} }, holds: memoryHoldStore(), tcw: () => tcw,
-        checkRetryMs: [], failedBackoffMs: [15000], timer: {
-          schedule: (callback, delay) => { scheduled.push({ callback, delay }); return scheduled.length; },
-          cancel: () => {},
-        },
-      });
+      const make = (store: typeof first) => {
+        // check() starts the held drain and the general recovery scan concurrently.
+        // Release their real initial reads in call order so the scan sees the active
+        // drain before its lock miss clears the job. Replay reads proceed normally.
+        const reads: ReturnType<typeof store.listHeld>[] = [];
+        const listed = Promise.withResolvers<Awaited<ReturnType<typeof store.listHeld>>[]>();
+        const held = { ...store, listHeld: async () => {
+          if (reads.length === 2) return store.listHeld();
+          const index = reads.push(store.listHeld()) - 1;
+          if (reads.length === 2) listed.resolve(Promise.all(reads));
+          return (await listed.promise)[index]!;
+        } };
+        return createVoiceNoteTranscriber({ cloud: h.cloud, held,
+          consent: { get: () => true, set: () => {} }, holds: memoryHoldStore(), tcw: () => tcw,
+          checkRetryMs: [], failedBackoffMs: [15000], timer: {
+            schedule: (callback, delay) => { scheduled.push({ callback, delay }); return scheduled.length; },
+            cancel: () => {},
+          },
+        });
+      };
       controllerA = make(heldFirst);
       controllerB = make(heldSecond);
       const a = controllerA, b = controllerB;

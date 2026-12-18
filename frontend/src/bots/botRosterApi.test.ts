@@ -66,6 +66,30 @@ test("a table roster still lists bots while the account plan is unavailable", as
   expect(await fakeApi([Response.json(response)]).api.list()).toEqual(response);
 });
 
+test("archive availability and a private bot's opt-in require literal true", async () => {
+  const bot = { ...main, key: "ab".repeat(16), name: "Research" };
+  const regular = { ...bot, key: "bc".repeat(16), name: "Other", environment: "regular" };
+  for (const flag of [true, false, "true", 1, null, undefined]) {
+    const response = { ...roster, canArchiveHistory: flag, bots: [main, bot, regular].map(b => ({ ...b, archiveHistory: flag })) };
+    const parsed = await fakeApi([Response.json(response)]).api.list();
+    expect(parsed.canArchiveHistory).toBe(flag === true ? true : undefined);
+    expect(parsed.bots.map(b => b.archiveHistory)).toEqual([undefined, flag === true ? true : undefined, undefined]);
+  }
+});
+
+test("only an explicit creation choice sends archiveHistory, even when an edit reuses a saved bot", async () => {
+  const appearance = { name: "Research", shape: "sprout", colour: "teal" } as const;
+  const bot = { ...main, ...appearance, key: "ab".repeat(16), archiveHistory: true };
+  const { api, calls } = fakeApi([Response.json({ bot }, { status: 201 }), Response.json({ bot })]);
+  const saved = await api.create({ ...appearance, archiveHistory: true });
+  expect(saved.archiveHistory).toBe(true);
+  expect(await api.update(saved.key, saved)).toEqual(bot);
+  expect(calls.map(call => [call.method, JSON.parse(String(call.body))])).toEqual([
+    ["POST", { ...appearance, archiveHistory: true }],
+    ["PATCH", appearance],
+  ]);
+});
+
 test("create and restyle send only editable fields and report conflicts", async () => {
   const bot = { ...main, key: "ab".repeat(16), name: "Research", shape: "sprout", colour: "teal" };
   const { api, calls } = fakeApi([

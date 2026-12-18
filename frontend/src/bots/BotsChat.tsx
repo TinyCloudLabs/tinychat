@@ -39,6 +39,7 @@ export interface ControllerBot {
   /** The look the roster holds; Edit starts from it. */
   shape?: ShapeId;
   colour?: ColourId;
+  archiveHistory?: true;
 }
 
 /** The account's bots, from the roster (useBots.ts): Main first. */
@@ -59,10 +60,10 @@ export interface BotHistoryAccess {
   /** Foreground only: may ask the owner to approve, as Main's chat does on first use. */
   authorize(onApproval?: (waiting: boolean) => void): Promise<void>;
   /** Hands the backend this bot's permission to save into its own directory; never asks the owner. */
-  grant(key: string): Promise<void>;
+  grant(key: string, bot?: ControllerBot): Promise<void>;
   /** Whether this bot's history is saved at all; omitted means every bot's is. A bot that saves none is never authorised, granted, read or asked for a notice. */
-  saves?(key: string): boolean;
-  read(key: string, signal?: AbortSignal, onListed?: () => void): Promise<BotMessage[]>;
+  saves?(key: string, bot?: ControllerBot): boolean;
+  read(key: string, signal?: AbortSignal, onListed?: () => void, bot?: ControllerBot): Promise<BotMessage[]>;
   /** Asks the owner for the network-wide decrypt that opens earlier (v1) history; true when approved. Only the "Move earlier history" action calls it. Omitted: earlier history cannot be moved from here. */
   requestEarlierHistory?(): Promise<boolean>;
 }
@@ -170,11 +171,17 @@ export function BotsChat<Bot extends ControllerBot>({
   const sourceFor = useCallback((key: string): BotChatSource => {
     // A source is created for one send or one history load. When a send starts
     // its own load the exact same source has just completed the grant checks.
+    const bot = controller.roster?.bots.find((entry) => entry.key === key);
     let prepared: boolean | undefined;
     const authorize = async () => {
-      if (!history || history.saves?.(key) === false || !(await history.enabled())) return false;
+      if (!history || history.saves?.(key, bot) === false) return false;
+      if (!(await history.enabled())) {
+        // Never start a new local-only conversation for a bot created with an archive.
+        if (key !== "main" && bot?.archiveHistory) throw new Error("history_unavailable");
+        return false;
+      }
       await history.authorize((waiting) => setUnlocking(waiting ? key : null));
-      await history.grant(key);
+      await history.grant(key, bot);
       return true;
     };
     const listConversation: NonNullable<BotChatSource["listConversation"]> = async (signal, onSnapshot) => {
@@ -185,7 +192,7 @@ export function BotsChat<Bot extends ControllerBot>({
         ? await chatApi.listConversation(key, signal)
         : { messages: await chatApi.listMessages(key, signal), activity: [] };
       if (!canReadArchive) return local;
-      const archived = await history!.read(key, signal, () => onSnapshot?.(local));
+      const archived = await history!.read(key, signal, () => onSnapshot?.(local), bot);
       return { ...local, messages: [...new Map([...archived, ...local.messages].map((message) => [message.id, message])).values()] };
     };
     return {
@@ -195,7 +202,7 @@ export function BotsChat<Bot extends ControllerBot>({
       prepare: async () => { prepared = await authorize(); },
       onNoReply: key === "main" ? () => refreshRequests.current() : undefined,
     };
-  }, [chatApi, history]);
+  }, [chatApi, history, controller.roster]);
   const chats = useBotChats(sourceFor);
   useEffect(() => { onChats?.(chats); }, [chats, onChats]);
   useEffect(() => () => onChats?.(null), [onChats]);
@@ -311,15 +318,14 @@ export function BotsChat<Bot extends ControllerBot>({
     }
     : undefined;
 
-  // The expiry notice of the bot on screen, read again every 30 seconds while the Chat slot shows. The permission is
-  // handed over first, as Main's chat over Home does, so a notice that a renewal settles goes away.
+  // Only Main renews during polling. An additional bot gets its first grant after foreground authorization.
   const [notice, setNotice] = useState<{ key: string; notice: HistoryNotice | null } | null>(null);
   useEffect(() => {
-    if (!active || !history || waiting || history.saves?.(shown.key) === false) return;
+    if (!active || !history || waiting || history.saves?.(shown.key, shown) === false) return;
     let current = true;
     const key = shown.key;
     const load = async () => {
-      await history.grant(key).catch(() => {});
+      if (key === "main") await history.grant(key).catch(() => {});
       const value = await chatApi.readNotice(key).catch(() => undefined);
       if (current && value !== undefined) setNotice({ key, notice: value });
     };
@@ -328,7 +334,7 @@ export function BotsChat<Bot extends ControllerBot>({
       current = false;
       stop();
     };
-  }, [active, chatApi, history, shown.key, waiting]);
+  }, [active, chatApi, history, shown, waiting]);
 
   // Main's chat over Home talks to the same Main: coming back to the Chat slot reads the conversation on screen again.
   const wasActive = useRef(active);
@@ -345,7 +351,7 @@ export function BotsChat<Bot extends ControllerBot>({
     [chatApi, shown.key],
   );
 
-  const requestEarlier = history?.saves?.(shown.key) === false ? undefined : history?.requestEarlierHistory;
+  const requestEarlier = history?.saves?.(shown.key, shown) === false ? undefined : history?.requestEarlierHistory;
   const reloadShown = useCallback(() => chats?.loadHistory(shown.key), [chats, shown.key]);
   const earlierHistory = useMemo<EarlierHistoryMove | undefined>(
     () => requestEarlier ? { bot: shown.key, request: requestEarlier, reload: reloadShown } : undefined,
@@ -381,6 +387,7 @@ export function BotsChat<Bot extends ControllerBot>({
     key: shown.key,
     name: shown.name,
     private: shown.environment === "private",
+    archiveHistory: shown.archiveHistory,
     runtime: shown.key === "main" ? appliedRuntime ?? mainRuntime : undefined,
     face: faceOf(shown),
   };

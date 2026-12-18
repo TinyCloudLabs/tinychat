@@ -3,6 +3,7 @@ import { ownerThreadResponseKey, parseThreadKey, publisherThreadReceipts, recent
 import type { HomeFeedEntry } from "./feedStoreTypes";
 import { CardConversation, type ConversationLine } from "./CardConversation";
 import { isOwnerAction } from "./ownerActions";
+import { isCardRating } from "./cardRatingNames";
 
 interface Props {
   entry: HomeFeedEntry;
@@ -35,7 +36,7 @@ function claimDeadline(value: unknown): number | undefined {
 export function threadSize(entry: HomeFeedEntry, record: BoardRecord, owner: SitrepOwnerData): number {
   const linked = new Set([...Object.values(owner.threadResponses ?? {}), ...(owner.outboundNotes ?? []).map((note) => note.responseId)]);
   return owner.threads.filter((message) => message.kind === record.kind && message.id === record.id).length
-    + (entry.responses?.filter((response) => response.kind === "message" && !isOwnerAction(response) && !linked.has(response.responseId)).length ?? 0)
+    + (entry.responses?.filter((response) => response.kind === "message" && !isOwnerAction(response) && !isCardRating(response) && !linked.has(response.responseId)).length ?? 0)
     + (owner.heldNotes?.length ?? 0);
 }
 
@@ -54,7 +55,7 @@ export function HomeCardThread({ entry, record, owner, busy, closed, stale = fal
   const liveClaims = messages.flatMap((message) => receiptsFor(message).reported.flatMap((receipt) => { const deadline = Date.parse(receipt.at) + 120_000; return receipt.state === "claimed" && deadline > clock ? [deadline] : []; }));
   const nextClaim = Math.min(...legacyClaims, ...liveClaims);
   const linked = new Set([...Object.values(owner.threadResponses ?? {}), ...(owner.outboundNotes ?? []).map((note) => note.responseId)]);
-  const plainMessages = entry.responses?.filter((response) => response.kind === "message" && !!response.text && !isOwnerAction(response) && !linked.has(response.responseId)) ?? [];
+  const plainMessages = entry.responses?.filter((response) => response.kind === "message" && !!response.text && !isOwnerAction(response) && !isCardRating(response) && !linked.has(response.responseId)) ?? [];
   useEffect(() => {
     if (!Number.isFinite(nextClaim)) return;
     const timer = window.setTimeout(() => setLocalClock(Date.now()), Math.min(Math.max(0, nextClaim - Date.now() + 1), 2_147_483_647));

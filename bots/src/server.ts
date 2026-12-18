@@ -37,10 +37,13 @@ const ALLOWED: Record<Operation, readonly BotState[]> = {
   history: ["active", "suspended", "deleting"],
 };
 
+const isFeedControl = (rest: string) => rest === "/feed-tasks" || rest === "/feed-tasks/v2" || rest === "/feed-posts";
+
 function operationOf(rest: string, method: string): Operation | undefined {
-  if (rest === "/feed-tasks" || rest === "/feed-posts") return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
+  if (isFeedControl(rest)) return method === "GET" ? "read" : method === "PUT" ? "turn" : undefined;
   if (rest.startsWith("/courier/")) return "read";
   if (rest === "/web" || rest === "/asks" || rest === "/reads" || rest === "/requests" || ANSWER_PATH.test(rest)) return "read";
+  if (rest === "/messages/with-history") return method === "POST" ? "turn" : undefined;
   if (rest === "/messages") return method === "POST" ? "turn" : "read";
   if (rest === "/history" || rest === "/history/stage" || rest === "/history/permission" || rest === "/history/notice") return "history";
   // Only the owner's signed call reaches this: no tool, turn or other bot has a path to it.
@@ -54,13 +57,14 @@ export interface BotApi {
    * `AppSource` is only ever this service's own composed reply. `date`, the owner's local date and time zone, is put on
    * the owner's own turns only.
    */
-  send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from?: "owner" | "bot" | AppSource, date?: OwnerDate): Promise<void>;
+  send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from?: "owner" | "bot" | AppSource, date?: OwnerDate, requireHistory?: boolean): Promise<void>;
   /** The name the owner sees, for the prompt's wording at the next sandbox start; never a source of trust. */
   setName?(botName: string): void;
   list(): Promise<ListedMessage[]>;
   listActivities?(): Promise<ActivityRecord[]>;
   historyPending?(): Promise<unknown>;
   historyNeedsGrantTag?(): boolean;
+  historyReady?(): boolean;
   historyStage?(staged: StagedHistory): Promise<void>;
   historyPermission?(owner: string, expiresAt?: number, validUntil?: number, grant?: HistoryGrantUpdate): Promise<void>;
   historyNotice?(): Promise<unknown>;
@@ -135,8 +139,10 @@ const HELD_REPLY = { text: MESSAGING_STRINGS.targetHeld, isError: true } as cons
  * Runs a turn in the target and returns its reply. A target whose conversation holds owner data it read, before the
  * turn or after it, sends no reply: what it answers could carry that data to the asking bot.
  */
-async function relayMessage(target: BotApi, owner: string, text: string): Promise<HostToolReply> {
+async function relayMessage(target: BotApi, owner: string, text: string, requireHistory: boolean): Promise<HostToolReply> {
   if (await target.holdsOwnerData?.()) return HELD_REPLY;
+  // Relays cannot obtain a grant. Only an owner can set one up, and send checks it again at turn start.
+  if (requireHistory && !target.historyReady?.()) return UNAVAILABLE_REPLY;
   let reply = "";
   let bytes = 0;
   let complete = false;
@@ -150,7 +156,7 @@ async function relayMessage(target: BotApi, owner: string, text: string): Promis
     },
     done: () => { complete = true; },
     error: code => { errorCode = code; },
-  }, owner, undefined, "bot");
+  }, owner, undefined, "bot", undefined, requireHistory);
   if (errorCode === "busy") return { text: MESSAGING_STRINGS.busy, isError: true };
   if (errorCode || !complete || !reply || bytes > MAX_BOT_REPLY_BYTES) return UNAVAILABLE_REPLY;
   if (await target.holdsOwnerData?.()) return HELD_REPLY;
@@ -170,10 +176,11 @@ function turnMessenger(options: AppOptions, owner: string, sourceKey: string, va
       try {
         // The backend checks current ownership, state and environment for every delivery, even if the manifest is stale.
         const decision = await admit(owner, sourceKey, targetKey);
-        if (signal.aborted || decision.admitted !== true || manifest.stateOf(owner, sourceKey) !== "active"
+        const requireHistory = decision.admitted === "with_history";
+        if (signal.aborted || (decision.admitted !== true && !requireHistory) || manifest.stateOf(owner, sourceKey) !== "active"
           || manifest.stateOf(owner, targetKey) !== "active") return UNAVAILABLE_REPLY;
         const target = targetKey === MAIN_KEY ? options.bots.forOwner(owner) : options.bots.forBot?.(owner, targetKey);
-        return target ? await relayMessage(target, owner, text) : UNAVAILABLE_REPLY;
+        return target ? await relayMessage(target, owner, text, requireHistory) : UNAVAILABLE_REPLY;
       } catch {
         return UNAVAILABLE_REPLY;
       }
@@ -365,7 +372,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
     catch { return new Response(null, { status: 503 }); }
     if (!state || state === "removed") return new Response(null, { status: 404 });
     if (!ALLOWED[operation].includes(state)) return Response.json({ error: "bot_state", state }, { status: 409 });
-    if (rest === "/feed-tasks" || rest === "/feed-posts") {
+    if (isFeedControl(rest)) {
       if (!signed) return new Response(null, { status: 401 });
       if (environment !== "private" || key !== MAIN_KEY || !options.feedTasksControlSocket) return new Response(null, { status: 404 });
       if (url.search) return new Response(null, { status: 400 });
@@ -513,7 +520,15 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       } catch { return Response.json({ error: "history_unavailable" }, { status: 503 }); }
       return new Response(null, { status: 405 });
     }
-    if (rest !== "/messages") return new Response(null, { status: 404 });
+    // A separate signed path makes older supervisors reject an enrolled bot's turn instead of
+    // silently accepting it without history. A 428 is strictly pre-dispatch and safe to retry.
+    const requireHistory = rest === "/messages/with-history";
+    if (requireHistory) {
+      if (!signed || key === MAIN_KEY || environment !== "private") return new Response(null, { status: 404 });
+      try {
+        if (!bot.historyReady?.()) return new Response(null, { status: 428 });
+      } catch { return new Response(null, { status: 503 }); }
+    } else if (rest !== "/messages") return new Response(null, { status: 404 });
 
     if (req.method === "POST") {
       const body: unknown = await req.json().catch(() => null);
@@ -550,7 +565,7 @@ export function createApp(options: AppOptions): (req: Request) => Promise<Respon
       }
       // A malformed date or time zone is dropped; the turn runs without it.
       const date = ownerDateFrom(isRecord(body) ? body.clientContext : undefined);
-      return eventStream(sink => bot.send(text, sink, owner, messenger, "owner", date), onSlowReaderDrop);
+      return eventStream(sink => bot.send(text, sink, owner, messenger, "owner", date, requireHistory), onSlowReaderDrop);
     }
     if (req.method === "GET") {
       try {

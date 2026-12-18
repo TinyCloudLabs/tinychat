@@ -20,6 +20,7 @@ export interface AnswerOption {
   id: string; label: string; detail?: string; cost?: string;
   /** "Request edits": a tap opens a text box in this option's slot (`editor`), prefilled with the agent's draft. */
   editable?: boolean;
+  invalidEdit?: boolean;
 }
 
 /** The last entry of every option list: it opens a box to write your own answer. Its id is the `choiceId` of a written answer's countdown. */
@@ -33,7 +34,7 @@ export const OWN_OPTION: AnswerOption = { id: "own-answer", label: "Your own ans
  * reads as the wait, with Undo and a line that runs out, and the others dim. "Your own answer" is the last button:
  * tapping it turns that same slot into the text field (no extra element appears below), and Cancel turns it back.
  */
-export function AnswerOptions({ options: given, suggested: recommended, pending, saving, chosen, disabled = false, own, editor, note, onChoose, onUndo, onSendNow }: {
+export function AnswerOptions({ options: given, suggested: recommended, pending, saving, chosen, disabled = false, own, editor, note, recipient, onChoose, onUndo, onSendNow }: {
   options: readonly AnswerOption[];
   /** The option the agent recommends. */
   suggested?: string;
@@ -51,6 +52,7 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
   editor?: { choiceId: string; box: ReactNode };
   /** Small text on its own line under the buttons, such as when the question expires. */
   note?: string;
+  recipient?: string;
   /** A tap on an option, with its label as the owner sees it (for `usePendingSend.start`). Never called for the own row. */
   onChoose: (choiceId: string, label: string) => void;
   onUndo: () => void;
@@ -95,11 +97,14 @@ export function AnswerOptions({ options: given, suggested: recommended, pending,
     }
   }
   const status = pending && waitingLabel ? `Your answer, ${waitingLabel}, sends in ${UNDO_SECONDS} seconds. Undo is available until then.` : saving ? "Sending…" : undone ? "Undone. Nothing was sent." : "";
-  // The legend is for screen readers only; the note (such as when the question expires) is its own line under the buttons.
   return <fieldset className="text-sm" onKeyDown={onKeyDown}>
     <legend className="sr-only">Choose an option</legend>
+    {recipient && <p className="mb-2 break-words text-sm text-muted-foreground">Your answer goes to <bdi className="font-medium text-foreground">{recipient}</bdi></p>}
     <div className="grid gap-2">
     {options.map((option, index) => {
+      if (option.invalidEdit) return <p key={option.id} className="break-words px-3.5 py-2 text-sm text-muted-foreground">
+        <bdi className="font-medium">{option.label}</bdi> · Editing unavailable. Ask the agent to resend this card.
+      </p>;
       const held = waitingId === option.id;
       const isOwn = option === OWN_OPTION;
       const writing = (isOwn && !!own?.open) || editor?.choiceId === option.id;

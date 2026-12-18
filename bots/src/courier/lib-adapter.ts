@@ -3,6 +3,7 @@ import * as courier from "@tinycloud/courier";
 import { deserializeDelegation, type TinyCloudNode } from "@tinycloud/node-sdk";
 import { isRecord } from "../guards";
 import { verifyCourierGrant, type CourierGrant } from "./grant-store";
+import { courierHost } from "./host";
 import { COURIER_PEER_MAX_MS } from "./pairing";
 import type { CourierIdentity } from "./identity";
 
@@ -113,18 +114,19 @@ export async function courierContext(owner: string, grant: CourierGrant, store: 
 export async function verifiedCourierContext(owner: string, grant: CourierGrant, store: CourierLibraryStore): Promise<CourierContext> {
   if (!store || typeof store.transaction !== "function") throw new Error("Courier requires its sealed transaction store");
   const verified = await verifyCourierGrant(owner, grant);
+  const host = courierHost();
   const value: LibraryContext = {
-    ownerDid: owner.toLowerCase(), courierDid: verified.identity.did, host: courier.DEFAULT_HOST,
+    ownerDid: owner.toLowerCase(), courierDid: verified.identity.did, host,
     node: verified.node, store,
     // No peer grants or process-global Courier state survive into a fresh reader.
     async createReader() { return (await verifyCourierGrant(owner, grant)).node; },
   };
-  return { identity: verified.identity, grant, host: courier.DEFAULT_HOST, kv: value };
+  return { identity: verified.identity, grant, host, kv: value };
 }
 
 function context(ctx: CourierContext): LibraryContext {
   const value = ctx.kv;
-  if (ctx.host !== courier.DEFAULT_HOST || ctx.grant.expiresAt <= Date.now() || !isRecord(value)
+  if (ctx.host !== courierHost() || ctx.grant.expiresAt <= Date.now() || !isRecord(value)
     || value.courierDid !== ctx.identity.did || value.host !== ctx.host || typeof value.ownerDid !== "string"
     || !value.node || typeof value.createReader !== "function" || !isRecord(value.store)
     || typeof value.store.transaction !== "function") throw new Error("invalid Courier context");

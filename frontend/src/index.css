@@ -176,6 +176,12 @@
   body {
     overscroll-behavior: none;
   }
+  /* Safari can pan the page as it opens the keyboard. Keep the shortened
+     chat aligned with the visible area. Leave sheets and page zoom alone. */
+  html[data-keyboard="open"] .tc-app-viewport:has([data-chat-composer]:focus) {
+    position: relative;
+    top: var(--tc-app-top, 0px);
+  }
   /* main.tsx measures UIKit's body size and normalizes it into this root scale.
      Keep the 16px design below the default so rem-based hit areas stay 44pt. */
   html[data-platform="ios"] {

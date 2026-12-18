@@ -35,9 +35,9 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
   history?: BotHistoryAccess | null;
   runnerActive?: boolean;
 }) {
-  const sessionHistory = useMemo(() => historyAccessFor(tcw), [tcw]);
   const runtimeApi = useMemo(() => trustbotRuntimeApiFor(tcw, undefined, { runnerActive }) ?? undefined, [tcw, runnerActive]);
   const { status, roster, reload, create } = useBots(rosterApi);
+  const sessionHistory = useMemo(() => historyAccessFor(tcw), [tcw]);
   // Edit and Delete bot (the bot panel) change the list, which does not update live, so it is read again after each.
   const manage = useMemo(() => ({
     update: async (key: string, input: Partial<CreateBotInput>) => {
@@ -119,7 +119,7 @@ export function BotsSurface({ account, active, onReconnect, api = defaultBotsApi
         />
       </div>
       {roster ? (
-        <CreateBotDialog open={creating} onOpenChange={setCreating} roster={roster} onCreate={create}
+        <CreateBotDialog open={creating} onOpenChange={setCreating} roster={roster} historyAvailable={roster.canArchiveHistory === true && history !== null} onCreate={create}
           onCreated={(bot) => { setHubOpen(false); navigate(botPath(bot.key)); }} />
       ) : null}
     </div>

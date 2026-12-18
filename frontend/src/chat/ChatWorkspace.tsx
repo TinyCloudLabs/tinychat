@@ -57,6 +57,8 @@ export function ChatWorkspace(props: {
   billingStatus: BillingStatus | null;
   /** Plan name and reset time for the message shown when a turn gets no reply for lack of credits. */
   getCreditLimitContext?: () => CreditLimitContext;
+  /** True while Classic Chat is visible; pauses background history prefetch when hidden. */
+  prefetchActive?: boolean;
 }) {
   const {
     agentEnabledRef, activeThreadIdRef, privateAccessRef, waitForInitialProbe, onDelegationError, capability,
@@ -113,6 +115,7 @@ export function ChatWorkspace(props: {
       waitForInitialProbe,
       onAgentDelegationError: onDelegationError,
       getCreditLimitContext: props.getCreditLimitContext,
+      prefetchActive: props.prefetchActive,
       meetingRetriever,
       meetingMessageRegistry,
       // ── Compaction deps (§D.3) ─────────────────────────────────────
@@ -175,6 +178,7 @@ export function ChatWorkspace(props: {
       props.onBackgroundUsageSettled,
       props.contextTokensFor,
       props.getCreditLimitContext,
+      props.prefetchActive,
       onDelegationError,
       waitForInitialProbe,
       meetingRetriever,

@@ -11,8 +11,10 @@ import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
 /** A card's status as the compact card and the grid show it. `status` is cardStatus's word, or a post's progress. */
 export function StatusMark({ status }: { status?: string }) {
   if (!status || status === "Information") return null;
-  if (status === "Needs you") return <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-indigo-600 px-2.5 text-[11px] font-semibold text-white dark:bg-indigo-500">Needs you</span>;
-  if (status === "Expired") return <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border bg-muted/70 px-1.5 text-label font-medium text-muted-foreground [&_svg]:size-3"><TimerOffIcon aria-hidden />Expired</span>;
+  if (status === "Needs you") return <span className="inline-flex h-5 shrink-0 items-center gap-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+    <span aria-hidden className="size-1.5 rounded-full bg-current" />Needs you
+  </span>;
+  if (status === "Expired") return <span className="inline-flex h-5 shrink-0 items-center gap-1 text-label font-medium text-muted-foreground"><TimerOffIcon aria-hidden className="size-3" />Expired</span>;
   const quiet = "inline-flex shrink-0 items-center gap-1 text-meta text-muted-foreground [&_svg]:size-3.5";
   if (status.startsWith("Waiting on")) return <span className={quiet} title={status}><Clock3Icon aria-hidden />Waiting</span>;
   if (status === "Answered") return <span className={quiet}><CheckCheckIcon aria-hidden />Answered</span>;
@@ -117,7 +119,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
   due?: string; now?: number;
   /** The agent's replies to your comments, at the row's end. */
   replies?: Replies;
-  /** cardStatus's word (or a post's progress); "Needs you" and undefined show none (the view says it). */
+  /** The card status or post progress. Only editorial rows repeat the section's "Needs you" label. */
   status?: string;
   /** The card's post, or its title when it has none. */
   text: string;
@@ -156,7 +158,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
       data-suggested-preview=""
       className={
         editorial
-          ? "mt-2 inline-flex max-w-full truncate rounded-full bg-indigo-500/[0.07] px-2.5 py-0.5 text-[12px] font-medium text-indigo-700 dark:bg-indigo-400/[0.12] dark:text-indigo-200"
+          ? "mt-2 block max-w-full truncate py-0.5 text-xs font-medium text-muted-foreground"
           : "mt-1 block truncate text-[12.5px] leading-[17px] text-muted-foreground"
       }
     >
@@ -185,7 +187,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
   }
   const hasEnd = !!thumb || !!type || !!due || hasMarks;
   // The row can omit the author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
-  const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), !needsYou && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
+  const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), (editorial || !needsYou) && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
     .filter((part): part is string => typeof part === "string" && part.trim() !== "").join(". ");
   if (editorial) {
     return (

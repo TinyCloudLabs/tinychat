@@ -8,7 +8,7 @@
 // the box. A comment, and a "Send again", waits out the answers' undo window (usePendingSend, so a view change or
 // pagehide sends it at once): it shows at once as your bubble with "Sending in 5s · Undo" under it, and Undo takes it
 // back into the box.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowUpIcon } from "lucide-react";
 import { ResponsiveSheet, ResponsiveSheetBody } from "@/components/ui/responsive-sheet";
 import type { HomeFeedEntry } from "./feedStoreTypes";
@@ -16,8 +16,13 @@ import { ComposerField } from "./ComposerField";
 import { StatefulSendButton } from "./StatefulSendButton";
 import { ShortTime } from "./ShortTime";
 import { COMMENT_COPY, InlineText, UNDO_SECONDS, usePendingSend } from "./cardKit";
+import { isReplyOnlyRevision } from "./replyOnlyRevision";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
+import { THREAD_MESSAGE_MAX_LENGTH } from "@tinyboilerplate/core/feed/sitrep";
 import { isOwnerAction } from "./ownerActions";
+import { isCardRating } from "./cardRatingNames";
+
+export const COMMENT_MAX_LENGTH = THREAD_MESSAGE_MAX_LENGTH;
 
 export interface ConversationLine {
   key: string;
@@ -36,6 +41,10 @@ export interface ConversationLine {
   held?: boolean;
   /** The agent's lines: the `key` of your comment this one answers. */
   replyTo?: string;
+  /** The agent's lines: set when this reply accompanied a content revision of the card. */
+  revisedCard?: { revision: number };
+  /** Neutral timeline divider emitted when content changed after owner comments without a linked reply. */
+  divider?: boolean;
   /** Yours: the delivery already reports it unconfirmed (typed receipts), whatever its age. */
   uncertain?: boolean;
   /** Yours: "Send again" cannot reach anyone (no routed recipient). */
@@ -44,53 +53,124 @@ export interface ConversationLine {
   note?: ReactNode;
 }
 
-/**
- * A plain card's conversation: your card messages on every revision of the card, and the agent's `payload.replies`
- * ({ text, at?, replyTo? }), each timed by its `at` or else the first revision that carried it. Replies are
- * append-only, so reply i first appears in the earliest revision with more than i replies.
- */
-export function plainConversation(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[] = []): ConversationLine[] {
-  const agent = entry.source.label;
-  const upTo = [...revisions, entry].filter((candidate) => candidate.state.card.revision <= entry.state.card.revision)
-    .sort((a, b) => a.state.card.revision - b.state.card.revision);
-  const lines: ConversationLine[] = [];
-  const seen = new Set<string>();
-  let count = 0;
-  for (const revision of upTo) {
-    for (const message of revision.responses ?? []) {
-      if (message.kind !== "message" || !message.text || isOwnerAction(message) || seen.has(message.responseId)) continue;
-      seen.add(message.responseId);
-      lines.push({ key: `me:${message.responseId}`, id: message.responseId, mine: true, text: message.text, at: message.createdAt, who: agent,
-        received: !!(revision.responseHandling?.[message.responseId]?.acknowledgement ?? entry.responseHandling?.[message.responseId]?.acknowledgement) });
-    }
-    const replies: unknown[] = Array.isArray(revision.state.card.payload?.replies) ? revision.state.card.payload.replies : [];
-    for (let index = count; index < replies.length; index++) {
-      const reply = replies[index];
-      if (!reply || typeof reply !== "object" || !("text" in reply) || typeof reply.text !== "string") continue;
-      lines.push({ key: `agent:${index}`, mine: false, text: reply.text, at: "at" in reply && typeof reply.at === "string" ? reply.at : revision.state.card.createdAt, who: agent,
-        ...("replyTo" in reply && typeof reply.replyTo === "string" ? { replyTo: `me:${reply.replyTo}` } : {}) });
-    }
-    count = Math.max(count, replies.length);
+function canonicalValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalValue).join(",")}]`;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${canonicalValue(record[key])}`).join(",")}}`;
   }
-  return lines.sort((a, b) => a.at.localeCompare(b.at));
+  return JSON.stringify(value) ?? "null";
 }
 
-/** Where your latest comment stands, as one word that moves on in place. */
-function commentStatus(line: ConversationLine, replies: number) {
-  return replies ? "Replied" : line.received ? "Received" : "Sent";
+/**
+ * A plain card's conversation: your card messages on every revision of the card, and the agent's `payload.replies`
+ * ({ id?, text, at?, replyTo?, revisedCard?, revision? }), deduplicated by `id` or canonical value across revisions
+ * so card-changing revisions that omit prior replies never drop new replies.
+ */
+export function plainConversation(entry: HomeFeedEntry, revisions: readonly HomeFeedEntry[] = []): ConversationLine[] {
+  const agent = entry.source?.label ?? "";
+  const byRevision = new Map<string, HomeFeedEntry>();
+  for (const candidate of [...revisions, entry]) {
+    if (candidate.state.card.revision > entry.state.card.revision) continue;
+    byRevision.set(`${candidate.state.card.revision}:${candidate.state.card.issuanceId}`, candidate);
+  }
+  const upTo = [...byRevision.values()].sort((a, b) => a.state.card.revision - b.state.card.revision);
+  const lines: ConversationLine[] = [];
+  const seen = new Set<string>();
+  const seenReplyIds = new Set<string>();
+  const seenCanonicalCounts = new Map<string, number>();
+  let agentSeq = 0;
+
+  for (let revIndex = 0; revIndex < upTo.length; revIndex++) {
+    const revision = upTo[revIndex]!;
+    const prev = revIndex > 0 ? upTo[revIndex - 1] : undefined;
+    for (const message of revision.responses ?? []) {
+      if (message.kind !== "message" || !message.text || isOwnerAction(message) || isCardRating(message) || seen.has(message.responseId)) continue;
+      seen.add(message.responseId);
+      const ack = revision.responseHandling?.[message.responseId]?.acknowledgement ?? entry.responseHandling?.[message.responseId]?.acknowledgement;
+      lines.push({
+        key: `me:${message.responseId}`,
+        id: message.responseId,
+        mine: true,
+        text: message.text,
+        at: message.createdAt,
+        who: agent,
+        received: Boolean(ack && ack.detail?.kind !== "delivery"),
+      });
+    }
+
+    const contentChanged = Boolean(prev && revision.state.card.revision > prev.state.card.revision && !isReplyOnlyRevision(prev, revision));
+    const replies: unknown[] = Array.isArray(revision.state.card.payload?.replies) ? revision.state.card.payload.replies : [];
+    const revCounts = new Map<string, number>();
+    let revHasLinkedReply = false;
+
+    for (const reply of replies) {
+      if (!reply || typeof reply !== "object") continue;
+      const item = reply as Record<string, unknown>;
+      if (typeof item.text !== "string") continue;
+      const explicitId = typeof item.id === "string" && item.id.trim() ? item.id.trim() : undefined;
+      if (explicitId) {
+        if (seenReplyIds.has(explicitId)) continue;
+        seenReplyIds.add(explicitId);
+      } else {
+        const canon = canonicalValue(item);
+        const occ = (revCounts.get(canon) ?? 0) + 1;
+        revCounts.set(canon, occ);
+        if (occ <= (seenCanonicalCounts.get(canon) ?? 0)) continue;
+        seenCanonicalCounts.set(canon, occ);
+      }
+
+      const key = explicitId ? `agent:${explicitId}` : `agent:${agentSeq++}`;
+      const at = typeof item.at === "string" ? item.at : revision.state.card.createdAt;
+      const replyTo = typeof item.replyTo === "string" && item.replyTo.trim() ? `me:${item.replyTo.trim()}` : undefined;
+      if (replyTo) revHasLinkedReply = true;
+      const explicitRevised = item.revisedCard === true;
+      const revNum = typeof item.revision === "number" && Number.isInteger(item.revision) && item.revision > 0 ? item.revision : revision.state.card.revision;
+      const revisedCard = explicitRevised || contentChanged ? { revision: revNum } : undefined;
+      lines.push({
+        key,
+        mine: false,
+        text: item.text,
+        at,
+        who: agent,
+        ...(replyTo ? { replyTo } : {}),
+        ...(revisedCard ? { revisedCard } : {}),
+      });
+    }
+
+    if (contentChanged && !revHasLinkedReply && lines.some((line) => line.mine)) {
+      lines.push({
+        key: `rev:${revision.state.card.revision}:${revision.state.card.issuanceId}`,
+        mine: false,
+        divider: true,
+        text: `${agent} updated the card`,
+        at: revision.state.card.createdAt,
+        who: agent,
+      });
+    }
+  }
+  return lines.sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /** How long a comment may go unconfirmed before it says so and offers "Send again". Agents acknowledge 8–56 s after
  * a response is stored, slow models up to 114 s; 120 s does not cry wolf on them. */
 export const UNCONFIRMED_AFTER_MS = 120_000;
 
-/** Your comments still waiting for the agent to confirm them: not received, not answered (a reply proves it got
- * there), not held, and not sent again since. A later comment of yours with the same words is the copy sent again,
- * and it carries the status from then on, so this holds across reloads without remembering anything. */
+/** Your comments still waiting for the agent to confirm them: not received, not answered (either a linked reply or
+ * an unlinked agent reply timestamped at or after the comment proves it got there), not held, and not sent again since. */
 export function awaitingConfirmation(lines: readonly ConversationLine[]): ConversationLine[] {
-  return lines.filter((line, index) => line.mine && !line.held && !line.received
-    && !lines.some((other) => other.replyTo === line.key)
-    && !lines.slice(index + 1).some((later) => later.mine && !later.held && later.text === line.text));
+  return lines.filter((line, index) => {
+    if (!line.mine || line.held || line.received) return false;
+    const lineMs = Date.parse(line.at);
+    const confirmedByReply = lines.some((other) => {
+      if (other.replyTo === line.key) return true;
+      if (other.mine || other.divider || other.replyTo) return false;
+      const otherMs = Date.parse(other.at);
+      return Number.isFinite(lineMs) && Number.isFinite(otherMs) ? otherMs >= lineMs : other.at >= line.at;
+    });
+    if (confirmedByReply) return false;
+    return !lines.slice(index + 1).some((later) => later.mine && !later.held && later.text === line.text);
+  });
 }
 
 /** The time, moved on just as the next waiting comment passes the threshold, so "Not confirmed" appears without a
@@ -117,24 +197,29 @@ function MineBubble({ text, tail = true }: { text: string; tail?: boolean }) {
   return <p className={`relative ml-auto w-fit max-w-[80%] whitespace-pre-wrap break-words rounded-[18px] bg-primary px-3 py-2 text-[15px] leading-snug text-primary-foreground ${tail ? "rounded-br-[4px]" : ""}`}>{text}{tail && <Tail mine />}</p>;
 }
 /** The agent's line: a left-aligned grey bubble. `tail` on the last of a run. */
-function TheirBubble({ line, tail = true }: { line: ConversationLine; tail?: boolean }) {
-  return <p className={`relative w-fit max-w-[80%] whitespace-pre-wrap break-words rounded-[18px] bg-muted px-3 py-2 text-[15px] leading-snug text-foreground ${tail ? "rounded-bl-[4px]" : ""}`}><InlineText text={line.text} />{tail && <Tail mine={false} />}</p>;
+function TheirBubble({ line, tail = true, highlighted = false }: { line: ConversationLine; tail?: boolean; highlighted?: boolean }) {
+  return <p data-reply-key={line.key} className={`relative w-fit max-w-[80%] whitespace-pre-wrap break-words rounded-[18px] bg-muted px-3 py-2 text-[15px] leading-snug text-foreground transition-shadow ${tail ? "rounded-bl-[4px]" : ""} ${highlighted ? "ring-2 ring-foreground/45" : ""}`}><InlineText text={line.text} />{tail && <Tail mine={false} />}</p>;
 }
 /** A run of the agent's lines: its name and time once, then the bubbles close together, the last with a tail. */
-function TheirRun({ lines }: { lines: readonly ConversationLine[] }) {
+function TheirRun({ lines, highlightedReplyKey }: { lines: readonly ConversationLine[]; highlightedReplyKey?: string | null }) {
+  const updated = lines.some((line) => !!line.revisedCard);
   return <div className="space-y-1">
-    <p className="text-xs text-muted-foreground">{lines[0]!.who} · <ShortTime at={lines[0]!.at} /></p>
-    {lines.map((line, index) => <TheirBubble key={line.key} line={line} tail={index === lines.length - 1} />)}
+    <p className="text-xs text-muted-foreground">{lines[0]!.who} · <ShortTime at={lines[0]!.at} />{updated ? " · Updated the card" : ""}</p>
+    {lines.map((line, index) => <TheirBubble key={line.key} line={line} tail={index === lines.length - 1} highlighted={highlightedReplyKey === line.key} />)}
   </div>;
 }
 
-export type ChatItem = { kind: "mine"; line: ConversationLine } | { kind: "theirs"; lines: ConversationLine[]; replyTo?: string };
+export type ChatItem =
+  | { kind: "mine"; line: ConversationLine }
+  | { kind: "theirs"; lines: ConversationLine[]; replyTo?: string }
+  | { kind: "divider"; line: ConversationLine };
 /** The lines as the chat draws them: each of your comments alone, the agent's in runs (one run per comment it answers). */
 export function chatItems(lines: readonly ConversationLine[]): ChatItem[] {
   const items: ChatItem[] = [];
   for (const line of lines) {
     const previous = items.at(-1);
-    if (line.mine) items.push({ kind: "mine", line });
+    if (line.divider) items.push({ kind: "divider", line });
+    else if (line.mine) items.push({ kind: "mine", line });
     else if (previous?.kind === "theirs" && previous.replyTo === line.replyTo) previous.lines.push(line);
     else items.push({ kind: "theirs", lines: [line], ...(line.replyTo ? { replyTo: line.replyTo } : {}) });
   }
@@ -153,7 +238,7 @@ type Outgoing = { key: string; text: string; resend?: ConversationLine; state: "
  * issuance arrived meanwhile) refuses instead. `visible` false (a collapsed card) hides the thread but never a
  * comment on its way out or an open box.
  */
-export function CardConversation({ lines, to, reason, disabled = false, stale = false, visible = true, onSend, onResend, composer }: {
+export function CardConversation({ lines, to, reason, disabled = false, stale = false, visible = true, onSend, onResend, composer, seenAt, highlightedReplyKey }: {
   lines: readonly ConversationLine[];
   to?: string;
   reason?: string;
@@ -164,11 +249,14 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   onResend?: (line: ConversationLine) => Promise<boolean>;
   /** An update's comment box opens from "Comment" in the card's foot, not from a closed box here. */
   composer?: { open: boolean; onOpenChange: (open: boolean) => void };
+  seenAt?: string;
+  highlightedReplyKey?: string | null;
 }) {
   const [ownOpen, setOwnOpen] = useState(false);
   const open = composer ? composer.open : ownOpen;
   const setOpen = composer ? composer.onOpenChange : setOwnOpen;
   const [text, setText] = useState("");
+  const [expandedEarlier, setExpandedEarlier] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   // The comment whose replies are open on their own.
   const [thread, setThread] = useState<string | null>(null);
@@ -222,7 +310,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   function send() {
     const value = text.trim();
     // The same words already held are a double tap, not a second comment.
-    if (!value || (held.current && !held.current.resend && held.current.text === value)) return;
+    if (!value || text.length > COMMENT_MAX_LENGTH || (held.current && !held.current.resend && held.current.text === value)) return;
     queue({ text: value });
     setText("");
   }
@@ -248,27 +336,70 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   const original = (key?: string) => key ? lines.find((line) => line.key === key) : undefined;
   const opened = original(thread ?? undefined);
   const items = visible ? chatItems(lines) : [];
-  // One status line, under your latest comment only, except that an unconfirmed comment says so under itself.
+  // One status line, under your latest comment only, except that an unconfirmed or seen comment says so under itself.
   const latestMine = [...lines].reverse().find((line) => line.mine && !line.held)?.key;
   const waiting = awaitingConfirmation(lines);
   const now = useConfirmationClock(waiting);
   const unconfirmed = new Set(waiting.filter((line) => line.uncertain || now - Date.parse(line.at) >= UNCONFIRMED_AFTER_MS).map((line) => line.key));
   const after = outbox.length ? "mine" : undefined;
+  // JavaScript UTF-16 .length matches ThreadMessageSchema and the Feed reply-length cap.
+  const counterId = useId();
+  const charCount = text.length;
+  const overBy = charCount - COMMENT_MAX_LENGTH;
+  const overLimit = overBy > 0;
+  const shownItems = items.length > 4 && !expandedEarlier
+    ? items.filter((item, index) => {
+      if (index >= items.length - 4) return true;
+      if (item.kind === "mine") {
+        if (unconfirmed.has(item.line.key)) return true;
+        const linked = repliesTo(item.line.key);
+        return linked.some((r) => !!r.revisedCard || (highlightedReplyKey != null && r.key === highlightedReplyKey));
+      }
+      if (item.kind === "theirs") {
+        return item.lines.some((l) => !!l.revisedCard || (highlightedReplyKey != null && l.key === highlightedReplyKey) || (!!seenAt && l.at > seenAt));
+      }
+      return false;
+    })
+    : items;
+  const hiddenCount = items.length - shownItems.length;
   if (!items.length && !outbox.length && !open && (composer || !visible)) return null;
   return <section aria-label={COMMENT_COPY.list} className="mt-4 space-y-3 border-t border-border pt-3 text-sm">
-    {!!(items.length || outbox.length) && <ol>
-      {items.map((item, index) => {
+    {hiddenCount > 0 && (
+      <button type="button" onClick={() => setExpandedEarlier(true)} className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring fine:min-h-9">
+        {`Show ${hiddenCount} earlier ${hiddenCount === 1 ? "message" : "messages"}`}
+      </button>
+    )}
+    {!!(shownItems.length || outbox.length) && <ol>
+      {shownItems.map((item, index) => {
         // Close together within a side, apart where the side changes.
-        const gap = index === 0 ? "" : items[index - 1]!.kind === item.kind ? "mt-2" : "mt-4";
+        const gap = index === 0 ? "" : shownItems[index - 1]!.kind === item.kind ? "mt-2" : "mt-4";
+        if (item.kind === "divider") {
+          return <li key={item.line.key} data-revision-divider="" className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span>{item.line.text} · <ShortTime at={item.line.at} /></span>
+            <span className="h-px flex-1 bg-border" />
+          </li>;
+        }
         if (item.kind === "mine") {
           const { line } = item;
-          const count = repliesTo(line.key).length;
+          const linked = repliesTo(line.key);
+          const count = linked.length;
           // Replies that are not directly under this comment get a quiet pointer to them.
-          const next = items[index + 1];
+          const next = shownItems[index + 1];
           const below = count - (next?.kind === "theirs" && next.replyTo === line.key ? next.lines.length : 0);
           const again = resent.has(line.key);
-          const word = unconfirmed.has(line.key) ? again ? "Sent again" : "Not confirmed"
-            : line.key === latestMine ? commentStatus(line, count) : undefined;
+          const revisedByReply = linked.some((reply) => !!reply.revisedCard);
+          const word = unconfirmed.has(line.key)
+            ? again ? "Sent again" : "Not confirmed"
+            : revisedByReply
+              ? `Seen by ${line.who} · Updated the card`
+              : count > 0
+                ? (below > 0 ? "Replied" : undefined)
+                : line.received
+                  ? `Seen by ${line.who}`
+                  : line.key === latestMine
+                    ? "Sent"
+                    : undefined;
           // A copy on its way out stands in for Send again until it is saved.
           const canResend = unconfirmed.has(line.key) && !line.noResend && !!onResend && !!to && !again && !outbox.some((out) => out.resend?.key === line.key);
           return <li key={line.key} data-mine className={`flex flex-col items-end ${gap}`}>
@@ -289,21 +420,21 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
         }
         // A reply right under the comment it answers needs no quote; one further down quotes it as a ghost.
         const quoted = original(item.replyTo);
-        const previous = items[index - 1];
+        const previous = shownItems[index - 1];
         const adjacent = previous?.kind === "mine" && previous.line.key === item.replyTo;
-        if (!quoted || adjacent) return <li key={item.lines[0]!.key} className={gap}><TheirRun lines={item.lines} /></li>;
+        if (!quoted || adjacent) return <li key={item.lines[0]!.key} className={gap}><TheirRun lines={item.lines} highlightedReplyKey={highlightedReplyKey} /></li>;
         return <li key={item.lines[0]!.key} className="mt-4">
           <div className="flex items-stretch">
             <span aria-hidden className="-mb-[7px] ml-5 mr-1.5 mt-[13px] flex-1 rounded-tl-xl border-l-[1.5px] border-t-[1.5px] border-border" />
             <button type="button" onClick={() => setThread(quoted.key)} aria-label={`Reply to your comment: ${quoted.text}`}
               className="max-w-[70%] rounded-[14px] border border-border px-2.5 py-1 text-left text-[13px] leading-[17px] text-muted-foreground"><span className="line-clamp-2 break-words">{quoted.text}</span></button>
           </div>
-          <div className="mt-1.5"><TheirRun lines={item.lines} /></div>
+          <div className="mt-1.5"><TheirRun lines={item.lines} highlightedReplyKey={highlightedReplyKey} /></div>
         </li>;
       })}
       {/* Your comments on their way out: the held one counts down with Undo; a failed one keeps its words, with Try again. */}
       {outbox.map((item, index) => {
-        const gap = index > 0 || items.at(-1)?.kind === "mine" ? "mt-2" : items.length ? "mt-4" : "";
+        const gap = index > 0 || shownItems.at(-1)?.kind === "mine" ? "mt-2" : shownItems.length ? "mt-4" : "";
         return <li key={item.key} data-mine data-outgoing={item.state} className={`flex flex-col items-end ${gap}`}>
           <MineBubble text={item.text} tail={index === outbox.length - 1} />
           {item.state === "held" && <p className="mt-1 flex items-center justify-end gap-x-1.5 text-xs text-muted-foreground">
@@ -333,8 +464,15 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
     {to && (open
       ? <form onSubmit={(event) => { event.preventDefault(); send(); }}>
         <ComposerField inputRef={input} autoFocus label={`Leave a comment for ${to}`} placeholder={`Leave a comment for ${to}`} value={text} onValue={setText} disabled={disabled}
+          invalid={overLimit} {...(overLimit ? { describedBy: counterId } : {})}
           onCancel={() => { setOpen(false); setText(""); }}
-          send={<StatefulSendButton compact state="idle" onSend={send} disabled={disabled || !text.trim()} />} />
+          send={<StatefulSendButton compact state="idle" onSend={send} disabled={disabled || !text.trim() || overLimit} />} />
+        <p id={counterId} data-comment-counter="" className={`mt-1 px-3 text-right text-xs tabular-nums ${overLimit ? "font-medium text-destructive" : "text-muted-foreground"}`}
+          {...(overLimit || charCount >= COMMENT_MAX_LENGTH - 200 ? { role: "status", "aria-live": "polite" as const } : {})}>
+          {overLimit
+            ? `${charCount.toLocaleString("en-US")} / 2,500 · ${overBy.toLocaleString("en-US")} over`
+            : `${charCount.toLocaleString("en-US")} / 2,500`}
+        </p>
       </form>
       // Closed, the control has the shape of a composer.
       : !composer && visible && <button type="button" disabled={disabled} onClick={() => setOpen(true)} className="flex min-h-11 w-full items-center gap-2 rounded-full border border-border pl-3.5 pr-1.5 text-left text-muted-foreground disabled:opacity-50">

@@ -44,9 +44,9 @@ function targetOf(body: Buffer, owner: string, sourceKey: string): string | unde
 /**
  * Mounted ahead of the JSON parser, CSRF and the shared rate limits: the signature covers the exact body bytes, the
  * gateway sends no CSRF header, and every owner's admissions arrive from the one gateway address. A call that does
- * not verify ends at the signature check, before any record is read. Answers 200 only with the registry's verdict.
+ * not verify ends at the signature check, before any record is read. An enrolled target also needs the API archive enabled.
  */
-export function mountBotAdmissionRoute(app: Express, secret: string, registry: AdmissionRegistry): void {
+export function mountBotAdmissionRoute(app: Express, secret: string, registry: AdmissionRegistry, historyEnabled = false): void {
   const nonces = new NonceGuard();
   app.post(
     BOT_ADMISSION_PATH,
@@ -67,7 +67,13 @@ export function mountBotAdmissionRoute(app: Express, secret: string, registry: A
         res.status(400).end();
         return;
       }
-      res.json(await registry.admit(address, claims.bot, targetKey, ENVIRONMENT));
+      const decision = await registry.admit(address, claims.bot, targetKey, ENVIRONMENT);
+      // When the API archive drain is off, even a supervisor's cached grant cannot authorize a new turn.
+      if (decision.admitted === "with_history" && !historyEnabled) {
+        res.json({ admitted: false, reason: "unavailable" });
+        return;
+      }
+      res.json(decision);
     },
   );
 }

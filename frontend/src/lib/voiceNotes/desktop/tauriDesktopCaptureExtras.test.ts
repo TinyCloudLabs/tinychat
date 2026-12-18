@@ -44,10 +44,10 @@ afterEach(() => registerDesktopCaptureExtras(null));
 describe("Tauri DesktopCaptureExtras", () => {
   test("binds each call to its TC-880 command", async () => {
     const bridge = new Bridge();
-    const rows = [{ id: "QuantizedLargeTurbo", label: "Whisper Large Turbo", sizeBytes: 874_000_000, downloaded: false,
+    const rows = [{ id: "cohere-transcribe-2.0", label: "Cohere Transcribe 2.0", sizeBytes: 2_146_686_844, downloaded: false,
       selected: false, downloading: true, progress: 0.4 }];
     bridge.replies.set("recorder_models_list", () => rows);
-    bridge.replies.set("recorder_models_get", () => "QuantizedBase");
+    bridge.replies.set("recorder_models_get", () => "cohere-transcribe-2.0-nano");
     bridge.replies.set("recorder_models_select", () => null);
     bridge.replies.set("recorder_system_audio_get", () => true);
     bridge.replies.set("recorder_system_audio_set", () => null);
@@ -56,8 +56,8 @@ describe("Tauri DesktopCaptureExtras", () => {
     const { models, systemAudio, systemAudioConsent } = createTauriDesktopCaptureExtras(bridge);
 
     expect(await models.list()).toEqual(rows);
-    expect(await models.get()).toBe("QuantizedBase");
-    await models.select("QuantizedBase");
+    expect(await models.get()).toBe("cohere-transcribe-2.0-nano");
+    await models.select("cohere-transcribe-2.0-nano");
     expect(await systemAudio.get()).toBe(true);
     await systemAudio.set(false);
     expect(await systemAudioConsent.get()).toBe(false);
@@ -65,7 +65,7 @@ describe("Tauri DesktopCaptureExtras", () => {
     expect(bridge.log).toEqual([
       "recorder_models_list",
       "recorder_models_get",
-      'recorder_models_select:{"id":"QuantizedBase"}',
+      'recorder_models_select:{"id":"cohere-transcribe-2.0-nano"}',
       "recorder_system_audio_get",
       'recorder_system_audio_set:{"enabled":false}',
       "recorder_system_audio_consent_get",
@@ -77,7 +77,7 @@ describe("Tauri DesktopCaptureExtras", () => {
     const bridge = new Bridge();
     bridge.replies.set("recorder_models_select", () => { throw new Error("model_not_downloaded"); });
     const { models } = createTauriDesktopCaptureExtras(bridge);
-    await expect(models.select("QuantizedSmall")).rejects.toThrow("model_not_downloaded");
+    await expect(models.select("parakeet-tdt-110m-en")).rejects.toThrow("model_not_downloaded");
   });
 
   test("binds names in the call to its five commands", async () => {
@@ -147,8 +147,8 @@ describe("Tauri DesktopCaptureExtras", () => {
     bridge.replies.set("recorder_models_download", () => null);
     const { models } = createTauriDesktopCaptureExtras(bridge);
     // No event is ever delivered: the command's success already means the file is on disk.
-    await models.download("QuantizedBase");
-    expect(bridge.log).toEqual(['recorder_models_download:{"id":"QuantizedBase"}']);
+    await models.download("cohere-transcribe-2.0-nano");
+    expect(bridge.log).toEqual(['recorder_models_download:{"id":"cohere-transcribe-2.0-nano"}']);
     expect(bridge.listeners()).toBe(0);
   });
 
@@ -157,14 +157,14 @@ describe("Tauri DesktopCaptureExtras", () => {
     let snapshotCalls = 0;
     bridge.replies.set("recorder_models_progress", () => {
       snapshotCalls += 1;
-      return [{ id: "QuantizedBase", fraction: 0.4, status: "downloading" }];
+      return [{ id: "cohere-transcribe-2.0-nano", fraction: 0.4, status: "downloading" }];
     });
     bridge.replies.set("recorder_models_download", () => {
-      bridge.emit({ id: "QuantizedBase", fraction: 1, status: "done" });
+      bridge.emit({ id: "cohere-transcribe-2.0-nano", fraction: 1, status: "done" });
       return null;
     });
     const { models } = createTauriDesktopCaptureExtras(bridge);
-    await models.download("QuantizedBase");
+    await models.download("cohere-transcribe-2.0-nano");
     expect(snapshotCalls).toBe(0);
   });
 
@@ -172,7 +172,7 @@ describe("Tauri DesktopCaptureExtras", () => {
     const bridge = new Bridge();
     bridge.replies.set("recorder_models_download", () => { throw new Error("model_download_cancelled"); });
     const { models } = createTauriDesktopCaptureExtras(bridge);
-    await expect(models.download("QuantizedBase")).rejects.toThrow("model_download_cancelled");
+    await expect(models.download("cohere-transcribe-2.0-nano")).rejects.toThrow("model_download_cancelled");
     expect(bridge.listeners()).toBe(0);
   });
 
@@ -182,8 +182,8 @@ describe("Tauri DesktopCaptureExtras", () => {
     const seen: DownloadProgress[] = [];
     const stop = models.onProgress((progress) => seen.push(progress));
     await tick();
-    bridge.emit({ id: "QuantizedTiny", fraction: 0.1, status: "downloading" });
-    bridge.emit({ id: "QuantizedTiny", fraction: 1, status: "done" });
+    bridge.emit({ id: "parakeet-tdt-110m-en", fraction: 0.1, status: "downloading" });
+    bridge.emit({ id: "parakeet-tdt-110m-en", fraction: 1, status: "done" });
     expect(seen.map((progress) => progress.status)).toEqual(["downloading", "done"]);
     stop();
     expect(bridge.listeners()).toBe(0);
@@ -205,12 +205,12 @@ describe("the Tauri engine registers the extras", () => {
     }));
     bridge.replies.set("recorder_recover", () => ({ journal: null, quarantined: [] }));
     bridge.replies.set("recorder_failed_list", () => []);
-    bridge.replies.set("recorder_models_get", () => "QuantizedLargeTurbo");
+    bridge.replies.set("recorder_models_get", () => "cohere-transcribe-2.0");
     await installDesktopEngine(bridge, {
       env: newIdbEnv(), dbName: crypto.randomUUID(), locks: memoryLocks(), decodeCheck: null,
     });
     const extras = getDesktopCaptureExtras();
     expect(extras).not.toBeNull();
-    expect(await extras!.models.get()).toBe("QuantizedLargeTurbo");
+    expect(await extras!.models.get()).toBe("cohere-transcribe-2.0");
   });
 });

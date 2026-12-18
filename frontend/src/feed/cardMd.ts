@@ -82,6 +82,23 @@ export async function seedCardMd(db: FeedDatabase, now: Date = new Date()): Prom
 const TABLE_PROBE = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'card_md'";
 const INSERT_IF_MISSING = "INSERT OR IGNORE INTO card_md (id, text, version, updated_at) VALUES (1, ?, ?, ?)";
 
+export const PRIOR_DEFAULT_VERSIONS: ReadonlySet<string> = new Set(["ce089aab8391"]);
+
+/**
+ * Upgrades an untouched prior default `card.md` row to the current bundled default when its stored text and version
+ * both match a retired default hash. Owner-edited or cleared rows are left untouched.
+ */
+export async function upgradeDefaultCardMd(
+  db: FeedDatabase,
+  now: Date = new Date(),
+  priorVersions: ReadonlySet<string> = PRIOR_DEFAULT_VERSIONS,
+): Promise<CardMd | null> {
+  const stored = await readCardMd(db);
+  if (!stored) return null;
+  if (!priorVersions.has(stored.version) || cardMdVersion(stored.text) !== stored.version) return stored;
+  return saveCardMd(db, CARD_MD_DEFAULT, now);
+}
+
 /**
  * One-time move of the owner's card.md from the feed namespace (`LEGACY_CARD_MD_RESOURCE`) to the master table.
  * Where the master has no row: an old row is copied over with its text as it is, its version recomputed from that text
@@ -114,6 +131,7 @@ export async function migrateCardMd(master: FeedDatabase, legacy: FeedDatabase, 
     stored = await readCardMd(master);
   }
   if (!stored) return false;
+  await upgradeDefaultCardMd(master, now);
   if (legacyTable) unwrap(await legacy.execute("DELETE FROM card_md WHERE id = 1"));
   return true;
 }
@@ -189,14 +207,25 @@ export function ensureCardMdSeeded(tcw: TinyCloudWeb): Promise<void> {
   return pending;
 }
 
-/** Per account: the run in flight, and the one run queued behind it that every later call shares. */
-const syncing = new Map<string, { running: Promise<CardMdDelivery[]>; next?: Promise<CardMdDelivery[]> }>();
+export interface SyncCardMdOptions {
+  /** Reuse already-validated agents from `feedStore`'s registry read instead of re-querying `feed_agents`. */
+  agents?: readonly CardMdAgent[];
+}
 
-async function syncOnce(tcw: TinyCloudWeb): Promise<CardMdDelivery[]> {
+/** Per account: the run in flight, and the one run queued behind it that every later call shares. */
+interface SyncCardMdEntry {
+  running: Promise<CardMdDelivery[]>;
+  next?: Promise<CardMdDelivery[]>;
+  nextTcw?: TinyCloudWeb;
+  nextOptions?: SyncCardMdOptions;
+}
+const syncing = new Map<string, SyncCardMdEntry>();
+
+async function syncOnce(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise<CardMdDelivery[]> {
   await ensureCardMdSeeded(tcw);
-  const record = await readCardMd(cardMdDatabase(tcw));
+  const record = await upgradeDefaultCardMd(cardMdDatabase(tcw));
   if (!record) return [];
-  const agents = await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
+  const agents = options?.agents ?? await cardMdAgents(database(tcw, HOME_FEED_RESOURCE));
   return deliverCardMd(record, agents, (resource) => database(tcw, resource));
 }
 
@@ -205,19 +234,21 @@ async function syncOnce(tcw: TinyCloudWeb): Promise<CardMdDelivery[]> {
  * each agent's copy (no per-device "already sent" shortcut: a copy can be changed behind this device's back) and
  * writes only the ones that differ. The Feed runs it when it opens and when it changes (a new agent gets it the first
  * time the Feed sees it); Settings runs it after a save. One run per account at a time: calls during a run share one
- * more run after it.
+ * more run after it using the latest caller's options.
  */
-export function syncCardMd(tcw: TinyCloudWeb): Promise<CardMdDelivery[]> {
+export function syncCardMd(tcw: TinyCloudWeb, options?: SyncCardMdOptions): Promise<CardMdDelivery[]> {
   const space = tcw.spaceId;
   if (!space) return Promise.reject(new Error(NO_SPACE));
-  const start = (): Promise<CardMdDelivery[]> => {
-    const running = syncOnce(tcw);
+  const run = (runTcw: TinyCloudWeb, runOptions?: SyncCardMdOptions): Promise<CardMdDelivery[]> => {
+    const running = syncOnce(runTcw, runOptions);
     syncing.set(space, { running });
     void running.catch(() => {}).finally(() => { if (syncing.get(space)?.running === running && !syncing.get(space)?.next) syncing.delete(space); });
     return running;
   };
   const current = syncing.get(space);
-  if (!current) return start();
-  current.next ??= current.running.catch(() => []).then(start);
+  if (!current) return run(tcw, options);
+  current.nextTcw = tcw;
+  current.nextOptions = options ? { ...options } : undefined;
+  current.next ??= current.running.catch(() => []).then(() => run(current.nextTcw ?? tcw, current.nextOptions));
   return current.next;
 }

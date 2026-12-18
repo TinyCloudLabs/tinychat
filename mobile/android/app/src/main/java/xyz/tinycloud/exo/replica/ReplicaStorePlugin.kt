@@ -1,6 +1,8 @@
 package xyz.tinycloud.exo.replica
 
 import android.os.StatFs
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -133,4 +135,28 @@ class ReplicaStorePlugin : Plugin() {
 
     @PluginMethod
     fun wipeAll(call: PluginCall) = respond(call) { core.wipeAll(); JSObject() }
+
+    @PluginMethod
+    fun clearWebViewData(call: PluginCall) {
+        val clearWebStorage = call.getBoolean("clearWebStorage", false) == true
+        bridge.executeOnMainThread {
+            try {
+                bridge?.webView?.clearCache(true)
+                if (clearWebStorage) {
+                    WebStorage.getInstance().deleteAllData()
+                }
+                val cookies = CookieManager.getInstance()
+                cookies.removeAllCookies { _ ->
+                    try {
+                        cookies.flush()
+                        call.resolve(JSObject().put("cleared", true))
+                    } catch (_: Exception) {
+                        call.reject(messageForCode("IO"), "IO")
+                    }
+                }
+            } catch (_: Exception) {
+                call.reject(messageForCode("IO"), "IO")
+            }
+        }
+    }
 }

@@ -102,6 +102,19 @@ test("Advanced reads only on expansion, shows the saved Feed prompt and schedule
   expect(host.textContent).not.toContain(task.prompt);
 });
 
+test("Advanced distinguishes meeting prep from Feed reviews without exposing either result", async () => {
+  const prep = { ...task, id: "b".repeat(32), meetingQuery: "Atlas rollout", prompt: "Find open questions", state: "access", nextAt: null };
+  respond = async () => Response.json({ tasks: [prep, { ...task, state: "access", nextAt: null }] });
+  await render();
+  await click();
+  const [meeting, feed] = host.querySelectorAll("li");
+  expect(meeting?.textContent).toContain("Meeting prep · Atlas rollout");
+  expect(meeting?.textContent).toContain("Needs Meetings access");
+  expect(meeting?.textContent).not.toContain("Feed and chats");
+  expect(feed?.textContent).toContain("Needs Feed and chats access");
+  expect(host.textContent).not.toContain(task.result.text);
+});
+
 test("additional and regular assistants cannot read the primary assistant’s Feed settings", async () => {
   for (const [key, confidential] of [["additional", true], ["second", false], ["main", false]] as const) {
     await render(key, confidential);
@@ -149,4 +162,18 @@ test("unavailable schedules and failed reads never masquerade as an empty setup 
   await click();
   expect(host.textContent).toContain("No briefs scheduled");
   expect(host.textContent).toContain("No instructions saved");
+});
+
+test("an additional bot reports its archive preference separately from working state", async () => {
+  const bot = { key: "a".repeat(32), name: "Research", private: true, face: MAIN_BOT };
+  await render(bot.key);
+  await click();
+  expect(host.textContent).toContain("wasn’t selected at setup");
+  await act(async () => root.render(<BotPanel bot={{ ...bot, archiveHistory: true }} activity={[]} awake={false} tcw={owner} />));
+  expect(host.textContent).toContain("was selected at setup");
+  expect(host.textContent).toContain("active history permission");
+  expect(host.textContent).toContain("resume recent work");
+  expect(host.textContent).toContain("separate from the bot’s working files");
+  expect(requests).toHaveLength(0);
+  expect(queries).toHaveLength(0);
 });

@@ -85,16 +85,20 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-test("message_bot is admitted between the owner's two active bots, and refused for another owner's bot", async () => {
+test.each(["local", "archived"])("message_bot respects the owner's %s target and refuses another owner's bot", async mode => {
+  const archived = mode === "archived";
   // The backend: the real route over the real registry. The owner has Main and one sibling; another owner has a bot.
   const keys = [sibling, othersBot];
   const registry = new BotsRegistry(fakeRegistryStore(), { newKey: () => keys.shift()! });
-  expect(await registry.create(ownerAddress, { name: "Scout", shape: "sprout", colour: "teal" }, 3)).toMatchObject({ ok: true });
+  expect(await registry.create(ownerAddress, { name: "Scout", shape: "sprout", colour: "teal", ...(archived ? { archiveHistory: true } : {}) }, 3)).toMatchObject({ ok: true });
   expect(await registry.create(otherAddress, { name: "Other", shape: "sprout", colour: "teal" }, 3)).toMatchObject({ ok: true });
+  expect(await registry.listForTurn(ownerAddress, "main")).toEqual([sibling]);
+  expect(await registry.admit(ownerAddress, "main", sibling)).toEqual({ admitted: archived ? "with_history" : true });
+  expect(await registry.admit(ownerAddress, sibling, "main")).toEqual({ admitted: true });
   const backend = express();
   const backendCalls: string[] = [];
   backend.use((req, _res, next) => { backendCalls.push(`${req.method} ${req.originalUrl}`); next(); });
-  mountBotAdmissionRoute(backend, backendCallSecret, registry);
+  mountBotAdmissionRoute(backend, backendCallSecret, registry, true);
   const server = backend.listen(0, "127.0.0.1");
   await once(server, "listening");
   cleanup.push(() => { server.close(); });
@@ -115,6 +119,7 @@ test("message_bot is admitted between the owner's two active bots, and refused f
   manifest.announce(owner, othersBot, "active", 1);
   const source = new LocalRpc();
   const target = new LocalRpc();
+  let targetStarts = 0;
   const sandboxes = new Map([[botIdFor(owner), source], [botIdFor(owner, sibling), target]]);
   const launcher: SandboxLauncher = {
     hasState: () => false, leftover: () => false,
@@ -122,6 +127,7 @@ test("message_bot is admitted between the owner's two active bots, and refused f
     launch: async layout => {
       const sandbox = sandboxes.get(layout.botId);
       if (!sandbox) throw new Error("unexpected launch");
+      if (sandbox === target) targetStarts++;
       return sandbox;
     },
   };
@@ -142,6 +148,16 @@ test("message_bot is admitted between the owner's two active bots, and refused f
   await source.take("set_host_tools");
   const sourcePrompt = await source.take("prompt");
 
+  if (archived) {
+    // Neither the signed roster of messageable keys nor an active manifest grants permission to start a local-only chat.
+    source.call("before-approval", { targetKey: sibling, text: "do not deliver" });
+    expect(await source.take("host_tool_result")).toMatchObject({ id: "before-approval", isError: true });
+    expect(targetStarts).toBe(0);
+    expect(backendCalls).toEqual(["POST /api/internal/bots/admit"]);
+    backendCalls.length = 0;
+    await bots.forBot(owner, sibling).historyPermission(owner, undefined, Date.now() + 60_000,
+      { kind: "extend", revision: 1, cid: "grant-1" });
+  }
   source.call("to-sibling", { targetKey: sibling, text: "hello from Main" });
   const targetPrompt = await target.take("prompt");
   expect(targetPrompt.message).toBe(promptText("hello from Main", "bot"));
@@ -149,6 +165,12 @@ test("message_bot is admitted between the owner's two active bots, and refused f
   expect(await source.take("host_tool_result")).toEqual({
     type: "host_tool_result", id: "to-sibling", result: { content: [{ type: "text", text: "hello back" }] },
   });
+  expect(targetStarts).toBe(1);
+  if (archived) {
+    const journal = await bots.forBot(owner, sibling).historyPending();
+    expect(JSON.stringify(journal)).toContain("hello from Main");
+    expect(JSON.stringify(journal)).not.toContain("do not deliver");
+  }
 
   source.finish(sourcePrompt, "done");
   expect(await response.text()).toContain("event: done");

@@ -1,4 +1,5 @@
 import { DEFAULT_REQUEST_HEADER_NAME, DEFAULT_REQUEST_HEADER_VALUE } from "@tinyboilerplate/client";
+import { feedTaskAcceptV2 } from "@tinyboilerplate/core";
 import { withDeadline } from "@/lib/abortTimeout";
 import { getAppSessionStore } from "@/lib/androidSessionStore";
 
@@ -19,14 +20,15 @@ export function privateFeedRequest<Command, View>(
   command: { parse(value: unknown): Command },
   view: { parse(value: unknown): View },
 ) {
-  return (owner: string, parent: AbortSignal, change?: Command) => withDeadline(15_000, async signal => {
-    const token = tokenFor(owner);
-    if (!token || signal.aborted) return null;
+  const run = (owner: string, parent: AbortSignal, token: string, change?: Command) => withDeadline(15_000, async signal => {
+    if (signal.aborted) return null;
     const response = await fetch(`${base.replace(/\/$/, "")}/api/bots/main/${resource}`, {
       method: change ? "PUT" : "GET",
       headers: {
         Authorization: `Bearer ${token}`,
         [DEFAULT_REQUEST_HEADER_NAME]: DEFAULT_REQUEST_HEADER_VALUE,
+        // Both task reads and writes return the schedule list. Older clients only understand Feed reviews.
+        ...(resource === "feed-tasks" ? { Accept: feedTaskAcceptV2 } : {}),
         ...(change ? { "Content-Type": "application/json" } : {}),
       },
       body: change ? JSON.stringify(command.parse(change)) : undefined,
@@ -34,10 +36,22 @@ export function privateFeedRequest<Command, View>(
       redirect: "error",
       signal,
     });
-    if (response.status === 404 || response.status === 401 || tokenFor(owner) !== token) return null;
+    if (response.status === 404 || response.status === 401 || response.status === 403 || tokenFor(owner) !== token) return null;
     if (response.status === 409) throw new PrivateFeedConflict();
     if (!response.ok) throw new Error("private_feed_unavailable");
     const result = view.parse(await response.json());
     return tokenFor(owner) === token ? result : null;
   }, parent);
+
+  return async (owner: string, parent: AbortSignal, change?: Command) => {
+    const token = tokenFor(owner);
+    if (!token) return null;
+    try {
+      return await run(owner, parent, token, change);
+    } catch (reason) {
+      // Even a transport failure must retire the old view if the session changed in flight.
+      if (tokenFor(owner) !== token) return null;
+      throw reason;
+    }
+  };
 }

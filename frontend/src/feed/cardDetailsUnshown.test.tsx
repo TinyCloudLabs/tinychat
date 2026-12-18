@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act } from "react";
+import { MotionGlobalConfig } from "motion/react";
 import { createRoot, type Root } from "react-dom/client";
 import type { FeedCard } from "@tinycloud/sdk-services/feed";
 import { installDom } from "@/test/dom";
@@ -32,11 +33,12 @@ function source(payload: Record<string, unknown>, extra: Record<string, unknown>
 
 let restore: (() => void) | undefined;
 const roots = new Set<Root>();
-afterEach(async () => { for (const root of roots) await act(async () => root.unmount()); roots.clear(); restore?.(); restore = undefined; });
+afterEach(async () => { for (const root of roots) await act(async () => root.unmount()); roots.clear(); MotionGlobalConfig.skipAnimations = false; restore?.(); restore = undefined; });
 
 /** The open card, its Details toggle, and Details unfolded. */
 async function openDetails(feed: HomeFeedSource) {
   restore ??= installDom();
+  MotionGlobalConfig.skipAnimations = true;
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host); roots.add(root);
   await act(async () => root.render(<FeedViewEntries realEntries={[]} source={feed} />));
@@ -78,4 +80,14 @@ test("a card that draws all of its data has no count in its foot and no list in 
   const data = [...panel!.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.startsWith("Card data"))!;
   await act(async () => data.click());
   expect(panel!.querySelector('[aria-label="Card data"] pre')?.textContent).toContain('"cardId": "trip"');
+});
+
+test("payload.replies with id, revisedCard, and revision leave zero unshown fields", async () => {
+  const { closedLabel, closedText, panel } = await openDetails(source({
+    summary: "Hold a seat?",
+    replies: [{ id: "reply-1", text: "Held 08:15 direct.", at: "2026-11-13T12:00:00.000Z", replyTo: "comment-1", revisedCard: true, revision: 2 }],
+  }));
+  expect(closedLabel).toBe(null);
+  expect(closedText?.trim()).toBe("Details");
+  expect(panel!.querySelector('[aria-label="Not shown on the card"]')).toBe(null);
 });

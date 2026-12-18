@@ -2,7 +2,7 @@
 // top, the messages (yours on the right, the bot's on the left, as Markdown that never becomes HTML), and Main's
 // composer at the foot (8,000 characters, Enter sends, the draft kept per bot). Kept from Main's chat: the line for
 // private bots, the history expiry notice with Reconnect, and the retry rows.
-import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { ChevronLeftIcon, ListEndIcon, PanelRightIcon, PlusIcon, XIcon } from "lucide-react";
 
@@ -64,6 +64,8 @@ export interface ViewBot {
   name: string;
   /** Runs where Main runs today: the view says so under the pill. */
   private: boolean;
+  /** Creation preference only. The stored copy also requires active history access. */
+  archiveHistory?: true;
   /** Where a private bot's model runs (TC-4558). Absent: TinyCloud's hosted confidential model. */
   runtime?: BotRuntime;
   face: ComponentProps<typeof BotAvatar>["bot"];
@@ -360,10 +362,24 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
     return () => chats.view(null);
   }, [active, chats, bot.key]);
 
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [bot.key, lines.length, activity.length, turn?.text, turn?.reply, turn?.state, main?.asks?.pending.length, main?.asks?.secrets.length]);
+  // Remember where the reader was before the keyboard shrinks the transcript.
+  // Scrolling the end marker into view can also pan the page on iOS.
+  const transcript = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  const pinLatest = useCallback(() => {
+    const el = transcript.current;
+    if (active && followLatest.current && el?.clientHeight) el.scrollTop = el.scrollHeight - el.clientHeight;
+  }, [active]);
+  useLayoutEffect(() => {
+    followLatest.current = true;
+  }, [chats, bot.key]);
+  useLayoutEffect(pinLatest, [pinLatest, chats, bot.key, lines.length, activity.length, turn?.text, turn?.reply, turn?.state, main?.asks?.pending.length, main?.asks?.secrets.length]);
+  useLayoutEffect(() => {
+    if (!active || !transcript.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(pinLatest);
+    observer.observe(transcript.current);
+    return () => observer.disconnect();
+  }, [active, pinLatest]);
 
   // From 1024 px the panel is a column beside the conversation; below that, a sheet.
   const column = useSizeClass().size === "expanded";
@@ -499,7 +515,13 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
               ) : null}
             </div>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4">
+          <div
+            ref={transcript}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4"
+            onScroll={({ currentTarget: el }) => {
+              if (active && el.clientHeight) followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 24;
+            }}
+          >
             <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col gap-5 pb-4 pt-6">
               {bot.private ? (
                 <p className="text-center text-meta text-muted-foreground" data-bot-runtime={(bot.runtime ?? HOSTED_RUNTIME).regime}>
@@ -591,7 +613,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
               ) : null}
               {main?.active && main.asks ? <AskCards asks={main.asks} outcomes /> : null}
               {main?.active && main.asks ? <SecretCards asks={main.asks} chat onMessage={() => composerInput.current?.focus()} /> : null}
-              <div ref={end} data-bots-chat-end="" />
+              <div data-bots-chat-end="" />
             </div>
           </div>
           {heroEmpty && bot.key === "main" ? (

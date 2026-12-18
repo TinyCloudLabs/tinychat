@@ -50,6 +50,7 @@ import { parseWebPolicy } from "./web-policy";
 import { parseAsksPush } from "./asks";
 import { startCourierGateway, type CourierGateway } from "./courier/runtime";
 import { courierPeerHash } from "./courier/intake";
+import { courierHost } from "./courier/host";
 
 const { backendOrigin, backendCallSecret, ...cfg } = gatewayConfig(process.env);
 const admit = createAdmissionRelay(backendOrigin, backendCallSecret);
@@ -110,7 +111,8 @@ if (feedOwners.size && aci && backendCallSecret) {
 }
 let courier: CourierGateway | undefined;
 if (process.env.BOTS_COURIER_ENABLED === "true") {
-  try { courier = await startCourierGateway({ cfg, gateway, reads, env: process.env }); }
+  // A malformed COURIER_HOST leaves the Courier unavailable from the start rather than failing each owner's call.
+  try { courierHost(); courier = await startCourierGateway({ cfg, gateway, reads, env: process.env }); }
   catch { console.error(JSON.stringify({ gateway: "courier", peer: courierPeerHash(""), outcome: "unavailable" })); }
 }
 const listeners = new Map<string, Server<undefined>>();
@@ -176,7 +178,7 @@ const control = Bun.serve({
     if (pathname.startsWith("/feed-tasks/")) {
       try {
         if (feedTasks) return await feedTasks.scheduler.control(req);
-        const enrolled = feedOwners.has(decodeURIComponent(pathname.slice("/feed-tasks/".length)));
+        const enrolled = feedOwners.has(decodeURIComponent(pathname.replace(/^\/feed-tasks\/(?:v2\/)?/, "")));
         return new Response(null, { status: enrolled ? 503 : 404 });
       } catch { return new Response(null, { status: 503 }); }
     }

@@ -2,7 +2,7 @@ import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import { makePkhSpaceId } from "@tinycloud/node-sdk/core";
 import { normalizeTranscriberTranscript, transcriberMeetingInSpace, writeTranscriberMeeting } from "@tinyboilerplate/core";
 import { DelegationCache, type DelegationStore } from "@tinyboilerplate/server";
-import { evictStoredGrantVerification, parseStoredGrant, verificationCacheKey, type VerifiedTranscriptWriter } from "../delegation-verify.js";
+import { evictStoredGrantVerification, grantDependencies, parseStoredGrant, verificationCacheKey, type VerifiedTranscriptWriter } from "../delegation-verify.js";
 import { activateVerifiedDelegation, DelegationActivationError, nodeRevocationCode } from "../portable-delegation.js";
 import { currentRequestId, runWithRequestId } from "../request-context.js";
 import { BackendStorageLane } from "./backend-storage-lane.js";
@@ -460,7 +460,7 @@ export class TranscriptDeliveryWorker {
     if (!envelope) return { lapsed: true };
     const result = await parseStoredGrant(address, envelope, {
       backendDid: this.options.backendDid, configuredHost: this.options.configuredHost,
-    }, { computeDelegationCid: this.options.node.computeDelegationCid.bind(this.options.node) });
+    }, grantDependencies(this.options.node));
     if (!result.ok || result.verified.ownerAddress !== address ||
       result.verified.spaceId !== makePkhSpaceId(address, result.verified.chainId, "applications")) {
       await this.removeGrant(address, envelope);

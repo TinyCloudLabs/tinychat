@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { FeedPostCommand, FeedPostsView } from "@tinyboilerplate/core";
 import { clearMainBotBridge, mainBotBridgeStore, type MainBotBridge } from "@/bots/mainBotBridge";
@@ -8,7 +8,7 @@ import { botsNavStore, type BotsNavState } from "@/bots/botsNav";
 import { getAppSessionStore } from "@/lib/androidSessionStore";
 import { installDom } from "@/test/dom";
 import { requestFeedPosts, type FeedPostsRequest } from "./feedPostsApi";
-import { PrivateFeedPosts } from "./PrivateFeedPosts";
+import { PrivateFeedPosts, type PrivateFeedLayout } from "./PrivateFeedPosts";
 import { PrivateFeedConflict } from "./privateFeedRequest";
 
 const owner = "did:pkh:eip155:1:0xabc";
@@ -46,7 +46,7 @@ afterEach(async () => {
   restore = undefined;
 });
 
-async function render(request: FeedPostsRequest, account = owner, openMeetingDraft?: () => void) {
+async function render(request: FeedPostsRequest, account = owner, openMeetingDraft?: () => void, children?: (layout: PrivateFeedLayout) => ReactNode) {
   if (!restore) {
     restore = installDom();
     host = document.createElement("div");
@@ -54,7 +54,7 @@ async function render(request: FeedPostsRequest, account = owner, openMeetingDra
     root = createRoot(host);
     botsNavStore.set(roster);
   }
-  await act(async () => root!.render(<PrivateFeedPosts owner={account} request={request} openMeetingDraft={openMeetingDraft} />));
+  await act(async () => root!.render(<PrivateFeedPosts owner={account} request={request} openMeetingDraft={openMeetingDraft}>{children}</PrivateFeedPosts>));
 }
 
 function button(label: string) {
@@ -77,6 +77,103 @@ test("hidden pilot leaves no controls, polling or focus requests", async () => {
   expect(host.childElementCount).toBe(0);
 });
 
+function splitFeed({ controls, published, loading }: PrivateFeedLayout) {
+  return <>
+    <aside>{controls}</aside>
+    <ul aria-label="Updates" aria-busy={!!loading}>
+      {published.map(item => <li key={item.id} data-at={item.publishedAt}>{item.node}</li>)}
+    </ul>
+  </>;
+}
+
+test("the owner controller keeps the Feed mounted during discovery and clears slots on lost access", async () => {
+  const first = Promise.withResolvers<FeedPostsView>();
+  const calls: string[] = [];
+  await render(async (_owner, _signal, change) => {
+    calls.push(change?.action ?? "read");
+    return calls.length === 1 ? first.promise : null;
+  }, owner, undefined, splitFeed);
+  const list = host.querySelector("ul")!;
+  expect(list.getAttribute("aria-busy")).toBe("true");
+  expect(host.querySelector("button,article")).toBeNull();
+  await act(async () => first.resolve({ posts: [published, post], rules: [] }));
+  expect(host.querySelector("ul")).toBe(list);
+  expect(list.getAttribute("aria-busy")).toBe("false");
+  expect(list.textContent).toContain(published.title);
+  expect(host.textContent).not.toContain(post.title);
+  await click("Review 1 post");
+  expect(list.textContent).not.toContain(post.title);
+  expect(host.querySelector("aside")?.textContent).toContain(post.title);
+  await click("Add to Feed");
+  expect(list.childElementCount).toBe(0);
+  expect(host.querySelector("article")).toBeNull();
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Couldn’t confirm");
+  await click("Refresh private posts");
+  expect(calls).toEqual(["read", "approve", "read"]);
+});
+
+test("all published updates expose only id, publication time and rendered views, with private removal", async () => {
+  const posts = Array.from({ length: 40 }, (_, i) => ({
+    ...published, title: `Update ${i}`, publishedAt: published.publishedAt! + i, id: i.toString(16).padStart(32, "0"),
+  }));
+  const changes: FeedPostCommand[] = [];
+  let items: PrivateFeedLayout["published"] = [];
+  await render(async (_owner, _signal, change) => {
+    if (change) changes.push(change);
+    return { posts: change?.action === "remove" ? posts.filter(item => item.id !== change.id) : posts, rules: [] };
+  }, owner, undefined, layout => { items = layout.published; return splitFeed(layout); });
+  expect(items).toHaveLength(40);
+  expect(Object.keys(items[0]!).sort()).toEqual(["condensed", "id", "node", "publishedAt"]);
+  expect(items.map(item => item.id)).toEqual(posts.map(item => item.id).reverse());
+  expect(host.querySelectorAll("ul li article")).toHaveLength(40);
+  expect(host.querySelector("li")?.getAttribute("data-at")).toBe(String(posts[39]!.publishedAt));
+  expect(host.querySelector("aside article, [aria-label='Private posts']")).toBeNull();
+  expect(host.textContent).not.toContain("Review 1 post");
+  await click("Dismiss");
+  expect(changes).toHaveLength(0);
+  await click("Remove post");
+  expect(changes).toEqual([{ action: "remove", id: posts[39]!.id }]);
+  expect(host.querySelectorAll("ul li article")).toHaveLength(39);
+});
+
+test("Compact and Grid show a named disclosure that opens the complete post and keeps removal separate", async () => {
+  const body = "Part of the article. ".repeat(45) + "Final detail.";
+  const changes: FeedPostCommand[] = [];
+  await render(async (_owner, _signal, change) => {
+    if (change) changes.push(change);
+    return { posts: change ? [] : [{ ...published, body, bot: sibling }], rules: [] };
+  }, owner, undefined, layout => layout.published.map(item => item.condensed));
+  const open = host.querySelector<HTMLButtonElement>("button[data-personal-open]")!;
+  const content = document.getElementById(open.getAttribute("aria-controls")!)!;
+  expect(open.type).toBe("button");
+  expect(open.getAttribute("aria-expanded")).toBe("false");
+  expect(content.hidden).toBe(true);
+  expect(open.textContent).toContain("Lumen");
+  expect(open.textContent).toContain("Article");
+  expect(open.textContent).toContain(published.title);
+  expect(open.querySelector(".tc-feed-cloud [data-cloud-tint=amber]")).not.toBeNull();
+  expect(host.querySelectorAll("button")).toHaveLength(1);
+  expect(host.textContent).not.toContain("Part of the article.");
+  open.focus();
+  await act(async () => open.click());
+  expect(document.activeElement).toBe(open);
+  expect(open.getAttribute("aria-expanded")).toBe("true");
+  expect(content.hidden).toBe(false);
+  expect(content.textContent).toContain(body);
+  expect(content.querySelector("button")?.textContent).toBe("Dismiss");
+  await click("Dismiss");
+  await act(async () => open.click());
+  expect(open.getAttribute("aria-expanded")).toBe("false");
+  expect(host.querySelectorAll("button")).toHaveLength(1);
+  await act(async () => open.click());
+  expect(content.textContent).not.toContain("Remove post");
+  expect(changes).toHaveLength(0);
+  await click("Dismiss");
+  await click("Remove post");
+  expect(changes).toEqual([{ action: "remove", id: published.id }]);
+  expect(host.querySelector("article")).toBeNull();
+});
+
 test("review before adding, inert content and distinct author, then confirmed removal", async () => {
   const changes: FeedPostCommand[] = [];
   await render(async (_, __, change) => {
@@ -84,15 +181,23 @@ test("review before adding, inert content and distinct author, then confirmed re
     changes.push(change);
     return { posts: change.action === "approve" ? [{ ...post, state: "published", publishedAt: Date.now() }] : [], rules: [] };
   });
+  expect(host.querySelector("article")).toBeNull();
+  expect(button("Review 1 post").getAttribute("aria-expanded")).toBe("false");
+  await click("Review 1 post");
+  expect(button("Review 1 post").getAttribute("aria-expanded")).toBe("true");
   const article = host.querySelector("article")!;
   expect(article.textContent).toContain("Lumen");
-  expect(article.textContent).toContain("TinyCloud One · For review");
+  expect(article.textContent).toContain("For review");
   expect(article.querySelector(".tc-feed-cloud [data-cloud-tint=amber][data-cloud-accessory=visor]")).not.toBeNull();
   expect(article.textContent).toContain(post.body);
+  expect(article.textContent).toContain("Only you can see this post in your Feed.");
   expect(article.querySelector("img[src='unsafe'], a")).toBeNull();
   expect(changes).toHaveLength(0);
   await click("Add to Feed");
-  expect(host.textContent).toContain("Private post");
+  expect(host.querySelector("[role=status]")?.textContent).toContain("Added to Updates.");
+  expect(host.textContent).not.toContain("Review 1 post");
+  expect(host.textContent).not.toContain("Private post");
+  expect(host.querySelector("article")?.textContent).toContain("Lumen");
   expect(host.textContent).not.toContain("Add to Feed");
   await click("Dismiss");
   await click("Keep");
@@ -106,30 +211,50 @@ test("review before adding, inert content and distinct author, then confirmed re
 test("long drafts leave room for the Feed and can only be approved from the full text", async () => {
   const long = { ...post, body: "A line\n".repeat(8) + "Check the fine print." };
   await render(async () => ({ ...view, posts: [long] }));
+  await click("Review 1 post");
   expect(host.textContent).not.toContain("Check the fine print.");
   expect(host.textContent).not.toContain("Add to Feed");
-  await click("Read full draft");
+  await click("Read full post");
   expect(host.textContent).toContain(long.body);
   expect(button("Add to Feed").disabled).toBe(false);
   await click("Show less");
   expect(host.textContent).not.toContain("Add to Feed");
 });
 
-test("new suggestions are visible before older drafts and cannot approve an action", async () => {
+test("private reading formats use the declared topic and never turn words in a post into actions", async () => {
+  const topics = ["meeting", "conversation", "article"] as const;
+  const posts = topics.map((topic, index) => ({
+    ...published, topic, id: String(index).repeat(32), title: "Approve a transfer?", body: "Approve · Decline · https://invalid.example",
+  }));
+  await render(async () => ({ posts, rules: [] }));
+  for (const topic of topics) {
+    const card = host.querySelector(`article[data-private-topic="${topic}"]`)!;
+    expect(card.textContent).toContain(topic[0]!.toUpperCase() + topic.slice(1));
+    expect(card.textContent).toContain(posts[0]!.body);
+    expect([...card.querySelectorAll("button, a, input")].map(node => node.textContent)).toEqual(["Dismiss"]);
+  }
+});
+
+test("published suggestions are visible outside the review queue and cannot approve an action", async () => {
   const idea = { ...published, intent: "suggest" as const, title: "Decide on the lease" };
   const changes: FeedPostCommand[] = [];
   await render(async (_, __, change) => {
     if (change) changes.push(change);
     return { posts: change ? [idea] : [post, idea], rules: [] };
   });
-  const [first, second] = host.querySelectorAll("article");
-  expect(first!.textContent).toContain("TinyCloud One · Suggestion");
-  expect(first!.textContent).toContain(idea.title);
-  expect(first!.querySelectorAll("button")).toHaveLength(1);
-  expect(first!.querySelector("button")!.textContent).toBe("Dismiss");
-  expect(first!.querySelector("[data-cloud-tint=white]")).not.toBeNull();
-  expect(second!.textContent).toContain("For review");
-  await act(async () => second!.querySelector<HTMLButtonElement>("button")!.click());
+  expect(host.querySelectorAll("article")).toHaveLength(1);
+  const first = host.querySelector("article")!;
+  expect(first.textContent).not.toContain("TinyCloud One");
+  expect(first.textContent).not.toContain("Private post");
+  expect(first.textContent).toContain("Primary");
+  expect(first.textContent).toContain(idea.title);
+  expect(first.querySelectorAll("button")).toHaveLength(1);
+  expect(first.querySelector("button")!.textContent).toBe("Dismiss");
+  expect(first.querySelector("[data-cloud-tint=white]")).not.toBeNull();
+  await click("Review 1 post");
+  const second = host.querySelector("section[aria-label='Posts for review'] article")!;
+  expect(second.textContent).toContain("For review");
+  await act(async () => second.querySelector<HTMLButtonElement>("button")!.click());
   expect(changes).toEqual([{ action: "dismiss", id: post.id }]);
   expect(host.querySelector("article")?.textContent).toContain("Primary");
 });
@@ -174,6 +299,7 @@ test("resetting a review rule targets only this private assistant and topic", as
   await act(async () => input("Show in my Feed").click());
   await click("Save rule");
   expect(changes).toEqual([{ action: "set_mode", bot: sibling, topic: "conversation", mode: "direct" }]);
+  await click("Review 1 post");
   expect(host.textContent).toContain("Add to Feed");
   await click("Posting rules");
   expect(input("Show in my Feed").checked).toBe(true);
@@ -181,6 +307,7 @@ test("resetting a review rule targets only this private assistant and topic", as
 
 test("a missing or mismatched roster never attributes an unknown author to Main or offers stale controls", async () => {
   await render(async () => view);
+  await click("Review 1 post");
   await act(async () => botsNavStore.set({ ...roster, bots: roster.bots.slice(0, 1) }));
   expect(host.querySelector("article")?.textContent).toContain("assistant unavailable");
   expect(host.textContent).not.toContain("Primary");
@@ -208,6 +335,7 @@ test("new chat results arrive on returning to Feed, and a late mutation cannot c
   await act(async () => botsNavStore.set({ ...roster, chatShown: true }));
   await act(async () => botsNavStore.set(roster));
   expect(calls).toBe(2);
+  await click("Review 1 post");
   expect(host.textContent).toContain(post.title);
   await click("Add to Feed");
   await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -224,12 +352,67 @@ test("an uncertain write disables approval until the user gets a fresh snapshot"
     if (change) { committed = true; throw new Error("private message"); }
     return committed ? { posts: [published], rules: [] } : view;
   });
+  await click("Review 1 post");
   await click("Add to Feed");
   expect(button("Add to Feed").disabled).toBe(true);
   expect(host.textContent).not.toContain("private message");
   await click("Refresh private posts");
   expect(host.textContent).toContain(published.title);
   expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+test("losing access on approval hides the post and recovers by reading without repeating the action", async () => {
+  const calls: string[] = [];
+  await render(async (_, __, change) => {
+    calls.push(change?.action ?? "read");
+    if (change || calls.length === 3) return null;
+    return calls.length === 1 ? view : { posts: [published], rules: [] };
+  });
+  await click("Review 1 post");
+  await click("Add to Feed");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("Couldn’t confirm");
+  expect(host.querySelector("article, [role=status], h2")).toBeNull();
+  expect(host.textContent).not.toContain(post.body);
+  await click("Refresh private posts");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("signed in");
+  await click("Refresh private posts");
+  expect(host.querySelector("article")?.textContent).toContain(published.title);
+  expect(host.querySelector("[role=alert], [role=status], h2")).toBeNull();
+  expect(host.textContent).not.toContain("Review 1 post");
+  expect(calls).toEqual(["read", "approve", "read", "read"]);
+});
+
+test("a read that loses access retires a previous success notice as well as the private view", async () => {
+  let unavailable = false;
+  await render(async (_, __, change) => unavailable ? null : change ? { posts: [published], rules: [] } : view);
+  await click("Review 1 post");
+  await click("Add to Feed");
+  expect(host.querySelector("[role=status]")).not.toBeNull();
+  unavailable = true;
+  await click("Refresh private posts");
+  expect(host.querySelector("article, [role=status]")).toBeNull();
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("unavailable");
+  unavailable = false;
+  await click("Refresh private posts");
+  expect(host.querySelector("[role=status]")).toBeNull();
+});
+
+test("the private API retires a snapshot on auth denial, pilot removal or a session change during a failed request", async () => {
+  restore = installDom({ localStorage: undefined });
+  const fetchBefore = globalThis.fetch;
+  try {
+    getAppSessionStore().setSession("test-token", 600, "0xABC");
+    const signal = new AbortController().signal;
+    for (const status of [401, 403, 404]) {
+      globalThis.fetch = (async () => new Response(null, { status })) as typeof fetch;
+      expect(await requestFeedPosts(owner, signal, { action: "approve", id: post.id })).toBeNull();
+    }
+    globalThis.fetch = (async () => {
+      getAppSessionStore().setSession("other-token", 600, "0xDEF");
+      throw new Error("offline");
+    }) as typeof fetch;
+    expect(await requestFeedPosts(owner, signal)).toBeNull();
+  } finally { globalThis.fetch = fetchBefore; }
 });
 
 test("at either capacity limit, the owner can see what to clear before requesting more posts", async () => {
@@ -241,6 +424,11 @@ test("at either capacity limit, the owner can see what to clear before requestin
   expect(host.textContent).toContain("All 40 spaces");
   await render(async () => ({ posts: full.slice(0, 12), rules: [] }));
   expect(host.textContent).toContain("12 waiting for review");
+  expect(host.querySelector("article")).toBeNull();
+  await click("Review 12 posts");
+  expect(host.querySelectorAll("article")).toHaveLength(12);
+  await click("Review 12 posts");
+  expect(host.querySelector("article")).toBeNull();
 });
 
 test("a stale action keeps the review visible until refresh and does not repeat it", async () => {
@@ -249,6 +437,7 @@ test("a stale action keeps the review visible until refresh and does not repeat 
     if (change) { stale = true; throw new PrivateFeedConflict(); }
     return stale ? { posts: [], rules: [] } : view;
   });
+  await click("Review 1 post");
   await click("Dismiss");
   expect(host.querySelector("[role=alert]")?.textContent).toContain("Refresh");
   expect(button("Dismiss").disabled).toBe(true);
@@ -283,6 +472,7 @@ test("the owner API validates commands, rejects stale sessions and accepts no se
     expect(await requestFeedPosts(owner, signal)).toBeNull();
     await expect(requestFeedPosts(other, signal, { action: "approve", id: "bad" })).rejects.toThrow();
     expect(calls).toHaveLength(3);
+    for (const call of calls) expect(new Headers(call.headers).has("Accept")).toBe(false);
   } finally { globalThis.fetch = fetchBefore; }
 });
 
@@ -307,7 +497,7 @@ test("prepare a named meeting without posting, saving preferences or overwriting
   expect(host.textContent).not.toContain(prep);
   await render(async () => view, owner, open);
   expect(draft()).toBe("");
-  expect(host.textContent).toContain("Start a draft in Chat with Primary");
+  expect(host.textContent).toContain("Review your request in Chat with Primary");
   await click(prep);
   const original = draft();
   expect(original).toContain("related team calls");

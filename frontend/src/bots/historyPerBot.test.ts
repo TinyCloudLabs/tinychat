@@ -154,3 +154,40 @@ for (const [key, directory, batchBot, outside] of [
     await expect(readHistoryForBot(tcw, key)).rejects.toThrow("history_binding_mismatch");
   });
 }
+
+test("a bot shares an in-flight grant but never the result across bot keys or SDK sessions", async () => {
+  const { tcw, delegations } = fakeGrant();
+  const session = tcw.session()!;
+  let sessionKey = "a";
+  tcw.session = () => ({ ...session, sessionKey });
+  await Promise.all([ensureSiblingHistoryGrant(tcw, KEY), ensureSiblingHistoryGrant(tcw, KEY)]);
+  expect(delegations).toHaveLength(1);
+  await ensureSiblingHistoryGrant(tcw, "f".repeat(32));
+  expect(delegations).toHaveLength(2);
+  sessionKey = "b";
+  await ensureSiblingHistoryGrant(tcw, KEY);
+  expect(delegations).toHaveLength(3);
+});
+
+test("a session switch during status prevents minting, and a failed request can retry", async () => {
+  const { tcw, fetchSpy, delegations } = fakeGrant();
+  const session = tcw.session()!;
+  let sessionKey = "a";
+  tcw.session = () => ({ ...session, sessionKey });
+  const first = ensureSiblingHistoryGrant(tcw, KEY);
+  sessionKey = "b";
+  await expect(first).rejects.toThrow("history_session_changed");
+  expect(delegations).toHaveLength(0);
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  sessionKey = "a";
+  await ensureSiblingHistoryGrant(tcw, KEY);
+  expect(delegations).toHaveLength(1);
+});
+
+test("failed grant submissions are not cached", async () => {
+  const { tcw, fetchSpy, delegations } = fakeGrant();
+  fetchSpy.mockResolvedValueOnce(Response.json({ backendDid: SIGNER_DID })).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await expect(ensureSiblingHistoryGrant(tcw, KEY)).rejects.toThrow("history_grant_unavailable");
+  await ensureSiblingHistoryGrant(tcw, KEY);
+  expect(delegations).toHaveLength(2);
+});

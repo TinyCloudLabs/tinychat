@@ -15,7 +15,7 @@ mod call_prompt;
 #[cfg(feature = "transcription")]
 mod channel_diarizer;
 #[cfg(feature = "transcription")]
-mod cohere_models;
+mod tstt_models;
 #[cfg(debug_assertions)]
 mod dev_log;
 mod google_oauth;
@@ -43,8 +43,6 @@ mod ipc_selftest_probes;
 mod local;
 #[cfg(feature = "transcription")]
 mod record_launch;
-#[cfg(feature = "transcription")]
-mod local_url;
 #[cfg(feature = "transcription")]
 mod session_audio;
 #[cfg(all(feature = "transcription", debug_assertions))]
@@ -110,12 +108,13 @@ pub fn run() {
         Ok(())
     });
 
-    // anarlog (MIT) transcription stack: local capture + on-device Whisper.
+    // anarlog (MIT) transcription stack: local capture + OS-native Apple Speech
+    // (downloadable local models run in-process via `tstt-engine`).
     // Ordering is load-bearing:
     //   1. `manage(Arc<dyn AudioProvider>)` — tauri-plugin-transcription's setup
     //      calls `app.state::<Arc<dyn AudioProvider>>()` and panics without it.
     //   2. `tauri_plugin_settings` — `vault_base()` (session audio dir) reads the
-    //      StartupSnapshot this plugin manages, and local-stt resolves the models
+    //      StartupSnapshot this plugin manages, and `tstt_models` resolves the models
     //      dir through it.
     // The transcription permissions live in `capabilities-transcription/` and are
     // injected at runtime below, so a build without the feature never fails
@@ -139,13 +138,10 @@ pub fn run() {
             )
             .manage(record_launch::StartRequest::default())
             .manage(record_launch::StopRequest::default())
-            // Running Cohere Transcribe helpers, ended on exit (src/local.rs).
+            // Running in-process `tstt` jobs, cancelled on exit (src/local.rs).
             .manage(local::LocalSttJobs::default())
             .plugin(tauri_plugin_settings::init())
-            .plugin(tauri_plugin_transcription::init())
-            .plugin(tauri_plugin_local_stt::init(
-                tauri_plugin_local_stt::InitOptions::default(),
-            ));
+            .plugin(tauri_plugin_transcription::init());
         // The call prompt's tile is an NSPanel (src/call_prompt/panel.rs). The plugin has no
         // commands.
         #[cfg(target_os = "macos")]
@@ -182,7 +178,6 @@ pub fn run() {
             recorder::files::recorder_whisper_stage_audio,
             recorder::files::recorder_audio_envelope,
             recorder::files::recorder_whisper_cleanup_stages,
-            local::recorder_whisper_start,
             local::recorder_local_stt_start,
             local::recorder_local_stt_stop,
             channel_diarizer::recorder_diarize_channel,
@@ -262,7 +257,6 @@ pub fn run() {
             recorder::files::recorder_whisper_stage_audio,
             recorder::files::recorder_audio_envelope,
             recorder::files::recorder_whisper_cleanup_stages,
-            local::recorder_whisper_start,
             local::recorder_local_stt_start,
             local::recorder_local_stt_stop,
             channel_diarizer::recorder_diarize_channel,

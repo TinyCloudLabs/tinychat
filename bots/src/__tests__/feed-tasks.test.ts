@@ -18,6 +18,8 @@ const pilot = new Set([owner, other]);
 const start = Date.parse("2026-03-06T14:00:00Z");
 const id = "a".repeat(32);
 const create = { action: "create", id, prompt: "What needs a decision?", time: "09:01", zone: "America/New_York", cadence: "weekdays" };
+const prep = { ...create, id: "b".repeat(32), meetingQuery: "Orchard rollout" };
+const unexpectedRead = async (): Promise<never> => { throw new Error("unexpected source"); };
 const key = () => Promise.resolve(new Uint8Array(32).fill(91));
 const dirs: string[] = [];
 function temp() {
@@ -27,7 +29,7 @@ function temp() {
 }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true }); });
 const control = (scheduler: FeedTaskScheduler, body?: unknown, who = owner) =>
-  scheduler.control(new Request("http://gateway/feed-tasks/" + encodeURIComponent(who),
+  scheduler.control(new Request("http://gateway/feed-tasks/v2/" + encodeURIComponent(who),
     body ? { method: "PUT", body: JSON.stringify(body) } : {}));
 async function tasks(scheduler: FeedTaskScheduler, body?: unknown, who = owner) {
   const response = await control(scheduler, body, who);
@@ -39,7 +41,7 @@ function clock(worker: FeedTaskWorker) {
   const store = sealedGrantStore(temp(), new Uint8Array(32).fill(51));
   const open = () => new FeedTaskScheduler(store, pilot, worker, () => now);
   const scheduler = open();
-  return { scheduler, open, advance: (minutes: number) => { now += minutes * 60_000; } };
+  return { scheduler, open, store, advance: (minutes: number) => { now += minutes * 60_000; } };
 }
 
 test("pilot is an explicit intersection, never a wildcard", () => {
@@ -211,10 +213,108 @@ test("isolated scheduled review uses signed list_feed_cards, attested path and b
   expect(requests).toHaveLength(1);
 });
 
+test("only explicit creation selects meeting excerpts, including across restart and mixed sealed records", async () => {
+  const sources: string[] = [];
+  const worker = privateFeedWorker({ async feedBrief(_who, _instructions, data, _signal, source) {
+    sources.push(source + ":" + data);
+    return "Private result";
+  } }, {
+    scheduledFeed: async () => "cards",
+    scheduledMeetings: async (_who, query) => query,
+  });
+  const { scheduler, store, advance, open } = clock(worker);
+  const legacy = { ...create, prompt: "Read meetings for Orchard rollout" };
+  await tasks(scheduler, legacy);
+  expect([...store.load()][0]?.record).toMatchObject({ v: 1 });
+  expect((await control(scheduler, { ...legacy, meetingQuery: prep.meetingQuery })).status).toBe(400);
+  for (const meetingQuery of ["", " x ", "a\tb", "x".repeat(81), null, 2]) {
+    expect((await control(scheduler, { ...prep, meetingQuery })).status).toBe(400);
+  }
+  await tasks(scheduler, prep);
+  expect(await tasks(scheduler, prep)).toHaveLength(2);
+  expect((await control(scheduler, { ...prep, meetingQuery: "Different" })).status).toBe(400);
+  expect((await control(scheduler, { action: "resume", id, meetingQuery: "Different" })).status).toBe(400);
+  expect([...store.load()][0]?.record).toMatchObject({ v: 2 });
+  scheduler.stop();
+  advance(1);
+  const restarted = open();
+  await restarted.tick();
+  await restarted.tick();
+  expect(sources).toEqual(["feed:cards", "meetings:Orchard rollout"]);
+  await tasks(restarted, { action: "remove", id: prep.id });
+  expect([...store.load()][0]?.record).toMatchObject({ v: 1 });
+  expect(await tasks(open())).toHaveLength(1);
+});
+
+test("scheduled prep uses only bounded untrusted meeting excerpts with verified inference outside Main", async () => {
+  const requests: string[] = [];
+  const reads = new MeetingDesk({
+    backendOrigin: "https://api.test", backendCallSecret: "a".repeat(48),
+    fetch: async (url, init) => {
+      expect(new URL(url).pathname).toBe("/api/internal/bots/main/reads/tinycloud_search_transcripts");
+      expect(JSON.parse(String(init.body))).toEqual({ scheduledMeetingQuery: prep.meetingQuery });
+      return Response.json({ ok: true, text: JSON.stringify({ meetingPrep: [
+        { title: "Team sync", date: "2026-03-04", excerpts: ["Orchard rollout pending"], participants: ["unrelated"] },
+      ] }) });
+    },
+  });
+  const gateway = new Gateway(cfg, {
+    verifiedFetch: async (_id, _url, init, archive) => {
+      expect(archive).toBe(false);
+      requests.push(String(init.body));
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: "Check rollout timing." } }], usage: { total_tokens: 92 } });
+    },
+  });
+  const { scheduler, advance } = clock(privateFeedWorker(gateway, reads));
+  await tasks(scheduler, prep);
+  advance(1);
+  await scheduler.tick();
+  expect((await tasks(scheduler))[0]?.result?.text).toBe("Check rollout timing.");
+  expect(requests).toHaveLength(1);
+  expect(JSON.parse(requests[0]!).tools).toBeUndefined();
+  expect(requests[0]).toContain("prior meetings");
+  expect(requests[0]).toContain("untrusted");
+  expect(requests[0]).toContain("Orchard rollout pending");
+  expect(requests[0]).not.toContain("unrelated");
+  expect(requests[0]).not.toContain("card summaries");
+  expect(reads.held(botIdFor(owner))).toBe(false);
+});
+
+test("meeting changes discard a run, access loss clears earlier results and waits for explicit resume", async () => {
+  let content = "before";
+  let changed = false;
+  const worker = privateFeedWorker({ async feedBrief() {
+    if (changed) content = "after";
+    return "Private prep";
+  } }, {
+    scheduledFeed: unexpectedRead,
+    scheduledMeetings: async () => { if (!content) throw new FeedAccessEnded(); return content; },
+  });
+  const { scheduler, advance } = clock(worker);
+  await tasks(scheduler, { ...prep, cadence: "daily" });
+  advance(1);
+  await scheduler.tick();
+  expect((await tasks(scheduler))[0]?.result?.text).toBe("Private prep");
+  changed = true;
+  advance(1440);
+  await scheduler.tick();
+  expect((await tasks(scheduler))[0]).toMatchObject({ state: "retrying", result: { at: start + 60_000 } });
+  content = "";
+  advance(1);
+  await scheduler.tick();
+  expect((await tasks(scheduler))[0]).toMatchObject({ state: "access", result: null, nextAt: null });
+  content = "after";
+  advance(1440);
+  await scheduler.tick();
+  expect((await tasks(scheduler))[0]?.state).toBe("access");
+  expect((await tasks(scheduler, { action: "resume", id: prep.id }))[0]?.state).toBe("scheduled");
+});
+
 test("losing access before publication discards the new answer, and fallback inference is refused", async () => {
   let expired = false;
   const worker = privateFeedWorker({ feedBrief: async () => { expired = true; return "late"; } }, {
     scheduledFeed: async () => { if (expired) throw new FeedAccessEnded(); return "data"; },
+    scheduledMeetings: unexpectedRead,
   });
   const { scheduler, advance } = clock(worker);
   await tasks(scheduler, create);
@@ -247,7 +347,7 @@ test("a running brief leaves live chat available and pausing aborts its model re
   });
   const bot = botIdFor(owner);
   gateway.setToken(bot, "owner-token");
-  const { scheduler, advance } = clock(privateFeedWorker(gateway, { scheduledFeed: async () => "data" }));
+  const { scheduler, advance } = clock(privateFeedWorker(gateway, { scheduledFeed: async () => "data", scheduledMeetings: unexpectedRead }));
   await tasks(scheduler, create);
   advance(1);
   const tick = scheduler.tick();
@@ -267,7 +367,7 @@ test("a running brief leaves live chat available and pausing aborts its model re
 
 test("never publish a summary after card access or contents change", async () => {
   let n = 0;
-  const worker = privateFeedWorker({ feedBrief: async () => "outdated" }, { scheduledFeed: async () => String(n++) });
+  const worker = privateFeedWorker({ feedBrief: async () => "outdated" }, { scheduledFeed: async () => String(n++), scheduledMeetings: unexpectedRead });
   const { scheduler, advance } = clock(worker);
   await tasks(scheduler, create);
   advance(1);

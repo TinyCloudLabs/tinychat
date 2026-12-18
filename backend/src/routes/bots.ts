@@ -6,7 +6,7 @@
 import { botsConnectFetch, validateBotsConnectHost } from "../bots-transport";
 import { type Environment, signedCallHeader } from "../bots-signed-call";
 import { Router } from "express";
-import { feedPostCommand, feedPostsView, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
+import { feedPostCommand, feedPostsView, feedTaskAcceptV2, feedTaskCommand, feedTasksView } from "@tinyboilerplate/core";
 import type { Request, RequestHandler, Response } from "express";
 import { botCaps, CAP_MODE, type CapMode, type PlanName } from "../bot-caps";
 import { isBotActivityRecord } from "../bot-history.js";
@@ -24,6 +24,8 @@ export interface BotsConfig {
   postTimeoutMs: number;
   fetchImpl?: typeof fetch;
   onTurnFinished?: () => void;
+  /** Recover an enrolled sibling's existing grant after the supervisor restarts before the first turn. */
+  restoreHistory?: (address: string, key: string) => Promise<boolean>;
   /** Current owner-scoped admission for an outgoing turn, supplied by the registry. */
   listForTurn?: (ownerDid: string, sourceKey: string) => Promise<string[]>;
   /** The name the owner sees for the bot a turn goes to, supplied by the registry; it only words the bot's prompt. */
@@ -528,6 +530,8 @@ const BOT_UNAVAILABLE = { code: "bot_unavailable", message: "This bot can't be r
 
 export function createBotsRouter(opts: {
   config?: BotsConfig; authMiddleware: RequestHandler; paidLimiter?: RequestHandler; registry?: BotsRegistry; capMode?: CapMode;
+  /** The backend mounted the private bot history routes. */
+  historyEnabled?: boolean;
   /** The plan of an account, for the per-plan limit rule. */
   planOf?: (address: string) => Promise<PlanName | undefined>;
   /** Called once a bot is recorded as being deleted, to have the deletion carried out. It does not wait for it. */
@@ -546,6 +550,7 @@ export function createBotsRouter(opts: {
   };
   const router = Router();
   const { config } = opts;
+  const canArchiveHistory = opts.historyEnabled === true && config?.environment !== "regular";
   router.use(opts.authMiddleware);
 
   const enabledFor = (req: Request): boolean => Boolean(config && req.user && config.accountAllowed(req.user.address));
@@ -573,7 +578,8 @@ export function createBotsRouter(opts: {
     if (!registry) { res.status(404).json({ error: "not_found" }); return; }
     try {
       const row = await registry.read(address);
-      res.json({ bots: orderedBots(row).map(publicBot), deleted: row.deleted.map(publicDeleted), ...botCaps(capMode, await accountPlan(address), row) });
+      res.json({ bots: orderedBots(row).map(publicBot), deleted: row.deleted.map(publicDeleted), ...botCaps(capMode, await accountPlan(address), row),
+        ...(canArchiveHistory ? { canArchiveHistory: true } : {}) });
     } catch {
       res.status(503).json({ error: "bots_unavailable" });
     }
@@ -630,6 +636,13 @@ export function createBotsRouter(opts: {
     const command = resource === "feed-posts" ? feedPostCommand : feedTaskCommand;
     const change = req.method === "PUT" ? command.safeParse(req.body) : undefined;
     if (change && !change.success) { res.status(400).json({ error: "invalid" }); return; }
+    // Older clients have a strict Feed-only schema. Sign the version into the service path
+    // so the gateway can check the requested task's source atomically with every mutation.
+    const mixed = resource === "feed-tasks" && req.get("accept") === feedTaskAcceptV2;
+    if (!mixed && change?.data.action === "create" && change.data.meetingQuery !== undefined) {
+      res.status(400).json({ error: "invalid" });
+      return;
+    }
     const address = req.user.address;
     const ran = await withBotsCallGate(config, address, async () => {
       const input = change?.data;
@@ -648,7 +661,7 @@ export function createBotsRouter(opts: {
           return;
         }
       }
-      const url = `${config.serviceUrl}/v1/bots/main/${resource}`;
+      const url = `${config.serviceUrl}/v1/bots/main/${resource}${mixed ? "/v2" : ""}`;
       const body = input ? JSON.stringify(input) : undefined;
       try {
         const response = await (config.fetchImpl ?? fetch)(url, {
@@ -667,8 +680,12 @@ export function createBotsRouter(opts: {
           }
           throw new Error("upstream");
         }
-        const view = resource === "feed-posts" ? feedPostsView : feedTasksView;
-        res.json(view.parse(await response.json()));
+        const reply = await response.json();
+        if (resource === "feed-posts") res.json(feedPostsView.parse(reply));
+        else {
+          const view = feedTasksView.parse(reply);
+          res.json(mixed ? view : { tasks: view.tasks.filter(task => task.meetingQuery === undefined) });
+        }
       } catch {
         res.status(502).json({ error: UNAVAILABLE.code, message: UNAVAILABLE.message });
       }
@@ -785,10 +802,12 @@ export function createBotsRouter(opts: {
     const address = gate(req, res);
     if (!address) return;
     if (!registry) { res.status(404).json({ error: "not_found" }); return; }
+    const archiveHistory: unknown = req.body?.archiveHistory;
+    if (archiveHistory === true && !canArchiveHistory) { res.status(503).json({ error: "bots_unavailable" }); return; }
     try {
       const { limits } = botCaps(capMode, await accountPlan(address), await registry.read(address));
       if (!limits) { res.status(503).json({ error: "bots_unavailable" }); return; }
-      const created = await registry.create(address, { name: req.body?.name, shape: req.body?.shape, colour: req.body?.colour }, limits.private.max);
+      const created = await registry.create(address, { name: req.body?.name, shape: req.body?.shape, colour: req.body?.colour, archiveHistory }, limits.private.max);
       if (!created.ok) {
         const status = created.error === "name_taken" || created.error === "bot_limit" ? 409 : 400;
         res.status(status).json(created.error === "bot_limit" ? { error: "bot_limit", environment: "private" } : { error: created.error });
@@ -796,7 +815,7 @@ export function createBotsRouter(opts: {
       }
       // If this fails the bot still exists; a message to it announces it again.
       await announce(address, created.bot.key, "active", created.seq);
-      res.status(201).json({ bot: created.bot });
+      res.status(201).json({ bot: publicBot(created.bot) });
     } catch {
       res.status(503).json({ error: "bots_unavailable" });
     }
@@ -871,7 +890,7 @@ export function createBotsRouter(opts: {
   });
 
   // One turn: the owner's text goes to the bot `key` names, and the service's events stream back.
-  const sendMessage = async (req: Request, res: Response, address: string, key: string, seq?: number): Promise<void> => {
+  const sendMessage = async (req: Request, res: Response, address: string, key: string, seq?: number, requireHistory = false): Promise<void> => {
     // An owner's decision on a question from Main goes to Main as `appReply`: only the request's id is taken from the
     // browser. The text Main receives is composed by the service from what it stored; any `text` sent with it is not forwarded.
     const rawReply: unknown = req.body?.appReply;
@@ -911,14 +930,29 @@ export function createBotsRouter(opts: {
     if (!appReply) open();
 
     try {
-      const url = `${config!.serviceUrl}/v1/bots/${key}/messages`;
+      const url = `${config!.serviceUrl}/v1/bots/${key}/messages${requireHistory ? "/with-history" : ""}`;
       const body = JSON.stringify(await botTurnBody(config!, address, key, typeof text === "string" ? text : "", appReply, req.body?.clientContext, continuation));
-      const upstream = await callBot(address, key, seq, () => (config!.fetchImpl ?? fetch)(url, {
+      const dispatch = () => callBot(address, key, seq, () => (config!.fetchImpl ?? fetch)(url, {
         method: "POST",
         headers: botsServiceHeaders(config!, botOwnerDid(address), "POST", url, body),
         body,
         signal: controller.signal,
       }));
+      let upstream = await dispatch();
+      // A 428 means the supervisor has not started the turn. Never retry a timeout, interrupted
+      // stream or other ambiguous response. Sign the retry afresh, with the original owner and key.
+      if (requireHistory && upstream.status === 428) {
+        await upstream.body?.cancel();
+        controller.signal.throwIfAborted();
+        const restored = await config!.restoreHistory?.(address, key);
+        controller.signal.throwIfAborted();
+        if (restored) upstream = await dispatch();
+        if (upstream.status === 428) {
+          if (restored) await upstream.body?.cancel();
+          res.write('event: error\ndata: {"code":"history_unavailable"}\n\n');
+          return;
+        }
+      }
       // A decision that cannot be delivered (not decided, already delivered, not this owner's) is a plain 409, before any stream is opened.
       if (appReply && upstream.status === 409) {
         await upstream.body?.cancel();
@@ -1004,7 +1038,9 @@ export function createBotsRouter(opts: {
     const own = await ownBot(res, address, req.params.key);
     if (!own) return;
     if (own.bot.state !== "active") { res.status(409).json({ error: "bot_not_active", state: own.bot.state }); return; }
-    await sendMessage(req, res, address, own.bot.key, own.seq);
+    // The roster is authoritative even for an older client unaware of archive enrollment.
+    if (own.bot.archiveHistory && !canArchiveHistory) { res.status(503).json({ error: "history_unavailable" }); return; }
+    await sendMessage(req, res, address, own.bot.key, own.seq, own.bot.archiveHistory);
   });
 
   // Renames or restyles a bot, Main included. Only the name, the shape and the colour are taken from the request.

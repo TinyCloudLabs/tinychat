@@ -1,5 +1,49 @@
 # @tinychat/backend
 
+## 0.18.1
+
+### Patch Changes
+
+- d9d052d: Accept delegations for spaces hosted on another TinyCloud node when the owner's signed location record lists that node for the space, and read and write the space there. Delegations for the configured node work as before. The Courier node is now set with `COURIER_HOST` (default https://node.tinycloud.xyz) for both the backend and the bots gateway.
+- e171368: Seal web IndexedDB caches and voice-note stores with non-extractable WebCrypto keys, enforce full sign-out and revocation wipes with WebView cache clearing and Clear-Site-Data headers, and add a sign-out confirmation dialog with unsent-work counts.
+- 2b84cb5: Choose whether a new private bot saves encrypted chat history to your TinyCloud space. Each participating bot uses its own history directory. Existing bots keep their current history settings.
+- 2d2b989: In the private Feed brief pilot, choose Meeting prep and confirm a topic and time to get a private brief from matching excerpts in recent saved meetings. Each run requires Meetings access. Existing Feed reviews keep using only card summaries.
+- 3096c31: Add `docs` metadata and Feed guide pointers to TinyCloud One's app manifest without changing capability grants or delegation policy hashes, update `llms.txt` with direct skill URLs, and order `/agents/abilities/*.md` redirects ahead of `/agents/*`.
+
+  Details: TC-4744
+
+## 0.18.1-beta.4
+
+### Patch Changes
+
+- 2d2b989: In the private Feed brief pilot, choose Meeting prep and confirm a topic and time to get a private brief from matching excerpts in recent saved meetings. Each run requires Meetings access. Existing Feed reviews keep using only card summaries.
+
+## 0.18.1-beta.3
+
+### Patch Changes
+
+- 2b84cb5: Choose whether a new private bot saves encrypted chat history to your TinyCloud space. Each participating bot uses its own history directory. Existing bots keep their current history settings.
+
+## 0.18.1-beta.2
+
+### Patch Changes
+
+- d9d052d: Accept delegations for spaces hosted on another TinyCloud node when the owner's signed location record lists that node for the space, and read and write the space there. Delegations for the configured node work as before. The Courier node is now set with `COURIER_HOST` (default https://node.tinycloud.xyz) for both the backend and the bots gateway.
+
+## 0.18.1-beta.1
+
+### Patch Changes
+
+- 3096c31: Add `docs` metadata and Feed guide pointers to TinyCloud One's app manifest without changing capability grants or delegation policy hashes, update `llms.txt` with direct skill URLs, and order `/agents/abilities/*.md` redirects ahead of `/agents/*`.
+
+  Details: TC-4744
+
+## 0.18.1-beta.0
+
+### Patch Changes
+
+- e171368: Seal web IndexedDB caches and voice-note stores with non-extractable WebCrypto keys, enforce full sign-out and revocation wipes with WebView cache clearing and Clear-Site-Data headers, and add a sign-out confirmation dialog with unsent-work counts.
+
 ## 0.18.0
 
 ### Minor Changes
