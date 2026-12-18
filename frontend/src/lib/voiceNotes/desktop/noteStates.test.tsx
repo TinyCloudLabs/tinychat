@@ -26,9 +26,10 @@ import type { TranscriptionEvent } from "@/lib/anarlog/transcription.gen";
 import { CONNECTORS_SQL_DB_NAME } from "@/lib/connectors/connectorStore";
 import { PlatformContext } from "@/lib/platform";
 import { installDom } from "@/test/dom";
-import { currentAccountGeneration } from "../accountContext";
+import { captureAccountContext, currentAccountGeneration, isAccountContextCurrent } from "../accountContext";
 import { __resetCaptureEngineForTests, __setInstalledEngineForTests } from "../captureEngine";
 import { installVoiceNotesEngine, VoiceNotes, type LocalTranscript, type VoiceNoteRecording } from "../nativeVoiceNotes";
+import { __resetOnDeviceTranscriberForTests, syncOnDeviceTranscript } from "../onDeviceTranscriber";
 import { pendingStore } from "../recorderSaves";
 import { useNotePipeline, type NotePipelineSource } from "../useNotePipeline";
 import { createVoiceNotePipeline } from "../voiceNotePipeline";
@@ -279,6 +280,18 @@ async function openPage(world: World) {
   const pipeline = createVoiceNotePipeline(world.space.tcw, TIMING);
   const recorder = createVoiceNoteRecorderController({ tcw: world.space.tcw, available: true, transcriber: null, pipeline, onDeviceReady: () => true });
   const detach = recorder.attach();
+  let closed = false;
+  const syncWhisperDone = (id: string) => {
+    if (closed || !pipeline.isAccepting()) return;
+    const account = captureAccountContext(world.space.tcw);
+    void VoiceNotes.listPending().then(({ recordings }) => {
+      if (closed || !pipeline.isAccepting() || !isAccountContextCurrent(account, world.space.tcw)) return;
+      const recording = recordings.find((note) => note.id === id);
+      if (recording) return syncOnDeviceTranscript(world.space.tcw, recording, account);
+    }).catch(() => undefined);
+  };
+  const unsubscribeWhisperDone = engine.whisper?.onDone(syncWhisperDone);
+  const unsubscribeWhisperFailed = engine.whisper?.onFailed(syncWhisperDone);
   // The app's save pass when it opens (PendingVoiceNotesSaver): not awaited, as the app does not.
   const ctx = { did: world.space.did, spaceId: world.space.did, generation: currentAccountGeneration() };
   void booted.then(() => pipeline.reconcileAll(ctx, "reconcile")).catch(() => undefined);
@@ -287,6 +300,9 @@ async function openPage(world: World) {
   const root: Root = createRoot(host);
   return { engine, pipeline, recorder, detach, host, root, booted,
     async close() {
+      closed = true;
+      unsubscribeWhisperDone?.();
+      unsubscribeWhisperFailed?.();
       await act(async () => root.unmount());
       host.remove();
       detach(); pipeline.cancelAll(); engine.dispose();
@@ -389,6 +405,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (current) await current.page.close();
   current = null;
+  await __resetOnDeviceTranscriberForTests();
   __resetCaptureEngineForTests();
   cleanDom?.();
 });
