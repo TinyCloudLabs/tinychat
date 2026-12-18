@@ -114,7 +114,7 @@ export function PendingCard({ items: given, now = Date.now() }: { items: readonl
                       onClick={item.onOpen}
                       aria-expanded={false}
                       data-card-row
-                      className="relative flex min-h-11 min-w-0 flex-1 items-start gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="relative grid min-h-11 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-lg text-left min-[600px]:flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <span className="-my-[3px] shrink-0">
                         <AgentMark agentKey={item.agentKey} name={item.author} small />
@@ -138,7 +138,7 @@ export function PendingCard({ items: given, now = Date.now() }: { items: readonl
                           </time>
                         </span>
                       </span>
-                      <span className="inline-flex shrink-0 items-center gap-1 text-meta text-muted-foreground">
+                      <span className="col-start-2 inline-flex min-w-0 items-center gap-1 text-meta text-muted-foreground min-[600px]:max-w-[40%] [overflow-wrap:anywhere]">
                         {waiting && <Clock3Icon aria-hidden className="size-3.5" />}
                         {item.status}
                       </span>

@@ -26,15 +26,17 @@ function Pill({ item, onUndo }: { item: PillItem; onUndo: (item: PillItem) => vo
   const undo = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (item.focus) undo.current?.focus(); }, [item.focus]);
   const counting = item.seconds !== undefined && item.onUndo;
+  // Once its card folds away the pill is the only visible copy of the selected answer.
+  const stacked = counting && item.onSendNow;
   // Escape undoes the wait that has focus; Enter on the pill (outside Undo) flushes when Send now is available.
   return <div onKeyDown={counting ? (event) => {
     if (event.key === "Escape") { event.preventDefault(); onUndo(item); return; }
     if (event.key === "Enter" && item.onSendNow && event.target !== undo.current) { event.preventDefault(); item.onSendNow(); }
   } : undefined}
-    className="pointer-events-auto flex min-h-11 min-w-[15rem] max-w-[calc(100%-1.5rem)] items-center justify-between gap-2 rounded-full bg-foreground py-1 pl-4 pr-2 text-[13.5px] font-semibold text-background shadow-[0_10px_24px_-8px_rgb(0_0_0/0.5)]">
-    <span className="flex min-w-0 items-center gap-1.5 break-words">{item.done && <CheckIcon aria-hidden className="size-4 shrink-0" />}<span className="min-w-0 truncate">{item.text}</span></span>
+    className={`pointer-events-auto flex min-h-11 min-w-[15rem] max-w-[calc(100%-1.5rem)] items-center justify-between gap-2 rounded-full bg-foreground py-1 pl-4 pr-2 text-[13.5px] font-semibold text-background shadow-[0_10px_24px_-8px_rgb(0_0_0/0.5)] ${stacked ? "max-sm:w-full max-sm:flex-wrap max-sm:gap-y-1 max-sm:rounded-2xl max-sm:pt-3" : ""}`}>
+    <span className={`flex min-w-0 items-center gap-1.5 break-words ${stacked ? "max-sm:basis-full max-sm:pr-2" : ""}`}>{item.done && <CheckIcon aria-hidden className="size-4 shrink-0" />}<span className={stacked ? "min-w-0 max-sm:line-clamp-2 sm:truncate" : "min-w-0 truncate"}>{item.text}</span></span>
     {counting && <>
-      <span aria-hidden>·</span>
+      <span aria-hidden className={stacked ? "max-sm:hidden" : undefined}>·</span>
       {item.onSendNow && <>
         <button type="button" data-send-now="" onClick={() => item.onSendNow?.()} className="min-h-11 shrink-0 rounded-full px-2.5 text-inherit hover:bg-background/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-foreground fine:min-h-8">Send now</button>
         <span aria-hidden>·</span>

@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { installDom } from "@/test/dom";
+import { VaultFileSizeError } from "@/lib/vaultFiles/extractFileText";
+import type { VaultUploadedFileRecord } from "@/lib/vaultFiles/vaultFileStore";
 import { FEED_SKILL_URL } from "./strings";
 import { HomeFeedEntries, type AdaptiveFeedConfig } from "./HomeFeedEntries";
 import { saveWelcomeStorySeen, withFeedPriorities } from "./adaptive/FeedWelcomeStory";
@@ -124,6 +126,94 @@ test("editing Feed priorities preserves custom instructions and the owner’s ex
   expect(host.textContent).not.toContain("Connect Calendar");
 });
 
+test("the meeting brief needs both complete imports and a mounted private Chat", async () => {
+  restore = installDom();
+  const accountKey = "ready-imports";
+  saveWelcomeStorySeen(true, accountKey);
+  const messages: string[] = [];
+  let available = false;
+  const onDiscussWithMain = (text: string) => {
+    if (!available) return false;
+    messages.push(text);
+    return true;
+  };
+  const connector = { id: "granola", name: "Granola", connected: true, itemCount: 2, lastSyncedAt: null };
+  const config = { enabled: true, accountKey, connectorSummaries: [connector] };
+  const classic = await mount(empty, config);
+  expect(classic.textContent).toContain("Manage connectors");
+  expect(classic.textContent).not.toContain("brief my meetings");
+  const incomplete = await mount(empty, { ...config, onDiscussWithMain, connectorSummaries: [{ ...connector, syncIncomplete: true }] });
+  expect(incomplete.textContent).not.toContain("brief my meetings");
+  const ready = await mount(empty, { ...config, onDiscussWithMain });
+  const ask = [...ready.querySelectorAll("button")].find(button => button.textContent.includes("brief my meetings"))!;
+  await act(async () => ask.click());
+  expect(messages).toEqual([]);
+  expect(ready.querySelector("[data-feed-live-sync-card] [role=alert]")?.textContent).toContain("Nothing was sent");
+  available = true;
+  await act(async () => ask.click());
+  expect(ready.querySelector("[data-feed-live-sync-card] [role=alert]")).toBeNull();
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain("recently synced meetings");
+});
+
+test("the first file action reports progress and failure, and sharing an excerpt takes a separate Ask", async () => {
+  restore = installDom();
+  const accountKey = "empty-file";
+  saveWelcomeStorySeen(true, accountKey);
+  const messages: string[] = [];
+  const saved: VaultUploadedFileRecord = {
+    version: 1, id: "f1", name: "notes.txt", mimeType: "text/plain", sizeBytes: 12, uploadedAt: "2026-12-10T12:00:00Z",
+    extractionStatus: "extracted", extractedChars: 300, truncated: false, excerpt: "x".repeat(276) + "Tail", extractedText: "Test details",
+  };
+  let fail!: (reason: Error) => void;
+  let attempts = 0;
+  const config = {
+    enabled: true, accountKey, uploadedFiles: [saved],
+    onUploadVaultFile: async () => ++attempts === 1 ? new Promise<VaultUploadedFileRecord>((_, reject) => { fail = reject; }) : saved,
+  };
+  const classic = await mount(empty, config);
+  expect(classic.querySelector("[data-feed-day1-starter] input[type=file]")).toBeNull();
+  expect(classic.querySelector("[data-day1-vault-files] button")).toBeNull();
+  let available = false;
+  const host = await mount(empty, { ...config, onDiscussWithMain: text => {
+    if (!available) return false;
+    messages.push(text);
+    return true;
+  } });
+  const starter = host.querySelector("[data-feed-day1-starter]")!;
+  expect(starter.textContent).toContain("Connect a meeting source, record a call, or save a file to your vault.");
+  expect(starter.textContent).toContain("ask TrustBot about an excerpt in private Chat");
+  const input = starter.querySelector<HTMLInputElement>("input[type=file]")!;
+  const choose = () => act(async () => {
+    Object.defineProperty(input, "files", { configurable: true, value: [new File(["Test details"], saved.name)] });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await choose();
+  expect(input.disabled).toBe(true);
+  expect(starter.querySelector("[role=status]")?.textContent).toContain("Saving");
+  await act(async () => fail(new VaultFileSizeError(11 * 1024 * 1024)));
+  expect(starter.querySelector("[role=alert]")?.textContent).toContain("10 MB");
+  expect(input.disabled).toBe(false);
+  await choose();
+  expect(starter.querySelector("[role=alert]")).toBeNull();
+  expect(starter.querySelector("[role=status]")?.textContent).toContain("Saved to your vault");
+  expect(messages).toEqual([]);
+  const files = starter.querySelector("[data-day1-vault-files]")!;
+  const excerpt = [...files.querySelectorAll("p")].find(node => node.textContent === saved.excerpt)!;
+  expect(excerpt.className).not.toMatch(/truncate|line-clamp/);
+  expect(excerpt.parentElement!.className).toContain("[overflow-wrap:anywhere]");
+  const ask = files.querySelector("button")!;
+  await act(async () => ask.click());
+  expect(messages).toEqual([]);
+  expect(files.querySelector("[role=alert]")?.textContent).toContain("Nothing was sent");
+  available = true;
+  await act(async () => ask.click());
+  expect(files.querySelector("[role=alert]")).toBeNull();
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain(saved.excerpt);
+  expect(messages[0]).not.toContain(saved.extractedText);
+});
+
 test("day-1 empty Feed starter copy points only to visible actions below it", async () => {
   restore ??= installDom();
   saveWelcomeStorySeen(true, "day1-starter-test");
@@ -131,7 +221,8 @@ test("day-1 empty Feed starter copy points only to visible actions below it", as
   const starter = host.querySelector("[data-feed-day1-starter]");
   expect(starter).not.toBeNull();
   const text = starter?.textContent ?? "";
-  expect(text).toContain("Connect a meeting source, record a call, or choose a file to discuss with TrustBot in Chat.");
+  expect(text).toContain("Connect a meeting source or record a call.");
+  expect(text).not.toContain("file");
   expect(text).not.toContain("ask TrustBot above");
   expect(text).not.toMatch(/calendar/i);
 });

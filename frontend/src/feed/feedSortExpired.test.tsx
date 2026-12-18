@@ -1,3 +1,4 @@
+import { ownerActionMessage } from "./ownerActions";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { act } from "react";
 import { MotionGlobalConfig } from "motion/react";
@@ -128,6 +129,12 @@ function makeFeed(initial: HomeFeedEntry[], historical: HomeFeedEntry[] = []) {
     async saveResponse(_entry, response) {
       saved.push(response);
       return { ...response, sequence: saved.length };
+    },
+    async sendOwnerAction(entry, action) {
+      const { cardId, revision, issuanceId } = entry.state.card;
+      const { message, payload } = ownerActionMessage(action, { cardId, revision, issuanceId, responseId: crypto.randomUUID() }, new Date().toISOString());
+      saved.push(message);
+      return { ...message, payloadType: payload.type, payloadVersion: payload.version, sequence: saved.length };
     },
     async markSeen() {},
     async snooze() {},
