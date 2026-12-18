@@ -51,7 +51,6 @@ function fixture() {
       put: async (path: string, value: unknown) => { kv.set(path, value); return ok({ data: undefined, headers: {} }); },
     },
     secrets: {
-      isUnlocked: true,
       put: async (name: string, value: string) => { vault.set(name, value); return ok(undefined); },
       get: async (name: string) => vault.has(name)
         ? ok(vault.get(name))

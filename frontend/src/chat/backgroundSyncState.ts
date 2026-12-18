@@ -19,10 +19,10 @@
  *    mint/rotate response and the user closing it. Nothing here persists,
  *    logs, or re-fetches them — `GET /config` cannot bring them back, so
  *    losing them means rotating;
- *  - MOUNT NEVER UNLOCKS. `loadOnMount` may process automatically when the
- *    vault is *already* open, and otherwise only counts what is waiting.
- *    `secrets.unlock()` is reachable from exactly one place: the user-initiated
- *    `syncQueuedMeetings`.
+ *  - MOUNT NEVER ASKS. `loadOnMount` may process automatically when the
+ *    session *already* holds the connector keys' grant, and otherwise only
+ *    counts what is waiting. The ask for that grant is reachable from exactly
+ *    one place: the user-initiated `syncQueuedMeetings`.
  *
  * Option C, restated: the backend queues `(meetingId, kind)` and nothing else.
  * The Fireflies key and every write to the user's space belong to the browser —

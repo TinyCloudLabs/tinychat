@@ -5,8 +5,8 @@
 // trigger to any authenticated visit WITHOUT changing what the drain does. The
 // rules under test are the drain-trigger handoff's non-negotiables:
 //
-//   1. MOUNT NEVER UNLOCKS — a locked vault is a silent no-op, and
-//      `secrets.unlock` is not even wired into the headless path;
+//   1. MOUNT NEVER ASKS — a session without the connector keys' grant is a
+//      silent no-op, and the ask for it is not even wired into the headless path;
 //   2. no double drain — the headless run and the Settings surface share one
 //      serialized lane, so overlapping mounts cannot fetch a meeting twice;
 //   3. a route-disabled 404 latches DARK for the whole session — one cheap
@@ -60,6 +60,7 @@ import { FirefliesClient, LIST_TRANSCRIPTS_QUERY, type FirefliesSentence } from 
 import { syncFireflies, type SyncStore } from "@/lib/connectors/firefliesSync";
 import type { NormalizedMeeting, StoreResult, UpdateSyncStateInput, UpsertMeetingOutcome } from "@/lib/connectors/connectorStore";
 import { ingestQueuedMeetings } from "@/lib/connectors/targetedSync";
+import { connectorGrant } from "@/lib/connectors/connectorGrant.fixture";
 
 // ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -88,29 +89,27 @@ function connection(patch: Partial<ConnectorConnection> = {}): ConnectorConnecti
   };
 }
 
-/** A tcw whose vault records unlock attempts instead of prompting. */
+/** A session that holds (or lacks) the connector keys' grant and records every ask for it instead of prompting. */
 function tcwWithVault(unlocked: boolean) {
-  let unlockCalls = 0;
+  let asks = 0;
   const tcw = {
-    secrets: {
-      isUnlocked: unlocked,
-      unlock: async () => {
-        unlockCalls += 1;
-        return { ok: true };
-      },
+    ...connectorGrant(unlocked).fields,
+    secrets: {},
+    requestPermissions: async () => {
+      asks += 1;
+      return { approved: false };
     },
   } as unknown as TinyCloudWeb;
-  return { tcw, unlockCalls: () => unlockCalls };
+  return { tcw, unlockCalls: () => asks };
 }
 
-/** The targetedSync idiom: reaching unlock at all fails the run loudly. */
+/** The targetedSync idiom: asking for the connector keys' grant at all fails the run loudly. */
 function explodingVaultTcw(unlocked: boolean): TinyCloudWeb {
   return {
-    secrets: {
-      isUnlocked: unlocked,
-      unlock: () => {
-        throw new Error("the headless drain must never trigger an unlock prompt");
-      },
+    ...connectorGrant(unlocked).fields,
+    secrets: {},
+    requestPermissions: () => {
+      throw new Error("the headless drain must never ask for the connector keys' grant");
     },
   } as unknown as TinyCloudWeb;
 }
@@ -365,7 +364,7 @@ describe("user-visible surface", () => {
 // ── Constraint 1: MOUNT NEVER UNLOCKS ────────────────────────────────
 
 describe("mount never unlocks", () => {
-  test("a locked vault with queued meetings never reaches tcw.secrets.unlock", async () => {
+  test("a session without the keys' grant and with queued meetings never asks for it", async () => {
     const b = backend({ pending: [item("m1"), item("m2")] });
     const vault = tcwWithVault(false);
     const { promise } = start(b, { tcw: vault.tcw });
@@ -980,9 +979,10 @@ describe("Fireflies catch-up ignores the dark webhook route", () => {
   test("unlock after a feature-dark mount still runs the real Fireflies client and engine", async () => {
     const harness = realCatchUpHarness();
     const b = backend({ config: { status: "feature-dark" } });
-    const vault = { isUnlocked: false };
+    const grant = connectorGrant(false);
     const tcw = {
-      secrets: vault,
+      ...grant.fields,
+      secrets: {},
       kv: {
         get: async () => ({ ok: true, data: { data: null } }),
       },
@@ -1011,7 +1011,7 @@ describe("Fireflies catch-up ignores the dark webhook route", () => {
     expect(readBackgroundDrainRecord()?.featureDark).toBe(true);
     expect(harness.calls).toEqual([]);
 
-    vault.isUnlocked = true;
+    grant.held = true;
     await resumeBackgroundDrain(options, "unlock");
 
     expect(harness.calls).toContain("list");
@@ -1023,7 +1023,7 @@ describe("Fireflies catch-up pacing and generation", () => {
     const harness = realCatchUpHarness();
     const now = Date.parse("2026-10-13T12:00:00.000Z");
     const tcw = {
-      secrets: { isUnlocked: true },
+      secrets: {},
       kv: {
         get: async () => ({
           ok: true,
@@ -1063,7 +1063,7 @@ describe("Fireflies catch-up pacing and generation", () => {
     const listing = deferred();
     const harness = realCatchUpHarness(["meeting-1"], { onList: () => listing.promise });
     const tcw = {
-      secrets: { isUnlocked: true },
+      secrets: {},
       kv: {
         get: async () => ({
           ok: true,
@@ -1110,7 +1110,7 @@ describe("Fireflies catch-up pacing and generation", () => {
     const harness = realCatchUpHarness();
     const b = backend();
     const tcw = {
-      secrets: { isUnlocked: true },
+      secrets: {},
       kv: { get: async () => ({ ok: true, data: { data: null } }) },
     } as unknown as TinyCloudWeb;
     const pending = resumeBackgroundDrain({
@@ -1145,7 +1145,7 @@ describe("Fireflies catch-up cancellation and lane boundaries", () => {
     const harness = realCatchUpHarness(["meeting-1"], { onList: () => listing.promise });
     const b = backend();
     const tcw = {
-      secrets: { isUnlocked: true },
+      secrets: {},
       kv: { get: async () => ({ ok: true, data: { data: null } }) },
     } as unknown as TinyCloudWeb;
     const pending = resumeBackgroundDrain({
@@ -1192,7 +1192,7 @@ describe("Fireflies catch-up cancellation and lane boundaries", () => {
     const harness = realCatchUpHarness(["meeting-1"], { onList: () => listing.promise });
     const b = backend();
     const tcw = {
-      secrets: { isUnlocked: true },
+      secrets: {},
       kv: { get: async () => ({ ok: true, data: { data: null } }) },
     } as unknown as TinyCloudWeb;
     const options = {

@@ -1,9 +1,10 @@
 // A space for the calendar linking tests: the naming tests' in-memory space (SQLite behind `tcw.sql`) with a vault
-// behind `tcw.secrets`, the settings kept in memory, and a `fetch` that plays the backend's OAuth proxy, the
+// behind `tcw.secrets` and a session that holds the Calendar linking grant while `grant.held`, the settings kept in memory, and a `fetch` that plays the backend's OAuth proxy, the
 // Calendar API and the Meet API. Every request it was asked for is kept, so a test can say what went out.
 import type { SessionStore } from "@tinyboilerplate/client";
 import type { CalendarLink, GoogleCalendarEvent } from "@tinyboilerplate/core";
 
+import { GRANT_OWNER_ADDRESS } from "@/lib/connectors/connectorGrant.fixture";
 import { ensureSchema } from "@/lib/connectors/connectorStore";
 import { GOOGLE_CALENDAR_LINK_SCOPE, saveCalendarLinkConnection } from "@/lib/connectors/googleCalendarLink";
 import { namingSpace } from "@/lib/speakerNaming/namingSpace.fixture";
@@ -38,23 +39,14 @@ export function calendarLinkSpace() {
   const space = namingSpace();
   const vault = new Map<string, string>();
   const slot = (name: string, options?: { scope?: string }) => `${options?.scope ?? ""}/${name}`;
-  const locked = { ok: false as const, error: { code: "VAULT_LOCKED", message: "The vault is locked" } };
+  /** Whether the session holds the Calendar linking grant; a session without it is asked, and here declines. */
+  const grant = { held: true };
   const secrets = {
-    isUnlocked: true,
-    /** Whether `unlock` opens the vault. */
-    unlockable: true,
-    async unlock() {
-      if (!secrets.unlockable) return locked;
-      secrets.isUnlocked = true;
-      return { ok: true as const, data: undefined };
-    },
     async get(name: string, options?: { scope?: string }) {
-      if (!secrets.isUnlocked) return locked;
       const value = vault.get(slot(name, options));
       return value === undefined ? { ok: false as const, error: { code: "KV_NOT_FOUND", message: "missing" } } : { ok: true as const, data: value };
     },
     async put(name: string, value: string, options?: { scope?: string }) {
-      if (!secrets.isUnlocked) return locked;
       vault.set(slot(name, options), value);
       return { ok: true as const, data: undefined };
     },
@@ -63,7 +55,7 @@ export function calendarLinkSpace() {
       return { ok: true as const, data: undefined };
     },
   };
-  Object.assign(space.tcw, { secrets });
+  Object.assign(space.tcw, { secrets, address: () => GRANT_OWNER_ADDRESS, hasPermissions: () => grant.held });
   useLocalThreadStorage(space.tcw);
 
   const requests: SentRequest[] = [];
@@ -115,7 +107,7 @@ export function calendarLinkSpace() {
 
   const meta = (rowId: string): { calendar_link?: CalendarLink } & Record<string, unknown> => JSON.parse(stored(rowId).metadata ?? "{}");
   return {
-    ...space, secrets, vault, google, requests, fetchImpl, sessionStore,
+    ...space, secrets, grant, vault, google, requests, fetchImpl, sessionStore,
     deps: { tcw: space.tcw, backendUrl: BACKEND, sessionStore, fetchImpl, coalesceMs: 0 },
     /** A note of `source`, recorded from `startedAt` for `durationSecs`. Returns the ref the runner is asked with. */
     async add(source: string, sourceId: string, startedAt: string | null, durationSecs: number | null, metadata: Record<string, unknown> | null = {}) {

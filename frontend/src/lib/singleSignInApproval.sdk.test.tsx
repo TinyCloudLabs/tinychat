@@ -165,7 +165,6 @@ describe("TinyCloud One single sign-in approval", () => {
         hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions),
         ensureEncryptionNetwork: async () => { ensuredNetworks++; return {}; },
         secrets: {
-          isUnlocked: true,
           put: async () => (++secretPuts === 1
             ? { ok: false, error: { code: "STORAGE_ERROR", message: "failed to tinycloud.encryption/key.create: network_not_found" } }
             : { ok: true }),
@@ -282,7 +281,6 @@ describe("TinyCloud One single sign-in approval", () => {
         hasPermissions: (permissions: PermissionEntry[]) => tcw.hasPermissions(permissions),
         ensureEncryptionNetwork: async () => ({}),
         secrets: {
-          isUnlocked: true,
           put: async () => (++puts === 1
             ? { ok: false, error: { code: "STORAGE_ERROR", message: "failed to tinycloud.encryption/key.create: network_not_found" } }
             : { ok: true }),

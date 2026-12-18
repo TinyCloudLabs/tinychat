@@ -57,8 +57,6 @@ const tcw = {
   did: "did:example:calendar-link-dialog",
   spaceId: "calendar-link-dialog",
   secrets: {
-    isUnlocked: true,
-    unlock: async () => ({ ok: true, data: undefined }),
     put: async () => { secretWrites++; return { ok: true, data: undefined }; },
     get: async () => ({ ok: false, error: { code: "NOT_FOUND", message: "Synthetic missing token" } }),
     delete: async () => ({ ok: true, data: undefined }),

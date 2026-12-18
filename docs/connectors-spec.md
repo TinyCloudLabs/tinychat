@@ -326,8 +326,9 @@ gotcha; ImportDialog imports sequentially for the same reason).
 
 Thin wrapper over `tcw.secrets` (`ISecretsService`):
 
-- `unlockSecrets(tcw)` → `tcw.secrets.unlock()` (wallet signature; SDK caches it —
-  subsequent unlocks in the session are popup-free). Surface `isUnlocked`.
+- The vault is ready at sign-in. `isSecretsUnlocked(tcw)` is true when the session holds the
+  connector keys' grant; `unlockSecrets(tcw)` asks for that grant through OpenKey when it is
+  missing. Reads skip the in-memory cache while the grant is missing.
 - `saveConnectorKey(tcw, descriptor, key)` → `tcw.secrets.put(descriptor.secretName,
 key, descriptor.secretScope ? { scope: descriptor.secretScope } : undefined)`.
   Source keys use the global Listen-compatible names `FIREFLIES_API_KEY` and

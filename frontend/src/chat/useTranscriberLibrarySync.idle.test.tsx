@@ -98,7 +98,7 @@ function space() {
   for (let n = 0; n < 3; n++) insert.run(`row-${n}`, TRANSCRIBER_MEETING_SOURCE, `m-${n}`);
   const snapshot = new Map<string, { value: string; etag: string }>();
   const tcw = {
-    did: `did:test:idle-${crypto.randomUUID()}`, secrets: { isUnlocked: true },
+    did: `did:test:idle-${crypto.randomUUID()}`, secrets: {},
     sql: { db: () => ({
       query: async (q: string, p: never[] = []) => { counts.sql++; return { ok: true, data: { rows: db.query(q).values(...p) } }; },
       execute: async (q: string, p: never[] = []) => { counts.sql++; return { ok: true, data: db.query(q).run(...p) }; },
