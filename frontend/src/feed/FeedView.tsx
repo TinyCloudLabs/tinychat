@@ -25,9 +25,11 @@ import {
   type RegisteredFeedAgent,
 } from "./adaptive";
 import { botPath } from "@/bots/botPath";
-import { enqueueMainSend, mainBotBridgeStore, setPendingMainDraft } from "@/bots/mainBotBridge";
+import { mainBotBridgeStore, useMainBotBridge } from "@/bots/mainBotBridge";
+import { botsNavStore, useBotsNav, type BotsNavState } from "@/bots/botsNav";
 import { FeedTasks } from "./FeedTasks";
-import { PrivateFeedPosts } from "./PrivateFeedPosts";
+import { PrivateFeedPosts, type PrivateFeedLayout } from "./PrivateFeedPosts";
+import { PersonalRequestsProvider } from "./PersonalRequests";
 import { FailedRecordingBanner } from "./FailedRecordingBanner";
 import { useFeedCardLink, type FeedCardLink } from "./feedCardLink";
 import type { HomeFeedSource } from "./feedStoreTypes";
@@ -451,35 +453,47 @@ function SampleFeedEntries({ realEntries }: { realEntries: unknown }): JSX.Eleme
   </main>;
 }
 
-export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup, adaptive }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig }): JSX.Element {
+export function FeedViewEntries({ realEntries, source, backendUrl, sessionStore, ask, linked, finishSetup, adaptive, privatePosts }: { realEntries: unknown; source?: HomeFeedSource; backendUrl?: string; sessionStore?: SessionStore; ask?: ReactNode; linked?: FeedCardLink | null; finishSetup?: ReactNode; adaptive?: AdaptiveFeedConfig; privatePosts?: PrivateFeedLayout }): JSX.Element {
   // One sheet for every link in the Feed, its cards, briefs and pages included.
   return <>
-    {source ? <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} adaptive={adaptive} /> : <SampleFeedEntries realEntries={realEntries} />}
+    {source ? <PersonalRequestsProvider>
+      <HomeFeedEntries source={source} ask={ask} linked={linked} finishSetup={finishSetup} adaptive={adaptive} privatePosts={privatePosts} />
+    </PersonalRequestsProvider> : <SampleFeedEntries realEntries={realEntries} />}
     <LinkSheetHost backendUrl={backendUrl} sessionStore={sessionStore} />
   </>;
 }
 
+function hasPrivateMain(nav: BotsNavState | null, account: string | null) {
+  return !!account && nav?.ownerDid?.toLowerCase() === account.toLowerCase()
+    && nav.bots.some(bot => bot.key === "main" && bot.environment === "private");
+}
+
+// First-use actions only target a mounted private Chat. Classic cannot consume a queued
+// prompt, and switching to Bots later must never send an earlier note or file excerpt.
+export function useFeedChat(account: string | null) {
+  const navigate = useNavigate();
+  const nav = useBotsNav();
+  const mounted = useMainBotBridge(account);
+  const discussWithMain = useCallback((prompt: string) => {
+    const bridge = mainBotBridgeStore.snapshot();
+    if (!account || bridge?.account.toLowerCase() !== account.toLowerCase() || !hasPrivateMain(botsNavStore.snapshot(), account)) return false;
+    bridge.sendMain(prompt);
+    void navigate(botPath("main"));
+    return true;
+  }, [account, navigate]);
+  return mounted && hasPrivateMain(nav, account) ? discussWithMain : undefined;
+}
+
 function RouterFeedView(props: ComponentProps<typeof FeedView>) {
   const navigate = useNavigate();
-  const discussWithMain = useCallback((prompt: string) => {
-    const account = props.tcw?.did;
-    if (!account) return;
-    const bridge = mainBotBridgeStore.snapshot();
-    if (bridge && bridge.account.toLowerCase() === account.toLowerCase()) {
-      bridge.sendMain(prompt);
-    } else {
-      setPendingMainDraft(account, "");
-      enqueueMainSend(account, prompt);
-    }
-    void navigate(botPath("main"));
-  }, [props.tcw?.did, navigate]);
+  const discussWithMain = useFeedChat(props.tcw?.did ?? null);
   const openConnectors = useCallback(() => {
     void navigate(PATHS.connectors);
   }, [navigate]);
   const openCapture = useCallback(() => {
     void navigate(PATHS.capture);
   }, [navigate]);
-  return <FeedViewInner {...props} discussWithMain={discussWithMain} openMainChat={() => void navigate(botPath("main"))} openConnectors={openConnectors} openCapture={openCapture} />;
+  return <FeedViewInner key={`${props.tcw?.did}:${props.tcw?.spaceId}`} {...props} discussWithMain={discussWithMain} openMainChat={() => void navigate(botPath("main"))} openConnectors={openConnectors} openCapture={openCapture} />;
 }
 
 export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"] }): JSX.Element {
@@ -487,7 +501,38 @@ export function FeedView(props: { tcw: TinyCloudWeb | null; backendUrl?: string;
   return inRouter ? <RouterFeedView {...props} /> : <FeedViewInner {...props} />;
 }
 
-function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openMainChat, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: (prompt: string) => void; openMainChat?: () => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
+export function useFeedVaultFiles(tcw: TinyCloudWeb | null) {
+  const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
+  const pending = useRef<Set<string> | null>(null);
+  // The initial index can arrive after an upload, while the Feed is still loading other sources.
+  const beginListing = useCallback(() => {
+    const added = new Set<string>();
+    pending.current = added;
+    return (files: VaultUploadedFileMeta[]) => {
+      if (pending.current !== added) return;
+      pending.current = null;
+      setUploadedFiles(current => [...current.filter(file => added.has(file.id)), ...files.filter(file => !added.has(file.id))]);
+    };
+  }, []);
+  const handleUploadVaultFile = useCallback(async (file: File): Promise<VaultUploadedFileRecord> => {
+    if (!tcw?.spaceId) throw new Error("Sign in to upload files to TinyCloud");
+    const saved = await uploadVaultFile(tcw, file);
+    pending.current?.add(saved.id);
+    const { version: _v, extractedText: _t, ...meta } = saved;
+    setUploadedFiles(current => [meta, ...current.filter(item => item.id !== meta.id)]);
+    return saved;
+  }, [tcw]);
+  const handleDeleteVaultFile = useCallback(async (id: string) => {
+    if (!tcw?.spaceId) return;
+    const next = await deleteVaultFile(tcw, id);
+    // A successful delete returns the complete, newer index.
+    pending.current = null;
+    setUploadedFiles(next);
+  }, [tcw]);
+  return { uploadedFiles, beginListing, handleUploadVaultFile, handleDeleteVaultFile };
+}
+
+function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, discussWithMain, openMainChat, openConnectors, openCapture }: { tcw: TinyCloudWeb | null; backendUrl?: string; sessionStore?: SessionStore; onReconnect?: () => void; calendar?: ComponentProps<typeof FailedRecordingBanner>["calendar"]; discussWithMain?: AdaptiveFeedConfig["onDiscussWithMain"]; openMainChat?: () => void; openConnectors?: () => void; openCapture?: () => void }): JSX.Element {
   const source = useMemo(() => tcw ? homeFeedSourceFor(tcw) : null, [tcw, tcw?.spaceId, tcw?.did]);
   const linked = useFeedCardLink();
   const adaptiveOn = adaptiveFeedEnabled();
@@ -499,17 +544,18 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     byId: Record<string, ConnectorConnection | null | undefined>;
   }>();
   const connectionOwner = JSON.stringify([tcw?.did, tcw?.spaceId]);
-  const [uploadedFiles, setUploadedFiles] = useState<VaultUploadedFileMeta[]>([]);
+  const { uploadedFiles, beginListing, handleUploadVaultFile, handleDeleteVaultFile } = useFeedVaultFiles(tcw);
   const drainRecord = useSyncExternalStore(
     subscribeBackgroundDrainRecord,
     readBackgroundDrainRecord,
     () => null,
   );
   useEffect(() => {
+    const applyFiles = beginListing();
     if (!tcw || !tcw.spaceId) {
       setRegisteredAgents([]);
       setOperatorStatus(null);
-      setUploadedFiles([]);
+      applyFiles([]);
       return;
     }
     let alive = true;
@@ -525,10 +571,10 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
       if (!alive) return;
       setRegisteredAgents(agentsList);
       setOperatorStatus(operator);
-      setUploadedFiles(vaultFiles);
+      applyFiles(vaultFiles);
     }).catch(() => {});
     return () => { alive = false; };
-  }, [tcw, tcw?.did, tcw?.spaceId, source, adaptiveOn]);
+  }, [tcw, tcw?.did, tcw?.spaceId, source, adaptiveOn, beginListing]);
   // Refresh import counts when a background run settles while the Feed is open.
   useEffect(() => {
     if (!tcw?.spaceId) {
@@ -548,26 +594,6 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     }).catch(() => {});
     return () => { alive = false; };
   }, [tcw, connectionOwner, drainRecord]);
-  const handleUploadVaultFile = useCallback(
-    async (file: File): Promise<VaultUploadedFileRecord> => {
-      if (!tcw || !tcw.spaceId) throw new Error("Sign in to upload files to TinyCloud");
-      const saved = await uploadVaultFile(tcw, file);
-      setUploadedFiles((prev) => {
-        const { version: _v, extractedText: _t, ...meta } = saved;
-        return [meta, ...prev.filter((item) => item.id !== meta.id)];
-      });
-      return saved;
-    },
-    [tcw],
-  );
-  const handleDeleteVaultFile = useCallback(
-    async (id: string): Promise<void> => {
-      if (!tcw || !tcw.spaceId) return;
-      const next = await deleteVaultFile(tcw, id);
-      setUploadedFiles(next);
-    },
-    [tcw],
-  );
   const connectorSummaries = useMemo(() => {
     return CONNECTORS.filter((c) => c.status === "available").map((c) => {
       const conn = sqlConnections?.owner === connectionOwner ? sqlConnections.byId[c.id] : undefined;
@@ -669,8 +695,12 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
     [adaptiveOn, tcw, tcw?.did, tcw?.spaceId, feedPolicy.stored, connectorSummaries, uploadedFiles, handleUploadVaultFile, handleDeleteVaultFile, feedPolicy.reload, feedPolicy.save, feedPolicy.clear, discussWithMain, openConnectors, openCapture],
   );
   return source
-    ? <FeedViewEntries key={`${tcw?.did}:${tcw?.spaceId}`} realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
-      ask={<>
+    ? <PrivateFeedPosts key={`${tcw?.did}:${tcw?.spaceId}`} owner={tcw?.did ?? ""}
+        openMeetingDraft={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete && !c.syncing)
+          ? openMainChat : undefined}>
+      {privatePosts => <FeedViewEntries realEntries={[]} source={source} backendUrl={backendUrl} sessionStore={sessionStore} linked={linked} adaptive={adaptiveConfig}
+      privatePosts={privatePosts}
+      ask={
         <FeedTasks owner={tcw?.did ?? ""}>
           <Suspense fallback={<HomeAskBoxSkeleton />}>
             <HomeAskBox tcw={tcw ?? undefined} onReconnect={onReconnect} loading={<HomeAskBoxSkeleton />}
@@ -678,12 +708,8 @@ function FeedViewInner({ tcw, backendUrl, sessionStore, onReconnect, calendar, d
               onSendToFeedAgent={tcw ? handleSendToFeedAgent : undefined} />
           </Suspense>
         </FeedTasks>
-        <PrivateFeedPosts
-          owner={tcw?.did ?? ""}
-          openMeetingDraft={connectorSummaries.some(c => c.connected && c.itemCount > 0 && !c.syncIncomplete && !c.syncing)
-            ? openMainChat : undefined}
-        />
-      </>}
-      finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />
+      }
+      finishSetup={<>{calendar && <FailedRecordingBanner calendar={calendar} subject={tcw?.did} />}<Suspense fallback={null}><RegistryStatusBanner tcw={tcw} /></Suspense></>} />}
+    </PrivateFeedPosts>
     : <main aria-label="Feed" className="p-6 text-sm text-muted-foreground">Sign in to load your feed.</main>;
 }

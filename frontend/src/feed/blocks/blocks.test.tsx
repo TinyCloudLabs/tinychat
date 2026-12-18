@@ -2,6 +2,7 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "@/test/dom";
+import { installFakeClock } from "@/test/fakeClock.fixture";
 import { AdaptiveBlocks } from "./AdaptiveBlocks";
 import { resolveScheduleStatuses } from "./ScheduleBlockView";
 import { formatTimerSeconds } from "./TimerBlockView";
@@ -124,7 +125,55 @@ test("Timer block supports presets, countdown, and quiet one-tap Log session (ne
   await act(async () => { logBtn!.click(); });
 
   expect(onLog).toHaveBeenCalledTimes(1);
-  expect(findButton(host, "Session logged")).toBeDefined();
+  expect(findButton(host, "Session log sent")?.disabled).toBe(true);
+});
+
+test("timers without a trusted destination still run but never offer to send a log", async () => {
+  const onLog = mock(async () => {});
+  const payload = { blocks: [{ type: "timer", id: "timer", label: "Focus", durationSec: 15, chime: false }] };
+  const preview = await mount(<AdaptiveBlocks payload={payload} cardKey="preview" nowMs={Date.now()} trusted />);
+  const untrusted = await mount(<AdaptiveBlocks payload={payload} cardKey="other" nowMs={Date.now()} onLogSession={onLog} />);
+  const clock = installFakeClock();
+  try {
+    for (const host of [preview, untrusted]) {
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Start Focus"]')!.click());
+    }
+    await clock.advance(15_000);
+    for (const host of [preview, untrusted]) {
+      expect(host.querySelector('[data-testid="timer-digits"]')?.textContent).toBe("00:00");
+      expect(findButton(host, "Log session")).toBeUndefined();
+      expect(host.textContent).not.toContain("Session log sent");
+    }
+    expect(onLog).not.toHaveBeenCalled();
+  } finally { clock.restore(); }
+});
+
+test("a failed timer log stays retryable and only a confirmed send shows success", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const onLog = mock(async () => { throw new Error("offline"); }).mockImplementationOnce(() => pending);
+  const payload = { blocks: [{ type: "timer", id: "work", label: "Focus", durationSec: 60, chime: false }] };
+  const host = await mount(<AdaptiveBlocks payload={payload} cardKey="log" nowMs={Date.now()} trusted onLogSession={onLog} />);
+  const clock = installFakeClock();
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Start Focus"]')!.click());
+    await clock.advance(2_000);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Pause Focus"]')!.click());
+    await act(async () => findButton(host, "Log session")!.click());
+    expect(findButton(host, "Sending…")?.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Reset Focus"]')?.disabled).toBe(true);
+    expect(host.textContent).not.toContain("Session log sent");
+    await act(async () => { finish(); });
+    expect(findButton(host, "Session log sent")?.disabled).toBe(true);
+    expect(onLog).toHaveBeenCalledWith(expect.objectContaining({ elapsedSec: 2, durationSec: 60 }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Reset Focus"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Start Focus"]')!.click());
+    await clock.advance(60_000);
+    await act(async () => findButton(host, "Log session")!.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Could not send");
+    expect(findButton(host, "Log session")?.disabled).toBe(false);
+    expect(host.textContent).not.toContain("Session log sent");
+  } finally { clock.restore(); }
 });
 
 test("Excerpt block renders Gene Keys spectrum, passage disclosure, and trusted Discuss with Main handoff", async () => {
@@ -174,7 +223,7 @@ test("Metrics, Schedule, and Digest blocks render data, sparklines, safe join li
       cardKey="combo-1"
       nowMs={Date.parse("2026-12-05T12:30:00Z")}
       trusted
-      onOpenCardRef={onOpenRef}
+      resolveCardRef={ref => ref.cardId === "c-1" ? () => onOpenRef(ref) : undefined}
       payload={{
         blocks: [
           {
@@ -198,7 +247,7 @@ test("Metrics, Schedule, and Digest blocks render data, sparklines, safe join li
             title: "Overnight from your agents",
             items: [
               { agent: "Holden", summary: "2 threads need reply", status: "needs_you", detail: "Acme + onboarding", cardRef: { sourceId: "holden", cardId: "c-1" } },
-              { agent: "Mike Ops", summary: "9 tasks closed", status: "ok" },
+              { agent: "Mike Ops", summary: "9 tasks closed", status: "ok", cardRef: { sourceId: "ops", cardId: "missing" } },
             ],
           },
         ],
@@ -217,6 +266,9 @@ test("Metrics, Schedule, and Digest blocks render data, sparklines, safe join li
   expect(links[0]!.getAttribute("href")).toBe("https://meet.google.com/abc-defg-hij");
 
   // Digest: detail disclosure, cardRef jump, and collapse toggle
+  expect(host.textContent).toContain("Card unavailable");
+  expect([...host.querySelectorAll("button")].filter(button => button.textContent === "Open")).toHaveLength(1);
+  expect(onOpenRef).not.toHaveBeenCalled();
   const openBtn = findButton(host, "Open")!;
   await act(async () => { openBtn.click(); });
   expect(onOpenRef).toHaveBeenCalledWith({ sourceId: "holden", cardId: "c-1" });

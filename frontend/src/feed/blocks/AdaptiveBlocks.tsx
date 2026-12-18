@@ -1,7 +1,7 @@
 import { memo, useMemo } from "react";
 import { parseAdaptiveBlocks, parseCardDisplay } from "../adaptive/parse";
 import { CarouselBlockView } from "./CarouselBlockView";
-import { DigestBlockView } from "./DigestBlockView";
+import { DigestBlockView, type ResolveCardRef } from "./DigestBlockView";
 import { ExcerptBlockView } from "./ExcerptBlockView";
 import { MetricsBlockView } from "./MetricsBlockView";
 import { ScheduleBlockView } from "./ScheduleBlockView";
@@ -40,7 +40,7 @@ export const AdaptiveBlocks = memo(function AdaptiveBlocks({
   frameless = false,
   onLogSession,
   onDiscussWithMain,
-  onOpenCardRef,
+  resolveCardRef,
 }: {
   payload: unknown;
   cardKey: string;
@@ -50,7 +50,7 @@ export const AdaptiveBlocks = memo(function AdaptiveBlocks({
   frameless?: boolean;
   onLogSession?: (event: TimerLogEvent) => Promise<void> | void;
   onDiscussWithMain?: (prompt: string) => void;
-  onOpenCardRef?: (ref: { sourceId: string; cardId: string }) => void;
+  resolveCardRef?: ResolveCardRef;
 }) {
   const blocks = useMemo(() => parseAdaptiveBlocks(payload), [payload]);
   const metaLabel = useMemo(() => windowMetaLabel(payload), [payload]);
@@ -124,7 +124,7 @@ export const AdaptiveBlocks = memo(function AdaptiveBlocks({
                 block={block}
                 metaLabel={metaLabel}
                 frameless={frameless}
-                onOpenCardRef={onOpenCardRef}
+                resolveCardRef={resolveCardRef}
               />
             );
             break;

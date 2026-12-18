@@ -582,6 +582,7 @@ test("durable code-generation card shows Link stays open, stepped OpenKey link a
   const timer = installFakeClock();
   clock = timer;
   await act(async () => {
+    input!.focus();
     input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
   await timer.advance(5000);

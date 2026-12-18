@@ -2,6 +2,8 @@ import { useId, useState } from "react";
 import type { DigestBlock, DigestItem } from "../adaptive/types";
 import { focusRing, InlineText } from "../cardKit";
 
+export type ResolveCardRef = (ref: NonNullable<DigestItem["cardRef"]>) => (() => void) | undefined;
+
 function statusMeta(status?: DigestItem["status"]): { label: string; className: string } | null {
   if (status === "ok") return { label: "OK", className: "af-status-pill af-status-pill--ok" };
   if (status === "needs_you") return { label: "Needs you", className: "af-status-pill af-status-pill--warn" };
@@ -13,12 +15,12 @@ export function DigestBlockView({
   block,
   metaLabel,
   frameless = false,
-  onOpenCardRef,
+  resolveCardRef,
 }: {
   block: DigestBlock;
   metaLabel?: string;
   frameless?: boolean;
-  onOpenCardRef?: (ref: { sourceId: string; cardId: string }) => void;
+  resolveCardRef?: ResolveCardRef;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [openDetails, setOpenDetails] = useState<ReadonlySet<number>>(() => new Set());
@@ -61,6 +63,7 @@ export function DigestBlockView({
           {block.items.map((item, idx) => {
             const pill = statusMeta(item.status);
             const detailOpen = openDetails.has(idx);
+            const open = item.cardRef && resolveCardRef?.(item.cardRef);
             return (
               <div key={`${item.agent}-${idx}`} className="min-w-0">
                 <div className="flex items-center justify-between gap-3">
@@ -70,14 +73,16 @@ export function DigestBlockView({
                     </span>
                     {pill && <span className={pill.className}>{pill.label}</span>}
                   </div>
-                  {item.cardRef && onOpenCardRef && (
+                  {open ? (
                     <button
                       type="button"
-                      onClick={() => onOpenCardRef(item.cardRef!)}
+                      onClick={open}
                       className={`shrink-0 text-[13px] font-medium text-[var(--af-ink-meta)] underline-offset-2 transition-colors hover:text-[var(--af-ink-primary)] hover:underline ${focusRing}`}
                     >
                       Open
                     </button>
+                  ) : item.cardRef && resolveCardRef && (
+                    <span className="text-[13px] text-[var(--af-ink-meta)]">Card unavailable</span>
                   )}
                 </div>
 

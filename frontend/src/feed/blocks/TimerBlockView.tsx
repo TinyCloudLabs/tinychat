@@ -155,22 +155,20 @@ export function TimerBlockView({
   const finished = remainingSec === 0;
   const pct = totalSec > 0 ? Math.min(100, Math.max(0, (elapsedSec / totalSec) * 100)) : 0;
   // Offer quiet one-tap "Log session" when finished or paused with elapsed time (never auto-logs).
-  const showLogAction = block.logCompletion !== false && !running && (finished || elapsedSec > 0 || logged);
+  const showLogAction = trusted && onLogSession && block.logCompletion !== false && !running && (finished || elapsedSec > 0 || logged);
 
   const handleLogSession = async () => {
-    if (logged || logging) return;
+    if (!showLogAction || logged || logging) return;
     setLogging(true);
     setLogError(false);
     try {
-      if (trusted && onLogSession) {
-        await onLogSession({
-          blockId: block.id,
-          label: block.label,
-          durationSec: totalSec,
-          elapsedSec: finished ? totalSec : elapsedSec,
-          completedAt: new Date().toISOString(),
-        });
-      }
+      await onLogSession({
+        blockId: block.id,
+        label: block.label,
+        durationSec: totalSec,
+        elapsedSec,
+        completedAt: new Date().toISOString(),
+      });
       setLogged(true);
       writeLoggedState(cardKey, block.id, true);
     } catch {
@@ -228,6 +226,7 @@ export function TimerBlockView({
         <div className="mt-6 flex items-center justify-center gap-3.5">
           <button
             type="button"
+            disabled={logging}
             onClick={togglePlayPause}
             aria-label={running ? `Pause ${block.label}` : `Start ${block.label}`}
             className={`inline-flex size-11 items-center justify-center rounded-full bg-[var(--af-ink-timer-btn)] text-white transition-[background-color,transform] duration-150 hover:bg-[var(--af-ink-primary)] active:scale-95 ${focusRing}`}
@@ -246,6 +245,7 @@ export function TimerBlockView({
 
           <button
             type="button"
+            disabled={logging}
             onClick={reset}
             aria-label={`Reset ${block.label}`}
             className={`inline-flex size-11 items-center justify-center rounded-full bg-[var(--af-ink-timer-btn)] text-white transition-[background-color,transform] duration-150 hover:bg-[var(--af-ink-primary)] active:scale-95 ${focusRing}`}
@@ -269,11 +269,11 @@ export function TimerBlockView({
                   : "text-[var(--af-ink-timer-btn)] hover:bg-[var(--af-bg-surface-hover)] hover:text-[var(--af-ink-primary)]"
               } ${focusRing}`}
             >
-              {logging ? "Logging…" : logged ? "Session logged" : "Log session"}
+              {logging ? "Sending…" : logged ? "Session log sent" : "Log session"}
             </button>
             {logError && (
               <p role="alert" className="text-xs text-[var(--af-status-warn-ink)]">
-                Could not log session. Try again.
+                Could not send the session log. Try again.
               </p>
             )}
           </div>
@@ -289,6 +289,7 @@ export function TimerBlockView({
                 key={sec}
                 type="button"
                 aria-pressed={active}
+                disabled={logging}
                 onClick={() => selectPreset(sec)}
                 className={`af-chip ${active ? "is-active" : ""} ${focusRing}`}
               >
