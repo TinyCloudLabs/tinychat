@@ -4,6 +4,8 @@ name: Changeset
 # The one exception is the Release stable PR, whose only changes are .changeset/pre.json -> "exit" and its
 # recorded plan; that is decided from the diff, not the branch name, and the recorded plan must match what
 # stable would ship. Changesets may only name the release units, and never bump the backend major.
+# In the merge queue the Release stable PR fails while main, or a pull request ahead of it, carries a change no beta
+# has released: merging it would leave main unable to release stable. The error says to requeue after that beta.
 
 on:
   pull_request:
@@ -48,7 +50,7 @@ jobs:
         run: bunx changeset status --since="$BASE_REF"
 
       - name: Release invariants and required changeset
-        run: node scripts/release/check.mjs --since "$BASE_REF"
+        run: node scripts/release/check.mjs --since "$BASE_REF" ${{ github.event_name == 'merge_group' && '--merge-group' || '' }}
 
       - name: Release script tests
         run: node --test scripts/__tests__/release.test.mjs
