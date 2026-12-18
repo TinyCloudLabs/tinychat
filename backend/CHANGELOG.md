@@ -1,5 +1,11 @@
 # @tinychat/backend
 
+## 0.18.1-beta.3
+
+### Patch Changes
+
+- 2b84cb5: Choose whether a new private bot saves encrypted chat history to your TinyCloud space. Each participating bot uses its own history directory. Existing bots keep their current history settings.
+
 ## 0.18.1-beta.2
 
 ### Patch Changes
