@@ -601,10 +601,8 @@ function cellStr(row: unknown[], idx: number, fallback: string): string {
 }
 
 /**
- * Read a single thread row + its messages (ordered). Null if no thread. For
- * the visible screen both reads go out together; `lane: "background"` (the
- * history copy, which schedules itself behind foreground work) keeps one
- * request at a time.
+ * Read a single thread row + its ordered messages in one SQL invoke.
+ * Null if no thread row exists. Runs in the caller's request lane.
  */
 export async function getThread(
   tcw: TinyCloudWeb,
@@ -616,20 +614,23 @@ export async function getThread(
   if (local) return structuredClone(local.threads.get(id) ?? null);
 
   const db = store(tcw, scope, undefined, lane);
-  const readThread = () => db.query("SELECT id, title, model, created_at, updated_at FROM threads WHERE id = ?", [id]);
-  const readMessages = () => db.query("SELECT payload FROM messages WHERE thread_id = ? ORDER BY position", [id]);
-  const [threadRes, msgRes] = lane === "foreground"
-    ? await Promise.all([readThread(), readMessages()])
-    : [await readThread(), await readMessages()];
-  if (!threadRes.ok) throw new SqlOpError(threadRes.error, "getThread(thread)", scope);
-  const threadRows = threadRes.data.rows;
-  if (threadRows.length === 0) return null;
-  const tr = threadRows[0];
-  if (!msgRes.ok) throw new SqlOpError(msgRes.error, "getThread(messages)", scope);
+  const res = await db.query(
+    "SELECT 0, 0, id, title, model, created_at, updated_at FROM threads WHERE id = ? " +
+      "UNION ALL " +
+      "SELECT 1, position, payload, NULL, NULL, NULL, NULL FROM messages WHERE thread_id = ? " +
+      "ORDER BY 1, 2",
+    [id, id],
+  );
+  if (!res.ok) throw new SqlOpError(res.error, "getThread", scope);
 
+  let tr: unknown[] | undefined;
   const messages: StoredMessageItem[] = [];
-  for (const mrow of msgRes.data.rows) {
-    const payload = mrow[0];
+  for (const row of res.data.rows) {
+    if (Number(row[0]) === 0) {
+      tr ??= row;
+      continue;
+    }
+    const payload = row[2];
     if (typeof payload !== "string") continue;
     try {
       messages.push(JSON.parse(payload) as StoredMessageItem);
@@ -637,13 +638,14 @@ export async function getThread(
       // Skip an unparseable payload rather than failing the whole load.
     }
   }
+  if (!tr) return null;
 
   return {
-    id: cellStr(tr, 0, id),
-    title: cellStr(tr, 1, DEFAULT_TITLE),
-    model: cellStr(tr, 2, DEFAULT_MODEL),
-    createdAt: cellStr(tr, 3, new Date().toISOString()),
-    updatedAt: cellStr(tr, 4, new Date().toISOString()),
+    id: cellStr(tr, 2, id),
+    title: cellStr(tr, 3, DEFAULT_TITLE),
+    model: cellStr(tr, 4, DEFAULT_MODEL),
+    createdAt: cellStr(tr, 5, new Date().toISOString()),
+    updatedAt: cellStr(tr, 6, new Date().toISOString()),
     messages,
   };
 }

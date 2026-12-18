@@ -12,8 +12,8 @@ on:
       model:
         description: Model to use for the model-backed runner smoke
         type: choice
-        options: [small, large-turbo]
-        default: small
+        options: [parakeet-110m, cohere-nano, cohere-2b]
+        default: parakeet-110m
 
 permissions:
   contents: read
@@ -88,22 +88,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libclang-dev cmake pkg-config ffmpeg
-      - name: Mock Whisper build
-        run: cargo check --locked --manifest-path desktop/Cargo.toml -p whisper-local --no-default-features
-      # Follow-up: upstream SSE invalid-model test expects HTTP 500; origin/main
-      # returns HTTP 200 before the error event. Do not alter production in A2.
       - name: Model-free native tests
-        run: cargo test --locked --manifest-path desktop/Cargo.toml -p whisper-local -p transcribe-whisper-local -p audio-chunking -p exo-local-transcription -p transcript-quality-runner -- --skip tests::batch_sse_invalid_model_path_returns_http_500_json_error
+        run: cargo test --locked --manifest-path desktop/Cargo.toml -p tstt-engine -p audio-chunking -p exo-local-transcription -p transcript-quality-runner
       - name: Select pinned model
         id: model
         shell: bash
         run: |
-          if [[ "${{ inputs.model }}" == large-turbo ]]; then
-            echo 'filename=ggml-large-v3-turbo-q8_0.bin' >> "$GITHUB_OUTPUT"
-            echo 'sha256=317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1' >> "$GITHUB_OUTPUT"
+          if [[ "${{ inputs.model }}" == cohere-2b ]]; then
+            echo 'filename=cohere_2b.q8.tstt' >> "$GITHUB_OUTPUT"
+            echo 'r2_path=cohere-transcribe-2.0/v1/cohere_2b.q8.tstt' >> "$GITHUB_OUTPUT"
+            echo 'sha256=b209e03665cf6bbe3451945778721e4a817636b5500727cae1a37786f4bb94e7' >> "$GITHUB_OUTPUT"
+          elif [[ "${{ inputs.model }}" == cohere-nano ]]; then
+            echo 'filename=cohere_nano.q8.tstt' >> "$GITHUB_OUTPUT"
+            echo 'r2_path=cohere-transcribe-2.0-nano/v1/cohere_nano.q8.tstt' >> "$GITHUB_OUTPUT"
+            echo 'sha256=f0a4de440b240bf4703122749826814f3f21194d1568dac0f14887fcc48762fe' >> "$GITHUB_OUTPUT"
           else
-            echo 'filename=ggml-small-q8_0.bin' >> "$GITHUB_OUTPUT"
-            echo 'sha256=49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f' >> "$GITHUB_OUTPUT"
+            echo 'filename=accurate.q8.tstt' >> "$GITHUB_OUTPUT"
+            echo 'r2_path=parakeet-tdt-110m/v1/accurate.q8.tstt' >> "$GITHUB_OUTPUT"
+            echo 'sha256=2a817b96d9c9e134d413fbab0d6815bc95dd320a9bafb75f8d03434f04bfbc70' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -113,12 +115,13 @@ jobs:
         shell: bash
         env:
           MODEL_NAME: ${{ steps.model.outputs.filename }}
+          MODEL_R2_PATH: ${{ steps.model.outputs.r2_path }}
           MODEL_SHA: ${{ steps.model.outputs.sha256 }}
         run: |
           mkdir -p "$RUNNER_TEMP/transcript-models"
           model="$RUNNER_TEMP/transcript-models/$MODEL_NAME"
           if [[ ! -f "$model" ]]; then
-            curl --fail --location --retry 3 --output "$model" "https://huggingface.co/ggerganov/whisper.cpp/resolve/0b364b566045a405be7225ee1e415a073e04da77/$MODEL_NAME"
+            curl --fail --location --retry 3 --output "$model" "https://tinycloud-models.sam-335.workers.dev/$MODEL_R2_PATH"
           fi
           echo "$MODEL_SHA  $model" | sha256sum --check
       - name: Production-client runner smoke (mono import, vocabulary off)
@@ -166,9 +169,9 @@ jobs:
             echo "Metal compiler is still unavailable" >&2
             exit 1
           fi
-      - name: Build release-profile Metal-enabled production runner
-        run: cargo check --release --locked --manifest-path desktop/Cargo.toml -p transcript-quality-runner --features metal
-      - name: Check exact Metal transcription feature parity
+      - name: Build release-profile production runner
+        run: cargo check --release --locked --manifest-path desktop/Cargo.toml -p transcript-quality-runner
+      - name: Check exact transcription feature parity
         run: bun desktop/eval/transcript-quality/check-workspace-sync.ts --platform macos "$RUNNER_TEMP/closure-metal.json"
       # The Tauri app enables Metal by default; Foundation is unavailable on Linux.
       - name: Recorder files and request-parity unit tests (macOS app)

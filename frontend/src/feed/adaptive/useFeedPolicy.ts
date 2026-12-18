@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { inBackground } from "@/lib/localFirst/requestLanes";
+import { clearAccountFeedSyncCheck } from "@/lib/feedSyncCheck";
 import { adaptiveFeedEnabled } from "./flag";
 import { readCachedFeedPolicy, sameFeedPolicy, writeCachedFeedPolicy } from "./policyCache";
 import {
   clearFeedPolicy,
   feedPolicyDatabase,
+  markFeedPolicyClearPending,
   readFeedPolicy,
   saveFeedPolicy,
   syncFeedPolicy,
@@ -16,6 +18,8 @@ import type { FeedPolicyV1 } from "./types";
 export interface UseFeedPolicyResult {
   stored: StoredFeedPolicy | null;
   loading: boolean;
+  /** True once the live `threads.feed_policy` read has resolved for this account/space. */
+  loaded: boolean;
   save: (policy: FeedPolicyV1, promptText: string) => Promise<StoredFeedPolicy>;
   clear: () => Promise<void>;
   reload: () => void;
@@ -34,6 +38,7 @@ export function useFeedPolicy(tcw: TinyCloudWeb | null, enabled = adaptiveFeedEn
     setStoredState((current) => (sameFeedPolicy(current, next) ? current : next));
   }, []);
   const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [nonce, setNonce] = useState(0);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
@@ -45,10 +50,12 @@ export function useFeedPolicy(tcw: TinyCloudWeb | null, enabled = adaptiveFeedEn
     if (!enabled || !tcw || !spaceId) {
       setStored(null);
       setLoading(false);
+      setLoaded(false);
       return;
     }
     // Another account or space: its own device copy (or none) until its read returns.
     setStored(readCachedFeedPolicy(tcw));
+    setLoaded(false);
     let alive = true;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     setLoading(true);
@@ -60,9 +67,7 @@ export function useFeedPolicy(tcw: TinyCloudWeb | null, enabled = adaptiveFeedEn
           setStored(record);
           writeCachedFeedPolicy(tcw, record);
           setLoading(false);
-          if (record) {
-            void inBackground(() => syncFeedPolicy(tcw)).catch(() => {});
-          }
+          setLoaded(true);
         })
         .catch(() => {
           if (!alive) return;
@@ -88,7 +93,7 @@ export function useFeedPolicy(tcw: TinyCloudWeb | null, enabled = adaptiveFeedEn
       const saved = await saveFeedPolicy(feedPolicyDatabase(tcw), policy, promptText);
       setStored(saved);
       writeCachedFeedPolicy(tcw, saved);
-      void inBackground(() => syncFeedPolicy(tcw)).catch((error: unknown) => {
+      void inBackground(() => syncFeedPolicy(tcw, { record: saved })).catch((error: unknown) => {
         console.error("Syncing feed_policy to agents failed", error);
       });
       return saved;
@@ -101,10 +106,12 @@ export function useFeedPolicy(tcw: TinyCloudWeb | null, enabled = adaptiveFeedEn
     await clearFeedPolicy(feedPolicyDatabase(tcw));
     setStored(null);
     writeCachedFeedPolicy(tcw, null);
-    void inBackground(() => syncFeedPolicy(tcw)).catch((error: unknown) => {
+    markFeedPolicyClearPending(tcw);
+    clearAccountFeedSyncCheck(tcw.did, tcw.spaceId);
+    void inBackground(() => syncFeedPolicy(tcw, { record: null })).catch((error: unknown) => {
       console.error("Clearing agent feed_policy copies failed", error);
     });
   }, [tcw, setStored]);
 
-  return { stored, loading, save, clear, reload };
+  return { stored, loading, loaded, save, clear, reload };
 }

@@ -29,7 +29,7 @@ import { openDesktopVoiceNotes, type DesktopBridge } from "./desktopVoiceNotes";
 import { registerDesktopWhisperQueue, type DesktopWhisperBridge } from "./desktopWhisper";
 
 const SPOKEN = "Book the venue for Friday";
-const MODEL = "QuantizedTinyEn";
+const MODEL = "cohere-transcribe-2.0-nano";
 const SLOW = 30_000;
 const TIMING = { retryDelaysMs: [], saveRetryDelaysMs: [25], drainProbeBackoffMs: 25, drainProbeTimeoutMs: 500 };
 const HOUR = 60 * 60_000;
@@ -227,10 +227,8 @@ class FakeWhisper implements DesktopWhisperBridge {
   /** The note being transcribed now. */
   running: string | null = null;
   listeners = new Set<(event: TranscriptionEvent) => void>();
-  async startServer() { return "http://127.0.0.1:0"; }
-  async stopServer() {}
   async onTranscription(cb: (event: TranscriptionEvent) => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
-  async startTranscription(params: { id: string }) { this.starts.push(params.id); this.running = params.id; }
+  async startLocalStt(params: { id: string }) { this.starts.push(params.id); this.running = params.id; }
   async stopTranscription(id: string) {
     if (this.running === id) this.running = null;
     this.emit({ type: "stopped", session_id: id } as TranscriptionEvent);

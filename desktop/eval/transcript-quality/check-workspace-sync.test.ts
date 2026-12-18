@@ -8,23 +8,21 @@ const pkg = (name: string, version = "0.1.0"): ClosureEntry => ({
 });
 
 test("a version skew in a shared transcription dependency fails parity", () => {
-  const shared = ["whisper-local", "transcribe-whisper-local", "audio-chunking",
-    "exo-local-transcription", "whisper-rs", "whisper-rs-sys"].map(name => pkg(name));
-  const evalClosure = [...shared, pkg("owhisper-client", "0.0.2"), pkg("data")];
-  const appClosure = [...shared, pkg("owhisper-client", "0.0.1"), pkg("earshot")];
+  const shared = ["tstt-engine", "exo-local-transcription"].map(name => pkg(name));
+  const evalClosure = [...shared, pkg("rubato", "0.0.2"), pkg("data")];
+  const appClosure = [...shared, pkg("rubato", "0.0.1"), pkg("earshot")];
   expect(() => assertDependencyParity(evalClosure, appClosure))
-    .toThrow(/dependency parity: owhisper-client 0\.0\.2 .* is absent from the app closure/);
+    .toThrow(/dependency parity: rubato 0\.0\.2 .* is absent from the app closure/);
 });
 
-test("an unlisted accelerator feature fails Linux parity", () => {
-  const names = ["whisper-local", "transcribe-whisper-local", "audio-chunking",
-    "exo-local-transcription", "whisper-rs", "whisper-rs-sys"];
+test("an extra feature on a shared transcription crate fails parity", () => {
+  const names = ["tstt-engine", "exo-local-transcription"];
   const evalClosure = names.map(name => pkg(name));
   const appClosure = names.map(name => ({
-    ...pkg(name), features: name === "whisper-local" ? ["cuda", "default", "metal"] : ["default"],
+    ...pkg(name), features: name === "tstt-engine" ? ["default", "extra"] : ["default"],
   }));
   expect(() => assertDependencyParity(evalClosure, appClosure, "linux"))
-    .toThrow(/feature parity \(linux\): whisper-local .*cuda/);
+    .toThrow(/feature parity \(linux\): tstt-engine .*extra/);
 });
 
 // Cargo metadata resolves path packages by manifest, while the lockfile records
@@ -33,14 +31,10 @@ test("an unlisted accelerator feature fails Linux parity", () => {
 function resolvedClosure(fork: string | null = null, simd = false): ClosureEntry[] {
   const desktop = resolve(import.meta.dir, "../..");
   const manifests: Record<string, string> = {
-    "transcribe-whisper-local": resolve(desktop, "vendor/anarlog-transcribe-whisper-local/Cargo.toml"),
+    "tstt-engine": resolve(desktop, "tstt-engine/Cargo.toml"),
     "mp3": resolve(desktop, "Cargo.toml"),
-    "owhisper-client": resolve(desktop, "Cargo.toml"),
     "exo-local-transcription": fork ?? resolve(desktop, "local-transcription/Cargo.toml"),
-    "whisper-local": resolve(desktop, "vendor/anarlog-whisper-local/Cargo.toml"),
     "audio-chunking": resolve(desktop, "vendor/anarlog-audio-chunking/Cargo.toml"),
-    "whisper-rs": resolve(desktop, "Cargo.toml"),
-    "whisper-rs-sys": resolve(desktop, "Cargo.toml"),
     "symphonia-core": resolve(desktop, "Cargo.toml"),
   };
   const source = "registry+https://github.com/rust-lang/crates.io-index";
@@ -52,7 +46,7 @@ function resolvedClosure(fork: string | null = null, simd = false): ClosureEntry
   const byName = Object.fromEntries(packages.map(pkg => [pkg.name, pkg])) as Record<string, (typeof packages)[number]>;
   const nodes = packages.map(pkg => ({
     id: pkg.id,
-    dependencies: (pkg.name === "exo-local-transcription" ? ["transcribe-whisper-local", "whisper-local", "audio-chunking", "whisper-rs", "whisper-rs-sys"]
+    dependencies: (pkg.name === "exo-local-transcription" ? ["tstt-engine", "audio-chunking"]
       : pkg.name === "mp3" ? ["symphonia-core"] : []).map(name => byName[name].id),
     features: pkg.name === "symphonia-core" && simd ? ["default", "opt-simd"] : ["default"],
   }));
@@ -69,8 +63,8 @@ test("forking the app exo-local-transcription path fails despite identical lockf
   const expectedPath = "local-transcription/Cargo.toml";
   expect(evalClosure.find(pkg => pkg.name === "exo-local-transcription")?.manifestPath).toBe(expectedPath);
   expect(evalClosure.find(pkg => pkg.name === "exo-local-transcription")?.dependencies
-    .find(pkg => pkg.name === "transcribe-whisper-local")?.manifestPath)
-    .toBe("vendor/anarlog-transcribe-whisper-local/Cargo.toml");
+    .find(pkg => pkg.name === "tstt-engine")?.manifestPath)
+    .toBe("tstt-engine/Cargo.toml");
   expect(() => assertDependencyParity(evalClosure, appClosure))
     .toThrow(new RegExp(`dependency parity: exo-local-transcription 0\\.1\\.0 .*manifest ${expectedPath}.*absent from the app closure`));
 });

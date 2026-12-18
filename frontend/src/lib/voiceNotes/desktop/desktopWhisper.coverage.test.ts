@@ -27,17 +27,15 @@ async function run(decodedSeconds: number | null) {
     putTranscriptForOwner: async ({ transcript }: { transcript: unknown }) => { saved.push(transcript); return { transcript }; },
   } as unknown as WebStore;
   const files = {
-    invoke: async (command: string) => command === "recorder_models_get" ? "QuantizedLargeTurbo"
-      : command === "recorder_models_list" ? [{ id: "QuantizedLargeTurbo", downloaded: true }] : undefined,
+    invoke: async (command: string) => command === "recorder_models_get" ? "cohere-transcribe-2.0"
+      : command === "recorder_models_list" ? [{ id: "cohere-transcribe-2.0", downloaded: true }] : undefined,
   } as unknown as DesktopBridge;
   let listener: (event: TranscriptionEvent) => void = () => {};
   const whisper: DesktopWhisperBridge = {
-    startServer: async () => "http://127.0.0.1:0",
-    stopServer: async () => {},
     stopTranscription: async () => {},
     onTranscription: async (cb) => { listener = cb; return () => {}; },
-    startTranscription: async ({ id }) => {
-      listener({ type: "completed", session_id: id, mode: "streamed", response: response(decodedSeconds) });
+    startLocalStt: async ({ id }) => {
+      listener({ type: "completed", session_id: id, mode: "direct", response: response(decodedSeconds) });
     },
   };
   const queue = createDesktopWhisperQueue({ store, files, whisper, captureLive: () => false });

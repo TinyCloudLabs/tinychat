@@ -13,6 +13,7 @@ const roots = new Set<Root>();
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
+  if (typeof window !== "undefined") window.localStorage?.clear?.();
   restore?.(); restore = undefined;
 });
 
@@ -121,4 +122,16 @@ test("editing Feed priorities preserves custom instructions and the owner’s ex
   expect(shared).toEqual([]);
   expect(messages).toEqual([]);
   expect(host.textContent).not.toContain("Connect Calendar");
+});
+
+test("day-1 empty Feed starter copy points only to visible actions below it", async () => {
+  restore ??= installDom();
+  saveWelcomeStorySeen(true, "day1-starter-test");
+  const host = await mount(empty, { enabled: true, accountKey: "day1-starter-test" });
+  const starter = host.querySelector("[data-feed-day1-starter]");
+  expect(starter).not.toBeNull();
+  const text = starter?.textContent ?? "";
+  expect(text).toContain("Connect a meeting source, record a call, or choose a file to discuss with TrustBot in Chat.");
+  expect(text).not.toContain("ask TrustBot above");
+  expect(text).not.toMatch(/calendar/i);
 });

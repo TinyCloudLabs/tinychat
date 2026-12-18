@@ -82,6 +82,21 @@ export function createRuntimeShim({ scenario = "healthy", canvas = false }: { sc
         const row = scenario.includes("missing") ? undefined : rows.get(String(values[0]));
         return { ok: true, data: { rows: row ? [[row.model]] : [] } };
       }
+      if (statement.includes("SELECT 0, 0, id, title, model, created_at, updated_at FROM threads") && statement.includes("UNION ALL")) {
+        const id = String(values[0]);
+        const row = rows.get(id);
+        if (!row) return { ok: true, data: { rows: [] } };
+        const msgRows = (messages.get(id) ?? []).map((payload, index) => [1, index, payload, null, null, null, null]);
+        return {
+          ok: true,
+          data: {
+            rows: [
+              [0, 0, id, row.title, row.model, row.updatedAt, row.updatedAt],
+              ...msgRows,
+            ],
+          },
+        };
+      }
       if (statement.includes("SELECT id, title, model, created_at, updated_at FROM threads")) {
         const id = String(values[0]);
         const row = rows.get(id);

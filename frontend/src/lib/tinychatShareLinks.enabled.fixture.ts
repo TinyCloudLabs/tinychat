@@ -94,6 +94,11 @@ function fakeChatTcw(
   const db = {
     batch: async () => ({ ok: true, data: { rows: [] } }),
     query: async (sql: string, params: unknown[] = []) => {
+      if (sql.includes("UNION ALL") && sql.includes("FROM threads WHERE id") && sql.includes("FROM messages WHERE thread_id")) {
+        const row = THREAD_ROWS.find((r) => r[0] === params[0]);
+        const messages = (MESSAGE_ROWS[String(params[1] ?? params[0])] ?? []).map((payload, idx) => [1, idx, payload, null, null, null, null]);
+        return { ok: true, data: { rows: [...(row ? [[0, 0, ...row]] : []), ...messages] } };
+      }
       if (sql.includes("FROM threads WHERE id")) {
         const row = THREAD_ROWS.find((r) => r[0] === params[0]);
         return { ok: true, data: { rows: row ? [row] : [] } };

@@ -9,14 +9,15 @@ const render = (platform: AppPlatform) =>
   renderToStaticMarkup(<PlatformContext.Provider value={platform}><GetTheAppLinks /></PlatformContext.Provider>);
 
 describe("GetTheAppLinks", () => {
-  test("on the web: the Mac app's latest release and the iPhone beta, each in a new tab", () => {
+  test("on the web: the Mac app's latest release and the iPhone app, each in a new tab", () => {
     const html = render("web");
     expect(html).toContain(`href="${MAC_APP_URL}"`);
     expect(html).toContain(`href="${IPHONE_BETA_URL}"`);
     expect(IPHONE_BETA_URL).toBe("https://tinycloud.xyz/beta");
     expect(html.match(/target="_blank"/g)).toHaveLength(2);
     expect(html).toContain('aria-label="Download the Mac app"');
-    expect(html).toContain('aria-label="Join the iPhone beta"');
+    expect(html).toContain('aria-label="Get the iPhone app"');
+    expect(html).not.toContain("Join the iPhone beta");
   });
 
   test("the desktop app leaves out Mac, the phone apps leave out iPhone", () => {
