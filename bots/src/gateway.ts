@@ -600,6 +600,10 @@ export class Gateway {
 
   /** The owner's read setting and the conversation it applies to. False when it names another bot's owner. */
   setReads(botId: string, push: ReadsPush): boolean {
+    // Older supervisors cannot attest to a fresh launch. Preserve a known sibling's hold.
+    if (!push.siblingState && this.ownerOf(botId) !== botId) {
+      return this.#meetings.push(botId, { ...push, siblingState: "retained" });
+    }
     return this.#meetings.push(botId, push);
   }
 

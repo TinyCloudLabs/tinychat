@@ -25,6 +25,8 @@ export interface ReadsSetting {
 /** What the supervisor gives the gateway: the setting and the id of the conversation it applies to. */
 export interface ReadsPush extends ReadsSetting {
   conversation: string;
+  /** Only a cold launch without a saved snapshot proves a sibling's previous conversation is gone. */
+  siblingState?: "fresh" | "retained";
 }
 
 const isReadArea = (value: unknown): value is ReadArea => READ_AREAS.some(area => area === value);
@@ -40,7 +42,10 @@ export function parseReadsPush(input: unknown): ReadsPush | undefined {
   if (!areas) return undefined;
   if (input.owner !== undefined && (typeof input.owner !== "string" || !OWNER_DID.test(input.owner))) return undefined;
   if (areas.length > 0 && input.owner === undefined) return undefined;
-  return { areas, ...(typeof input.owner === "string" ? { owner: input.owner } : {}), conversation: input.conversation };
+  const { siblingState } = input;
+  if (siblingState !== undefined && siblingState !== "fresh" && siblingState !== "retained") return undefined;
+  return { areas, ...(typeof input.owner === "string" ? { owner: input.owner } : {}), conversation: input.conversation,
+    ...(siblingState ? { siblingState } : {}) };
 }
 
 export const readsFile = (layout: BotLayout): string => join(layout.dataDir, "reads.json");
@@ -95,6 +100,8 @@ export function conversationId(layout: BotLayout): string {
 }
 
 /** The push for this bot: its saved setting and its conversation id. */
-export function readsPush(layout: BotLayout): ReadsPush {
-  return { ...readReads(layout), conversation: conversationId(layout) };
+export function readsPush(layout: BotLayout, fresh = false): ReadsPush {
+  const push: ReadsPush = { ...readReads(layout), conversation: conversationId(layout) };
+  if (layout.botKey) push.siblingState = fresh ? "fresh" : "retained";
+  return push;
 }

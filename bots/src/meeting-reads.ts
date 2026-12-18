@@ -3,7 +3,7 @@
 //
 // Sibling meetings use an explicit owner-turn scope and a separate backend route, never Main's read setting.
 // The hold for outbound messages is saved (bot id to conversation id) before returning a result. A result whose mark
-// cannot be saved is not returned. A new conversation id from the supervisor (the conversation was cleared) ends it.
+// cannot be saved is not returned. Siblings require a fresh sandbox without a saved snapshot to end the hold.
 // Log lines carry the tool, the outcome and counts, never arguments or results.
 // Details: TC-3792, TC-3794
 
@@ -160,6 +160,8 @@ export class MeetingDesk {
   /** The supervisor's push. Refused (false) unless the owner it names is this Main's owner. */
   push(botId: string, push: ReadsPush): boolean {
     if (push.owner !== undefined && botIdFor(push.owner) !== botId) return false;
+    // Drop the old mark durably so it cannot return on the next warm turn or gateway restart.
+    if (push.siblingState === "fresh" && this.#marks.has(botId) && !this.#mark(botId, undefined)) return false;
     this.#erased.delete(botId);
     this.#settings.set(botId, push);
     return true;
@@ -220,8 +222,9 @@ export class MeetingDesk {
   held(botId: string): boolean {
     const mark = this.#marks.get(botId);
     if (mark === undefined) return false;
-    const current = this.#settings.get(botId)?.conversation;
-    return current === undefined || current === mark;
+    const current = this.#settings.get(botId);
+    // A missing or damaged id file can rotate the id while the sandbox still has the meeting text.
+    return !current || current.siblingState === "retained" || current.conversation === mark;
   }
 
   /** One fixed tool for scheduled reviews. No chat, body, payload, identifier or action enters the model context. */
@@ -311,9 +314,10 @@ export class MeetingDesk {
     }
   }
 
-  #mark(botId: string, conversation: string): boolean {
+  #mark(botId: string, conversation: string | undefined): boolean {
     const before = this.#marks.get(botId);
-    this.#marks.set(botId, conversation);
+    if (conversation === undefined) this.#marks.delete(botId);
+    else this.#marks.set(botId, conversation);
     try {
       this.#options.store?.save(Object.fromEntries(this.#marks));
       return true;

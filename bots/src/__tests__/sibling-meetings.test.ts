@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BotManager, type Sandbox, type SandboxLauncher } from "../bot";
 import { PINNED_UPSTREAM, PINNED_WEB_API, PINNED_FETCH_URL } from "../config";
 import { POST_TOOL, PrivateFeedPosts } from "../feed-posts";
 import { Gateway } from "../gateway";
+import { botLayout } from "../layout";
 import { OwnerManifests } from "../manifest";
 import { MeetingDesk, type HeldStore } from "../meeting-reads";
 import { MEETING_TOOL_NAMES } from "../meeting-tools";
 import { MESSAGING_STRINGS } from "../messaging-strings";
 import { botIdFor } from "../owner";
-import { readsPush } from "../reads";
+import { conversationFile, parseReadsPush, readsPush } from "../reads";
 import type { Frame, HostToolHandler } from "../rpc";
 import { createApp } from "../server";
 import { MEETING_TURN_HEADER, NO_MEETING_READ, readSiblingMeeting, type SiblingMeetingTurn } from "../sibling-meetings";
@@ -142,6 +143,51 @@ test("a stale, denied or unrecordable read yields no data, Main request or permi
     expect((await read).isError).toBe(true);
     expect(gateway.readsHeld(botId)).toBe(false);
   }
+});
+
+test.each(["missing", "corrupt"])("a %s conversation id cannot release a sibling's meeting hold", async damage => {
+  const root = mkdtempSync(join(tmpdir(), "bot-held-"));
+  const layout = botLayout(botId, { dataRoot: root, egressRoot: root, runRoot: root }, { ownerId, botKey: key });
+  const push = (fresh = false) => parseReadsPush(JSON.parse(JSON.stringify(readsPush(layout, fresh))))!;
+  try {
+    const { gateway, call, held, external } = setup();
+    mkdirSync(layout.stateSnapshot, { recursive: true });
+    // Legacy working state without a conversation id or any meeting read still opens.
+    const initial = push();
+    expect(gateway.setReads(botId, initial)).toBe(true);
+    expect(gateway.readsHeld(botId)).toBe(false);
+    gateway.beginTurn(botId, true, { ...scope, conversation: initial.conversation });
+    expect((await call()).isError).toBeFalsy();
+    await gateway.endTurn(botId);
+    if (damage === "missing") rmSync(conversationFile(layout));
+    else writeFileSync(conversationFile(layout), "damaged");
+    const recovered = push();
+    expect(recovered.conversation).not.toBe(initial.conversation);
+    expect(gateway.setReads(botId, recovered)).toBe(true);
+    expect(gateway.readsHeld(botId)).toBe(true);
+    // A previous supervisor version only knows the id.
+    expect(gateway.setReads(botId, { areas: [], conversation: recovered.conversation })).toBe(true);
+    expect(gateway.readsHeld(botId)).toBe(true);
+    gateway.setWebPolicy(botId, { mode: "any", hosts: [] });
+    expect((await call("search", "", { query: transcript })).isError).toBe(true);
+    expect(external()).toBe(0);
+
+    const restart = () => new MeetingDesk({ backendOrigin: "https://api.test", backendCallSecret: backendSecret, store: held });
+    const desk = restart();
+    expect(desk.push(botId, push())).toBe(true);
+    expect(desk.held(botId)).toBe(true);
+    rmSync(layout.dataDir, { recursive: true });
+    expect(desk.push(botId, push(true))).toBe(true);
+    expect(desk.held(botId)).toBe(false);
+    expect(restart().held(botId)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a failed save cannot release a sibling hold on a fresh launch", () => {
+  const desk = new MeetingDesk({ backendOrigin: "", backendCallSecret: undefined,
+    store: { load: () => ({ [botId]: scope.conversation }), save() { throw new Error("storage full"); } } });
+  expect(desk.push(botId, { areas: [], conversation: "e".repeat(32), siblingState: "fresh" })).toBe(false);
+  expect(desk.held(botId)).toBe(true);
 });
 
 test("signed owner message through supervisor, host tools, socket and gateway keeps results in this conversation", async () => {

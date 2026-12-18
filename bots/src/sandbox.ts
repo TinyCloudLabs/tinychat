@@ -478,10 +478,12 @@ export class RunscHost implements SandboxLauncher {
         if (!(await this.cleanupEgress(layout))) return "gateway_cleanup_pending" as const;
       })());
     try {
+      // Restoring also creates an empty snapshot on first use. Check before the restore.
+      const fresh = !!layout.botKey && !this.hasState(layout);
       await this.#mountState(layout);
       restored = true;
       await this.#pushWeb(layout);
-      await this.pushReads(layout);
+      await this.pushReads(layout, fresh);
       await this.syncAsks(layout);
       await register();
       const spec = sandboxSpec(this.#baseSpec, {
@@ -700,8 +702,8 @@ export class RunscHost implements SandboxLauncher {
    * Gives the gateway the owner's read setting and the bot's conversation id, before the bot's token is registered
    * and on every message, so each read is checked against the current setting and a fresh conversation is known.
    */
-  async pushReads(layout: BotLayout): Promise<void> {
-    await this.#gateway("PUT", `/bots/${layout.botId}/reads`, readsPush(layout));
+  async pushReads(layout: BotLayout, fresh = false): Promise<void> {
+    await this.#gateway("PUT", `/bots/${layout.botId}/reads`, readsPush(layout, fresh));
   }
 
   /** Whether the bot's current conversation holds owner data it read (meeting-reads.ts). */
