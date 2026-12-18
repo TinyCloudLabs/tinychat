@@ -418,9 +418,9 @@ describe("per-thread model persistence FIFO", () => {
 // mirrors. The browser suite separately mounts assistant-ui and the composer.
 import { ModelSelectionCoordinator, TurnCancelledError } from "../chat/modelSelection";
 
-function coordinator(cloud: TinyCloudWeb) {
+function coordinator(cloud: TinyCloudWeb, backendUrl = "https://unused.test") {
   return new ModelSelectionCoordinator({
-    tcw: cloud, backendUrl: "https://unused.test",
+    tcw: cloud, backendUrl,
     sessionStore: { getToken: () => "test" } as never,
     onView: () => {},
   });
@@ -499,13 +499,16 @@ test("late callbacks cannot reactivate an old thread and cancelled saves remain 
 
 test("client deadline includes a nonsettling body parser and never accepts its late result", async () => {
   const previousFetch = globalThis.fetch;
+  const backendUrl = "https://model-deadline.test";
   let release!: (body: unknown) => void;
   let signal: AbortSignal;
-  globalThis.fetch = (async (_input, init) => {
+  globalThis.fetch = (async (input, init) => {
+    // Background requests during the deadline must not replace this lookup's signal or parser.
+    if (input !== `${backendUrl}/api/chat/model-selection`) return previousFetch(input, init);
     signal = init!.signal!;
     return { ok: true, status: 200, json: () => new Promise((resolve) => { release = resolve; }) };
   }) as typeof fetch;
-  const selection = coordinator(tcw(new SqlService()));
+  const selection = coordinator(tcw(new SqlService()), backendUrl);
   try {
     const started = performance.now();
     selection.activate("new", "new");
