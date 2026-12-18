@@ -23,7 +23,7 @@ afterEach(() => { for (const close of cleanup.splice(0)) close(); });
 
 // Real owner signature, sealed grant verification, signed gateway calls and meeting reader.
 // Only the node's storage and the model are synthetic. No Main session or sandbox starts.
-async function fixture() {
+async function fixture(disableOnSettlement?: number) {
   const db = new Database(":memory:");
   cleanup.push(() => db.close());
   db.exec(`CREATE TABLE connector_meeting (id TEXT PRIMARY KEY, source TEXT, source_id TEXT, title TEXT,
@@ -86,7 +86,10 @@ async function fixture() {
     grants, callSecret, config: { accountAllowed: (who: string) => who === address.toLowerCase() } as BotsConfig,
     audit: {
       async begin({ area, tool }) { return area + "/" + tool; },
-      async settle(id, outcome) { audit.push(id + "/" + outcome); },
+      async settle(id, outcome) {
+        audit.push(id + "/" + outcome);
+        if (audit.length === disableOnSettlement) await grants.disable(address, "meetings");
+      },
       async summary() { throw new Error("unused"); },
     },
   }));
@@ -173,3 +176,13 @@ test("removing a meeting while writing the brief invalidates the snapshot", asyn
   await expect(f.run(f.remove)).rejects.toThrow("feed_changed");
   expect(f.evidence).toHaveLength(1);
 });
+
+for (const settlement of [1, 2]) {
+  test(`a stop during scheduled audit write ${settlement} withholds that search result`, async () => {
+    const f = await fixture(settlement);
+    await f.enable();
+    await expect(f.run()).rejects.toBeInstanceOf(FeedAccessEnded);
+    expect(f.evidence).toHaveLength(settlement - 1);
+    expect(f.audit).toHaveLength(settlement);
+  });
+}

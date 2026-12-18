@@ -419,9 +419,15 @@ export function createTrustBotReadsInternalRouter(
     const settle = async (outcome: ReadOutcome) => {
       if (id !== undefined) await audit!.settle(id, outcome);
     };
+    let prepQuery: string | undefined;
     const answer = async (status: number, body: ToolAnswer, outcome: ReadOutcome) => {
       try { await settle(outcome); }
       catch { res.status(200).json({ ok: false, error: "unavailable" }); return; }
+      // A stop can land while recording either scheduled search, before inference or publication.
+      if (body.ok && prepQuery && id !== undefined) {
+        try { await grants.access(address, "meetings"); }
+        catch (error) { res.status(200).json(refusal(error)); return; }
+      }
       res.status(status).json(body);
     };
     if (!config.accountAllowed(address)) {
@@ -432,7 +438,6 @@ export function createTrustBotReadsInternalRouter(
     const feedChat = isFeedChatTool(tool) ? tool : undefined;
     const vaultFile = isVaultFileTool(tool) ? tool : undefined;
     let args: unknown;
-    let prepQuery: string | undefined;
     try {
       const envelope = JSON.parse(bytesOf(req).toString("utf8")) as Record<string, unknown>;
       if (!("scheduledMeetingQuery" in envelope)) args = envelope.args;
