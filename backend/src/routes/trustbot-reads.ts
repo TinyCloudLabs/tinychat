@@ -289,7 +289,7 @@ function grantAuditOutcome(error: unknown): ReadOutcome {
 }
 
 /** The text the model reads: the summary and one cited projection of the result, as meeting chat gives it. */
-function toolText(result: { text?: unknown; data?: unknown }): string {
+export function meetingToolText(result: { text?: unknown; data?: unknown }): string {
   const summary = typeof result.text === "string" ? result.text : "";
   const raw = result.data && typeof result.data === "object" && !Array.isArray(result.data) ? result.data as Record<string, unknown> : undefined;
   const typed = parseMeetingToolData(raw);
@@ -490,7 +490,7 @@ export function createTrustBotReadsInternalRouter(
     try {
       const result = await tools.run({ name: tool, args: args as Record<string, unknown>, owner, roomId: TRUSTBOT_ROOM });
       const body = result.body as { result?: { text?: unknown; data?: unknown }; error?: unknown; code?: unknown };
-      if (result.status === 200 && body.result) { await answer(200, { ok: true, text: toolText(body.result) }, "ok"); return; }
+      if (result.status === 200 && body.result) { await answer(200, { ok: true, text: meetingToolText(body.result) }, "ok"); return; }
       const code = typeof body.error === "string" ? body.error : typeof body.code === "string" ? body.code : "tool_failed";
       if (GRANT_ENDED.has(code) || GRANT_REFUSED.has(code)) {
         grants.forgetActivation(address);

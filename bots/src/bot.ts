@@ -18,7 +18,9 @@ import { type TurnStep, TurnSteps } from "./turn-step";
 import { addressesIn } from "./web";
 import { readWebPolicy, type WebPolicy, writeWebPolicy } from "./web-policy";
 import { type AnswerInput, type AnswerResult, type AppOrigin, AskStore, type AskReply, type AskRequest, asksFile, cancelAsks, readAsksEnabled, type SecretLine, sweepAsks as sweepAskStores, writeAsksEnabled } from "./asks";
-import { type ReadArea, type ReadsSetting, readReads, writeReads } from "./reads";
+import { conversationId, type ReadArea, type ReadsSetting, readReads, writeReads } from "./reads";
+import { isMeetingRevision, isMeetingTool, NO_MEETING_READ, SIBLING_MEETING_TOOLS, type SiblingMeetingTurn, validMeetingTurn } from "./sibling-meetings";
+import type { MeetingToolName } from "./meeting-tools";
 import { type AccessOffer } from "./access-offers";
 import { type ActionOutcome, type ActionReply, type ActionRequest, type ActionResult, ActionStore, type ApproveResult, actionBinding, type SecretCallPayload } from "./actions";
 import { countAsleepOnDisk, type LatencySummary, RollingLatency } from "./telemetry";
@@ -81,6 +83,7 @@ export interface Sandbox {
   request(command: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
   onFrame(listener: (frame: Frame) => void): () => void;
   onHostToolCall?(handle: HostToolHandler): () => void;
+  readMeeting?(nonce: string, name: MeetingToolName, args: Record<string, unknown>, signal: AbortSignal): Promise<HostToolReply>;
   /** Settles once the sandbox has exited and been cleaned up. */
   readonly exited: Promise<void>;
   /** Registers the bot's egress socket and token with the gateway again (idempotent; the gateway may have restarted). */
@@ -101,7 +104,7 @@ export interface SandboxLauncher {
   /** `botName` is the name the owner sees, for the bot's prompt only; absent, the prompt uses MAIN_BOT_NAME. */
   launch(layout: BotLayout, botName?: string): Promise<Sandbox>;
   /** Opens a gateway meter before the bot's model calls. Telemetry failures do not affect the turn. */
-  beginTurn?(layout: BotLayout, fromOwner: boolean): Promise<void | FeedPolicy>;
+  beginTurn?(layout: BotLayout, fromOwner: boolean, meetings?: SiblingMeetingTurn): Promise<void | FeedPolicy>;
   /** Closes the meter after the prompt. The gateway logs once in-flight model calls settle; the supervisor does not wait. */
   endTurn?(layout: BotLayout): Promise<void>;
   /** Retries cleanup for a stopped bot, including after the supervisor has restarted. */
@@ -518,7 +521,7 @@ export class Bot {
    * Runs one message. Reports through `sink` and always ends with exactly one done or error. `date` is the owner's
    * local date and time zone, used only on the owner's own turns.
    */
-  async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate): Promise<void> {
+  async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate, meetingReadRevision?: number): Promise<void> {
     // Include journal preparation and wake time. Count only owner messages
     // that actually produce visible text, once, after the draft is saved.
     const cold = !this.#sandbox || this.#toolsChanged;
@@ -626,24 +629,38 @@ export class Bot {
         sink.status(state);
       }
       metered = true;
-      const policy = await this.#launcher.beginTurn?.(this.layout, from === "owner").catch(() => {});
+      let meetings: SiblingMeetingTurn | undefined;
+      let policy: FeedPolicy | void;
+      try {
+        if (from === "owner" && owner && this.layout.botKey && isMeetingRevision(meetingReadRevision)
+          && sandbox.readMeeting && sandbox.onHostToolCall && this.#launcher.beginTurn) {
+          const scope = { owner, key: this.layout.botKey, conversation: conversationId(this.layout),
+            revision: meetingReadRevision, nonce: randomBytes(32).toString("hex") };
+          if (validMeetingTurn(scope, this.layout.botId, this.layout.ownerId)) meetings = scope;
+        }
+        policy = await this.#launcher.beginTurn?.(this.layout, from === "owner", meetings);
+      } catch {
+        meetings = undefined;
+        policy = undefined;
+      }
       // OMP caches its tool list and resumes previous conversations. Refresh the
       // current bot's rules on owner turns only. The gateway rechecks every write.
       const hint = from === "owner" && policy && !text.startsWith("/") ? feedPolicyHint(policy) : "";
       const prompt = hint + promptText(text, from, date);
-      if (!messenger || !sandbox.onHostToolCall) {
+      if ((!messenger && !meetings) || !sandbox.onHostToolCall) {
         await this.#turn(sandbox, prompt, sink);
         return;
       }
       try {
-        await sandbox.request({ type: "set_host_tools", tools: [messageBotTool(messenger.keys)] }, HOST_TOOLS_TIMEOUT_MS);
+        const tools = [...(messenger ? [messageBotTool(messenger.keys)] : []), ...(meetings ? SIBLING_MEETING_TOOLS : [])];
+        await sandbox.request({ type: "set_host_tools", tools }, HOST_TOOLS_TIMEOUT_MS);
       } catch {
         sink.error("bot_unavailable");
         await this.#stop(sandbox);
         return;
       }
       try {
-        await this.#turn(sandbox, prompt, sink, messenger);
+        await this.#turn(sandbox, prompt, sink, messenger, meetings?.nonce);
       } finally {
         try { await sandbox.request({ type: "set_host_tools", tools: [] }, HOST_TOOLS_TIMEOUT_MS); }
         catch { if (this.#sandbox === sandbox) await this.#stop(sandbox); }
@@ -1199,7 +1216,7 @@ export class Bot {
     }
   }
 
-  #turn(sandbox: Sandbox, text: string, sink: TurnSink, messenger?: BotMessenger): Promise<void> {
+  #turn(sandbox: Sandbox, text: string, sink: TurnSink, messenger?: BotMessenger, meetingNonce?: string): Promise<void> {
     const turnStarted = Date.now();
     const id = sandbox.nextId();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -1208,8 +1225,12 @@ export class Bot {
     const reaching = new Set<string>();
     // One recipient per turn: the first bot `message_bot` sends to. Sending to more takes the owner's tap (propose_action).
     let recipient: string | undefined;
-    const offHost = messenger && sandbox.onHostToolCall?.(async (name, args, signal) => {
-      if (name !== MESSAGE_BOT) return { text: MESSAGING_STRINGS.unavailable, isError: true };
+    const offHost = !messenger && !meetingNonce ? undefined : sandbox.onHostToolCall?.(async (name, args, signal) => {
+      if (meetingNonce && isMeetingTool(name)) {
+        if (!sandbox.readMeeting || !isRecord(args) || signal.aborted) return NO_MEETING_READ;
+        return sandbox.readMeeting(meetingNonce, name, args, signal);
+      }
+      if (!messenger || name !== MESSAGE_BOT) return { text: MESSAGING_STRINGS.unavailable, isError: true };
       if (!isRecord(args) || Object.keys(args).length !== 2
         || typeof args.targetKey !== "string" || !messenger.keys.includes(args.targetKey)
         || typeof args.text !== "string" || args.text.length < 1 || args.text.length > MAX_TEXT) {

@@ -20,6 +20,7 @@ import { COPY_FAILURES, type CopyFailure, hasSnapshot, STATE_INODES_PER_MB } fro
 import { readWebPolicy } from "./web-policy";
 import { syncAsks } from "./asks";
 import { readsPush } from "./reads";
+import { readSiblingMeeting, type SiblingMeetingTurn } from "./sibling-meetings";
 import { type AccessOffer, parseAccessOffers } from "./access-offers";
 import { syncActions } from "./actions";
 import { type GatewayTelemetry, type GatewayTelemetryResult, type LatencySummary, RollingLatency } from "./telemetry";
@@ -533,6 +534,7 @@ export class RunscHost implements SandboxLauncher {
         request: (command, timeoutMs) => rpc.request(command, timeoutMs),
         onFrame: listener => rpc.onFrame(listener),
         onHostToolCall: handle => rpc.onHostToolCall(handle),
+        readMeeting: (nonce, name, args, signal) => readSiblingMeeting(layout.socketPath, token, nonce, name, args, signal),
         exited,
         refreshEgress: async () => {
           await this.#pushWeb(layout);
@@ -669,8 +671,8 @@ export class RunscHost implements SandboxLauncher {
     return response;
   }
 
-  async beginTurn(layout: BotLayout, fromOwner = false): Promise<FeedPolicy | undefined> {
-    const response = await this.#gateway("POST", `/bots/${layout.botId}/turn`, { fromOwner });
+  async beginTurn(layout: BotLayout, fromOwner = false, meetings?: SiblingMeetingTurn): Promise<FeedPolicy | undefined> {
+    const response = await this.#gateway("POST", `/bots/${layout.botId}/turn`, { fromOwner, meetings });
     const data: unknown = await response.json().catch(() => null);
     return isRecord(data) && isFeedPolicy(data.feedPolicy) ? data.feedPolicy : undefined;
   }

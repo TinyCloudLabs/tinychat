@@ -13,6 +13,8 @@ export type ReadOutcome = (typeof READ_OUTCOMES)[number];
 export interface ReadAuditAttempt {
   at: string;
   owner: OwnerDid;
+  /** Private bot key, stored only on the owner's retained row. Missing on Main's legacy records. */
+  bot?: string;
   area: StandingArea;
   tool: string;
 }
@@ -86,7 +88,13 @@ export const emitReadSettled: ReadSettledLog = (attempt, outcome) => {
   try { emitToStdout(readSettledEvent(attempt, outcome)); } catch { /* The audit row is the record; this line only makes it visible. */ }
 };
 
-type AuditRow = Pick<ReadAuditAttempt, "area" | "tool"> & { outcome: ReadOutcome | "pending" };
+type AuditRow = Pick<ReadAuditAttempt, "area" | "tool" | "bot"> & { outcome: ReadOutcome | "pending" };
+
+function botField(bot?: string) {
+  if (bot === undefined) return {};
+  if (typeof bot !== "string" || !/^[0-9a-f]{32}$/.test(bot)) throw new Error("read_audit_invalid_bot");
+  return { bot };
+}
 
 function timestamp(iso: string): string {
   const time = Date.parse(iso);
@@ -100,7 +108,7 @@ function parseRow(value: string): AuditRow {
     saved.outcome === undefined || (saved.outcome !== "pending" && !OUTCOMES.has(saved.outcome))) {
     throw new Error("read_audit_invalid_row");
   }
-  return { area: saved.area, tool: saved.tool, outcome: saved.outcome };
+  return { area: saved.area, tool: saved.tool, outcome: saved.outcome, ...botField(saved.bot) };
 }
 
 function keyParts(key: string) {
@@ -124,11 +132,11 @@ async function* auditPages(node: TinyCloudNode, prefix: string) {
 /** `log` receives one event for each attempt that settles and for each attempt whose first write fails (an `unavailable` read). */
 export function createReadAudit(node: TinyCloudNode, now = Date.now, log?: ReadSettledLog): ReadAudit {
   return {
-    async begin({ owner, at, area, tool }) {
+    async begin({ owner, at, area, tool, bot }) {
       if (!OWNER_DID.test(owner) || readAuditArea(tool) !== area) throw new Error("read_audit_invalid_attempt");
       const time = timestamp(at);
       const id = `${TRUSTBOT_READ_AUDIT_KEY_PREFIX}${owner}/${time.slice(0, 10)}/${time}/${randomUUID()}`;
-      const value: AuditRow = { area, tool, outcome: "pending" };
+      const value: AuditRow = { area, tool, outcome: "pending", ...botField(bot) };
       try {
         const stored = await withSessionRefresh(node, async () =>
           assertKvResult(await node.kv.put(id, JSON.stringify(value), { ifNoneMatch: "*" })));

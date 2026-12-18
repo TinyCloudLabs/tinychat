@@ -25,6 +25,8 @@ const STEP_OF_TOOL: Readonly<Record<string, TurnStepId>> = {
   mcp__app_list_secrets: "secret", mcp__app_call_with_secret: "secret",
   mcp__app_tinycloud_find_meetings: "meetings", mcp__app_tinycloud_read_meeting: "meetings",
   mcp__app_tinycloud_search_transcripts: "meetings", mcp__app_tinycloud_list_meeting_actions: "meetings",
+  tinycloud_find_meetings: "meetings", tinycloud_read_meeting: "meetings",
+  tinycloud_search_transcripts: "meetings", tinycloud_list_meeting_actions: "meetings",
   mcp__app_list_feed_cards: "feed", mcp__app_read_card: "feed",
   mcp__app_submit_feed_post: "feed_post",
   mcp__app_list_chats: "chats", mcp__app_read_chat: "chats",

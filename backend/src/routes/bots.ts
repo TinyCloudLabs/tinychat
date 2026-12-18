@@ -530,6 +530,8 @@ export function createBotsRouter(opts: {
   config?: BotsConfig; authMiddleware: RequestHandler; paidLimiter?: RequestHandler; registry?: BotsRegistry; capMode?: CapMode;
   /** The backend mounted the private bot history routes. This only exposes the creation option. */
   historyEnabled?: boolean;
+  /** Checked only for an owner message to a private bot with an explicit Meetings permission. */
+  meetingsAvailable?: (address: string) => Promise<boolean>;
   /** The plan of an account, for the per-plan limit rule. */
   planOf?: (address: string) => Promise<PlanName | undefined>;
   /** Called once a bot is recorded as being deleted, to have the deletion carried out. It does not wait for it. */
@@ -877,7 +879,7 @@ export function createBotsRouter(opts: {
   });
 
   // One turn: the owner's text goes to the bot `key` names, and the service's events stream back.
-  const sendMessage = async (req: Request, res: Response, address: string, key: string, seq?: number): Promise<void> => {
+  const sendMessage = async (req: Request, res: Response, address: string, key: string, seq?: number, meetingsRevision?: number): Promise<void> => {
     // An owner's decision on a question from Main goes to Main as `appReply`: only the request's id is taken from the
     // browser. The text Main receives is composed by the service from what it stored; any `text` sent with it is not forwarded.
     const rawReply: unknown = req.body?.appReply;
@@ -918,7 +920,11 @@ export function createBotsRouter(opts: {
 
     try {
       const url = `${config!.serviceUrl}/v1/bots/${key}/messages`;
-      const body = JSON.stringify(await botTurnBody(config!, address, key, typeof text === "string" ? text : "", appReply, req.body?.clientContext, continuation));
+      const [turn, canRead] = await Promise.all([
+        botTurnBody(config!, address, key, typeof text === "string" ? text : "", appReply, req.body?.clientContext, continuation),
+        meetingsRevision && opts.meetingsAvailable?.(address).catch(() => false),
+      ]);
+      const body = JSON.stringify(canRead ? { ...turn, meetingReadRevision: meetingsRevision } : turn);
       const upstream = await callBot(address, key, seq, () => (config!.fetchImpl ?? fetch)(url, {
         method: "POST",
         headers: botsServiceHeaders(config!, botOwnerDid(address), "POST", url, body),
@@ -1010,7 +1016,9 @@ export function createBotsRouter(opts: {
     const own = await ownBot(res, address, req.params.key);
     if (!own) return;
     if (own.bot.state !== "active") { res.status(409).json({ error: "bot_not_active", state: own.bot.state }); return; }
-    await sendMessage(req, res, address, own.bot.key, own.seq);
+    // Neither the browser's body nor bot-to-bot dispatch may assert a permission revision.
+    const revision = own.bot.environment === "private" && own.bot.meetingReads?.allowed ? own.bot.meetingReads.revision : undefined;
+    await sendMessage(req, res, address, own.bot.key, own.seq, revision);
   });
 
   // Renames or restyles a bot, Main included. Only the name, the shape and the colour are taken from the request.
