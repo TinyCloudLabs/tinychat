@@ -70,6 +70,7 @@ import { briefOf, isSafeKvKey } from "./brief";
 import { shortTime } from "./ShortTime";
 import { ACKNOWLEDGE_ALL, acknowledgeAllLabel, acknowledgedPill, acknowledgingAnnounce, APPROVE_SEVERAL, approveSeveralLabel } from "./updatesStrings";
 import { PostPreview } from "./PostPreview";
+import type { PostPageQueuedSend } from "./PostPage";
 import { lazyTab } from "@/shell/lazyTab";
 import { labPageOf, postStatus } from "./postAnswers";
 import { cardGroup, cardPriority, DUE_WINDOW_MS, findSecrets, groupCards, groupPriorityFlag, isClosed, isHttpsUrl, orderPriority, parseSitrepCardPayload, snoozePresets, type SitrepProjection } from "@tinyboilerplate/core/feed/sitrep";
@@ -924,8 +925,26 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
   const coveredHeight = () => Math.max(STREAM_COVER_PX, pinnedHeight() + 40);
   const sortButton = useRef<HTMLButtonElement>(null);
   const filterButton = useRef<HTMLButtonElement>(null);
-  // The post whose page is open over the feed.
-  const [pageKey, setPageKey] = useState<string | null>(null);
+  // The post whose page is open over the feed (visit counter isolates overlapping close/reopen on rapid Undo).
+  const [pageState, setPageState] = useState<{ key: string; visit: number } | null>(null);
+  const pageKey = pageState?.key ?? null;
+  const pageVisitRef = useRef(0);
+  const closingPageKeyRef = useRef<string | null>(null);
+  const reopenPageKeyRef = useRef<string | null>(null);
+  const openPostPage = useCallback((lineage: string) => {
+    closingPageKeyRef.current = null;
+    reopenPageKeyRef.current = null;
+    setPageState({ key: lineage, visit: ++pageVisitRef.current });
+  }, []);
+  const closePostPage = useCallback((visit: number, lineage: string) => {
+    if (closingPageKeyRef.current === lineage) closingPageKeyRef.current = null;
+    if (reopenPageKeyRef.current === lineage) {
+      reopenPageKeyRef.current = null;
+      setPageState({ key: lineage, visit: ++pageVisitRef.current });
+      return;
+    }
+    setPageState((current) => (current && current.visit === visit ? null : current));
+  }, []);
   const [error, setError] = useState<{ lead: string; text: string } | null>(null);
   // Calm background refresh state when cached cards are already on screen (replaces alarming "Feed didn't load" flashes).
   const [refreshNotice, setRefreshNotice] = useState<"syncing" | "stale" | null>(null);
@@ -1103,10 +1122,19 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         if (nextEntry) ctx.openNext(nextEntry);
       },
       sent: () => {
-        // Sent and answered: it folds back to a row, now in Pending.
+        // Sent and answered: it folds back to a row, now in Pending (including any live ::update:: slot).
         waitingKeysRef.current.delete(key);
         waitSeqRef.current.delete(key);
-        setOpened((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
+        setOpened((current) => {
+          const prefix = `${key}::update::`;
+          let changed = false;
+          const next = new Set<string>();
+          for (const item of current) {
+            if (item === key || item.startsWith(prefix)) { changed = true; continue; }
+            next.add(item);
+          }
+          return changed ? next : current;
+        });
         const id = ++sentId.current;
         setSentTo((current) => [...current, { id, agent: controller.agent }]);
         window.setTimeout(() => setSentTo((current) => current.filter((line) => line.id !== id)), SENT_NOTE_MS);
@@ -1153,8 +1181,10 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     inFlightOwnerLoadsRef.current = 0;
     setNetworkLoaded(warm !== null && !warm.historyPending);
     if (warm?.entries.length) firstPaintSource.current ??= "network";
+    closingPageKeyRef.current = null;
+    reopenPageKeyRef.current = null;
     shownSnapshot.current = warm;
-    setSnapshot(warm); setActive(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
+    setSnapshot(warm); setActive(null); setPageState(null); setError(null); setRefreshNotice(null); setSticky(new Map()); setOpened(new Set()); setHeldOutcomes(new Map()); setLostAnswers(new Map());
     setExpandedGroups(new Set()); setAgentPage(null); setHistoryLimit(HISTORY_PAGE_SIZE); setHistoryOpen(false); setPendingOpen(false); ownDrafts.current.clear();
     const reconcileSnapshot = (loadedSnapshot: HomeFeedSnapshot): HomeFeedSnapshot => {
       if (!committed.current.size && !savedActions.current.size) return loadedSnapshot;
@@ -2019,7 +2049,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     }
   });
 
-  const { sections, rows, needsRows, updateRows } = useMemo(() => {
+  const { sections, rows, needsRows, updateRows, liveActiveLineages } = useMemo(() => {
     if (snoozedOnly || expiredOnly || !nextSessionState) {
       const specialRows = [...groupedRows].sort((first, second) => newest(second) - newest(first));
       return {
@@ -2027,9 +2057,21 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         rows: specialRows,
         needsRows: [] as Row[],
         updateRows: [] as Row[],
+        liveActiveLineages: new Set<string>(),
       };
     }
+    const liveActiveLineages = new Set<string>();
+    const markLiveSlot = (srow: SessionRow) => {
+      if (srow.kind === "card") {
+        if (!srow.frozen) liveActiveLineages.add(srow.lineage);
+      } else {
+        for (const item of srow.items) {
+          if (!item.frozen) liveActiveLineages.add(item.lineage);
+        }
+      }
+    };
     const toRow = (srow: SessionRow): Row => {
+      markLiveSlot(srow);
       if (srow.kind === "group") {
         return { kind: "group", slotId: srow.slotId, name: srow.name, items: srow.items.map((item) => item.entry) };
       }
@@ -2069,7 +2111,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const sections: StreamPart[] = decide
       ? activeParts
       : [...activeParts, ["history", "History", historyRows]];
-    return { sections, rows, needsRows, updateRows };
+    return { sections, rows, needsRows, updateRows, liveActiveLineages };
   }, [snoozedOnly, expiredOnly, nextSessionState, groupedRows, latestByCard, waits, opened, openCardSlotKeys,
     retainedSelectedKey, expiredRetainedKey, adaptiveStreamActive, activeWindowDef, published.length, decide, historyRows, lapsed]);
 
@@ -2281,7 +2323,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     if (!isExp && !isSnz && (historyList.some((candidate) => keyOf(candidate) === keyOf(entry)) || inDone(entry) || lapsed(entry))) {
       setHistoryOpen(true);
     }
-    openCard(entry);
+    if (labPageOf(entry)) { engage(entry); openPostPage(lineageKey(entry)); }
+    else openCard(entry);
   }
   // A link to a card: once the feed has loaded, open that card as a tap on its agent's page would (filters cleared, the tab
   // it lives in, scrolled into view). Not found (removed, never mirrored, or another account's: all alike) is a
@@ -2494,6 +2537,80 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const time = shortTime(until, clock);
     takeAway(entry, `Back at ${time}`, `Snoozing this card until ${time} in ${UNDO_SECONDS} seconds. ${UNDO_AVAILABLE}`, tell(entry, { type: "feed.snooze", until }), () => void unsnooze(entry));
   }
+  /** Queues a post page's answers in the bottom undo pill so the dialog dismisses right away on Send. */
+  function queuePostSend(queued: PostPageQueuedSend) {
+    const lineage = lineageKey(queued.entry);
+    closingPageKeyRef.current = lineage;
+    markOwnerActed(queued.entry);
+    setRefused((current) => {
+      if (!current.has(lineage)) return current;
+      const next = new Map(current);
+      next.delete(lineage);
+      return next;
+    });
+    const responseId = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    const sameCardIdentity = (a: { cardId: string; revision: number; issuanceId: string }, b: { cardId: string; revision: number; issuanceId: string }) =>
+      a.cardId === b.cardId && a.revision === b.revision && a.issuanceId === b.issuanceId;
+    const pillText = `${NOT_SENT_COPY.yourAnswer.charAt(0).toUpperCase()}${NOT_SENT_COPY.yourAnswer.slice(1)}`;
+    undoBar.push({
+      key: lineage,
+      text: pillText,
+      announce: `Sending ${NOT_SENT_COPY.yourAnswer} in ${UNDO_SECONDS} seconds. ${UNDO_AVAILABLE}`,
+      sendNow: true,
+      commit: async () => {
+        const snap = shownSnapshot.current;
+        const candidates = [
+          ...(snap?.entries ?? []),
+          ...(snap?.historicalEntries ?? []),
+          ...(snap?.focusedEntry ? [snap.focusedEntry] : []),
+        ].filter((candidate) =>
+          candidate.source.sourceId === queued.target.source.sourceId
+          && candidate.state.card.cardId === queued.target.state.card.cardId);
+        const latest = candidates.sort((a, b) => b.state.card.revision - a.state.card.revision)[0];
+        if (
+          !latest
+          || !!resolvedOf(latest)
+          || (!sameCardIdentity(latest.state.card, queued.target.state.card) && !isReplyOnlyRevision(queued.target, latest))
+        ) {
+          setRefused((current) => new Map(current).set(lineage, NOT_SENT_COPY.yourAnswer));
+          setError({ lead: "That wasn't sent.", text: "This post changed or closed. Open it to review before sending." });
+          return;
+        }
+        const writeTarget = !queued.sent ? latest : queued.target;
+        const posted = writeTarget.state.card;
+        const response: NewFeedResponse = {
+          responseId,
+          cardId: posted.cardId,
+          revision: posted.revision,
+          issuanceId: posted.issuanceId,
+          kind: queued.sent ? "followup" : "answer",
+          text: queued.text,
+          ...(queued.sent ? { supersedesResponseId: queued.sent.responseId } : {}),
+          createdAt,
+        };
+        try {
+          const result = await retryAfterHide(
+            () => source.saveResponse(writeTarget, response, queued.payload, { hold: true }),
+            () => !!source.holdsAnswer?.(writeTarget, response.responseId),
+          );
+          queued.onCommitted(result.responseId);
+          onSaved(writeTarget, result);
+          const id = ++sentId.current;
+          setSentTo((current) => [...current, { id, agent: queued.author }]);
+          window.setTimeout(() => setSentTo((current) => current.filter((line) => line.id !== id)), SENT_NOTE_MS);
+        } catch (cause) {
+          markOwnerActed(queued.entry);
+          throw cause;
+        }
+      },
+      undo: () => {
+        markOwnerActed(queued.entry);
+        if (closingPageKeyRef.current === lineage) reopenPageKeyRef.current = lineage;
+        else openPostPage(lineage);
+      },
+    });
+  }
   /** Brings a snoozed card back now (the bar's Undo, or "Bring back now" from the Snoozed list). */
   async function unsnooze(entry: HomeFeedEntry) {
     const now = new Date(Date.now() - 1_000).toISOString();
@@ -2619,7 +2736,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     const author = cardAuthor(entry, context?.record).name;
     const page = labPageOf(entry)!;
     const status = postStatus(entry, page, statusOf(entry, author) ?? "", answeredIn(entry));
-    return <PostPreview entry={entry} page={page} author={author} agentKey={agentKey(entry, context?.record)} onOpen={() => { engage(entry, slotId); setPageKey(lineageKey(entry)); }}
+    return <PostPreview entry={entry} page={page} author={author} agentKey={agentKey(entry, context?.record)} onOpen={() => { engage(entry, slotId); openPostPage(lineageKey(entry)); }}
       {...(agentProfile(entry.state.card.payload)?.platform ? { platform: agentProfile(entry.state.card.payload)!.platform } : {})} {...(status ? { status } : {})} {...(arrival ? { arrival } : {})} />;
   }
   /** A card's adaptive blocks (timer, metrics, schedule…), live: one-tap "Log session" sends the owner's own message (never auto-logged). */
@@ -2651,7 +2768,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       resolveCardRef={(ref) => {
         const target = deduplicatedAll.find((c) => c.source.sourceId === ref.sourceId && c.state.card.cardId === ref.cardId);
         if (!target || lineageKey(target) === key || undoBar.hidden(lineageKey(target))) return;
-        if (labPageOf(target)) return () => { engage(target); setPageKey(lineageKey(target)); };
+        if (labPageOf(target)) return () => { engage(target); openPostPage(lineageKey(target)); };
         return () => {
           if (adaptiveEvaluation?.laterToday.some(item => item.key === keyOf(target))) {
             setRevealedLater(current => new Set(current).add(keyOf(target)));
@@ -2820,7 +2937,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     // Expanded shows every card open (a post keeps its row: it opens a page of its own).
     // A wide screen lifts the card over the stream instead; its row stays where it is (a card kept in place for a newer version stays open in its row).
     const openHere = (isOpen(entry, slotId) && !lift) || retained || (expiredRetained && !lift) || (viewMode === "expanded" && !page);
-    const waiting = !frozen && waits.has(key);
+    const waiting = !(frozen && liveActiveLineages.has(key)) && waits.has(key);
     const boxed = viewMode === "cards" || viewMode === "expanded";
     // "See N options" is a second opener of the same card (the mock's): it opens the card in place, as tapping the post does.
     const options = page || openHere || viewMode === "expanded" ? 0 : optionCountOf(entry);
@@ -3027,7 +3144,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     if (inPersonal && !stepping) return;
 
     const latestFlushableWait = () => {
-      let best: { seq: number; flush: () => void } | null = null;
+      let best: { seq: number; flush: () => void } | null = undoBar.latestFlushable();
       for (const [key, wait] of waits.entries()) {
         if (wait.seconds === null || !wait.flush) continue;
         const seq = waitSeqRef.current.get(key) ?? 0;
@@ -3148,7 +3265,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         if (!entry) return;
         event.preventDefault();
         setFocusedKey(rowKey);
-        if (labPageOf(entry)) { engage(entry, slotId); setPageKey(lineageKey(entry)); }
+        if (labPageOf(entry)) { engage(entry, slotId); openPostPage(lineageKey(entry)); }
         else openCard(entry, true, slotId);
       }
     }
@@ -4052,7 +4169,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
                   onOpen: () => {
                     markOwnerActed(ranked.item);
                     setRevealedLater((current) => new Set(current).add(ranked.key));
-                    openCard(ranked.item);
+                    if (labPageOf(ranked.item)) { engage(ranked.item); openPostPage(lineageKey(ranked.item)); }
+                    else openCard(ranked.item);
                   },
                 })) }}
               />
@@ -4070,7 +4188,8 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
                   onOpen: () => {
                     markOwnerActed(ranked.item);
                     toggleSeen(ranked.item);
-                    openCard(ranked.item);
+                    if (labPageOf(ranked.item)) { engage(ranked.item); openPostPage(lineageKey(ranked.item)); }
+                    else openCard(ranked.item);
                   },
                   trailingControl: (
                     <SeenIndicator
@@ -4086,14 +4205,20 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
         {/* Pending starts minimized: its rows (status, answer line, last interaction) are built only once it is open. */}
         {!!pendingEntries.length && !decide && <PendingCard now={clock} onExpandedChange={setPendingOpen} items={{
           count: pendingEntries.length,
-          anyOpen: !lift && pendingEntries.some((entry) => isOpenAny(entry)),
+          anyOpen: !lift && pendingEntries.some((entry) => !labPageOf(entry) && isOpenAny(entry)),
           build: () => pendingEntries.map((entry): PendingItem => {
             const record = contextFor(entry)?.record;
             const lastInteraction = lastInteractionOf(withVisitRead(entry, reads.at(keyOf(entry))), answeredIn(entry));
             const post = postOf(entry);
+            const isPostPage = !!labPageOf(entry);
             return { key: keyOf(entry), agentKey: agentKey(entry, record), author: cardAuthor(entry, record).name, title: entry.state.card.title, status: pendingStatus(entry)!, detail: describe(entry), at: lastInteraction.at, lastInteraction,
               ...(post ? { post } : {}), ...(waits.has(lineageKey(entry)) ? { waiting: true } : {}),
-              onOpen: () => openCard(entry), ...(isOpenAny(entry) && !lift ? { open: fullCard(entry) } : {}), ...(focusing && !isOpenAny(entry) ? { dimmed: true } : {}) };
+              onOpen: () => {
+                if (isPostPage) { engage(entry); openPostPage(lineageKey(entry)); }
+                else openCard(entry);
+              },
+              ...(!isPostPage && isOpenAny(entry) && !lift ? { open: fullCard(entry) } : {}),
+              ...(focusing && !isOpenAny(entry) ? { dimmed: true } : {}) };
           }),
         }} />}
         {sections.filter(([id]) => id === "history").map(sectionNode)}
@@ -4122,7 +4247,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
     </VisitReads.Provider>
     </MorphConfig>
     </div>
-    {pageEntry && pageOpen && (() => {
+    {pageState && pageEntry && pageOpen && (() => {
       const author = cardAuthor(pageEntry).name;
       const status = statusOf(pageEntry, author);
       // An expired or resolved post keeps its page, its answers and its thread readable; nothing on it can be sent.
@@ -4130,7 +4255,7 @@ export function HomeFeedEntries({ source, ask, linked, finishSetup, adaptive, pr
       const pageExpired = lapsed(pageEntry);
       const pageLocked = !!resolvedOf(pageEntry);
       const pageExpiresAt = timingOf(pageEntry).expiresAt;
-      return <LazyPostPage key={pageKey} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} ratingResponses={replyChain(pageEntry).flatMap((candidate) => candidate.responses ?? [])} onSaved={onSaved} onRated={onRated} onClose={() => setPageKey(null)} stale={pageLocked} expired={pageExpired}
+      return <LazyPostPage key={`${pageState.key}:${pageState.visit}`} entry={pageEntry} answered={answeredIn(pageEntry)} page={pageOpen} source={source} author={author} ratingResponses={replyChain(pageEntry).flatMap((candidate) => candidate.responses ?? [])} onQueueSend={queuePostSend} onSaved={onSaved} onRated={onRated} onClose={() => closePostPage(pageState.visit, pageState.key)} stale={pageLocked} expired={pageExpired}
         onRefused={(label) => setRefused((current) => new Map(current).set(lineageKey(pageEntry), label))}
         card={(children) => <HomeCardView plain card={cardView(pageEntry)} sample={false} readBody={source.readBody} connectedAgent={pageEntry.connectedAgent} agent={{ key: agentKey(pageEntry), profile: agentProfile(pageEntry.state.card.payload) }} {...(status ? { status } : {})}>{children}</HomeCardView>}
         status={<>

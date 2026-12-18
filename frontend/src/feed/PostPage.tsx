@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import * as Dialog from "@radix-ui/react-dialog";
 import { AnimatePresence, m, useReducedMotion } from "motion/react";
 import { CheckIcon, ChevronLeftIcon } from "lucide-react";
-import type { FeedResponse, NewFeedResponse } from "@tinycloud/sdk-services/feed";
+import type { FeedResponse, FeedResponsePayload, NewFeedResponse } from "@tinycloud/sdk-services/feed";
 
 import { Button } from "@/components/ui/button";
 import { NAV_LABEL_HOME } from "@/lib/homeStrings";
@@ -86,6 +86,17 @@ function subscribeWide(change: () => void) {
 }
 const isWide = () => typeof matchMedia === "function" && matchMedia(WIDE).matches;
 
+/** Answers queued from PostPage so the overlay can dismiss immediately while the feed owns the undo pill. */
+export interface PostPageQueuedSend {
+  entry: HomeFeedEntry;
+  target: HomeFeedEntry;
+  sent: FeedResponse | null;
+  author: string;
+  text: string;
+  payload: FeedResponsePayload;
+  onCommitted: (responseId: string) => void;
+}
+
 /**
  * The whole page, over the feed: the card as the feed shows it (`card`, with the agent's header and the page's
  * opening words), then each question, then the card's comments (`footer`). One bar at the bottom sends every
@@ -94,7 +105,7 @@ const isWide = () => typeof matchMedia === "function" && matchMedia(WIDE).matche
  * over the dimmed feed. Unsent answers stay on the device (postAnswers.ts), so leaving the page loses none.
  * It rises a little as it fades in.
  */
-export function PostPage({ entry, answered, page, source, author, card, status, footer, ratingResponses, stale = false, expired = false, onRefused, onSaved, onRated, onClose }: {
+export function PostPage({ entry, answered, page, source, author, card, status, footer, ratingResponses, stale = false, expired = false, onQueueSend, onRefused, onSaved, onRated, onClose }: {
   entry: HomeFeedEntry;
   /**
    * The revision that holds the card's stored answer, when an earlier revision was answered and only agent
@@ -111,6 +122,8 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
   expired?: boolean;
   /** Answers whose countdown ended after the card was replaced: nothing was written. */
   ratingResponses?: readonly FeedResponse[];
+  /** Optional feed queue handler so sending dismisses the page right away and leaves Undo/Send now in the feed. */
+  onQueueSend?: (queued: PostPageQueuedSend) => void;
   onRefused: (label: string) => void;
   onSaved: (entry: HomeFeedEntry, response: FeedResponse) => void;
   onRated?: (entry: HomeFeedEntry, response: FeedResponse) => void;
@@ -158,16 +171,16 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
   // The page is a step in the browser's history, so a phone's back gesture closes it. Home, Escape and a tap on the
   // dimmed feed all go back that one step; the step's undoing is what closes the page.
   useEffect(() => {
-    history.pushState({ homePost: step }, "");
+    window.history.pushState({ homePost: step }, "");
     const back = () => { leaving.current = true; setOpen(false); };
-    addEventListener("popstate", back);
-    return () => removeEventListener("popstate", back);
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
   }, [step]);
   // Once only: a second tap on Home while the page is leaving would step the browser back past the feed.
   function leave() {
     if (leaving.current) return;
     leaving.current = true;
-    history.back();
+    window.history.back();
   }
   function change(id: string, answer: PageAnswer) {
     const next = { ...answers, [id]: answer };
@@ -194,12 +207,32 @@ export function PostPage({ entry, answered, page, source, author, card, status, 
       clearPostDraft(entry);
       pending.current = null; setDirty(false);
       onSaved(target, result);
+      leave();
     } catch {
       setFailed({ target, responseId: response.responseId });
     } finally { setSaving(false); }
   }
   function hold() {
-    if (stale || waiting || !count) return;
+    if (stale || waiting || !count || leaving.current) return;
+    if (onQueueSend) {
+      savePostDraft(entry, answers);
+      const text = pageSummary(page, answers);
+      const payload = pageAnswerPayload(page, answers);
+      onQueueSend({
+        entry,
+        target,
+        sent,
+        author,
+        text,
+        payload,
+        onCommitted: (responseId) => {
+          rememberPageAnswer(responseId, payload);
+          clearPostDraft(entry);
+        },
+      });
+      leave();
+      return;
+    }
     countdown.start(NOT_SENT_COPY.yourAnswer, () => void send());
     setAnnounce(`Sending in ${UNDO_SECONDS} seconds. Undo is available until then.`);
   }
