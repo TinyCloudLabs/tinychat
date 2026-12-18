@@ -312,9 +312,10 @@ export interface BotViewProps {
   earlierHistory?: EarlierHistoryMove;
   /** Main (TrustBot) access, settings, questions/proposals and New chat controls. */
   main?: MainBotControls;
+  siblingSettings?: ReactNode;
 }
 
-export function BotView({ bot, tcw, chats, active = true, unlocking = false, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main }: BotViewProps) {
+export function BotView({ bot, tcw, chats, active = true, unlocking = false, notice, acknowledgeNotice, onReconnect, strip, onOpenHub, openPanelSignal, manage, earlierHistory, main, siblingSettings }: BotViewProps) {
   const { lines, history, turn, followUps } = useBotChat(chats, bot.key);
   useOriginMoveDeferral(followUps.length > 0);
   const activity = useBotActivity(chats, bot.key);
@@ -400,7 +401,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
     if (!column) setPanelOpen(false);
     setDialog(next);
   };
-  const mainSettings = main && (main.webAccess || main.meetings || main.courier || main.asks || main.newChat || main.runtime) ? (
+  const settings = main && (main.webAccess || main.meetings || main.courier || main.asks || main.newChat || main.runtime) ? (
     <>
       {main.meetings || main.webAccess ? (
         <ConnectAppsSection
@@ -422,7 +423,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
       {main.asks ? <AsksToggle asks={main.asks} /> : null}
       {main.newChat ? <NewChat api={main.newChat} /> : null}
     </>
-  ) : null;
+  ) : siblingSettings;
   const panel = panelOpen ? (
     <BotPanel
       bot={bot}
@@ -433,7 +434,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
       onClose={column ? () => setPanelOpen(false) : undefined}
       onEdit={manage ? () => ask("edit") : undefined}
       onDelete={manage?.remove ? () => ask("delete") : undefined}
-      mainSettings={mainSettings}
+      settings={settings}
     />
   ) : null;
   const emptyThread = lines.length === 0 && !turn && history !== "failed" && history !== "signed_out" && history !== "declined" && !notice;
@@ -496,10 +497,10 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
                   Invite
                 </button>
               ) : null}
-              {mainSettings ? (
+              {settings ? (
                 <button
                   type="button"
-                  aria-label={BOTS_STRINGS.mainSettings}
+                  aria-label={bot.key === "main" ? BOTS_STRINGS.mainSettings : `${bot.name} settings`}
                   aria-expanded={panelOpen}
                   aria-controls={panelId}
                   onClick={() => setPanelOpen((open) => !open)}
@@ -663,7 +664,7 @@ export function BotView({ bot, tcw, chats, active = true, unlocking = false, not
               chats={chats}
               queueing={working || followUps.length > 0 || turn?.error === "signed_out"}
               onSend={(text) => void chats.send(bot.key, text)}
-              onOpenApps={mainSettings ? () => setPanelOpen(true) : undefined}
+              onOpenApps={settings ? () => setPanelOpen(true) : undefined}
               prefill={prefill}
               inputRef={composerInput}
             />

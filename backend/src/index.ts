@@ -28,6 +28,7 @@ import { BotsCallGate, botsFromEnv, createBotsRouter, eraseMainBotData, removeBo
 import { createBotsCourierRouter } from "./routes/bots-courier.js";
 import { createBotsTelemetryRouter } from "./routes/bots-telemetry.js";
 import { createTrustBotReadsInternalRouter, createTrustBotReadsRouter, TRUSTBOT_READS_INTERNAL_PREFIX } from "./routes/trustbot-reads.js";
+import { createSiblingMeetingInternalRouter, createSiblingMeetingRouter, meetingAuthority } from "./routes/sibling-meeting-reads.js";
 import { READ_AREA_NAMES } from "./trustbot-reads/areas.js";
 import { StandingReadRuntime } from "./trustbot-reads/standing.js";
 import { StandingReadsController } from "./trustbot-reads/standing-controller.js";
@@ -1089,6 +1090,7 @@ async function main() {
   }
   // Keep purging retained rows even after standing reads are turned off.
   const readAudit = localValidation ? undefined : new RetainedReadAudit(node);
+  let meetingsAvailable: ((address: string) => Promise<boolean>) | undefined;
   if (botsConfig && trustbotReadsSettings && trustbotReads) {
     const standingEnabled = standing !== undefined;
     const audit = standingEnabled ? readAudit?.store : undefined;
@@ -1098,6 +1100,12 @@ async function main() {
     };
     app.use("/api/bots/main/reads", createTrustBotReadsRouter(readsOptions));
     app.use(TRUSTBOT_READS_INTERNAL_PREFIX, createTrustBotReadsInternalRouter(readsOptions));
+    if (botsRegistry && readAudit && botsConfig.environment !== "regular") {
+      const options = { ...readsOptions, registry: botsRegistry, audit: readAudit.store };
+      app.use("/api/bots", createSiblingMeetingRouter(options));
+      app.use("/api/internal/bots", createSiblingMeetingInternalRouter(options));
+      meetingsAvailable = async address => await meetingAuthority(options.grants, address) === "on";
+    }
     if (standing) {
       const sweep = () => { void standing.sweep().catch(() => {}); };
       sweep();
@@ -1107,7 +1115,7 @@ async function main() {
   }
   app.use("/api/bots/main/courier", createBotsCourierRouter({ config: botsConfig, auth: authMiddleware }));
   app.use("/api/bots", createBotsRouter({
-    config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter, registry: botsRegistry, historyEnabled,
+    config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter, registry: botsRegistry, historyEnabled, meetingsAvailable,
     // Read only when bots are configured: with bots off no route uses it, and startup calls nothing it does not need.
     ...(botsConfig ? { capMode: capModeFromEnv(process.env) } : {}),
     planOf: async address => planFor((await resolveTier(address)).tier),

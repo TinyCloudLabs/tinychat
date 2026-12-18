@@ -1,6 +1,7 @@
 // The backend routes a bots service may call with its signed credential (bots-signed-call.ts, `to-backend`). A
 // request carrying that credential to any other route is refused here, before any router runs. Each entry is an
-// exact method and path, with no query. The never-list in bots/src/tool-policy.ts names what none may reach.
+// exact method and path, with no query. Private bot meeting routes also take one canonical bot key.
+// The never-list in bots/src/tool-policy.ts names what none may reach.
 // Details: TC-3795
 
 import express, { type Router } from "express";
@@ -32,7 +33,13 @@ export const BOTS_SERVICE_ROUTES: ReadonlyArray<{ method: string; path: string }
 /** The bots service's scheme (SIGNED_SCHEME), in any case: HTTP schemes are case-insensitive. */
 const BOTS_SERVICE_SCHEME = /^\s*tinycloud-signed(\s|$)/i;
 
+/** No query, trailing slash, encoded key or non-meeting tool. The router also checks the signed bot key. */
+export function isSiblingMeetingPath(url: string): boolean {
+  return /^\/api\/internal\/bots\/[0-9a-f]{32}\/reads\/tinycloud_(?:find_meetings|read_meeting|search_transcripts|list_meeting_actions)$/.test(url);
+}
+
 export function botsServiceRouteAllowed(method: string, url: string): boolean {
+  if (method === "POST" && isSiblingMeetingPath(url)) return true;
   return BOTS_SERVICE_ROUTES.some(route => route.method === method && route.path === url);
 }
 

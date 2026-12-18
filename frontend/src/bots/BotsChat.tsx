@@ -13,6 +13,8 @@ import type { BotMessage, BotsApi } from "./botsApi";
 import type { CreateBotInput } from "./botRosterApi";
 import type { ColourId, ShapeId } from "./botShapes";
 import { BotView, type MainBotControls, type ViewBot } from "./BotView";
+import { SIBLING_BOT_KEY } from "./botHistoryPath";
+import { SiblingMeetingsAccess } from "./SiblingMeetingsAccess";
 import type { BotManagement } from "./BotManage";
 import { runtimeFromConfig } from "./botRuntime";
 import { BOT_VIEW_STRINGS, MAIN_BOT_OLD_NAME, type BotRuntime } from "./botsStrings";
@@ -391,6 +393,11 @@ export function BotsChat<Bot extends ControllerBot>({
     runtime: shown.key === "main" ? appliedRuntime ?? mainRuntime : undefined,
     face: faceOf(shown),
   };
+  const siblingSettings = active && account && controller.status === "ready" && shown.state === "active" &&
+    view.private && SIBLING_BOT_KEY.test(shown.key) && (!tcw || tcw.did?.toLowerCase() === account.toLowerCase())
+    ? <SiblingMeetingsAccess key={JSON.stringify([account, tcw?.spaceId, shown.key])} owner={account}
+        botKey={shown.key} name={shown.name} primary={bots.find(bot => bot.key === "main")?.name ?? MAIN.name} />
+    : null;
   const { manage: actions } = controller;
   const manage: BotManagement | undefined = actions && shown.shape && shown.colour
     ? {
@@ -420,6 +427,7 @@ export function BotsChat<Bot extends ControllerBot>({
         manage={manage}
         earlierHistory={earlierHistory}
         main={mainControls}
+        siblingSettings={siblingSettings}
       />
     </>
   );

@@ -61,11 +61,11 @@ export interface BotPanelProps {
   onEdit?: () => void;
   /** Delete bot. Absent on Main, and when the bot cannot be changed from here. */
   onDelete?: () => void;
-  /** Main bot access, web, asks, Courier and New chat settings. */
-  mainSettings?: ReactNode;
+  /** Settings for the selected bot only. */
+  settings?: ReactNode;
 }
 
-export function BotPanel({ bot, tcw, feedAccess, activity, awake, onClose, onEdit, onDelete, mainSettings }: BotPanelProps) {
+export function BotPanel({ bot, tcw, feedAccess, activity, awake, onClose, onEdit, onDelete, settings }: BotPanelProps) {
   const newestFirst = [...activity].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   return (
     <div data-bot-panel={bot.key} className="flex min-w-0 flex-col">
@@ -98,9 +98,9 @@ export function BotPanel({ bot, tcw, feedAccess, activity, awake, onClose, onEdi
           key={JSON.stringify([bot.key, bot.private, tcw?.did, tcw?.spaceId])}
           bot={bot} tcw={tcw} feedAccess={feedAccess}
         />
-        {mainSettings ? (
-          <section className="flex flex-col gap-5 border-t border-border/60 pt-4" data-bots-main-settings="">
-            {mainSettings}
+        {settings ? (
+          <section className="flex flex-col gap-5 border-t border-border/60 pt-4" data-bots-main-settings={bot.key === "main" ? "" : undefined}>
+            {settings}
           </section>
         ) : null}
         <section className="flex flex-col gap-2 border-t border-border/60 pt-4">
