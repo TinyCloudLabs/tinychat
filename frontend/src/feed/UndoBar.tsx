@@ -23,6 +23,8 @@ export interface UndoItem {
   commit: () => Promise<unknown>;
   /** Anything to put back on Undo beyond showing the card again. */
   undo?: () => void;
+  /** Whether the undo pill also offers a "Send now" shortcut to flush immediately. */
+  sendNow?: boolean;
 }
 interface Pending extends UndoItem { id: number; seq: number; endsAt: number }
 
@@ -98,11 +100,23 @@ export function useUndoBar(onError: (message: string, cause?: unknown) => void, 
     const top = live.current.at(-1);
     return top ? { seq: top.seq, undo: () => undo(top.id) } : null;
   }, [undo]);
+  const latestFlushable = useCallback(() => {
+    for (let index = live.current.length - 1; index >= 0; index -= 1) {
+      const item = live.current[index]!;
+      if (item.sendNow) return { seq: item.seq, flush: () => commit(item) };
+    }
+    return null;
+  }, [commit]);
   const hidden = useCallback((key: string) => committing.has(key) || items.some((item) => (item.keys ?? [item.key]).includes(key)), [items, committing]);
   /** Flushes every pending bar item immediately. */
   const flushAll = useCallback(() => { for (const item of [...live.current]) commit(item); }, [commit]);
   const pills: PillItem[] = items.map((item) => ({
-    id: `undo:${item.id}`, text: item.text, seconds: Math.max(1, Math.ceil((item.endsAt - now) / 1000)), onUndo: () => undo(item.id), status: item.announce,
+    id: `undo:${item.id}`,
+    text: item.text,
+    seconds: Math.max(1, Math.ceil((item.endsAt - now) / 1000)),
+    onUndo: () => undo(item.id),
+    ...(item.sendNow ? { onSendNow: () => commit(item) } : {}),
+    status: item.announce,
   }));
-  return { push, hidden, pills, flushAll, latest };
+  return { push, hidden, pills, flushAll, latest, latestFlushable };
 }

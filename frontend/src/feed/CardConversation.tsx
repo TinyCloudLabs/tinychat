@@ -272,7 +272,7 @@ export function CardConversation({ lines, to, reason, disabled = false, stale = 
   // A comment being written, or words typed in the box, live only in this page: a held tinycloud.chat page does not move
   // under them. (A comment inside its undo window is kept by `usePendingSend`.)
   useOriginMoveDeferral(text.trim() !== "" || outbox.some((out) => out.state === "sending"));
-  const hold = usePendingSend({ stale, onRefused: () => {
+  const hold = usePendingSend({ stale, cardWait: false, onRefused: () => {
     const item = held.current;
     held.current = undefined;
     if (!item) return;
