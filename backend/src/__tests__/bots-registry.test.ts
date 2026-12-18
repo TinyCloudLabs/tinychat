@@ -87,6 +87,9 @@ describe("the bots registry", () => {
       { v: 1, seq: 1, bots: [main, { ...other, key: "../x" }], deleted: [] },
       { v: 1, seq: 1, bots: [main, { ...other, state: "paused" }], deleted: [] },
       { v: 1, seq: 1, bots: [main, { ...other, environment: "elsewhere" }], deleted: [] },
+      { v: 1, seq: 1, bots: [{ ...main, archiveHistory: true }], deleted: [] },
+      { v: 1, seq: 1, bots: [main, { ...other, environment: "regular", archiveHistory: true }], deleted: [] },
+      { v: 1, seq: 1, bots: [main, { ...other, archiveHistory: "true" }], deleted: [] },
       { v: 1, seq: 1, bots: [main, other], deleted: [{ key: other.key, name: "Research" }] },
       { v: 1, seq: 1, bots: [main], deleted: [{ key: "main", name: "Main" }] },
       { v: 1, seq: 1, bots: [main] },
@@ -133,6 +136,30 @@ describe("the bots registry", () => {
     // The counter of the write that stored the bot goes with it: the service is told the bot's state under it.
     expect(result).toEqual({ ok: true, bot, seq: 2 });
     expect(stored(kv)).toEqual({ v: 1, seq: 2, bots: [main, bot], deleted: [] });
+  });
+
+  test("the archive choice stays with one key across a competing write, restart, rename and pending deletion", async () => {
+    const kv = store();
+    const key = "a".repeat(32);
+    const registry = new BotsRegistry(kv, { now: () => T0, newKey: () => key });
+    const other = new BotsRegistry(kv, { now: () => T0, newKey: () => "b".repeat(32) });
+    const input = { name: "Research", shape: "sprout", colour: "teal" };
+    const main = (await registry.read(ADDRESS)).bots[0];
+    kv.beforePut = async () => { expect((await other.create(ADDRESS, { ...input, name: "Notes" }, 3)).ok).toBe(true); };
+    expect((await registry.create(ADDRESS, { ...input, archiveHistory: true }, 3)).ok).toBe(true);
+
+    const reopened = new BotsRegistry(kv, { now: () => T0 });
+    expect((await reopened.read(ADDRESS)).bots.map(bot => [bot.key, bot.archiveHistory])).toEqual([
+      ["main", undefined], ["b".repeat(32), undefined], [key, true],
+    ]);
+    expect((await reopened.update(ADDRESS, key, { name: "Reading" })).ok).toBe(true);
+    expect((await reopened.beginDelete(ADDRESS, key)).ok).toBe(true);
+    await reopened.closeGrant(ADDRESS, key, "synthetic-cid");
+    await reopened.clearRevoke(ADDRESS, key);
+    const deleting = (await reopened.read(ADDRESS)).bots.find(bot => bot.key === key);
+    expect(deleting).toEqual({ ...main, ...input, name: "Reading", key, state: "deleting", deletingSince: T0.toISOString(), grantClosed: true, archiveHistory: true });
+    expect(await reopened.finishDelete(ADDRESS, key)).toBe(true);
+    expect((await reopened.read(ADDRESS)).deleted).toEqual([{ name: "Reading", key }]);
   });
 
   test("a bot is refused once the owner has as many private bots as the limit, Main included", async () => {

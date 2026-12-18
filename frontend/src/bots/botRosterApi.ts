@@ -14,6 +14,7 @@ export interface CreateBotInput {
   name: string;
   shape: ShapeId;
   colour: ColourId;
+  archiveHistory?: true;
 }
 
 export type BotEnvironment = "regular" | "private";
@@ -33,12 +34,13 @@ export interface BotRoster {
   capMode: "flat3" | "table";
   limits: Record<BotEnvironment, BotLimit> | null;
   canCreate: Record<BotEnvironment, boolean>;
+  canArchiveHistory?: true;
 }
 
 export interface BotRosterApi {
   list(signal?: AbortSignal): Promise<BotRoster>;
   create(input: CreateBotInput, signal?: AbortSignal): Promise<RosterBot>;
-  update(key: string, input: Partial<CreateBotInput>, signal?: AbortSignal): Promise<RosterBot>;
+  update(key: string, input: Partial<Omit<CreateBotInput, "archiveHistory">>, signal?: AbortSignal): Promise<RosterBot>;
   remove(key: string, signal?: AbortSignal): Promise<RosterBot>;
 }
 
@@ -68,7 +70,7 @@ function isCount(value: unknown): value is number {
 }
 
 function parseBot(value: unknown): RosterBot {
-  const { key, name, environment, state, createdAt, deletingSince, shape, colour } = fields(value);
+  const { key, name, environment, state, createdAt, deletingSince, shape, colour, archiveHistory } = fields(value);
   const shapeId = BOT_SHAPES.find(id => id === shape);
   const colourId = BOT_COLOUR_IDS.find(id => id === colour);
   if (!isBotKey(key) || !isBotName(name) || !shapeId || !colourId || !isIsoUtc(createdAt)
@@ -78,6 +80,7 @@ function parseBot(value: unknown): RosterBot {
 
   return {
     key, name: name.trim(), shape: shapeId, colour: colourId, environment, state, createdAt,
+    ...(key !== "main" && environment === "private" && archiveHistory === true ? { archiveHistory: true } : {}),
     ...(state === "deleting" && typeof deletingSince === "string" ? { deletingSince } : {}),
   };
 }
@@ -89,7 +92,7 @@ function parseLimit(value: unknown): BotLimit {
 }
 
 function parseRoster(value: unknown): BotRoster {
-  const { bots, deleted, limits, canCreate, capMode } = fields(value);
+  const { bots, deleted, limits, canCreate, capMode, canArchiveHistory } = fields(value);
   const { private: createPrivate, regular: createRegular } = fields(canCreate);
   if (!Array.isArray(bots) || !Array.isArray(deleted)
     || (capMode !== "flat3" && capMode !== "table")
@@ -110,6 +113,7 @@ function parseRoster(value: unknown): BotRoster {
     bots: parsedBots, deleted: parsedDeleted, capMode,
     limits: limits === null ? null : { private: parseLimit(privateLimit), regular: parseLimit(regularLimit) },
     canCreate: { private: createPrivate, regular: createRegular },
+    ...(canArchiveHistory === true ? { canArchiveHistory: true } : {}),
   };
 }
 
@@ -124,7 +128,10 @@ export function createBotRosterApi({ baseUrl, getToken, fetch: fetchImpl = (inpu
   async function request(method: string, path: string, status: number, signal?: AbortSignal, input?: Partial<CreateBotInput>) {
     const token = getToken();
     if (!token) throw new BotRosterError("unauthenticated");
-    const body = input && JSON.stringify({ name: input.name?.trim(), shape: input.shape, colour: input.colour });
+    const body = input && JSON.stringify({
+      name: input.name?.trim(), shape: input.shape, colour: input.colour,
+      ...(method === "POST" && input.archiveHistory === true ? { archiveHistory: true } : {}),
+    });
     let response: Response;
     try {
       response = await fetchImpl(`${base}${path}`, {

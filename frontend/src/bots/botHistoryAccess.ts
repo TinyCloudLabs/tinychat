@@ -1,14 +1,18 @@
-// Saving each bot's history into the owner's space, for the Bots view (TC-3325). Main keeps exactly what its chat over
-// Home does: the same approval, the same grant for its own directory and the same reader, and a failure there fails
-// the history as it does over Home. Every other bot saves no history: the backend has no route that takes a grant or
-// serves a notice for it (TC-3813), so its chat works from the service's copy alone and nothing is requested for it.
+// Main keeps its existing archive. Start additional archives only for bots created with that choice.
+// Existing bots may have service-only messages that the first archive grant would otherwise hide.
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 
-import type { BotHistoryAccess } from "./BotsChat";
+import type { BotHistoryAccess, ControllerBot } from "./BotsChat";
+import { SIBLING_BOT_KEY } from "./botHistoryPath";
 import { BOT_HISTORY_KEY_MAX_MS, isCurrentHistorySession, readBackendSession } from "./botHistoryKey";
 import { authorizeBotHistory } from "./historyAuthorization";
 import { botHistoryEnabled, ensureBotHistoryGrant, ensureSiblingHistoryGrant } from "./historyGrant";
 import { readBotHistory, readHistoryForBot } from "./historyRead";
+
+function saves(key: string, bot?: ControllerBot): boolean {
+  return key === "main" || (SIBLING_BOT_KEY.test(key) && bot?.key === key &&
+    bot.environment === "private" && bot.state === "active" && bot.archiveHistory === true);
+}
 
 export function historyAccessFor(tcw: TinyCloudWeb, authorize = authorizeBotHistory): BotHistoryAccess {
   // Opening the conversation and sending from Feed can overlap. They request
@@ -27,15 +31,17 @@ export function historyAccessFor(tcw: TinyCloudWeb, authorize = authorizeBotHist
       pending = { current, request };
       return request;
     },
-    saves: (key) => key === "main",
+    saves,
     requestEarlierHistory: async () => (await import("./earlierHistoryRequest")).requestEarlierHistoryAccess(tcw),
-    async grant(key) {
+    async grant(key, bot) {
       if (key === "main") return ensureBotHistoryGrant(tcw);
-      await ensureSiblingHistoryGrant(tcw, key).catch(() => {});
+      if (!saves(key, bot)) throw new Error("history_not_enabled");
+      return ensureSiblingHistoryGrant(tcw, key);
     },
-    async read(key, signal, onListed) {
+    async read(key, signal, onListed, bot) {
       if (key === "main") return readBotHistory(tcw, signal, { reseal: true, onListed });
-      return readHistoryForBot(tcw, key, signal, { reseal: true, onListed }).catch(() => []);
+      if (!saves(key, bot)) throw new Error("history_not_enabled");
+      return readHistoryForBot(tcw, key, signal, { reseal: true, onListed });
     },
   };
 }

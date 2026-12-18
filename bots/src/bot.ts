@@ -518,7 +518,7 @@ export class Bot {
    * Runs one message. Reports through `sink` and always ends with exactly one done or error. `date` is the owner's
    * local date and time zone, used only on the owner's own turns.
    */
-  async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate): Promise<void> {
+  async send(text: string, sink: TurnSink, owner?: string, messenger?: BotMessenger, from: TurnOrigin = "owner", date?: OwnerDate, requireHistory = false): Promise<void> {
     // Include journal preparation and wake time. Count only owner messages
     // that actually produce visible text, once, after the draft is saved.
     const cold = !this.#sandbox || this.#toolsChanged;
@@ -539,7 +539,7 @@ export class Bot {
     // The journal of this turn, fixed at its start: a grant that arrives mid-turn on a bot that began it without one makes
     // #history exist with no draft, and the turn's sink must not write to that.
     let turnJournal: HistoryJournal | undefined;
-    if (this.#options.history) {
+    if (this.#options.history || requireHistory) {
       this.#busy = true;
       await this.#wait();
       if (this.#retired) { this.#busy = false; this.#metrics?.recordError("bot_unavailable"); sink.error("bot_unavailable"); return; }
@@ -549,6 +549,9 @@ export class Bot {
         // state is deleted, and that waits for the archive), fills at about 3.9 MiB and fails every turn from then on. A
         // journal such a bot already holds is kept as it is, not written to and not deleted; New chat and the sweep still
         // delete the bot with it.
+        // Permission can change between the HTTP precheck and this turn acquiring the bot.
+        // Recheck synchronously before writing anything or invoking the model.
+        if (requireHistory && !this.historyReady()) throw new Error("history_unavailable");
         const journal = this.#journal();
         const granted = this.#hasGrant();
         if (granted && !(journal.permission ?? this.#grantSeen)?.revoked) {
@@ -1140,6 +1143,12 @@ export class Bot {
   #hasGrant(): boolean {
     if (!this.#options.history) return false;
     return this.#journal().everGranted || (this.#grantSeen !== undefined && !this.#grantSeen.revoked && this.#grantSeen.validUntil > Date.now());
+  }
+  /** A signed, current grant for an opted-in bot. A retained journal alone is not consent. */
+  historyReady(): boolean {
+    if (!this.#options.history || this.#retired) return false;
+    const permission = this.#journal().permission ?? this.#grantSeen;
+    return permission?.grant?.kind === "extend" && !permission.revoked && permission.validUntil > Date.now();
   }
   async historyPermission(owner: string, expiresAt?: number, validUntil?: number, grant?: HistoryGrantUpdate) {
     // A sibling that has never run holds permission in memory so that it creates no journal or directory.

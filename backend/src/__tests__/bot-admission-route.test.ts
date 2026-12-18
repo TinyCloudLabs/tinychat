@@ -20,6 +20,7 @@ const owner = `did:pkh:eip155:1:${ownerAddress}`;
 const other = `did:pkh:eip155:1:${otherAddress}`;
 const sibling = "a".repeat(32);
 const othersBot = "b".repeat(32);
+const archived = "d".repeat(32);
 const T0 = new Date("2026-11-22T00:00:00.000Z");
 
 const kv = fakeRegistryStore();
@@ -29,10 +30,11 @@ let server: Server;
 let url: string;
 
 beforeAll(async () => {
-  const keys = [sibling, othersBot];
+  const keys = [sibling, othersBot, archived];
   const registry = new BotsRegistry(store, { now: () => T0, newKey: () => keys.shift()! });
   expect(await registry.create(ownerAddress, { name: "Scout", shape: "sprout", colour: "teal" }, 3)).toMatchObject({ ok: true });
   expect(await registry.create(otherAddress, { name: "Other", shape: "sprout", colour: "teal" }, 3)).toMatchObject({ ok: true });
+  expect(await registry.create(ownerAddress, { name: "Notes", shape: "sprout", colour: "teal", archiveHistory: true }, 3)).toMatchObject({ ok: true });
   const app = express();
   mountBotAdmissionRoute(app, secret, registry);
   // What follows the route in the backend: a call that reached these would not be answered by the route.
@@ -67,6 +69,13 @@ async function admit(signedOwner: string, signedBot: string, fields: Record<stri
 }
 
 describe("POST /api/internal/bots/admit", () => {
+  test("a paused API archive blocks delivery only to enrolled targets and callers cannot waive it", async () => {
+    const request = { owner, sourceKey: "main", targetKey: archived };
+    expect(await admit(owner, "main", request)).toEqual({ status: 200, verdict: { admitted: false, reason: "unavailable" } });
+    expect((await admit(owner, "main", { ...request, requireHistory: false })).status).toBe(400);
+    expect(await admit(owner, archived, { owner, sourceKey: archived, targetKey: sibling })).toEqual({ status: 200, verdict: { admitted: true } });
+  });
+
   test("a valid signed call gets the registry's verdict for the signed owner's two active bots", async () => {
     expect(await admit(owner, "main", { owner, sourceKey: "main", targetKey: sibling })).toEqual({ status: 200, verdict: { admitted: true } });
     expect(await admit(owner, sibling, { owner, sourceKey: sibling, targetKey: "main" })).toEqual({ status: 200, verdict: { admitted: true } });

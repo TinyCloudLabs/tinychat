@@ -9,6 +9,9 @@ import { HistoryJournal } from "../history";
 import { botLayout } from "../layout";
 import { botIdFor } from "../owner";
 import type { Frame } from "../rpc";
+import { OwnerManifests } from "../manifest";
+import { createApp } from "../server";
+import { signedCallHeader } from "../signed-call";
 
 /** Run by the sandbox when a prompt arrives, so a test can act in the middle of a turn. */
 let duringTurn: (() => Promise<void>) | undefined;
@@ -335,4 +338,54 @@ test.each([false, true])("a revoke after restart blocks a delayed extend (older 
   await restarted.historyPermission(OWNER, undefined, validUntil, { ...grant, kind: "extend" });
   expect(await turn(restarted, "outside the grant")).toBe("done");
   expect(existsSync(journalOf(restarted.layout))).toBe(false);
+});
+
+test("an enrolled first turn across a restart waits for its own grant and survives a second restart", async () => {
+  const { manager, roots } = setup();
+  const secret = "s".repeat(64);
+  const grant = { kind: "extend" as const, cid: "grant-a", revision: 1 };
+  const validUntil = Date.now() + DAY;
+  const manifest = new OwnerManifests(join(roots.dataRoot, "owners"));
+  manifest.announce(OWNER, KEY, "active", 1);
+  const original = manager.forBot(OWNER, KEY);
+  await original.historyPermission(OWNER, undefined, validUntil, grant);
+  expect(original.historyReady()).toBe(true);
+  await manager.stopAll();
+  const after = managerOn(roots);
+  const app = createApp({ secret, accounts: "*", bots: after, manifest, acceptLegacyOwnerHeader: false });
+  const send = async () => {
+    const path = `/v1/bots/${KEY}/messages/with-history`;
+    const body = JSON.stringify({ text: "first" });
+    const authorization = signedCallHeader(secret, {
+      direction: "to-service", environment: "private", owner: OWNER, bot: KEY, method: "POST", path, body,
+    });
+    return app(new Request("http://bots.test" + path, { method: "POST", headers: { authorization }, body }));
+  };
+  let prompts = 0;
+  duringTurn = async () => { prompts++; };
+  try {
+    const bot = after.forBot(OWNER, KEY);
+    await after.forOwner(OWNER).historyPermission(OWNER, undefined, validUntil, grant);
+    expect((await send()).status).toBe(428);
+    expect(prompts).toBe(0);
+    expect(existsSync(journalOf(bot.layout))).toBe(false);
+    await bot.historyPermission(OWNER, undefined, validUntil, grant);
+    const response = await send();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("event: done");
+    expect(prompts).toBe(1);
+  } finally { await after.stopAll(); }
+  const restarted = managerOn(roots);
+  try {
+    const bot = restarted.forBot(OWNER, KEY);
+    expect(bot.historyReady()).toBe(true);
+    expect((await bot.list()).filter(m => m.role === "user").map(m => m.text)).toEqual(["first"]);
+    await bot.historyPermission(OWNER, Date.now(), undefined, { ...grant, kind: "revoke" });
+    expect(bot.historyReady()).toBe(false);
+    const errors: string[] = [];
+    await bot.send("must not run", { status() {}, delta() {}, done() {}, error: code => errors.push(code) },
+      OWNER, undefined, "owner", undefined, true);
+    expect(errors).toEqual(["bot_unavailable"]);
+    expect(prompts).toBe(1);
+  } finally { await restarted.stopAll(); }
 });

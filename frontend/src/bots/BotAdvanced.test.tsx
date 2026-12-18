@@ -150,3 +150,17 @@ test("unavailable schedules and failed reads never masquerade as an empty setup 
   expect(host.textContent).toContain("No briefs scheduled");
   expect(host.textContent).toContain("No instructions saved");
 });
+
+test("an additional bot reports its archive preference separately from working state", async () => {
+  const bot = { key: "a".repeat(32), name: "Research", private: true, face: MAIN_BOT };
+  await render(bot.key);
+  await click();
+  expect(host.textContent).toContain("wasn’t selected at setup");
+  await act(async () => root.render(<BotPanel bot={{ ...bot, archiveHistory: true }} activity={[]} awake={false} tcw={owner} />));
+  expect(host.textContent).toContain("was selected at setup");
+  expect(host.textContent).toContain("active history permission");
+  expect(host.textContent).toContain("resume recent work");
+  expect(host.textContent).toContain("separate from the bot’s working files");
+  expect(requests).toHaveLength(0);
+  expect(queries).toHaveLength(0);
+});

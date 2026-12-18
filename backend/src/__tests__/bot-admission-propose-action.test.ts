@@ -115,17 +115,17 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-async function setup() {
+async function setup(archiveSecond = false) {
   // The backend: the real route over the real registry. The owner has Main and two other bots; another owner has one.
   const keys = [first, second, othersBot];
   const registry = new BotsRegistry(fakeRegistryStore(), { newKey: () => keys.shift()! });
   expect(await registry.create(ownerAddress, { name: "Scout", shape: "sprout", colour: "teal" }, 3)).toMatchObject({ ok: true });
-  expect(await registry.create(ownerAddress, { name: "Clerk", shape: "sprout", colour: "teal" }, 3)).toMatchObject({ ok: true });
+  expect(await registry.create(ownerAddress, { name: "Clerk", shape: "sprout", colour: "teal", ...(archiveSecond ? { archiveHistory: true } : {}) }, 3)).toMatchObject({ ok: true });
   expect(await registry.create(otherAddress, { name: "Other", shape: "sprout", colour: "teal" }, 3)).toMatchObject({ ok: true });
   const backend = express();
   const backendCalls: string[] = [];
   backend.use((req, _res, next) => { backendCalls.push(`${req.method} ${req.originalUrl}`); next(); });
-  mountBotAdmissionRoute(backend, backendCallSecret, registry);
+  mountBotAdmissionRoute(backend, backendCallSecret, registry, true);
   const server = backend.listen(0, "127.0.0.1");
   await once(server, "listening");
   cleanup.push(() => { server.close(); });
@@ -233,6 +233,18 @@ test("Send delivers Main's message to both of the owner's bots, each admitted by
   expect(done.state).toBe("done");
   expect(done.outcomes).toEqual([{ key: first, delivered: true }, { key: second, delivered: true }]);
   expect(run.spends).toEqual([true]);
+  expect(run.backendCalls).toEqual(["POST /api/internal/bots/admit", "POST /api/internal/bots/admit"]);
+}, 15_000);
+
+test("owner approval of a fan-out cannot start a turn in an archive target without history", async () => {
+  const run = await setup(true);
+  const pending = await run.propose([first, second]);
+  expect((await run.approve(pending, [first, second])).status).toBe(200);
+  const prompt = await run.box(first).take("prompt");
+  run.box(first).finish(prompt, "on it");
+  const done = await run.settled(pending.id);
+  expect(done.outcomes).toEqual([{ key: first, delivered: true }, { key: second, delivered: false }]);
+  expect(run.box(second).prompts).toBe(0);
   expect(run.backendCalls).toEqual(["POST /api/internal/bots/admit", "POST /api/internal/bots/admit"]);
 }, 15_000);
 

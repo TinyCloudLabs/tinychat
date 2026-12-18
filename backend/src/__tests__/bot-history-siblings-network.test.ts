@@ -9,7 +9,8 @@ import { TinyCloudNode, serializeDelegation } from "@tinycloud/node-sdk";
 import type { TinyCloudWeb } from "@tinycloud/web-sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { botHistoryOwnerPermissions } from "../../../frontend/src/bots/historyAuthorization";
-import { readBotHistory } from "../../../frontend/src/bots/historyRead";
+import { readBotHistory, readHistoryForBot } from "../../../frontend/src/bots/historyRead";
+import { restoreHistoryPermission } from "../routes/bot-history";
 import { webSignInManifest } from "../../../frontend/src/lib/homeFeatures";
 import { WEB_APP_MANIFEST } from "../../../frontend/src/lib/webSignInPrefetch";
 import type { SandboxLauncher } from "../../../bots/src/bot";
@@ -85,6 +86,31 @@ test.skipIf(!host)("real TinyCloud: a second bot has its own grant, directory an
     await expect(writer.accept(address, forA.envelope, KEY_B)).rejects.toThrow();
     await writer.accept(address, forA.envelope, KEY_A);
 
+    // A replacement supervisor has no in-memory grants. Restore only a previously authorized sibling
+    // through the real signed HTTP handler, without another owner signature or launching a sandbox.
+    const { OwnerManifests } = await import("../../../bots/src/manifest");
+    const { createApp } = await import("../../../bots/src/server");
+    const manifest = new OwnerManifests(join(root, "roster"));
+    manifest.announce(ownerDid, KEY_A, "active", 1);
+    manifest.announce(ownerDid, KEY_B, "active", 2);
+    const cold = new BotManager({
+      hasState: () => false, leftover: () => false, mountPoints: () => [],
+      launch: async () => { throw new Error("unexpected launch"); },
+    }, roots, { idleMs: 60_000, turnTimeoutMs: 5000, maxTurnBytes: 1024, history: options }, 1);
+    const secret = "s".repeat(64);
+    const service = createApp({ secret, accounts: "*", bots: cold, manifest, acceptLegacyOwnerHeader: false });
+    const config = {
+      serviceUrl: "http://bots.test", serviceSecret: secret, accountAllowed: () => true, postTimeoutMs: 5000,
+      fetchImpl: (async (input, init) => service(new Request(input, init))) as typeof fetch,
+    };
+    try {
+      expect(cold.forBot(ownerDid, KEY_A).historyReady()).toBe(false);
+      expect(await restoreHistoryPermission(writer, config, address, KEY_A)).toBe(true);
+      expect(cold.forBot(ownerDid, KEY_A).historyReady()).toBe(true);
+      expect(await restoreHistoryPermission(writer, config, address, KEY_B)).toBe(false);
+      expect(cold.forBot(ownerDid, KEY_B).historyReady()).toBe(false);
+    } finally { await cold.stopAll(); }
+
     // Main and the sibling each save one record, each under its own grant.
     const mainJournal = new HistoryJournal(botLayout(historyBotId(address), roots), options);
     mainJournal.begin(ownerDid, 1000); mainJournal.append({ type: "user", text: "main record", at: "2026-11-18T00:00:00.000Z" });
@@ -152,6 +178,7 @@ test.skipIf(!host)("real TinyCloud: a second bot has its own grant, directory an
     expect(await manager.deleteBot(ownerDid, KEY_A)).toBeUndefined();
     const after = await rotated.kv.get(path, { prefix: "" });
     expect(after.ok).toBe(true);
+    expect((await readHistoryForBot(asWeb(rotated), KEY_A)).map(line => line.text)).toEqual(["sibling record", "sibling reply"]);
 
     // A session that was never given the threads tree cannot issue the grant silently.
     const narrowManifest = webSignInManifest(WEB_APP_MANIFEST, [], address);

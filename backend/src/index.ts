@@ -23,7 +23,7 @@ import { createAuthMiddleware } from "./middleware/auth.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { mcpChatFromEnv } from "./mcp-meetings/config.js";
 import { BotHistory } from "./bot-history.js";
-import { createBotHistoryRouter, createSiblingHistoryRouter, startBotHistoryDrain } from "./routes/bot-history.js";
+import { createBotHistoryRouter, createSiblingHistoryRouter, restoreHistoryPermission, startBotHistoryDrain } from "./routes/bot-history.js";
 import { BotsCallGate, botsFromEnv, createBotsRouter, eraseMainBotData, removeBotFromService } from "./routes/bots.js";
 import { createBotsCourierRouter } from "./routes/bots-courier.js";
 import { createBotsTelemetryRouter } from "./routes/bots-telemetry.js";
@@ -760,7 +760,10 @@ async function main() {
   const botsRegistry = botsConfig ? new BotsRegistry({ get: exoBackendKv.get, put: exoBackendKv.put, list: options => node.kv.list(options) }) : undefined;
   // Sibling admission for the bots gateway: a signed call over its exact body bytes, so it mounts before the parser.
   const botAdmissionCallSecret = botsRegistry ? botAdmissionSecret(process.env) : undefined;
-  if (botsRegistry && botAdmissionCallSecret) mountBotAdmissionRoute(app, botAdmissionCallSecret, botsRegistry);
+  const historyConfigured = process.env.BOTS_HISTORY_ENABLED === "true";
+  if (botsRegistry && botAdmissionCallSecret) {
+    mountBotAdmissionRoute(app, botAdmissionCallSecret, botsRegistry, historyConfigured && botsConfig?.environment !== "regular");
+  }
 
   // The Phala TDX-verify passthrough carries a hex quote (a few KB); give it
   // headroom over the global 64 KB parser. Registered before the global parser
@@ -1040,10 +1043,12 @@ async function main() {
     botsConfig.listForTurn = turnListHook(botsRegistry);
     botsConfig.nameForTurn = turnNameHook(botsRegistry);
   }
-  if (botsConfig && botHistory && botsRegistry && process.env.BOTS_HISTORY_ENABLED === "true") {
+  const historyEnabled = !!(botsConfig && botHistory && botsRegistry && historyConfigured);
+  if (historyEnabled) {
     app.use("/api/bots/history", createBotHistoryRouter(botHistory, botsConfig, authMiddleware));
     // Before /api/bots, so the other bots' history routes are answered here; each key is checked against the owner's record.
     app.use("/api/bots/:key/history", createSiblingHistoryRouter(botHistory, botsConfig, authMiddleware, botsRegistry));
+    botsConfig.restoreHistory = (address, key) => restoreHistoryPermission(botHistory, botsConfig, address, key);
     const historyDrain = startBotHistoryDrain(botHistory, botsConfig, botsRegistry);
     botsConfig.onTurnFinished = () => { void historyDrain.drain(); };
     process.once("SIGTERM", historyDrain.stop);
@@ -1102,7 +1107,7 @@ async function main() {
   }
   app.use("/api/bots/main/courier", createBotsCourierRouter({ config: botsConfig, auth: authMiddleware }));
   app.use("/api/bots", createBotsRouter({
-    config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter, registry: botsRegistry,
+    config: botsConfig, authMiddleware, paidLimiter: paidChatLimiter, registry: botsRegistry, historyEnabled,
     // Read only when bots are configured: with bots off no route uses it, and startup calls nothing it does not need.
     ...(botsConfig ? { capMode: capModeFromEnv(process.env) } : {}),
     planOf: async address => planFor((await resolveTier(address)).tier),

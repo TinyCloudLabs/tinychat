@@ -668,6 +668,22 @@ fix the file on the `bot-budget` volume as the gateway's user (65532), then rest
 - delete it, which starts today's counters from zero. Only do this if a reset is acceptable; the provider-side
   budget on the dedicated key is then the only limit for the rest of the day.
 
+## Restoring a private bot's chat history
+
+An additional private bot created with chat history enabled uses a signed POST to
+`/v1/bots/<key>/messages/with-history`. The backend decides this from the owner’s roster.
+The supervisor checks its grant before starting the turn and again before writing the first message.
+If the service restarts between first authorization and first use, a 428 response tells the backend
+it can verify the existing grant at the node, send it again and retry the turn once. A missing or
+revoked grant stops the turn. Bot-to-bot deliveries require the recipient's active permission too.
+Retries never turn on an archive or replay an interrupted response.
+
+Deploy the supervisor and gateway together before the API, then the app. Older supervisors reject
+the new path and older relays refuse the new admission result. Keep the updated API while enrolled
+bots exist. Earlier APIs do not enforce this enrollment. The owner's stored chat history can be read
+from another session. It does not rebuild a lost workspace, restore tools, or replay the conversation
+to the model. Existing bots without an archive keep their current storage behavior.
+
 ## Configuration
 
 Supervisor (`bots-supervisor`):

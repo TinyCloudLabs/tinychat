@@ -28,6 +28,16 @@ function promptFileFor(botKey?: string): string {
 }
 
 describe("each bot starts with its own system prompt", () => {
+  test("both bots distinguish saved work from archived chat and scheduled jobs", () => {
+    for (const key of [undefined, SIBLING_KEY]) {
+      const prompt = readFileSync(promptFileFor(key), "utf8");
+      expect(prompt).toContain("Save files needed again under /root/bot");
+      expect(prompt).toContain("restore your session and private workspace after sleep");
+      expect(prompt).toContain("Saved chat history is separate");
+      expect(prompt).toContain("runs confirmed Feed schedules separately");
+    }
+  });
+
   test("Main's sandbox is given Main's prompt", () => {
     expect(readFileSync(promptFileFor(), "utf8")).toStartWith("You are {{botName}}, the owner's main bot");
   });

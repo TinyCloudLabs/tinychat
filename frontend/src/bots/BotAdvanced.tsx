@@ -112,6 +112,15 @@ export default function BotAdvanced({ bot, tcw, feedAccess }: Pick<BotPanelProps
         )}
         <p>Outside agents can send cards through their own Feed connections, each with its own permissions.</p>
       </section>
+      {bot.private && !primary && (
+        <section className="space-y-1.5">
+          <h4 className="font-medium text-foreground">Chat history</h4>
+          <p>{bot.archiveHistory
+            ? "Saving to your TinyCloud space was selected at setup. New messages need an active history permission to sync."
+            : "Saving to your TinyCloud space wasn’t selected at setup."}</p>
+          <p>This bot can resume recent work after it sleeps. Its workspace can expire or be lost if the server is replaced. Saving chat history keeps a copy of the conversation, separate from the bot’s working files.</p>
+        </section>
+      )}
       {primary && bot.private && tcw?.did ? (
         <>
           <ScheduledBriefs owner={tcw.did} />
