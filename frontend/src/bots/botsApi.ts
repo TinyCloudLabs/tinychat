@@ -219,6 +219,7 @@ const STREAM_ERROR_CODES: Record<string, BotsErrorCode> = {
   turn_timeout: "turn_timeout",
   busy: "busy",
   at_capacity: "at_capacity",
+  history_unavailable: "history_unavailable",
   invalid: "invalid",
 };
 

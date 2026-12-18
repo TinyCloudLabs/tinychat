@@ -3,7 +3,7 @@ import type { SessionRenewal } from "@tinyboilerplate/server";
 import { BotHistory, HISTORY_BOT_KEY, HistoryPermissionExpired, HistoryPermissionRevoked, historyOwner, type HistoryPermission } from "../bot-history.js";
 import { HistoryKeyDescriptorExpired, HistoryKeyDescriptorRejected } from "../bot-history-key.js";
 import type { Bot, BotsRegistry } from "../bots-registry.js";
-import { botsServiceHeaders, enterBotsCalls, withBotsCallGate, type BotsConfig } from "./bots.js";
+import { announceBot, botsServiceHeaders, enterBotsCalls, withBotsCallGate, type BotsConfig } from "./bots.js";
 import { logSafeError } from "../log-safe-error.js";
 
 /** What the history routes and the drain read from the registry: the owner's own record, never a key from a body. */
@@ -34,11 +34,28 @@ function pushPermission(config: BotsConfig, address: string, key: string, kind: 
   return serviceCall(config, address, "PUT", url.href, body);
 }
 
+/** Restore only an existing node-verified delegation for this owner and bot. Never mint one here. */
+export async function restoreHistoryPermission(history: Pick<BotHistory, "grantPermission">, config: BotsConfig,
+  address: string, key: string): Promise<boolean> {
+  try {
+    const permission = await history.grantPermission(address, key);
+    if (!permission || key === "main" || config.callGate?.stopped(address)) return false;
+    const response = await pushPermission(config, address, key, "extend", { validUntil: permission.validUntil }, permission);
+    return response.ok;
+  } catch (error) {
+    if (error instanceof HistoryPermissionRevoked && !config.callGate?.stopped(address)) {
+      await pushPermission(config, address, key, "revoke", { expiresAt: Date.now() }, error.permission).catch(() => {});
+    }
+    return false;
+  }
+}
+
 let replacedGrantRevokeFailures = 0;
 
 /** `renewal` is the request's verify-renewal bearer's (`req.user.renewal`), never the body's. */
 async function acceptAndPush(history: BotHistory, config: BotsConfig, address: string,
-  envelope: Parameters<BotHistory["accept"]>[1], key: string, renewal: SessionRenewal | undefined) {
+  envelope: Parameters<BotHistory["accept"]>[1], key: string, renewal: SessionRenewal | undefined,
+  announceMissing?: () => Promise<boolean>) {
   const { active, replaced } = await history.accept(address, envelope, key, renewal);
   if (replaced) {
     const revoked = await history.revoke(replaced.cid).then(() => true, () => {
@@ -47,7 +64,14 @@ async function acceptAndPush(history: BotHistory, config: BotsConfig, address: s
     });
     if (revoked) await pushPermission(config, address, key, "revoke", { expiresAt: Date.now() }, replaced).catch(() => {});
   }
-  const response = await pushPermission(config, address, key, "extend", { validUntil: active.validUntil }, active);
+  const extend = () => pushPermission(config, address, key, "extend", { validUntil: active.validUntil }, active);
+  let response = await extend();
+  // On a replacement server the first signed call may precede the sibling's manifest.
+  // Retry only that call, never the owner's grant acceptance or replacement.
+  if (response.status === 404 && announceMissing && !config.callGate?.stopped(address)) {
+    await response.body?.cancel();
+    if (await announceMissing() && !config.callGate?.stopped(address)) response = await extend();
+  }
   if (!response.ok) throw new Error("history_permission_unavailable");
 }
 
@@ -162,11 +186,30 @@ export function createSiblingHistoryRouter(history: BotHistory, config: BotsConf
     const bot = botOf(res);
     // A bot being deleted takes no new permission; its notice and acknowledgement go on until it is gone.
     if (bot.state === "deleting") { res.status(409).json({ error: "bot_deleting" }); return; }
+    if (bot.state !== "active" || bot.environment !== "private" || config.environment === "regular") {
+      res.status(409).json({ error: "history_not_enabled" }); return;
+    }
     const { serialized, siwe, signature } = req.body ?? {};
     if (typeof serialized !== "string" || typeof siwe !== "string" || typeof signature !== "string") { res.status(400).json({ error: "invalid_history_grant" }); return; }
     try {
+      const { address, renewal } = req.user!;
+      // The first grant changes which messages the supervisor lists. A legacy bot
+      // may renew only an existing permission verified at its owner's node.
+      if (bot.archiveHistory !== true) {
+        const existing = await history.grantPermission(address, bot.key).catch((error: unknown) => {
+          if (error instanceof HistoryPermissionRevoked || (error instanceof Error && error.message === "history_grant_missing")) return undefined;
+          throw error;
+        });
+        if (!existing) { res.status(409).json({ error: "history_not_enabled" }); return; }
+      }
       // The delegation must name this bot's own directory, so a grant made for one bot cannot be stored for another.
-      await acceptAndPush(history, config, req.user!.address, { serialized, siwe, signature }, bot.key, req.user!.renewal);
+      await acceptAndPush(history, config, address, { serialized, siwe, signature }, bot.key, renewal, async () => {
+        const row = await registry.read(address);
+        const current = row.bots.find(entry => entry.key === bot.key);
+        if (current?.state !== "active" || current.environment !== "private" || current.archiveHistory !== bot.archiveHistory ||
+          config.callGate?.stopped(address)) return false;
+        return announceBot(config, address, bot.key, "active", row.seq);
+      });
       res.status(204).end();
     }
     catch (error) {
@@ -235,16 +278,7 @@ export function startBotHistoryDrain(history: BotHistory, config: BotsConfig, re
     if (due === undefined) { resendAt.set(id, Date.now() + GRANT_RESEND_MS); return; }
     if (due > Date.now()) return;
     resendAt.set(id, Date.now() + GRANT_RESEND_MS);
-    try {
-      const permission = await history.grantPermission(address, key);
-      if (permission && key !== "main") {
-        await pushPermission(config, address, key, "extend", { validUntil: permission.validUntil }, permission);
-      }
-    } catch (error) {
-      if (error instanceof HistoryPermissionRevoked) {
-        await pushPermission(config, address, key, "revoke", { expiresAt: Date.now() }, error.permission).catch(() => {});
-      }
-    }
+    await restoreHistoryPermission(history, config, address, key);
   };
   const drain = async () => {
     if (running || closing) return;

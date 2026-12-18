@@ -160,6 +160,7 @@ test("an additional bot reports its archive preference separately from working s
   expect(host.textContent).toContain("was selected at setup");
   expect(host.textContent).toContain("active history permission");
   expect(host.textContent).toContain("resume recent work");
+  expect(host.textContent).toContain("separate from the bot’s working files");
   expect(requests).toHaveLength(0);
   expect(queries).toHaveLength(0);
 });
