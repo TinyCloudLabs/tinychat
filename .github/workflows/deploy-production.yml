@@ -199,7 +199,8 @@ jobs:
       (needs.backend.result == 'success' && needs.backend.outputs.revision == needs.target.outputs.sha &&
       needs.backend.outputs.version == needs.target.outputs.backend-version)) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # Allow 30 minutes for Pages, 5 each for the deployment URL and three domains, and 5 for setup and reporting.
+    timeout-minutes: 55
     # The deploy key that may update `production` (ruleset bypass) lives only here; main only, no reviewer.
     environment: release-push
     permissions:
