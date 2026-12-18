@@ -12,6 +12,7 @@ import { FeedTaskComposer } from "./feedTaskComposer";
 import { requestFeedTasks, type FeedTasksRequest } from "./feedTasksApi";
 
 type Task = FeedTasksView["tasks"][number];
+type BriefDraft = Pick<Task, "id" | "prompt" | "cadence" | "time"> & { zone: string | undefined };
 const cadence = { once: "Once", daily: "Every day", weekdays: "Weekdays" };
 const quiet = `inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-50 ${focusRing}`;
 const field = `block min-h-11 w-full min-w-0 rounded-xl border border-border bg-background px-3 py-2 text-base text-foreground ${focusRing}`;
@@ -43,42 +44,51 @@ function OwnerTasks({ owner, request = requestFeedTasks, children }: Props) {
     ? nav.bots.find(bot => bot.key === "main" && bot.environment === "private") : undefined)
     ?? { name: MAIN_BOT.name, face: MAIN_BOT };
   const [view, setView] = useState<FeedTasksView | null>(null);
-  const [editor, setEditor] = useState<{ id: string; draft: string } | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  // Keep the unsent draft in this owner's component while the private view is hidden.
+  const [editor, setEditor] = useState<BriefDraft | null>(null);
+  useOriginMoveDeferral(!!editor?.prompt);
   const review = useCallback((draft: string) => {
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
-    setEditor({ id, draft });
+    setEditor({ id, prompt: draft.trim().replace(/\s+/g, " "), cadence: "weekdays", time: "08:00", zone: deviceTimeZone() });
   }, []);
-  const [busy, setBusy] = useState(false);
+  const [pendingRequest, setPendingRequest] = useState<"read" | "write" | null>(null);
+  const busy = pendingRequest === "write";
   const [error, setError] = useState("");
-  const active = useRef<AbortController | null>(null);
+  const active = useRef<{ controller: AbortController; writing: boolean } | null>(null);
   const [expanded, setExpanded] = useState(false);
   const refresh = useCallback(async (change?: FeedTaskCommand) => {
-    if (!change && active.current) return;
-    active.current?.abort();
+    if (!owner || (active.current && (!change || active.current.writing))) return;
+    active.current?.controller.abort();
     const controller = new AbortController();
-    active.current = controller;
-    setBusy(Boolean(change));
-    setError("");
+    active.current = { controller, writing: !!change };
+    setPendingRequest(change ? "write" : "read");
     try {
       const updated = await request(owner, controller.signal, change);
       if (controller.signal.aborted) return;
       setView(updated);
+      if (!updated) {
+        setError(change ? "Couldn’t confirm the change to your scheduled briefs." : "");
+        return;
+      }
+      setConfirmed(true);
+      setError("");
       // If the original PUT timed out after it committed, a later GET acknowledges exactly that draft.
-      setEditor(current => !updated || updated.tasks.some(task => task.id === current?.id) ? null : current);
+      setEditor(current => updated.tasks.some(task => task.id === current?.id) ? null : current);
       if (change?.action === "create") setExpanded(true);
     } catch {
       if (!controller.signal.aborted) setError(change ? "Couldn’t confirm the change. Check your schedule before trying again." : "Couldn’t refresh scheduled briefs.");
     } finally {
-      if (active.current === controller) {
+      if (active.current?.controller === controller) {
         active.current = null;
-        setBusy(false);
+        setPendingRequest(null);
       }
     }
   }, [owner, request]);
 
   useEffect(() => {
     void refresh();
-    return () => { active.current?.abort(); active.current = null; };
+    return () => { active.current?.controller.abort(); active.current = null; };
   }, [refresh]);
   useEffect(() => {
     if (!view || busy || error) return;
@@ -100,10 +110,17 @@ function OwnerTasks({ owner, request = requestFeedTasks, children }: Props) {
   }, [error, view, refresh]);
 
   const tasks = [...(view?.tasks ?? [])].sort((a, b) => (b.result?.at ?? 0) - (a.result?.at ?? 0));
-  const canAdd = Boolean(view && tasks.length < 5 && editor === null && !busy);
+  const canAdd = Boolean(view && tasks.length < 5 && editor === null && !busy && !error);
+  const refreshButton = <button type="button" className={quiet} disabled={!!pendingRequest}
+    onClick={() => void refresh()}>{pendingRequest ? "Refreshing…" : "Refresh"}</button>;
   return (
     <FeedTaskComposer.Provider value={canAdd ? review : null}>
       {children}
+      {!view && confirmed && (
+        <p role="alert" className="-mt-4 mb-5 text-sm">
+          {error || "Scheduled briefs are unavailable."} Check that you’re signed in and refresh. {refreshButton}
+        </p>
+      )}
       {view && (
         <section aria-label="Scheduled Feed briefs" className="-mt-4 mb-5 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-x-3 px-1">
@@ -125,11 +142,11 @@ function OwnerTasks({ owner, request = requestFeedTasks, children }: Props) {
               </button>
             )}
           </div>
-          {error && <p role="alert" className="text-sm">{error} <button type="button" className={quiet} onClick={() => void refresh()}>Refresh</button></p>}
-          {editor !== null && <BriefEditor {...editor} name={main.name} busy={busy} onCancel={() => setEditor(null)} save={refresh} />}
+          {error && <p role="alert" className="text-sm">{error} {refreshButton}</p>}
+          {editor !== null && <BriefEditor draft={editor} edit={setEditor} name={main.name} busy={busy} needsRefresh={!!error} save={refresh} />}
           <div className="grid gap-3">
             {(expanded ? tasks : tasks.slice(0, 1)).map(task =>
-              <BriefCard key={task.id} main={main} task={task} busy={busy} save={refresh} />)}
+              <BriefCard key={task.id} main={main} task={task} busy={busy || !!error} save={refresh} />)}
           </div>
         </section>
       )}
@@ -147,35 +164,33 @@ const examples = {
   "Follow-ups": "Flag urgent requests from my agents and suggest what to do next.",
 };
 
-function BriefEditor({ id, draft, name, busy, save, onCancel }: Actions & { id: string; draft: string; name: string; onCancel: () => void }) {
-  const [prompt, setPrompt] = useState(() => draft.trim().replace(/\s+/g, " "));
-  const [repeat, setRepeat] = useState<Task["cadence"]>("weekdays");
-  const [time, setTime] = useState("08:00");
-  const [zone] = useState(deviceTimeZone);
+function BriefEditor({ draft, edit, name, busy, needsRefresh, save }: Actions & {
+  draft: BriefDraft; edit: (draft: BriefDraft | null) => void; name: string; needsRefresh: boolean;
+}) {
+  const { prompt, cadence: repeat, time, zone } = draft;
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
-  useOriginMoveDeferral(!!prompt);
-  const change = feedTaskCommand.safeParse({ action: "create", id, prompt, cadence: repeat, time, zone });
+  const change = feedTaskCommand.safeParse({ action: "create", ...draft });
   return (
     <form className={`${cardClass} mb-3 space-y-4`} aria-label="Schedule a brief"
-      onSubmit={event => { event.preventDefault(); if (!busy && change.success) save(change.data); }}>
+      onSubmit={event => { event.preventDefault(); if (!busy && !needsRefresh && change.success) save(change.data); }}>
       <label className="block space-y-2">
         <span className="text-base font-semibold">What should {name} look for?</span>
-        <textarea ref={input} rows={2} className={field} required maxLength={240} value={prompt}
-          onChange={event => setPrompt(event.target.value.replace(/[\r\n\t]/g, " "))} placeholder={examples.Decisions} />
+        <textarea ref={input} rows={2} className={field} required maxLength={240} value={prompt} disabled={busy || needsRefresh}
+          onChange={event => edit({ ...draft, prompt: event.target.value.replace(/[\r\n\t]/g, " ") })} placeholder={examples.Decisions} />
       </label>
       {!prompt && <div className="flex flex-wrap gap-2">
         {Object.entries(examples).map(([label, text]) => <Button key={label} type="button" variant="outline" className="rounded-full"
-          onClick={() => { setPrompt(text); input.current?.focus(); }}>{label}</Button>)}
+          disabled={busy || needsRefresh} onClick={() => { edit({ ...draft, prompt: text }); input.current?.focus(); }}>{label}</Button>)}
       </div>}
       <div className="grid grid-cols-2 gap-3 text-sm font-medium">
         <label className="min-w-0 space-y-1"><span>Repeat</span>
-          <select className={field} value={repeat} onChange={event => setRepeat(event.target.value as Task["cadence"])}>
+          <select className={field} value={repeat} disabled={busy || needsRefresh} onChange={event => edit({ ...draft, cadence: event.target.value as Task["cadence"] })}>
             {Object.entries(cadence).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="min-w-0 space-y-1"><span>Time</span>
-          <input type="time" className={field} required value={time} onChange={event => setTime(event.target.value)} />
+          <input type="time" className={field} required value={time} disabled={busy || needsRefresh} onChange={event => edit({ ...draft, time: event.target.value })} />
         </label>
       </div>
       <p className="text-sm text-muted-foreground" title={zone}>{zone ? `${repeat === "once" ? "Next occurrence in " : "Time zone · "}${zoneName(zone)}` : "Set a time zone on this device to schedule a brief."}</p>
@@ -185,8 +200,8 @@ function BriefEditor({ id, draft, name, busy, save, onCancel }: Actions & { id: 
       </p>
       {zone && time && prompt.trim() && !change.success && <p role="alert" className="text-sm">Shorten the instructions or remove special characters.</p>}
       <div className="flex items-center justify-end gap-5">
-        <button type="button" className={quiet} disabled={busy} onClick={onCancel}>Cancel</button>
-        <Button type="submit" className="min-h-11 rounded-full px-5" disabled={busy || !change.success}>
+        <button type="button" className={quiet} disabled={busy} onClick={() => edit(null)}>Cancel</button>
+        <Button type="submit" className="min-h-11 rounded-full px-5" disabled={busy || needsRefresh || !change.success}>
           {busy ? "Saving…" : "Schedule brief"}
         </Button>
       </div>

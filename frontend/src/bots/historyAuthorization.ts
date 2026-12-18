@@ -65,18 +65,29 @@ export function ownerPermissionRequester(tcw: TinyCloudWeb, session: ClientSessi
   const assertSession = () => {
     if (!isCurrentHistorySession(tcw, session)) throw new Error("history_authority_missing");
   };
-  return async (permissions: PermissionEntry[]): Promise<boolean> => {
+  const remainingAuthorityMs = () => {
+    const remaining = sessionAuthorityEnd(session.siwe, readBackendSession()?.token ?? null) - Date.now();
+    if (!Number.isFinite(remaining) || remaining <= 0) throw new Error("history_session_expired");
+    return remaining;
+  };
+  return async (permissions: PermissionEntry[], onApproval?: AuthorizeBotHistoryOptions["onApproval"]): Promise<boolean> => {
     assertSession();
-    if (declared === undefined) {
-      const wallet = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
-      if (wallet.address.toLowerCase() !== owner || !isCurrentHistorySession(tcw, session)) throw new Error("history_owner_changed");
-      declared = bindRuntimeSigner(tcw, wallet);
+    let remainingMs = remainingAuthorityMs();
+    onApproval?.(true);
+    try {
+      if (declared === undefined) {
+        const wallet = await connect({ appName: APP_NAME, host: import.meta.env.VITE_OPENKEY_HOST || "https://openkey.so", passkeysSupported: openkeyPasskeysSupported() });
+        if (wallet.address.toLowerCase() !== owner || !isCurrentHistorySession(tcw, session)) throw new Error("history_owner_changed");
+        // The session or its renewal can expire while the owner connects.
+        remainingMs = remainingAuthorityMs();
+        declared = bindRuntimeSigner(tcw, wallet);
+      }
+      const result = await requestPermissionsDeclared(tcw, permissions, { expiryMs: Math.min(remainingMs, expiryMs, BOT_HISTORY_KEY_MAX_MS) }, declared);
+      assertSession();
+      return result.approved;
+    } finally {
+      onApproval?.(false);
     }
-    const remainingMs = sessionAuthorityEnd(session.siwe, readBackendSession()?.token ?? null) - Date.now();
-    if (!Number.isFinite(remainingMs) || remainingMs <= 0) throw new Error("history_session_expired");
-    const result = await requestPermissionsDeclared(tcw, permissions, { expiryMs: Math.min(remainingMs, expiryMs, BOT_HISTORY_KEY_MAX_MS) }, declared);
-    assertSession();
-    return result.approved;
   };
 }
 
@@ -101,14 +112,9 @@ export async function authorizeBotHistory(
     const missing = permissions.filter((entry) => !tcw.hasPermissions([entry]));
     if (missing.length === 0) return;
     if (declined === `${owner}:${session.sessionKey}`) throw new Error(HISTORY_DECLINED);
-    options.onApproval?.(true);
-    try {
-      if (!(await request(missing))) {
-        declined = `${owner}:${session.sessionKey}`;
-        throw new Error(HISTORY_DECLINED);
-      }
-    } finally {
-      options.onApproval?.(false);
+    if (!(await request(missing, options.onApproval))) {
+      declined = `${owner}:${session.sessionKey}`;
+      throw new Error(HISTORY_DECLINED);
     }
     if (!missing.every((entry) => tcw.hasPermissions([entry]))) throw new Error("history_authority_missing");
   };

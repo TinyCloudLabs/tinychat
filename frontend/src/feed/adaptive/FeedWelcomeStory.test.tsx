@@ -42,9 +42,24 @@ afterEach(async () => {
 });
 
 describe("FeedWelcomeStory", () => {
+  test("losing private Chat while saving keeps the note and leaves the guide open", async () => {
+    const dismiss = mock(() => {});
+    const host = await mount(<FeedWelcomeStory onDismiss={dismiss} onAskWithSeed={() => false} />);
+    const note = host.querySelector<HTMLInputElement>("[data-welcome-note-input]")!;
+    await act(async () => note.nextElementSibling!.querySelector<HTMLButtonElement>("button")!.click());
+    const text = note.value;
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-ask]")!.click());
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("Nothing was sent");
+    await act(async () => roots[0]!.root.render(<MemoryRouter><FeedWelcomeStory onDismiss={dismiss} /></MemoryRouter>));
+    expect(host.querySelector("[data-welcome-ask]")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-welcome-step="seed"]')!.click());
+    expect(host.querySelector<HTMLInputElement>("[data-welcome-note-input]")?.value).toBe(text);
+  });
+
   test("only the explicit Chat action sends selected notes and file content to TrustBot", async () => {
     const onDismiss = mock(() => {});
-    const onAskPrivateAgent = mock(() => {});
     const onSaveRoutines = mock(async (_input: unknown) => {});
     const onAskWithSeed = mock((_prompt: string) => {});
 
@@ -62,7 +77,6 @@ describe("FeedWelcomeStory", () => {
           },
         ]}
         onDismiss={onDismiss}
-        onAskPrivateAgent={onAskPrivateAgent}
         onSaveRoutines={onSaveRoutines}
         onAskWithSeed={onAskWithSeed}
       />,
@@ -110,7 +124,7 @@ describe("FeedWelcomeStory", () => {
   test("a saved file is opt-in and saving preferences alone sends nothing to Chat", async () => {
     const onAsk = mock(() => {});
     const onSave = mock(async (_input: unknown) => {});
-    const host = await mount(<FeedWelcomeStory onDismiss={() => {}} onAskPrivateAgent={onAsk}
+    const host = await mount(<FeedWelcomeStory onDismiss={() => {}}
       onAskWithSeed={onAsk} onSaveRoutines={onSave} uploadedFiles={[{
         id: "vault123", name: "private.txt", mimeType: "text/plain", sizeBytes: 30,
         uploadedAt: "2026-12-11T17:30:00Z", extractionStatus: "extracted", extractedChars: 30,
@@ -153,7 +167,7 @@ describe("FeedWelcomeStory", () => {
   test("clearing priorities sticks on reopen and an unchanged visit does not write", async () => {
     const save = mock(async () => {});
     const cleared = withFeedPriorities(withFeedPriorities(null, ["prep"]), []);
-    const host = await mount(<FeedWelcomeStory policy={cleared} onDismiss={() => {}} onAskPrivateAgent={() => {}}
+    const host = await mount(<FeedWelcomeStory policy={cleared} onDismiss={() => {}}
       onSaveRoutines={save} />);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-welcome-next]")!.click());
     expect(host.querySelectorAll('[data-starter-routine][aria-pressed="true"]')).toHaveLength(0);
@@ -176,7 +190,7 @@ describe("FeedWelcomeStory", () => {
     const open = mock(() => {});
     const empty = { connected: true, syncing: false, itemCount: 0, lastSyncedAt: null };
     const host = await mount(
-      <FeedWelcomeStory cardCount={0} onDismiss={() => {}} onAskPrivateAgent={() => {}}
+      <FeedWelcomeStory cardCount={0} onDismiss={() => {}}
         onOpenConnectors={open}
         connectorSummaries={[
           { ...empty, id: "google-meet", name: "Google Meet" },
@@ -206,14 +220,14 @@ describe("FeedWelcomeStory", () => {
         featureDark: false, connectors: [{ ...pending, ingestBlocked }],
       });
       const host = await mount(<FeedWelcomeStory cardCount={0} connectorSummaries={[summary]}
-        onDismiss={() => {}} onAskPrivateAgent={() => {}} />);
+        onDismiss={() => {}} />);
       expect(host.textContent).toContain("Check sync");
       expect(host.textContent).not.toContain("Syncing");
     }
     // Ignore a stale queue when background notifications are disabled.
     const stale = connectorFeedSummary(descriptor, connection, { featureDark: true, connectors: [pending] });
     const host = await mount(<FeedWelcomeStory cardCount={0} connectorSummaries={[stale]}
-      onDismiss={() => {}} onAskPrivateAgent={() => {}} />);
+      onDismiss={() => {}} />);
     expect(host.textContent).toContain("2 imported");
   });
 
@@ -224,7 +238,6 @@ describe("FeedWelcomeStory", () => {
       <FeedWelcomeStory
         cardCount={0}
         onDismiss={onDismiss}
-        onAskPrivateAgent={() => {}}
         onSaveRoutines={onSaveRoutines}
       />,
     );
@@ -268,7 +281,6 @@ describe("FeedWelcomeStory", () => {
         onUploadVaultFile={onUploadVaultFile}
         onDeleteVaultFile={onDeleteVaultFile}
         onDismiss={() => {}}
-        onAskPrivateAgent={() => {}}
       />,
     );
 
@@ -302,7 +314,7 @@ describe("FeedWelcomeStory", () => {
         cardCount={cardCount}
         startCompact={cardCount > 0}
         onDismiss={onDismiss}
-        onAskPrivateAgent={() => {}}
+        onAskWithSeed={() => {}}
         onSaveRoutines={onSaveRoutines}
       />
     );

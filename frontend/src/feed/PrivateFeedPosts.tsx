@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDownIcon, LockKeyholeIcon, RefreshCwIcon, SlidersHorizontalIcon } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CalendarDaysIcon, ChevronDownIcon, FileTextIcon, MessagesSquareIcon, NewspaperIcon, RefreshCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import type { FeedPostCommand, FeedPostsView } from "@tinyboilerplate/core";
 import { PrivateFeedByline } from "./PrivateFeedByline";
 import { type NavBot, useBotsNav } from "@/bots/botsNav";
@@ -24,15 +24,24 @@ const modes = {
   off: ["Off", "Stop new posts and suggestions in this category."],
 };
 const confirmations = {
-  approve: "Added to your private Feed.", dismiss: "Dismissed.",
+  approve: "Added to Updates.", dismiss: "Dismissed.",
   remove: "Post removed.", set_mode: "Posting rule saved.",
 };
 const quiet = `inline-flex min-h-11 items-center gap-1.5 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground disabled:opacity-50 ${focusRing}`;
 const field = `block min-h-11 w-full min-w-0 rounded-xl border border-border bg-background px-2 text-base text-foreground ${focusRing}`;
 
+// The list can interleave these rendered posts by time. Their contents and commands
+// stay out of connected-agent stores, ranking, telemetry and reply channels.
+export interface PrivateFeedLayout {
+  controls: ReactNode;
+  published: readonly { id: string; publishedAt: number; node: ReactNode; condensed?: ReactNode }[];
+  loading?: boolean;
+}
+
 interface Props {
   owner: string;
   request?: FeedPostsRequest;
+  children?: (layout: PrivateFeedLayout) => ReactNode;
   /** Owner-bound chat handoff. Absent without an imported meeting or Chat. */
   openMeetingDraft?: () => void;
 }
@@ -41,20 +50,19 @@ export function PrivateFeedPosts(props: Props) {
   return <OwnerPosts key={props.owner} {...props} />;
 }
 
-// These are owner-only results, deliberately outside HomeFeedSource. Never merge them into
-// connected cards, their ranking/telemetry, snapshots, action handlers or reply channels.
 const PREP_REQUEST = "Help me prepare in this chat. Check prior meetings and related team calls for commitments, changes and an open question. Cite each source by title and date. Keep this in chat. I’m meeting with ";
 const RECAP_REQUEST = "Put one private meeting recap in my Feed from my most recent saved meeting. Give the source and date, a decision or open question, and one next step. If access or evidence is missing, tell me here and stop.";
 
-function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Props) {
+function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft, children }: Props) {
   const bridge = useMainBotBridge(owner);
   const nav = useBotsNav();
   const bots = nav?.ownerDid?.toLowerCase() === owner.toLowerCase()
     ? nav.bots.filter(bot => bot.environment === "private") : [];
   const [view, setView] = useState<FeedPostsView | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [pendingRequest, setPendingRequest] = useState<"read" | "write" | null>(owner ? "read" : null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const active = useRef<{ controller: AbortController; writing: boolean } | null>(null);
@@ -63,16 +71,23 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Pro
     active.current?.controller.abort();
     const controller = new AbortController();
     active.current = { controller, writing: !!change };
-    if (change) {
-      setNotice("");
-      setSaving(true);
-    }
+    setPendingRequest(change ? "write" : "read");
+    if (change) setNotice("");
     try {
       const updated = await request(owner, controller.signal, change);
       if (controller.signal.aborted) return;
       setView(updated);
+      if (!updated?.posts.some(post => post.state === "pending")) setReviewOpen(false);
+      if (!updated) {
+        // A missing session or a disabled pilot must retire the previous owner's view.
+        setNotice("");
+        setRulesOpen(false);
+        setError(change ? "Couldn’t confirm the change to your private posts." : "");
+        return;
+      }
+      setConfirmed(true);
       setError("");
-      if (updated && change) {
+      if (change) {
         setNotice(confirmations[change.action]);
         if (change.action === "set_mode") setRulesOpen(false);
       }
@@ -84,7 +99,7 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Pro
     } finally {
       if (active.current?.controller === controller) {
         active.current = null;
-        setSaving(false);
+        setPendingRequest(null);
       }
     }
   }, [owner, request]);
@@ -114,12 +129,23 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Pro
     };
   }, [view, error, inChat, refresh]);
 
-  if (!view) return null;
-  const pending = view.posts.filter(post => post.state === "pending");
-  // A new recap should never be buried behind an old draft.
+  if (!view) {
+    const controls = confirmed ? (
+      <p role="alert" className="text-sm">
+        {error || "Posts are unavailable."} Check that you’re signed in and refresh.{" "}
+        <button type="button" className={quiet} aria-label="Refresh private posts" disabled={!!pendingRequest}
+          onClick={() => void refresh()}>{pendingRequest ? "Refreshing…" : "Refresh"}</button>
+      </p>
+    ) : null;
+    return children ? children({ controls, published: [], loading: !!pendingRequest }) : controls;
+  }
   const ordered = [...view.posts].sort((a, b) => (b.publishedAt ?? b.createdAt) - (a.publishedAt ?? a.createdAt));
-  const visible = expanded ? ordered : ordered.slice(0, 3);
-  const blocked = saving || !!error;
+  const pending = ordered.filter(post => post.state === "pending");
+  const blocked = pendingRequest === "write" || !!error;
+  const card = (post: Post, condensed = false) => <PrivateCard key={condensed ? `compact:${post.id}` : post.id}
+    post={post} bot={bots.find(b => b.key === post.bot)} condensed={condensed} blocked={blocked} save={refresh} />;
+  const published = ordered.flatMap(post => post.state === "published" && post.publishedAt !== null
+    ? [{ id: post.id, publishedAt: post.publishedAt, node: card(post), condensed: card(post, true) }] : []);
   const primary = bots.find(bot => bot.key === "main");
   const mode = view.rules.find(rule => rule.bot === "main" && rule.topic === "meeting")?.mode ?? "direct";
   const review = mode === "ask" || mode === "proactive";
@@ -130,35 +156,38 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Pro
   function draft(prompt: string) {
     if (!bridge?.getDraft || !bridge.setDraft || bridge !== mainBotBridgeStore.snapshot()) return;
     if (bridge.getDraft()) {
-      setNotice(`You have a draft with ${primary?.name}. Finish it in Chat first.`);
+      setNotice(`You have an unsent message for ${primary?.name}. Finish it in Chat first.`);
       return;
     }
     bridge.setDraft(prompt);
     openMeetingDraft?.();
   }
-  return (
-    <section aria-label="Private posts" className="-mt-3 mb-5 min-w-0 space-y-2 [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center gap-x-1 px-1 text-sm sm:gap-x-3">
-        <h2 className="mr-auto flex min-h-11 flex-wrap items-center gap-2 font-medium">
-          <LockKeyholeIcon aria-hidden className="size-4 text-muted-foreground" />
-          Private posts
-          {pending.length > 0 && <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{pending.length}<span className="max-sm:sr-only"> to review</span></span>}
-        </h2>
+  const controls = (
+    <div className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-end gap-x-2 px-1 text-sm sm:gap-x-3">
+        {pending.length > 0 && <button type="button" className={`${quiet} mr-auto text-foreground`}
+          aria-expanded={reviewOpen} onClick={() => setReviewOpen(!reviewOpen)}>
+          Review {pending.length.toLocaleString()} {pending.length === 1 ? "post" : "posts"}
+          <ChevronDownIcon aria-hidden className={`size-4 ${reviewOpen ? "rotate-180" : ""}`} />
+        </button>}
         <button type="button" className={quiet} aria-label="Posting rules" aria-expanded={rulesOpen} onClick={() => setRulesOpen(!rulesOpen)}>
           <SlidersHorizontalIcon aria-hidden className="size-4" /><span className="hidden sm:inline">Posting rules</span><span className="sm:hidden">Rules</span>
         </button>
-        <button type="button" className={`${quiet} min-w-11 justify-center`} disabled={saving}
+        <button type="button" className={`${quiet} min-w-11 justify-center`} disabled={!!pendingRequest}
           aria-label="Refresh private posts" title="Refresh private posts" onClick={() => void refresh()}>
-          <RefreshCwIcon aria-hidden className="size-4" />
+          <RefreshCwIcon aria-hidden className={`size-4${pendingRequest === "read" ? " motion-safe:animate-spin" : ""}`} />
         </button>
       </div>
       {error ? <p role="alert" className="text-sm">{error}</p> : notice && <p role="status" className="text-sm">{notice}</p>}
-      {ordered.length >= 40 ? <p className="text-sm text-muted-foreground">All 40 spaces are full. Remove a post or dismiss a draft to make room.</p>
+      {ordered.length >= 40 ? <p className="text-sm text-muted-foreground">All 40 spaces are full. Remove or dismiss a post to make room.</p>
         : pending.length >= 12 && <p className="text-sm text-muted-foreground">12 waiting for review. Add or dismiss one to receive more suggestions.</p>}
       {rulesOpen && <PostingRules bots={bots} rules={view.rules} first={ordered[0]} blocked={blocked} save={refresh} />}
-      {!hasMeetingCard && primary && openMeetingDraft && bridge?.getDraft && bridge.setDraft && !blocked && !rulesOpen && (
+      {reviewOpen && pending.length > 0 && <section aria-label="Posts for review" className="grid gap-3">
+        {pending.map(post => card(post))}
+      </section>}
+      {!hasMeetingCard && primary && openMeetingDraft && bridge?.getDraft && bridge.setDraft && !blocked && !rulesOpen && !reviewOpen && (
         <div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-sm">
-          <span className="w-full text-muted-foreground sm:mr-auto sm:w-auto">Start a draft in Chat with {primary.name}</span>
+          <span className="w-full text-muted-foreground sm:mr-auto sm:w-auto">Review your request in Chat with {primary.name}</span>
           <Button type="button" variant="outline" className="w-full rounded-full border-border sm:w-auto" onClick={() => draft(PREP_REQUEST)}>
             Prepare for a meeting
           </Button>
@@ -167,50 +196,79 @@ function OwnerPosts({ owner, request = requestFeedPosts, openMeetingDraft }: Pro
           </Button>}
         </div>
       )}
-      {visible.map(post => <PrivateCard key={post.id} post={post} bot={bots.find(b => b.key === post.bot)} blocked={blocked} save={refresh} />)}
-      {ordered.length > 3 && <button type="button" className={`${quiet} px-1`} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        {expanded ? "Show fewer" : `All ${ordered.length} private posts`}
-        <ChevronDownIcon aria-hidden className={`size-4 ${expanded ? "rotate-180" : ""}`} />
-      </button>}
-    </section>
+    </div>
   );
+  return children ? children({ controls, published }) : <>{controls}{published.map(post => post.node)}</>;
 }
 
-function PrivateCard({ post, bot, blocked, save }: { post: Post; bot?: NavBot; blocked: boolean; save: Save }) {
+// The private post contract provides a topic and plain text. A post never becomes
+// an executable approval, a link or a choice because of words in its title or body.
+const readingFormats = {
+  meeting: { label: "Meeting", icon: CalendarDaysIcon, layout: "mt-4 border-s-[3px] border-primary/35 ps-4" },
+  conversation: { label: "Conversation", icon: MessagesSquareIcon, layout: "mt-3 rounded-2xl rounded-ss-sm bg-muted/60 px-4 py-3 sm:ms-[68px]" },
+  article: { label: "Article", icon: NewspaperIcon, layout: "mt-4 border-t border-border pt-4" },
+  other: { label: "Note", icon: FileTextIcon, layout: "mt-3" },
+} as const;
+
+function PrivateCard({ post, bot, blocked, save, condensed }: { post: Post; bot?: NavBot; blocked: boolean; save: Save; condensed: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const [reading, setReading] = useState(false);
+  const details = useId();
   const pending = post.state === "pending";
+  const { label, icon: TopicIcon, layout } = readingFormats[post.topic];
   // A long recap should leave room for the rest of the Feed. Never approve a truncated draft.
   const body = post.body.replace(/\r\n?/g, "\n");
-  const preview = Array.from(body.split("\n", 6).join("\n")).slice(0, 420).join("");
+  const preview = condensed ? body : Array.from(body.split("\n", 6).join("\n")).slice(0, 420).join("");
   const clipped = !reading && preview !== body;
   const date = new Date(post.publishedAt ?? post.createdAt);
+  const byline = (
+    <PrivateFeedByline bot={bot} compact={condensed} kind={pending ? "For review" : undefined}>
+      <span className={`inline-flex items-center gap-1.5 text-muted-foreground ${condensed ? "" : "sm:ms-auto"}`}>
+        <TopicIcon aria-hidden className="size-4 shrink-0" />{label}
+      </span>
+      {condensed && <span dir="auto" className={`mt-0.5 basis-full text-[15.5px] font-medium leading-[22px] ${reading ? "" : "line-clamp-2"}`}>{post.title}</span>}
+    </PrivateFeedByline>
+  );
   return (
-    <article aria-label={post.title} className={cardClass}>
-      <PrivateFeedByline bot={bot} kind={pending ? "For review" : post.intent === "suggest" ? "Suggestion" : "Private post"}>
-        <time className="text-muted-foreground sm:ml-auto" dateTime={date.toISOString()}>
-          {date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
-        </time>
-      </PrivateFeedByline>
-      <h3 dir="auto" className="mt-2 text-lg font-semibold leading-snug">{post.title}</h3>
-      <p dir="auto" className="mt-2 whitespace-pre-wrap text-base leading-relaxed">{clipped ? `${preview}…` : body}</p>
-      {preview !== body && <button type="button" className={quiet} aria-expanded={reading} onClick={() => setReading(!reading)}>
-        {reading ? "Show less" : pending ? "Read full draft" : "Read full post"}
-      </button>}
-      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-2">
-        <span className="mr-auto text-sm text-muted-foreground">{topics[post.topic]} · Only you</span>
-        {pending ? <div className="ml-auto flex flex-wrap items-center gap-x-4">
-          <button type="button" className={quiet} disabled={blocked} onClick={() => save({ action: "dismiss", id: post.id })}>Dismiss</button>
-          {!clipped && <Button type="button" className="min-h-11 rounded-full px-5" disabled={blocked} onClick={() => save({ action: "approve", id: post.id })}>
-            Add to Feed
-          </Button>}
-        </div> : confirm ? <>
-          <span>Remove this card from your private Feed?</span>
-          <button type="button" className={quiet} onClick={() => setConfirm(false)}>Keep</button>
-          <button type="button" className={`${quiet} text-destructive`} disabled={blocked} onClick={() => save({ action: "remove", id: post.id })}>Remove post</button>
-        </> : (
-          <button type="button" className={quiet} disabled={blocked} onClick={() => setConfirm(true)}>Dismiss</button>
-        )}
+    <article aria-label={post.title} data-private-topic={post.topic}
+      className={condensed ? "min-w-0 rounded-2xl bg-card text-card-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))] [overflow-wrap:anywhere]" : cardClass}>
+      {condensed ? <h3>
+        <button type="button" data-personal-open="" aria-expanded={reading} aria-controls={details}
+          className="flex min-h-11 w-full items-center gap-2 rounded-2xl p-3 text-left hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          onClick={() => { setConfirm(false); setReading(!reading); }}>
+          {byline}
+          <span className="sr-only">{reading ? "Show less" : "Read full post"}</span>
+          <ChevronDownIcon aria-hidden className={`size-4 shrink-0 text-muted-foreground ${reading ? "rotate-180" : ""}`} />
+        </button>
+      </h3> : byline}
+      <div id={details} hidden={condensed && !reading} className={condensed ? "px-4 pb-3" : undefined}>
+        {(!condensed || reading) && <>
+          <div className={layout}>
+            {!condensed && <h3 dir="auto" className={`leading-snug ${post.topic === "article" ? "font-display text-2xl font-medium" : "text-lg font-semibold"}`}>{post.title}</h3>}
+            <p dir="auto" className="mt-1.5 max-w-prose whitespace-pre-wrap text-base leading-relaxed">{clipped ? `${preview}…` : body}</p>
+            {preview !== body && <button type="button" className={quiet} aria-expanded={reading} onClick={() => setReading(!reading)}>
+              {reading ? "Show less" : "Read full post"}
+            </button>}
+          </div>
+          <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 ${pending || confirm ? "mt-4 border-t border-border pt-2" : "mt-1 -mb-2"}`}>
+            <span className="mr-auto text-sm text-muted-foreground">
+              <time dateTime={date.toISOString()}>{date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>
+              {pending && <span className="mt-1 block">Only you can see this post in your Feed.</span>}
+            </span>
+            {pending ? <div className="ml-auto flex flex-wrap items-center gap-x-4">
+              <button type="button" className={quiet} disabled={blocked} onClick={() => save({ action: "dismiss", id: post.id })}>Dismiss</button>
+              {!clipped && <Button type="button" className="min-h-11 rounded-full px-5" disabled={blocked} onClick={() => save({ action: "approve", id: post.id })}>
+                Add to Feed
+              </Button>}
+            </div> : confirm ? <>
+              <span>Remove this post from your Feed?</span>
+              <button type="button" className={quiet} onClick={() => setConfirm(false)}>Keep</button>
+              <button type="button" className={`${quiet} text-destructive`} disabled={blocked} onClick={() => save({ action: "remove", id: post.id })}>Remove post</button>
+            </> : (
+              <button type="button" className={quiet} disabled={blocked} onClick={() => setConfirm(true)}>Dismiss</button>
+            )}
+          </div>
+        </>}
       </div>
     </article>
   );

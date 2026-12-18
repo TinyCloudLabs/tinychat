@@ -114,10 +114,21 @@ const visible = (host: HTMLElement, cardId: string) => { const row = rowOf(host,
 for (const typed of [true, false]) {
   const kind = typed ? "a typed ship update" : "a plain information update";
 
+  test(`${kind}: a source that cannot notify the agent offers no single or batch acknowledgment`, async () => {
+    const feed = store([update("ship-one", "Release one", { typed }), update("ship-two", "Release two", { typed })]);
+    const host = await mount({ ...feed.source, sendOwnerAction: undefined });
+    await openCard(host, "ship-one");
+    expect(buttonIn(rowOf(host, "ship-one"), "Acknowledge")).toBeUndefined();
+    expect(acknowledgeAll(host)).toBeUndefined();
+    expect(buttonIn(rowOf(host, "ship-one"), "Show me later")).toBeDefined();
+    expect(feed.writes).toEqual([]);
+  });
+
   test(`${kind}: Acknowledge goes through the pill, sends once after 5 s, and Undo sends nothing`, async () => {
     const feed = store([update("ship-one", "Release one", { typed }), update("ship-two", "Release two", { typed })]);
     const host = await mount(feed.source);
     await openCard(host, "ship-one");
+    expect(buttonIn(rowOf(host, "ship-one"), "Acknowledge")!.getAttribute("aria-description")).toBe("Moves to History and tells Avery you saw it.");
     await act(async () => buttonIn(rowOf(host, "ship-one"), "Acknowledge")!.click());
     expect(pillText(host)).toBe("Acknowledged·Undo·5");
     expect(visible(host, "ship-one")).toBe(false);

@@ -11,11 +11,11 @@ import { initSizeClass } from "@/lib/sizeClass";
 import { ASK_STRINGS } from "./askStrings";
 import type { BotChatApi } from "./botChatApi";
 import type { BotRoster, BotRosterApi, RosterBot } from "./botRosterApi";
-import type { AskDecision, AskRequest, BotsApi, MainEvent, SendOptions } from "./botsApi";
+import type { ActionRequest, AskDecision, AskRequest, BotsApi, MainEvent, SendOptions } from "./botsApi";
 import { botsNavStore } from "./botsNav";
 import { ChatSlot } from "./ChatSlot";
 import { HomeAskBox } from "./HomeAskBox";
-import { clearMainBotBridge, enqueueMainSend } from "./mainBotBridge";
+import { clearMainBotBridge, enqueueMainSend, mainBotBridgeStore } from "./mainBotBridge";
 import type { ReadSettings } from "./trustbotReadGrant";
 import { BotsChat } from "./BotsChat";
 import { MAIN_BOT } from "./BotAvatar";
@@ -235,6 +235,47 @@ test("pending ask card appears on Feed while on Feed, moves cleanly into /chat/b
   // Live decline shows the collapsed outcome line (never duplicating a second app line).
   expect(host.querySelector("[data-ask-outcome]")!.textContent).toBe(ASK_STRINGS.declined);
   expect(host.querySelector('[data-bot-view="main"]')!.textContent).toContain("Okay.");
+});
+
+test("a private Feed approval follows only its own delivery result for the life of the current bridge", async () => {
+  restore = installDom();
+  await import("./BotsSurface");
+  const { api, chatApi, rosterApi, sends, decisions } = makeHarness();
+  let action: ActionRequest = {
+    id: "proposal", kind: "action", action: "message_bots", state: "pending",
+    askedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    targets: [{ key: "a", name: "Scout" }, { key: "b", name: "Editor" }],
+    text: "Private proposal", binding: "bound", outside: false, undelivered: false,
+  };
+  api.listRequests = async () => [action];
+  api.answerRequest = async (id, decision) => {
+    decisions.push({ id, decision: decision as AskDecision });
+    action = { ...action, state: "sending", binding: undefined, text: undefined };
+    return action;
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  const tcw = { did: ACCOUNT } as unknown as TinyCloudWeb;
+  await act(async () => root!.render(
+    <MemoryRouter initialEntries={["/chat/feed"]}>
+      <Shell api={api} chatApi={chatApi} rosterApi={rosterApi} tcw={tcw} />
+    </MemoryRouter>,
+  ));
+  await flush();
+  const receipt = () => host.querySelector("[data-home-receipt]")?.textContent;
+  const send = [...host.querySelectorAll<HTMLButtonElement>("[data-home-asks] [data-action-card] button")].find(b => b.textContent === "Send")!;
+  await act(async () => send.click());
+  expect(decisions).toEqual([{ id: "proposal", decision: { decision: "approve", binding: "bound" } }]);
+  expect(receipt()).toBe("Approval saved. Sending…");
+  expect(sends).toHaveLength(0);
+  action = { ...action, state: "done", outcomes: [{ key: "a", delivered: true }, { key: "b", delivered: false }] };
+  await act(async () => mainBotBridgeStore.snapshot()!.asks.refresh());
+  expect(receipt()).toBe("Some messages failed. Check Chat for details.");
+  const bridge = mainBotBridgeStore.snapshot()!;
+  await act(async () => clearMainBotBridge());
+  expect(receipt()).toBeUndefined();
+  await act(async () => mainBotBridgeStore.set(bridge));
+  expect(receipt()).toBeUndefined();
 });
 
 test("queued Feed send flushes once BotsChat mounts (cold-start handoff)", async () => {
