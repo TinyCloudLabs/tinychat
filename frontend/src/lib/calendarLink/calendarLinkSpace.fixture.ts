@@ -38,23 +38,12 @@ export function calendarLinkSpace() {
   const space = namingSpace();
   const vault = new Map<string, string>();
   const slot = (name: string, options?: { scope?: string }) => `${options?.scope ?? ""}/${name}`;
-  const locked = { ok: false as const, error: { code: "VAULT_LOCKED", message: "The vault is locked" } };
   const secrets = {
-    isUnlocked: true,
-    /** Whether `unlock` opens the vault. */
-    unlockable: true,
-    async unlock() {
-      if (!secrets.unlockable) return locked;
-      secrets.isUnlocked = true;
-      return { ok: true as const, data: undefined };
-    },
     async get(name: string, options?: { scope?: string }) {
-      if (!secrets.isUnlocked) return locked;
       const value = vault.get(slot(name, options));
       return value === undefined ? { ok: false as const, error: { code: "KV_NOT_FOUND", message: "missing" } } : { ok: true as const, data: value };
     },
     async put(name: string, value: string, options?: { scope?: string }) {
-      if (!secrets.isUnlocked) return locked;
       vault.set(slot(name, options), value);
       return { ok: true as const, data: undefined };
     },

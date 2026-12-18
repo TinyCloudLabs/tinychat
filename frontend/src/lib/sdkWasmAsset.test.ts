@@ -60,14 +60,21 @@ describe("extractInlinedWorkerWasm", () => {
       .toThrow(/more than one WASM binary/);
   });
 
-  test("takes the same WASM out of the installed @tinycloud/replica kv-storage worker", () => {
+  test("takes the SDK's WASM out of the installed @tinycloud/replica kv-storage worker", () => {
     const require = createRequire(import.meta.url);
     const dist = path.join(path.dirname(require.resolve("@tinycloud/replica/package.json")), "dist");
     const result = extractInlinedWorkerWasm(readFileSync(path.join(dist, "kv-storage.worker.js"), "utf8"), urlFor)!;
     expect(result.code).toContain(`module_or_path: ${URL_EXPRESSION}`);
     expect(result.code).not.toContain("AGFzbQ");
     const sdk = path.join(path.dirname(require.resolve("@tinycloud/web-sdk/package.json")), "dist/index.mjs");
-    expect(result.base64).toBe(extractInlinedSdkWasm(readFileSync(sdk, "utf8"), urlFor)!.base64);
+    const sdkBase64 = extractInlinedSdkWasm(readFileSync(sdk, "utf8"), urlFor)!.base64;
+    // The worker and the SDK each ship their own build of the same bindings: one asset when the bytes match, two
+    // otherwise. Either way the worker's module must expose the interface the SDK's glue expects.
+    const shape = (base64: string) => {
+      const module = new WebAssembly.Module(Buffer.from(base64, "base64"));
+      return { imports: WebAssembly.Module.imports(module), exports: WebAssembly.Module.exports(module) };
+    };
+    expect(shape(result.base64)).toEqual(shape(sdkBase64));
   });
 });
 

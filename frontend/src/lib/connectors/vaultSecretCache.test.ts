@@ -28,7 +28,6 @@ interface FakeVault {
   tcw: TinyCloudWeb;
   gets: () => number;
   stored: Map<string, string>;
-  setUnlocked: (unlocked: boolean) => void;
   /** Hold every `get` until `release()` so a test can overlap reads. */
   hold: () => () => void;
   failNextGet: (error: { code: string; message: string }) => void;
@@ -38,18 +37,13 @@ const slot = (loc: SecretLocation) => `${loc.secretScope ?? ""}:${loc.secretName
 
 function fakeVault(did: string | undefined, initial: Record<string, string> = {}): FakeVault {
   let gets = 0;
-  let unlocked = true;
   let gate: Promise<void> | null = null;
   let nextError: { code: string; message: string } | null = null;
   const stored = new Map<string, string>(Object.entries(initial));
   const secrets = {
-    get isUnlocked(): boolean {
-      return unlocked;
-    },
     async get(name: string, options?: { scope?: string }): Promise<Outcome> {
       gets++;
       if (gate) await gate;
-      if (!unlocked) return { ok: false, error: { code: "VAULT_LOCKED", message: "Vault is locked" } };
       if (nextError) {
         const error = nextError;
         nextError = null;
@@ -75,9 +69,6 @@ function fakeVault(did: string | undefined, initial: Record<string, string> = {}
     tcw: raw as unknown as TinyCloudWeb,
     gets: () => gets,
     stored,
-    setUnlocked: (value) => {
-      unlocked = value;
-    },
     hold: () => {
       let release = () => {};
       gate = new Promise<void>((resolve) => {
@@ -171,16 +162,6 @@ describe("vault secret cache", () => {
     expect(second.gets()).toBe(1);
   });
 
-  test("locking the vault clears the cache; the locked read is an error, not a stale hit", async () => {
-    const v = fakeVault("did:pkh:eip155:1:0xaaa", { [slot(LOC)]: VALUE });
-    await getConnectorKey(v.tcw, LOC);
-    v.setUnlocked(false);
-    expect(await getConnectorKey(v.tcw, LOC)).toMatchObject({ ok: false, error: { code: "VAULT_LOCKED" } });
-    v.setUnlocked(true);
-    expect(await getConnectorKey(v.tcw, LOC)).toEqual({ ok: true, data: VALUE });
-    expect(v.gets()).toBe(3);
-  });
-
   test("put updates the entry", async () => {
     const v = fakeVault("did:pkh:eip155:1:0xaaa", { [slot(LOC)]: "old" });
     await getConnectorKey(v.tcw, LOC);
@@ -211,7 +192,7 @@ describe("vault secret cache", () => {
 
   test("a failed read is not cached, so the retry reaches the vault", async () => {
     const v = fakeVault("did:pkh:eip155:1:0xaaa", { [slot(LOC)]: VALUE });
-    v.failNextGet({ code: "VAULT_LOCKED", message: "Vault is locked" });
+    v.failNextGet({ code: "DECRYPT_DENIED", message: "No grant for this secret's key" });
     expect(await getConnectorKey(v.tcw, LOC)).toMatchObject({ ok: false });
     expect(await getConnectorKey(v.tcw, LOC)).toEqual({ ok: true, data: VALUE });
     expect(v.gets()).toBe(2);

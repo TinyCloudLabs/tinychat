@@ -70,8 +70,14 @@ async function mount(props: Parameters<typeof Probe>[0]) {
 }
 const row = (id: string) => ({ id, status: "completed" });
 function setup(locked = false) {
-  const secrets = { isUnlocked: !locked };
-  const tcw = { did: "did:test:sync", secrets } as unknown as TinyCloudWeb;
+  // Locked secrets: the session does not hold the connector keys' grant.
+  const secrets = { granted: !locked };
+  const tcw = {
+    did: "did:test:sync",
+    secrets: {},
+    session: () => ({ address: "0x00000000000000000000000000000000000000a1", chainId: 1 }),
+    hasPermissions: () => secrets.granted,
+  } as unknown as TinyCloudWeb;
   const identity = { address: "0xaccount-a", token: "token", expired: false };
   const sessionStore = {
     getToken: () => identity.token, getAddress: () => identity.address, isExpired: () => identity.expired,
@@ -386,7 +392,7 @@ test("meetings imported while secrets were locked are new after unlock", async (
     expect(changes).toEqual([]);
     f.savedIds.push("remote-while-locked");
     f.rows.push(row("remote-while-locked"));
-    f.secrets.isUnlocked = true;
+    f.secrets.granted = true;
     await act(async () => notifySecretsUnlockedForTests());
     expect(changes).toEqual([{ source: TRANSCRIBER_MEETING_SOURCE, sourceId: "remote-while-locked" }]);
     await act(async () => { fire("focus"); });

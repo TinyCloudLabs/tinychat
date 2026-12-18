@@ -118,15 +118,18 @@ function connection(patch: Partial<ConnectorConnection> = {}): ConnectorConnecti
   };
 }
 
-/** The targetedSync idiom: reaching unlock at all fails the run loudly. */
+const VAULT_SESSION = { address: "0x00000000000000000000000000000000000000a1", chainId: 1 };
+
+/** The targetedSync idiom: asking for the grant at all fails the run loudly.
+ *  A locked vault is a session without the connector keys' grant. */
 function explodingVaultTcw(unlocked: boolean): TinyCloudWeb {
   return {
-    secrets: {
-      isUnlocked: unlocked,
-      unlock: () => {
-        throw new Error("the headless drain must never trigger an unlock prompt");
-      },
+    session: () => VAULT_SESSION,
+    hasPermissions: () => unlocked,
+    requestPermissions: () => {
+      throw new Error("the headless drain must never trigger an unlock prompt");
     },
+    secrets: {},
   } as unknown as TinyCloudWeb;
 }
 
@@ -817,13 +820,27 @@ describe("I1 badge — the pill clamps its display, the label does not", () => {
 //     run whose vault is locked again only counts, exactly like a mount;
 //   * signed out, dark, and unmounted are all free no-ops.
 
-function unlockableTcw(): TinyCloudWeb {
-  return {
-    secrets: {
-      isUnlocked: false,
-      unlock: async () => ({ ok: true, data: undefined }),
-    },
+/** A session missing the grant, and the owner's approval that grants it. */
+function unlockableTcw(): { tcw: TinyCloudWeb; stepUp: () => Promise<boolean> } {
+  let granted = false;
+  const tcw = {
+    session: () => VAULT_SESSION,
+    hasPermissions: () => granted,
+    secrets: {},
   } as unknown as TinyCloudWeb;
+  return {
+    tcw,
+    stepUp: async () => {
+      granted = true;
+      return true;
+    },
+  };
+}
+
+/** A real user-initiated unlock through the choke point. */
+function userUnlock() {
+  const { tcw, stepUp } = unlockableTcw();
+  return unlockSecrets<{ code?: string; message?: string }>(tcw, "connectors", { stepUp });
 }
 
 /** Register the re-arm exactly as the hook's effect does, drive a real
@@ -834,7 +851,7 @@ async function unlockAndAwaitRearm(options: BackgroundDrainOptions): Promise<voi
   const off = onSecretsUnlocked(() => {
     armed.push(resumeBackgroundDrain(options, "unlock"));
   });
-  const res = await unlockSecrets<{ code?: string; message?: string }>(unlockableTcw());
+  const res = await userUnlock();
   off();
   expect(res.ok).toBe(true);
   expect(armed).toHaveLength(1);
@@ -987,7 +1004,7 @@ describe("I2 unlock re-arm — the free no-ops", () => {
     });
     off();
 
-    const res = await unlockSecrets<{ code?: string; message?: string }>(unlockableTcw());
+    const res = await userUnlock();
     expect(res.ok).toBe(true);
     expect(armed).toHaveLength(0);
     expect(b.events).toEqual([]);

@@ -123,15 +123,17 @@ function syncOk(patch: Partial<GmeetSyncSummary> = {}) {
 }
 
 /**
- * A vault whose reads are COUNTED. `secrets.isUnlocked` is the property the
- * production gate reads; `get` is what a real `getConnectorKey` calls, so a
- * test that expects "zero secret reads" is checking the real path.
+ * A vault whose reads are COUNTED. The production gate asks whether the
+ * session holds the connector keys' grant (`session` + `hasPermissions`);
+ * `get` is what a real `getConnectorKey` calls, so a test that expects "zero
+ * secret reads" is checking the real path.
  */
 function vault(options: { unlocked: boolean; token?: string | null }) {
   let getCalls = 0;
   const tcw = {
+    session: () => ({ address: "0x00000000000000000000000000000000000000a1", chainId: 1 }),
+    hasPermissions: () => options.unlocked,
     secrets: {
-      isUnlocked: options.unlocked,
       get: async () => {
         getCalls++;
         const token = options.token === undefined ? REFRESH_TOKEN : options.token;
@@ -708,9 +710,10 @@ describe("persisted run log provenance", () => {
     try {
       const tcw = {
         did: "did:example:session-sync-build",
+        session: () => ({ address: "0x00000000000000000000000000000000000000a1", chainId: 1 }),
+        hasPermissions: () => false,
         secrets: {
-          isUnlocked: false,
-          get: async () => ({ ok: false, error: { code: "LOCKED", message: "locked" } }),
+          get: async () => ({ ok: false, error: { code: "DECRYPT_DENIED", message: "No grant for this secret's key" } }),
         },
       } as unknown as TinyCloudWeb;
       await act(async () => {

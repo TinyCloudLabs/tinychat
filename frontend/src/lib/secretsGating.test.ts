@@ -21,20 +21,26 @@ afterEach(() => {
   setSecretsAvailableForTests(null);
 });
 
-function fakeTcw(unlocked = false) {
+/** A session that holds the connector keys' grant. Every read of the session or the vault is recorded. */
+function fakeTcw() {
   const calls: string[] = [];
-  const tcw = {
-    secrets: {
-      get isUnlocked() {
-        calls.push("isUnlocked");
-        return unlocked;
-      },
-      unlock: async () => {
-        calls.push("unlock");
-        return { ok: true, data: undefined };
-      },
+  const secrets = new Proxy({}, {
+    get(_target, prop) {
+      calls.push(`secrets.${String(prop)}`);
+      return undefined;
     },
-  } as unknown as Pick<TinyCloudWeb, "secrets">;
+  });
+  const tcw = {
+    secrets,
+    session: () => {
+      calls.push("session");
+      return { address: "0x00000000000000000000000000000000000000A1", chainId: 1 };
+    },
+    hasPermissions: () => {
+      calls.push("hasPermissions");
+      return true;
+    },
+  } as unknown as Pick<TinyCloudWeb, "secrets" | "session" | "hasPermissions">;
   return { tcw, calls };
 }
 
@@ -60,7 +66,7 @@ describe("secretsAvailable gate", () => {
 
   test("isSecretsUnlocked reports locked on native without reading the vault", () => {
     setSecretsAvailableForTests(false);
-    const { tcw, calls } = fakeTcw(true);
+    const { tcw, calls } = fakeTcw();
     expect(isSecretsUnlocked(tcw)).toBe(false);
     expect(calls).toEqual([]);
   });
@@ -69,8 +75,8 @@ describe("secretsAvailable gate", () => {
     const { tcw, calls } = fakeTcw();
     const result = await unlockSecrets(tcw);
     expect(result).toEqual({ ok: true, data: undefined });
-    // TC-4601: the unlock first reads whether the vault is already open (it may only have lacked the keys' grant).
-    expect(calls).toEqual(["isUnlocked", "unlock"]);
-    expect(isSecretsUnlocked(fakeTcw(true).tcw)).toBe(true);
+    // TC-4601: the unlock reads whether the session holds the keys' grant; the vault itself has no unlock step.
+    expect(calls).toEqual(["session", "hasPermissions"]);
+    expect(isSecretsUnlocked(fakeTcw().tcw)).toBe(true);
   });
 });

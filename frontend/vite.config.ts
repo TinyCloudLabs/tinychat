@@ -11,7 +11,6 @@ import { VitePWA } from "vite-plugin-pwa";
 import { firstNonEmpty } from "./src/lib/buildEnv";
 import { deferSdkWasmInitialization, extractInlinedSdkWasm, extractInlinedWorkerWasm } from "./src/lib/sdkWasmAsset";
 import { stablelibBrowserCrypto } from "./src/lib/stablelibBrowserCrypto";
-import { siweWithoutEthers } from "./src/lib/siweWithoutEthers";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const requireFromApp = createRequire(import.meta.url);
@@ -51,8 +50,8 @@ function callPromptPage(): Plugin {
 /**
  * Emit the SDK WASM as a separate asset. The SDK's ensureInitialized() starts the fetch when it needs the bindings
  * (e.g. session restore). `vite dev` keeps the SDK as published. Workers are separate Rollup builds that run only
- * `worker.plugins`: there the @tinycloud/replica kv-storage worker's inlined copy of the same WASM becomes a URL to
- * the same content-hashed asset (one file in dist, cached once). A worker has no `document`, which Rollup's iife URL
+ * `worker.plugins`: there the @tinycloud/replica kv-storage worker's inlined copy of the WASM becomes a URL to a
+ * content-hashed asset (shared with the SDK's when the bytes match). A worker has no `document`, which Rollup's iife URL
  * expression reads: there the URL resolves against the worker script's own location.
  */
 function sdkWasmAsset({ worker = false } = {}): Plugin {
@@ -227,8 +226,6 @@ export default defineConfig(({ command, mode }) => {
     },
     // @stablelib/random's browser field keeps crypto-browserify out of the entry chunk (src/lib/stablelibBrowserCrypto.ts).
     stablelibBrowserCrypto(),
-    // siwe's ethers import (verify() only) stays out of the AppRoot chunk (src/lib/siweWithoutEthers.ts).
-    siweWithoutEthers(),
     nodePolyfills({ globals: { Buffer: true, process: true, global: true } }),
     react(),
     // Installable web app (PWA). Builds dist/manifest.webmanifest (linked from index.html) and a Workbox
