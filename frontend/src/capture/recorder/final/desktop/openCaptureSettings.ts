@@ -1,5 +1,5 @@
 /** When ⚙︎ Capture settings is not mounted, so nothing can open it for a Whisper model. */
-export const GET_WHISPER_NO_SETTINGS = "Open ⚙︎ Capture settings on the Capture page to get a Whisper model.";
+export const GET_WHISPER_NO_SETTINGS = "Open ⚙︎ Capture settings on the Capture page to get a local model.";
 
 const openers = new Set<() => void>();
 

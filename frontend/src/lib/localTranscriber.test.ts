@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import {
+  COHERE_NANO_MODEL_ID,
   createLocalTranscriptSaver,
   normalizeLocalTranscript,
+  LOCAL_DESKTOP_MODELS,
   LOCAL_MEETING_SOURCE,
-  LOCAL_WHISPER_MODELS,
   NO_SPEECH_MESSAGE,
   prepareLocalTranscript,
   saveLocalTranscript,
@@ -26,7 +27,7 @@ function resultWith(words: Parameters<typeof batchResponse>[0]): LocalTranscript
   return {
     sessionId: "sess-1",
     startedAt: "2026-09-28T18:00:00.000Z",
-    model: "QuantizedTinyEn",
+    model: COHERE_NANO_MODEL_ID,
     language: "en",
     response: batchResponse(words) as never,
   };
@@ -53,7 +54,7 @@ describe("normalizeLocalTranscript", () => {
     expect(meeting.durationSecs).toBe(5);
     expect(meeting.metadata.capture).toBe("local");
     expect(meeting.metadata.transcript_provider).toBe("whispercpp");
-    expect(meeting.metadata.model).toBe("QuantizedTinyEn");
+    expect(meeting.metadata.model).toBe(COHERE_NANO_MODEL_ID);
     expect(Object.keys(meeting.metadata).join(",")).not.toContain("audio_path");
 
     expect(meeting.metadata.speaker_labels).toBe("channel-you-others");
@@ -132,7 +133,7 @@ describe("normalizeLocalTranscript", () => {
     const { sentences } = normalizeLocalTranscript({
       sessionId: "s2",
       startedAt: "2026-09-28T18:00:00.000Z",
-      model: "QuantizedTinyEn",
+      model: COHERE_NANO_MODEL_ID,
       language: "en",
       response: {
         metadata: {},
@@ -204,19 +205,22 @@ describe("prepareLocalTranscript", () => {
   });
 });
 
-describe("LOCAL_WHISPER_MODELS", () => {
-  test("sizes match anarlog's model_size_bytes in decimal MB", () => {
+describe("LOCAL_DESKTOP_MODELS", () => {
+  test("sizes match the pinned desktop tstt and Apple Speech catalog", () => {
     const bytes: Record<string, number> = {
-      QuantizedTiny: 43537433,
-      QuantizedTinyEn: 43550795,
-      QuantizedBase: 81768585,
-      QuantizedBaseEn: 81781811,
-      QuantizedSmall: 264464607,
-      QuantizedSmallEn: 264477561,
-      QuantizedLargeTurbo: 874188075,
+      "apple-speech": 0,
+      "cohere-transcribe-2.0": 2_146_686_844,
+      "cohere-transcribe-2.0-nano": 445_565_308,
+      "parakeet-tdt-110m-en": 116_518_407,
     };
-    for (const m of LOCAL_WHISPER_MODELS) {
-      expect(m.approxSizeMb).toBe(Math.round(bytes[m.id]! / 1_000_000));
+    expect(LOCAL_DESKTOP_MODELS.map((m) => m.id)).toEqual([
+      "apple-speech",
+      "cohere-transcribe-2.0",
+      "cohere-transcribe-2.0-nano",
+      "parakeet-tdt-110m-en",
+    ]);
+    for (const m of LOCAL_DESKTOP_MODELS) {
+      expect(m.sizeBytes).toBe(bytes[m.id]);
     }
   });
 });

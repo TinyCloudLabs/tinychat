@@ -6,8 +6,9 @@ import { createFakeDesktopCaptureExtras, type FakeDesktopCaptureExtrasOptions } 
 import { installDom } from "@/test/dom";
 import { CaptureSettings } from "./CaptureSettings";
 
-const LARGE_TURBO = "Whisper Large Turbo";
-const SMALL = "Whisper Small (multilingual)";
+const COHERE_2B = "Cohere Transcribe 2.0";
+const COHERE_NANO = "Cohere Transcribe 2.0 Nano";
+const PARAKEET = "Parakeet TDT 110M (English)";
 
 let root: Root | null = null;
 let restoreDom: (() => void) | null = null;
@@ -32,29 +33,23 @@ afterEach(async () => {
 });
 
 describe("the capture settings model picker", () => {
-  test("does not offer Large Turbo to a user who has neither selected nor downloaded it", async () => {
+  test("offers the desktop tstt catalog with no legacy Whisper models", async () => {
     const picker = await openPicker({});
-    expect(picker.text()).toContain(SMALL);
-    expect(picker.text()).not.toContain(LARGE_TURBO);
+    expect(picker.text()).toContain(COHERE_2B);
+    expect(picker.text()).toContain(COHERE_NANO);
+    expect(picker.text()).toContain(PARAKEET);
+    expect(picker.text()).not.toContain("Whisper");
   });
 
-  test("offers Large Turbo while the user has it selected", async () => {
-    const picker = await openPicker({ selected: "QuantizedLargeTurbo", downloaded: ["QuantizedLargeTurbo"] });
-    expect(picker.text()).toContain(LARGE_TURBO);
-  });
-
-  test("offers Large Turbo while it is on disk", async () => {
-    const picker = await openPicker({ downloaded: ["QuantizedLargeTurbo"], selected: "QuantizedSmall" });
-    expect(picker.text()).toContain(LARGE_TURBO);
-  });
-
-  test("offers Large Turbo while its download is in flight", async () => {
-    const picker = await openPicker({ downloading: { QuantizedLargeTurbo: 0.2 } });
-    expect(picker.text()).toContain(LARGE_TURBO);
+  test("clamps Cohere Transcribe 2.0 upfront when the native host omits it", async () => {
+    const picker = await openPicker({ cohere2B: false });
+    expect(picker.text()).toContain(COHERE_NANO);
+    expect(picker.text()).toContain(PARAKEET);
+    expect(picker.text()).not.toContain("2.1 GB");
   });
 
   test("opening the picker does not change the stored model selection", async () => {
-    const picker = await openPicker({ selected: "QuantizedLargeTurbo", downloaded: ["QuantizedLargeTurbo"] });
+    const picker = await openPicker({ selected: "cohere-transcribe-2.0", downloaded: ["cohere-transcribe-2.0"] });
     expect(picker.calls.filter((c) => c.startsWith("models.select"))).toEqual([]);
   });
 });

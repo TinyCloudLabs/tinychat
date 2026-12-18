@@ -43,7 +43,7 @@ import { registerDesktopWhisperQueue, type DesktopWhisperBridge } from "./deskto
 
 const NODE_DOWN = { code: "NODE_NOT_RESPONDING", message: "The place your data is stored isn't responding right now. Please try again." };
 const SPOKEN = "Book the venue for Friday";
-const MODEL = "QuantizedTinyEn";
+const MODEL = "cohere-transcribe-2.0-nano";
 const SLOW = 30_000;
 const TIMING = { retryDelaysMs: [], saveRetryDelaysMs: [25], drainProbeBackoffMs: 25, drainProbeTimeoutMs: 500 };
 
@@ -184,10 +184,8 @@ class FakeWhisper implements DesktopWhisperBridge {
   serverScope = {};
   starts: string[] = [];
   listeners = new Set<(event: TranscriptionEvent) => void>();
-  async startServer() { return "http://127.0.0.1:0"; }
-  async stopServer() {}
   async onTranscription(cb: (event: TranscriptionEvent) => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
-  async startTranscription(params: { id: string }) { this.starts.push(params.id); }
+  async startLocalStt(params: { id: string }) { this.starts.push(params.id); }
   async stopTranscription(id: string) { this.emit({ type: "stopped", session_id: id } as TranscriptionEvent); }
   progress(id: string, fraction: number) {
     this.emit({ type: "progress", session_id: id, event: { type: "progress", percentage: fraction } } as unknown as TranscriptionEvent);

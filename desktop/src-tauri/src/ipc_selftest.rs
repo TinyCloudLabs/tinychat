@@ -17,9 +17,6 @@ const DENIED: &[&str] = &[
     "plugin:transcription|export_to_vtt",
     "plugin:transcription|extract_voiceprint_candidates",
     "plugin:transcription|set_mic_muted",
-    "plugin:local-stt|delete_model",
-    "plugin:local-stt|is_model_downloaded",
-    "plugin:local-stt|download_model",
     "plugin:settings|set_vault_base",
     "plugin:settings|move_vault",
     "plugin:settings|copy_vault",
@@ -47,9 +44,6 @@ const SCRIPT: &str = r#"(async () => {
     ["plugin:transcription|export_to_vtt", {}],
     ["plugin:transcription|extract_voiceprint_candidates", {}],
     ["plugin:transcription|set_mic_muted", {}],
-    ["plugin:local-stt|delete_model", {}],
-    ["plugin:local-stt|is_model_downloaded", {}],
-    ["plugin:local-stt|download_model", {}],
     ["plugin:settings|set_vault_base", {}],
     ["plugin:settings|move_vault", {}],
     ["plugin:settings|copy_vault", {}],
@@ -64,10 +58,8 @@ const SCRIPT: &str = r#"(async () => {
     ["local_capture_start", {}],
     ["local_transcription_start", {}],
     ["voiceprint_oauth_authorize", { url: "https://example.invalid/", state: "invalid" }],
-    ["recorder_whisper_start:traversal", { id: "../x", stageId: "whisper-bad", model: "QuantizedTinyEn" }],
-    ["recorder_whisper_start:missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "QuantizedTinyEn" }],
-    ["recorder_local_stt_start:traversal", { id: "../x", stageId: "whisper-bad", model: "soniqo-parakeet-batch" }],
-    ["recorder_local_stt_start:missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "soniqo-parakeet-batch" }],
+    ["recorder_local_stt_start:traversal", { id: "../x", stageId: "whisper-bad", model: "parakeet-tdt-110m-en" }],
+    ["recorder_local_stt_start:missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "parakeet-tdt-110m-en" }],
     ["recorder_local_stt_start:apple_speech_traversal", { id: "../x", stageId: "whisper-bad", model: "apple-speech" }],
     ["recorder_local_stt_start:apple_speech_missing", { id: crypto.randomUUID(), stageId: "whisper-bad", model: "apple-speech" }],
     ["recorder_local_stt_start:cohere_nano_traversal", { id: "../x", stageId: "whisper-bad", model: "cohere-transcribe-2.0-nano" }],
@@ -92,7 +84,7 @@ const SCRIPT: &str = r#"(async () => {
   }
   const results = {};
   for (const [label, args] of probes) {
-    const cmd = /^recorder_(whisper_start|local_stt_start|local_stt_stop):/.test(label) ? label.split(":")[0] : label;
+    const cmd = /^recorder_(local_stt_start|local_stt_stop):/.test(label) ? label.split(":")[0] : label;
     try {
       results[label] = { ok: true, value: await window.__TAURI_INTERNALS__.invoke(cmd, args) };
     } catch (error) {
@@ -155,13 +147,14 @@ fn assert_results(value: &serde_json::Value) -> bool {
     );
     all_pass &= passed;
     for (label, code) in [
-        ("recorder_whisper_start:traversal", "recording_unavailable"),
-        ("recorder_whisper_start:missing", "recording_unavailable"),
         (
             "recorder_local_stt_start:traversal",
             "recording_unavailable",
         ),
-        ("recorder_local_stt_start:missing", "recording_unavailable"),
+        (
+            "recorder_local_stt_start:missing",
+            "recording_unavailable",
+        ),
         (
             "recorder_local_stt_start:apple_speech_traversal",
             "recording_unavailable",

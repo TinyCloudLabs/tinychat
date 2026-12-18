@@ -1,10 +1,13 @@
-//! Cohere Transcribe 2.0 on this Mac: the pinned model files, which Macs run which model, the
-//! Hugging Face downloader, and the integrity check that runs before every transcription.
+//! Local `tstt` models on desktop: pinned `.tstt` `q8` artifacts, hardware eligibility,
+//! pinned-host downloader, storage headroom check, and SHA-256 integrity verification.
 //!
-//! Both checkpoints are MLX conversions run by the `exo-cohere-asr` helper
-//! (`desktop/cohere-asr/`): Nano on Apple silicon with macOS 15 or later, the 2B model on those
-//! Macs with at least 12 GiB of memory. A model is stored as
-//! `<global_base>/models/cohere/<model id>/` holding exactly its five files.
+//! All three desktop downloadable models run in-process through `tstt-engine` on macOS 14.2+
+//! (Apple Silicon and Intel) and Linux:
+//! - `cohere-transcribe-2.0` (2B, `>= 12 GiB` RAM)
+//! - `cohere-transcribe-2.0-nano` (Nano, all eligible desktops)
+//! - `parakeet-tdt-110m-en` (Parakeet 110M English, all eligible desktops)
+//!
+//! Each model is stored as `<global_base>/models/tstt/<model id>/<filename>`.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,18 +15,20 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-pub const NANO_ID: &str = "cohere-transcribe-2.0-nano";
 pub const TWO_B_ID: &str = "cohere-transcribe-2.0";
-/// The helper next to the app binary (`Contents/MacOS/`), from tauri `externalBin`.
-pub const HELPER_NAME: &str = "exo-cohere-asr";
-/// MLX's shaders under the app's resources (`Contents/Resources/`).
-pub const METALLIB_RELATIVE: &str = "mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib";
-pub const MIN_MACOS_MAJOR: u32 = 15;
+pub const NANO_ID: &str = "cohere-transcribe-2.0-nano";
+pub const PARAKEET_110M_ID: &str = "parakeet-tdt-110m-en";
+
 pub const TWO_B_MIN_MEMORY_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+pub const MIN_TSTT_MACOS_VERSION: (u32, u32) = (14, 2);
+pub const TSTT_MODELS_HOST: &str = "tinycloud-models.sam-335.workers.dev";
+pub const TSTT_MODELS_ORIGIN: &str = "https://tinycloud-models.sam-335.workers.dev";
 
 const MAX_REDIRECTS: usize = 5;
 const DOWNLOAD_ATTEMPTS: usize = 3;
 const COPY_BUFFER: usize = 1 << 20;
+const STORAGE_HEADROOM_RESERVE_BYTES: u64 = 500 * 1024 * 1024;
+const CORRUPT_DOWNLOAD_ERROR: &str = "The download was incomplete or corrupted. Try again.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelFile {
@@ -38,37 +43,19 @@ pub struct ModelSpec {
     pub label: &'static str,
     pub repo: &'static str,
     pub revision: &'static str,
-    /// Optional base URL when artifacts are hosted outside Hugging Face.
-    pub base_url: Option<&'static str>,
-    /// True when run in-process via `tstt-engine` instead of the `exo-cohere-asr` MLX helper.
-    pub is_tstt: bool,
+    pub base_url: &'static str,
     /// Total download size across all files in bytes.
     pub total_bytes: u64,
-    /// 0 when any eligible host runs it.
+    /// 0 when any eligible desktop runs it.
     pub min_memory_bytes: u64,
     pub files: &'static [ModelFile],
 }
 
-const PROCESSOR_CONFIG: ModelFile = ModelFile {
-    name: "processor_config.json",
-    bytes: 1187,
-    sha256: "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
-};
-const TOKENIZER: ModelFile = ModelFile {
-    name: "tokenizer.json",
-    bytes: 1_816_684,
-    sha256: "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
-};
-const TOKENIZER_CONFIG: ModelFile = ModelFile {
-    name: "tokenizer_config.json",
-    bytes: 4238,
-    sha256: "9acb489676f6933e83f121cb0974d1f055b283dca5b7bf7c99cc647c7942abc3",
-};
-
-pub const TSTT_MODELS_BASE_URL: &str =
-    "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1";
-pub const TSTT_MODELS_HOST: &str = "tinycloud-models.sam-335.workers.dev";
-pub const MIN_TSTT_MACOS_VERSION: (u32, u32) = (14, 2);
+const TWO_B_FILES: [ModelFile; 1] = [ModelFile {
+    name: "cohere_2b.q8.tstt",
+    bytes: 2_146_686_844,
+    sha256: "b209e03665cf6bbe3451945778721e4a817636b5500727cae1a37786f4bb94e7",
+}];
 
 const NANO_FILES: [ModelFile; 1] = [ModelFile {
     name: "cohere_nano.q8.tstt",
@@ -76,68 +63,71 @@ const NANO_FILES: [ModelFile; 1] = [ModelFile {
     sha256: "f0a4de440b240bf4703122749826814f3f21194d1568dac0f14887fcc48762fe",
 }];
 
-const TWO_B_FILES: [ModelFile; 5] = [
-    ModelFile {
-        name: "config.json",
-        bytes: 2424,
-        sha256: "c51ecb2c4277eda94f6ecd3c07703331261585325ad7fabaec45eb4a61ec7032",
-    },
-    PROCESSOR_CONFIG,
-    TOKENIZER,
-    TOKENIZER_CONFIG,
-    ModelFile {
-        name: "model.safetensors",
-        bytes: 2_095_739_688,
-        sha256: "dcf851bfeab9fdba574b3427e75620da818b1ad3d6f56a2392b1c75f98dc6ba1",
-    },
-];
+const PARAKEET_110M_FILES: [ModelFile; 1] = [ModelFile {
+    name: "accurate.q8.tstt",
+    bytes: 116_518_407,
+    sha256: "2a817b96d9c9e134d413fbab0d6815bc95dd320a9bafb75f8d03434f04bfbc70",
+}];
+
+pub static TWO_B: ModelSpec = ModelSpec {
+    id: TWO_B_ID,
+    label: "Cohere Transcribe 2.0",
+    repo: "CohereLabs/cohere-transcribe-2.0",
+    revision: "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+    base_url: "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0/v1",
+    total_bytes: 2_146_686_844,
+    min_memory_bytes: TWO_B_MIN_MEMORY_BYTES,
+    files: &TWO_B_FILES,
+};
 
 pub static NANO: ModelSpec = ModelSpec {
     id: NANO_ID,
     label: "Cohere Transcribe 2.0 Nano",
     repo: "CohereLabs/cohere-transcribe-2.0-nano",
     revision: "d99838e261282b5198596c33d7a106ca66230ff0",
-    base_url: Some(TSTT_MODELS_BASE_URL),
-    is_tstt: true,
+    base_url: "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1",
     total_bytes: 445_565_308,
     min_memory_bytes: 0,
     files: &NANO_FILES,
 };
 
-pub static TWO_B: ModelSpec = ModelSpec {
-    id: TWO_B_ID,
-    label: "Cohere Transcribe 2.0",
-    repo: "mlx-community/cohere-transcribe-2.0-6bit",
-    revision: "5084d9c8cb806833dbd92568fb333dfb12a4c49a",
-    base_url: None,
-    is_tstt: false,
-    total_bytes: 2_097_564_221,
-    min_memory_bytes: TWO_B_MIN_MEMORY_BYTES,
-    files: &TWO_B_FILES,
+pub static PARAKEET_110M: ModelSpec = ModelSpec {
+    id: PARAKEET_110M_ID,
+    label: "Parakeet TDT 110M (English)",
+    repo: "nvidia/parakeet-tdt_ctc-110m",
+    revision: "431a349f3051ab85c22b9b7a2741b5fe77065665",
+    base_url: "https://tinycloud-models.sam-335.workers.dev/parakeet-tdt-110m/v1",
+    total_bytes: 116_518_407,
+    min_memory_bytes: 0,
+    files: &PARAKEET_110M_FILES,
 };
 
+/// Ordered desktop `tstt` catalog: 2B (highest accuracy, `>= 12 GiB`), Nano (fast multilingual),
+/// Parakeet 110M (fastest English).
+pub static ALL_SPECS: [&ModelSpec; 3] = [&TWO_B, &NANO, &PARAKEET_110M];
+
 pub fn spec(id: &str) -> Option<&'static ModelSpec> {
-    [&NANO, &TWO_B].into_iter().find(|spec| spec.id == id)
+    ALL_SPECS.into_iter().find(|spec| spec.id == id)
 }
 
-pub fn is_cohere_model(id: &str) -> bool {
+pub fn is_tstt_model(id: &str) -> bool {
     spec(id).is_some()
 }
 
 // --- Which hosts ---------------------------------------------------------------------------
 
-/// What eligibility reads from this machine.
+/// Hardware traits used to clamp ineligible desktop models upfront.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Host {
     pub is_macos: bool,
     pub is_linux: bool,
-    pub apple_silicon: bool,
     pub macos_version: Option<(u32, u32)>,
     pub memory_bytes: Option<u64>,
 }
 
-/// Checks OS, architecture, memory, and (for MLX 2B) the Swift helper bundle.
-pub fn eligible(spec: &ModelSpec, host: Host, helper_present: bool) -> bool {
+/// Checks OS version and memory threshold. Every `tstt` model runs in-process on macOS 14.2+
+/// (Apple Silicon and Intel) and Linux.
+pub fn eligible(spec: &ModelSpec, host: Host) -> bool {
     let mem_ok = spec.min_memory_bytes == 0
         || host
             .memory_bytes
@@ -145,19 +135,11 @@ pub fn eligible(spec: &ModelSpec, host: Host, helper_present: bool) -> bool {
     if !mem_ok {
         return false;
     }
-    if spec.is_tstt {
-        return host.is_linux
-            || (host.is_macos
-                && host
-                    .macos_version
-                    .is_some_and(|version| version >= MIN_TSTT_MACOS_VERSION));
-    }
-    helper_present
-        && host.is_macos
-        && host.apple_silicon
-        && host
-            .macos_version
-            .is_some_and(|(major, _)| major >= MIN_MACOS_MAJOR)
+    host.is_linux
+        || (host.is_macos
+            && host
+                .macos_version
+                .is_some_and(|version| version >= MIN_TSTT_MACOS_VERSION))
 }
 
 /// `"14.2.1"` → `(14, 2)`, `"15"` → `(15, 0)`.
@@ -172,10 +154,16 @@ pub fn parse_macos_version(version: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// `"15.1.1"` → 15.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn parse_macos_major(version: &str) -> Option<u32> {
-    parse_macos_version(version).map(|(major, _)| major)
+/// Parses `MemTotal: <KiB> kB` from Linux `/proc/meminfo`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_linux_meminfo(contents: &str) -> Option<u64> {
+    for line in contents.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return kib.checked_mul(1024);
+        }
+    }
+    None
 }
 
 pub fn current_host() -> Host {
@@ -184,19 +172,29 @@ pub fn current_host() -> Host {
         Host {
             is_macos: true,
             is_linux: false,
-            apple_silicon: cfg!(target_arch = "aarch64"),
             macos_version: sysctl::string("kern.osproductversion")
                 .as_deref()
                 .and_then(parse_macos_version),
             memory_bytes: sysctl::u64("hw.memsize"),
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         Host {
             is_macos: false,
-            is_linux: cfg!(target_os = "linux"),
-            apple_silicon: false,
+            is_linux: true,
+            macos_version: None,
+            memory_bytes: std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .as_deref()
+                .and_then(parse_linux_meminfo),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Host {
+            is_macos: false,
+            is_linux: false,
             macos_version: None,
             memory_bytes: None,
         }
@@ -272,39 +270,6 @@ mod sysctl {
     }
 }
 
-// --- The helper ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HelperPaths {
-    pub binary: PathBuf,
-    pub metallib: PathBuf,
-}
-
-/// The installed helper and its shaders: both regular non-symlink files inside a real resource
-/// bundle, with the binary executable.
-pub fn helper_paths(binary_dir: &Path, resource_dir: &Path) -> Option<HelperPaths> {
-    let binary = binary_dir.join(HELPER_NAME);
-    let bundle = resource_dir.join("mlx-swift_Cmlx.bundle");
-    let metallib = resource_dir.join(METALLIB_RELATIVE);
-    let binary_meta = std::fs::symlink_metadata(&binary).ok()?;
-    if !binary_meta.is_file() || binary_meta.file_type().is_symlink() || binary_meta.len() == 0 {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if binary_meta.permissions().mode() & 0o111 == 0 {
-            return None;
-        }
-    }
-    if !real_dir(&bundle) {
-        return None;
-    }
-    let metallib_meta = std::fs::symlink_metadata(&metallib).ok()?;
-    (metallib_meta.is_file() && !metallib_meta.file_type().is_symlink() && metallib_meta.len() > 0)
-        .then_some(HelperPaths { binary, metallib })
-}
-
 // --- Files on disk ------------------------------------------------------------------------
 
 pub fn model_dir(root: &Path, spec: &ModelSpec) -> PathBuf {
@@ -321,7 +286,7 @@ fn regular_file_len(path: &Path) -> Option<u64> {
     (meta.is_file() && !meta.file_type().is_symlink()).then_some(meta.len())
 }
 
-/// Every file there as a regular file of its exact size (no hashing): what the model list shows.
+/// Every file present as a regular file of its exact pinned size (no hashing): used by `models_list`.
 pub fn is_present(dir: &Path, spec: &ModelSpec) -> bool {
     real_dir(dir)
         && spec
@@ -353,29 +318,107 @@ fn file_label(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Re-checks all five files before a transcription: regular files (no symlinks), the exact
-/// byte sizes and SHA-256 digests of the pinned revision.
+/// Re-checks every file before a transcription: regular files (no symlinks), exact byte size,
+/// and exact SHA-256 digest of the pinned artifact. Removes the corrupt model directory on any
+/// size, file-type, or digest mismatch so the user can download a clean copy without looping.
 pub fn verify_model_integrity(dir: &Path, spec: &ModelSpec) -> Result<(), String> {
     if !real_dir(dir) {
-        return Err(format!("{} is not downloaded", spec.label));
+        if std::fs::symlink_metadata(dir).is_ok() {
+            let _ = remove_entry(dir);
+        }
+        return Err(format!("{} is not downloaded. Download the model again.", spec.label));
     }
     for file in spec.files {
         let path = dir.join(file.name);
         match regular_file_len(&path) {
             Some(len) if len == file.bytes => {}
-            Some(_) => return Err(format!("{} has the wrong size", file.name)),
-            None => return Err(format!("{} is missing", file.name)),
+            Some(len) => {
+                tracing::warn!(
+                    target: "exo_dev::whisper",
+                    model = spec.id,
+                    file = file.name,
+                    expected_bytes = file.bytes,
+                    actual_bytes = len,
+                    "tstt model file has the wrong size; removing corrupt model directory"
+                );
+                let _ = remove_entry(dir);
+                return Err(CORRUPT_DOWNLOAD_ERROR.into());
+            }
+            None => {
+                tracing::warn!(
+                    target: "exo_dev::whisper",
+                    model = spec.id,
+                    file = file.name,
+                    "tstt model file is missing or not a regular file; removing corrupt model directory"
+                );
+                let _ = remove_entry(dir);
+                return Err(CORRUPT_DOWNLOAD_ERROR.into());
+            }
         }
-        if sha256_file(&path)? != file.sha256 {
-            return Err(format!("{} does not match its SHA-256", file.name));
+        let actual = sha256_file(&path)?;
+        if actual != file.sha256 {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                file = file.name,
+                expected_sha256 = file.sha256,
+                actual_sha256 = %actual,
+                "tstt model file does not match its pinned SHA-256; removing corrupt model directory"
+            );
+            let _ = remove_entry(dir);
+            return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
     }
     Ok(())
 }
 
+/// Checks presence and full SHA-256 integrity before short-circuiting a download.
+/// Evicts the model directory if a same-size corrupted or tampered file is on disk.
+pub fn is_present_and_verified(dir: &Path, spec: &ModelSpec) -> bool {
+    is_present(dir, spec) && verify_model_integrity(dir, spec).is_ok()
+}
+
+/// Required free disk space before starting a download: `2 * total_bytes + 500 MB`.
+pub fn required_free_bytes(spec: &ModelSpec) -> u64 {
+    spec.total_bytes
+        .saturating_mul(2)
+        .saturating_add(STORAGE_HEADROOM_RESERVE_BYTES)
+}
+
+#[cfg(unix)]
+fn check_storage_headroom(root: &Path, spec: &ModelSpec) -> Result<(), String> {
+    let stat = match rustix::fs::statvfs(root) {
+        Ok(stat) => stat,
+        Err(error) => {
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                error = %error,
+                "could not query free disk space before tstt download; continuing"
+            );
+            return Ok(());
+        }
+    };
+    let available = u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize));
+    let required = required_free_bytes(spec);
+    if available < required {
+        let needed_mb = required.div_ceil(1_000_000);
+        return Err(format!(
+            "Not enough free disk space to download {} (need about {needed_mb} MB free)",
+            spec.label
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_storage_headroom(_root: &Path, _spec: &ModelSpec) -> Result<(), String> {
+    Ok(())
+}
+
 // --- Download -----------------------------------------------------------------------------
 
-/// Hugging Face hosts and our pinned model bucket only, over HTTPS, within five redirects.
+/// Pinned TinyCloud models host only, over HTTPS, within five redirects.
 pub fn allowed_url(url: &reqwest::Url, redirects: usize) -> Result<(), &'static str> {
     if redirects > MAX_REDIRECTS {
         return Err("too many redirects");
@@ -391,11 +434,7 @@ pub fn allowed_url(url: &reqwest::Url, redirects: usize) -> Result<(), &'static 
         .ok_or("a download URL has no host")?
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    let allowed = host == TSTT_MODELS_HOST
-        || ["huggingface.co", "hf.co"]
-            .iter()
-            .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")));
-    if allowed {
+    if host == TSTT_MODELS_HOST {
         Ok(())
     } else {
         Err("a download redirected to an untrusted host")
@@ -403,14 +442,7 @@ pub fn allowed_url(url: &reqwest::Url, redirects: usize) -> Result<(), &'static 
 }
 
 pub fn file_url(spec: &ModelSpec, file: &ModelFile) -> String {
-    if let Some(base) = spec.base_url {
-        format!("{base}/{}", file.name)
-    } else {
-        format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
-            spec.repo, spec.revision, file.name
-        )
-    }
+    format!("{}/{}", spec.base_url, file.name)
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -487,17 +519,16 @@ pub fn clean_stale_staging(root: &Path, spec: &ModelSpec) -> std::io::Result<()>
     Ok(())
 }
 
-/// `<global_base>/models/cohere`, created `0700`; refused if it is a symlink.
+/// `<global_base>/models/tstt`, created `0700`; refused if it is a symlink.
 pub fn prepare_root(root: &Path) -> Result<(), String> {
     create_private_dir(root, true).map_err(|e| format!("Creating the models folder: {e}"))?;
     if !real_dir(root) {
-        return Err("The Cohere models folder is not a directory".into());
+        return Err("The local models folder is not a directory".into());
     }
     Ok(())
 }
 
-/// Streams one file into `path`: at most `file.bytes` bytes, hashed as they arrive. Calls
-/// `progress` with the bytes written so far.
+/// Streams one file into `path`: at most `file.bytes` bytes, hashed as they arrive.
 async fn fetch_file(
     client: &reqwest::Client,
     spec: &ModelSpec,
@@ -523,7 +554,15 @@ async fn fetch_file(
     allowed_url(response.url(), 0).map_err(|e| e.to_string())?;
     if let Some(length) = response.content_length() {
         if length != file.bytes {
-            return Err(format!("{} is not the pinned size", file.name));
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                file = file.name,
+                expected_bytes = file.bytes,
+                content_length = length,
+                "tstt download content-length does not match pinned size"
+            );
+            return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
     }
     let _ = remove_entry(path);
@@ -540,7 +579,15 @@ async fn fetch_file(
     {
         let next = written + chunk.len() as u64;
         if next > file.bytes {
-            return Err(format!("{} is larger than the pinned size", file.name));
+            tracing::warn!(
+                target: "exo_dev::whisper",
+                model = spec.id,
+                file = file.name,
+                expected_bytes = file.bytes,
+                received_bytes = next,
+                "tstt download exceeded pinned size"
+            );
+            return Err(CORRUPT_DOWNLOAD_ERROR.into());
         }
         hasher.update(&chunk);
         out.write_all(&chunk)
@@ -554,25 +601,49 @@ async fn fetch_file(
     out.sync_all()
         .map_err(|e| format!("Writing {}: {e}", file.name))?;
     if written != file.bytes {
-        return Err(format!("{} is smaller than the pinned size", file.name));
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            file = file.name,
+            expected_bytes = file.bytes,
+            written_bytes = written,
+            "tstt download was smaller than pinned size"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
-    if hex::encode(hasher.finalize()) != file.sha256 {
-        return Err(format!("{} does not match its SHA-256", file.name));
+    let actual_sha256 = hex::encode(hasher.finalize());
+    if actual_sha256 != file.sha256 {
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            file = file.name,
+            expected_sha256 = file.sha256,
+            actual_sha256 = %actual_sha256,
+            "tstt download SHA-256 mismatch"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
     if regular_file_len(path) != Some(file.bytes) {
-        return Err(format!("{} is not a regular file", file.name));
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            file = file.name,
+            "tstt downloaded file is not a regular file"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
     Ok(())
 }
 
-/// Downloads the model's five files into a private staging folder, checks each one's size and
-/// SHA-256, and renames the folder into place. `progress` gets the fraction of all bytes.
+/// Downloads the model into a private staging folder, checks size and SHA-256, and renames
+/// the folder into place. `progress` receives the fraction of all bytes.
 pub async fn download(
     spec: &'static ModelSpec,
     root: &Path,
     progress: impl Fn(f32) + Send + Sync,
 ) -> Result<PathBuf, String> {
     prepare_root(root)?;
+    check_storage_headroom(root, spec)?;
     clean_stale_staging(root, spec).map_err(|e| format!("Removing an earlier download: {e}"))?;
     let staging = root.join(format!("{}{}", staging_prefix(spec), uuid::Uuid::new_v4()));
     create_private_dir(&staging, false)
@@ -623,10 +694,15 @@ async fn download_into(
     Ok(())
 }
 
-/// Checks the staging folder holds exactly the five files and renames it to `<root>/<id>`.
+/// Checks the staging folder holds only the expected files and renames it to `<root>/<id>`.
 fn install(root: &Path, spec: &ModelSpec, staging: &Path) -> Result<PathBuf, String> {
     if !is_present(staging, spec) {
-        return Err(format!("{} did not download completely", spec.label));
+        tracing::warn!(
+            target: "exo_dev::whisper",
+            model = spec.id,
+            "tstt staging folder incomplete before install"
+        );
+        return Err(CORRUPT_DOWNLOAD_ERROR.into());
     }
     let names: Vec<String> = std::fs::read_dir(staging)
         .map_err(|e| format!("Reading the download folder: {e}"))?
@@ -652,25 +728,34 @@ mod tests {
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
-    fn host(major: u32, minor: u32, memory: u64) -> Host {
+    fn macos_host(major: u32, minor: u32, memory: u64) -> Host {
         Host {
             is_macos: true,
             is_linux: false,
-            apple_silicon: true,
             macos_version: Some((major, minor)),
             memory_bytes: Some(memory),
         }
     }
 
+    fn linux_host(memory: Option<u64>) -> Host {
+        Host {
+            is_macos: false,
+            is_linux: true,
+            macos_version: None,
+            memory_bytes: memory,
+        }
+    }
+
     #[test]
     fn manifests_are_pinned_and_valid() {
-        for spec in [&NANO, &TWO_B] {
+        for spec in ALL_SPECS {
             assert_eq!(
                 spec.files.iter().map(|f| f.bytes).sum::<u64>(),
                 spec.total_bytes,
                 "{}",
                 spec.id
             );
+            assert_eq!(spec.files.len(), 1, "{}", spec.id);
             for file in spec.files {
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file
@@ -679,246 +764,250 @@ mod tests {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
             }
             assert_eq!(spec.revision.len(), 40);
+            assert!(
+                spec.base_url.starts_with(TSTT_MODELS_ORIGIN),
+                "{}",
+                spec.id
+            );
         }
-        assert_eq!(NANO.files.len(), 1);
+        assert_eq!(TWO_B.files[0].name, "cohere_2b.q8.tstt");
+        assert_eq!(TWO_B.total_bytes, 2_146_686_844);
+        assert_eq!(TWO_B_MIN_MEMORY_BYTES, 12_884_901_888);
         assert_eq!(NANO.files[0].name, "cohere_nano.q8.tstt");
         assert_eq!(NANO.total_bytes, 445_565_308);
-        assert!(NANO.is_tstt);
-        assert_eq!(TWO_B.files.len(), 5);
-        assert!(!TWO_B.is_tstt);
-        assert_eq!(TWO_B.total_bytes, 2_097_564_221);
-        assert_eq!(TWO_B_MIN_MEMORY_BYTES, 12_884_901_888);
-        assert_eq!(spec(NANO_ID), Some(&NANO));
+        assert_eq!(PARAKEET_110M.files[0].name, "accurate.q8.tstt");
+        assert_eq!(PARAKEET_110M.total_bytes, 116_518_407);
         assert_eq!(spec(TWO_B_ID), Some(&TWO_B));
-        assert_eq!(spec("cohere-transcribe-2.0-8bit"), None);
+        assert_eq!(spec(NANO_ID), Some(&NANO));
+        assert_eq!(spec(PARAKEET_110M_ID), Some(&PARAKEET_110M));
+        assert_eq!(spec("QuantizedTinyEn"), None);
+        assert_eq!(spec("soniqo-parakeet-batch"), None);
+        assert_eq!(
+            file_url(&TWO_B, &TWO_B.files[0]),
+            "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0/v1/cohere_2b.q8.tstt"
+        );
         assert_eq!(
             file_url(&NANO, &NANO.files[0]),
             "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1/cohere_nano.q8.tstt"
         );
         assert_eq!(
-            file_url(&TWO_B, &TWO_B.files[0]),
-            "https://huggingface.co/mlx-community/cohere-transcribe-2.0-6bit/resolve/5084d9c8cb806833dbd92568fb333dfb12a4c49a/config.json"
+            file_url(&PARAKEET_110M, &PARAKEET_110M.files[0]),
+            "https://tinycloud-models.sam-335.workers.dev/parakeet-tdt-110m/v1/accurate.q8.tstt"
         );
     }
 
     #[test]
-    fn nano_tstt_runs_on_macos_14_2_plus_intel_arm64_and_linux_without_helper() {
-        for memory in [8 * GIB, 12 * GIB, 16 * GIB] {
-            assert!(!eligible(&NANO, host(14, 1, memory), true), "macOS 14.1");
-            assert!(eligible(&NANO, host(14, 2, memory), false), "macOS 14.2 without helper");
-            assert!(eligible(&NANO, host(15, 0, memory), false), "macOS 15 without helper");
-            assert!(eligible(&NANO, host(26, 0, memory), false), "macOS 26 without helper");
+    fn nano_and_parakeet_run_on_macos_14_2_plus_and_linux() {
+        for model in [&NANO, &PARAKEET_110M] {
+            for memory in [8 * GIB, 12 * GIB, 16 * GIB] {
+                assert!(!eligible(model, macos_host(14, 1, memory)), "macOS 14.1");
+                assert!(eligible(model, macos_host(14, 2, memory)), "macOS 14.2");
+                assert!(eligible(model, macos_host(15, 0, memory)), "macOS 15");
+                assert!(eligible(model, macos_host(26, 0, memory)), "macOS 26");
+            }
+            assert!(eligible(model, linux_host(None)), "Linux unknown memory");
+            assert!(eligible(model, linux_host(Some(8 * GIB))), "Linux 8 GiB");
+            let unknown_macos = Host {
+                macos_version: None,
+                ..macos_host(15, 0, 16 * GIB)
+            };
+            assert!(!eligible(model, unknown_macos));
         }
-        let intel = Host {
-            apple_silicon: false,
-            ..host(14, 2, 16 * GIB)
-        };
-        assert!(eligible(&NANO, intel, false), "Intel macOS 14.2+");
-        let linux = Host {
-            is_macos: false,
-            is_linux: true,
-            apple_silicon: false,
-            macos_version: None,
-            memory_bytes: None,
-        };
-        assert!(eligible(&NANO, linux, false), "Linux without helper");
-        let unknown_macos = Host {
-            macos_version: None,
-            ..host(15, 0, 16 * GIB)
-        };
-        assert!(!eligible(&NANO, unknown_macos, true));
     }
 
     #[test]
-    fn the_2b_model_still_needs_macos_15_apple_silicon_12_gib_and_helper() {
-        assert!(!eligible(&TWO_B, host(15, 0, 8 * GIB), true), "8 GB");
+    fn two_b_requires_12_gib_on_macos_14_2_plus_and_linux() {
+        assert!(!eligible(&TWO_B, macos_host(14, 2, 8 * GIB)), "8 GiB Mac");
         assert!(
-            !eligible(&TWO_B, host(26, 0, 12 * GIB - 1), true),
+            !eligible(&TWO_B, macos_host(26, 0, 12 * GIB - 1)),
             "just under 12 GiB"
         );
-        assert!(eligible(&TWO_B, host(15, 0, 12 * GIB), true), "12 GB");
-        assert!(eligible(&TWO_B, host(26, 0, 16 * GIB), true), "16 GB");
-        assert!(!eligible(&TWO_B, host(14, 5, 16 * GIB), true), "macOS 14");
-        assert!(!eligible(&TWO_B, host(15, 0, 16 * GIB), false), "no helper");
+        assert!(eligible(&TWO_B, macos_host(14, 2, 12 * GIB)), "12 GiB macOS 14.2");
+        assert!(eligible(&TWO_B, macos_host(26, 0, 16 * GIB)), "16 GiB macOS 26");
+        assert!(!eligible(&TWO_B, macos_host(14, 1, 16 * GIB)), "macOS 14.1");
+        assert!(!eligible(&TWO_B, linux_host(None)), "Linux unknown memory");
+        assert!(!eligible(&TWO_B, linux_host(Some(8 * GIB))), "Linux 8 GiB");
+        assert!(eligible(&TWO_B, linux_host(Some(12 * GIB))), "Linux 12 GiB");
         let unknown_memory = Host {
             memory_bytes: None,
-            ..host(15, 0, 0)
+            ..macos_host(15, 0, 0)
         };
-        assert!(!eligible(&TWO_B, unknown_memory, true));
-        assert!(eligible(&NANO, unknown_memory, false));
+        assert!(!eligible(&TWO_B, unknown_memory));
+        assert!(eligible(&NANO, unknown_memory));
+        assert!(eligible(&PARAKEET_110M, unknown_memory));
     }
 
     #[test]
-    fn macos_versions_parse_to_their_major_and_minor() {
+    fn macos_versions_and_linux_meminfo_parse_cleanly() {
         assert_eq!(parse_macos_version("14.2"), Some((14, 2)));
         assert_eq!(parse_macos_version("14.7.1"), Some((14, 7)));
         assert_eq!(parse_macos_version("26"), Some((26, 0)));
-        assert_eq!(parse_macos_major("14.7.1"), Some(14));
-        assert_eq!(parse_macos_major("15.0"), Some(15));
-        assert_eq!(parse_macos_major("26.1\n"), Some(26));
-        assert_eq!(parse_macos_major(""), None);
-        assert_eq!(parse_macos_major("x.1"), None);
+        assert_eq!(parse_macos_version(""), None);
+        assert_eq!(parse_macos_version("x.1"), None);
+
+        let meminfo = "MemTotal:       16384000 kB\nMemFree:         4000000 kB\n";
+        assert_eq!(parse_linux_meminfo(meminfo), Some(16_384_000 * 1024));
+        assert_eq!(parse_linux_meminfo("MemFree: 1000 kB\n"), None);
     }
 
     #[test]
-    fn downloads_stay_on_allowed_hosts_over_https() {
+    fn downloads_stay_on_the_pinned_models_host_over_https() {
         let url = |s: &str| reqwest::Url::parse(s).unwrap();
         for ok in [
-            "https://huggingface.co/x/resolve/r/config.json",
-            "https://cdn-lfs-us-1.hf.co/repos/a/b",
-            "https://cas-bridge.xethub.hf.co/xet-bridge-us/abc",
-            "https://HF.CO./x",
+            "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0/v1/cohere_2b.q8.tstt",
             "https://tinycloud-models.sam-335.workers.dev/cohere-transcribe-2.0-nano/v1/cohere_nano.q8.tstt",
+            "https://tinycloud-models.sam-335.workers.dev/parakeet-tdt-110m/v1/accurate.q8.tstt",
         ] {
             assert_eq!(allowed_url(&url(ok), 0), Ok(()), "{ok}");
         }
         for bad in [
-            "http://huggingface.co/x",
-            "https://huggingface.co.evil.example/x",
-            "https://evilhuggingface.co/x",
+            "http://tinycloud-models.sam-335.workers.dev/x",
+            "https://huggingface.co/x/resolve/r/config.json",
             "https://other.workers.dev/x",
             "https://sub.tinycloud-models.sam-335.workers.dev/x",
-            "https://hf.com/x",
-            "https://user:pw@huggingface.co/x",
-            "ftp://huggingface.co/x",
+            "https://user:pw@tinycloud-models.sam-335.workers.dev/x",
+            "ftp://tinycloud-models.sam-335.workers.dev/x",
         ] {
             assert!(allowed_url(&url(bad), 0).is_err(), "{bad}");
         }
-        assert!(allowed_url(&url("https://hf.co/x"), 5).is_ok());
-        assert!(allowed_url(&url("https://hf.co/x"), 6).is_err());
+        assert!(allowed_url(
+            &url("https://tinycloud-models.sam-335.workers.dev/x"),
+            5
+        )
+        .is_ok());
+        assert!(allowed_url(
+            &url("https://tinycloud-models.sam-335.workers.dev/x"),
+            6
+        )
+        .is_err());
     }
 
     fn temp_root() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("exo-cohere-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("exo-tstt-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         root
     }
 
-    const SMALL_FILES: [ModelFile; 5] = [
-        // sha256 of "a", "bb", "ccc", "dddd", "eeeee"
-        ModelFile {
-            name: "config.json",
-            bytes: 1,
-            sha256: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
-        },
-        ModelFile {
-            name: "processor_config.json",
-            bytes: 2,
-            sha256: "3b64db95cb55c763391c707108489ae18b4112d783300de38e033b4c98c3deaf",
-        },
-        ModelFile {
-            name: "tokenizer.json",
-            bytes: 3,
-            sha256: "64daa44ad493ff28a96effab6e77f1732a3d97d83241581b37dbd70a7a4900fe",
-        },
-        ModelFile {
-            name: "tokenizer_config.json",
-            bytes: 4,
-            sha256: "5bf8aa57fc5a6bc547decf1cc6db63f10deb55a3c6c5df497d631fb3d95e1abf",
-        },
-        ModelFile {
-            name: "model.safetensors",
-            bytes: 5,
-            sha256: "0766fa0a0cd628539962c6464ec047994482dc5dee9a1cb77847abefc3e88a1c",
-        },
-    ];
+    const SMALL_FILES: [ModelFile; 1] = [ModelFile {
+        // sha256 of "hello"
+        name: "model.q8.tstt",
+        bytes: 5,
+        sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    }];
 
     static SMALL: ModelSpec = ModelSpec {
-        id: "cohere-test",
-        label: "Cohere test",
+        id: "tstt-test",
+        label: "tstt test",
         repo: "r/x",
         revision: "0000000000000000000000000000000000000000",
-        base_url: None,
-        is_tstt: false,
-        total_bytes: 15,
+        base_url: "https://tinycloud-models.sam-335.workers.dev/test/v1",
+        total_bytes: 5,
         min_memory_bytes: 0,
         files: &SMALL_FILES,
     };
 
     fn write_small(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
-        for (file, contents) in SMALL.files.iter().zip(["a", "bb", "ccc", "dddd", "eeeee"]) {
-            std::fs::write(dir.join(file.name), contents).unwrap();
-        }
+        std::fs::write(dir.join("model.q8.tstt"), "hello").unwrap();
     }
 
     #[test]
-    fn integrity_checks_every_files_size_digest_and_type() {
+    fn integrity_checks_size_digest_and_type() {
         let root = temp_root();
         let dir = root.join("model");
         write_small(&dir);
         assert!(is_present(&dir, &SMALL));
         assert_eq!(verify_model_integrity(&dir, &SMALL), Ok(()));
-        // Same size, other bytes: every file's digest is read, the last one included.
-        std::fs::write(dir.join("model.safetensors"), "eeeef").unwrap();
+        assert!(dir.exists());
+
+        // Same-size corrupted file is evicted on verify so the user can re-download cleanly.
+        std::fs::write(dir.join("model.q8.tstt"), "world").unwrap();
         assert!(is_present(&dir, &SMALL));
         assert_eq!(
             verify_model_integrity(&dir, &SMALL),
-            Err("model.safetensors does not match its SHA-256".into())
+            Err(CORRUPT_DOWNLOAD_ERROR.into())
         );
-        std::fs::write(dir.join("model.safetensors"), "eeeee").unwrap();
-        let good = &SMALL;
+        assert!(!dir.exists());
+        assert!(!is_present(&dir, &SMALL));
 
-        std::fs::write(dir.join("tokenizer.json"), "cc").unwrap();
-        assert!(!is_present(&dir, good));
+        // Wrong-size file is also evicted on verify.
+        write_small(&dir);
+        std::fs::write(dir.join("model.q8.tstt"), "hi").unwrap();
+        assert!(!is_present(&dir, &SMALL));
         assert_eq!(
-            verify_model_integrity(&dir, good),
-            Err("tokenizer.json has the wrong size".into())
+            verify_model_integrity(&dir, &SMALL),
+            Err(CORRUPT_DOWNLOAD_ERROR.into())
         );
-        std::fs::write(dir.join("tokenizer.json"), "ccx").unwrap();
-        assert!(is_present(&dir, good));
-        assert_eq!(
-            verify_model_integrity(&dir, good),
-            Err("tokenizer.json does not match its SHA-256".into())
-        );
-        std::fs::write(dir.join("tokenizer.json"), "ccc").unwrap();
+        assert!(!dir.exists());
+
+        write_small(&dir);
         #[cfg(unix)]
         {
-            let outside = root.join("outside.json");
-            std::fs::write(&outside, "dddd").unwrap();
-            std::fs::remove_file(dir.join("tokenizer_config.json")).unwrap();
-            std::os::unix::fs::symlink(&outside, dir.join("tokenizer_config.json")).unwrap();
-            assert!(!is_present(&dir, good));
+            let outside = root.join("outside.tstt");
+            std::fs::write(&outside, "hello").unwrap();
+            std::fs::remove_file(dir.join("model.q8.tstt")).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("model.q8.tstt")).unwrap();
+            assert!(!is_present(&dir, &SMALL));
             assert_eq!(
-                verify_model_integrity(&dir, good),
-                Err("tokenizer_config.json is missing".into())
+                verify_model_integrity(&dir, &SMALL),
+                Err(CORRUPT_DOWNLOAD_ERROR.into())
             );
+            assert!(!dir.exists());
+            write_small(&dir);
             let linked = root.join("linked");
             std::os::unix::fs::symlink(&dir, &linked).unwrap();
-            assert!(!is_present(&linked, good));
+            assert!(!is_present(&linked, &SMALL));
+            assert!(verify_model_integrity(&linked, &SMALL).is_err());
+            assert!(std::fs::symlink_metadata(&linked).is_err());
+            assert!(dir.exists(), "removing symlink must not delete target dir");
         }
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn install_renames_a_complete_staging_folder_and_cleans_stale_ones() {
+    fn same_size_corrupted_model_is_evicted_and_not_short_circuited_by_download() {
         let root = temp_root();
-        let stale = root.join("cohere-test.staging.old");
+        let dir = model_dir(&root, &SMALL);
+        write_small(&dir);
+        assert!(is_present_and_verified(&dir, &SMALL));
+        assert!(dir.exists());
+
+        // Overwrite with same byte length ("world", 5 bytes) to simulate on-disk corruption.
+        std::fs::write(dir.join("model.q8.tstt"), "world").unwrap();
+        assert!(is_present(&dir, &SMALL), "size-only check still sees file");
+        assert!(
+            !is_present_and_verified(&dir, &SMALL),
+            "download pre-check must reject same-size corrupted model instead of short-circuiting"
+        );
+        assert!(
+            !dir.exists() && !is_present(&dir, &SMALL),
+            "corrupt model folder must be removed so re-download and picker state recover"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn install_renames_complete_staging_folder_and_cleans_stale_ones() {
+        let root = temp_root();
+        let stale = root.join("tstt-test.staging.old");
         std::fs::create_dir_all(stale.join("x")).unwrap();
-        let other = root.join("cohere-test-nano.staging.keep");
+        let other = root.join("tstt-other.staging.keep");
         std::fs::create_dir_all(&other).unwrap();
         clean_stale_staging(&root, &SMALL).unwrap();
         assert!(!stale.exists());
-        assert!(
-            other.exists(),
-            "another model's staging folder is left alone"
-        );
+        assert!(other.exists());
 
-        let staging = root.join("cohere-test.staging.new");
+        let staging = root.join("tstt-test.staging.new");
         write_small(&staging);
         let earlier = model_dir(&root, &SMALL);
         std::fs::create_dir_all(&earlier).unwrap();
-        std::fs::write(earlier.join("config.json"), "partial").unwrap();
+        std::fs::write(earlier.join("model.q8.tstt"), "old").unwrap();
         let installed = install(&root, &SMALL, &staging).unwrap();
         assert_eq!(installed, earlier);
         assert!(is_present(&installed, &SMALL));
         assert!(!staging.exists());
 
-        let incomplete = root.join("cohere-test.staging.short");
-        write_small(&incomplete);
-        std::fs::remove_file(incomplete.join("model.safetensors")).unwrap();
-        assert!(install(&root, &SMALL, &incomplete).is_err());
-        let extra = root.join("cohere-test.staging.extra");
+        let extra = root.join("tstt-test.staging.extra");
         write_small(&extra);
         std::fs::write(extra.join("notes.txt"), "x").unwrap();
         assert!(install(&root, &SMALL, &extra).is_err());
@@ -930,7 +1019,7 @@ mod tests {
     fn staging_folders_and_files_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let root = temp_root();
-        let models = root.join("models/cohere");
+        let models = root.join("models/tstt");
         prepare_root(&models).unwrap();
         assert_eq!(
             std::fs::metadata(&models).unwrap().permissions().mode() & 0o777,
@@ -938,51 +1027,10 @@ mod tests {
         );
         let file = create_private_file(&models.join("f")).unwrap();
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(
-            create_private_file(&models.join("f")).is_err(),
-            "never reuses a file"
-        );
+        assert!(create_private_file(&models.join("f")).is_err());
         let link = root.join("link");
         std::os::unix::fs::symlink(&models, &link).unwrap();
         assert!(prepare_root(&link).is_err());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn the_helper_counts_only_with_its_shaders() {
-        let root = temp_root();
-        let bin = root.join("MacOS");
-        let resources = root.join("Resources");
-        std::fs::create_dir_all(&bin).unwrap();
-        assert_eq!(helper_paths(&bin, &resources), None);
-        std::fs::write(bin.join(HELPER_NAME), "#!").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                bin.join(HELPER_NAME),
-                std::fs::Permissions::from_mode(0o644),
-            )
-            .unwrap();
-            let metallib = resources.join(METALLIB_RELATIVE);
-            std::fs::create_dir_all(metallib.parent().unwrap()).unwrap();
-            std::fs::write(&metallib, "MTLB").unwrap();
-            assert_eq!(helper_paths(&bin, &resources), None, "not executable");
-            std::fs::set_permissions(
-                bin.join(HELPER_NAME),
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .unwrap();
-            assert_eq!(
-                helper_paths(&bin, &resources),
-                Some(HelperPaths {
-                    binary: bin.join(HELPER_NAME),
-                    metallib
-                })
-            );
-            std::fs::remove_file(resources.join(METALLIB_RELATIVE)).unwrap();
-            assert_eq!(helper_paths(&bin, &resources), None, "no shaders");
-        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }
