@@ -126,8 +126,6 @@ interface TcwProbe {
     }) => Promise<{ ok: boolean; data?: { keys?: string[] } }>;
   };
   secrets: {
-    isUnlocked: boolean;
-    unlock: () => Promise<{ ok: boolean; error?: { message?: string } }>;
     get: (
       name: string,
       opts?: { scope?: string },
@@ -397,16 +395,6 @@ async function resetConnectorState(page: Page): Promise<void> {
             setTimeout(() => r(`${what}:TIMED_OUT`), ms),
           ),
         ]);
-      if (!tcw.secrets.isUnlocked) {
-        const unlock = await raceTimeout(
-          tcw.secrets.unlock(),
-          30_000,
-          "unlock",
-        );
-        if (typeof unlock === "string") return unlock;
-        if (!unlock.ok)
-          return `unlock failed: ${unlock.error?.message ?? "unknown"}`;
-      }
       // A missing key is the normal case on a clean space, not a failure.
       const del = await raceTimeout(
         tcw.secrets.delete(args.secretName),
@@ -667,13 +655,6 @@ async function probeStorage(page: Page): Promise<StorageProbe> {
           }
         }
 
-        if (!tcw.secrets.isUnlocked) {
-          const unlock = await tcw.secrets.unlock();
-          if (!unlock.ok)
-            notes.push(
-              `secrets unlock failed: ${unlock.error?.message ?? "unknown"}`,
-            );
-        }
         const secret = await tcw.secrets.get(args.secretName);
         const secretMatches = secret.ok && secret.data === args.apiKey;
         // A bare `secretReadBack=false` is undiagnosable — say whether the read
@@ -854,14 +835,6 @@ async function runSecretsProbe(): Promise<void> {
       }
 
       // The same read through the product surface, for comparison.
-      if (!tcw.secrets.isUnlocked) {
-        const unlock = await race(tcw.secrets.unlock(), 30_000);
-        if ((unlock as any)?.__timedOut) notes.push("secrets.unlock TIMED_OUT");
-        else if (!(unlock as any)?.ok)
-          notes.push(
-            `secrets.unlock failed: ${(unlock as any)?.error?.message}`,
-          );
-      }
       const viaSecrets = describe(
         await race(tcw.secrets.get("FIREFLIES_API_KEY"), 30_000),
       );

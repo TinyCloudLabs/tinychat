@@ -3,6 +3,7 @@ import { CALENDAR_LINK_EVENT_FIELDS, linkedCalendarLink, unlinkedCalendarLink } 
 
 import { writeRowCalendarLink } from "@/lib/calendarLink/calendarLinkRows";
 import { at, BACKEND, CALENDAR_EVENTS, calendarLinkSpace, timed, type CalendarLinkSpace } from "@/lib/calendarLink/calendarLinkSpace.fixture";
+import { SECRETS_UNAVAILABLE_IN_APP_MESSAGE, setSecretsAvailableForTests } from "@/lib/openkeyNative";
 import { resetVaultSecretCacheForTests } from "./connectorSecrets";
 import {
   CALENDAR_LINK_SECRET, disconnectCalendarLink, GOOGLE_CALENDAR_LINK_SCOPE, listCalendarLinkEvents, onCalendarLinkStatus,
@@ -22,6 +23,7 @@ let space: CalendarLinkSpace;
 beforeEach(() => { space = calendarLinkSpace(); });
 // Linking never talks to Calendar autojoin, whatever it does.
 afterEach(() => { expect(space.requests.filter((request) => request.url.includes("autojoin"))).toEqual([]); });
+afterEach(() => setSecretsAvailableForTests(null));
 
 describe("connecting", () => {
   test("keeps the token in a secret of its own, and a status that reads while the vault is locked", async () => {
@@ -35,7 +37,7 @@ describe("connecting", () => {
     expect([...space.vault.keys()]).toEqual([SECRET_SLOT]);
     expect(JSON.parse(space.vault.get(SECRET_SLOT)!)).toEqual({ v: 1, token: "refresh-link", grant: GRANT });
     expect(heard).toEqual([space.tcw]);
-    space.secrets.isUnlocked = false;
+    setSecretsAvailableForTests(false);
     expect(await readCalendarLinkStatus(space.tcw)).toEqual({ state: "connected", connectedAt: expect.any(String) });
   });
 
@@ -47,11 +49,10 @@ describe("connecting", () => {
     expect(await readCalendarLinkStatus(space.tcw)).toEqual({ state: "off" });
   });
 
-  test("a vault that stays locked stores nothing", async () => {
-    space.secrets.isUnlocked = false;
-    space.secrets.unlockable = false;
+  test("a session without secrets stores nothing", async () => {
+    setSecretsAvailableForTests(false);
     expect(await saveCalendarLinkConnection(space.tcw, { refreshToken: "refresh-link", desktop: false, scope: GOOGLE_CALENDAR_LINK_SCOPE }))
-      .toEqual({ ok: false, reason: "locked", message: "The vault is locked" });
+      .toEqual({ ok: false, reason: "locked", message: SECRETS_UNAVAILABLE_IN_APP_MESSAGE });
     expect(space.vault.size).toBe(0);
     expect(await readCalendarLinkStatus(space.tcw)).toEqual({ state: "off" });
   });
@@ -142,12 +143,12 @@ describe("reading the calendar", () => {
       expect(await listCalendarLinkEvents(space.deps, WINDOW)).toEqual({ ok: false, reason: "unavailable" });
       expect(await readCalendarLinkStatus(space.tcw)).toMatchObject({ state: "connected" });
     }
-    space.secrets.isUnlocked = false;
+    setSecretsAvailableForTests(false);
     expect(await listCalendarLinkEvents(space.deps, WINDOW)).toEqual({ ok: false, reason: "locked" });
     expect(await readCalendarLinkStatus(space.tcw)).toMatchObject({ state: "connected" });
     expect(heard).toEqual([]);
 
-    space.secrets.isUnlocked = true;
+    setSecretsAvailableForTests(null);
     space.google.refresh = () => json({ error: "invalid_grant", error_description: "Token has been expired or revoked.", upstream_status: 400 }, 400);
     expect(await listCalendarLinkEvents(space.deps, WINDOW)).toEqual({ ok: false, reason: "needs-reconnect" });
     expect(await readCalendarLinkStatus(space.tcw)).toEqual({ state: "needs-reconnect" });
@@ -239,7 +240,7 @@ describe("disconnecting", () => {
     // The secret is gone from the vault (another device unlinked), and this session has not read it yet.
     space.vault.clear();
     resetVaultSecretCacheForTests();
-    space.secrets.isUnlocked = false;
+    setSecretsAvailableForTests(false);
 
     expect(await disconnect(space)).toEqual({ upstream: "no-token", removedDetails: null });
     expect(revokes(space)).toEqual([]);

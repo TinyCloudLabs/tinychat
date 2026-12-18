@@ -6,7 +6,7 @@
 // rules under test are the drain-trigger handoff's non-negotiables:
 //
 //   1. MOUNT NEVER UNLOCKS — a locked vault is a silent no-op, and
-//      `secrets.unlock` is not even wired into the headless path;
+//      the interactive unlock is not even wired into the headless path;
 //   2. no double drain — the headless run and the Settings surface share one
 //      serialized lane, so overlapping mounts cannot fetch a meeting twice;
 //   3. a route-disabled 404 latches DARK for the whole session — one cheap
@@ -88,30 +88,33 @@ function connection(patch: Partial<ConnectorConnection> = {}): ConnectorConnecti
   };
 }
 
-/** A tcw whose vault records unlock attempts instead of prompting. */
+const VAULT_SESSION = { address: "0x00000000000000000000000000000000000000a1", chainId: 1 };
+
+/** A tcw whose connector keys' grant is held or missing (a locked vault), and
+ *  which records permission requests instead of prompting. */
 function tcwWithVault(unlocked: boolean) {
   let unlockCalls = 0;
   const tcw = {
-    secrets: {
-      isUnlocked: unlocked,
-      unlock: async () => {
-        unlockCalls += 1;
-        return { ok: true };
-      },
+    session: () => VAULT_SESSION,
+    hasPermissions: () => unlocked,
+    requestPermissions: async () => {
+      unlockCalls += 1;
+      return { approved: false };
     },
+    secrets: {},
   } as unknown as TinyCloudWeb;
   return { tcw, unlockCalls: () => unlockCalls };
 }
 
-/** The targetedSync idiom: reaching unlock at all fails the run loudly. */
+/** The targetedSync idiom: asking for the grant at all fails the run loudly. */
 function explodingVaultTcw(unlocked: boolean): TinyCloudWeb {
   return {
-    secrets: {
-      isUnlocked: unlocked,
-      unlock: () => {
-        throw new Error("the headless drain must never trigger an unlock prompt");
-      },
+    session: () => VAULT_SESSION,
+    hasPermissions: () => unlocked,
+    requestPermissions: () => {
+      throw new Error("the headless drain must never trigger an unlock prompt");
     },
+    secrets: {},
   } as unknown as TinyCloudWeb;
 }
 
@@ -365,7 +368,7 @@ describe("user-visible surface", () => {
 // ── Constraint 1: MOUNT NEVER UNLOCKS ────────────────────────────────
 
 describe("mount never unlocks", () => {
-  test("a locked vault with queued meetings never reaches tcw.secrets.unlock", async () => {
+  test("a locked vault with queued meetings never asks for the grant", async () => {
     const b = backend({ pending: [item("m1"), item("m2")] });
     const vault = tcwWithVault(false);
     const { promise } = start(b, { tcw: vault.tcw });
@@ -980,9 +983,11 @@ describe("Fireflies catch-up ignores the dark webhook route", () => {
   test("unlock after a feature-dark mount still runs the real Fireflies client and engine", async () => {
     const harness = realCatchUpHarness();
     const b = backend({ config: { status: "feature-dark" } });
-    const vault = { isUnlocked: false };
+    const vault = { granted: false };
     const tcw = {
-      secrets: vault,
+      session: () => VAULT_SESSION,
+      hasPermissions: () => vault.granted,
+      secrets: {},
       kv: {
         get: async () => ({ ok: true, data: { data: null } }),
       },
@@ -1011,7 +1016,7 @@ describe("Fireflies catch-up ignores the dark webhook route", () => {
     expect(readBackgroundDrainRecord()?.featureDark).toBe(true);
     expect(harness.calls).toEqual([]);
 
-    vault.isUnlocked = true;
+    vault.granted = true;
     await resumeBackgroundDrain(options, "unlock");
 
     expect(harness.calls).toContain("list");

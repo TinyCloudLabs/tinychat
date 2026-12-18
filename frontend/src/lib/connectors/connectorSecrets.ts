@@ -11,6 +11,8 @@
 // reaches, first asks for them in place (`ensureConnectorSecretsGrant`, one hour by default); `isSecretsUnlocked`, which
 // every background path reads before touching a key, is false while the session lacks them, so background work waits
 // for the owner instead of prompting.
+// The vault itself has no unlock step: secrets are sealed to the account's encryption network and opened by the node
+// with the session's delegation, so a signed-in session can read and write them as soon as it holds the grant.
 
 import { SECRET_STEP_UP_DEFAULT_MS } from "@tinyboilerplate/core";
 import type { PermissionEntry, TinyCloudWeb } from "@tinycloud/web-sdk";
@@ -124,42 +126,17 @@ export async function ensureConnectorSecretsGrant(tcw: SecretsTcw, options: Conn
   }
 }
 
-/** A property read, never a prompt: the vault is open and, for "connectors", the session holds the keys' grant. */
+/** A property read, never a prompt: the session has secrets and, for "connectors", holds the keys' grant. */
 export function isSecretsUnlocked(tcw: SecretsTcw, scope: SecretsGrantScope = "connectors"): boolean {
   // Native OpenKey sessions have no secrets space at all; report locked so
   // every deferred path stays a no-op instead of touching tcw.secrets.
   if (!secretsAvailable()) return false;
-  if (scope === "connectors" && connectorSecretsGrantMissing(tcw)) return false;
-  return tcw.secrets.isUnlocked;
+  return !(scope === "connectors" && connectorSecretsGrantMissing(tcw));
 }
 
 /** What a declined or failed ask for the connector keys' grant answers. */
 export const CONNECTOR_SECRETS_GRANT_DECLINED_MESSAGE =
   "Your connector keys stay locked until you approve access to them in OpenKey.";
-
-/** Message we substitute for the cold-cache unlock failure. */
-export const UNLOCK_NEEDS_SIGN_IN_MESSAGE =
-  "Please sign out and sign back in to unlock secrets.";
-
-/**
- * True if `err` is the vault's "no signer, no cached signature" failure.
- *
- * A boot-time session restore reconnects the TinyCloud session but NOT the
- * wallet, so the vault has no signer. That is fine while the master signature
- * is still cached in IndexedDB (the warm path — unlock succeeds silently), but
- * on a cold cache (new browser profile, cleared storage, other device) the
- * vault cannot derive the master key and returns VAULT_LOCKED. The only fix
- * available to the user is a fresh sign-in, which reconnects the signer.
- */
-function isMissingUnlockSigner(err: unknown): boolean {
-  if (err === null || typeof err !== "object") return false;
-  const e = err as { code?: unknown; message?: unknown };
-  return (
-    e.code === "VAULT_LOCKED" &&
-    typeof e.message === "string" &&
-    /signer is required/i.test(e.message)
-  );
-}
 
 // ── Unlock-event registry (I2) ───────────────────────────────────────
 //
@@ -232,29 +209,18 @@ export async function unlockSecrets<E>(
       error: { code: "secrets-unavailable", message: SECRETS_UNAVAILABLE_IN_APP_MESSAGE } as E,
     };
   }
-  // Every caller is a user's action, so the connector keys' grant is asked for here, once, before the vault opens.
+  // Every caller is a user's action, so the connector keys' grant is asked for here, once. The vault needs no
+  // unlock of its own: a signed-in session opens secrets through the encryption network.
   if (scope === "connectors" && !(await ensureConnectorSecretsGrant(tcw, grantOptions))) {
     return {
       ok: false,
       error: { code: "secrets-grant-declined", message: CONNECTOR_SECRETS_GRANT_DECLINED_MESSAGE } as E,
     };
   }
-  // An open vault that only lacked the grant needs no second unlock.
-  const result = (tcw.secrets.isUnlocked === true ? { ok: true, data: undefined } : await tcw.secrets.unlock()) as SecretsResult<void, E>;
-  // Rewrite only this one error's message into something the user can act on.
-  // The code and the rest of the error are preserved for logs — no swallowing,
-  // no retry, no fallback.
-  if (!result.ok && isMissingUnlockSigner(result.error)) {
-    return {
-      ok: false,
-      error: { ...result.error, message: UNLOCK_NEEDS_SIGN_IN_MESSAGE },
-    };
-  }
-  // Notify on ok only — a failed unlock (including the rewritten one) did not
-  // open the vault, so no re-arm may fire. Fire-and-forget: subscribers must
-  // not delay the caller.
-  if (result.ok) notifySecretsUnlocked();
-  return result;
+  // Notify on ok only — a declined grant opened nothing, so no re-arm may fire.
+  // Fire-and-forget: subscribers must not delay the caller.
+  notifySecretsUnlocked();
+  return { ok: true, data: undefined };
 }
 
 /** Where a key lives in the vault: a connector's descriptor, or another source key's name. */
@@ -269,8 +235,7 @@ export type SecretLocation = Pick<ConnectorDescriptor, "secretName" | "secretSco
 //   - Keyed by (the session's `tcw.did`, scope, name). A tcw that exposes no
 //     identity BYPASSES the cache entirely (every read hits the vault).
 //   - Bound to ONE tcw instance + identity: any other instance or DID drops
-//     every entry first (account switch / re-sign-in), as does the vault
-//     reporting `secrets.isUnlocked === false` (lock) and local sign-out
+//     every entry first (account switch / re-sign-in), as does local sign-out
 //     (`clearVaultSecretCache`, called from App's `completeLocalSignOut`).
 //   - Successes only. A failed/locked read is never stored; concurrent reads
 //     of one key share one in-flight promise that is dropped when it settles.
@@ -310,8 +275,7 @@ function sessionIdentity(tcw: SecretsTcw): string | null {
 function cacheKeyFor(tcw: SecretsTcw, descriptor: SecretLocation): string | null {
   const identity = sessionIdentity(tcw);
   if (identity === null) return null;
-  const locked = tcw.secrets.isUnlocked === false;
-  if (locked || (cacheBinding && (cacheBinding.tcw !== tcw || cacheBinding.identity !== identity))) {
+  if (cacheBinding && (cacheBinding.tcw !== tcw || cacheBinding.identity !== identity)) {
     clearVaultSecretCache();
   }
   cacheBinding ??= { tcw, identity };
