@@ -377,6 +377,8 @@ test("a card that says a rule answered it is marked when no active rule of that 
     [activeRule(), activeRule({ id: "rule-r", state: "revoked", revokedAt: "2026-12-02T00:00:00Z" })]).source);
   await settle();
   const markOn = async (cardId: string) => {
+    const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+    if (!rowOf(host, cardId) && historyToggle) await act(async () => historyToggle.click());
     await openCard(host, cardId);
     await settle();
     expect(rowOf(host, cardId)!.querySelector('button[aria-label="Show less"]')).not.toBeNull();
@@ -413,6 +415,8 @@ test("an update is marked when the card it names is missing, outside the rule, o
   ], [activeRule()]).source);
   await settle();
   const markOn = async (cardId: string) => {
+    const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+    if (!rowOf(host, cardId) && historyToggle) await act(async () => historyToggle.click());
     await openCard(host, cardId);
     await settle();
     const mark = rowOf(host, cardId)!.querySelector("[data-auto-approval-unmatched]");

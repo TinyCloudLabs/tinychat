@@ -216,20 +216,15 @@ async function openCard(record: Record<string, unknown>) {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host); roots.add(root);
   await act(async () => root.render(<FeedViewEntries realEntries={[]} source={sourceFor(record)} />));
-  // Open the card in place: Needs you opens its first card itself; an answered one waits in Pending; the rest are rows.
+  // Open every card in place: Pending and History start minimized; expand both before opening all rows.
   const pending = host.querySelector<HTMLButtonElement>('section[aria-label="Pending"] > button[aria-expanded="false"]');
   if (pending) await act(async () => pending.click());
+  const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+  if (historyToggle) await act(async () => historyToggle.click());
   const row = () => [...host.querySelectorAll<HTMLElement>("li[data-card-key]")].filter((item) => !item.querySelector("article"))
     .map((item) => item.querySelector<HTMLButtonElement>('button[aria-expanded="false"]:not([aria-haspopup])')).find(Boolean) ?? null;
   for (let next = row(); next; next = row()) await act(async () => next!.click());
   const titled = () => [...host.querySelectorAll<HTMLElement>("article")].find((node) => [...node.children].some((child) => child.tagName === "H2" && child.textContent === record.title));
-  // A record its agent closed (a rolled-back ship, a lifted hold) is in History, not the live feed.
-  if (!titled()) {
-    const history = host.querySelector<HTMLInputElement>('[role="radiogroup"][aria-label="Feed view"] input[value="history"]');
-    expect(history !== null).toBe(true);
-    await act(async () => history!.click());
-    for (let next = row(); next; next = row()) await act(async () => next!.click());
-  }
   const article = titled();
   expect(article !== undefined).toBe(true);
   const details = [...article!.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((node) => node.textContent?.trim().startsWith("Details"));

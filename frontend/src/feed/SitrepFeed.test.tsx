@@ -107,6 +107,8 @@ async function mount(source: HomeFeedSource) {
 async function openAll(host: ParentNode) {
   const pending = host.querySelector<HTMLButtonElement>('section[aria-label="Pending"] > button[aria-expanded="false"]');
   if (pending) await act(async () => pending.click());
+  const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+  if (historyToggle) await act(async () => historyToggle.click());
   // Opening one card re-renders the list, so look again each time.
   for (let next = row(host); next; next = row(host)) await act(async () => next!.click());
 }

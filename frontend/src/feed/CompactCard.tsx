@@ -7,6 +7,25 @@ import { AlarmClockIcon, ArrowUpRightIcon, CheckCheckIcon, CheckIcon, CircleAler
 
 import { AgentMark, ConnectedAgentLabel, PlatformName, type Platform } from "./AgentMark";
 import { cardTypeLabel, OUTBOUND_TYPES, type CardType } from "./feedData";
+import type { ArrivalKind } from "./sessionOrder";
+
+/** Marks a card that arrived or received an agent update mid-session so the reader spots live changes at next + 1. */
+export function ArrivalBadge({ kind }: { kind?: ArrivalKind }) {
+  if (!kind) return null;
+  const tone = kind === "new"
+    ? "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:border-indigo-400/30 dark:bg-indigo-400/15 dark:text-indigo-300"
+    : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/15 dark:text-amber-300";
+  const dot = kind === "new" ? "bg-indigo-600 dark:bg-indigo-400" : "bg-amber-600 dark:bg-amber-400";
+  return (
+    <span
+      data-arrival-badge={kind}
+      className={`inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11px] font-semibold tracking-[0.01em] ${tone}`}
+    >
+      <span aria-hidden className={`size-1.5 rounded-full ${dot}`} />
+      {kind === "new" ? "New" : "Updated"}
+    </span>
+  );
+}
 
 /** A card's status as the compact card and the grid show it. `status` is cardStatus's word, or a post's progress. */
 export function StatusMark({ status }: { status?: string }) {
@@ -104,10 +123,12 @@ export function DueMark({ due, now, className = "" }: { due: string; now?: numbe
   return <span title={Number.isNaN(at.getTime()) ? undefined : `Due ${at.toLocaleString()}`} className={`font-medium ${overdue ? "text-destructive" : "text-foreground"} ${className}`}>{text}</span>;
 }
 
-export function CompactCard({ agentKey, author, connectedAgent, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, courier, onOpen, controls, opensPage = false, layout = "row", editorial = false }: {
+export function CompactCard({ agentKey, author, connectedAgent, platform, priority, due, now, status, replies, text, note, suggestion, thumb, type, arrival, courier, onOpen, controls, opensPage = false, layout = "row", editorial = false }: {
   agentKey: string; author: string; platform?: Platform; connectedAgent?: boolean;
   /** The card's task type, at the top of the row's end, or at the top right of a tile (TypeLabel). */
   type?: CardType;
+  /** Live arrival marker ("new" or "updated") when inserted mid-session. */
+  arrival?: ArrivalKind;
   /**
    * A Courier message: the Courier mark and its sender make a line under its text, and `via`, the agent that
    * relayed it, is in its accessible name; the open card shows it.
@@ -176,8 +197,8 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
         <span className={`min-w-0 truncate font-medium text-foreground/80 ${connected ? "max-w-[70%]" : ""}`}>{courier?.from ?? author}</span>
         {courier?.from && <span className="sr-only">{`via ${courier.via}`}</span>}
         {origin}
-        {/* The task type, at the top right of the tile, as on the row. */}
-        {type && <span className="ml-auto flex shrink-0 items-center"><TypeLabel type={type} /></span>}
+        {/* The live arrival mark and task type, at the top right of the tile, as on the row. */}
+        {(arrival || type) && <span className="ml-auto flex shrink-0 items-center gap-1.5"><ArrivalBadge kind={arrival} /><TypeLabel type={type} /></span>}
       </span>
       <span className={textClass}>{doneMark}{text}</span>
       {noteLine}
@@ -185,9 +206,9 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
       {(marks || due) && <span className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-1 text-meta text-muted-foreground">{marks}{due && <DueMark due={due} now={now} className="whitespace-nowrap" />}</span>}
     </button>;
   }
-  const hasEnd = !!thumb || !!type || !!due || hasMarks;
+  const hasEnd = !!arrival || !!thumb || !!type || !!due || hasMarks;
   // The row can omit the author, so its accessible name leads with it (a verified Courier message: its verified sender, as the sender line shows); the name replaces the button's own text, so it carries the rest of the row too.
-  const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, type && cardTypeLabel(type), (editorial || !needsYou) && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
+  const name = [courier?.from ?? author, connected && "Connected agent", text, note, suggestionText, courier && `via ${courier.via}`, arrival === "new" ? "New" : arrival === "updated" ? "Updated" : undefined, type && cardTypeLabel(type), (editorial || !needsYou) && status !== "Information" && status, (priority === 0 || priority === 1) && `Priority ${priority}`, replies?.count && repliesWords(replies), due && dueLabel(due, now).text]
     .filter((part): part is string => typeof part === "string" && part.trim() !== "").join(". ");
   if (editorial) {
     return (
@@ -205,6 +226,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
           {courier?.from && <span className="sr-only">{`via ${courier.via}`}</span>}
           {origin}
           <span className="ml-auto flex shrink-0 items-center gap-2">
+            <ArrivalBadge kind={arrival} />
             <TypeLabel type={type} />
             {due && <DueMark due={due} now={now} className="whitespace-nowrap text-[12px]" />}
             {needsYou ? <StatusMark status={status} /> : marks}
@@ -244,6 +266,7 @@ export function CompactCard({ agentKey, author, connectedAgent, platform, priori
       </span>}
     </span>
     {hasEnd && <span className="flex shrink-0 flex-col items-end gap-1 text-meta text-muted-foreground">
+      <ArrivalBadge kind={arrival} />
       <TypeLabel type={type} />
       {thumb ? <span className="relative size-11 overflow-hidden rounded-[10px] border border-border bg-muted">
         <img src={thumb.src} alt="" loading="lazy" className="size-full object-cover" />

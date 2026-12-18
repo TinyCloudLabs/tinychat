@@ -8,7 +8,7 @@
 //   <MorphConfig>                                    one around every list of cards (and anything between them)
 //     <ul>…<MorphItem key={key} contentKey={open ? "full" : "compact"} data-card-key={key}>…</MorphItem>…</ul>
 //   </MorphConfig>
-import { createContext, type ReactNode, type Ref, useContext, useRef } from "react";
+import { createContext, type FocusEventHandler, type PointerEventHandler, type ReactNode, type Ref, useContext, useRef } from "react";
 import { AnimatePresence, LayoutGroup, LazyMotion, MotionConfig, type Transition, m, useIsPresent, useReducedMotion } from "motion/react";
 
 import { cn } from "@/lib/utils";
@@ -60,6 +60,8 @@ export type MorphItemProps = {
   className?: string;
   /** Out of sight but still mounted (a card whose answer waits out its undo window). */
   hidden?: boolean;
+  onPointerDownCapture?: PointerEventHandler<HTMLLIElement>;
+  onFocusCapture?: FocusEventHandler<HTMLLIElement>;
 } & {
   /** `data-*` attributes reach the `<li>` (the feed finds cards by `data-card-key`). */
   [attribute: `data-${string}`]: string | number | boolean | undefined;

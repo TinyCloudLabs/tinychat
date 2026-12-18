@@ -361,6 +361,8 @@ describe("An expired post", () => {
     const store = createStore([entry]);
     store.source.sendMessage = async (_entry, message) => ({ ...message, sequence: 1 }) as FeedResponse;
     const host = await mountFeed(store.source);
+    const historyToggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+    if (historyToggle) await act(async () => historyToggle.click());
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("li[data-card-key] button")].find((node) => node.getAttribute("aria-haspopup") === "dialog")!.click());
     for (let tick = 0; tick < 5; tick++) await act(async () => {});
     const dialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((node) => node.textContent?.includes("Which one?"));

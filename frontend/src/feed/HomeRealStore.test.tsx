@@ -194,9 +194,14 @@ async function mount(transport: ReturnType<typeof observedSource>, { open = true
  * Opens every short card in place, as the owner taps a card before answering it (cards are compact by default).
  * Answered cards still waiting or done sit in the Pending card at the end (Sam, 11-13): it is opened first.
  */
+async function expandHistory(host: HTMLElement) {
+  const toggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+  if (toggle) await act(async () => toggle.click());
+}
 async function openCards(host: HTMLElement) {
   const pending = host.querySelector<HTMLButtonElement>('section[aria-label="Pending"] > button[aria-expanded="false"]');
   if (pending) await act(async () => pending.click());
+  await expandHistory(host);
   for (const item of host.querySelectorAll<HTMLElement>("li[data-card-key]")) {
     if (item.querySelector("article")) continue;
     const toggle = item.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
@@ -569,8 +574,9 @@ test("Drop this card writes one feed.drop message once the bar's 5 s pass, held 
   expect(header(rows[0]!)).toEqual({ responseId: rows[0]!.responseId, cardId: "plain-card", revision: 1, issuanceId: "plain-issuance-1", kind: "message", text: "Dropped", createdAt: COMMITTED });
   expect(value(await readFeedResponsePayload(agent.responses, rows[0]!))).toEqual({ type: "feed.drop", version: 1, data: {} });
   expect(outboxKeys()).toEqual([]);
-  // Out of Needs you and Updates, a row under History, marked Dropped.
+  // Out of Needs you and Updates, a row under History (collapsed by default), marked Dropped.
   await transport.notify();
+  await expandHistory(view.host);
   const done = view.host.querySelector<HTMLElement>('section[aria-label="History"]');
   expect(done?.textContent).toContain("Book the Thursday flight?");
   expect(done?.querySelector("article")).toBeNull();
@@ -606,6 +612,7 @@ test("Acknowledge on a plain update: the card stays away while its write is in f
   await transport.notify();
   await countdown(transport, 2000);
   expect(listed()).toBe(false);
+  await expandHistory(view.host);
   const history = view.host.querySelector<HTMLElement>('section[aria-label="History"]');
   const item = [...history?.querySelectorAll<HTMLElement>("li[data-card-key]") ?? []].find((node) => node.textContent?.includes("The 09:10 flight was rebooked"));
   expect(item?.textContent).toContain("Acknowledged");

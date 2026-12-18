@@ -208,6 +208,11 @@ function sectionCardIds(host: HTMLElement, sectionLabel: string): string[] {
   );
 }
 
+async function expandHistory(host: HTMLElement) {
+  const toggle = host.querySelector<HTMLButtonElement>('section[aria-label="History"] button[data-history-toggle][aria-expanded="false"]');
+  if (toggle) await act(async () => toggle.click());
+}
+
 describe("Feed sorting (Most recent default) and Filter badge separation", () => {
   test("migrates legacy empty string sort preference to Most recent", () => {
     restoreDom = installDom();
@@ -306,9 +311,10 @@ describe("Expired feed cards lifecycle", () => {
     const feed = makeFeed([liveCard, expiredPlain, expiredTyped, snoozedCard]);
     const host = await mountFeed(feed.source);
 
-    // Expired cards are out of Needs you and Updates, and in History with an Expired status.
+    // Expired cards are out of Needs you and Updates, and in History (collapsed by default) with an Expired status.
     expect(sectionCardIds(host, "Needs you")).toEqual(["live-1"]);
     expect(sectionCardIds(host, "Updates")).toEqual([]);
+    await expandHistory(host);
     expect(sectionCardIds(host, "History")).toEqual(["snz-1", "exp-2", "exp-1"]);
     expect(rowText(host, "exp-1")).toContain("Expired");
     expect(rowText(host, "exp-2")).toContain("Expired");
@@ -373,6 +379,7 @@ describe("Expired feed cards lifecycle", () => {
 
     // Folded card moved to History at once, marked Expired.
     expect(sectionCardIds(host, "Needs you")).toEqual(["exp-open"]);
+    await expandHistory(host);
     expect(sectionCardIds(host, "History")).toEqual(["exp-folded"]);
     expect(rowText(host, "exp-folded")).toContain("Expired");
     // Open card stays mounted in place (not also in History), says it is now expired, and the late-answer line appears
@@ -493,6 +500,7 @@ describe("Typed cards past their expiry", () => {
     const feed = makeFeed([typedEntry("card-explicit", ask), typedEntry("card-live", live)]);
     const host = await mountFeed(feed.source);
     expect(sectionCardIds(host, "Needs you")).toEqual(["card-live"]);
+    await expandHistory(host);
     expect(sectionCardIds(host, "History")).toEqual(["card-explicit"]);
     expect(rowText(host, "card-explicit")).toContain("Expired");
 
@@ -531,6 +539,7 @@ describe("Typed cards past their expiry", () => {
     const feed = makeFeed([typedEntry("card-default", ask), typedEntry("card-task", task, { needsResponse: true })]);
     const host = await mountFeed(feed.source);
     expect(sectionCardIds(host, "Needs you")).toEqual([]);
+    await expandHistory(host);
     expect(sectionCardIds(host, "History").sort()).toEqual(["card-default", "card-task"]);
     expect(rowText(host, "card-default")).toContain("Expired");
     expect(rowText(host, "card-task")).toContain("Expired");
@@ -568,6 +577,7 @@ describe("Typed cards past their expiry", () => {
     await fakeClock.advance(2500);
 
     expect(sectionCardIds(host, "Needs you")).toEqual(["card-open"]);
+    await expandHistory(host);
     expect(sectionCardIds(host, "History")).toEqual(["card-folded"]);
     expect(rowText(host, "card-folded")).toContain("Expired");
     expectExpiredAsk(article(host, "Open typed ask"));
@@ -602,6 +612,7 @@ describe("Cards that are over keep their word past their original expiry", () =>
     ]);
     const host = await mountFeed(feed.source);
     expect(sectionCardIds(host, "Needs you")).toEqual([]);
+    await expandHistory(host);
     expect(rowText(host, "card-closed")).toContain("Answered");
     expect(rowText(host, "card-dropped")).toContain("Dropped");
     expect(rowText(host, "plain-resolved")).toContain("Resolved");
@@ -669,6 +680,7 @@ describe("An answer counting down at expiry still goes", () => {
       plainEntry("update-expired", "Expired update", { kind: "update", expiresAt: "2026-11-10T11:00:00.000Z" }),
     ]);
     const host = await mountFeed(feed.source);
+    await expandHistory(host);
     const pressA = async (cardId: string) => {
       host.querySelector<HTMLElement>(`li[data-card-key*="${cardId}"] button`)!.focus();
       await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })); });
