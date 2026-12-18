@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { installDom } from "@/test/dom";
+import { resetLanesForTests } from "@/lib/localFirst/requestLanes";
 import { PersonalRequestsProvider, usePersonalRequestsOutlet } from "../feed/PersonalRequests";
 import { ASK_STRINGS } from "./askStrings";
 import { BotsNoReply, BotsRouteMissing, type AskDecision, type AskRequest, type BotsApi, type SendOptions } from "./botsApi";
@@ -23,6 +24,7 @@ let restore: (() => void) | undefined;
 let mounted: Root | undefined;
 afterEach(() => {
   if (mounted) act(() => mounted!.unmount());
+  resetLanesForTests();
   mounted = undefined;
   restore?.();
   restore = undefined;

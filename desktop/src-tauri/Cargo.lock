@@ -948,31 +948,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "axum-extra"
-version = "0.12.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be44683b41ccb9ab2d23a5230015c9c3c55be97a25e4428366de8873103f7970"
-dependencies = [
- "axum",
- "axum-core",
- "bytes",
- "form_urlencoded",
- "futures-core",
- "futures-util",
- "http 1.5.0",
- "http-body",
- "http-body-util",
- "mime",
- "pin-project-lite",
- "serde_core",
- "serde_html_form 0.2.8",
- "serde_path_to_error",
- "tower-layer",
- "tower-service",
- "tracing",
-]
-
-[[package]]
 name = "backon"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1065,8 +1040,6 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "itertools 0.13.0",
- "log",
- "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -1285,25 +1258,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86566c496f2f47d9b8147a4c8b02ffdb69c919fe0c2b2e7195d22cbba0e635c9"
 dependencies = [
  "bytes",
-]
-
-[[package]]
-name = "bzip2"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49ecfb22d906f800d4fe833b6282cf4dc1c298f5057ca0b5445e5c209735ca47"
-dependencies = [
- "bzip2-sys",
-]
-
-[[package]]
-name = "bzip2-sys"
-version = "0.1.13+1.0.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "225bff33b2141874fe80d71e07d6eec4f85c5c216453dd96388240f96e1acc14"
-dependencies = [
- "cc",
- "pkg-config",
 ]
 
 [[package]]
@@ -1730,12 +1684,6 @@ name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
-
-[[package]]
-name = "constant_time_eq"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c74b8349d32d297c9134b8c88677813a227df8f779daa29bfc29c183fe3dca6"
 
 [[package]]
 name = "convert_case"
@@ -2393,12 +2341,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "deflate64"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
-
-[[package]]
 name = "defmt"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2916,7 +2858,7 @@ dependencies = [
 
 [[package]]
 name = "exo-desktop"
-version = "0.30.1-beta.1"
+version = "0.31.0-beta.12"
 dependencies = [
  "audio-actual",
  "block2",
@@ -2946,7 +2888,6 @@ dependencies = [
  "tauri-build",
  "tauri-nspanel",
  "tauri-plugin-global-shortcut",
- "tauri-plugin-local-stt",
  "tauri-plugin-opener",
  "tauri-plugin-settings",
  "tauri-plugin-transcription",
@@ -3046,6 +2987,7 @@ dependencies = [
 [[package]]
 name = "file"
 version = "0.1.0"
+source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -3482,11 +3424,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
- "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -5646,30 +5586,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "local-model"
-version = "0.1.0"
-dependencies = [
- "am",
- "file",
- "model-downloader",
- "serde",
- "specta",
- "transcribe-soniqo",
- "transcribe-speechanalyzer",
- "whisper-local-model",
-]
-
-[[package]]
-name = "local-stt-core"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "local-model",
- "serde",
- "specta",
-]
-
-[[package]]
 name = "local-waker"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5695,27 +5611,6 @@ name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
-
-[[package]]
-name = "lzma-rs"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
-dependencies = [
- "byteorder",
- "crc",
-]
-
-[[package]]
-name = "lzma-sys"
-version = "0.1.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5fda04ab3764e6cde78b9974eec4f779acaba7c4e84b36eca3cf77c581b85d27"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
-]
 
 [[package]]
 name = "mac_address2"
@@ -5913,31 +5808,6 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "model-downloader"
-version = "0.1.0"
-dependencies = [
- "download-interface",
- "file",
- "serde",
- "specta",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "tracing",
- "zip 2.4.2",
-]
-
-[[package]]
-name = "model-manager"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "thiserror 2.0.20",
- "tokio",
- "whisper-local",
 ]
 
 [[package]]
@@ -6953,16 +6823,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
-name = "pbkdf2"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
-dependencies = [
- "digest 0.10.7",
- "hmac",
-]
-
-[[package]]
 name = "pem-rfc7468"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7293,18 +7153,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "port-killer"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f8f8abaf06419461fc718f5a0929c18d06dd825f26c066e376f365f2d8c2ec2"
-
-[[package]]
-name = "port_check"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c2749dcd0984ec1be3c01001bb1d83623a58c3c0049a99b9afec61464fa98e7"
-
-[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7463,20 +7311,6 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
-
-[[package]]
-name = "pyannote-local"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "dasp",
- "knf-rs",
- "onnx",
- "serde",
- "simsimd",
- "specta",
- "thiserror 2.0.20",
-]
 
 [[package]]
 name = "quick-error"
@@ -8562,32 +8396,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_html_form"
-version = "0.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2f2d7ff8a2140333718bb329f5c40fc5f0865b84c426183ce14c97d2ab8154f"
-dependencies = [
- "form_urlencoded",
- "indexmap 2.14.0",
- "itoa",
- "ryu",
- "serde_core",
-]
-
-[[package]]
-name = "serde_html_form"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f0346d7a342ab90f405cfc08f25d15075f944f42fcabbc5eac923829fa6d228"
-dependencies = [
- "form_urlencoded",
- "indexmap 2.14.0",
- "itoa",
- "serde_core",
- "zmij",
-]
-
-[[package]]
 name = "serde_json"
 version = "1.0.151"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8794,17 +8602,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shared_child"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e362d9935bc50f019969e2f9ecd66786612daae13e8f277be7bfb66e8bed3f7"
-dependencies = [
- "libc",
- "sigchld",
- "windows-sys 0.60.2",
-]
-
-[[package]]
 name = "shell-words"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8830,17 +8627,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "sigchld"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47106eded3c154e70176fc83df9737335c94ce22f821c32d17ed1db1f83badb1"
-dependencies = [
- "libc",
- "os_pipe",
- "signal-hook 0.3.18",
-]
 
 [[package]]
 name = "signal-hook"
@@ -8903,15 +8689,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "simsimd"
-version = "6.5.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4fb3bc3cdce07a7d7d4caa4c54f8aa967f6be41690482b54b24100a2253fa70"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "siphasher"
@@ -10131,52 +9908,6 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-local-stt"
 version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "am",
- "audio-utils",
- "axum",
- "axum-extra",
- "backon",
- "dirs",
- "download-interface",
- "file",
- "futures-util",
- "host",
- "json-patch 4.2.0",
- "language",
- "local-model",
- "local-stt-core",
- "model-downloader",
- "owhisper-client",
- "owhisper-interface",
- "port-killer",
- "port_check",
- "ractor",
- "reqwest 0.13.4",
- "serde",
- "serde_json",
- "specta",
- "strum",
- "supervisor",
- "tauri",
- "tauri-plugin",
- "tauri-plugin-settings",
- "tauri-plugin-shell",
- "tauri-plugin-sidecar2",
- "tauri-plugin-windows",
- "tauri-specta",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "tower-http",
- "tracing",
- "transcribe-soniqo",
- "transcribe-speechanalyzer",
- "transcribe-whisper-local",
- "whisper-local",
- "whisper-local-model",
-]
 
 [[package]]
 name = "tauri-plugin-misc"
@@ -10263,42 +9994,6 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "tauri-specta",
-]
-
-[[package]]
-name = "tauri-plugin-shell"
-version = "2.3.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8457dbf9e2bab1edd8df22bb2c20857a59a9868e79cb3eac5ed639eec4d0c73b"
-dependencies = [
- "encoding_rs",
- "log",
- "open",
- "os_pipe",
- "regex",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "shared_child",
- "tauri",
- "tauri-plugin",
- "thiserror 2.0.20",
- "tokio",
-]
-
-[[package]]
-name = "tauri-plugin-sidecar2"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "dirs",
- "serde",
- "specta",
- "tauri",
- "tauri-plugin",
- "tauri-plugin-shell",
- "tauri-specta",
- "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -10408,7 +10103,7 @@ dependencies = [
  "tokio",
  "url",
  "windows-sys 0.60.2",
- "zip 4.6.1",
+ "zip",
 ]
 
 [[package]]
@@ -11063,7 +10758,6 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
 ]
 
@@ -11216,36 +10910,6 @@ dependencies = [
  "swift-rs 1.0.7",
  "thiserror 2.0.20",
  "tracing",
-]
-
-[[package]]
-name = "transcribe-whisper-local"
-version = "0.1.0"
-dependencies = [
- "audio-chunking",
- "audio-interface",
- "audio-utils",
- "axum",
- "bytes",
- "futures-util",
- "hound",
- "libc",
- "model-manager",
- "owhisper-interface",
- "pyannote-local",
- "rodio",
- "serde_html_form 0.4.1",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
- "tokio",
- "tokio-util",
- "tower",
- "tracing",
- "transcribe-core",
- "whisper",
- "whisper-local",
- "ws-utils",
 ]
 
 [[package]]
@@ -12111,59 +11775,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whisper-local"
-version = "0.1.0"
-dependencies = [
- "audio-interface",
- "audio-utils",
- "dasp",
- "futures-util",
- "hound",
- "lazy_static",
- "regex",
- "rodio",
- "serde",
- "serde_json",
- "specta",
- "thiserror 2.0.20",
- "tracing",
- "uuid",
- "whisper",
- "whisper-rs",
-]
-
-[[package]]
-name = "whisper-local-model"
-version = "0.1.0"
-dependencies = [
- "language",
- "serde",
- "specta",
- "strum",
-]
-
-[[package]]
-name = "whisper-rs"
-version = "0.16.0"
-source = "git+https://codeberg.org/tazz4843/whisper-rs?rev=129b982#129b9826dc8c385f6a28198bdc4f8a275385fe85"
-dependencies = [
- "tracing",
- "whisper-rs-sys",
-]
-
-[[package]]
-name = "whisper-rs-sys"
-version = "0.15.0"
-source = "git+https://codeberg.org/tazz4843/whisper-rs?rev=129b982#129b9826dc8c385f6a28198bdc4f8a275385fe85"
-dependencies = [
- "bindgen 0.72.1",
- "cfg-if",
- "cmake",
- "fs_extra",
- "semver",
-]
-
-[[package]]
 name = "whoami"
 version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12825,23 +12436,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ws-utils"
-version = "0.1.0"
-source = "git+https://github.com/fastrepl/anarlog?rev=864ddc1f692116d128eea2692fd72b0a51007768#864ddc1f692116d128eea2692fd72b0a51007768"
-dependencies = [
- "audio-interface",
- "audio-utils",
- "axum",
- "futures-util",
- "owhisper-interface",
- "pin-project",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
 name = "x11"
 version = "2.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12906,15 +12500,6 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
-
-[[package]]
-name = "xz2"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "388c44dc09d76f1536602ead6d325eb532f5c122f17782bd57fb47baeeb767e2"
-dependencies = [
- "lzma-sys",
-]
 
 [[package]]
 name = "yoke"
@@ -13116,36 +12701,6 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "2.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fabe6324e908f85a1c52063ce7aa26b68dcb7eb6dbc83a2d148403c9bc3eba50"
-dependencies = [
- "aes",
- "arbitrary",
- "bzip2",
- "constant_time_eq",
- "crc32fast",
- "crossbeam-utils",
- "deflate64",
- "displaydoc",
- "flate2",
- "getrandom 0.3.4",
- "hmac",
- "indexmap 2.14.0",
- "lzma-rs",
- "memchr",
- "pbkdf2",
- "sha1",
- "thiserror 2.0.20",
- "time",
- "xz2",
- "zeroize",
- "zopfli",
- "zstd",
-]
-
-[[package]]
-name = "zip"
 version = "4.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa8cd6af31c3b31c6631b8f483848b91589021b28fffe50adada48d4f4d2ed1"
@@ -13167,46 +12722,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zopfli"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f05cd8797d63865425ff89b5c4a48804f35ba0ce8d125800027ad6017d2b5249"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
-
-[[package]]
-name = "zstd"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
-dependencies = [
- "zstd-safe",
-]
-
-[[package]]
-name = "zstd-safe"
-version = "7.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f49c4d5f0abb602a93fb8736af2a4f4dd9512e36f7f570d66e65ff867ed3b9d"
-dependencies = [
- "zstd-sys",
-]
-
-[[package]]
-name = "zstd-sys"
-version = "2.0.16+zstd.1.5.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
-dependencies = [
- "cc",
- "pkg-config",
-]
 
 [[package]]
 name = "zune-core"

@@ -471,7 +471,7 @@ test("a typed own answer survives Show less: reopening shows the box with the te
   expect(store.responses).toEqual([]);
 });
 
-test("new urgent arrivals cannot replace the focused response or its input node", async () => {
+test("new urgent arrivals wait behind the new-update pill while typing and cannot disturb the focused input", async () => {
   const store = persistence([decision()]);
   const view = await mount(store.source());
   await open(view.host);
@@ -481,12 +481,16 @@ test("new urgent arrivals cannot replace the focused response or its input node"
   activeInput.focus();
   store.durable.entries.unshift(decision("urgent-new", 1, 100));
   await act(async () => store.notify());
-  expect(item(view.host, "Question urgent-new")).not.toBeNull();
+  expect(item(view.host, "Question urgent-new")).toBeNull();
+  expect(hasButton(view.host, "1 new update")).toBe(true);
   expect(answer(view.host) === activeInput).toBe(true);
+  expect(activeInput.isConnected).toBe(true);
   expect(document.activeElement === activeInput).toBe(true);
   expect(activeInput.value).toBe("Still answering the original question");
   await sendReply(card(view.host, "Question decision-one"));
   expect(store.responses[0]).toMatchObject({ cardId: "decision-one", revision: 1, text: "Still answering the original question" });
+  expect(item(view.host, "Question urgent-new")).not.toBeNull();
+  expect(hasButton(view.host, "1 new update")).toBe(false);
 });
 
 test("an in-flight answer retains its exact issuance and loads its outcome after the latest snapshot replaces it", async () => {

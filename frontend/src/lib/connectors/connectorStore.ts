@@ -362,10 +362,58 @@ const schemaReadySpaces = new Set<string>();
 type SchemaFlight = { promise: Promise<StoreResult<void>>; checkpoints: Set<() => void> };
 const schemaInFlight = new Map<string, SchemaFlight>();
 
+export interface ConnectorStartupSummary {
+  connections: Record<string, ConnectorConnection>;
+  meetingSources: string[];
+}
+
+const STARTUP_SUMMARY_TTL_MS = 15_000;
+let startupSummaryGen = 0;
+const startupSummaryCache = new WeakMap<
+  TinyCloudWeb,
+  { account: string; gen: number; fetchedAt: number; promise: Promise<StoreResult<ConnectorStartupSummary>> }
+>();
+const startupSummaryInvalidationListeners = new WeakMap<TinyCloudWeb, Set<() => void>>();
+
+/**
+ * Subscribe to startup-summary invalidations for a specific `tcw` session (connector connect/sync,
+ * meeting ingest/delete, or purge). Held in a WeakMap keyed by `tcw` so uncleaned sessions never leak.
+ */
+export function subscribeConnectorStartupSummaryInvalidation(
+  tcw: TinyCloudWeb,
+  listener: () => void,
+): () => void {
+  let listeners = startupSummaryInvalidationListeners.get(tcw);
+  if (!listeners) {
+    listeners = new Set();
+    startupSummaryInvalidationListeners.set(tcw, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = startupSummaryInvalidationListeners.get(tcw);
+    current?.delete(listener);
+    if (current && current.size === 0) startupSummaryInvalidationListeners.delete(tcw);
+  };
+}
+
+function invalidateConnectorStartupSummary(tcw: TinyCloudWeb): void {
+  startupSummaryCache.delete(tcw);
+  const listeners = startupSummaryInvalidationListeners.get(tcw);
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    try {
+      listener();
+    } catch {
+      // Listener errors must never disrupt connector mutations.
+    }
+  }
+}
+
 /** For tests only — clear the per-process memo between cases. */
 export function _resetConnectorSchemaMemoForTests(): void {
   schemaReadySpaces.clear();
   schemaInFlight.clear();
+  startupSummaryGen++;
 }
 
 function schemaMemoKey(tcw: TinyCloudWeb): string {
@@ -432,6 +480,122 @@ export async function ensureSchema(tcw: TinyCloudWeb, checkpoint: () => void = (
 }
 
 // ── Connector state ─────────────────────────────────────────────────────
+
+function parseConnectionRow(row: unknown[], offset: number): ConnectorConnection | null {
+  const connectorId = cellStr(row, offset, null);
+  if (!connectorId) return null;
+  return {
+    connectorId: connectorId as ConnectorId,
+    status: (cellStr(row, offset + 1, "disconnected") ?? "disconnected") as "connected" | "disconnected",
+    lastSyncedAt: cellStr(row, offset + 2, null),
+    lastSyncStatus: cellStr(row, offset + 3, null) as "ok" | "partial" | "error" | null,
+    lastSyncError: cellStr(row, offset + 4, null),
+    itemCount: cellNum(row, offset + 5, 0) ?? 0,
+  };
+}
+
+function classifyConnectorStartupReadError(err: UnderlyingError): { missingDb: boolean; maybeMissingTable: boolean } {
+  const code = typeof err.code === "string" ? err.code : "";
+  const msg = (err.message ?? "").toLowerCase();
+  // Only a genuinely absent connectors database means zero connectors/meetings.
+  // Authorization errors (AUTH_UNAUTHORIZED) remain failures so callers like
+  // resolveActiveReplicationPrefixes fail safe to the full prefix list.
+  const missingDb = code === "SQL_DATABASE_NOT_FOUND";
+  const maybeMissingTable = code === "SQL_ERROR" || msg.includes("no such table");
+  return { missingDb, maybeMissingTable };
+}
+
+async function readConnectorStartupSummary(tcw: TinyCloudWeb): Promise<StoreResult<ConnectorStartupSummary>> {
+  const db = store(tcw);
+  const res = await db.query(
+    "SELECT 'c', connector_id, status, last_synced_at, last_sync_status, last_sync_error, item_count FROM connector_state " +
+      "UNION ALL " +
+      "SELECT DISTINCT 'm', source, NULL, NULL, NULL, NULL, NULL FROM connector_meeting",
+  );
+  if (res.ok) {
+    const connections: Record<string, ConnectorConnection> = {};
+    const sources = new Set<string>();
+    for (const row of res.data.rows as unknown[][]) {
+      if (row[0] === "c") {
+        const conn = parseConnectionRow(row, 1);
+        if (conn) connections[conn.connectorId] = conn;
+      } else if (row[0] === "m") {
+        const source = cellStr(row, 1, null);
+        if (source) sources.add(source);
+      }
+    }
+    return { ok: true, data: { connections, meetingSources: [...sources] } };
+  }
+
+  const { missingDb, maybeMissingTable } = classifyConnectorStartupReadError(res.error);
+  if (missingDb) return { ok: true, data: { connections: {}, meetingSources: [] } };
+  if (!maybeMissingTable) return fail(res.error, "getConnectorStartupSummary", storageScopeFor(tcw));
+
+  const probe = await db.query(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('connector_state', 'connector_meeting')",
+  );
+  if (!probe.ok) {
+    const probeClass = classifyConnectorStartupReadError(probe.error);
+    if (probeClass.missingDb) return { ok: true, data: { connections: {}, meetingSources: [] } };
+    return fail(probe.error, "getConnectorStartupSummary probe", storageScopeFor(tcw));
+  }
+  const existing = new Set(
+    (probe.data.rows as unknown[][]).map((row) => row[0]).filter((name): name is string => typeof name === "string"),
+  );
+  const hasState = existing.has("connector_state");
+  const hasMeetings = existing.has("connector_meeting");
+  if (!hasState && !hasMeetings) return { ok: true, data: { connections: {}, meetingSources: [] } };
+  if (hasState && hasMeetings) return fail(res.error, "getConnectorStartupSummary", storageScopeFor(tcw));
+
+  const connections: Record<string, ConnectorConnection> = {};
+  const sources = new Set<string>();
+  if (hasState) {
+    const stateRes = await db.query(
+      "SELECT connector_id, status, last_synced_at, last_sync_status, last_sync_error, item_count FROM connector_state",
+    );
+    if (!stateRes.ok) return fail(stateRes.error, "getConnectorStartupSummary(state)", storageScopeFor(tcw));
+    for (const row of stateRes.data.rows as unknown[][]) {
+      const conn = parseConnectionRow(row, 0);
+      if (conn) connections[conn.connectorId] = conn;
+    }
+  }
+  if (hasMeetings) {
+    const meetingRes = await db.query("SELECT DISTINCT source FROM connector_meeting");
+    if (!meetingRes.ok) return fail(meetingRes.error, "getConnectorStartupSummary(meetings)", storageScopeFor(tcw));
+    for (const row of meetingRes.data.rows as unknown[][]) {
+      const source = cellStr(row, 0, null);
+      if (source) sources.add(source);
+    }
+  }
+  return { ok: true, data: { connections, meetingSources: [...sources] } };
+}
+
+/**
+ * Coalesced single-query startup read of `connector_state` and distinct `connector_meeting.source`
+ * values in `connectors` SQL. Shared by FeedView, web connector recovery, and KV replica prefix
+ * discovery so startup issues one SQL invoke instead of repeated per-connector probes.
+ */
+export function getConnectorStartupSummary(tcw: TinyCloudWeb): Promise<StoreResult<ConnectorStartupSummary>> {
+  const account = `${typeof tcw.did === "string" ? tcw.did : ""}\u0000${typeof tcw.spaceId === "string" ? tcw.spaceId : ""}`;
+  const now = Date.now();
+  const cached = startupSummaryCache.get(tcw);
+  if (cached && cached.account === account && cached.gen === startupSummaryGen && now - cached.fetchedAt < STARTUP_SUMMARY_TTL_MS) {
+    return cached.promise;
+  }
+  const gen = startupSummaryGen;
+  const promise = readConnectorStartupSummary(tcw).then(
+    (result) => {
+      if (!result.ok && startupSummaryCache.get(tcw)?.promise === promise) startupSummaryCache.delete(tcw);
+      return result;
+    },
+    (error: unknown) => {
+      if (startupSummaryCache.get(tcw)?.promise === promise) startupSummaryCache.delete(tcw);
+      throw error;
+    },
+  );
+  startupSummaryCache.set(tcw, { account, gen, fetchedAt: now, promise });
+  return promise;
+}
 
 /**
  * Read-only and deliberately tolerant: this runs on settings mount (the App
@@ -536,6 +700,7 @@ export async function updateSyncState(
     ],
   );
   if (!res.ok) return fail(res.error, "updateSyncState", storageScopeFor(tcw));
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: undefined };
 }
 
@@ -628,6 +793,7 @@ export async function insertMeeting(
   const now = new Date().toISOString();
   const res = await insertMeetingRow(tcw, meeting, now, "insertMeeting(insert)");
   if (!res.ok) return res;
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: true };
 }
 
@@ -811,6 +977,7 @@ async function removeSourceMeetingRows(tcw: TinyCloudWeb, source: DeletableMeeti
   if (!schema.ok) return schema;
   const removed = await store(tcw).execute("DELETE FROM connector_meeting WHERE source = ? AND source_id = ?", [source, sourceId]);
   if (!removed.ok) return fail(removed.error, "removeSourceMeetingRows(sql)", storageScopeFor(tcw));
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: undefined };
 }
 
@@ -841,6 +1008,7 @@ export async function deleteSourceMeeting(tcw: TinyCloudWeb, source: DeletableMe
   if (late.data.unverifiedIds.length) {
     return fail({ code: "COMBINED_MEMBERS_UNKNOWN", message: "combined meeting membership cannot be determined" }, "deleteSourceMeeting(combined-late)", storageScopeFor(tcw));
   }
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: undefined };
 }
 
@@ -861,6 +1029,7 @@ export async function clearDeletedMeetings(tcw: TinyCloudWeb, source: DeletableM
     const removed = await tcw.kv.delete(key);
     if (!removed.ok && removed.error.code !== "KV_NOT_FOUND") return fail(removed.error, "clearDeletedMeetings", storageScopeFor(tcw));
   }
+  invalidateConnectorStartupSummary(tcw);
   return { ok: true, data: undefined };
 }
 
@@ -1039,6 +1208,7 @@ export async function upsertMeeting(
   if (!before.ok) return before;
   if (before.data) return deleted;
   const written = await writeMeeting(tcw, meeting, sentences, options);
+  if (written.ok) invalidateConnectorStartupSummary(tcw);
   if (!written.ok) return written;
   const after = await isMeetingDeleted(tcw, source, meeting.sourceId);
   if (!after.ok) return after;
@@ -1376,6 +1546,7 @@ export async function removeGmeetNotes(
     if (!kv.ok && kv.error?.code !== "KV_NOT_FOUND") return fail(kv.error, "removeGmeetNotes(kv)", storageScopeFor(tcw));
     const del = await store(tcw).execute("DELETE FROM connector_meeting WHERE id = ?", [row.id]);
     if (!del.ok) return fail(del.error, "removeGmeetNotes(row)", storageScopeFor(tcw));
+    invalidateConnectorStartupSummary(tcw);
     return { ok: true, data: "deleted" };
   }
   const owned = row.metadata.notes_owned_fields;
@@ -1501,6 +1672,7 @@ export async function purgeConnector(
     { sql: "DELETE FROM connector_state WHERE connector_id = ?", params: [source] },
   ]);
   if (!res.ok) return fail(res.error, "purgeConnector(sql)", storageScopeFor(tcw));
+  invalidateConnectorStartupSummary(tcw);
   // A combine in another tab or device may have read a member before the purge and written after
   // the first cascade. Its members are now gone, so a second (idempotent) pass removes it.
   const late = source === EXO_MERGED_SOURCE ? null : await deleteCombinedReferencing(tcw, source);

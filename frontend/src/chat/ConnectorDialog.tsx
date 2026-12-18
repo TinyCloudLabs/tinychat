@@ -136,7 +136,7 @@ import {
   type GmeetSyncLogRecorder,
   type GmeetSyncStage,
 } from "@/lib/connectors/gmeetSyncLog";
-import { resolveBuildInfo } from "@/lib/buildInfo";
+import { resolveDiagnosticBuildInfo } from "@/lib/buildInfo";
 import { useOriginMoveDeferral } from "@/shell/OriginMoveNotice";
 import {
   GOOGLE_MEET_CONSENT_COPY,
@@ -1088,7 +1088,7 @@ const OAuthConnectDialog: FC<ConnectorConnectDialogProps> = ({
   // the clipboard write stays inside the user gesture.
   useEffect(() => {
     let cancelled = false;
-    resolveBuildInfo(appPlatform()).then(
+    resolveDiagnosticBuildInfo(appPlatform()).then(
       (label) => { if (!cancelled) setBuildLabel(label); },
       () => {},
     );

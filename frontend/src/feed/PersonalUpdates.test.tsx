@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { MotionGlobalConfig } from "motion/react";
 import type { FeedPostsView } from "@tinyboilerplate/core";
 import { installDom } from "@/test/dom";
+import { resetLanesForTests } from "@/lib/localFirst/requestLanes";
 import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 import { FeedViewEntries } from "./FeedView";
 import { PrivateFeedPosts, type PrivateFeedLayout } from "./PrivateFeedPosts";
@@ -78,6 +79,7 @@ function start(mode = "expanded") {
 afterEach(async () => {
   if (!root) return;
   await act(async () => root.unmount());
+  resetLanesForTests();
   MotionGlobalConfig.skipAnimations = false;
   delete (globalThis as { matchMedia?: unknown }).matchMedia;
   globalThis.fetch = fetchBefore;
@@ -210,6 +212,39 @@ test("a private insertion keeps the connected row mounted and at its reading off
   expect(main.scrollTop).toBe(300);
 });
 
+test("a live revision keeps a private recap in place and new connected cards wait while it has focus", async () => {
+  start();
+  const first = entry("Before recap", 0);
+  const { source } = store([first]);
+  let entries = [first];
+  const listeners = new Set<() => void>();
+  source.load = async () => ({ entries, settings: { defaultSelector: "both" } });
+  source.subscribe = listener => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+  const publish = () => act(async () => { for (const listener of listeners) listener(); });
+  await render(feed(source));
+  const main = host.querySelector("main")!;
+  const recap = host.querySelector<HTMLElement>("[data-personal-update]")!;
+  const button = recap.querySelector("button")!;
+  Object.defineProperty(main, "clientHeight", { value: 500, configurable: true });
+  Object.defineProperties(recap, {
+    offsetHeight: { value: 210, configurable: true },
+    offsetTop: { get: () => host.textContent.includes("Longer reply") ? 520 : 370, configurable: true },
+  });
+  main.scrollTop = 300;
+  await act(async () => button.focus());
+  entries = [{ ...first, state: { ...first.state, card: { ...first.state.card, body: "Longer reply" } } }];
+  await publish();
+  expect(host.textContent).toContain("Longer reply");
+  expect(main.scrollTop).toBe(450);
+  expect(document.activeElement).toBe(button);
+  entries = [entry("New arrival", 0), ...entries];
+  await publish();
+  expect(host.textContent).toContain("1 new update");
+  expect(host.textContent).not.toContain("New arrival");
+  expect(document.activeElement).toBe(button);
+  expect(main.scrollTop).toBe(450);
+});
+
 test("adaptive placement preserves curated order and puts a fresh recap before older items", async () => {
   start();
   const { source } = store([entry("Older", 2000)]);
@@ -255,6 +290,29 @@ test("a connected filter hides personal posts without trapping a personal-only a
   expect(openFilter()).not.toBeNull();
   await act(async () => byText("Clear filter").click());
   expect(section("updates").textContent).toContain("Personal update");
+});
+
+test("ratings address only the connected card in mixed Updates, independently of owner actions", async () => {
+  start();
+  const { source, calls } = store([entry("Status", 2000)]);
+  source.sendCardRating = async (target, rating, options) => {
+    calls.push([target, rating, options]);
+    return { ...target.view, responseId: options?.responseId ?? "rating", kind: "message", text: "Rating: up",
+      payloadType: "feed.rating", payloadVersion: 1, createdAt: new Date(now).toISOString(), sequence: 1 };
+  };
+  await render(feed(source, { published: [slot(privateText)], controls: null }));
+  const [personal, connected] = rows();
+  expect(personal!.textContent).toContain(privateText);
+  expect(personal!.querySelector('[aria-label="Rate this card"]')).toBeNull();
+  expect(connected!.textContent).toContain("Moves to History and tells Connected agent you saw it.");
+  await act(async () => connected!.querySelector<HTMLButtonElement>('[aria-label="Mark good card"]')!.click());
+  expect(calls).toEqual([[expect.objectContaining({ view: expect.objectContaining({ cardId: "Status" }) }),
+    expect.objectContaining({ vote: "up" }), expect.anything()]]);
+  expect(JSON.stringify(calls)).not.toContain(privateText);
+  delete source.sendOwnerAction;
+  await render(feed(source));
+  expect(rows()[1]!.textContent).not.toContain("Acknowledge");
+  expect(rows()[1]!.querySelector('[aria-label="Rate this card"]')).not.toBeNull();
 });
 
 test("bulk acknowledgement only writes the connected subset and never includes a private slot", async () => {

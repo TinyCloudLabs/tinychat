@@ -31,6 +31,10 @@ const recorderProviderApi = await import("@/capture/recorder/RecorderProvider");
 const uploadResumerApi = await import("@/capture/upload/UploadResumer");
 const voiceNotesApi = await import("../src/lib/voiceNotes/nativeVoiceNotes");
 const storageDialogApi = await import("../src/chat/StorageFullDialog");
+await Promise.all([
+  import("../src/shell/NativeSignIn"),
+  import("../src/chat/PendingVoiceNoteSignOutDialog"),
+]);
 const replicationSwitchApi = await import("../src/lib/replication/replicationSwitch");
 const replicationFlagApi = await import("../src/lib/replication/replicationFlag");
 const { REPLICATION_COPY_KEY } = await import("../src/lib/replication/replicationCopyMarker");
@@ -99,6 +103,7 @@ mock.module("@/lib/openkeyNative", () => ({
   }),
   nativeRenewalServices: async () => ({}),
   secretsAvailable: () => false,
+  loadOpenKeySocialProviders: async () => [],
 }));
 mock.module("@/lib/openkeyNativeRenewal", () => ({
   ...renewalApi,
@@ -235,6 +240,19 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 async function settle() {
   await act(async () => { await tick(); await tick(); await tick(); });
 }
+async function waitFor(predicate: () => boolean, timeoutMs = 2_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) await settle();
+}
+function bootSettled() {
+  if (restorePause) return true;
+  if (host!.textContent?.includes("Restoring your session")) return false;
+  const main = host!.querySelector("main");
+  return main === null || main.childElementCount > 0;
+}
+function waitForPendingVoiceNoteDialog() {
+  return waitFor(() => document.body.querySelector('[data-testid="pending-voice-note-signout"]') !== null);
+}
 async function mount(platform: AppPlatform) {
   restoreDom = installDom(authStorage);
   host = document.createElement("div");
@@ -242,8 +260,7 @@ async function mount(platform: AppPlatform) {
   root = createRoot(host);
   await act(async () => root!.render(<BrowserRouter><PlatformContext.Provider value={platform}><App /></PlatformContext.Provider></BrowserRouter>));
   await settle();
-  const deadline = Date.now() + 1000;
-  while (!restorePause && host!.textContent?.includes("Restoring your session") && Date.now() < deadline) await settle();
+  await waitFor(bootSettled);
 }
 async function remount(platform: AppPlatform) {
   if (root) await act(async () => root!.unmount());
@@ -253,8 +270,7 @@ async function remount(platform: AppPlatform) {
   root = createRoot(host);
   await act(async () => root!.render(<BrowserRouter><PlatformContext.Provider value={platform}><App /></PlatformContext.Provider></BrowserRouter>));
   await settle();
-  const deadline = Date.now() + 1000;
-  while (!restorePause && host!.textContent?.includes("Restoring your session") && Date.now() < deadline) await settle();
+  await waitFor(bootSettled);
 }
 async function click(label: string) {
   const button = [...document.body.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label);
@@ -533,6 +549,7 @@ test("TC-2785 sign-out offers keep, delete and cancel and retains local-only not
 
   await click("Test sign out");
   await settle();
+  await waitForPendingVoiceNoteDialog();
   expect(document.body.textContent).toContain("A voice recording is only on this browser");
   expect(document.body.textContent).toContain("It stays here for this account");
   expect(document.body.textContent).toContain("Keep & sign out");
@@ -545,6 +562,7 @@ test("TC-2785 sign-out offers keep, delete and cancel and retains local-only not
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();
   await click("Test sign out");
   await settle();
+  await waitForPendingVoiceNoteDialog();
   await click("Keep & sign out");
   await settle();
   expect(deletedVoiceNoteIds).toEqual([]);
@@ -575,6 +593,7 @@ test("the pending-note dialog uses plural copy for multiple voice notes", async 
   await settle();
   await click("Test sign out");
   await settle();
+  await waitForPendingVoiceNoteDialog();
   expect(document.body.querySelector('[data-testid="pending-voice-note-signout"]')?.textContent)
     .toContain("The recordings for 2 voice notes are only on");
   expect(document.body.querySelector('[data-testid="pending-voice-note-signout"]')?.textContent)
@@ -592,6 +611,7 @@ test("failed pending-note deletion keeps the owner signed in with recovery copy"
   window.localStorage.setItem(`tinycloud:session:${address}`, "sdk session");
   await click("Test sign out");
   await settle();
+  await waitForPendingVoiceNoteDialog();
   await click("Delete from this browser & sign out");
   await settle();
   expect(document.body.querySelector('[data-testid="pending-voice-note-signout"] [role="alert"]')?.textContent)
@@ -612,6 +632,7 @@ test("a failed note deletion with a retained sign-out fence reports the signed-i
   window.localStorage.setItem(`tinycloud:session:${address}`, "sdk session");
   await click("Test sign out");
   await settle();
+  await waitForPendingVoiceNoteDialog();
 
   const storage = window.localStorage;
   const fenceKey = "xyz.tinycloud.tinychat:signout-pending";
@@ -760,6 +781,7 @@ test("a delayed SDK session write after a hung sign-out cannot restore across re
 test("native interactive sign-in mounts the authenticated workspace", async () => {
   nativeMode = true;
   await mount("ios");
+  await waitFor(() => host!.querySelector('[data-testid="native-sign-in"]') !== null);
   expect(host!.querySelector('[data-testid="native-sign-in"]')).toBeTruthy();
   await click("Continue with Google");
   await settle();
@@ -797,6 +819,7 @@ test("TC-2785 native iOS retains the blocking Save/Delete flow until its ownersh
   await settle();
   await click("Test sign out");
   await settle();
+  await waitForPendingVoiceNoteDialog();
   expect(document.body.textContent).toContain("Save and sign out");
   expect(document.body.textContent).not.toContain("Keep & sign out");
   expect(host!.querySelector('[data-testid="authenticated-workspace"]')).toBeTruthy();

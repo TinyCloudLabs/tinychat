@@ -240,6 +240,16 @@ describe("durable Home projections", () => {
     expect(otherSpace).toBeNull();
   });
 
+  test("write preserves an explicit savedAt timestamp when migrating legacy snapshots", async () => {
+    const { plugin } = fakePlugin();
+    const store = createNativeProjectionStore(plugin, ALICE, "applications");
+    expect(await store.write("home-feed", { entries: ["migrated"] }, 1_700_000_123_456)).toBe(true);
+    expect(await store.read("home-feed")).toEqual({
+      savedAt: 1_700_000_123_456,
+      value: { entries: ["migrated"] },
+    });
+  });
+
   test("sign-out fences queued writes and wipes snapshots before a new session opens", async () => {
     const { plugin, accounts } = fakePlugin();
     const before = createNativeProjectionStore(plugin, ALICE, "applications");

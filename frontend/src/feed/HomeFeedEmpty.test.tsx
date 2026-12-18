@@ -15,6 +15,7 @@ const roots = new Set<Root>();
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
+  if (typeof window !== "undefined") window.localStorage?.clear?.();
   restore?.(); restore = undefined;
 });
 
@@ -180,6 +181,8 @@ test("the first file action reports progress and failure, and sharing an excerpt
     return true;
   } });
   const starter = host.querySelector("[data-feed-day1-starter]")!;
+  expect(starter.textContent).toContain("Connect a meeting source, record a call, or save a file to your vault.");
+  expect(starter.textContent).toContain("ask TrustBot about an excerpt in private Chat");
   const input = starter.querySelector<HTMLInputElement>("input[type=file]")!;
   const choose = () => act(async () => {
     Object.defineProperty(input, "files", { configurable: true, value: [new File(["Test details"], saved.name)] });
@@ -209,4 +212,17 @@ test("the first file action reports progress and failure, and sharing an excerpt
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain(saved.excerpt);
   expect(messages[0]).not.toContain(saved.extractedText);
+});
+
+test("day-1 empty Feed starter copy points only to visible actions below it", async () => {
+  restore ??= installDom();
+  saveWelcomeStorySeen(true, "day1-starter-test");
+  const host = await mount(empty, { enabled: true, accountKey: "day1-starter-test" });
+  const starter = host.querySelector("[data-feed-day1-starter]");
+  expect(starter).not.toBeNull();
+  const text = starter?.textContent ?? "";
+  expect(text).toContain("Connect a meeting source or record a call.");
+  expect(text).not.toContain("file");
+  expect(text).not.toContain("ask TrustBot above");
+  expect(text).not.toMatch(/calendar/i);
 });

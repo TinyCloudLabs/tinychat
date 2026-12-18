@@ -1,5 +1,53 @@
 # exo-desktop
 
+## 0.31.0-beta.12
+
+No changes in this release.
+
+## 0.31.0-beta.11
+
+No changes in this release.
+
+## 0.31.0-beta.10
+
+No changes in this release.
+
+## 0.31.0-beta.9
+
+### Minor Changes
+
+- bdb1a89: Unify desktop local transcription on `tstt` and Apple Speech: add Cohere Transcribe 2.0 (2B, `>= 12 GB` RAM) and Parakeet TDT 110M (English) alongside Cohere Transcribe 2.0 Nano, and remove the `whisper.cpp` runtime and MLX helper.
+
+## 0.30.1-beta.8
+
+No changes in this release.
+
+## 0.30.1-beta.7
+
+No changes in this release.
+
+## 0.30.1-beta.6
+
+No changes in this release.
+
+## 0.30.1-beta.5
+
+No changes in this release.
+
+## 0.30.1-beta.4
+
+No changes in this release.
+
+## 0.30.1-beta.3
+
+No changes in this release.
+
+## 0.30.1-beta.2
+
+### Patch Changes
+
+- cf7f558: Add Phase 0 shared `exo:*` startup performance marks, Android `reportFullyDrawn()` bridge, debug-only feed performance fixture (`build:perf-fixture`), Playwright zero-network and RTT web measurement scripts, mobile/iOS performance probes, and opt-in desktop `perf-probe` boot instrumentation with shared budget evaluators.
+
 ## 0.30.1-beta.1
 
 No changes in this release.

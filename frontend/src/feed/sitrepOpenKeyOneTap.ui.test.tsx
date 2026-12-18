@@ -464,3 +464,152 @@ test("open approval past record.expiresAt enables Request fresh link and emits r
     data: { action: "reissue", issuedAt: record.issuedAt },
   });
 });
+
+test("one-tap approval flips primary emphasis from Open in OpenKey to I approved in OpenKey after link click while keeping Decline outside the action box", async () => {
+  const record = makeOneTapRecord();
+  const fixture = makeFixture(record, { sourceLabel: "CrewRelay" });
+  const host = await mount(fixture.source);
+
+  const actionBox = host.querySelector<HTMLElement>('[data-approval-actions="confirm"]');
+  expect(actionBox !== null).toBe(true);
+  const link = actionBox!.querySelector<HTMLAnchorElement>(`a[href="${OPENKEY_ONE_TAP_VALID_URL}"]`);
+  const confirmButton = button(actionBox!, "I approved in OpenKey");
+  const declineButton = button(host, "Decline");
+
+  expect(link?.className).toContain("bg-foreground");
+  expect(confirmButton.className).toContain("border");
+  expect(confirmButton.className).not.toContain("bg-foreground");
+  expect(confirmButton.disabled).toBe(false);
+  expect(actionBox!.contains(declineButton)).toBe(false);
+
+  const preventNavigation = (event: Event) => {
+    if (event.target === link) event.preventDefault();
+  };
+  document.addEventListener("click", preventNavigation);
+  try {
+    await act(async () => link!.click());
+  } finally {
+    document.removeEventListener("click", preventNavigation);
+  }
+
+  expect(link?.className).toContain("border");
+  expect(link?.className).not.toContain("bg-foreground");
+  expect(confirmButton.className).toContain("bg-foreground");
+  expect(host.textContent).toContain("Finished in OpenKey? Confirm below so SyntheticAgent picks it up.");
+});
+
+test("durable code-generation card shows Link stays open, stepped OpenKey link and paste input, Enter submit, validation, and full snooze presets", async () => {
+  const delegateUrl = "https://openkey.so/delegate?did=did%3Akey%3Az6MkSynthetic&jwk=eyJrdHkiOiJPS1AifQ&host=https%3A%2F%2Fnode.tinycloud.xyz&protocolVersion=1";
+  const record: Record<string, unknown> = {
+    kind: "approval",
+    id: "approval-openkey-delegate-durable",
+    title: "Grant scoped secret write access",
+    body: "Generate a one-time code in OpenKey and paste it below when ready.",
+    from: "Amos",
+    links: [],
+    createdAt: "2026-10-29T11:30:00.000Z",
+    updatedAt: "2026-10-29T11:30:00.000Z",
+    approvalType: "openkey",
+    url: delegateUrl,
+    issuedAt: "2026-10-29T11:30:00.000Z",
+    codeExpected: true,
+    ownerPinned: true,
+    ownerDid: OPENKEY_ONE_TAP_VALID_RECORD.ownerDid,
+    permissions: "Write TCLINK_WORKER_DNS_TOKEN in software-factory scope",
+    profile: "amos-tclink-dns-mint",
+    scope: "software-factory",
+    names: ["TCLINK_WORKER_DNS_TOKEN"],
+    grantLifetime: "1h",
+    status: "open",
+    context: structuredClone(SITREP_CONTEXT),
+  };
+  const fixture = makeFixture(record);
+  const host = await mount(fixture.source);
+
+  expect(host.textContent).toContain("Link stays open");
+  const actionBox = host.querySelector<HTMLElement>('[data-approval-actions="code"]');
+  expect(actionBox !== null).toBe(true);
+  const link = actionBox!.querySelector<HTMLAnchorElement>(`a[href="${delegateUrl}"]`);
+  expect(link?.className).toContain("bg-foreground");
+
+  const input = actionBox!.querySelector<HTMLInputElement>('[aria-label="Approval code"]');
+  expect(input !== null).toBe(true);
+  expect(input?.type).toBe("text");
+  const sendButton = button(actionBox!, "Send code");
+  expect(sendButton.disabled).toBe(true);
+  expect(sendButton.className).toContain("border");
+
+  // Full snooze presets remain available when no expiry is set on a durable code-generation card
+  expect(hasButton(host, "Ask me later")).toBe(true);
+  await act(async () => button(host, "Ask me later").click());
+  expect(host.textContent).toContain("1 hour");
+  expect(host.textContent).toContain("Tomorrow morning");
+
+  const setCode = async (value: string) => {
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      if (!setter) throw new Error("DOM input setter is missing");
+      setter.call(input, value);
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  // Reject pasted URL or internal spaces
+  await setCode(delegateUrl);
+  expect(sendButton.disabled).toBe(true);
+  expect(host.textContent).toContain("That looks like a link, not the code.");
+
+  await setCode("ABCD EFGH");
+  expect(sendButton.disabled).toBe(true);
+  expect(host.textContent).toContain("Paste the one-time code with no spaces.");
+
+  // Clicking the OpenKey link shifts primary emphasis toward Send code
+  const preventNavigation = (event: Event) => {
+    if (event.target === link) event.preventDefault();
+  };
+  document.addEventListener("click", preventNavigation);
+  try {
+    await act(async () => link!.click());
+  } finally {
+    document.removeEventListener("click", preventNavigation);
+  }
+  expect(link?.className).toContain("border");
+  expect(sendButton.className).toContain("bg-foreground");
+
+  // Short code XXXX-XXXX works and submits on Enter
+  await setCode(" ABCD-2345 ");
+  expect(sendButton.disabled).toBe(false);
+  const timer = installFakeClock();
+  clock = timer;
+  await act(async () => {
+    input!.focus();
+    input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await timer.advance(5000);
+  expect(fixture.saved).toHaveLength(1);
+  expect(fixture.saved[0]?.payload).toMatchObject({
+    type: "sitrep.answer",
+    version: 1,
+    data: { action: "code", text: "ABCD-2345", issuedAt: record.issuedAt },
+  });
+
+  // Also verify long base64 delegation payload code on a fresh mount
+  const longCode = Buffer.from(JSON.stringify({ delegationCid: "bafybeisynthetic", spaceId: "did:key:synthetic" })).toString("base64");
+  const fixture2 = makeFixture({ ...record, id: "approval-openkey-delegate-long" });
+  const host2 = await mount(fixture2.source);
+  const input2 = host2.querySelector<HTMLInputElement>('[aria-label="Approval code"]')!;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+    setter!.call(input2, longCode);
+    input2.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(button(host2, "Send code").disabled).toBe(false);
+  await act(async () => button(host2, "Send code").click());
+  await timer.advance(5000);
+  expect(fixture2.saved).toHaveLength(1);
+  expect(fixture2.saved[0]?.payload).toMatchObject({
+    type: "sitrep.answer",
+    version: 1,
+    data: { action: "code", text: longCode, issuedAt: record.issuedAt },
+  });
+});

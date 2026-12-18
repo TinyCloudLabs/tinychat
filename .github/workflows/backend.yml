@@ -24,6 +24,7 @@ name: Backend
 
 on:
   pull_request:
+  merge_group:
   push:
     branches: [main]
 
@@ -37,7 +38,7 @@ concurrency:
 jobs:
   image:
     name: Backend image preflight
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -47,8 +48,8 @@ jobs:
           persist-credentials: false
       - name: Check image changes against the deploy scan before merging
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
           if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- backend/Dockerfile .dockerignore .trivyignore; then

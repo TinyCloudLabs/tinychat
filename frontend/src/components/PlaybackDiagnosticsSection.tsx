@@ -12,7 +12,7 @@ import {
   setPlaybackDiagnosticsEnabled,
   subscribePlaybackDiagnostics,
 } from "@/lib/audio/playbackDiagnostics";
-import { resolveBuildInfo } from "@/lib/buildInfo";
+import { resolveDiagnosticBuildInfo } from "@/lib/buildInfo";
 import { copyText } from "@/lib/copyText";
 import { PlatformContext, type AppPlatform } from "@/lib/platform";
 
@@ -45,7 +45,7 @@ export function PlaybackDiagnosticsSection({ platform }: { platform: AppPlatform
   const count = useSyncExternalStore(subscribePlaybackDiagnostics, playbackDiagnosticsCount, playbackDiagnosticsCount);
   const [status, setStatus] = useState<string | null>(null);
   const exportLog = async (share: boolean) => {
-    const text = playbackDiagnosticsText({ build: await resolveBuildInfo(platform).catch(() => null) });
+    const text = playbackDiagnosticsText({ build: await resolveDiagnosticBuildInfo(platform).catch(() => null) });
     if (share && typeof navigator.share === "function") {
       try {
         await navigator.share({ title: "TinyCloud One playback diagnostics", text });

@@ -200,12 +200,12 @@ export async function switchPendingTranscription(
     }
     if (caps.desktopWhisper) {
       const queue = getDesktopWhisperQueue();
-      if (!queue) return "Whisper is unavailable on this Mac. Try again after opening Capture settings.";
+      if (!queue) return "Local transcription is unavailable on this computer. Try again after opening Capture settings.";
       try {
         await queue.retry(ctx.noteId);
         return null;
       } catch (caught) {
-        return `Could not start Whisper transcription: ${readableError(caught)}`;
+        return `Could not start local transcription: ${readableError(caught)}`;
       }
     }
     return `On-device transcription isn’t available on ${deviceName()}.`;

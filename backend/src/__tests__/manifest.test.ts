@@ -79,6 +79,44 @@ describe("TinyChat manifest and backend policy", () => {
       backendDelegationResolvedPermissions("did:key:z6MkBackend")[0]!.actions,
     ).not.toContain("tinycloud.kv/tamper");
   });
+
+  it("exposes agent docs metadata and permission descriptions without changing policy hash or resolved capabilities", () => {
+    const manifest = runtimeManifest();
+    const manifestDocs = (manifest as { docs?: unknown }).docs;
+    expect(manifestDocs).toEqual([
+      {
+        url: "https://agents.tinycloud.xyz/skills/feed.md",
+        title: "TinyCloud One Feed skill",
+        description: "Read before publishing cards, reading responses, or replying in TinyCloud One Feed.",
+      },
+    ]);
+
+    const feedDbPermissions = manifest.permissions.filter(
+      (permission) =>
+        permission.service === "tinycloud.sql" &&
+        (permission.path === "home_feed" || permission.path === "feed/"),
+    );
+    expect(feedDbPermissions).toHaveLength(2);
+    for (const permission of feedDbPermissions) {
+      expect(permission.description).toContain("https://agents.tinycloud.xyz/skills/feed.md");
+    }
+
+    // Adding docs metadata and Feed guide descriptions must keep the backend policy hash invariant.
+    expect(backendDelegationPolicyHash("did:key:z6MkBackend")).toBe(
+      "0f2f77926c7db64c7f4bda7ec4d262d693af873172444f17d0e4bce6090da358",
+    );
+
+    const delegationPermissions = backendManifestConfig("did:key:z6MkBackend").permissions;
+    const strippedManifest = {
+      ...manifest,
+      permissions: manifest.permissions.map(({ description: _description, ...rest }) => rest),
+    };
+    delete (strippedManifest as { docs?: unknown }).docs;
+
+    expect(resolvePermissions(manifest, delegationPermissions)).toEqual(
+      resolvePermissions(strippedManifest, delegationPermissions),
+    );
+  });
 });
 
 // `resolveManifest` is neither order- nor length-preserving, so `resolvePermissions` must

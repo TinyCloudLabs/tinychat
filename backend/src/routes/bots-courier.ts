@@ -13,6 +13,22 @@ interface CourierRouterOptions {
   config?: BotsConfig;
   auth: RequestHandler;
   enabled?: boolean;
+  /** The node the bots service asks owners to grant on; the default reads COURIER_HOST (courierHostFromEnv). */
+  courierHost?: string;
+}
+
+const DEFAULT_COURIER_HOST = "https://node.tinycloud.xyz";
+
+/** The bots service's Courier node: `COURIER_HOST`, the variable the bots gateway reads, else TinyCloud's node. */
+export function courierHostFromEnv(env: Record<string, string | undefined> = process.env): string {
+  const configured = env.COURIER_HOST;
+  if (configured === undefined || configured === "") return DEFAULT_COURIER_HOST;
+  let url: URL;
+  try { url = new URL(configured); } catch { throw new Error("COURIER_HOST must be a node origin"); }
+  const loopback = url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
+  if (!(url.protocol === "https:" || loopback) || url.username || url.password
+    || configured.replace(/\/$/, "") !== url.origin) throw new Error("COURIER_HOST must be a node origin");
+  return url.origin;
 }
 
 interface PermissionEntry {
@@ -49,7 +65,7 @@ function publicPermissions(value: unknown): PermissionEntry[] | undefined {
   return permissions;
 }
 
-function publicIdentity(value: unknown) {
+function publicIdentity(value: unknown, host: string) {
   if (!value || typeof value !== "object" || Array.isArray(value) || !("did" in value)
     || typeof value.did !== "string" || !value.did.startsWith("did:key:") || value.did.length > 512
     || !("publicJwk" in value) || !("request" in value)) return undefined;
@@ -58,14 +74,14 @@ function publicIdentity(value: unknown) {
     || !("kty" in publicJwk) || publicJwk.kty !== "OKP" || !("crv" in publicJwk) || publicJwk.crv !== "Ed25519"
     || !("x" in publicJwk) || typeof publicJwk.x !== "string" || publicJwk.x.length === 0 || publicJwk.x.length > 128) return undefined;
   if (!request || typeof request !== "object" || Array.isArray(request)
-    || !("host" in request) || request.host !== "https://node.tinycloud.xyz"
+    || !("host" in request) || request.host !== host
     || !("expiry" in request) || request.expiry !== "30d" || !("permissions" in request)) return undefined;
   const permissions = publicPermissions(request.permissions);
   if (!permissions) return undefined;
   return {
     did: value.did,
     publicJwk: { kty: "OKP", crv: "Ed25519", x: publicJwk.x },
-    request: { permissions, host: "https://node.tinycloud.xyz", expiry: "30d" },
+    request: { permissions, host, expiry: "30d" },
   };
 }
 
@@ -75,10 +91,17 @@ function expiryMetadata(value: unknown, nullable: boolean) {
   return { expiresAt: value.expiresAt };
 }
 
-export function createBotsCourierRouter({ config, auth, enabled = process.env.BOTS_COURIER_ENABLED === "true" }: CourierRouterOptions) {
+export function createBotsCourierRouter({ config, auth, enabled = process.env.BOTS_COURIER_ENABLED === "true", courierHost }: CourierRouterOptions) {
   const router = Router();
   if (!enabled || !config) {
     router.use((_req, res) => { res.status(404).end(); });
+    return router;
+  }
+  let host: string;
+  try { host = courierHost ?? courierHostFromEnv(); } catch {
+    // A malformed COURIER_HOST leaves the Courier unavailable; the rest of the backend starts.
+    console.error("[bots-courier] code=courier_host outcome=invalid");
+    router.use((_req, res) => { unavailable(res); });
     return router;
   }
   router.use(auth);
@@ -107,7 +130,7 @@ export function createBotsCourierRouter({ config, auth, enabled = process.env.BO
     try {
       const response = await deps.callBots(req.user!.address, "GET", "/courier/identity");
       if (!response.ok) { unavailable(res); return; }
-      const identity = publicIdentity(await response.json());
+      const identity = publicIdentity(await response.json(), host);
       if (!identity) { unavailable(res); return; }
       res.json(identity);
     } catch { unavailable(res); }

@@ -46,7 +46,7 @@ const TWO_HOURS_BYTES = Math.round((44.3 * MiB * 120) / 97) + 123;
 const ONE_NATIVE_READ = 4 * MiB;
 /** The most the file store serves in one read (two native reads). */
 const LARGEST_STORE_READ = 2 * ONE_NATIVE_READ;
-const MODEL = "QuantizedTinyEn";
+const MODEL = "cohere-transcribe-2.0-nano";
 const SLOW = 60_000;
 const TIMING = { retryDelaysMs: [], saveRetryDelaysMs: [25], drainProbeBackoffMs: 25, drainProbeTimeoutMs: 500 };
 const NODE_DOWN = { code: "NODE_NOT_RESPONDING", message: "The place your data is stored isn't responding right now. Please try again." };
@@ -191,10 +191,8 @@ class FakeWhisper implements DesktopWhisperBridge {
   serverScope = {};
   starts: string[] = [];
   listeners = new Set<(event: TranscriptionEvent) => void>();
-  async startServer() { return "http://127.0.0.1:0"; }
-  async stopServer() {}
   async onTranscription(cb: (event: TranscriptionEvent) => void) { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; }
-  async startTranscription(params: { id: string }) { this.starts.push(params.id); }
+  async startLocalStt(params: { id: string }) { this.starts.push(params.id); }
   async stopTranscription(id: string) { this.emit({ type: "stopped", session_id: id } as TranscriptionEvent); }
   complete(id: string) {
     this.emit({ type: "completed", session_id: id, mode: "direct",

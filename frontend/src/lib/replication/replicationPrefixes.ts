@@ -24,15 +24,34 @@ export function transcriptBodyPrefix(source: string): string {
   return transcriptKvKey(source, "");
 }
 
-export function replicationPrefixes(): string[] {
-  const prefixes = [
-    ...SUPPORTED_MEETING_SOURCES.map(transcriptBodyPrefix),
-    transcriptRevKvPrefix(VOICE_NOTE_SOURCE),
-  ];
+function validateAudioFreePrefixes(prefixes: string[]): string[] {
   for (const prefix of prefixes) {
     if (!prefix.endsWith("/") || prefix.includes("/audio/") || prefix.includes("vault/")) {
       throw new Error("Replication prefix is not an audio-free text folder");
     }
   }
   return prefixes;
+}
+
+export function replicationPrefixes(): string[] {
+  return validateAudioFreePrefixes([
+    ...SUPPORTED_MEETING_SOURCES.map(transcriptBodyPrefix),
+    transcriptRevKvPrefix(VOICE_NOTE_SOURCE),
+  ]);
+}
+
+/**
+ * Subset of `replicationPrefixes()` for the given active meeting/recording sources.
+ * Keeps canonical prefix ordering and includes immutable voice-note revisions whenever
+ * `exo-voice-note` is active. Unknown sources are ignored.
+ */
+export function replicationPrefixesForSources(sources: Iterable<string>): string[] {
+  const active = new Set(sources);
+  const prefixes = SUPPORTED_MEETING_SOURCES
+    .filter((source) => active.has(source))
+    .map(transcriptBodyPrefix);
+  if (active.has(VOICE_NOTE_SOURCE)) {
+    prefixes.push(transcriptRevKvPrefix(VOICE_NOTE_SOURCE));
+  }
+  return validateAudioFreePrefixes(prefixes);
 }

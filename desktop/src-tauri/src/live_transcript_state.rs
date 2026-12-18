@@ -134,14 +134,6 @@ pub struct RawPartialWord {
     pub text: String,
 }
 
-/// Keeps Whisper running only when the user's post-stop engine is the same Whisper model.
-pub fn should_stop_live_whisper_on_finish(
-    selected_post_stop_model: Option<&str>,
-    live_whisper_model: &str,
-) -> bool {
-    selected_post_stop_model != Some(live_whisper_model)
-}
-
 fn join_finalized_words<'a>(words: impl Iterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for raw in words {
@@ -1065,35 +1057,6 @@ mod tests {
             }
             other => panic!("expected SegmentDelta, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn stop_live_whisper_policy_keeps_only_matching_whisper_model() {
-        assert!(!should_stop_live_whisper_on_finish(
-            Some("QuantizedTinyEn"),
-            "QuantizedTinyEn"
-        ));
-        assert!(should_stop_live_whisper_on_finish(
-            Some("QuantizedBaseEn"),
-            "QuantizedTinyEn"
-        ));
-        assert!(should_stop_live_whisper_on_finish(
-            Some("apple-speech"),
-            "QuantizedTinyEn"
-        ));
-        assert!(should_stop_live_whisper_on_finish(
-            Some("soniqo-parakeet-batch"),
-            "QuantizedTinyEn"
-        ));
-        assert!(should_stop_live_whisper_on_finish(
-            Some("cohere-transcribe-2.0-nano"),
-            "QuantizedTinyEn"
-        ));
-        assert!(should_stop_live_whisper_on_finish(
-            Some("cohere-transcribe-2.0"),
-            "QuantizedTinyEn"
-        ));
-        assert!(should_stop_live_whisper_on_finish(None, "QuantizedTinyEn"));
     }
 
     #[test]

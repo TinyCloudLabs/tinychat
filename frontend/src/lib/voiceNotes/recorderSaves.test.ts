@@ -746,3 +746,74 @@ describe("storage-full failure classification", () => {
     expect(saves.classifyNoteFailure(error)).toBe("quota");
   });
 });
+
+describe("saveNoteForAccount rev_conflict retries", () => {
+  test("persists saved audio when recordRowId and concurrent ledger updates bump rev during upload and save", async () => {
+    const accountTcw = { ...tcw, spaceId: "space" } as TinyCloudWeb;
+    const ctx = { did: tcw.did, spaceId: "space", generation: currentAccountGeneration() };
+    const stored: VoiceNoteRecording = { ...recording("concurrent-rev", 1), rev: 1 };
+    const updates: { rev: number; state?: string }[] = [];
+    let savedConflicts = 2;
+    __setVoiceNotesForTests({
+      ...plugin,
+      listPending: async () => ({ recordings: [structuredClone(stored)] }),
+      updateLedger: async (options: Parameters<VoiceNotesPlugin["updateLedger"]>[0]) => {
+        updates.push({ rev: options.rev, state: options.patch.audio?.state });
+        if (options.rev !== stored.rev) throw Object.assign(new Error("ledger changed"), { code: "rev_conflict" });
+        if (options.patch.audio?.state === "saved" && savedConflicts > 0) {
+          savedConflicts--;
+          stored.rev = (stored.rev ?? 0) + 1;
+          throw Object.assign(new Error("concurrent stt update"), { code: "rev_conflict" });
+        }
+        stored.rev = (stored.rev ?? 0) + 1;
+        stored.ledger = { ...(stored.ledger ?? {}), ...options.patch } as VoiceNoteRecording["ledger"];
+        return { rev: stored.rev };
+      },
+    } as VoiceNotesPlugin, { available: true });
+    const snapshot = { ...stored };
+    fakeVoiceNoteStore.save = async (...args) => {
+      await args[4]?.onRowCreated?.("row-concurrent");
+      stored.rev = (stored.rev ?? 0) + 1;
+      return { ok: true, data: { id: "row-concurrent", inserted: true, createdAt: "2026-12-17T00:00:00Z" } } as never;
+    };
+
+    const outcome = await saves.saveNoteForAccount(accountTcw, ctx, snapshot);
+    expect(outcome).toEqual({ kind: "saved", audio: null, cleanupError: null, noteSyncError: undefined });
+    expect(stored.ledger?.audio.state).toBe("saved");
+    expect(stored.ledger?.audio.rowId).toBe("row-concurrent");
+    expect(stored.rev).toBe(6);
+    expect(updates).toEqual([
+      { rev: 1, state: "pending" },
+      { rev: 3, state: "saved" },
+      { rev: 4, state: "saved" },
+      { rev: 5, state: "saved" },
+    ]);
+  });
+
+  test("returns saved without writing again when the latest pending ledger already marks audio saved", async () => {
+    const accountTcw = { ...tcw, spaceId: "space" } as TinyCloudWeb;
+    const ctx = { did: tcw.did, spaceId: "space", generation: currentAccountGeneration() };
+    const stored: VoiceNoteRecording = { ...recording("concurrent-already-saved", 2), rev: 1 };
+    const savedWrites: unknown[] = [];
+    __setVoiceNotesForTests({
+      ...plugin,
+      listPending: async () => ({ recordings: [structuredClone(stored)] }),
+      updateLedger: async (options: Parameters<VoiceNotesPlugin["updateLedger"]>[0]) => {
+        if (options.patch.audio?.state === "saved") savedWrites.push(options);
+        stored.rev = (stored.rev ?? 0) + 1;
+        stored.ledger = { ...(stored.ledger ?? {}), ...options.patch } as VoiceNoteRecording["ledger"];
+        return { rev: stored.rev };
+      },
+    } as VoiceNotesPlugin, { available: true });
+    const snapshot = { ...stored };
+    fakeVoiceNoteStore.save = async () => {
+      stored.rev = 2;
+      stored.ledger = { audio: { state: "saved", rowId: "row-already", at: 10 } } as VoiceNoteRecording["ledger"];
+      return { ok: true, data: { id: "row-already", inserted: true, createdAt: "2026-12-17T00:00:00Z" } } as never;
+    };
+
+    const outcome = await saves.saveNoteForAccount(accountTcw, ctx, snapshot);
+    expect(outcome).toEqual({ kind: "saved", audio: null, cleanupError: null, noteSyncError: undefined });
+    expect(savedWrites).toHaveLength(0);
+  });
+});

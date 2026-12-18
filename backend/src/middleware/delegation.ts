@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import type { TinyCloudNode } from "@tinycloud/node-sdk";
 import type { DelegationCache, DelegationStore } from "@tinyboilerplate/server";
 import { backendDelegationPolicyHash } from "../manifest.js";
-import { parseStoredGrant } from "../delegation-verify.js";
+import { grantDependencies, parseStoredGrant } from "../delegation-verify.js";
 import { activateVerifiedDelegation, normalizeDid } from "../portable-delegation.js";
 import { redactedErrorMessage } from "../services/webhook-tokens.js";
 
@@ -44,7 +44,7 @@ export function createDelegationMiddleware(config: DelegationMiddlewareConfig) {
         return;
       }
 
-      const verified = await parseStoredGrant(address, stored.serialized, config, { computeDelegationCid: node.computeDelegationCid.bind(node) });
+      const verified = await parseStoredGrant(address, stored.serialized, config, grantDependencies(node));
       if (!verified.ok) {
         await store.remove(address);
         cache.evict(address);
@@ -125,7 +125,7 @@ async function validateStoredDelegation(
       message: "Delegation policy is stale",
     };
   }
-  const verified = await parseStoredGrant(address, stored.serialized, { backendDid, configuredHost }, { computeDelegationCid: node.computeDelegationCid.bind(node) });
+  const verified = await parseStoredGrant(address, stored.serialized, { backendDid, configuredHost }, grantDependencies(node));
   if (!verified.ok) {
     await store.remove(address);
     cache.evict(address);

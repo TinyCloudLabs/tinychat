@@ -46,7 +46,7 @@ function plainPayload(payload: Record<string, unknown>, publisher?: Publisher): 
     ...(hasDisplay ? { display: true } : {}),
     ...(hasBlocks ? { blocks: true } : {}),
     ...(hasDsl ? { dsl: true } : {}),
-    replies: { "[]": { text: true, at: true, replyTo: true } },
+    replies: { "[]": { id: true, text: true, at: true, replyTo: true, revisedCard: true, revision: true } },
     ...drawnMarks(payload, publisher),
   };
 }

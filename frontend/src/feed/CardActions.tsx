@@ -41,8 +41,9 @@ export interface CardClose { kind: "drop" | "acknowledge"; onTap: () => void }
  * board record when it is a typed card (with no record when the app could not read it), and `agent` who sent it.
  * `publisher` is the registered source the card was read through: only Courier's draws the Courier mark.
  */
-export function CardDetails({ children, actions, secondary, close, card, typed, agent, publisher, compactFooter = false }: {
+export function CardDetails({ children, actions, secondary, close, rating, ratingBelow, card, typed, agent, publisher, compactFooter = false }: {
   children: ReactNode; actions?: ReactNode; secondary?: ReactNode; close?: CardClose;
+  rating?: ReactNode; ratingBelow?: ReactNode;
   card: FeedCard; typed?: { record?: BoardRecord }; agent: string; publisher?: Pick<FeedSource, "sourceId" | "output">;
   /** Single quiet text utility row for adaptive update cards where the Seen iris mark carries primary status. */
   compactFooter?: boolean;
@@ -57,8 +58,8 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
   const details = <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
     {...(count ? { "aria-label": `Details, ${count} ${count === 1 ? "field" : "fields"} not shown on the card` } : {})}
     className={compactFooter
-      ? `ml-auto inline-flex min-h-9 max-w-full flex-wrap items-center gap-1 rounded-lg px-1.5 text-left text-[12px] font-medium transition-colors ${open ? "bg-muted text-foreground" : "text-[var(--af-ink-meta)] hover:text-[var(--af-ink-primary)]"}`
-      : `ml-auto inline-flex min-h-11 max-w-full flex-wrap items-center gap-1 rounded-[10px] pl-2 pr-1 text-left text-sm transition-colors fine:min-h-9 ${open ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>
+      ? `inline-flex min-h-9 max-w-full flex-wrap items-center gap-1 rounded-lg px-1.5 text-left text-[12px] font-medium transition-colors ${open ? "bg-muted text-foreground" : "text-[var(--af-ink-meta)] hover:text-[var(--af-ink-primary)]"}`
+      : `inline-flex min-h-11 max-w-full flex-wrap items-center gap-1 rounded-[10px] pl-2 pr-1 text-left text-sm transition-colors fine:min-h-9 ${open ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-surface-2 hover:text-foreground"}`}>
     Details
     {count > 0 && <span aria-hidden className="inline-flex h-5 items-center rounded-full border border-muted-foreground/50 px-[7px] text-[11px] font-semibold tabular-nums text-foreground">+{count}</span>}
     {/* On phones the "+N", the pressed state and aria-expanded carry the disclosure, so the foot keeps one line at 375. */}
@@ -77,16 +78,18 @@ export function CardDetails({ children, actions, secondary, close, card, typed, 
     {actions}
     {close?.kind === "drop" && <button type="button" onClick={close.onTap} className={`${footActionClass} hover:text-destructive`}>Drop this card</button>}
   </>;
+  const trailing = <div className="ml-auto flex max-w-full flex-wrap items-center gap-0.5">{rating}{details}</div>;
   return <div className="min-w-0 text-sm [container-type:inline-size]">
     <div aria-label="Card actions" className="-mx-1.5 min-w-0">
       {compactFooter
-        ? <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">{acknowledge}{actions}{secondary}{details}</div>
+        ? <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">{acknowledge}{actions}{secondary}{trailing}</div>
         : acknowledge
-          ? <><div className="flex flex-wrap items-center">{acknowledge}<span className="min-w-0 break-words px-1.5 text-[13px] text-muted-foreground">{consequence}</span></div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{details}</div></>
+          ? <><div className="flex flex-wrap items-center">{acknowledge}<span className="min-w-0 break-words px-1.5 text-[13px] text-muted-foreground">{consequence}</span></div><div className="mt-1 flex flex-wrap items-center gap-0.5">{actions}{secondary}{trailing}</div></>
           : secondary
-            ? <><div className="flex flex-wrap items-center gap-0.5">{leading}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{secondary}{details}</div></>
-            : <div className="flex flex-wrap items-center gap-0.5">{leading}{details}</div>}
+            ? <><div className="flex flex-wrap items-center gap-0.5">{leading}</div><div className="mt-1 flex flex-wrap items-center gap-0.5">{secondary}{trailing}</div></>
+            : <div className="flex flex-wrap items-center gap-0.5">{leading}{trailing}</div>}
     </div>
+    {ratingBelow}
     {/* Not shown on the card (only when there is any), then This card with its history, then the feed's folded
         bookkeeping, then the card as sent. From 900px the list sits right of a 240px rail holding the rest. Long tokens
         (a URL, an ID) wrap anywhere, as on the card, so no value widens a column or runs under its neighbour. */}

@@ -172,7 +172,7 @@ describe("transcription modes availability", () => {
     ).toEqual(["skip", "local", "private", "powerful"]);
     expect(scaleStops("desktop", null, false)[1]?.availability).toEqual({
       available: false,
-      reason: "Get Whisper for this Mac",
+      reason: "Get a local model for this computer",
     });
     expect(scaleStops("desktop", null, true)[1]?.availability).toEqual({
       available: true,

@@ -1,4 +1,4 @@
-import { LOCAL_WHISPER_MODELS } from "@/lib/localTranscriber";
+import { LOCAL_DESKTOP_MODELS } from "@/lib/localTranscriber";
 import { describe, expect, test } from "bun:test";
 import type { WhisperModelInfo } from "@/lib/voiceNotes/desktopCaptureExtras";
 import {
@@ -17,15 +17,20 @@ import {
   type Downloads,
 } from "./captureSettingsModel";
 
+const APPLE = "apple-speech" as const;
+const TWO_B = "cohere-transcribe-2.0" as const;
+const NANO = "cohere-transcribe-2.0-nano" as const;
+const PARAKEET = "parakeet-tdt-110m-en" as const;
+
 describe("formatModelSize", () => {
   test("quotes decimal megabytes, as the design does", () => {
-    expect(formatModelSize(44_000_000)).toBe("44 MB");
-    expect(formatModelSize(874_000_000)).toBe("874 MB");
+    expect(formatModelSize(116_518_407)).toBe("117 MB");
+    expect(formatModelSize(445_565_308)).toBe("446 MB");
     expect(formatModelSize(81_600_000)).toBe("82 MB");
   });
   test("switches to gigabytes at 1000 MB", () => {
     expect(formatModelSize(999_400_000)).toBe("999 MB");
-    expect(formatModelSize(1_550_000_000)).toBe("1.6 GB");
+    expect(formatModelSize(2_146_686_844)).toBe("2.1 GB");
   });
   test("labels 0 bytes as Built-in", () => {
     expect(formatModelSize(0)).toBe("Built-in");
@@ -54,17 +59,17 @@ describe("downloadsReducer", () => {
   });
 
   test("start, progress, then sync clears it once the model is on disk", () => {
-    let state = downloadsReducer(empty, { type: "start", id: "QuantizedSmall" });
-    expect(state.QuantizedSmall).toEqual({ status: "downloading", fraction: 0 });
+    let state = downloadsReducer(empty, { type: "start", id: NANO });
+    expect(state[NANO]).toEqual({ status: "downloading", fraction: 0 });
     state = downloadsReducer(state, {
       type: "progress",
-      id: "QuantizedSmall",
+      id: NANO,
       fraction: 0.4,
     });
-    expect(state.QuantizedSmall).toEqual({ status: "downloading", fraction: 0.4 });
+    expect(state[NANO]).toEqual({ status: "downloading", fraction: 0.4 });
     state = downloadsReducer(state, {
       type: "sync",
-      models: [info("QuantizedSmall", { downloaded: true })],
+      models: [info(NANO, { downloaded: true })],
     });
     expect(state).toEqual({});
   });
@@ -73,48 +78,48 @@ describe("downloadsReducer", () => {
     let state = downloadsReducer(empty, {
       type: "sync",
       models: [
-        info("QuantizedBase", { downloading: true, progress: 0.3 }),
-        info("QuantizedSmall", { downloading: true, progress: null }),
-        info("QuantizedTiny"),
+        info(TWO_B, { downloading: true, progress: 0.3 }),
+        info(NANO, { downloading: true, progress: null }),
+        info(PARAKEET),
       ],
     });
     expect(state).toEqual({
-      QuantizedBase: { status: "downloading", fraction: 0.3 },
-      QuantizedSmall: { status: "downloading", fraction: 0 },
+      [TWO_B]: { status: "downloading", fraction: 0.3 },
+      [NANO]: { status: "downloading", fraction: 0 },
     });
     state = downloadsReducer(state, {
       type: "progress",
-      id: "QuantizedSmall",
+      id: NANO,
       fraction: 0.5,
     });
     state = downloadsReducer(state, {
       type: "sync",
-      models: [info("QuantizedSmall", { downloading: true, progress: null })],
+      models: [info(NANO, { downloading: true, progress: null })],
     });
-    expect(state.QuantizedSmall).toEqual({ status: "downloading", fraction: 0.5 });
+    expect(state[NANO]).toEqual({ status: "downloading", fraction: 0.5 });
   });
 
   test("sync leaves a failed row and a model that is neither on disk nor downloading alone", () => {
     const failed = downloadsReducer(empty, {
       type: "fail",
-      id: "QuantizedTiny",
+      id: PARAKEET,
       message: "Disk full",
     });
     expect(
-      downloadsReducer(failed, { type: "sync", models: [info("QuantizedTiny")] }),
+      downloadsReducer(failed, { type: "sync", models: [info(PARAKEET)] }),
     ).toEqual(failed);
   });
 
   test("sync of a model on disk drops a failed row too", () => {
     const failed = downloadsReducer(empty, {
       type: "fail",
-      id: "QuantizedTiny",
+      id: PARAKEET,
       message: "Disk full",
     });
     expect(
       downloadsReducer(failed, {
         type: "sync",
-        models: [info("QuantizedTiny", { downloaded: true })],
+        models: [info(PARAKEET, { downloaded: true })],
       }),
     ).toEqual({});
   });
@@ -122,43 +127,42 @@ describe("downloadsReducer", () => {
   test("progress for a download started elsewhere shows it", () => {
     const state = downloadsReducer(empty, {
       type: "progress",
-      id: "QuantizedBase",
+      id: TWO_B,
       fraction: 0.1,
     });
-    expect(state.QuantizedBase).toEqual({ status: "downloading", fraction: 0.1 });
+    expect(state[TWO_B]).toEqual({ status: "downloading", fraction: 0.1 });
   });
 
   test("a failure stays on its row until a new attempt shows progress", () => {
-    let state = downloadsReducer(empty, { type: "start", id: "QuantizedTiny" });
+    let state = downloadsReducer(empty, { type: "start", id: PARAKEET });
     state = downloadsReducer(state, {
       type: "fail",
-      id: "QuantizedTiny",
+      id: PARAKEET,
       message: "Disk full",
     });
-    expect(state.QuantizedTiny).toEqual({ status: "error", message: "Disk full" });
+    expect(state[PARAKEET]).toEqual({ status: "error", message: "Disk full" });
     expect(
-      downloadsReducer(state, { type: "progress", id: "QuantizedTiny", fraction: 0.9 })
-        .QuantizedTiny,
+      downloadsReducer(state, { type: "progress", id: PARAKEET, fraction: 0.9 })[PARAKEET],
     ).toEqual({ status: "downloading", fraction: 0.9 });
-    state = downloadsReducer(state, { type: "start", id: "QuantizedTiny" });
-    expect(state.QuantizedTiny).toEqual({ status: "downloading", fraction: 0 });
+    state = downloadsReducer(state, { type: "start", id: PARAKEET });
+    expect(state[PARAKEET]).toEqual({ status: "downloading", fraction: 0 });
   });
 
   test("one model's download leaves the others alone", () => {
-    let state = downloadsReducer(empty, { type: "start", id: "QuantizedTiny" });
-    state = downloadsReducer(state, { type: "start", id: "QuantizedBase" });
+    let state = downloadsReducer(empty, { type: "start", id: PARAKEET });
+    state = downloadsReducer(state, { type: "start", id: TWO_B });
     state = downloadsReducer(state, {
       type: "sync",
-      models: [info("QuantizedTiny", { downloaded: true })],
+      models: [info(PARAKEET, { downloaded: true })],
     });
-    expect(Object.keys(state)).toEqual(["QuantizedBase"]);
+    expect(Object.keys(state)).toEqual([TWO_B]);
   });
 
   test("progress is clamped to 0..1", () => {
-    const high = downloadsReducer(empty, { type: "progress", id: "QuantizedTiny", fraction: 7 });
-    const nan = downloadsReducer(empty, { type: "progress", id: "QuantizedTiny", fraction: Number.NaN });
-    expect(high.QuantizedTiny).toEqual({ status: "downloading", fraction: 1 });
-    expect(nan.QuantizedTiny).toEqual({ status: "downloading", fraction: 0 });
+    const high = downloadsReducer(empty, { type: "progress", id: PARAKEET, fraction: 7 });
+    const nan = downloadsReducer(empty, { type: "progress", id: PARAKEET, fraction: Number.NaN });
+    expect(high[PARAKEET]).toEqual({ status: "downloading", fraction: 1 });
+    expect(nan[PARAKEET]).toEqual({ status: "downloading", fraction: 0 });
   });
 });
 
@@ -174,7 +178,7 @@ describe("the model picker's keyboard model", () => {
     downloaded = false,
   ): WhisperModelInfo => ({
     id,
-    label: `Whisper ${id}`,
+    label: id,
     sizeBytes: 1,
     downloaded,
     selected: false,
@@ -182,110 +186,81 @@ describe("the model picker's keyboard model", () => {
     progress: null,
   });
   const models = [
-    info("QuantizedTinyEn", true),
-    info("QuantizedTiny"),
-    info("QuantizedBaseEn", true),
-    info("QuantizedBase"),
-    info("QuantizedSmallEn", true),
+    info(APPLE, true),
+    info(TWO_B),
+    info(NANO, true),
+    info(PARAKEET, true),
   ];
 
   test("partitionModels: radios are the downloaded models in order, the rest are available", () => {
     const { radios, available } = partitionModels(models, null);
-    expect(radios.map((m) => m.id)).toEqual([
-      "QuantizedTinyEn",
-      "QuantizedBaseEn",
-      "QuantizedSmallEn",
-    ]);
-    expect(available.map((m) => m.id)).toEqual(["QuantizedTiny", "QuantizedBase"]);
+    expect(radios.map((m) => m.id)).toEqual([APPLE, NANO, PARAKEET]);
+    expect(available.map((m) => m.id)).toEqual([TWO_B]);
   });
 
   test("the tab stop is the checked radio, else the first radio, else nothing", () => {
-    expect(partitionModels(models, "QuantizedBaseEn").tabStop).toBe("QuantizedBaseEn");
-    expect(partitionModels(models, null).tabStop).toBe("QuantizedTinyEn");
+    expect(partitionModels(models, NANO).tabStop).toBe(NANO);
+    expect(partitionModels(models, null).tabStop).toBe(APPLE);
     // A selection that is not on disk checks nothing, so the first radio holds the tab stop.
-    expect(partitionModels(models, "QuantizedBase").tabStop).toBe("QuantizedTinyEn");
+    expect(partitionModels(models, TWO_B).tabStop).toBe(APPLE);
     expect(partitionModels(models.map((m) => ({ ...m, downloaded: false })), null).tabStop).toBeNull();
   });
 
   test("adjacentRadio moves among radios only and wraps both ways", () => {
     const { radios } = partitionModels(models, null);
-    expect(adjacentRadio(radios, "QuantizedTinyEn", 1)?.id).toBe("QuantizedBaseEn");
-    expect(adjacentRadio(radios, "QuantizedSmallEn", 1)?.id).toBe("QuantizedTinyEn");
-    expect(adjacentRadio(radios, "QuantizedTinyEn", -1)?.id).toBe("QuantizedSmallEn");
-    expect(adjacentRadio(radios, "QuantizedTiny", 1)).toBeNull();
+    expect(adjacentRadio(radios, APPLE, 1)?.id).toBe(NANO);
+    expect(adjacentRadio(radios, PARAKEET, 1)?.id).toBe(APPLE);
+    expect(adjacentRadio(radios, APPLE, -1)?.id).toBe(PARAKEET);
+    expect(adjacentRadio(radios, TWO_B, 1)).toBeNull();
     expect(adjacentRadio(radios, null, 1)).toBeNull();
-    expect(adjacentRadio([], "QuantizedTinyEn", 1)).toBeNull();
+    expect(adjacentRadio([], APPLE, 1)).toBeNull();
   });
 
   test("Get puts focus on the row's progress element", () => {
-    expect(focusAfterGet("QuantizedBase")).toEqual({ id: "QuantizedBase", to: "progress" });
+    expect(focusAfterGet(TWO_B)).toEqual({ id: TWO_B, to: "progress" });
   });
 
   test("a finished download moves focus to its radio only if focus was on its progress element", () => {
-    expect(focusAfterSync("QuantizedSmallEn", models)).toEqual({ id: "QuantizedSmallEn", to: "radio" });
+    expect(focusAfterSync(PARAKEET, models)).toEqual({ id: PARAKEET, to: "radio" });
     expect(focusAfterSync(null, models)).toBeNull();
-    // Still not on disk (a sync during the download): focus stays where it is.
-    expect(focusAfterSync("QuantizedBase", models)).toBeNull();
+    expect(focusAfterSync(TWO_B, models)).toBeNull();
   });
 
   test("a failed download moves focus to Retry only if focus was on that row's progress element", () => {
-    expect(focusAfterFail("QuantizedBase", "QuantizedBase")).toEqual({ id: "QuantizedBase", to: "retry" });
-    expect(focusAfterFail("QuantizedTiny", "QuantizedBase")).toBeNull();
-    expect(focusAfterFail(null, "QuantizedBase")).toBeNull();
+    expect(focusAfterFail(TWO_B, TWO_B)).toEqual({ id: TWO_B, to: "retry" });
+    expect(focusAfterFail(NANO, TWO_B)).toBeNull();
+    expect(focusAfterFail(null, TWO_B)).toBeNull();
   });
 
   test("newlyDownloaded names models that came onto disk since the last list, and nothing on the first", () => {
     const before = models;
-    const after = models.map((m) => (m.id === "QuantizedBase" ? { ...m, downloaded: true } : m));
-    expect(newlyDownloaded(before, after).map((m) => m.id)).toEqual(["QuantizedBase"]);
+    const after = models.map((m) => (m.id === TWO_B ? { ...m, downloaded: true } : m));
+    expect(newlyDownloaded(before, after).map((m) => m.id)).toEqual([TWO_B]);
     expect(newlyDownloaded(null, after)).toEqual([]);
     expect(newlyDownloaded(after, after)).toEqual([]);
   });
 
   test("the announcement and the progress text", () => {
-    expect(downloadedAnnouncement(["Whisper Base (English)"])).toBe("Whisper Base (English) downloaded");
+    expect(downloadedAnnouncement(["Cohere Transcribe 2.0 Nano"])).toBe("Cohere Transcribe 2.0 Nano downloaded");
     expect(downloadedAnnouncement(["A", "B"])).toBe("A and B downloaded");
     expect(progressText(0.4)).toBe("Downloading, 40%");
   });
 });
 
 describe("pickerModels", () => {
-  const LARGE = "QuantizedLargeTurbo";
-  const catalog = (over: Partial<Record<string, Partial<WhisperModelInfo>>> = {}): WhisperModelInfo[] =>
-    LOCAL_WHISPER_MODELS.map((m) => ({
+  const catalog = (): WhisperModelInfo[] =>
+    LOCAL_DESKTOP_MODELS.map((m) => ({
       id: m.id,
       label: m.label,
-      sizeBytes: m.approxSizeMb * 1_000_000,
+      sizeBytes: m.sizeBytes,
       downloaded: false,
       selected: false,
       downloading: false,
       progress: null,
-      ...over[m.id],
     }));
-  const ids = (models: readonly WhisperModelInfo[]) => models.map((m) => m.id);
 
-  test("leaves out the hidden model when it is neither selected, downloading, nor on disk", () => {
-    const offered = ids(pickerModels(catalog(), null));
-    expect(offered).not.toContain(LARGE);
-    expect(offered).toEqual(LOCAL_WHISPER_MODELS.map((m) => m.id).filter((id) => id !== LARGE));
-  });
-
-  test("keeps the hidden model while the user has it selected", () => {
-    expect(ids(pickerModels(catalog(), LARGE))).toContain(LARGE);
-    expect(ids(pickerModels(catalog({ [LARGE]: { selected: true } }), null))).toContain(LARGE);
-  });
-
-  test("keeps the hidden model while it is on disk", () => {
-    expect(ids(pickerModels(catalog({ [LARGE]: { downloaded: true } }), null))).toContain(LARGE);
-  });
-
-  test("keeps the hidden model while its download is in flight", () => {
-    expect(ids(pickerModels(catalog({ [LARGE]: { downloading: true, progress: 0.2 } }), null))).toContain(LARGE);
-  });
-
-  test("never removes other models, whatever the selection", () => {
-    const offered = ids(pickerModels(catalog(), "QuantizedSmall"));
-    expect(offered).toContain("QuantizedSmall");
-    expect(offered).toContain("QuantizedTiny");
+  test("returns every eligible model reported by the native catalog in order", () => {
+    const offered = pickerModels(catalog(), null).map((m) => m.id);
+    expect(offered).toEqual([APPLE, TWO_B, NANO, PARAKEET]);
   });
 });

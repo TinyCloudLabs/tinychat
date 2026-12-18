@@ -1,8 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "vendor/anarlog-whisper-local",
-    "vendor/anarlog-transcribe-whisper-local",
     "vendor/anarlog-audio-chunking",
     "local-transcription",
     "tstt-engine",
@@ -15,24 +13,16 @@ exclude = [
     "src-tauri",
     "vendor/swift-rs",
     "vendor/anarlog-storage",
-    "vendor/anarlog-whisper-local-model",
-    "vendor/anarlog-model-downloader",
-    "vendor/anarlog-local-model",
-    "vendor/anarlog-file",
     "vendor/anarlog-listener-core",
+    "vendor/anarlog-tauri-plugin-local-stt-stub",
     "vendor/anarlog-tauri-plugin-windows",
 ]
 
 [patch."https://github.com/fastrepl/anarlog"]
 storage = { path = "vendor/anarlog-storage" }
-transcribe-whisper-local = { path = "vendor/anarlog-transcribe-whisper-local" }
-whisper-local = { path = "vendor/anarlog-whisper-local" }
-whisper-local-model = { path = "vendor/anarlog-whisper-local-model" }
-model-downloader = { path = "vendor/anarlog-model-downloader" }
-local-model = { path = "vendor/anarlog-local-model" }
-file = { path = "vendor/anarlog-file" }
 audio-chunking = { path = "vendor/anarlog-audio-chunking" }
 listener-core = { path = "vendor/anarlog-listener-core" }
+tauri-plugin-local-stt = { path = "vendor/anarlog-tauri-plugin-local-stt-stub" }
 tauri-plugin-windows = { path = "vendor/anarlog-tauri-plugin-windows" }
 
 [patch."https://github.com/yujonglee/swift-rs"]

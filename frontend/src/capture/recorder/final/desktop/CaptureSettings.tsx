@@ -204,6 +204,17 @@ function MicrophoneSection({ microphone }: { microphone: MicrophoneRow }) {
   );
 }
 
+const MODEL_SUBTITLES: Record<string, string> = {
+  "cohere-transcribe-2.0": "Most accurate · Multilingual",
+  "cohere-transcribe-2.0-nano": "Fast · Multilingual",
+  "parakeet-tdt-110m-en": "Fastest · English only",
+  "apple-speech": "English only",
+};
+
+function modelSubtitle(id: string): string | null {
+  return Object.hasOwn(MODEL_SUBTITLES, id) ? MODEL_SUBTITLES[id]! : null;
+}
+
 function ModelSection({
   data,
   downloads,
@@ -249,12 +260,13 @@ function ModelSection({
   return (
     <section aria-labelledby="cs-model-h">
       <h3 id="cs-model-h" className="cs-h">
-        Local model on this Mac
+        Local model on this computer
       </h3>
       {radios.length > 0 ? (
         <div role="radiogroup" aria-labelledby="cs-model-h" onKeyDown={key}>
           {radios.map((model) => {
             const checked = model.id === data.selected;
+            const subtitle = modelSubtitle(model.id);
             return (
               <div
                 key={model.id}
@@ -277,7 +289,10 @@ function ModelSection({
                   }}
                 >
                   <span className="cs-rb" data-on={checked} aria-hidden="true" />
-                  <span className="cs-name">{model.label}</span>
+                  <span className="cs-model-text">
+                    <span className="cs-name">{model.label}</span>
+                    {subtitle && <span className="cs-sub">{subtitle}</span>}
+                  </span>
                   <small>{formatModelSize(model.sizeBytes)}</small>
                 </button>
               </div>
@@ -286,13 +301,14 @@ function ModelSection({
         </div>
       ) : (
         <p className="cs-note" data-testid="no-model">
-          No model on this Mac yet. Get one below.
+          No model on this computer yet. Get one below.
         </p>
       )}
       {available.length > 0 && (
         <div role="group" aria-label="Available to download">
           {available.map((model) => {
             const download = downloads[model.id];
+            const subtitle = modelSubtitle(model.id);
             const percent =
               download?.status === "downloading"
                 ? progressPercent(download.fraction)
@@ -306,7 +322,10 @@ function ModelSection({
               >
                 <div className="cs-radio cs-plain">
                   <span className="cs-rb" aria-hidden="true" />
-                  <span className="cs-name">{model.label}</span>
+                  <span className="cs-model-text">
+                    <span className="cs-name">{model.label}</span>
+                    {subtitle && <span className="cs-sub">{subtitle}</span>}
+                  </span>
                   <small>{formatModelSize(model.sizeBytes)}</small>
                 </div>
                 {download?.status === "downloading" ? (
