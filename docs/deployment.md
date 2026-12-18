@@ -79,9 +79,11 @@ and be production, so an older production success cannot hide a newer preview.
 Older completed nonsuccesses are superseded and each is logged on stderr.
 Cancelled attempts are ignored. A newest completed nonsuccess fails closed unless
 a newer-created matching attempt is unfinished; then the verifier waits within
-the existing build timeout. With no completed noncancelled attempt it also waits.
+the 30-minute build timeout. With no completed noncancelled attempt it also waits.
 Missing, invalid or duplicate matching noncancelled IDs fail closed.
 The live HTML, other-host commit and production-branch tip checks still apply.
+The web job allows 55 minutes in total, including separate five-minute windows
+for the deployment URL, the primary domain and each of the two default aliases.
 
 In the Cloudflare dashboard → **Workers & Pages → Create → Pages → Connect to Git**:
 

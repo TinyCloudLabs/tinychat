@@ -15,7 +15,7 @@ const { values } = parseArgs({
   options: {
     commit: { type: 'string' },
     url: { type: 'string' },
-    'build-minutes': { type: 'string', default: '20' },
+    'build-minutes': { type: 'string', default: '30' },
     'live-minutes': { type: 'string', default: '5' },
     'also-host': { type: 'string', multiple: true, default: [] },
   },
