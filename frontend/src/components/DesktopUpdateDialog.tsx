@@ -1,7 +1,7 @@
 // TinyCloud One > Check for Updates… in the desktop app's menu bar (desktop/src-tauri/src/app_menu.rs).
 // One dialog: a second Check for Updates… while it is open checks again in place, and an answer
 // that arrives after a newer check started is dropped.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -12,12 +12,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { getDesktopUpdate, restartToUpdate, subscribeDesktopUpdate } from "@/lib/desktopUpdate";
 import { checkForUpdate, desktopUpdateChannel, openDesktopRelease, type UpdateCheckOutcome } from "@/lib/updateCheck";
 
 /** A check that has not answered by then shows the check error. */
 export const CHECK_TIMEOUT_MS = 10_000;
 
 export type DesktopUpdateView =
+  | { readonly kind: "ready"; readonly version: string; readonly restart: () => void }
   | { readonly kind: "checking" }
   | { readonly kind: "up-to-date"; readonly currentVersion?: string }
   | { readonly kind: "available"; readonly version: string; readonly tag: string; readonly currentVersion?: string }
@@ -64,6 +66,16 @@ export function DesktopUpdateDialogView({ open, view, opening = false, onClose, 
   let body: ReactNode;
   let actions: ReactNode;
   switch (view.kind) {
+    case "ready":
+      title = "Ready to update";
+      body = `TinyCloud One v${view.version} has downloaded. Restart the app to install it.`;
+      actions = (
+        <>
+          <Button type="button" variant="outline" onClick={onClose}>Later</Button>
+          <Button type="button" onClick={view.restart}>Restart to update</Button>
+        </>
+      );
+      break;
     case "checking":
       title = "Checking for updates…";
       body = (
@@ -135,6 +147,9 @@ export interface DesktopUpdateDialogProps {
 
 /** The menu's update check: checks each time it opens or `checkSeq` rises. */
 export function DesktopUpdateDialog({ open, checkSeq, onOpenChange }: DesktopUpdateDialogProps) {
+  // The menu can reopen an offer dismissed on the toast. Native code withdraws
+  // the offer when recording starts and checks again immediately before install.
+  const offer = useSyncExternalStore(subscribeDesktopUpdate, getDesktopUpdate, getDesktopUpdate);
   const [view, setView] = useState<DesktopUpdateView>({ kind: "checking" });
   const [opening, setOpening] = useState(false);
   // Only the latest check's (or download's) answer is shown; closing drops any still on the way.
@@ -178,7 +193,7 @@ export function DesktopUpdateDialog({ open, checkSeq, onOpenChange }: DesktopUpd
   }, [clearCheckTimer]);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || offer) {
       requestRef.current += 1;
       clearCheckTimer();
       return;
@@ -188,7 +203,7 @@ export function DesktopUpdateDialog({ open, checkSeq, onOpenChange }: DesktopUpd
       requestRef.current += 1;
       clearCheckTimer();
     };
-  }, [open, checkSeq, runCheck, clearCheckTimer]);
+  }, [open, offer, checkSeq, runCheck, clearCheckTimer]);
 
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
 
@@ -210,8 +225,14 @@ export function DesktopUpdateDialog({ open, checkSeq, onOpenChange }: DesktopUpd
     );
   }, [clearCheckTimer, onOpenChange]);
 
+  const restart = () => {
+    if (!offer || getDesktopUpdate()?.version !== offer.version) return;
+    close();
+    void restartToUpdate();
+  };
+
   return (
-    <DesktopUpdateDialogView open={open} view={view} opening={opening} onClose={close} onDownload={download}
+    <DesktopUpdateDialogView open={open} view={offer ? { kind: "ready", version: offer.version, restart } : view} opening={opening} onClose={close} onDownload={download}
       onRetryCheck={runCheck} />
   );
 }

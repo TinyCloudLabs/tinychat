@@ -8,6 +8,17 @@ import { installFakeClock, type FakeClock } from "@/test/fakeClock.fixture";
 
 // Radix portals do not attach in happy-dom: the dialog's chrome is an inline stand-in; the dialog's own content is
 // real. bun's mock.module is process-wide: the stand-in keeps every other export, and the real module is put back after.
+let actualUpdater: typeof import("@/lib/desktopUpdate") | undefined;
+let offer: { version: string } | null = null;
+const updateListeners = new Set<() => void>();
+const restart = mock(async () => {});
+async function notifyOffer(next: typeof offer) {
+  await act(async () => {
+    offer = next;
+    for (const listener of updateListeners) listener();
+  });
+}
+
 let actualDialog: typeof import("./ui/dialog") | undefined;
 let CHECK_TIMEOUT_MS!: typeof import("./DesktopUpdateDialog").CHECK_TIMEOUT_MS;
 let DesktopUpdateDialog!: typeof import("./DesktopUpdateDialog").DesktopUpdateDialog;
@@ -15,6 +26,16 @@ let DesktopUpdateDialog!: typeof import("./DesktopUpdateDialog").DesktopUpdateDi
 type Kids = { children?: ReactNode };
 
 beforeAll(async () => {
+  actualUpdater = { ...(await import("@/lib/desktopUpdate")) };
+  mock.module("@/lib/desktopUpdate", () => ({
+    ...actualUpdater,
+    getDesktopUpdate: () => offer,
+    subscribeDesktopUpdate: (listener: () => void) => {
+      updateListeners.add(listener);
+      return () => updateListeners.delete(listener);
+    },
+    restartToUpdate: restart,
+  }));
   actualDialog = { ...(await import("./ui/dialog")) };
   mock.module("./ui/dialog", () => ({
     ...actualDialog,
@@ -32,6 +53,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  if (actualUpdater) mock.module("@/lib/desktopUpdate", () => actualUpdater);
   if (actualDialog) mock.module("./ui/dialog", () => actualDialog);
 });
 
@@ -42,6 +64,8 @@ let root: Root | undefined;
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   root = undefined;
+  offer = null;
+  restart.mockClear();
   __setUpdateCheckForTests(null);
   clock?.restore();
   clock = undefined;
@@ -134,6 +158,35 @@ async function click(label: string) {
 }
 
 describe("DesktopUpdateDialog", () => {
+  test("a verified download remains available from the menu after Later, even offline", async () => {
+    const { checks, opens } = fakeUpdates();
+    offer = { version: "0.31.0" };
+    const { render } = await mount();
+    expect(title()).toBe("Ready to update");
+    expect(dialogText()).toContain("v0.31.0");
+    await click("Later");
+    expect(restart).not.toHaveBeenCalled();
+    await render({ open: true, checkSeq: 2 });
+    await click("Restart to update");
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(checks).toHaveLength(0);
+    expect(opens).toHaveLength(0);
+    expect(dialogs()).toHaveLength(0);
+  });
+
+  test("a download supersedes a pending check and withdrawing the offer removes restart", async () => {
+    const { checks } = fakeUpdates();
+    await mount();
+    await notifyOffer({ version: "0.31.0" });
+    checks[0]!.resolve({ status: "up-to-date" });
+    await settle();
+    expect(buttonLabels()).toContain("Restart to update");
+    await notifyOffer(null);
+    expect(buttonLabels()).not.toContain("Restart to update");
+    expect(checks).toHaveLength(2);
+    expect(restart).not.toHaveBeenCalled();
+  });
+
   test("checking: a title, a quiet spinner and the line, with Close", async () => {
     const { checks } = fakeUpdates();
     const { closes } = await mount();
@@ -338,6 +391,8 @@ describe("DesktopUpdateDialog", () => {
     expect(checks).toHaveLength(2);
     await act(async () => root!.unmount());
     root = undefined;
+  offer = null;
+  restart.mockClear();
     await clock.advance(CHECK_TIMEOUT_MS + 100);
     await settle();
     checks[1]!.resolve({ status: "up-to-date", currentVersion: "0.29.0" });

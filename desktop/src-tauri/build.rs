@@ -52,6 +52,8 @@ fn main() {
             "desktop_menu_take_pending_action",
             "trustbot_local_models_probe",
             "trustbot_provider_probe",
+            "desktop_update_status",
+            "desktop_update_restart",
             "append_audio_chunk",
             "ptx_audio_metadata",
             "ptx_upload_audio",
